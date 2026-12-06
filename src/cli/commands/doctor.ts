@@ -152,7 +152,12 @@ export async function mcpServerChecks(
       if (Object.keys(servers).length === 0) continue;
       const readOnly = definition.workspaceAccess === "read-only";
       const places = repositories.length > 0 ? repositories.map(([repositoryId]) => ({ repositoryId })) : [{}];
-      const access = places.map((place) => resolveRunAccess(full ?? config, { ...place, agentId: agent }));
+      // A stage's own lists reach its runs, so the probe context includes every stage of every repository.
+      const accessPlaces = places.flatMap((place) => [
+        place,
+        ...("repositoryId" in place ? (full?.pipelines?.[full.repositories?.[place.repositoryId]?.pipeline ?? ""]?.stages ?? []).map((stage) => ({ ...place, stageId: stage.id })) : []),
+      ]);
+      const access = accessPlaces.map((place) => resolveRunAccess(full ?? config, { ...place, agentId: agent }));
       const writableRoots = readOnly ? [] : [...new Set(access.flatMap((one) => one.writableRoots))].filter((root) => existsSync(root)).map(resolveFilesystemPath);
       const declared = [...new Set(access.flatMap((one) => one.toolchainPaths))];
       const toolchainPaths = full && declared.length > 0
