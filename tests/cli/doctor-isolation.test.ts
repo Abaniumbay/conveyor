@@ -163,6 +163,24 @@ describe("doctor probes of a loaded configuration's run access lists", () => {
       await rm(cache, { recursive: true, force: true });
     }
   });
+
+  test("a native stage's own lists reach the probe: writable root, toolchain directory and host", async () => {
+    const tools = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-tools-"));
+    const cache = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-cache-"));
+    try {
+      const config = await loadAccess({
+        repositories: { repo: { extra: { agentEgress: {} } } },
+        stages: { review: { writableRoots: [cache], toolchainPaths: [tools], httpsHosts: ["stage.example.com"] } },
+        agents: { darya: { settings: { mcpServers: { serena: { command: "serena" } } } } },
+      });
+      let seen: Record<string, unknown> | undefined;
+      await mcpServerChecks(config, async (_servers, options) => { seen = options as never; return []; }, config);
+      expect(seen).toMatchObject({ writableRoots: [await realpath(cache)], toolchainPaths: [await realpath(tools)], egress: { httpsHosts: ["stage.example.com"] } });
+    } finally {
+      await rm(tools, { recursive: true, force: true });
+      await rm(cache, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("MCP server doctor checks of a loaded configuration", () => {

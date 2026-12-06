@@ -164,7 +164,7 @@ export async function mcpServerChecks(
         ? resolveToolchainPaths(declared, protectedServiceLocations({ ...full, root: full.root }))
         : undefined;
       const runner = full?.runners[definition.runner ?? ""];
-      const egress = confined && full ? agentEgressFor(full, repositories[0]![0], { resolvedHttpsHosts: access[0]!.httpsHosts, controlPlaneHosts: runner && "controlPlaneHosts" in runner ? runner.controlPlaneHosts : undefined }) : undefined;
+      const egress = confined && full ? agentEgressFor(full, repositories[0]![0], { resolvedHttpsHosts: [...new Set(access.filter((_, index) => (accessPlaces[index] as { repositoryId?: string }).repositoryId === repositories[0]![0]).flatMap((one) => one.httpsHosts))], controlPlaneHosts: runner && "controlPlaneHosts" in runner ? runner.controlPlaneHosts : undefined }) : undefined;
       const failures = new Map((await probe(servers, {
         // What the agent's commands get, without a repository: the root's and its own settings.environment.
         workspace, env: resolveRunEnvironment([{ values: full?.settings.environment ?? DEFAULT_RUN_ENVIRONMENT }, { values: definition.environment ?? {} }]).variables, writableRoots, readOnly,
