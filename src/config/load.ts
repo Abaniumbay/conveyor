@@ -17,7 +17,7 @@ import { materialiseImport, parseImportSpec, type ImportSpec, type ResolvedImpor
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
 import { normalizeRoleDocuments } from "./roles";
 import { configSchema, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, type ConveyorConfigData, type McpServers, type ProviderEntry } from "./schema";
-import { mcpServerErrors } from "./mcp-servers";
+import { mcpServerErrors, stageAgents } from "./mcp-servers";
 import type { HarnessProfile } from "../harness/types";
 import type { HarnessPlugin, Plugin } from "../core/plugins";
 
@@ -465,27 +465,7 @@ function harnessProfiles(plugins: readonly Plugin[]): Map<string, HarnessProfile
 function repositoryAgents(config: ConveyorConfigData, repository: ConveyorConfigData["repositories"][string]): Set<string> {
   const agents = new Set<string>();
   for (const stage of config.pipelines[repository.pipeline]?.stages ?? []) {
-    const overrides = repository.overrides?.stages[stage.id];
-    if (overrides?.skip) continue;
-    if (isNativeStage(stage)) {
-      for (const [entries, group] of [[stage.actions, overrides?.actions], [stage.exitGate, overrides?.exitGate]] as const) {
-        for (const entry of entries) {
-          if (entry.task !== "agent.run") continue;
-          // An entry is overridden by its instance id, which is its task when it names none (as the plan compiler does).
-          const settings = group?.[entry.id ?? entry.task]?.with ?? entry.with;
-          if (typeof settings?.agent === "string") agents.add(settings.agent);
-          if (Array.isArray(settings?.agents)) {
-            for (const agentName of settings.agents) if (typeof agentName === "string") agents.add(agentName);
-          }
-        }
-      }
-      continue;
-    }
-    if (stage.run.type === "agent") agents.add(stage.run.agent);
-    for (const check of [stage.enterCheck, stage.exitCheck]) {
-      const verifier = check ? config.checks[check]?.verifier : undefined;
-      if (verifier) agents.add(verifier);
-    }
+    for (const agent of stageAgents(config, repository, stage)) agents.add(agent);
   }
   return agents;
 }

@@ -665,28 +665,28 @@ agents:
           startupTimeoutSec: 60
           enabledTools: [find_symbol, find_referencing_symbols, get_symbols_overview]  # it runs outside the sandbox
           gitExclude: [.serena/]         # files it writes in the worktree; never committed
-      tasks: [item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
-              agent.reportProgress, agent.askQuestion, workspace.fetch, workspace.push,
-              change.listFindings, change.comment, change.resolveFinding, change.recordCriterionTests]
-    testPlanner:
-      name: Test Planner
-      title: Test Planner
-      harness: codex
-      effort: high
-      instructions: ./instructions/test-planner.md   # plans cases AC-n.m per criterion and records them with item.setTestPlan
-      access: read-only
-      tasks: [item.get, item.guidance, workspace.get, conversation.get, agent.reportProgress, agent.askQuestion,
-              item.setTestPlan]
-    reviewer:
-      name: Reviewer
-      title: Senior Reviewer
-      harness: codex
-      effort: high
-      instructions: ./instructions/reviewer.md
-      access: read-only
-      tasks: [item.get, workspace.get, change.get, ci.getLogs, conversation.get, agent.reportProgress,
-              change.listFindings, change.comment, change.resolveFinding,
-              change.checkCriterion, change.uncheckCriterion]
+    tasks: [item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
+            agent.reportProgress, agent.askQuestion, workspace.fetch, workspace.push,
+            change.listFindings, change.comment, change.resolveFinding, change.recordCriterionTests]
+  testPlanner:
+    name: Test Planner
+    title: Test Planner
+    harness: codex
+    effort: high
+    instructions: ./instructions/test-planner.md   # plans cases AC-n.m per criterion and records them with item.setTestPlan
+    access: read-only
+    tasks: [item.get, item.guidance, workspace.get, conversation.get, agent.reportProgress, agent.askQuestion,
+            item.setTestPlan]
+  reviewer:
+    name: Reviewer
+    title: Senior Reviewer
+    harness: codex
+    effort: high
+    instructions: ./instructions/reviewer.md
+    access: read-only
+    tasks: [item.get, workspace.get, change.get, ci.getLogs, conversation.get, agent.reportProgress,
+            change.listFindings, change.comment, change.resolveFinding,
+            change.checkCriterion, change.uncheckCriterion]
 
 stages:
   - id: refinement

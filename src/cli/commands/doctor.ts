@@ -12,9 +12,9 @@ import { publicRepositoryTrustPolicy } from "../../source/trust";
 import { CALL_SOURCES } from "../../source/calls";
 import type { GitHubCallReport } from "../../app/control-sources";
 import { EXIT } from "../args";
-import { isHarnessRunner, type RunnerConfig } from "../../config/schema";
+import { isHarnessRunner, type McpServers, type RunnerConfig } from "../../config/schema";
 import type { HarnessPlugin } from "../../core/plugins";
-import { resolveMcpServers, type ResolvedMcpServer } from "../../config/mcp-servers";
+import { resolveMcpServers, type McpLevels, type ResolvedMcpServer } from "../../config/mcp-servers";
 import { probeAgentMcpServers } from "../../isolation/mcp-probe";
 import { agentEgressFor } from "../../isolation/agent-egress";
 import { protectedServiceLocations, resolveToolchainPaths } from "../../isolation/toolchain-paths";
@@ -121,7 +121,7 @@ export async function configuredAgentSandboxChecks(
  * The servers an agent starts in any repository and stage, by name (the first definition when
  * repositories differ): doctor probes an agent, not a run.
  */
-function agentMcpServers(config: ConveyorConfig, agentId: string): Record<string, ResolvedMcpServer> {
+function agentMcpServers(config: McpLevels, agentId: string): Record<string, ResolvedMcpServer> {
   const places = Object.entries(config.repositories ?? {}).flatMap(([repositoryId, repository]) => [
     { repositoryId },
     ...(config.pipelines?.[repository.pipeline ?? ""]?.stages ?? []).map((stage) => ({ repositoryId, stageId: stage.id })),
@@ -135,7 +135,7 @@ function agentMcpServers(config: ConveyorConfig, agentId: string): Record<string
 
 /** Starts each configured MCP server of each agent once, inside the agent's sandbox, and asks it to initialize. */
 export async function mcpServerChecks(
-  config: { agents: Record<string, { runner?: string; environment?: EnvironmentSettings | undefined; writableRoots?: string[] | undefined; workspaceAccess?: string; mcpServers?: Record<string, unknown> }> },
+  config: { agents: Record<string, { runner?: string; environment?: EnvironmentSettings | undefined; writableRoots?: string[] | undefined; workspaceAccess?: string; mcpServers?: McpServers }> },
   probe: typeof probeAgentMcpServers = probeAgentMcpServers,
   full?: ConveyorConfig,
 ): Promise<DoctorCheck[]> {
@@ -151,7 +151,7 @@ export async function mcpServerChecks(
   const workspace = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-workspace-"));
   try {
     for (const [agent, definition] of Object.entries(config.agents).sort(([a], [b]) => a.localeCompare(b))) {
-      const servers = agentMcpServers(full ?? (config as unknown as ConveyorConfig), agent);
+      const servers = agentMcpServers(full ?? config, agent);
       if (Object.keys(servers).length === 0) continue;
       const readOnly = definition.workspaceAccess === "read-only";
       const writableRoots = readOnly ? [] : [...new Set(definition.writableRoots ?? [])].filter((root) => existsSync(root)).map(resolveFilesystemPath);
