@@ -14,6 +14,7 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { resolveMcpServers, type ResolvedMcpServer } from "../config/mcp-servers";
 import { agentRunVariables, commandVariables } from "../config/run-environment";
 import { isHarnessRunner } from "../config/schema";
 import type { ConversationStore, RunLogStore } from "../db/ports";
@@ -281,6 +282,7 @@ async function runAgent(
   runIds.push(runId);
   const started = performance.now();
   const runVariables = agentRunVariables(deps.config, { runId, repositoryId: deps.repository.id, itemId: String(issue.id), stageId, agentId });
+  const mcpServers = resolveMcpServers(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   try {
     const lease = await deps.mcp.create({
       runId,
@@ -297,7 +299,7 @@ async function runAgent(
     try {
       const handover = await buildHandover(deps, { runId, stageId, agentId, kind: KIND, workspace: { path: workspace.path, branch: workspace.branch } });
       await probeConfiguredMcpServers(store, {
-        issueId: issue.id, stageId, runId, agentId, servers: agent.mcpServers,
+        issueId: issue.id, stageId, runId, agentId, servers: mcpServers,
         sandbox: {
           workspace: workspace.path,
           env: commandVariables(runVariables),
@@ -320,7 +322,7 @@ async function runAgent(
         ...egressFor(deps, runner, harness?.profile.relayAlways),
         ...(await agentAccess(agent, workspace.path)),
         temporaryDirectory: workspaceScratchPath(workspace.path),
-        ...await agentExtensions(agent, workspace.path),
+        ...await agentExtensions(agent, mcpServers, workspace.path),
         ...toolchainFor(deps),
         mcp: lease.configuration,
         interruptGraceMs: deps.config.settings.interruptGraceMs,
@@ -501,14 +503,12 @@ async function agentAccess(
  * plugin takes them: the configuration refuses them otherwise.
  */
 async function agentExtensions(
-  agent: {
-    harnessSettings?: Record<string, string | number | boolean>;
-    mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string>; startupTimeoutSec?: number | undefined; enabledTools?: string[] | undefined; gitExclude: string[] }>;
-  },
+  agent: { harnessSettings?: Record<string, string | number | boolean> },
+  resolved: Record<string, ResolvedMcpServer>,
   workspace: string,
 ): Promise<{ config?: Record<string, string | number | boolean>; mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string>; startupTimeoutSec?: number; enabledTools?: string[] }> }> {
-  const servers = Object.entries(agent.mcpServers ?? {});
-  await ensureGitExcludes(workspace, servers.flatMap(([, server]) => server.gitExclude));
+  const servers = Object.entries(resolved);
+  await ensureGitExcludes(workspace, servers.flatMap(([, server]) => server.gitExclude ?? []));
   const config = agent.harnessSettings ?? {};
   return {
     ...(Object.keys(config).length > 0 ? { config } : {}),

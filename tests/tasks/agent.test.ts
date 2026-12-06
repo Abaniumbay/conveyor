@@ -20,6 +20,7 @@ import { InfrastructureError, runTask, type TaskResult } from "../../src/tasks/c
 import type { TaskDeps } from "../../src/tasks/deps";
 import { parseManagedSections, upsertManagedSection, type ManagedSectionName } from "../../src/source/managed-sections";
 import { WorkspaceError } from "../../src/workspace/manager";
+import { load as loadLevels, type Levels } from "../config/mcp-servers-fixture";
 
 const directories: string[] = [];
 afterAll(async () => {
@@ -472,6 +473,101 @@ describe("agent.run", () => {
     expect((await w.run(false)).status).toBe("pass");
     expect(w.calls[0]!.config).toBeUndefined();
     expect(w.calls[0]!.mcpServers).toBeUndefined();
+  });
+
+  describe("MCP servers resolved from the settings levels", () => {
+    /** Gives the world the levels of a loaded configuration: its root, repositories, pipelines, harness and agent. */
+    async function useLevels(w: World, levels: Levels) {
+      const loaded = await loadLevels({ ...levels, agents: { kaveh: { harness: "codex", ...levels.agents?.kaveh } } });
+      const config = w.deps.config as unknown as { settings: Record<string, unknown>; runners: Record<string, Record<string, unknown>>; agents: Record<string, Record<string, unknown>> } & Record<string, unknown>;
+      config.settings = { ...config.settings, mcpServers: loaded.settings.mcpServers };
+      config.repositories = loaded.repositories;
+      config.pipelines = loaded.pipelines;
+      config.runners.codex = { ...config.runners.codex, mcpServers: (loaded.runners.codex as { mcpServers?: unknown }).mcpServers };
+      config.agents.kaveh = { ...config.agents.kaveh, mcpServers: loaded.agents.kaveh!.mcpServers };
+    }
+    const failing = { command: process.execPath, args: ["-e", "console.error('serena exploded'); process.exit(4)"], startupTimeoutSec: 5 };
+
+    test("AC-2.2: a root server reaches the harness with {workspace} replaced, and its files are git-excluded", async () => {
+      const w = await world();
+      const workspace = w.store.getActiveWorkspace("i1")!.path;
+      await mkdir(workspace, { recursive: true });
+      Bun.spawnSync(["git", "init", "-q"], { cwd: workspace });
+      await useLevels(w, { root: { serena: { command: "serena", args: ["--project", "{workspace}"], env: { SERENA_HOME: "/s" }, startupTimeoutSec: 60, enabledTools: ["find_symbol"], gitExclude: [".serena/"] } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.mcpServers).toEqual({ serena: { command: "serena", args: ["--project", workspace], env: { SERENA_HOME: "/s" }, startupTimeoutSec: 60, enabledTools: ["find_symbol"] } });
+      expect(await Bun.file(path.join(workspace, ".git", "info", "exclude")).text()).toContain(".serena/\n");
+    });
+
+    test("AC-2.3: a failing root server is probed and reported once, and the run passes", async () => {
+      const w = await world();
+      await useLevels(w, { root: { serena: failing } });
+      expect((await w.run(false)).status).toBe("pass");
+      const failures = w.store.listRunEvents(w.leases[0]!.runId).filter((event) => event.type === "mcp.failure");
+      expect(failures).toHaveLength(1);
+      expect(JSON.stringify(failures[0]!.payload)).toContain('"server":"serena"');
+      const notes = w.store.listConversationMessages("i1").filter((m) => m.actorType === "conveyor" && m.message.includes("MCP server"));
+      expect(notes).toHaveLength(1);
+      expect(notes[0]!.message).toContain("`serena`");
+    });
+
+    test("AC-3.2: a server of another repository is not started; moved to this repository it is", async () => {
+      const w = await world();
+      await useLevels(w, { repositories: { repo: {}, other: { servers: { serena: failing } } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.mcpServers).toBeUndefined();
+      expect(w.store.listRunEvents(w.leases[0]!.runId).filter((event) => event.type === "mcp.failure")).toEqual([]);
+      const moved = await world();
+      await useLevels(moved, { repositories: { repo: { servers: { serena: { command: "serena" } } }, other: {} } });
+      expect((await moved.run(false)).status).toBe("pass");
+      expect(moved.calls[0]!.mcpServers!.serena!.command).toBe("serena");
+    });
+
+    test("AC-4.2: a server of another stage is not started; on this stage it is", async () => {
+      const other = await world();
+      await useLevels(other, { stages: { review: { lint: { command: "lint" } } } });
+      expect((await other.run(false)).status).toBe("pass");
+      expect(other.calls[0]!.mcpServers).toBeUndefined();
+      const same = await world();
+      await useLevels(same, { stages: { implementation: { lint: { command: "lint" } } } });
+      expect((await same.run(false)).status).toBe("pass");
+      expect(same.calls[0]!.mcpServers!.lint!.command).toBe("lint");
+    });
+
+    test("AC-5.2: a run starts the field-by-field merged server", async () => {
+      const w = await world();
+      const workspace = w.store.getActiveWorkspace("i1")!.path;
+      await useLevels(w, {
+        repositories: { repo: { servers: { helper: { command: "helper", args: ["--project", "{workspace}"] } } } },
+        agents: { kaveh: { servers: { helper: { enabledTools: ["find_symbol"] } } } },
+      });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.mcpServers).toEqual({ helper: { command: "helper", args: ["--project", workspace], env: {}, enabledTools: ["find_symbol"] } });
+    });
+
+    test("AC-6.2: a run below a false level starts no server, probes none and excludes no files", async () => {
+      const w = await world();
+      const workspace = w.store.getActiveWorkspace("i1")!.path;
+      await mkdir(workspace, { recursive: true });
+      Bun.spawnSync(["git", "init", "-q"], { cwd: workspace });
+      await useLevels(w, { root: { serena: { ...failing, gitExclude: [".serena/"] } }, repositories: { repo: { servers: { serena: false } } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.mcpServers).toBeUndefined();
+      expect(w.store.listRunEvents(w.leases[0]!.runId).filter((event) => event.type === "mcp.failure")).toEqual([]);
+      expect(w.store.listConversationMessages("i1").filter((m) => m.message.includes("MCP server"))).toEqual([]);
+      expect(await Bun.file(path.join(workspace, ".git", "info", "exclude")).text()).not.toContain(".serena/");
+    });
+
+    test("AC-7.3: an agent definition after a repository's false is what runs", async () => {
+      const w = await world();
+      await useLevels(w, {
+        root: { serena: { command: "serena" } },
+        repositories: { repo: { servers: { serena: false } } },
+        agents: { kaveh: { servers: { serena: { command: "serena2" } } } },
+      });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.mcpServers).toEqual({ serena: { command: "serena2", args: [], env: {} } });
+    });
   });
 
   test("a workspace-write Claude Code agent gets its worktree, roots and MCP servers", async () => {

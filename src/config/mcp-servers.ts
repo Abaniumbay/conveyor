@@ -1,0 +1,150 @@
+import { isHarnessRunner, isNativeStage, type ConveyorConfigData, type PipelineStageConfig, type McpServerFields, type McpServers } from "./schema";
+
+type Data = ConveyorConfigData;
+/** What the resolver reads of a configuration: every level may be absent, an agent needs only its runner and servers. */
+export interface McpLevels {
+  settings?: { mcpServers?: McpServers | undefined } | undefined;
+  repositories?: Record<string, { pipeline?: string | undefined; settings?: { mcpServers?: McpServers | undefined } | undefined }> | undefined;
+  pipelines?: Record<string, { stages?: Data["pipelines"][string]["stages"] | undefined }> | undefined;
+  runners?: Data["runners"] | undefined;
+  agents?: Record<string, { runner?: string | undefined; mcpServers?: McpServers | undefined }> | undefined;
+}
+
+/** The MCP server a run starts, as the harness gets it once `{workspace}` is replaced. */
+export interface ResolvedMcpServer {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  startupTimeoutSec?: number;
+  enabledTools?: string[];
+  /** Patterns for files the server writes in the worktree; absent when none. */
+  gitExclude?: string[];
+}
+
+/** One level's `mcpServers` and where it is written in the configuration. */
+interface McpLayer {
+  servers: McpServers;
+  path: string[];
+}
+
+type At = { repositoryId?: string | undefined; stageId?: string | undefined; agentId: string };
+
+/** The levels of a run, most general first: root, repository, stage, harness, agent. */
+function mcpLayers(config: McpLevels, at: At): McpLayer[] {
+  const layers: McpLayer[] = [{ servers: config.settings?.mcpServers ?? {}, path: ["settings", "mcpServers"] }];
+  const repository = at.repositoryId === undefined ? undefined : config.repositories?.[at.repositoryId];
+  if (repository) {
+    layers.push({ servers: repository.settings?.mcpServers ?? {}, path: ["repositories", at.repositoryId!, "settings", "mcpServers"] });
+    const pipelineId = repository.pipeline ?? "";
+    const stages = config.pipelines?.[pipelineId]?.stages ?? [];
+    const index = at.stageId === undefined ? -1 : stages.findIndex((candidate) => candidate.id === at.stageId);
+    const stage = stages[index];
+    if (stage && isNativeStage(stage)) layers.push({ servers: stage.settings?.mcpServers ?? {}, path: ["pipelines", pipelineId, "stages", String(index), "settings", "mcpServers"] });
+  }
+  const agent = config.agents?.[at.agentId];
+  const runnerId = agent?.runner;
+  const runner = runnerId === undefined ? undefined : config.runners?.[runnerId];
+  if (runner && isHarnessRunner(runner)) layers.push({ servers: runner.mcpServers ?? {}, path: ["runners", runnerId!, "settings", "mcpServers"] });
+  if (agent) layers.push({ servers: agent.mcpServers ?? {}, path: ["agents", at.agentId, "settings", "mcpServers"] });
+  return layers;
+}
+
+/**
+ * Applies the levels in order: the last level naming a server wins, field by field, and `false`
+ * removes the server with everything the levels above set. A level that sets fields of a server no
+ * level above defines leaves it without a `command`: it is not started, and it is reported.
+ */
+function mergeMcpLayers(layers: readonly McpLayer[]): { servers: Record<string, ResolvedMcpServer>; orphans: Array<{ server: string; path: string[] }> } {
+  const merged = new Map<string, { fields: McpServerFields; from: string[] }>();
+  for (const layer of layers) {
+    for (const [name, entry] of Object.entries(layer.servers)) {
+      if (entry === false) {
+        merged.delete(name);
+        continue;
+      }
+      const above = merged.get(name);
+      merged.set(name, { fields: { ...above?.fields, ...entry }, from: above?.from ?? layer.path });
+    }
+  }
+  const servers: Record<string, ResolvedMcpServer> = {};
+  const orphans: Array<{ server: string; path: string[] }> = [];
+  for (const [name, { fields, from }] of merged) {
+    if (fields.command === undefined) {
+      orphans.push({ server: name, path: [...from, name] });
+      continue;
+    }
+    const { command, args, env, startupTimeoutSec, enabledTools, gitExclude } = fields;
+    servers[name] = {
+      command,
+      args: args ?? [],
+      env: env ?? {},
+      ...(startupTimeoutSec !== undefined ? { startupTimeoutSec } : {}),
+      ...(enabledTools ? { enabledTools } : {}),
+      ...(gitExclude && gitExclude.length > 0 ? { gitExclude } : {}),
+    };
+  }
+  return { servers, orphans };
+}
+
+/** The MCP servers a run of the agent starts, by name: its root, repository, stage, harness and agent levels resolved. */
+export function resolveMcpServers(config: McpLevels, at: At): Record<string, ResolvedMcpServer> {
+  return mergeMcpLayers(mcpLayers(config, at)).servers;
+}
+
+/**
+ * The servers a level leaves without a `command` in a run that can exist: each agent in the stages
+ * of each repository that runs it, plus the root alone (and any agent no stage runs, below the root),
+ * once per level and server.
+ */
+export function mcpServerErrors(config: ConveyorConfigData): Array<{ path: string[]; message: string }> {
+  const found = new Map<string, { path: string[]; message: string }>();
+  const report = (levels: At) => {
+    for (const { server, path } of mergeMcpLayers(mcpLayers(config, levels)).orphans) {
+      found.set(path.join("."), { path, message: `: server ${server} has no command: no level above defines it, so this level must set its command` });
+    }
+  };
+  const root = mcpLayers(config, { agentId: "" })[0]!;
+  for (const { server, path } of mergeMcpLayers([root]).orphans) found.set(path.join("."), { path, message: `: server ${server} has no command: set its command` });
+  const run = new Set<string>();
+  for (const [repositoryId, repository] of Object.entries(config.repositories ?? {})) {
+    for (const stage of config.pipelines?.[repository.pipeline ?? ""]?.stages ?? []) {
+      for (const agentId of stageAgents(config, repository, stage)) {
+        if (!config.agents?.[agentId]) continue;
+        run.add(agentId);
+        report({ repositoryId, stageId: stage.id, agentId });
+      }
+    }
+  }
+  for (const agentId of Object.keys(config.agents ?? {})) if (!run.has(agentId)) report({ agentId });
+  return [...found.values()];
+}
+
+/**
+ * The agents one stage of a repository runs: `agent.run` agents (with the repository's task overrides,
+ * which replace an entry's `with`), a legacy stage's agent and its check verifiers. A skipped stage runs none.
+ */
+export function stageAgents(config: ConveyorConfigData, repository: ConveyorConfigData["repositories"][string], stage: PipelineStageConfig): Set<string> {
+  const agents = new Set<string>();
+  const overrides = repository.overrides?.stages[stage.id];
+  if (overrides?.skip) return agents;
+  if (isNativeStage(stage)) {
+    for (const [entries, group] of [[stage.actions, overrides?.actions], [stage.exitGate, overrides?.exitGate]] as const) {
+      for (const entry of entries) {
+        if (entry.task !== "agent.run") continue;
+        // An entry is overridden by its instance id, which is its task when it names none (as the plan compiler does).
+        const settings = group?.[entry.id ?? entry.task]?.with ?? entry.with;
+        if (typeof settings?.agent === "string") agents.add(settings.agent);
+        if (Array.isArray(settings?.agents)) {
+          for (const agentName of settings.agents) if (typeof agentName === "string") agents.add(agentName);
+        }
+      }
+    }
+    return agents;
+  }
+  if (stage.run.type === "agent") agents.add(stage.run.agent);
+  for (const check of [stage.enterCheck, stage.exitCheck]) {
+    const verifier = check ? config.checks[check]?.verifier : undefined;
+    if (verifier) agents.add(verifier);
+  }
+  return agents;
+}

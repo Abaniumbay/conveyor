@@ -1,3 +1,4 @@
+import { resolveMcpServers } from "../../src/config/mcp-servers";
 import { afterEach, describe, expect, test } from "bun:test";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -266,7 +267,7 @@ describe("reference configuration", () => {
     expect(config.agents.kaveh!.harnessSettings).toEqual({ model_auto_compact_token_limit: 80000 });
     const editingOrShell = /create|replace|insert|delete|rename|write|edit|execute|shell|onboarding|activate/;
     for (const agent of ["kaveh", "darya"]) {
-      const serena = config.agents[agent]!.mcpServers.serena!;
+      const serena = resolveMcpServers(config, { agentId: agent }).serena!;
       expect(serena.args).toContain("{workspace}");
       expect(serena.gitExclude).toEqual([".serena/"]);
       expect(serena.enabledTools).toContain("find_symbol");
@@ -293,7 +294,7 @@ describe("reference configuration", () => {
     expect(jamshid.instructions).toBe(kaveh.instructions);
     expect([...jamshid.tasks].sort()).toEqual([...kaveh.tasks].sort());
     expect(jamshid.writableRoots).toEqual(kaveh.writableRoots);
-    expect(jamshid.mcpServers.serena!.args).toContain("--context=claude-code");
+    expect(resolveMcpServers(config, { agentId: "jamshid" }).serena!.args).toContain("--context=claude-code");
     {
       for (const stage of config.stages!) {
         if (stage.id !== "implementation" || !("actions" in stage)) continue;

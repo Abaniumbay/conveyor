@@ -16,7 +16,8 @@ import { ConfigError, safeYamlDiagnostic } from "./errors";
 import { materialiseImport, parseImportSpec, type ImportSpec, type ResolvedImport } from "./import";
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
 import { normalizeRoleDocuments } from "./roles";
-import { configSchema, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, type ConveyorConfigData, type ProviderEntry } from "./schema";
+import { configSchema, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, type ConveyorConfigData, type McpServers, type ProviderEntry } from "./schema";
+import { mcpServerErrors, stageAgents } from "./mcp-servers";
 import type { HarnessProfile } from "../harness/types";
 import type { HarnessPlugin, Plugin } from "../core/plugins";
 
@@ -105,9 +106,11 @@ function completeProviders(data: ConveyorConfigData, plugins: readonly Plugin[])
         errors.push(...levelSettings.error.issues.map((issue) => ({ path: [key, name, "settings", ...issue.path.map(String)], message: `: ${issue.message}` })));
         continue;
       }
-      const { environment, ...harnessKeys } = levelSettings.data;
+      const { environment, mcpServers, ...harnessKeys } = levelSettings.data;
+      for (const server of Object.values(mcpServers ?? {})) if (server && server.env) server.env = resolvePathEnvironment(server.env);
       entries[name] = {
         ...(parsed.data as ProviderEntry),
+        ...(mcpServers && Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
         ...(environment && Object.keys(environment).length > 0 ? { environment } : {}),
         ...(Object.keys(harnessKeys).length > 0 ? { settings: harnessKeys } : {}),
       };
@@ -229,6 +232,11 @@ function resolveEnvironmentPaths(environment: Record<string, string | null>): Re
   return { ...environment, ...resolvePathEnvironment(written) };
 }
 
+/** The absolute path values of the servers' variables resolved through symbolic links. */
+function resolveMcpServerPaths(servers: McpServers | undefined): void {
+  for (const server of Object.values(servers ?? {})) if (server && server.env) server.env = resolvePathEnvironment(server.env);
+}
+
 /** Applies the run-facing path contract after defaults and home expansion have been parsed. */
 function normalizeRunPaths(config: ConveyorConfigData): ConveyorConfigData {
   for (const name of ["database", "logs", "workspaces", "artifacts"] as const) {
@@ -246,8 +254,13 @@ function normalizeRunPaths(config: ConveyorConfigData): ConveyorConfigData {
     agent.environment = resolveEnvironmentPaths(agent.environment);
     agent.instructions = resolveFilesystemPath(agent.instructions);
     agent.writableRoots = agent.writableRoots.map(resolveFilesystemPath);
-    for (const server of Object.values(agent.mcpServers)) server.env = resolvePathEnvironment(server.env);
   }
+  resolveMcpServerPaths(config.settings.mcpServers);
+  for (const repository of Object.values(config.repositories)) resolveMcpServerPaths(repository.settings.mcpServers);
+  for (const pipeline of Object.values(config.pipelines)) {
+    for (const stage of pipeline.stages) if (isNativeStage(stage)) resolveMcpServerPaths(stage.settings.mcpServers);
+  }
+  for (const agent of Object.values(config.agents)) resolveMcpServerPaths(agent.mcpServers);
   for (const check of Object.values(config.checks)) {
     if (check.script) check.script = resolveFilesystemPath(check.script);
   }
@@ -452,27 +465,7 @@ function harnessProfiles(plugins: readonly Plugin[]): Map<string, HarnessProfile
 function repositoryAgents(config: ConveyorConfigData, repository: ConveyorConfigData["repositories"][string]): Set<string> {
   const agents = new Set<string>();
   for (const stage of config.pipelines[repository.pipeline]?.stages ?? []) {
-    const overrides = repository.overrides?.stages[stage.id];
-    if (overrides?.skip) continue;
-    if (isNativeStage(stage)) {
-      for (const [entries, group] of [[stage.actions, overrides?.actions], [stage.exitGate, overrides?.exitGate]] as const) {
-        for (const entry of entries) {
-          if (entry.task !== "agent.run") continue;
-          // An entry is overridden by its instance id, which is its task when it names none (as the plan compiler does).
-          const settings = group?.[entry.id ?? entry.task]?.with ?? entry.with;
-          if (typeof settings?.agent === "string") agents.add(settings.agent);
-          if (Array.isArray(settings?.agents)) {
-            for (const agentName of settings.agents) if (typeof agentName === "string") agents.add(agentName);
-          }
-        }
-      }
-      continue;
-    }
-    if (stage.run.type === "agent") agents.add(stage.run.agent);
-    for (const check of [stage.enterCheck, stage.exitCheck]) {
-      const verifier = check ? config.checks[check]?.verifier : undefined;
-      if (verifier) agents.add(verifier);
-    }
+    for (const agent of stageAgents(config, repository, stage)) agents.add(agent);
   }
   return agents;
 }
@@ -933,6 +926,7 @@ export async function readConfiguration(target: string, options: LoadConfigOptio
     ["codexConfig", "move its keys into the agent's settings (same keys and values)"],
     ["harnessSettings", "move its keys into the agent's settings (same keys and values)"],
     ["env", "move it to the agent's settings.environment (same names and values)"],
+    ["mcpServers", "move it to the agent's settings.mcpServers (same names and values)"],
   ] as const) {
     const users = legacyAgents(key);
     if (users.length > 0) warnings.push(`agent ${key} is deprecated, used by ${users.join(", ")}: ${hint}`);
@@ -998,6 +992,8 @@ export async function loadConfig(
       warnings.push(`repositories.${id}.ci.junit is not configured: linked criterion tests are checked in source text but are not proven to have run or passed in CI`);
     }
   }
+  const serverErrors = mcpServerErrors(data);
+  if (serverErrors.length > 0) throw new ConfigError(formatErrors("configuration is invalid:", serverErrors, locate));
   const referenceErrors = crossReferenceErrors(data, options.plugins);
   if (referenceErrors.length > 0) {
     throw new ConfigError(formatErrors("configuration references are invalid:", referenceErrors, locate));
