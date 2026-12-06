@@ -42,19 +42,17 @@ const everywhere = (tag: (level: Level) => string): Levels =>
   merge(...LEVELS.map((level) => at(level, Object.fromEntries(KEYS.map((key) => [key, [entry(key, tag(level))]])))));
 
 describe("settings.writableRoots, toolchainPaths and httpsHosts", () => {
-  describe("AC-1.1: each key loads at each level and reaches its runs", () => {
+  test("AC-1.1: each key loads at each level and reaches its runs", async () => {
     for (const key of KEYS) {
       for (const level of LEVELS) {
-        test(`${key} at ${level}`, async () => {
-          const config = await load(at(level, { [key]: [entry(key, level)] }));
-          const resolved = resolveRunAccess(config, RUN);
-          for (const other of KEYS) expect(resolved[other]).toEqual(other === key ? [entry(key, level)] : []);
-        });
+        const config = await load(at(level, { [key]: [entry(key, level)] }));
+        const resolved = resolveRunAccess(config, RUN);
+        for (const other of KEYS) expect([key, level, other, resolved[other]]).toEqual([key, level, other, other === key ? [entry(key, level)] : []]);
       }
     }
   });
 
-  describe("AC-1.2: a value that is not a list of strings is rejected, naming the path", () => {
+  test("AC-1.2: a value that is not a list of strings is rejected, naming the path", async () => {
     const paths: Record<Level, (key: Key) => string> = {
       root: (key) => `settings.${key}`,
       repository: (key) => `repositories.repo.settings.${key}`,
@@ -65,13 +63,12 @@ describe("settings.writableRoots, toolchainPaths and httpsHosts", () => {
     for (const key of KEYS) {
       for (const level of LEVELS) {
         for (const value of ["x", [1]]) {
-          test(`${key} at ${level} = ${JSON.stringify(value)}`, async () => {
-            expect(await rejection(at(level, { [key]: value }))).toContain(paths[level](key));
-          });
+          expect([key, level, await rejection(at(level, { [key]: value })).then((message) => message.includes(paths[level](key)))]).toEqual([key, level, true]);
         }
       }
     }
   });
+
 
   test("AC-1.3: the checks of the deprecated names apply at the new places", async () => {
     expect(await rejection({ root: { writableRoots: ["cache/dir"] } })).toContain("absolute path or start with ~/");
