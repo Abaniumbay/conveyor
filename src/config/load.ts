@@ -16,8 +16,8 @@ import { ConfigError, safeYamlDiagnostic } from "./errors";
 import { materialiseImport, parseImportSpec, type ImportSpec, type ResolvedImport } from "./import";
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
 import { normalizeRoleDocuments } from "./roles";
-import { configSchema, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, type ConveyorConfigData, type McpServers, type ProviderEntry } from "./schema";
-import { mcpServerErrors, stageAgents } from "./mcp-servers";
+import { configSchema, fieldIssues, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, type ConveyorConfigData, type McpServers, type ProviderEntry } from "./schema";
+import { mcpServerErrors, mcpServersWithheld, stageAgents } from "./mcp-servers";
 import type { HarnessProfile } from "../harness/types";
 import type { HarnessPlugin, Plugin } from "../core/plugins";
 
@@ -103,7 +103,7 @@ function completeProviders(data: ConveyorConfigData, plugins: readonly Plugin[])
       }
       const levelSettings = harnessLevelSettingsSchema.safeParse(settings ?? {});
       if (!levelSettings.success) {
-        errors.push(...levelSettings.error.issues.map((issue) => ({ path: [key, name, "settings", ...issue.path.map(String)], message: `: ${issue.message}` })));
+        errors.push(...fieldIssues(levelSettings.error.issues).map((issue) => ({ path: [key, name, "settings", ...issue.path.map(String)], message: `: ${issue.message}` })));
         continue;
       }
       const { environment, mcpServers, ...harnessKeys } = levelSettings.data;
@@ -436,7 +436,7 @@ function formatErrors(heading: string, errors: readonly LocatedError[], locate: 
 }
 
 function zodErrors(issues: readonly ZodIssue[]): LocatedError[] {
-  return issues.map((issue) => ({ path: issue.path.map(String), message: `: ${issue.message}` }));
+  return fieldIssues(issues).map((issue) => ({ path: issue.path.map(String), message: `: ${issue.message}` }));
 }
 
 /** Refuses toolchain paths that would expose the service's own state, before any agent starts. */
@@ -994,6 +994,9 @@ export async function loadConfig(
   }
   const serverErrors = mcpServerErrors(data);
   if (serverErrors.length > 0) throw new ConfigError(formatErrors("configuration is invalid:", serverErrors, locate));
+  for (const { agent, server } of mcpServersWithheld(data)) {
+    warnings.push(`server ${server} is withheld from read-only agent ${agent}: it has no readOnlyTools, so it is not started for that agent`);
+  }
   const referenceErrors = crossReferenceErrors(data, options.plugins);
   if (referenceErrors.length > 0) {
     throw new ConfigError(formatErrors("configuration references are invalid:", referenceErrors, locate));

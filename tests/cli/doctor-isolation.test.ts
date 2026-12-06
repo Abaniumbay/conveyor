@@ -155,4 +155,15 @@ describe("MCP server doctor checks of a loaded configuration", () => {
     expect(probed).toEqual(["serena"]);
     expect(checks.map((check) => check.name)).toEqual(["mcp darya/serena"]);
   });
+
+  test("AC-4.4: a read-only agent is probed only with the servers it would start, limited to readOnlyTools", async () => {
+    const config = await load({
+      root: { serena: { command: "serena", readOnlyTools: ["find_symbol"] }, writes: { command: "w", enabledTools: ["edit"] } },
+      agents: { darya: { access: "read-only" } },
+    });
+    let probed: Record<string, unknown> | undefined;
+    const checks = await mcpServerChecks(config, async (servers) => { probed = servers; return []; }, config);
+    expect(probed).toEqual({ serena: { command: "serena", args: [], env: {}, enabledTools: ["find_symbol"] } });
+    expect(checks.map((check) => check.name)).toEqual(["mcp darya/serena"]);
+  });
 });
