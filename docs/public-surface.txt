@@ -144,6 +144,7 @@ config agents.<name>.network
 config agents.<name>.runner
 config agents.<name>.settings
 config agents.<name>.settings.environment
+config agents.<name>.settings.httpsHosts
 config agents.<name>.settings.mcpServers
 config agents.<name>.settings.mcpServers.<name>.args
 config agents.<name>.settings.mcpServers.<name>.command
@@ -152,6 +153,8 @@ config agents.<name>.settings.mcpServers.<name>.env
 config agents.<name>.settings.mcpServers.<name>.gitExclude
 config agents.<name>.settings.mcpServers.<name>.readOnlyTools
 config agents.<name>.settings.mcpServers.<name>.startupTimeoutSec
+config agents.<name>.settings.toolchainPaths
+config agents.<name>.settings.writableRoots
 config agents.<name>.shell
 config agents.<name>.tasks
 config agents.<name>.title
@@ -242,6 +245,7 @@ config repositories.<name>.refinement.require.section
 config repositories.<name>.refinement.require.type
 config repositories.<name>.settings
 config repositories.<name>.settings.environment
+config repositories.<name>.settings.httpsHosts
 config repositories.<name>.settings.mcpServers
 config repositories.<name>.settings.mcpServers.<name>.args
 config repositories.<name>.settings.mcpServers.<name>.command
@@ -250,6 +254,8 @@ config repositories.<name>.settings.mcpServers.<name>.env
 config repositories.<name>.settings.mcpServers.<name>.gitExclude
 config repositories.<name>.settings.mcpServers.<name>.readOnlyTools
 config repositories.<name>.settings.mcpServers.<name>.startupTimeoutSec
+config repositories.<name>.settings.toolchainPaths
+config repositories.<name>.settings.writableRoots
 config repositories.<name>.source
 config repositories.<name>.systemLabels
 config runners
@@ -290,6 +296,7 @@ config settings.githubCache.permission
 config settings.githubCache.runningChecks
 config settings.history
 config settings.history.contextSummaryBytes
+config settings.httpsHosts
 config settings.interruptGrace
 config settings.labelPrefix
 config settings.logging
@@ -322,7 +329,9 @@ config settings.taskDefaults
 config settings.taskDefaults.wait
 config settings.taskDefaults.wait.poll
 config settings.taskDefaults.wait.timeout
+config settings.toolchainPaths
 config settings.workspaces
+config settings.writableRoots
 config sources
 config sources.<name>.autoConfigureWebhook
 config sources.<name>.type
@@ -363,6 +372,7 @@ config stages[].name
 config stages[].retries
 config stages[].settings
 config stages[].settings.environment
+config stages[].settings.httpsHosts
 config stages[].settings.mcpServers
 config stages[].settings.mcpServers.<name>.args
 config stages[].settings.mcpServers.<name>.command
@@ -371,6 +381,8 @@ config stages[].settings.mcpServers.<name>.env
 config stages[].settings.mcpServers.<name>.gitExclude
 config stages[].settings.mcpServers.<name>.readOnlyTools
 config stages[].settings.mcpServers.<name>.startupTimeoutSec
+config stages[].settings.toolchainPaths
+config stages[].settings.writableRoots
 config web
 config web.listen
 config web.publicUrl

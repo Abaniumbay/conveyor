@@ -1,0 +1,70 @@
+import { isHarnessRunner, isNativeStage, type ConveyorConfigData } from "./schema";
+
+/** The three lists of `settings` a level may carry; each is absent when the level lists nothing. */
+interface AccessLists {
+  writableRoots?: readonly string[] | undefined;
+  toolchainPaths?: readonly string[] | undefined;
+  httpsHosts?: readonly string[] | undefined;
+}
+
+/** What the resolver reads of a configuration: every level may be absent. */
+export interface RunAccessLevels {
+  settings?: AccessLists | undefined;
+  repositories?: Record<
+    string,
+    {
+      pipeline?: string | undefined;
+      settings?: AccessLists | undefined;
+      /** Deprecated: `agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`. */
+      agentToolchainPaths?: { paths?: readonly string[] | undefined } | undefined;
+      /** Deprecated: `agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. */
+      agentEgress?: { httpsHosts?: readonly string[] | undefined } | undefined;
+    }
+  > | undefined;
+  pipelines?: Record<string, { stages?: ConveyorConfigData["pipelines"][string]["stages"] | undefined }> | undefined;
+  runners?: ConveyorConfigData["runners"] | undefined;
+  /** An agent's `writableRoots` holds the deprecated key and `settings.writableRoots` together. */
+  agents?: Record<string, ({ runner?: string | undefined } & AccessLists) | undefined> | undefined;
+}
+
+/** What a run may write, the toolchain directories it sees and the hosts it may reach on 443, as configured. */
+export interface RunAccess {
+  writableRoots: string[];
+  toolchainPaths: string[];
+  httpsHosts: string[];
+}
+
+type At = { repositoryId?: string | undefined; stageId?: string | undefined; agentId: string };
+
+/** The levels of a run, most general first: root, repository, stage, harness, agent. */
+function accessLayers(config: RunAccessLevels, at: At): AccessLists[] {
+  const layers: AccessLists[] = [config.settings ?? {}];
+  const repository = at.repositoryId === undefined ? undefined : config.repositories?.[at.repositoryId];
+  if (repository) {
+    layers.push({
+      writableRoots: repository.settings?.writableRoots,
+      toolchainPaths: [...(repository.agentToolchainPaths?.paths ?? []), ...(repository.settings?.toolchainPaths ?? [])],
+      httpsHosts: [...(repository.agentEgress?.httpsHosts ?? []), ...(repository.settings?.httpsHosts ?? [])],
+    });
+    const stages = config.pipelines?.[repository.pipeline ?? ""]?.stages ?? [];
+    const stage = at.stageId === undefined ? undefined : stages.find((candidate) => candidate.id === at.stageId);
+    if (stage && isNativeStage(stage)) layers.push(stage.settings);
+  }
+  const agent = config.agents?.[at.agentId];
+  const runnerId = agent?.runner;
+  const runner = runnerId === undefined ? undefined : config.runners?.[runnerId];
+  if (runner && isHarnessRunner(runner)) layers.push(runner);
+  if (agent) layers.push(agent);
+  return layers;
+}
+
+/**
+ * The lists a run of the agent gets: the union of its root, repository, stage, harness and agent levels
+ * in that order, each entry once at its first position. A level never removes an entry. The
+ * deprecated names are read as the `settings` key they stand for, at their own level.
+ */
+export function resolveRunAccess(config: RunAccessLevels, at: At): RunAccess {
+  const layers = accessLayers(config, at);
+  const union = (key: keyof AccessLists) => [...new Set(layers.flatMap((layer) => layer[key] ?? []))];
+  return { writableRoots: union("writableRoots"), toolchainPaths: union("toolchainPaths"), httpsHosts: union("httpsHosts") };
+}

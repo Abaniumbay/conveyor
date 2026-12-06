@@ -14,6 +14,7 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { resolveRunAccess } from "../config/run-access";
 import { resolveMcpServers, type ResolvedMcpServer } from "../config/mcp-servers";
 import { agentRunVariables, commandVariables } from "../config/run-environment";
 import { isHarnessRunner } from "../config/schema";
@@ -283,6 +284,7 @@ async function runAgent(
   const started = performance.now();
   const runVariables = agentRunVariables(deps.config, { runId, repositoryId: deps.repository.id, itemId: String(issue.id), stageId, agentId });
   const mcpServers = resolveMcpServers(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
+  const access = resolveRunAccess(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   try {
     const lease = await deps.mcp.create({
       runId,
@@ -304,9 +306,9 @@ async function runAgent(
           workspace: workspace.path,
           env: commandVariables(runVariables),
           readOnly: agent.workspaceAccess === "read-only",
-          writableRoots: (await agentAccess(agent, workspace.path)).writableRoots,
-          toolchainPaths: toolchainFor(deps).toolchainPaths,
-          egress: egressFor(deps, runner, harness?.profile.relayAlways).egress,
+          writableRoots: (await agentAccess(agent, workspace.path, access.writableRoots)).writableRoots,
+          toolchainPaths: toolchainFor(deps, access.toolchainPaths).toolchainPaths,
+          egress: egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways).egress,
         },
       });
       const resume = answered !== null && harness.capabilities.sessionResume && answered.sessionId !== null;
@@ -319,11 +321,11 @@ async function runAgent(
         ...(agent.effort ? { effort: agent.effort } : {}),
         ...runSettings(harness.profile, runner, agent, runVariables.env),
         programVariables: runVariables.programVariables,
-        ...egressFor(deps, runner, harness?.profile.relayAlways),
-        ...(await agentAccess(agent, workspace.path)),
+        ...egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways),
+        ...(await agentAccess(agent, workspace.path, access.writableRoots)),
         temporaryDirectory: workspaceScratchPath(workspace.path),
         ...await agentExtensions(agent, mcpServers, workspace.path),
-        ...toolchainFor(deps),
+        ...toolchainFor(deps, access.toolchainPaths),
         mcp: lease.configuration,
         interruptGraceMs: deps.config.settings.interruptGraceMs,
         ...(deps.signal ? { signal: deps.signal } : {}),
@@ -485,13 +487,14 @@ export const agentGroup = defineGroup<AgentTaskDeps>("agent", [
  * roots (package caches) that exist on this machine.
  */
 async function agentAccess(
-  agent: { workspaceAccess: string; network?: boolean; writableRoots?: string[] },
+  agent: { workspaceAccess: string; network?: boolean },
   workspace: string,
+  configuredRoots: readonly string[],
 ): Promise<{ network?: true; writableRoots?: string[] }> {
   // Read-only agents never receive configured writable roots, so those paths cannot reopen
   // host /tmp writes. Validate roots only when they will be handed to a write-capable runner.
-  if (agent.workspaceAccess !== "read-only") assertNoHostTmpWritableRoots(agent.writableRoots);
-  const roots = agent.workspaceAccess === "read-only" ? [] : [...await worktreeGitPaths(workspace), workspaceScratchPath(workspace), ...(agent.writableRoots ?? [])];
+  if (agent.workspaceAccess !== "read-only") assertNoHostTmpWritableRoots([...configuredRoots]);
+  const roots = agent.workspaceAccess === "read-only" ? [] : [...await worktreeGitPaths(workspace), workspaceScratchPath(workspace), ...configuredRoots];
   const writableRoots = [...new Set(roots)].filter((root) => existsSync(root)).map(resolveFilesystemPath);
   return { ...(agent.network ? { network: true as const } : {}), ...(writableRoots.length > 0 ? { writableRoots } : {}) };
 }
@@ -572,13 +575,12 @@ function runSettings(
  * The repository's declared toolchain directories with symbolic links resolved, refused when one
  * would expose the service's own state. Re-checked per run: a link can change after configuration loads.
  */
-function toolchainFor(deps: Deps): { toolchainPaths?: string[] } {
-  const declared = deps.config.repositories?.[deps.repository.id]?.agentToolchainPaths?.paths ?? [];
+function toolchainFor(deps: Deps, declared: readonly string[]): { toolchainPaths?: string[] } {
   if (declared.length === 0) return {};
   return { toolchainPaths: resolveToolchainPaths(declared, protectedServiceLocations({ ...deps.config, root: deps.config.root })) };
 }
 
-function egressFor(deps: Deps, runner: { controlPlaneHosts?: string[] | undefined }, sandboxed = false) {
+function egressFor(deps: Deps, runner: { controlPlaneHosts?: string[] | undefined; resolvedHttpsHosts?: readonly string[] | undefined }, sandboxed = false) {
   const egress = agentEgressFor(deps.config, deps.repository.id, { ...runner, sandboxed });
   return egress ? { egress } : {};
 }

@@ -515,7 +515,13 @@ Every level of the configuration may hold a `settings` block with the same keys 
 | Agent | `agents.<id>.settings` | That agent and its commands. |
 | Script step | `with: { settings: { environment } }` on a `script.run` step | That script. |
 
-The same levels take `settings.mcpServers` (root, repository, stage, harness entry and agent; not a script step), merged in that order: see [MCP servers](#mcp-servers).
+The same levels take `settings.mcpServers` (root, repository, stage, harness entry and agent; not a script step), merged in that order: see [MCP servers](#mcp-servers). They also take the lists `settings.writableRoots`, `settings.toolchainPaths` and `settings.httpsHosts`: see [Access lists](#access-lists).
+
+### Access lists
+
+`settings.writableRoots` (directories a workspace-write agent may write: absolute or `~/` paths), `settings.toolchainPaths` (read-only SDK and toolchain directories: absolute paths, outside Conveyor's own state) and `settings.httpsHosts` (hosts the run's commands may reach on 443 under a repository's `agentEgress`: fully qualified DNS names) are lists of strings at the root, in a repository, a native stage, a harness entry and an agent. A run gets the union of its levels in the order root, repository, stage, harness, agent, each entry once at its first position; a level never removes an entry. Each entry is checked like the deprecated name it replaces.
+
+Deprecated names, still read (with a warning when the configuration loads) as the `settings` key at their own level: `agents.<id>.writableRoots` is that agent's `settings.writableRoots`; `repositories.<id>.agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`; `repositories.<id>.agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. `agentEgress` itself (turning egress on, `allowLoopbackMcp`, `localServices`) stays a repository key.
 
 `settings.environment` is a map from variable name to value. A value is used as written (`~/` expands to the service account's home, `!secret` is resolved, numbers and booleans become text); an empty value takes the service's own value of that variable when the run starts, and a variable the service does not have is not set. An agent run starts from the levels in this order, the last definition of a name winning: root, repository, stage, harness, agent.
 
@@ -652,9 +658,9 @@ agents:
     instructions: ./instructions/implementer.md
     access: workspace-write
     network: true                     # web search, and network for installs and builds
-    writableRoots: [~/.bun/install/cache, ~/.npm]   # package caches; missing ones are skipped
     shell: true                       # false removes Bash from a Claude Code agent (Codex needs it)
     settings:
+      writableRoots: [~/.bun/install/cache, ~/.npm]   # package caches; missing ones are skipped
       environment: { npm_config_cache: ~/.npm, BUN_INSTALL_CACHE_DIR: ~/.bun/install/cache }   # point tools at them
       model_auto_compact_token_limit: 80000   # a key of the harness itself (Codex: -c key=value)
       mcpServers:                     # tools beside Conveyor's own, e.g. a code index
@@ -924,7 +930,7 @@ An agent is a named entry under `agents`. Keys outside its `settings` say what i
 | `access` | `workspace-write` (default), `read-only`, or `confined` (the Operator's). |
 | `network` | `true` turns on live web search, and for a `workspace-write` agent gives its commands the network. |
 | `shell` | Default `true`. `false` withholds the shell (Claude Code and pi only). |
-| `writableRoots` | Directories outside the worktree the agent may write, typically package caches (absolute or `~/` paths; missing ones are skipped). |
+| `writableRoots` | Deprecated name of `settings.writableRoots`: directories outside the worktree the agent may write, typically package caches (absolute or `~/` paths; missing ones are skipped). |
 | `mcpServers` | Deprecated name of `settings.mcpServers`; setting both is an error (see [MCP servers](#mcp-servers)). |
 | `settings` | `environment`, `mcpServers` and the harness's own keys (see [Agent settings](#agent-settings)). |
 | `tasks` | The exact grant of Conveyor's tools, as camelCase task names; default every grantable tool. |

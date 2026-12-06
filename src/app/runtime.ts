@@ -16,6 +16,7 @@ import type { StoredIssue } from "../db/store";
 import type { ToolNameGuidance } from "../mcp/guidance";
 import { verifierToolGrant } from "../mcp/tools";
 import type { EgressInput } from "../isolation/run-network";
+import { resolveRunAccess } from "../config/run-access";
 import { agentEgressFor } from "../isolation/agent-egress";
 import type { CheckRunInput, CheckRunResult, Harness, HarnessMcpConfiguration, HarnessRunInput } from "../harness/types";
 import { runJsonProcess, runProcess } from "../runner/json-process";
@@ -169,8 +170,9 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
     return { harness, check: harness.check.bind(harness) };
   }
 
-  private egressInput(runner: { controlPlaneHosts?: string[] | undefined }, sandboxed = false): { egress?: EgressInput } {
-    const egress = agentEgressFor(this.config, this.context.repository.id, { ...runner, sandboxed });
+  private egressInput(runner: { controlPlaneHosts?: string[] | undefined }, agentId: string, stageId: string, sandboxed = false): { egress?: EgressInput } {
+    const { httpsHosts } = resolveRunAccess(this.config, { repositoryId: this.context.repository.id, stageId, agentId });
+    const egress = agentEgressFor(this.config, this.context.repository.id, { ...runner, resolvedHttpsHosts: httpsHosts, sandboxed });
     return egress ? { egress } : {};
   }
 
@@ -315,7 +317,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
               agent.workspaceAccess === "read-only" ? "read-only" : runner.sandbox ?? "read-only",
             automaticApprovals: runner.automaticApprovals ?? false,
             mcp: lease.configuration,
-            ...this.egressInput(runner, harness.profile.relayAlways),
+            ...this.egressInput(runner, stage.run.agent, stage.id, harness.profile.relayAlways),
             interruptGraceMs: this.config.settings.interruptGraceMs,
             ...(this.signal ? { signal: this.signal } : {}),
             onEvent: (event) => {
@@ -450,7 +452,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
         automaticApprovals: false,
         mcp: lease.configuration,
         ...agentRunVariables(this.config, { runId, repositoryId: this.context.repository.id, itemId: String(issue.id), stageId: context.stageId, agentId: definition.verifier }),
-        ...this.egressInput(runner, harness.profile.relayAlways),
+        ...this.egressInput(runner, definition.verifier, context.stageId, harness.profile.relayAlways),
         interruptGraceMs: this.config.settings.interruptGraceMs,
         ...(this.signal ? { signal: this.signal } : {}),
         onEvent: (event) => {

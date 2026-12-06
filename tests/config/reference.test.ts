@@ -205,7 +205,7 @@ describe("reference configuration", () => {
     const config = await loadReference();
     for (const repository of Object.values(config.repositories)) {
       expect(repository.agentEgress?.allowLoopbackMcp).toBe(true);
-      expect(repository.agentEgress?.httpsHosts.length).toBeGreaterThan(0);
+      expect(repository.settings.httpsHosts?.length).toBeGreaterThan(0);
     }
   });
 

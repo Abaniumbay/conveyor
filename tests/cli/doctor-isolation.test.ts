@@ -6,6 +6,7 @@ import path from "node:path";
 import { mcpServerChecks, configuredAgentSandboxChecks, type DoctorCommand } from "../../src/cli/commands/doctor";
 import type { RunnerConfig } from "../../src/config/schema";
 import { load } from "../config/mcp-servers-fixture";
+import { load as loadAccess } from "../config/run-access-fixture";
 
 interface IsolationConfig {
   agents: Record<string, { runner: string }>;
@@ -133,6 +134,33 @@ describe("MCP server doctor checks", () => {
       expect(seen).toMatchObject({ readOnly: true, env: { A: "b" }, writableRoots: [], toolchainPaths: [await realpath(tools)], egress: { httpsHosts: ["example.com"], controlPlaneHosts: ["api.example"] } });
     } finally {
       await rm(tools, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("doctor probes of a loaded configuration's run access lists", () => {
+  test("AC-9.3: the deprecated names and the settings keys give the probe the same roots, toolchain directories and hosts", async () => {
+    const tools = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-tools-"));
+    const cache = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-cache-"));
+    try {
+      const serena = { mcpServers: { serena: { command: "serena" } } };
+      const deprecated = await loadAccess({
+        repositories: { repo: { extra: { agentToolchainPaths: { paths: [tools] }, agentEgress: { httpsHosts: ["example.com"] } } } },
+        agents: { darya: { extra: { writableRoots: [cache] }, settings: serena } },
+      });
+      const current = await loadAccess({
+        repositories: { repo: { settings: { toolchainPaths: [tools], httpsHosts: ["example.com"] }, extra: { agentEgress: {} } } },
+        agents: { darya: { settings: { ...serena, writableRoots: [cache] } } },
+      });
+      const seen: Array<Record<string, unknown>> = [];
+      for (const config of [deprecated, current]) {
+        await mcpServerChecks(config, async (_servers, options) => { seen.push(options as never); return []; }, config);
+      }
+      expect(seen[0]).toMatchObject({ writableRoots: [await realpath(cache)], toolchainPaths: [await realpath(tools)], egress: { httpsHosts: ["example.com"] } });
+      expect(seen[1]).toMatchObject({ writableRoots: seen[0]!.writableRoots, toolchainPaths: seen[0]!.toolchainPaths, egress: { httpsHosts: ["example.com"] } });
+    } finally {
+      await rm(tools, { recursive: true, force: true });
+      await rm(cache, { recursive: true, force: true });
     }
   });
 });
