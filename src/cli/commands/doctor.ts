@@ -16,6 +16,7 @@ import { isHarnessRunner, type McpServers, type RunnerConfig } from "../../confi
 import type { HarnessPlugin } from "../../core/plugins";
 import { resolveMcpServers, type McpLevels, type ResolvedMcpServer } from "../../config/mcp-servers";
 import { probeAgentMcpServers } from "../../isolation/mcp-probe";
+import { resolveRunAccess } from "../../config/run-access";
 import { agentEgressFor } from "../../isolation/agent-egress";
 import { protectedServiceLocations, resolveToolchainPaths } from "../../isolation/toolchain-paths";
 import { resolveFilesystemPath } from "../../core/paths";
@@ -143,10 +144,6 @@ export async function mcpServerChecks(
   // An agent is not tied to one repository, so it is probed with what every repository grants:
   // the union of their toolchain directories, and the egress policy only when all of them confine agents.
   const repositories = Object.entries(full?.repositories ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  const declared = [...new Set(repositories.flatMap(([, repository]) => repository.agentToolchainPaths?.paths ?? []))];
-  const toolchainPaths = full && declared.length > 0
-    ? resolveToolchainPaths(declared, protectedServiceLocations({ ...full, root: full.root }))
-    : undefined;
   const confined = repositories.length > 0 && repositories.every(([, repository]) => repository.agentEgress);
   const workspace = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-workspace-"));
   try {
@@ -154,9 +151,20 @@ export async function mcpServerChecks(
       const servers = agentMcpServers(full ?? config, agent);
       if (Object.keys(servers).length === 0) continue;
       const readOnly = definition.workspaceAccess === "read-only";
-      const writableRoots = readOnly ? [] : [...new Set(definition.writableRoots ?? [])].filter((root) => existsSync(root)).map(resolveFilesystemPath);
+      const places = repositories.length > 0 ? repositories.map(([repositoryId]) => ({ repositoryId })) : [{}];
+      // A stage's own lists reach its runs, so the probe context includes every stage of every repository.
+      const accessPlaces = places.flatMap((place) => [
+        place,
+        ...("repositoryId" in place ? (full?.pipelines?.[full.repositories?.[place.repositoryId]?.pipeline ?? ""]?.stages ?? []).map((stage) => ({ ...place, stageId: stage.id })) : []),
+      ]);
+      const access = accessPlaces.map((place) => resolveRunAccess(full ?? config, { ...place, agentId: agent }));
+      const writableRoots = readOnly ? [] : [...new Set(access.flatMap((one) => one.writableRoots))].filter((root) => existsSync(root)).map(resolveFilesystemPath);
+      const declared = [...new Set(access.flatMap((one) => one.toolchainPaths))];
+      const toolchainPaths = full && declared.length > 0
+        ? resolveToolchainPaths(declared, protectedServiceLocations({ ...full, root: full.root }))
+        : undefined;
       const runner = full?.runners[definition.runner ?? ""];
-      const egress = confined && full ? agentEgressFor(full, repositories[0]![0], { controlPlaneHosts: runner && "controlPlaneHosts" in runner ? runner.controlPlaneHosts : undefined }) : undefined;
+      const egress = confined && full ? agentEgressFor(full, repositories[0]![0], { resolvedHttpsHosts: [...new Set(access.filter((_, index) => (accessPlaces[index] as { repositoryId?: string }).repositoryId === repositories[0]![0]).flatMap((one) => one.httpsHosts))], controlPlaneHosts: runner && "controlPlaneHosts" in runner ? runner.controlPlaneHosts : undefined }) : undefined;
       const failures = new Map((await probe(servers, {
         // What the agent's commands get, without a repository: the root's and its own settings.environment.
         workspace, env: resolveRunEnvironment([{ values: full?.settings.environment ?? DEFAULT_RUN_ENVIRONMENT }, { values: definition.environment ?? {} }]).variables, writableRoots, readOnly,

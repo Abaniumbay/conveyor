@@ -27,7 +27,7 @@ function isDockerSocket(socket: string): boolean {
 export function agentEgressFor(
   config: ConveyorConfig,
   repositoryId: string,
-  runner: { controlPlaneHosts?: string[] | undefined; relay?: CredentialRelayPolicy | undefined; sandboxed?: boolean | undefined },
+  runner: { controlPlaneHosts?: string[] | undefined; /** The run's resolved hosts; absent: the repository's own. */ resolvedHttpsHosts?: readonly string[] | undefined; relay?: CredentialRelayPolicy | undefined; sandboxed?: boolean | undefined },
 ): EgressInput | undefined {
   const egress = config.repositories?.[repositoryId]?.agentEgress;
   if (!egress) {
@@ -62,7 +62,7 @@ export function agentEgressFor(
   }
   const localServiceEnvironment = Object.assign({}, ...services.map((service) => service.environment));
   return {
-    httpsHosts: egress.httpsHosts,
+    httpsHosts: runner.resolvedHttpsHosts ?? egress.httpsHosts,
     controlPlaneHosts: runner.controlPlaneHosts,
     ...(runner.relay ? { relay: runner.relay } : {}),
     ...(localServices.length > 0 ? { localServices, localServiceEnvironment } : {}),

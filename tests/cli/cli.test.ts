@@ -222,6 +222,59 @@ describe("conveyor config", () => {
     expect(result.err).toContain("- repositories/broken.yaml: ");
   });
 
+  describe("run access lists", () => {
+    const DEPRECATED = ["agent writableRoots is deprecated", "agentToolchainPaths.paths is deprecated", "agentEgress.httpsHosts is deprecated"];
+
+    /** The packaged agents with `agent` added to Kaveh's own keys; `repository` and `root` are the lists written elsewhere. */
+    async function withLists(lists: { repository: string; agent: string; root?: string }): Promise<string> {
+      const home = await initialisedHome();
+      const entrypoint = path.join(home, "config/conveyor.yaml");
+      const text = await readFile(entrypoint, "utf8");
+      const agents = (await readFile(path.join(EXAMPLES, "agents.yaml"), "utf8"))
+        .replaceAll("./instructions/", `${EXAMPLES}/instructions/`)
+        .replace("\nkaveh:\n", `\nkaveh:\n  ${lists.agent}\n`);
+      await writeFile(path.join(home, "config/agents.yaml"), agents);
+      await writeFile(entrypoint, text
+        .replace("agents: !include builtin:agents.yaml", "agents: !include agents.yaml")
+        .replace("settings:\n", `settings:\n${lists.root ?? ""}`));
+      await writeFile(path.join(home, "config/repositories/app.yaml"), `items: github
+code: github
+ci: { mode: disabled }
+address: owner/my-app
+folder: /tmp/my-app
+${lists.repository}`);
+      return home;
+    }
+
+    test("AC-9.2: config check accepts the deprecated names and reports their warnings", async () => {
+      const home = await withLists({
+        agent: "writableRoots: [/opt/cache]",
+        repository: "agentToolchainPaths: { paths: [/opt/sdk] }\nagentEgress: { httpsHosts: [registry.example.com] }\n",
+      });
+      const plain = await cli("config", "check", "--home", home);
+      expect(plain.code).toBe(0);
+      for (const warning of DEPRECATED) expect(plain.err).toContain(warning);
+      const json = await cli("config", "check", "--json", "--home", home);
+      expect(json.code).toBe(0);
+      const report = JSON.parse(json.out) as { valid: boolean; warnings: string[] };
+      expect(report.valid).toBe(true);
+      for (const warning of DEPRECATED) expect(report.warnings.some((text) => text.includes(warning))).toBe(true);
+    });
+
+    test("AC-9.2: config check accepts the settings keys at the root, a repository and an agent, without warnings about them", async () => {
+      const home = await withLists({
+        agent: "",
+        repository: "settings: { toolchainPaths: [/opt/sdk], httpsHosts: [registry.example.com] }\n",
+        root: "  httpsHosts: [root.example.com]\n",
+      });
+      const result = await cli("config", "check", "--json", "--home", home);
+      expect(result.code).toBe(0);
+      const report = JSON.parse(result.out) as { valid: boolean; warnings: string[] };
+      expect(report.valid).toBe(true);
+      expect(report.warnings.filter((text) => DEPRECATED.some((warning) => text.includes(warning)))).toEqual([]);
+    });
+  });
+
   describe("settings.mcpServers", () => {
     async function withPartialServer(): Promise<string> {
       const home = await initialisedHome();

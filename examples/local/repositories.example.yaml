@@ -19,6 +19,7 @@ repositories:
       require: { type: true, fields: [Effort], section: true }
     agentEgress:
       allowLoopbackMcp: true
+    settings:
       httpsHosts: [registry.npmjs.org]
     overrides:
       stages:

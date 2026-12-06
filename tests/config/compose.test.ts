@@ -40,7 +40,8 @@ ci: { mode: disabled }
 address: owner/meal-planner
 folder: ${folder}
 pipeline: ${pipeline}
-agentEgress: { allowLoopbackMcp: true, httpsHosts: [registry.npmjs.org] }
+agentEgress: { allowLoopbackMcp: true }
+settings: { httpsHosts: [registry.npmjs.org] }
 overrides:
   stages:
     deploy:

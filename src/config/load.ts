@@ -106,12 +106,15 @@ function completeProviders(data: ConveyorConfigData, plugins: readonly Plugin[])
         errors.push(...fieldIssues(levelSettings.error.issues).map((issue) => ({ path: [key, name, "settings", ...issue.path.map(String)], message: `: ${issue.message}` })));
         continue;
       }
-      const { environment, mcpServers, ...harnessKeys } = levelSettings.data;
+      const { environment, mcpServers, writableRoots, toolchainPaths, httpsHosts, ...harnessKeys } = levelSettings.data;
       for (const server of Object.values(mcpServers ?? {})) if (server && server.env) server.env = resolvePathEnvironment(server.env);
       entries[name] = {
         ...(parsed.data as ProviderEntry),
         ...(mcpServers && Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
         ...(environment && Object.keys(environment).length > 0 ? { environment } : {}),
+        ...(writableRoots ? { writableRoots } : {}),
+        ...(toolchainPaths ? { toolchainPaths } : {}),
+        ...(httpsHosts ? { httpsHosts } : {}),
         ...(Object.keys(harnessKeys).length > 0 ? { settings: harnessKeys } : {}),
       };
     }
@@ -255,6 +258,13 @@ function normalizeRunPaths(config: ConveyorConfigData): ConveyorConfigData {
     agent.instructions = resolveFilesystemPath(agent.instructions);
     agent.writableRoots = agent.writableRoots.map(resolveFilesystemPath);
   }
+  const resolveRoots = (level: { writableRoots?: string[] | undefined }) => {
+    if (level.writableRoots) level.writableRoots = level.writableRoots.map(resolveFilesystemPath);
+  };
+  resolveRoots(config.settings);
+  for (const repository of Object.values(config.repositories)) resolveRoots(repository.settings);
+  for (const pipeline of Object.values(config.pipelines)) for (const stage of pipeline.stages) if (isNativeStage(stage)) resolveRoots(stage.settings);
+  for (const runner of Object.values(config.runners)) if (isHarnessRunner(runner)) resolveRoots(runner);
   resolveMcpServerPaths(config.settings.mcpServers);
   for (const repository of Object.values(config.repositories)) resolveMcpServerPaths(repository.settings.mcpServers);
   for (const pipeline of Object.values(config.pipelines)) {
@@ -443,13 +453,25 @@ function zodErrors(issues: readonly ZodIssue[]): LocatedError[] {
 function toolchainPathErrors(config: ConveyorConfigData, root: string, home: string | undefined): LocatedError[] {
   const protectedLocations = protectedServiceLocations({ settings: config.settings, repositories: config.repositories, runners: config.runners, root, home });
   const errors: LocatedError[] = [];
-  for (const [id, repository] of Object.entries(config.repositories)) {
+  const check = (paths: readonly string[] | undefined, at: string[]) => {
     try {
-      resolveToolchainPaths(repository.agentToolchainPaths?.paths ?? [], protectedLocations);
+      resolveToolchainPaths(paths ?? [], protectedLocations);
     } catch (error) {
-      errors.push({ path: ["repositories", id, "agentToolchainPaths"], message: ` ${error instanceof Error ? error.message : String(error)}` });
+      errors.push({ path: at, message: ` ${error instanceof Error ? error.message : String(error)}` });
     }
+  };
+  check(config.settings.toolchainPaths, ["settings", "toolchainPaths"]);
+  for (const [id, repository] of Object.entries(config.repositories)) {
+    check(repository.agentToolchainPaths?.paths, ["repositories", id, "agentToolchainPaths"]);
+    check(repository.settings.toolchainPaths, ["repositories", id, "settings", "toolchainPaths"]);
   }
+  for (const [id, pipeline] of Object.entries(config.pipelines)) {
+    pipeline.stages.forEach((stage, index) => {
+      if (isNativeStage(stage)) check(stage.settings.toolchainPaths, ["pipelines", id, "stages", String(index), "settings", "toolchainPaths"]);
+    });
+  }
+  for (const [id, runner] of Object.entries(config.runners)) if (isHarnessRunner(runner)) check(runner.toolchainPaths, ["runners", id, "settings", "toolchainPaths"]);
+  for (const [id, agent] of Object.entries(config.agents)) check(agent.toolchainPaths, ["agents", id, "settings", "toolchainPaths"]);
   return errors;
 }
 
@@ -927,9 +949,19 @@ export async function readConfiguration(target: string, options: LoadConfigOptio
     ["harnessSettings", "move its keys into the agent's settings (same keys and values)"],
     ["env", "move it to the agent's settings.environment (same names and values)"],
     ["mcpServers", "move it to the agent's settings.mcpServers (same names and values)"],
+    ["writableRoots", "move it to the agent's settings.writableRoots (same entries)"],
   ] as const) {
     const users = legacyAgents(key);
     if (users.length > 0) warnings.push(`agent ${key} is deprecated, used by ${users.join(", ")}: ${hint}`);
+  }
+  for (const [id, repository] of isObject(merged.repositories) ? Object.entries(merged.repositories) : []) {
+    if (!isObject(repository)) continue;
+    if (isObject(repository.agentToolchainPaths) && "paths" in repository.agentToolchainPaths) {
+      warnings.push(`repositories.${id}.agentToolchainPaths.paths is deprecated: move it to the repository's settings.toolchainPaths (same entries)`);
+    }
+    if (isObject(repository.agentEgress) && "httpsHosts" in repository.agentEgress) {
+      warnings.push(`repositories.${id}.agentEgress.httpsHosts is deprecated: move it to the repository's settings.httpsHosts (same hosts; the rest of agentEgress stays)`);
+    }
   }
   const harnessEntries = isObject(merged.harnesses) ? merged.harnesses : isObject(merged.runners) ? merged.runners : {};
   for (const [name, entry] of Object.entries(harnessEntries)) {

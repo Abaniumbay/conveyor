@@ -146,9 +146,27 @@ export const mcpServersSchema = z.record(z.string(), mcpServerEntrySchema).super
 });
 export type McpServers = z.infer<typeof mcpServersSchema>;
 
+/**
+ * The lists every level of `settings` may carry (root, repository, native stage, harness entry, agent):
+ * what a run may write, the read-only toolchain directories it sees, and the hosts it may reach on 443.
+ * Each level adds to the levels above; the entries are checked like the deprecated names they replace.
+ */
+const accessSettingsShape = {
+  writableRoots: z.array(homePathSchema).optional(),
+  toolchainPaths: z.array(z.string().min(1).refine((value) => path.isAbsolute(value), "must be an absolute path")).optional(),
+  httpsHosts: z
+    .array(z.string())
+    .optional()
+    .superRefine((hosts, context) => {
+      for (const issue of validateHttpsHosts(hosts ?? [])) {
+        context.addIssue({ code: "custom", message: issue.message.replace("agentEgress.httpsHosts", "httpsHosts") });
+      }
+    }),
+};
+
 /** A `settings` block below the root: repositories and native stages. */
 const levelSettingsSchema = z
-  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional() })
+  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), ...accessSettingsShape })
   .strict()
   .prefault({});
 
@@ -158,6 +176,7 @@ const settingsSchema = z
     environment: environmentSettingsSchema.default(() => ({ ...DEFAULT_RUN_ENVIRONMENT })),
     /** The MCP servers every run starts; the repository, stage, harness and agent change or remove them. */
     mcpServers: mcpServersSchema.optional(),
+    ...accessSettingsShape,
     runners: z.number().int().positive().default(1),
     database: absolutePathSchema,
     logs: absolutePathSchema,
@@ -352,6 +371,10 @@ export type HarnessRunnerConfig = {
   environment?: EnvironmentSettings;
   /** The harness entry's `settings.mcpServers`: they change or remove the servers of the runs on it. */
   mcpServers?: McpServers;
+  /** The harness entry's `settings.writableRoots`, `settings.toolchainPaths` and `settings.httpsHosts`. */
+  writableRoots?: string[];
+  toolchainPaths?: string[];
+  httpsHosts?: string[];
   /** The harness entry's own keys of `settings`: the defaults of its agents' harness settings. */
   settings?: HarnessSettings;
 };
@@ -395,7 +418,7 @@ export type HarnessSettings = z.infer<typeof harnessSettingsSchema>;
  * (validated when the configuration loads with the plugins).
  */
 export const harnessLevelSettingsSchema = z
-  .object({ environment: environmentSettingsSchema.optional(), mcpServers: mcpServersSchema.optional() })
+  .object({ environment: environmentSettingsSchema.optional(), mcpServers: mcpServersSchema.optional(), ...accessSettingsShape })
   .catchall(z.union([z.string(), z.number(), z.boolean()]));
 const agentSchema = z
   .object({
@@ -435,7 +458,7 @@ const agentSchema = z
     if (agent.harnessSettings && agent.codexConfig) {
       context.addIssue({ code: "custom", path: ["codexConfig"], message: 'is the deprecated name of harnessSettings: set only "harnessSettings"' });
     }
-    const { environment, mcpServers: _mcpServers, ...harnessKeys } = agent.settings ?? {};
+    const { environment, mcpServers: _mcpServers, writableRoots: _roots, toolchainPaths: _toolchain, httpsHosts: _hosts, ...harnessKeys } = agent.settings ?? {};
     if (agent.env && environment) {
       context.addIssue({ code: "custom", path: ["env"], message: 'is the deprecated name of settings.environment: set only "settings.environment"' });
     }
@@ -475,9 +498,13 @@ const agentSchema = z
     });
   })
   .transform(({ tasks, tools, harnessSettings, codexConfig, env, settings, mcpServers: legacyMcpServers, ...agent }) => {
-    const { environment, mcpServers, ...harnessKeys } = settings ?? {};
+    const { environment, mcpServers, writableRoots: settingsRoots, toolchainPaths, httpsHosts, ...harnessKeys } = settings ?? {};
     return {
       ...agent,
+      // The deprecated `writableRoots` and `settings.writableRoots` are one list: the agent level.
+      writableRoots: [...agent.writableRoots, ...(settingsRoots ?? [])],
+      toolchainPaths: toolchainPaths ?? [],
+      httpsHosts: httpsHosts ?? [],
       mcpServers: mcpServers ?? legacyMcpServers ?? {},
       environment: environment ?? env ?? {},
       harnessSettings: harnessSettings ?? codexConfig ?? harnessKeys,
