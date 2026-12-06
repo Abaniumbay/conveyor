@@ -10,7 +10,7 @@ import { load, rejection, type Levels, type Servers } from "./mcp-servers-fixtur
 const at = { repositoryId: "repo", stageId: "implementation", agentId: "worker" };
 
 describe("settings.mcpServers is accepted at every level", () => {
-  const full = { command: "a-cmd", args: ["x"], env: { K: "v" }, startupTimeoutSec: 30, enabledTools: ["t1"], gitExclude: [".a/"] };
+  const full = { command: "a-cmd", args: ["x"], env: { K: "v" }, startupTimeoutSec: 30, enabledTools: ["t1"], readOnlyTools: ["t1"], gitExclude: [".a/"] };
 
   test("AC-1.1: full definitions, partial definitions and false load as written at each level, and no level reaches the harness settings", async () => {
     const config = await load({
@@ -34,6 +34,10 @@ describe("settings.mcpServers is accepted at every level", () => {
     ["bad name", { command: "x" }, "plain server name"],
     ["s", { command: "" }, "command"],
     ["s", { command: "x", enabledTools: [] }, "enabledTools"],
+    ["s", { command: "x", readOnlyTools: [] }, "readOnlyTools"],
+    ["s", { command: "x", readOnlyTools: [""] }, "readOnlyTools"],
+    ["s", { command: "x", readOnlyTools: "find_symbol" }, "readOnlyTools"],
+    ["s", { command: "x", readOnlyTools: [1] }, "readOnlyTools"],
     ["s", { command: "x", bogus: 1 }, "bogus"],
     ["s", true, "Invalid input"],
     ["s", { command: "x", env: { "bad-name": "v" } }, "bad-name"],
@@ -260,5 +264,109 @@ describe("the deprecated agents.<id>.mcpServers", () => {
     const message = await rejection({ agents: { worker: { legacy: { a: { command: "x" } }, servers: { b: { command: "y" } } } } });
     expect(message).toContain("agents.worker.mcpServers");
     expect(message).toContain('is the deprecated name of settings.mcpServers: set only "settings.mcpServers"');
+  });
+});
+
+describe("readOnlyTools for read-only agents", () => {
+  const readOnly = { worker: { access: "read-only" as const } };
+  const serena = { command: "serena", enabledTools: ["find_symbol", "replace_symbol_body"], readOnlyTools: ["find_symbol"] };
+  const matching = (warnings: string[] | undefined) => (warnings ?? []).filter((warning) => warning.includes("readOnlyTools") || warning.includes("withheld"));
+
+  test("AC-1.1: readOnlyTools alone or beside a full definition loads as written at root, repository, stage and harness levels", async () => {
+    const config = await load({
+      root: { a: { command: "a-cmd", enabledTools: ["t1", "t2"], readOnlyTools: ["t1"] } },
+      repositories: { repo: { servers: { a: { readOnlyTools: ["t3"] } } } },
+      stages: { implementation: { a: { readOnlyTools: ["t4"] } } },
+      harnesses: { claude: { a: { readOnlyTools: ["t5"] } } },
+    });
+    expect(config.settings.mcpServers).toEqual({ a: { command: "a-cmd", enabledTools: ["t1", "t2"], readOnlyTools: ["t1"] } });
+    expect(config.repositories.repo!.settings.mcpServers).toEqual({ a: { readOnlyTools: ["t3"] } });
+    const stage = config.pipelines.repo!.stages.find((candidate) => candidate.id === "implementation")!;
+    expect("settings" in stage && stage.settings.mcpServers).toEqual({ a: { readOnlyTools: ["t4"] } });
+    expect((config.runners.claude as { mcpServers?: unknown }).mcpServers).toEqual({ a: { readOnlyTools: ["t5"] } });
+  });
+
+  test("AC-2.1: a read-only agent's server is limited to readOnlyTools and carries no readOnlyTools key", async () => {
+    const config = await load({ root: { serena }, agents: readOnly });
+    expect(resolveMcpServers(config, at)).toEqual({ serena: { command: "serena", args: [], env: {}, enabledTools: ["find_symbol"] } });
+  });
+
+  test("AC-2.2: readOnlyTools alone still limits a read-only agent's server", async () => {
+    const config = await load({ root: { lookup: { command: "lookup", readOnlyTools: ["search", "read"] } }, agents: readOnly });
+    expect(resolveMcpServers(config, at)).toEqual({ lookup: { command: "lookup", args: [], env: {}, enabledTools: ["search", "read"] } });
+  });
+
+  test("AC-2.3: readOnlyTools merges by level and a lower enabledTools never replaces it", async () => {
+    const levels: Levels = { root: { s: { command: "s", readOnlyTools: ["r1"] } }, agents: readOnly };
+    const tools = async (more: Levels) => resolveMcpServers(await load({ ...levels, ...more }), at).s;
+    expect((await tools({}))!.enabledTools).toEqual(["r1"]);
+    const repository = { repositories: { repo: { servers: { s: { readOnlyTools: ["r2"] } } } } };
+    expect((await tools(repository))!.enabledTools).toEqual(["r2"]);
+    const stage = { ...repository, stages: { implementation: { s: { enabledTools: ["w1"] } } } };
+    expect((await tools(stage))!.enabledTools).toEqual(["r2"]);
+    const harness = await tools({ ...stage, harnesses: { claude: { s: { args: ["h"] } } } });
+    expect(harness).toMatchObject({ enabledTools: ["r2"], args: ["h"] });
+  });
+
+  test("AC-3.1: a workspace-write agent gets enabledTools and ignores readOnlyTools", async () => {
+    const config = await load({ root: { serena } });
+    expect(resolveMcpServers(config, at)).toEqual({ serena: { command: "serena", args: [], env: {}, enabledTools: ["find_symbol", "replace_symbol_body"] } });
+  });
+
+  test("AC-3.2: a workspace-write agent whose server has only readOnlyTools gets no tool limit", async () => {
+    const config = await load({ root: { lookup: { command: "lookup", readOnlyTools: ["search"] } } });
+    expect(resolveMcpServers(config, at)).toEqual({ lookup: { command: "lookup", args: [], env: {} } });
+  });
+
+  test("AC-4.1: a read-only agent's server without readOnlyTools is dropped, with or without enabledTools", async () => {
+    const root = { limited: { command: "l", enabledTools: ["find_symbol"] }, open: { command: "o" }, ro: { command: "r", readOnlyTools: ["find_symbol"] } };
+    expect(Object.keys(resolveMcpServers(await load({ root, agents: readOnly }), at))).toEqual(["ro"]);
+    expect(Object.keys(resolveMcpServers(await load({ root }), at))).toEqual(["limited", "open", "ro"]);
+  });
+
+  test("AC-4.2: the withholding follows the agent's access, not the server", async () => {
+    const config = await load({
+      root: { serena: { command: "serena", enabledTools: ["find_symbol"] } },
+      agents: { reader: { access: "read-only" }, writer: { access: "workspace-write" } },
+    });
+    expect(resolveMcpServers(config, { ...at, agentId: "reader" })).toEqual({});
+    expect(resolveMcpServers(config, { ...at, agentId: "writer" })).toEqual({ serena: { command: "serena", args: [], env: {}, enabledTools: ["find_symbol"] } });
+  });
+
+  test("AC-5.1: a withheld server is one warning naming the agent and the server, though the agent runs in two stages", async () => {
+    const config = await load({ root: { serena: { command: "serena", enabledTools: ["find_symbol"] } }, agents: readOnly });
+    const found = matching(config.warnings);
+    expect(found).toHaveLength(1);
+    for (const word of ["worker", "serena", "readOnlyTools", "withheld"]) expect(found[0]).toContain(word);
+  });
+
+  test("AC-5.2: nothing withheld, nothing warned", async () => {
+    const bare = { serena: { command: "serena", enabledTools: ["find_symbol"] } };
+    expect(matching((await load({ root: { serena }, agents: readOnly })).warnings)).toEqual([]);
+    expect(matching((await load({ root: bare })).warnings)).toEqual([]);
+    expect(matching((await load({ root: bare, agents: { worker: { access: "read-only", servers: { serena: false } } } })).warnings)).toEqual([]);
+    expect(matching((await load({ root: bare, repositories: { repo: { servers: { serena: false } } }, agents: readOnly })).warnings)).toEqual([]);
+  });
+
+  test("AC-6.1: readOnlyTools at agent level is rejected, for any access, also as a partial", async () => {
+    for (const access of ["read-only", "workspace-write"] as const) {
+      const message = await rejection({ agents: { worker: { access, servers: { s: { command: "x", readOnlyTools: ["find_symbol"] } } } } });
+      expect(message).toContain("agents.worker.settings.mcpServers.s");
+      expect(message).toContain("read-only lists are defined above agent level");
+    }
+    const partial = await rejection({ root: { s: { command: "x" } }, agents: { worker: { servers: { s: { readOnlyTools: ["t"] } } } } });
+    expect(partial).toContain("agents.worker.settings.mcpServers.s");
+    expect(partial).toContain("read-only lists are defined above agent level");
+  });
+
+  test("AC-6.2: the deprecated agents.<id>.mcpServers is rejected the same way", async () => {
+    const message = await rejection({ agents: { worker: { legacy: { s: { command: "x", readOnlyTools: ["find_symbol"] } } } } });
+    expect(message).toContain("agents.worker.mcpServers.s");
+    expect(message).toContain("read-only lists are defined above agent level");
+  });
+
+  test("AC-6.3: readOnlyTools above agent level and an agent enabledTools partial still load", async () => {
+    const config = await load({ harnesses: { claude: { s: { command: "s", readOnlyTools: ["r"] } } }, agents: { worker: { servers: { s: { enabledTools: ["w"] } } } } });
+    expect(resolveMcpServers(config, at).s).toMatchObject({ enabledTools: ["w"] });
   });
 });

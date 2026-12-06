@@ -973,7 +973,7 @@ Deprecated names, which still work with a warning from `config check`, `doctor` 
 
 `settings.mcpServers` gives an agent run MCP servers beside Conveyor's own, such as a code index that answers symbol and reference queries instead of whole-file reads. It is accepted at every level of `settings`: the root (`settings`), a repository (`repositories.<id>.settings`), a native stage, a harness entry (`harnesses.<id>.settings`) and an agent (`agents.<id>.settings`). Script runs start no MCP servers.
 
-- **Merge order.** A run's servers are resolved through the levels in the order root, repository, stage, harness, agent. Each entry is a server definition (`command`, `args`, `env`, `startupTimeoutSec`, `enabledTools`, `gitExclude`), a partial definition, or `false`.
+- **Merge order.** A run's servers are resolved through the levels in the order root, repository, stage, harness, agent. Each entry is a server definition (`command`, `args`, `env`, `startupTimeoutSec`, `enabledTools`, `readOnlyTools`, `gitExclude`), a partial definition, or `false`.
 - **Last level wins.** The last level naming a server wins. A level that sets some fields of a server changes just those fields and keeps the rest (for example `enabledTools` alone keeps the `command`); a level that sets a server to `false` removes it, with everything the levels above set, from the runs below that level.
 - **Agent after `false`.** A later level can define a removed server again: an agent-level definition applies after a repository's `false`, and starts the server for that agent only. It starts from nothing, so the fields of the removed definition do not come back.
 - **A server needs a `command`.** A level that only changes fields of a server no level above defines (or that a `false` above removed) leaves it without a `command`; `config check` fails naming the level and the server.
@@ -981,7 +981,8 @@ Deprecated names, which still work with a warning from `config check`, `doctor` 
 
 - `{workspace}` in a server's `args` becomes the run's worktree, and `~/` in its `env` values is expanded. A server's `env` belongs to that server; it is not part of the run's `settings.environment`.
 - The servers are optional: one that fails to start does not fail the run.
-- A server runs outside the agent's sandbox, so `enabledTools` should limit it to what the agent's access allows; for a read-only agent, lookups only.
+- A server runs outside the agent's sandbox, so `enabledTools` should limit it to what the agent's access allows.
+- **Read-only agents.** An agent with `workspaceAccess: read-only` gets a server limited to its `readOnlyTools` (it replaces `enabledTools` for that agent); a server with no `readOnlyTools` is not started for it, whatever `enabledTools` says, and `config check` warns that it is withheld, naming the agent and the server. A `workspace-write` agent uses `enabledTools` and ignores `readOnlyTools`. `readOnlyTools` is set at root, repository, stage or harness level; at agent level it is an error (read-only lists are defined above agent level).
 - `gitExclude` lists files the server writes inside the worktree. Conveyor adds them to the repository's local git exclude before the agent runs, so they are never committed and never make a deploy see uncommitted changes.
 - Tool names: Claude Code allows `mcp__<server>__<tool>`; pi names its tools the same way, with characters other than letters, digits and `_` replaced by `_`. pi refuses a value in a server's `env` that starts with `!` or contains `${`, because pi would expand it.
 

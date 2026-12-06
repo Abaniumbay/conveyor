@@ -136,6 +136,7 @@ config agents.<name>.mcpServers.<name>.command
 config agents.<name>.mcpServers.<name>.enabledTools
 config agents.<name>.mcpServers.<name>.env
 config agents.<name>.mcpServers.<name>.gitExclude
+config agents.<name>.mcpServers.<name>.readOnlyTools
 config agents.<name>.mcpServers.<name>.startupTimeoutSec
 config agents.<name>.model
 config agents.<name>.name
@@ -149,6 +150,7 @@ config agents.<name>.settings.mcpServers.<name>.command
 config agents.<name>.settings.mcpServers.<name>.enabledTools
 config agents.<name>.settings.mcpServers.<name>.env
 config agents.<name>.settings.mcpServers.<name>.gitExclude
+config agents.<name>.settings.mcpServers.<name>.readOnlyTools
 config agents.<name>.settings.mcpServers.<name>.startupTimeoutSec
 config agents.<name>.shell
 config agents.<name>.tasks
@@ -246,6 +248,7 @@ config repositories.<name>.settings.mcpServers.<name>.command
 config repositories.<name>.settings.mcpServers.<name>.enabledTools
 config repositories.<name>.settings.mcpServers.<name>.env
 config repositories.<name>.settings.mcpServers.<name>.gitExclude
+config repositories.<name>.settings.mcpServers.<name>.readOnlyTools
 config repositories.<name>.settings.mcpServers.<name>.startupTimeoutSec
 config repositories.<name>.source
 config repositories.<name>.systemLabels
@@ -302,6 +305,7 @@ config settings.mcpServers.<name>.command
 config settings.mcpServers.<name>.enabledTools
 config settings.mcpServers.<name>.env
 config settings.mcpServers.<name>.gitExclude
+config settings.mcpServers.<name>.readOnlyTools
 config settings.mcpServers.<name>.startupTimeoutSec
 config settings.reconcileInterval
 config settings.retention
@@ -365,6 +369,7 @@ config stages[].settings.mcpServers.<name>.command
 config stages[].settings.mcpServers.<name>.enabledTools
 config stages[].settings.mcpServers.<name>.env
 config stages[].settings.mcpServers.<name>.gitExclude
+config stages[].settings.mcpServers.<name>.readOnlyTools
 config stages[].settings.mcpServers.<name>.startupTimeoutSec
 config web
 config web.listen

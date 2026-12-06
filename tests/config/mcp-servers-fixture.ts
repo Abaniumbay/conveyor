@@ -18,7 +18,7 @@ export interface Levels {
   repositories?: Record<string, { servers?: Servers; stages?: string[] }>;
   stages?: Record<string, Servers>;
   harnesses?: Record<string, Servers>;
-  agents?: Record<string, { servers?: Servers; legacy?: Servers; harness?: string }>;
+  agents?: Record<string, { servers?: Servers; legacy?: Servers; harness?: string; access?: "read-only" | "workspace-write" }>;
 }
 
 /** The text of a configuration whose levels carry the given `mcpServers` (JSON is YAML). */
@@ -36,7 +36,8 @@ function configuration(levels: Levels): string {
     agents: Object.fromEntries(Object.entries(levels.agents ?? { worker: {} }).map(([id, agent]) => [id, {
       runner: agent.harness ?? "claude",
       instructions: "/tmp/worker.md",
-      workspaceAccess: "read-only",
+      workspaceAccess: agent.access ?? "workspace-write",
+      network: true,
       ...(agent.servers ? { settings: { mcpServers: agent.servers } } : {}),
       ...(agent.legacy ? { mcpServers: agent.legacy } : {}),
     }])),

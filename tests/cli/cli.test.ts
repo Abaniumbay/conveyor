@@ -246,6 +246,48 @@ settings:
       expect(result.out).not.toContain("Configuration is valid");
     });
 
+    /** A home whose packaged read-only agents get `lookup` from the repository, with no readOnlyTools. */
+    async function withLimitedServer(): Promise<string> {
+      const home = await initialisedHome();
+      await writeFile(path.join(home, "config/repositories/app.yaml"), `items: github
+code: github
+ci: { mode: disabled }
+address: owner/app
+folder: /tmp/app
+settings:
+  mcpServers:
+    lookup: { command: lookup, enabledTools: [find_symbol] }
+`);
+      return home;
+    }
+
+    test("AC-5.3: config check warns that the server is withheld from a read-only agent and exits 0", async () => {
+      const home = await withLimitedServer();
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.ok);
+      const line = result.out.split("\n").find((text) => text.startsWith("Warning:") && text.includes("withheld"))!;
+      for (const word of ["lookup", "readOnlyTools", "withheld"]) expect(line).toContain(word);
+      expect(line).toMatch(/agent \w+/);
+      expect(result.out).toContain("Configuration is valid");
+      const json = JSON.parse((await cli("config", "check", "--home", home, "--json")).out) as { warnings: string[] };
+      expect(json.warnings.filter((warning) => warning.includes("withheld")).length).toBeGreaterThan(1);
+      expect(json.warnings.find((warning) => warning.includes("withheld"))).toBe(line.replace(/^Warning: /, ""));
+    });
+
+    test("AC-6.4: config check fails when an agent sets readOnlyTools", async () => {
+      const home = await initialisedHome();
+      const config = path.join(home, "config/conveyor.yaml");
+      const agents = parse(await readFile(path.join(EXAMPLES, "agents.yaml"), "utf8")) as Record<string, { settings?: Record<string, unknown> }>;
+      agents.jamshid!.settings = { ...agents.jamshid!.settings, mcpServers: { serena: { command: "serena", readOnlyTools: ["find_symbol"] } } };
+      await writeFile(path.join(home, "config/agents.yaml"), stringify({ jamshid: agents.jamshid }));
+      await writeFile(config, (await readFile(config, "utf8")).replace("agents: !include builtin:agents.yaml", "agents: !include agents.yaml"));
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.config);
+      expect(result.err).toContain("agents.yaml");
+      expect(result.err).toContain("read-only lists are defined above agent level");
+      expect(result.out).not.toContain("Configuration is valid");
+    });
+
     test("AC-8.2: doctor's configuration check reports the same error", async () => {
       const home = await withPartialServer();
       const checks = await doctorChecks(home, path.join(home, "config/conveyor.yaml"), async () => false);

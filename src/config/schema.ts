@@ -103,6 +103,11 @@ const mcpServerFieldsSchema = z
      */
     enabledTools: z.array(z.string().min(1)).min(1).optional(),
     /**
+     * The tools a read-only agent may call on this server, instead of `enabledTools`. A read-only
+     * agent gets no server without it. Defined above agent level only.
+     */
+    readOnlyTools: z.array(z.string().min(1)).min(1).optional(),
+    /**
      * Patterns for files the server writes inside the worktree (caches, project files). Conveyor adds
      * them to the repository's local git exclude before the agent runs, so they are never committed
      * and never count as uncommitted changes.
@@ -116,6 +121,18 @@ export type McpServerEntry = false | McpServerFields;
 
 /** `false`, or the fields. */
 const mcpServerEntrySchema = z.union([z.literal(false), mcpServerFieldsSchema]);
+
+/**
+ * A server entry is `false` or an object, so a wrong field of it is reported as "Invalid input" at the
+ * server: name the field's own issue and path instead.
+ */
+export function fieldIssues<T extends { code: string; path: PropertyKey[]; message: string }>(issues: readonly T[]): T[] {
+  return issues.flatMap((issue) => {
+    const fields = issue.code === "invalid_union" && issue.path[issue.path.length - 2] === "mcpServers" ? (issue as unknown as { errors?: T[][] }).errors?.[1] : undefined;
+    if (!fields?.some((field) => field.path.length > 0)) return [issue];
+    return fieldIssues(fields.map((field) => ({ ...field, path: [...issue.path, ...field.path] })));
+  });
+}
 
 /** The `mcpServers` of a level, keyed by server name. */
 export const mcpServersSchema = z.record(z.string(), mcpServerEntrySchema).superRefine((servers, context) => {
@@ -429,6 +446,13 @@ const agentSchema = z
     if (agent.mcpServers && agent.settings?.mcpServers) {
       context.addIssue({ code: "custom", path: ["mcpServers"], message: 'is the deprecated name of settings.mcpServers: set only "settings.mcpServers"' });
     }
+    for (const [path, servers] of [[["settings", "mcpServers"], agent.settings?.mcpServers], [["mcpServers"], agent.mcpServers]] as const) {
+      for (const [name, entry] of Object.entries(servers ?? {})) {
+        if (entry !== false && entry.readOnlyTools !== undefined) {
+          context.addIssue({ code: "custom", path: [...path, name], message: "sets readOnlyTools: read-only lists are defined above agent level" });
+        }
+      }
+    }
     if (agent.tasks && agent.tools) {
       context.addIssue({ code: "custom", path: ["tools"], message: 'use either "tasks" or the legacy "tools", not both' });
       return;
@@ -616,7 +640,7 @@ const anyStageSchema = z.unknown().transform((value, context) => {
   if (native && legacy) return fail('a stage is either native (actions/exit-gate) or legacy (run), not both');
   const parsed = (native ? nativeStageSchema : stageSchema).safeParse(value);
   if (!parsed.success) {
-    for (const issue of parsed.error.issues) {
+    for (const issue of fieldIssues(parsed.error.issues)) {
       context.addIssue({ code: "custom", message: issue.message, path: issue.path });
     }
     return z.NEVER;

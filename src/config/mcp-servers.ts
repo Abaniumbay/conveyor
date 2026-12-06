@@ -7,7 +7,7 @@ export interface McpLevels {
   repositories?: Record<string, { pipeline?: string | undefined; settings?: { mcpServers?: McpServers | undefined } | undefined }> | undefined;
   pipelines?: Record<string, { stages?: Data["pipelines"][string]["stages"] | undefined }> | undefined;
   runners?: Data["runners"] | undefined;
-  agents?: Record<string, { runner?: string | undefined; mcpServers?: McpServers | undefined }> | undefined;
+  agents?: Record<string, { runner?: string | undefined; workspaceAccess?: string | undefined; mcpServers?: McpServers | undefined }> | undefined;
 }
 
 /** The MCP server a run starts, as the harness gets it once `{workspace}` is replaced. */
@@ -54,7 +54,10 @@ function mcpLayers(config: McpLevels, at: At): McpLayer[] {
  * removes the server with everything the levels above set. A level that sets fields of a server no
  * level above defines leaves it without a `command`: it is not started, and it is reported.
  */
-function mergeMcpLayers(layers: readonly McpLayer[]): { servers: Record<string, ResolvedMcpServer>; orphans: Array<{ server: string; path: string[] }> } {
+function mergeMcpLayers(
+  layers: readonly McpLayer[],
+  readOnly = false,
+): { servers: Record<string, ResolvedMcpServer>; orphans: Array<{ server: string; path: string[] }>; withheld: string[] } {
   const merged = new Map<string, { fields: McpServerFields; from: string[] }>();
   for (const layer of layers) {
     for (const [name, entry] of Object.entries(layer.servers)) {
@@ -68,12 +71,19 @@ function mergeMcpLayers(layers: readonly McpLayer[]): { servers: Record<string, 
   }
   const servers: Record<string, ResolvedMcpServer> = {};
   const orphans: Array<{ server: string; path: string[] }> = [];
+  const withheld: string[] = [];
   for (const [name, { fields, from }] of merged) {
     if (fields.command === undefined) {
       orphans.push({ server: name, path: [...from, name] });
       continue;
     }
-    const { command, args, env, startupTimeoutSec, enabledTools, gitExclude } = fields;
+    const { command, args, env, startupTimeoutSec, gitExclude } = fields;
+    // A server runs with the agent's grant: a read-only agent gets only the read-only list, and no server without one.
+    if (readOnly && fields.readOnlyTools === undefined) {
+      withheld.push(name);
+      continue;
+    }
+    const enabledTools = readOnly ? fields.readOnlyTools : fields.enabledTools;
     servers[name] = {
       command,
       args: args ?? [],
@@ -83,12 +93,12 @@ function mergeMcpLayers(layers: readonly McpLayer[]): { servers: Record<string, 
       ...(gitExclude && gitExclude.length > 0 ? { gitExclude } : {}),
     };
   }
-  return { servers, orphans };
+  return { servers, orphans, withheld };
 }
 
 /** The MCP servers a run of the agent starts, by name: its root, repository, stage, harness and agent levels resolved. */
 export function resolveMcpServers(config: McpLevels, at: At): Record<string, ResolvedMcpServer> {
-  return mergeMcpLayers(mcpLayers(config, at)).servers;
+  return mergeMcpLayers(mcpLayers(config, at), config.agents?.[at.agentId]?.workspaceAccess === "read-only").servers;
 }
 
 /**
@@ -116,6 +126,25 @@ export function mcpServerErrors(config: ConveyorConfigData): Array<{ path: strin
     }
   }
   for (const agentId of Object.keys(config.agents ?? {})) if (!run.has(agentId)) report({ agentId });
+  return [...found.values()];
+}
+
+/**
+ * The read-only agents that run in some stage of a repository and the servers each is withheld (it has
+ * no `readOnlyTools`), once per agent and server.
+ */
+export function mcpServersWithheld(config: ConveyorConfigData): Array<{ agent: string; server: string }> {
+  const found = new Map<string, { agent: string; server: string }>();
+  for (const [repositoryId, repository] of Object.entries(config.repositories ?? {})) {
+    for (const stage of config.pipelines?.[repository.pipeline ?? ""]?.stages ?? []) {
+      for (const agentId of stageAgents(config, repository, stage)) {
+        if (config.agents?.[agentId]?.workspaceAccess !== "read-only") continue;
+        for (const server of mergeMcpLayers(mcpLayers(config, { repositoryId, stageId: stage.id, agentId }), true).withheld) {
+          found.set(`${agentId}\0${server}`, { agent: agentId, server });
+        }
+      }
+    }
+  }
   return [...found.values()];
 }
 

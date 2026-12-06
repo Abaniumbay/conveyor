@@ -511,6 +511,37 @@ describe("agent.run", () => {
       expect(notes[0]!.message).toContain("`serena`");
     });
 
+    test("AC-2.4: a read-only agent's run gets the server limited to readOnlyTools", async () => {
+      const w = await world();
+      const workspace = w.store.getActiveWorkspace("i1")!.path;
+      (w.deps.config.agents.kaveh as { workspaceAccess: string }).workspaceAccess = "read-only";
+      await useLevels(w, { root: { serena: { command: "serena", args: ["--project", "{workspace}"], enabledTools: ["find_symbol", "replace_symbol_body"], readOnlyTools: ["find_symbol"] } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.mcpServers).toEqual({ serena: { command: "serena", args: ["--project", workspace], env: {}, enabledTools: ["find_symbol"] } });
+    });
+
+    test("AC-3.3: a workspace-write agent's run gets enabledTools and never readOnlyTools", async () => {
+      const w = await world();
+      await useLevels(w, { root: { serena: { command: "serena", enabledTools: ["find_symbol", "replace_symbol_body"], readOnlyTools: ["find_symbol"] } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.mcpServers!.serena!.enabledTools).toEqual(["find_symbol", "replace_symbol_body"]);
+      expect("readOnlyTools" in w.calls[0]!.mcpServers!.serena!).toBe(false);
+    });
+
+    test("AC-4.3: a server withheld from a read-only agent is not started, probed or excluded", async () => {
+      const w = await world();
+      const workspace = w.store.getActiveWorkspace("i1")!.path;
+      await mkdir(workspace, { recursive: true });
+      Bun.spawnSync(["git", "init", "-q"], { cwd: workspace });
+      (w.deps.config.agents.kaveh as { workspaceAccess: string }).workspaceAccess = "read-only";
+      await useLevels(w, { root: { serena: { ...failing, gitExclude: [".serena/"], enabledTools: ["find_symbol"] } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.mcpServers).toBeUndefined();
+      expect(w.store.listRunEvents(w.leases[0]!.runId).filter((event) => event.type === "mcp.failure")).toEqual([]);
+      expect(w.store.listConversationMessages("i1").filter((m) => m.message.includes("MCP server"))).toEqual([]);
+      expect(await Bun.file(path.join(workspace, ".git", "info", "exclude")).text()).not.toContain(".serena/");
+    });
+
     test("AC-3.2: a server of another repository is not started; moved to this repository it is", async () => {
       const w = await world();
       await useLevels(w, { repositories: { repo: {}, other: { servers: { serena: failing } } } });
