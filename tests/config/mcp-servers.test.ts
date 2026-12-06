@@ -217,6 +217,26 @@ describe("a server without a command is a configuration error", () => {
     expect(resolveMcpServers(config, at).helper).toMatchObject({ command: "agent-helper" });
   });
 
+  test("AC-8.5: only the stages an agent runs in are checked: a partial over a stage's command loads when the agent runs only there", async () => {
+    const levels: Levels = {
+      repositories: { repo: { stages: ["implementation"] } },
+      stages: { implementation: { helper: { command: "helper" } } },
+      agents: { worker: { servers: { helper: { enabledTools: ["find_symbol"] } } } },
+    };
+    const config = await load(levels);
+    expect(resolveMcpServers(config, at).helper).toMatchObject({ command: "helper", enabledTools: ["find_symbol"] });
+  });
+
+  test("AC-8.5: the same partial is rejected, naming the agent level, when the agent also runs in a stage that does not define the command", async () => {
+    const message = await rejection({
+      repositories: { repo: { stages: ["implementation", "review"] } },
+      stages: { implementation: { helper: { command: "helper" } } },
+      agents: { worker: { servers: { helper: { enabledTools: ["find_symbol"] } } } },
+    });
+    expect(message).toContain("agents.worker.settings.mcpServers.helper");
+    expect(message).toContain("no command");
+  });
+
   test("AC-8.4: only the repository that leaves a server without a command is named", async () => {
     const message = await rejection({
       root: { defined: { command: "defined" } },
