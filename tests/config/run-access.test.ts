@@ -84,7 +84,7 @@ describe("settings.writableRoots, toolchainPaths and httpsHosts", () => {
   });
 
   test("AC-1.3: a toolchain path over a protected service location is rejected at the root", async () => {
-    const message = await rejection({ root: { toolchainPaths: ["/tmp/workspaces"] } });
+    const message = await rejection({ root: { toolchainPaths: ["{dir}/state/workspaces"] } });
     expect(message).toContain("protected service location");
     expect(message).toContain("settings.toolchainPaths");
   });

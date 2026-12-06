@@ -25,11 +25,12 @@ export interface Levels {
   agents?: Record<string, { settings?: Lists; extra?: Record<string, unknown>; harness?: string }>;
 }
 
-function configuration(levels: Levels): string {
+/** `{dir}` in any value stands for the directory the configuration is written to. */
+function configuration(levels: Levels, directory: string): string {
   const repositories = levels.repositories ?? { repo: {} };
   const agents = levels.agents ?? { worker: {} };
   return JSON.stringify({
-    settings: { database: "/tmp/conveyor.sqlite", logs: "/tmp/logs", workspaces: "/tmp/workspaces", artifacts: "/tmp/artifacts", ...levels.root },
+    settings: { database: `${directory}/state/conveyor.sqlite`, logs: `${directory}/state/logs`, workspaces: `${directory}/state/workspaces`, artifacts: `${directory}/state/artifacts`, ...levels.root },
     labels: { stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
     sources: { github: { type: "github" } },
     runners: {
@@ -60,13 +61,13 @@ function configuration(levels: Levels): string {
         };
       }),
     }])),
-  });
+  }).replaceAll("{dir}", directory);
 }
 
 export async function load(levels: Levels) {
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-run-access-"));
   directories.push(directory);
-  await writeFile(path.join(directory, "config.yml"), configuration(levels));
+  await writeFile(path.join(directory, "config.yml"), configuration(levels, directory));
   const config = await loadConfig(directory, null, { plugins: PLUGINS });
   return Object.assign(config, { warnings: config.warnings ?? [] });
 }
