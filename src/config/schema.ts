@@ -74,9 +74,64 @@ const eventSinkSchema = z.discriminatedUnion("type", [
   }).strict(),
 ]);
 
+/** A value home-expanded like a path when it starts with ~/, kept as is otherwise (environment values). */
+const homeExpandedSchema = z
+  .string()
+  .transform((value) => (value === "~" || value.startsWith("~/") ? path.join(homedir(), value.slice(1)) : value));
+
+const MCP_SERVER_NAME = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * A level's definition of an MCP server (a code index, say) an agent may use beside Conveyor's own:
+ * the fields it sets. A level above may define the rest, so no field has a default here; the
+ * resolved server must have a `command`.
+ */
+const mcpServerFieldsSchema = z
+  .object({
+    command: z.string().min(1).optional(),
+    /** `{workspace}` is replaced with the run's worktree path. */
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string(), homeExpandedSchema).superRefine((env, context) => {
+      for (const name of Object.keys(env)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) context.addIssue({ code: "custom", path: [name], message: "must be a valid environment variable name" });
+      }
+    }).optional(),
+    startupTimeoutSec: z.number().positive().optional(),
+    /**
+     * The only tools the agent may call on this server. A server runs outside the agent's sandbox, so
+     * limit it to what the agent's access allows (lookups only for a read-only agent). Absent: all.
+     */
+    enabledTools: z.array(z.string().min(1)).min(1).optional(),
+    /**
+     * Patterns for files the server writes inside the worktree (caches, project files). Conveyor adds
+     * them to the repository's local git exclude before the agent runs, so they are never committed
+     * and never count as uncommitted changes.
+     */
+    gitExclude: z.array(z.string().min(1)).optional(),
+  })
+  .strict();
+export type McpServerFields = z.infer<typeof mcpServerFieldsSchema>;
+/** What a level writes for a server: its fields, or `false` to remove it from the runs below. */
+export type McpServerEntry = false | McpServerFields;
+
+/** `false`, or the fields. */
+const mcpServerEntrySchema = z.union([z.literal(false), mcpServerFieldsSchema]);
+
+/** The `mcpServers` of a level, keyed by server name. */
+export const mcpServersSchema = z.record(z.string(), mcpServerEntrySchema).superRefine((servers, context) => {
+  for (const name of Object.keys(servers)) {
+    if (name === "conveyor") {
+      context.addIssue({ code: "custom", path: [name], message: "conveyor is reserved for Conveyor's own server" });
+    } else if (!MCP_SERVER_NAME.test(name)) {
+      context.addIssue({ code: "custom", path: [name], message: "must be a plain server name (letters, digits, _ and -)" });
+    }
+  }
+});
+export type McpServers = z.infer<typeof mcpServersSchema>;
+
 /** A `settings` block below the root: repositories and native stages. */
 const levelSettingsSchema = z
-  .object({ environment: environmentSettingsSchema.default({}) })
+  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional() })
   .strict()
   .prefault({});
 
@@ -84,6 +139,8 @@ const settingsSchema = z
   .object({
     /** The variables every run starts with; the repository, stage, harness, agent and script add to them. */
     environment: environmentSettingsSchema.default(() => ({ ...DEFAULT_RUN_ENVIRONMENT })),
+    /** The MCP servers every run starts; the repository, stage, harness and agent change or remove them. */
+    mcpServers: mcpServersSchema.optional(),
     runners: z.number().int().positive().default(1),
     database: absolutePathSchema,
     logs: absolutePathSchema,
@@ -276,6 +333,8 @@ export type HarnessRunnerConfig = {
   automaticApprovals?: boolean;
   /** The harness entry's `settings.environment`: it reaches the harness program, never its commands. */
   environment?: EnvironmentSettings;
+  /** The harness entry's `settings.mcpServers`: they change or remove the servers of the runs on it. */
+  mcpServers?: McpServers;
   /** The harness entry's own keys of `settings`: the defaults of its agents' harness settings. */
   settings?: HarnessSettings;
 };
@@ -310,33 +369,6 @@ const runnerSchema = z
   // Typed as the loader leaves it once the harness plugins completed the entry.
   .transform((entry) => entry as RunnerConfig);
 
-/** A value home-expanded like a path when it starts with ~/, kept as is otherwise (environment values). */
-const homeExpandedSchema = z
-  .string()
-  .transform((value) => (value === "~" || value.startsWith("~/") ? path.join(homedir(), value.slice(1)) : value));
-
-/** An MCP server an agent may use beside Conveyor's own, such as a code index. */
-const agentMcpServerSchema = z
-  .object({
-    command: z.string().min(1),
-    /** `{workspace}` is replaced with the run's worktree path. */
-    args: z.array(z.string()).default([]),
-    env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), homeExpandedSchema).default({}),
-    startupTimeoutSec: z.number().positive().optional(),
-    /**
-     * The only tools the agent may call on this server. A server runs outside the agent's sandbox, so
-     * limit it to what the agent's access allows (lookups only for a read-only agent). Absent: all.
-     */
-    enabledTools: z.array(z.string().min(1)).min(1).optional(),
-    /**
-     * Patterns for files the server writes inside the worktree (caches, project files). Conveyor adds
-     * them to the repository's local git exclude before the agent runs, so they are never committed
-     * and never count as uncommitted changes.
-     */
-    gitExclude: z.array(z.string().min(1)).default([]),
-  })
-  .strict();
-
 /** An agent's settings for its harness: the runner's harness plugin defines and validates the keys. */
 export const harnessSettingsSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]));
 export type HarnessSettings = z.infer<typeof harnessSettingsSchema>;
@@ -346,10 +378,8 @@ export type HarnessSettings = z.infer<typeof harnessSettingsSchema>;
  * (validated when the configuration loads with the plugins).
  */
 export const harnessLevelSettingsSchema = z
-  .object({ environment: environmentSettingsSchema.optional() })
+  .object({ environment: environmentSettingsSchema.optional(), mcpServers: mcpServersSchema.optional() })
   .catchall(z.union([z.string(), z.number(), z.boolean()]));
-const MCP_SERVER_NAME = /^[A-Za-z0-9_-]+$/;
-
 const agentSchema = z
   .object({
     name: identifierSchema.optional(),
@@ -376,8 +406,8 @@ const agentSchema = z
     harnessSettings: harnessSettingsSchema.optional(),
     /** Deprecated name of `harnessSettings`, still accepted (with a warning) for Codex agents. */
     codexConfig: harnessSettingsSchema.optional(),
-    /** MCP servers the agent may use beside Conveyor's own, keyed by server name. */
-    mcpServers: z.record(z.string(), agentMcpServerSchema).default({}),
+    /** Deprecated name of `settings.mcpServers`, still accepted (with a warning). */
+    mcpServers: mcpServersSchema.optional(),
     /** The exact grant: canonical camelCase tool task names. Defaults to every grantable tool. */
     tasks: z.array(z.string()).optional(),
     /** Legacy snake_case grant; normalised to `tasks` through the alias table. */
@@ -388,7 +418,7 @@ const agentSchema = z
     if (agent.harnessSettings && agent.codexConfig) {
       context.addIssue({ code: "custom", path: ["codexConfig"], message: 'is the deprecated name of harnessSettings: set only "harnessSettings"' });
     }
-    const { environment, ...harnessKeys } = agent.settings ?? {};
+    const { environment, mcpServers: _mcpServers, ...harnessKeys } = agent.settings ?? {};
     if (agent.env && environment) {
       context.addIssue({ code: "custom", path: ["env"], message: 'is the deprecated name of settings.environment: set only "settings.environment"' });
     }
@@ -396,12 +426,8 @@ const agentSchema = z
     if (legacy && Object.keys(harnessKeys).length > 0) {
       context.addIssue({ code: "custom", path: [legacy], message: 'is the deprecated place of the harness keys in settings: set them only in "settings"' });
     }
-    for (const name of Object.keys(agent.mcpServers)) {
-      if (name === "conveyor") {
-        context.addIssue({ code: "custom", path: ["mcpServers", name], message: "conveyor is reserved for Conveyor's own server" });
-      } else if (!MCP_SERVER_NAME.test(name)) {
-        context.addIssue({ code: "custom", path: ["mcpServers", name], message: "must be a plain server name (letters, digits, _ and -)" });
-      }
+    if (agent.mcpServers && agent.settings?.mcpServers) {
+      context.addIssue({ code: "custom", path: ["mcpServers"], message: 'is the deprecated name of settings.mcpServers: set only "settings.mcpServers"' });
     }
     if (agent.tasks && agent.tools) {
       context.addIssue({ code: "custom", path: ["tools"], message: 'use either "tasks" or the legacy "tools", not both' });
@@ -424,10 +450,11 @@ const agentSchema = z
       granted.add(name);
     });
   })
-  .transform(({ tasks, tools, harnessSettings, codexConfig, env, settings, ...agent }) => {
-    const { environment, ...harnessKeys } = settings ?? {};
+  .transform(({ tasks, tools, harnessSettings, codexConfig, env, settings, mcpServers: legacyMcpServers, ...agent }) => {
+    const { environment, mcpServers, ...harnessKeys } = settings ?? {};
     return {
       ...agent,
+      mcpServers: mcpServers ?? legacyMcpServers ?? {},
       environment: environment ?? env ?? {},
       harnessSettings: harnessSettings ?? codexConfig ?? harnessKeys,
       tasks: tasks ?? (tools ? [...new Set(tools.map(canonicalToolName))] : agentGrantableTools()),

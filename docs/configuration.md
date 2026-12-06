@@ -515,6 +515,8 @@ Every level of the configuration may hold a `settings` block with the same keys 
 | Agent | `agents.<id>.settings` | That agent and its commands. |
 | Script step | `with: { settings: { environment } }` on a `script.run` step | That script. |
 
+The same levels take `settings.mcpServers` (root, repository, stage, harness entry and agent; not a script step), merged in that order: see [MCP servers](#mcp-servers).
+
 `settings.environment` is a map from variable name to value. A value is used as written (`~/` expands to the service account's home, `!secret` is resolved, numbers and booleans become text); an empty value takes the service's own value of that variable when the run starts, and a variable the service does not have is not set. An agent run starts from the levels in this order, the last definition of a name winning: root, repository, stage, harness, agent.
 
 ```yaml
@@ -655,36 +657,36 @@ agents:
     settings:
       environment: { npm_config_cache: ~/.npm, BUN_INSTALL_CACHE_DIR: ~/.bun/install/cache }   # point tools at them
       model_auto_compact_token_limit: 80000   # a key of the harness itself (Codex: -c key=value)
-    mcpServers:                       # tools beside Conveyor's own, e.g. a code index
-      serena:
-        command: serena
-        args: [start-mcp-server, --project, "{workspace}", --context=codex]
-        env: { SERENA_HOME: ~/.serena }
-        startupTimeoutSec: 60
-        enabledTools: [find_symbol, find_referencing_symbols, get_symbols_overview]  # it runs outside the sandbox
-        gitExclude: [.serena/]         # files it writes in the worktree; never committed
-    tasks: [item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
-            agent.reportProgress, agent.askQuestion, workspace.fetch, workspace.push,
-            change.listFindings, change.comment, change.resolveFinding, change.recordCriterionTests]
-  testPlanner:
-    name: Test Planner
-    title: Test Planner
-    harness: codex
-    effort: high
-    instructions: ./instructions/test-planner.md   # plans cases AC-n.m per criterion and records them with item.setTestPlan
-    access: read-only
-    tasks: [item.get, item.guidance, workspace.get, conversation.get, agent.reportProgress, agent.askQuestion,
-            item.setTestPlan]
-  reviewer:
-    name: Reviewer
-    title: Senior Reviewer
-    harness: codex
-    effort: high
-    instructions: ./instructions/reviewer.md
-    access: read-only
-    tasks: [item.get, workspace.get, change.get, ci.getLogs, conversation.get, agent.reportProgress,
-            change.listFindings, change.comment, change.resolveFinding,
-            change.checkCriterion, change.uncheckCriterion]
+      mcpServers:                     # tools beside Conveyor's own, e.g. a code index
+        serena:
+          command: serena
+          args: [start-mcp-server, --project, "{workspace}", --context=codex]
+          env: { SERENA_HOME: ~/.serena }
+          startupTimeoutSec: 60
+          enabledTools: [find_symbol, find_referencing_symbols, get_symbols_overview]  # it runs outside the sandbox
+          gitExclude: [.serena/]         # files it writes in the worktree; never committed
+      tasks: [item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
+              agent.reportProgress, agent.askQuestion, workspace.fetch, workspace.push,
+              change.listFindings, change.comment, change.resolveFinding, change.recordCriterionTests]
+    testPlanner:
+      name: Test Planner
+      title: Test Planner
+      harness: codex
+      effort: high
+      instructions: ./instructions/test-planner.md   # plans cases AC-n.m per criterion and records them with item.setTestPlan
+      access: read-only
+      tasks: [item.get, item.guidance, workspace.get, conversation.get, agent.reportProgress, agent.askQuestion,
+              item.setTestPlan]
+    reviewer:
+      name: Reviewer
+      title: Senior Reviewer
+      harness: codex
+      effort: high
+      instructions: ./instructions/reviewer.md
+      access: read-only
+      tasks: [item.get, workspace.get, change.get, ci.getLogs, conversation.get, agent.reportProgress,
+              change.listFindings, change.comment, change.resolveFinding,
+              change.checkCriterion, change.uncheckCriterion]
 
 stages:
   - id: refinement
@@ -923,8 +925,8 @@ An agent is a named entry under `agents`. Keys outside its `settings` say what i
 | `network` | `true` turns on live web search, and for a `workspace-write` agent gives its commands the network. |
 | `shell` | Default `true`. `false` withholds the shell (Claude Code and pi only). |
 | `writableRoots` | Directories outside the worktree the agent may write, typically package caches (absolute or `~/` paths; missing ones are skipped). |
-| `mcpServers` | MCP servers beside Conveyor's own (see [MCP servers](#mcp-servers)). |
-| `settings` | `environment` and the harness's own keys (see [Agent settings](#agent-settings)). |
+| `mcpServers` | Deprecated name of `settings.mcpServers`; setting both is an error (see [MCP servers](#mcp-servers)). |
+| `settings` | `environment`, `mcpServers` and the harness's own keys (see [Agent settings](#agent-settings)). |
 | `tasks` | The exact grant of Conveyor's tools, as camelCase task names; default every grantable tool. |
 
 #### Access, network and shell
@@ -969,7 +971,13 @@ Deprecated names, which still work with a warning from `config check`, `doctor` 
 
 #### MCP servers
 
-`mcpServers` gives the agent MCP servers beside Conveyor's own, such as a code index that answers symbol and reference queries instead of whole-file reads.
+`settings.mcpServers` gives an agent run MCP servers beside Conveyor's own, such as a code index that answers symbol and reference queries instead of whole-file reads. It is accepted at every level of `settings`: the root (`settings`), a repository (`repositories.<id>.settings`), a native stage, a harness entry (`harnesses.<id>.settings`) and an agent (`agents.<id>.settings`). Script runs start no MCP servers.
+
+- **Merge order.** A run's servers are resolved through the levels in the order root, repository, stage, harness, agent. Each entry is a server definition (`command`, `args`, `env`, `startupTimeoutSec`, `enabledTools`, `gitExclude`), a partial definition, or `false`.
+- **Last level wins.** The last level naming a server wins. A level that sets some fields of a server changes just those fields and keeps the rest (for example `enabledTools` alone keeps the `command`); a level that sets a server to `false` removes it, with everything the levels above set, from the runs below that level.
+- **Agent after `false`.** A later level can define a removed server again: an agent-level definition applies after a repository's `false`, and starts the server for that agent only. It starts from nothing, so the fields of the removed definition do not come back.
+- **A server needs a `command`.** A level that only changes fields of a server no level above defines (or that a `false` above removed) leaves it without a `command`; `config check` fails naming the level and the server.
+- **Deprecated name.** `agents.<id>.mcpServers` is the deprecated name of `agents.<id>.settings.mcpServers` and still works, with a warning; setting both on one agent is an error.
 
 - `{workspace}` in a server's `args` becomes the run's worktree, and `~/` in its `env` values is expanded. A server's `env` belongs to that server; it is not part of the run's `settings.environment`.
 - The servers are optional: one that fails to start does not fail the run.

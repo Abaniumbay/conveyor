@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { mcpServerChecks, configuredAgentSandboxChecks, type DoctorCommand } from "../../src/cli/commands/doctor";
 import type { RunnerConfig } from "../../src/config/schema";
+import { load } from "../config/mcp-servers-fixture";
 
 interface IsolationConfig {
   agents: Record<string, { runner: string }>;
@@ -133,5 +134,25 @@ describe("MCP server doctor checks", () => {
     } finally {
       await rm(tools, { recursive: true, force: true });
     }
+  });
+});
+
+describe("MCP server doctor checks of a loaded configuration", () => {
+  test("AC-2.4: a server from the root is probed for an agent that defines none, with its resolved definition", async () => {
+    const config = await load({ root: { serena: { command: "serena" } }, agents: { darya: {} } });
+    let probed: Record<string, unknown> | undefined;
+    const failing = await mcpServerChecks(config, async (servers) => { probed = servers; return [{ server: "serena", detail: "boom" }]; }, config);
+    expect(probed).toEqual({ serena: { command: "serena", args: [], env: {} } });
+    expect(failing.find((check) => check.name === "mcp darya/serena")).toMatchObject({ status: "fail" });
+    const passing = await mcpServerChecks(config, async () => [], config);
+    expect(passing.find((check) => check.name === "mcp darya/serena")).toMatchObject({ status: "ok" });
+  });
+
+  test("AC-6.3: a server an agent-level false removed is not probed and has no check", async () => {
+    const config = await load({ root: { serena: { command: "serena" }, other: { command: "other" } }, agents: { darya: { servers: { other: false } } } });
+    let probed: string[] = [];
+    const checks = await mcpServerChecks(config, async (servers) => { probed = Object.keys(servers); return []; }, config);
+    expect(probed).toEqual(["serena"]);
+    expect(checks.map((check) => check.name)).toEqual(["mcp darya/serena"]);
   });
 });

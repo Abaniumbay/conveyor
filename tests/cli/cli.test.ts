@@ -222,6 +222,39 @@ describe("conveyor config", () => {
     expect(result.err).toContain("- repositories/broken.yaml: ");
   });
 
+  describe("settings.mcpServers", () => {
+    async function withPartialServer(): Promise<string> {
+      const home = await initialisedHome();
+      await writeFile(path.join(home, "config/repositories/app.yaml"), `items: github
+code: github
+ci: { mode: disabled }
+address: owner/app
+folder: /tmp/app
+settings:
+  mcpServers:
+    helper: { enabledTools: [find_symbol] }
+`);
+      return home;
+    }
+
+    test("AC-8.1: config check exits non-zero naming the level and the server", async () => {
+      const home = await withPartialServer();
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.config);
+      expect(result.err).toContain("repositories/app.yaml: settings.mcpServers.helper");
+      expect(result.err).toContain("no command");
+      expect(result.out).not.toContain("Configuration is valid");
+    });
+
+    test("AC-8.2: doctor's configuration check reports the same error", async () => {
+      const home = await withPartialServer();
+      const checks = await doctorChecks(home, path.join(home, "config/conveyor.yaml"), async () => false);
+      const failed = checks.find((check) => check.name === "configuration" && check.status === "fail");
+      expect(failed?.detail).toContain("repositories/app.yaml: settings.mcpServers.helper");
+      expect(failed?.detail).toContain("no command");
+    });
+  });
+
   describe("one agent.run per stage", () => {
     async function withTwoAgents(): Promise<string> {
       const home = await initialisedHome();
