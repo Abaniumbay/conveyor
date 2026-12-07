@@ -836,12 +836,11 @@ describe("agent.run", () => {
     /** Gives the world the host levels of a loaded configuration. */
     async function useHosts(w: World, levels: AccessLevels) {
       const loaded = await loadAccess({ ...levels, agents: { kaveh: { harness: "codex" }, jamshid: { harness: "claude" }, ...levels.agents } });
-      const config = w.deps.config as unknown as { settings: Record<string, unknown>; runners: Record<string, Record<string, unknown>>; agents: Record<string, Record<string, unknown>> } & Record<string, unknown>;
-      config.settings = { ...config.settings, httpsHosts: loaded.settings.httpsHosts };
-      config.repositories = loaded.repositories;
-      config.pipelines = loaded.pipelines;
-      config.runners.codex = { ...config.runners.codex, httpsHosts: (loaded.runners.codex as { httpsHosts?: unknown }).httpsHosts };
-      config.agents.kaveh = { ...config.agents.kaveh, httpsHosts: loaded.agents.kaveh!.httpsHosts };
+      const config = w.deps.config;
+      Object.assign(config.settings, { httpsHosts: loaded.settings.httpsHosts });
+      Object.assign(config, { repositories: loaded.repositories, pipelines: loaded.pipelines });
+      Object.assign(config.runners.codex!, { httpsHosts: "httpsHosts" in loaded.runners.codex! ? loaded.runners.codex.httpsHosts : undefined });
+      Object.assign(config.agents.kaveh!, { httpsHosts: loaded.agents.kaveh!.httpsHosts });
     }
     const own = { extra: { agentEgress: { httpsHosts: ["own.example.com"] } } };
     const egress = { extra: { agentEgress: {} } };
@@ -890,10 +889,10 @@ describe("agent.run", () => {
         harnesses: { claude: { httpsHosts: ["harness.example.com"] }, codex: { httpsHosts: ["harness.example.com"] } },
         agents: { kaveh: { harness: "codex", settings: { httpsHosts: ["agent.example.com"] } }, jamshid: { harness: "claude", settings: { httpsHosts: ["agent.example.com"] } } },
       });
-      const config = w.deps.config as unknown as { runners: Record<string, unknown>; agents: Record<string, unknown> };
+      const config = w.deps.config;
       const hosts = { httpsHosts: ["root.example.com", "repo.example.com", "stage.example.com", "harness.example.com", "agent.example.com"] };
-      config.runners.claude = { type: "claude-code", command: "claude", ...hosts };
-      config.agents.jamshid = { ...config.agents.kaveh as object, name: "Jamshid", runner: "claude", workspaceAccess: "read-only", ...hosts };
+      Object.assign(config.runners, { claude: { type: "claude-code", command: "claude", ...hosts } });
+      Object.assign(config.agents, { jamshid: { ...config.agents.kaveh, name: "Jamshid", runner: "claude", workspaceAccess: "read-only", ...hosts } });
       const harnesses = w.deps.harnesses as Record<string, unknown>;
       harnesses["claude-code"] = { ...harnesses.codex as Harness, profile: claudeCodeProfile };
       await w.run(false, { agent: "kaveh" });
