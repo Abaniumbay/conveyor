@@ -7,6 +7,8 @@ import { isNativeStage, STAGES_PIPELINE } from "../../config/schema";
 import { ConfigError, loadConfig, type ConveyorConfig } from "../../config/load";
 import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
+import { stageAgents } from "../../config/mcp-servers";
+import { resolveRunAccess } from "../../config/run-access";
 import { comparePlans } from "../../tasks/compare-plans";
 import type { TaskRegistry } from "../../tasks/contract";
 import { renderPlan } from "../../tasks/plan";
@@ -33,7 +35,7 @@ function checkReport(config: ConveyorConfig): string {
     `Configuration is valid (${config.hash})`,
     ...(junit.length === 0 ? [] : [`JUnit report locators:\n${junit.join("\n")}`]),
     ...warnings,
-    ...(config.stages ? [stagesReport(config)] : config.plans.map(renderPlan)),
+    ...(config.stages ? [stagesReport(config)] : [...config.plans.map(renderPlan), legacyAccessReport(config)]),
   ].join("\n\n");
 }
 
@@ -45,7 +47,7 @@ function stagesReport(config: ConveyorConfig): string {
       : "";
     return `  ${index + 1}. ${stage.id}${tasks}`;
   });
-  const repositories = Object.entries(config.repositories).map(([id, repository]) => {
+  const repositories = Object.entries(config.repositories).sort(([a], [b]) => a.localeCompare(b)).map(([id, repository]) => {
     const overrides = Object.entries(repository.overrides?.stages ?? {});
     const skipped = overrides.filter(([, override]) => override.skip).map(([stage]) => stage);
     const changed = overrides.flatMap(([stage, override]) =>
@@ -57,9 +59,45 @@ function stagesReport(config: ConveyorConfig): string {
       `Repository ${id}`,
       `  overrides: ${changed.length > 0 ? changed.join(", ") : "none"}`,
       `  skipped stages: ${skipped.length > 0 ? skipped.join(", ") : "none"}`,
+      ...accessLines(config, id),
     ].join("\n");
   });
   return [`Stages (all repositories):`, ...stages, "", ...repositories.flatMap((repository) => [repository, ""])].join("\n").trimEnd();
+}
+
+/** The access of the legacy (pipelines-mode) repositories, which have no stages report to carry it. */
+function legacyAccessReport(config: ConveyorConfig): string {
+  return Object.keys(config.repositories)
+    .sort((a, b) => a.localeCompare(b))
+    .map((id) => [`Repository ${id}`, ...accessLines(config, id)].join("\n"))
+    .join("\n\n");
+}
+
+/**
+ * What each agent run of a repository resolves: per stage in list order, per agent by id. Read-only and
+ * confined agents get no writable roots. A repository without `agentEgress` states that hosts have no effect.
+ */
+function accessLines(config: ConveyorConfig, repositoryId: string): string[] {
+  const repository = config.repositories[repositoryId]!;
+  const lines: string[] = [];
+  let hosts = false;
+  for (const stage of config.pipelines[repository.pipeline ?? ""]?.stages ?? []) {
+    for (const agentId of [...stageAgents(config, repository, stage)].sort()) {
+      const agent = config.agents[agentId];
+      if (!agent) continue;
+      const access = resolveRunAccess(config, { repositoryId, stageId: stage.id, agentId });
+      const writes = agent.workspaceAccess === "workspace-write";
+      hosts ||= access.httpsHosts.length > 0;
+      const list = (values: string[]) => (values.length > 0 ? values.join(", ") : "none");
+      lines.push(
+        `  Stage ${stage.id}, agent ${agentId}:`,
+        `    writable roots: ${list(writes ? access.writableRoots : [])}`,
+        `    toolchain paths: ${list(access.toolchainPaths)}`,
+        `    https hosts: ${list(access.httpsHosts)}`,
+      );
+    }
+  }
+  return hosts && !repository.agentEgress ? [`  https hosts have no effect: repository ${repositoryId} has no agentEgress`, ...lines] : lines;
 }
 
 export const configCheck: Command = {

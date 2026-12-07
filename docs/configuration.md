@@ -454,6 +454,13 @@ before the service can start. `config compare` prints two configurations' compil
 side, marking entry and exit approvals and reporting an approval-setting change in its summary;
 it exits 1 when the plans differ, including when only that setting differs.
 
+Under each repository, `config check` then prints one block per stage and agent that stage runs
+(stages in list order, agents sorted by id; a skipped stage prints none), headed
+`Stage <stage>, agent <agent>:`. It lists the `writable roots`, `toolchain paths` and `https hosts`
+the run resolves from the root, repository, stage, harness and agent levels, each entry once, or
+`none`. A read-only agent prints no writable roots. A repository without `agentEgress` also gets the
+line `https hosts have no effect: repository <id> has no agentEgress`; the hosts are still listed.
+
 ## GitHub outages
 
 When a stage fails with a transient GitHub error (a 5xx, a GraphQL internal error, a push
