@@ -445,8 +445,21 @@ function formatErrors(heading: string, errors: readonly LocatedError[], locate: 
   ].join("\n");
 }
 
-function zodErrors(issues: readonly ZodIssue[]): LocatedError[] {
-  return fieldIssues(issues).map((issue) => ({ path: issue.path.map(String), message: `: ${issue.message}` }));
+function zodErrors(issues: readonly ZodIssue[], data?: unknown): LocatedError[] {
+  return fieldIssues(issues).map((issue) => {
+    const path = issue.path.map(String);
+    return { path, message: `: ${issue.message}${stageNote(data, path)}` };
+  });
+}
+
+/** Names the stage of a `pipelines.<id>.stages.<index>.settings` error, which the path gives by position only. */
+function stageNote(data: unknown, path: readonly string[]): string {
+  if (path[0] !== "pipelines" || path[2] !== "stages" || path[4] !== "settings") return "";
+  const pipelines = isObject(data) && isObject(data.pipelines) ? data.pipelines : undefined;
+  const pipeline = pipelines?.[path[1]!];
+  const stages = isObject(pipeline) && Array.isArray(pipeline.stages) ? pipeline.stages : [];
+  const stage = stages[Number(path[3])];
+  return isObject(stage) && typeof stage.id === "string" ? ` (stage "${stage.id}")` : "";
 }
 
 /** Refuses toolchain paths that would expose the service's own state, before any agent starts. */
@@ -1009,7 +1022,7 @@ export async function loadConfig(
   const { merged, mode, root, warnings, secrets, locate, resolvedImport } = await readConfiguration(target, options);
   const parsed = configSchema.safeParse(merged);
   if (!parsed.success) {
-    throw new ConfigError(formatErrors("configuration is invalid:", zodErrors(parsed.error.issues), locate));
+    throw new ConfigError(formatErrors("configuration is invalid:", zodErrors(parsed.error.issues, merged), locate));
   }
 
   const data = normalizeRunPaths(parsed.data);
