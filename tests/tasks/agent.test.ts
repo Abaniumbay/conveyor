@@ -817,7 +817,7 @@ describe("agent.run", () => {
       /** Gives the world the service state a toolchain path is checked against. */
       function withState(w: World) {
         const state = path.join(w.root, "state");
-        const config = w.deps.config as unknown as { root: string; settings: Record<string, unknown> };
+        const config = w.deps.config;
         config.root = path.join(w.root, "config");
         config.settings = { ...config.settings, database: path.join(state, "db.sqlite"), logs: path.join(state, "logs"), workspaces: path.join(state, "workspaces"), artifacts: path.join(state, "artifacts") };
         return state;
@@ -838,7 +838,7 @@ describe("agent.run", () => {
         const w = await world();
         withState(w);
         await useLevels(w, { root: { engine: { command: "engine", toolchainPaths: [dirA, dirS] }, other: { command: "other", toolchainPaths: [dirT, path.join(links, "link")] } } });
-        (w.deps.config.repositories!.repo as unknown as Record<string, unknown>).agentToolchainPaths = { paths: [dirR, dirA] };
+        w.deps.config.repositories!.repo!.agentToolchainPaths = { paths: [dirR, dirA] };
         expect((await w.run(false)).status).toBe("pass");
         expect(w.calls[0]!.toolchainPaths).toEqual([dirR, dirA, dirS, dirT]);
       });
@@ -891,7 +891,7 @@ describe("agent.run", () => {
         const w = await world();
         withState(w);
         await useLevels(w, cases[0]!);
-        (w.deps.config.repositories!.repo as unknown as Record<string, unknown>).agentToolchainPaths = { paths: [dirR] };
+        w.deps.config.repositories!.repo!.agentToolchainPaths = { paths: [dirR] };
         expect((await w.run(false)).status).toBe("pass");
         expect(w.calls[0]!.toolchainPaths).toEqual([dirR]);
       });
