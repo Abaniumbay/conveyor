@@ -561,6 +561,119 @@ settings:
     });
   });
 
+  describe("a server's command in the sandbox", () => {
+    const repositoryFile = (extra: string) => `items: github
+code: github
+ci: { mode: disabled }
+address: owner/app
+folder: /tmp/app
+${extra}`;
+
+    /** A home with an executable at <root>/<directory>/bin/engine, and the helpers to write servers around it. */
+    async function setup(directory = "engine-mcp") {
+      const home = await initialisedHome();
+      const root = path.dirname(home);
+      const binary = path.join(root, directory, "bin/engine");
+      await mkdir(path.dirname(binary), { recursive: true });
+      await writeFile(binary, "#!/bin/sh\n", { mode: 0o755 });
+      const repository = (name: string, extra: string) => writeFile(path.join(home, `config/repositories/${name}.yaml`), repositoryFile(extra));
+      const server = (fields: Record<string, unknown> = {}) => JSON.stringify({ enginemcp: { command: binary, ...fields } });
+      const check = async () => {
+        const result = await cli("config", "check", "--home", home);
+        return { ...result, text: `${result.out}\n${result.err}`, lines: `${result.out}\n${result.err}`.split("\n").filter((line) => line.includes("enginemcp")) };
+      };
+      return { home, root, binary, repository, server, check };
+    }
+
+    test("AC-5.1: a command the sandbox does not show is a warning naming repository, stage and server", async () => {
+      const w = await setup();
+      await w.repository("app", `settings: { mcpServers: ${w.server()} }`);
+      const result = await w.check();
+      expect(result.code).toBe(EXIT.ok);
+      expect(result.text).toContain("Configuration is valid");
+      const line = result.lines.find((candidate) => candidate.includes("repository app") && candidate.includes("stage refinement"));
+      expect(line).toContain(w.binary);
+      expect(line).toContain("not readable in the sandbox");
+      const json = await cli("config", "check", "--home", w.home, "--json");
+      expect((JSON.parse(json.out) as { warnings: string[] }).warnings.some((warning) => warning.includes("repository app") && warning.includes("enginemcp"))).toBe(true);
+    });
+
+    test("AC-5.2: only the repository whose agentToolchainPaths lack the command is named", async () => {
+      const w = await setup();
+      const entrypoint = path.join(w.home, "config/conveyor.yaml");
+      await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("settings:\n  runners: 1", `settings:\n  runners: 1\n  mcpServers: ${w.server()}`));
+      await w.repository("app", `agentToolchainPaths: { paths: [${path.join(w.root, "engine-mcp")}] }`);
+      await w.repository("lib", "");
+      const result = await w.check();
+      expect(result.code).toBe(EXIT.ok);
+      expect(result.lines.some((line) => line.includes("repository lib"))).toBe(true);
+      expect(result.lines.some((line) => line.includes("repository app"))).toBe(false);
+    });
+
+    test("AC-5.3: only the stage that resolves the server is named", async () => {
+      const w = await setup();
+      const entrypoint = path.join(w.home, "config/conveyor.yaml");
+      await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace(
+        "stages: !include builtin:stages.yaml",
+        `stages:\n  - { id: build, concurrency: 1, settings: { mcpServers: ${w.server()} }, actions: [{ id: write, task: agent.run, with: { agent: kaveh } }], exit-gate: [{ task: item.criteriaDefined }] }\n  - { id: verify, concurrency: 1, actions: [{ id: check, task: agent.run, with: { agent: shirin } }], exit-gate: [{ task: item.criteriaDefined }] }`,
+      ));
+      await w.repository("app", "");
+      const result = await w.check();
+      expect(result.code).toBe(EXIT.ok);
+      expect(result.lines.some((line) => line.includes("repository app") && line.includes("stage build"))).toBe(true);
+      expect(result.lines.some((line) => line.includes("stage verify"))).toBe(false);
+    });
+
+    test("AC-5.4: readable commands, removed servers and uninstalled bare names are not reported", async () => {
+      const cases: Array<[string, (w: Awaited<ReturnType<typeof setup>>) => Promise<void>]> = [
+        ["a command under /usr", (w) => w.repository("app", `settings: { mcpServers: { enginemcp: { command: /usr/bin/env } } }`)],
+        ["a command in agentToolchainPaths", (w) => w.repository("app", `agentToolchainPaths: { paths: [${path.join(w.root, "engine-mcp")}] }\nsettings: { mcpServers: ${w.server()} }`)],
+        ["a server the repository removes", (w) => w.repository("app", `settings: { mcpServers: { enginemcp: false } }`)],
+        ["a bare name that is not installed", (w) => w.repository("app", `settings: { mcpServers: { enginemcp: { command: conveyor-no-such-server } } }`)],
+      ];
+      for (const [label, write] of cases) {
+        const w = await setup();
+        const entrypoint = path.join(w.home, "config/conveyor.yaml");
+        await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("settings:\n  runners: 1", `settings:\n  runners: 1\n  mcpServers: ${w.server()}`));
+        await write(w);
+        const result = await w.check();
+        expect({ label, code: result.code }).toEqual({ label, code: EXIT.ok });
+        expect({ label, lines: result.lines.filter((line) => line.includes("not readable")) }).toEqual({ label, lines: [] });
+      }
+    });
+
+    test("AC-5.5: a sibling directory sharing a name prefix does not make the command readable", async () => {
+      const w = await setup("engine-mcp-extra");
+      await mkdir(path.join(w.root, "engine-mcp"), { recursive: true });
+      await w.repository("app", `settings: { mcpServers: ${w.server({ toolchainPaths: [path.join(w.root, "engine-mcp")] })} }`);
+      const result = await w.check();
+      expect(result.lines.some((line) => line.includes("repository app") && line.includes("stage refinement") && line.includes("not readable"))).toBe(true);
+    });
+
+    test("AC-6.1: a command inside the server's own toolchainPaths is not reported, and is without them", async () => {
+      const w = await setup();
+      await w.repository("app", `settings: { mcpServers: ${w.server({ toolchainPaths: [path.join(w.root, "engine-mcp")] })} }`);
+      const covered = await w.check();
+      expect(covered.code).toBe(EXIT.ok);
+      expect(covered.text).toContain("Configuration is valid");
+      expect(covered.lines).toEqual([]);
+      await w.repository("app", `settings: { mcpServers: ${w.server()} }`);
+      expect((await w.check()).lines.length).toBeGreaterThan(0);
+    });
+
+    test("AC-6.2: nested commands and symlinked toolchain directories count as inside", async () => {
+      const w = await setup();
+      const nested = path.join(w.root, "engine-mcp/bin/deep/engine");
+      await mkdir(path.dirname(nested), { recursive: true });
+      await writeFile(nested, "#!/bin/sh\n", { mode: 0o755 });
+      await w.repository("app", `settings: { mcpServers: { enginemcp: { command: ${nested}, toolchainPaths: [${path.join(w.root, "engine-mcp")}] } } }`);
+      expect((await w.check()).lines).toEqual([]);
+      await symlink(path.join(w.root, "engine-mcp"), path.join(w.root, "engine-link"));
+      await w.repository("app", `settings: { mcpServers: ${w.server({ toolchainPaths: [path.join(w.root, "engine-link")] })} }`);
+      expect((await w.check()).lines).toEqual([]);
+    });
+  });
+
   describe("one agent.run per stage", () => {
     async function withTwoAgents(): Promise<string> {
       const home = await initialisedHome();

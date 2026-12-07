@@ -17,7 +17,7 @@ import { materialiseImport, parseImportSpec, type ImportSpec, type ResolvedImpor
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
 import { normalizeRoleDocuments } from "./roles";
 import { configSchema, fieldIssues, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, type ConveyorConfigData, type McpServers, type ProviderEntry } from "./schema";
-import { mcpServerErrors, mcpServersWithheld, stageAgents } from "./mcp-servers";
+import { mcpServerErrors, mcpServerLevels, mcpServersWithheld, stageAgents, unreadableMcpServerWarnings } from "./mcp-servers";
 import type { HarnessProfile } from "../harness/types";
 import type { HarnessPlugin, Plugin } from "../core/plugins";
 
@@ -485,6 +485,16 @@ function toolchainPathErrors(config: ConveyorConfigData, root: string, home: str
   }
   for (const [id, runner] of Object.entries(config.runners)) if (isHarnessRunner(runner)) check(runner.toolchainPaths, ["runners", id, "settings", "toolchainPaths"]);
   for (const [id, agent] of Object.entries(config.agents)) check(agent.toolchainPaths, ["agents", id, "settings", "toolchainPaths"]);
+  for (const layer of mcpServerLevels(config)) {
+    for (const [name, entry] of Object.entries(layer.servers)) {
+      if (entry === false || !entry.toolchainPaths) continue;
+      try {
+        resolveToolchainPaths(entry.toolchainPaths, protectedLocations, `server ${name} toolchainPaths`);
+      } catch (error) {
+        errors.push({ path: [...layer.path, name, "toolchainPaths"], message: `: ${error instanceof Error ? error.message : String(error)}` });
+      }
+    }
+  }
   return errors;
 }
 
@@ -1051,6 +1061,8 @@ export async function loadConfig(
   if (toolchainErrors.length > 0) {
     throw new ConfigError(formatErrors("configuration references are invalid:", toolchainErrors, locate));
   }
+
+  warnings.push(...unreadableMcpServerWarnings(data));
 
   let plans: CompiledPipeline[] = [];
   if (registry) {

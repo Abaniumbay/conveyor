@@ -138,6 +138,7 @@ config agents.<name>.mcpServers.<name>.env
 config agents.<name>.mcpServers.<name>.gitExclude
 config agents.<name>.mcpServers.<name>.readOnlyTools
 config agents.<name>.mcpServers.<name>.startupTimeoutSec
+config agents.<name>.mcpServers.<name>.toolchainPaths
 config agents.<name>.model
 config agents.<name>.name
 config agents.<name>.network
@@ -155,6 +156,7 @@ config agents.<name>.settings.mcpServers.<name>.readOnlyTools
 config agents.<name>.settings.mcpServers.<name>.startupTimeoutSec
 config agents.<name>.settings.toolchainPaths
 config agents.<name>.settings.writableRoots
+config agents.<name>.settings.mcpServers.<name>.toolchainPaths
 config agents.<name>.shell
 config agents.<name>.tasks
 config agents.<name>.title
@@ -256,6 +258,7 @@ config repositories.<name>.settings.mcpServers.<name>.readOnlyTools
 config repositories.<name>.settings.mcpServers.<name>.startupTimeoutSec
 config repositories.<name>.settings.toolchainPaths
 config repositories.<name>.settings.writableRoots
+config repositories.<name>.settings.mcpServers.<name>.toolchainPaths
 config repositories.<name>.source
 config repositories.<name>.systemLabels
 config runners
@@ -314,6 +317,7 @@ config settings.mcpServers.<name>.env
 config settings.mcpServers.<name>.gitExclude
 config settings.mcpServers.<name>.readOnlyTools
 config settings.mcpServers.<name>.startupTimeoutSec
+config settings.mcpServers.<name>.toolchainPaths
 config settings.reconcileInterval
 config settings.retention
 config settings.retention.artifacts
@@ -383,6 +387,7 @@ config stages[].settings.mcpServers.<name>.readOnlyTools
 config stages[].settings.mcpServers.<name>.startupTimeoutSec
 config stages[].settings.toolchainPaths
 config stages[].settings.writableRoots
+config stages[].settings.mcpServers.<name>.toolchainPaths
 config web
 config web.listen
 config web.publicUrl
