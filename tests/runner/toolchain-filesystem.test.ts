@@ -2,6 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { resolveRunAccess } from "../../src/config/run-access";
+import { protectedServiceLocations, resolveToolchainPaths } from "../../src/isolation/toolchain-paths";
+import { load, type Levels } from "../config/run-access-fixture";
 import { defaultRunVariables } from "../../src/isolation/run-environment";
 import { runClaudeCode } from "../../src/plugins/claude-code/claude-code";
 import { runCodex } from "../../src/plugins/codex/codex";
@@ -108,4 +111,41 @@ describeSandbox("agent toolchain paths", () => {
       expect(await Bun.file(files.capture).exists()).toBe(false);
     });
   }
+
+  describe("paths resolved from the settings levels", () => {
+    /** The toolchain input of a run, produced by the resolver from a loaded configuration. */
+    async function resolved(levels: Levels, stageId: string): Promise<string[]> {
+      const config = await load(levels);
+      const declared = resolveRunAccess(config, { repositoryId: "repo", stageId, agentId: "worker" }).toolchainPaths;
+      return resolveToolchainPaths(declared, protectedServiceLocations({ ...config, root: config.root }));
+    }
+    const launch = (run: typeof runCodex | typeof runClaudeCode, files: Awaited<ReturnType<typeof fixture>>, toolchainPaths: string[]) =>
+      run({
+        command: files.executable, workspace: files.workspace, artifactsDirectory: files.artifacts,
+        prompt: "x", sandbox: "workspace-write", automaticApprovals: false, mcp: { command: "bun", args: ["x"] },
+        env: files.env, toolchainPaths,
+      });
+
+    test("AC-1.3: a root path is readable by the agent process", async () => {
+      const files = await fixture(FAKE_CODEX);
+      await launch(runCodex, files, await resolved({ root: { toolchainPaths: [files.toolchain] } }, "implementation"));
+      expect(JSON.parse(await readFile(files.capture, "utf8")).marker).toBe("sdk marker");
+    });
+
+    for (const [name, run, program] of [["Codex", runCodex, FAKE_CODEX], ["Claude Code", runClaudeCode, FAKE_CLAUDE]] as const) {
+      for (const level of ["repository", "stage"] as const) {
+        test(`AC-4.1: a ${level} path is mounted read-only for ${name}`, async () => {
+          const files = await fixture(program);
+          const levels: Levels = level === "repository"
+            ? { repositories: { repo: { settings: { toolchainPaths: [files.toolchain] } } } }
+            : { stages: { implementation: { toolchainPaths: [files.toolchain] } } };
+          await launch(run, files, await resolved(levels, "implementation"));
+          const result = JSON.parse(await readFile(files.capture, "utf8"));
+          expect(result.marker).toBe("sdk marker");
+          expect(result.writable).toBe(false);
+          expect(await Bun.file(path.join(files.toolchain, "written")).exists()).toBe(false);
+        });
+      }
+    }
+  });
 });
