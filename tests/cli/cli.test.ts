@@ -577,7 +577,7 @@ ${extra}`;
       await mkdir(path.dirname(binary), { recursive: true });
       await writeFile(binary, "#!/bin/sh\n", { mode: 0o755 });
       const repository = (name: string, extra: string) => writeFile(path.join(home, `config/repositories/${name}.yaml`), repositoryFile(extra));
-      const server = (fields: Record<string, unknown> = {}) => JSON.stringify({ enginemcp: { command: binary, ...fields } });
+      const server = (fields: Record<string, unknown> = {}) => JSON.stringify({ enginemcp: { command: binary, readOnlyTools: ["lookup"], ...fields } });
       const check = async () => {
         const result = await cli("config", "check", "--home", home);
         return { ...result, text: `${result.out}\n${result.err}`, lines: `${result.out}\n${result.err}`.split("\n").filter((line) => line.includes("enginemcp")) };
@@ -666,7 +666,7 @@ ${extra}`;
       const nested = path.join(w.root, "engine-mcp/bin/deep/engine");
       await mkdir(path.dirname(nested), { recursive: true });
       await writeFile(nested, "#!/bin/sh\n", { mode: 0o755 });
-      await w.repository("app", `settings: { mcpServers: { enginemcp: { command: ${nested}, toolchainPaths: [${path.join(w.root, "engine-mcp")}] } } }`);
+      await w.repository("app", `settings: { mcpServers: { enginemcp: { command: ${nested}, readOnlyTools: ["lookup"], toolchainPaths: [${path.join(w.root, "engine-mcp")}] } } }`);
       expect((await w.check()).lines).toEqual([]);
       await symlink(path.join(w.root, "engine-mcp"), path.join(w.root, "engine-link"));
       await w.repository("app", `settings: { mcpServers: ${w.server({ toolchainPaths: [path.join(w.root, "engine-link")] })} }`);
