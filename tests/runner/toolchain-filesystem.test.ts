@@ -132,20 +132,21 @@ describeSandbox("agent toolchain paths", () => {
       expect(JSON.parse(await readFile(files.capture, "utf8")).marker).toBe("sdk marker");
     });
 
-    for (const [name, run, program] of [["Codex", runCodex, FAKE_CODEX], ["Claude Code", runClaudeCode, FAKE_CLAUDE]] as const) {
-      for (const level of ["repository", "stage"] as const) {
-        test(`AC-4.1: a ${level} path is mounted read-only for ${name}`, async () => {
-          const files = await fixture(program);
-          const levels: Levels = level === "repository"
-            ? { repositories: { repo: { settings: { toolchainPaths: [files.toolchain] } } } }
-            : { stages: { implementation: { toolchainPaths: [files.toolchain] } } };
-          await launch(run, files, await resolved(levels, "implementation"));
-          const result = JSON.parse(await readFile(files.capture, "utf8"));
-          expect(result.marker).toBe("sdk marker");
-          expect(result.writable).toBe(false);
-          expect(await Bun.file(path.join(files.toolchain, "written")).exists()).toBe(false);
-        });
-      }
+    async function readOnlyAt(level: "repository" | "stage", run: typeof runCodex | typeof runClaudeCode, program: string) {
+      const files = await fixture(program);
+      const levels: Levels = level === "repository"
+        ? { repositories: { repo: { settings: { toolchainPaths: [files.toolchain] } } } }
+        : { stages: { implementation: { toolchainPaths: [files.toolchain] } } };
+      await launch(run, files, await resolved(levels, "implementation"));
+      const result = JSON.parse(await readFile(files.capture, "utf8"));
+      expect(result.marker).toBe("sdk marker");
+      expect(result.writable).toBe(false);
+      expect(await Bun.file(path.join(files.toolchain, "written")).exists()).toBe(false);
     }
+
+    test("AC-4.1: a repository path is mounted read-only for Codex", () => readOnlyAt("repository", runCodex, FAKE_CODEX));
+    test("AC-4.1: a stage path is mounted read-only for Codex", () => readOnlyAt("stage", runCodex, FAKE_CODEX));
+    test("AC-4.1: a repository path is mounted read-only for Claude Code", () => readOnlyAt("repository", runClaudeCode, FAKE_CLAUDE));
+    test("AC-4.1: a stage path is mounted read-only for Claude Code", () => readOnlyAt("stage", runClaudeCode, FAKE_CLAUDE));
   });
 });
