@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { mcpServerChecks, configuredAgentSandboxChecks, type DoctorCommand } from "../../src/cli/commands/doctor";
+import { doctorChecks, mcpServerChecks, configuredAgentSandboxChecks, type DoctorCommand } from "../../src/cli/commands/doctor";
 import type { RunnerConfig } from "../../src/config/schema";
 import { load } from "../config/mcp-servers-fixture";
 import { load as loadAccess } from "../config/run-access-fixture";
@@ -211,5 +212,196 @@ describe("MCP server doctor checks of a loaded configuration", () => {
     const checks = await mcpServerChecks(config, async (servers) => { probed = servers; return []; }, config);
     expect(probed).toEqual({ serena: { command: "serena", args: [], env: {}, enabledTools: ["find_symbol"] } });
     expect(checks.map((check) => check.name)).toEqual(["mcp darya/serena"]);
+  });
+});
+
+describe("doctor reports run access paths missing on the host", () => {
+  const runtime = { execute: async () => ({ code: 0, output: "" }), findTool: () => undefined } as never;
+  const checksOf = async (levels: Parameters<typeof loadAccess>[0]) => {
+    const config = await loadAccess(levels);
+    // The home is a protected service location, so it must not contain the directories under test.
+    const home = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-home-"));
+    try {
+      return await doctorChecks(home, (config as unknown as { location: string }).location, async () => true, undefined, undefined, runtime);
+    } finally { await rm(home, { recursive: true, force: true }); }
+  };
+  const mentioning = (checks: Awaited<ReturnType<typeof checksOf>>, text: string) => checks.filter((c) => `${c.name} ${c.detail}`.includes(text));
+  const fresh = async () => realpath(await mkdtemp(path.join(tmpdir(), "conveyor-doctor-paths-")));
+
+  test("AC-1.1: a missing toolchain path names the path and the repository", async () => {
+    const dir = await fresh();
+    try {
+      const missing = path.join(dir, "missing-sdk");
+      const found = mentioning(await checksOf({ repositories: { repo: { settings: { toolchainPaths: [missing] } } } }), missing);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({ status: "warn" });
+      expect(found[0]!.detail).toContain("repo");
+      expect(found[0]!.fix).toBeTruthy();
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-1.2: the deprecated agentToolchainPaths is reported too", async () => {
+    const dir = await fresh();
+    try {
+      const missing = path.join(dir, "missing-legacy");
+      const found = mentioning(await checksOf({ repositories: { repo: { extra: { agentToolchainPaths: { paths: [missing] } } } } }), missing);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({ status: "warn" });
+      expect(found[0]!.detail).toContain("repo");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-1.3: root and stage paths are attributed to the repositories they apply to", async () => {
+    const dir = await fresh();
+    try {
+      const root = path.join(dir, "missing-root-tools");
+      const stage = path.join(dir, "missing-stage-tools");
+      const checks = await checksOf({
+        root: { toolchainPaths: [root] },
+        repositories: { alpha: {}, beta: {} },
+        stagesOf: { beta: { review: { toolchainPaths: [stage] } } },
+      });
+      const rootFound = mentioning(checks, root);
+      expect(rootFound).toHaveLength(2);
+      expect(rootFound.filter((c) => c.detail.includes("repository alpha"))).toHaveLength(1);
+      expect(rootFound.filter((c) => c.detail.includes("repository beta"))).toHaveLength(1);
+      const stageFound = mentioning(checks, stage);
+      expect(stageFound).toHaveLength(1);
+      expect(stageFound[0]!.detail).toContain("repository beta");
+      expect(stageFound[0]!.detail).not.toContain("alpha");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-1.4: a repository whose only agent is read-only still reports a missing toolchain path", async () => {
+    const dir = await fresh();
+    try {
+      const missing = path.join(dir, "missing-sdk");
+      const found = mentioning(await checksOf({
+        repositories: { repo: { settings: { toolchainPaths: [missing] } } },
+        agents: { reader: { extra: { workspaceAccess: "read-only" } } },
+      }), missing);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({ status: "warn" });
+      expect(found[0]!.detail).toContain("repo");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-2.1: a missing writable root names the path and the agent and is not created", async () => {
+    const dir = await fresh();
+    try {
+      const missing = path.join(dir, "missing-cache");
+      const found = mentioning(await checksOf({ agents: { worker: { settings: { writableRoots: [missing] } } } }), missing);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({ status: "warn" });
+      expect(found[0]!.detail).toContain("worker");
+      expect(found[0]!.fix).toBeTruthy();
+      expect(existsSync(missing)).toBe(false);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-2.2: the deprecated agent writableRoots is reported too", async () => {
+    const dir = await fresh();
+    try {
+      const missing = path.join(dir, "missing-legacy-cache");
+      const found = mentioning(await checksOf({ agents: { worker: { extra: { writableRoots: [missing] } } } }), missing);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({ status: "warn" });
+      expect(found[0]!.detail).toContain("worker");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-2.3: roots of every level are reported once per agent", async () => {
+    const dir = await fresh();
+    try {
+      const [a, b, c, d] = ["missing-a", "missing-b", "missing-c", "missing-d"].map((name) => path.join(dir, name));
+      const checks = await checksOf({
+        root: { writableRoots: [a] },
+        repositories: { alpha: { settings: { writableRoots: [b] } }, beta: { settings: { writableRoots: [a] } } },
+        stages: { review: { writableRoots: [c] } },
+        harnesses: { claude: { writableRoots: [d] } },
+        agents: { worker: {} },
+      });
+      for (const path of [a, b, c, d]) {
+        const found = mentioning(checks, path!);
+        expect(found).toHaveLength(1);
+        expect(found[0]!.detail).toContain("worker");
+      }
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-2.4: a dangling symlink root is reported", async () => {
+    const dir = await fresh();
+    try {
+      const link = path.join(dir, "cache-link");
+      await symlink(path.join(dir, "removed-target"), link);
+      const found = mentioning(await checksOf({ agents: { worker: { settings: { writableRoots: [link] } } } }), link);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({ status: "warn" });
+      expect(found[0]!.detail).toContain("worker");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-3.1: existing paths produce no check", async () => {
+    const dir = await fresh();
+    try {
+      const [toolsRoot, toolsRepo, cacheRoot, cacheAgent] = ["tools-root", "tools-repo", "cache-root", "cache-agent"].map((name) => path.join(dir, name));
+      for (const one of [toolsRoot, toolsRepo, cacheRoot, cacheAgent]) await mkdir(one!);
+      const withLists = await checksOf({
+        root: { toolchainPaths: [toolsRoot], writableRoots: [cacheRoot] },
+        repositories: { repo: { settings: { toolchainPaths: [toolsRepo] } } },
+        agents: { worker: { settings: { writableRoots: [cacheAgent] } } },
+      });
+      const without = await checksOf({});
+      for (const one of [toolsRoot, toolsRepo, cacheRoot, cacheAgent]) expect(mentioning(withLists, one!)).toEqual([]);
+      expect(withLists.map((c) => c.name)).toEqual(without.map((c) => c.name));
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-3.2: symlinks to existing directories are not reported", async () => {
+    const dir = await fresh();
+    try {
+      await mkdir(path.join(dir, "real-tools"));
+      await mkdir(path.join(dir, "real-cache"));
+      await symlink(path.join(dir, "real-tools"), path.join(dir, "tools-link"));
+      await symlink(path.join(dir, "real-cache"), path.join(dir, "cache-link"));
+      const checks = await checksOf({
+        repositories: { repo: { settings: { toolchainPaths: [path.join(dir, "tools-link")] } } },
+        agents: { worker: { settings: { writableRoots: [path.join(dir, "cache-link")] } } },
+      });
+      for (const name of ["tools-link", "cache-link", "real-tools", "real-cache"]) expect(mentioning(checks, name)).toEqual([]);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-4.1: a missing root only a read-only agent receives is not reported", async () => {
+    const dir = await fresh();
+    try {
+      const missing = path.join(dir, "missing-cache");
+      const checks = await checksOf({ root: { writableRoots: [missing] }, agents: { reader: { extra: { workspaceAccess: "read-only" } } } });
+      expect(mentioning(checks, missing)).toEqual([]);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-4.2: a shared missing root names only the write-capable agent", async () => {
+    const dir = await fresh();
+    try {
+      const missing = path.join(dir, "missing-cache");
+      const found = mentioning(await checksOf({
+        root: { writableRoots: [missing] },
+        agents: { reader: { extra: { workspaceAccess: "read-only" } }, worker: {} },
+      }), missing);
+      expect(found).toHaveLength(1);
+      expect(found[0]!.detail).toContain("worker");
+      expect(found[0]!.detail).not.toContain("reader");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test("AC-2.5: a missing root of an agent is reported when no repository is configured", async () => {
+    const dir = await fresh();
+    try {
+      const missing = path.join(dir, "missing-cache");
+      const found = mentioning(await checksOf({ root: { writableRoots: [missing] }, repositories: {}, agents: { worker: {} } }), missing);
+      expect(found).toHaveLength(1);
+      expect(found[0]!.detail).toContain("worker");
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });

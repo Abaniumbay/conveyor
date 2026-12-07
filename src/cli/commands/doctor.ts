@@ -189,6 +189,44 @@ export async function mcpServerChecks(
   return checks;
 }
 
+/** Reports resolved toolchain paths (per repository) and writable roots (per write-capable agent) that are absent on the host; never creates them. */
+export function runAccessPathChecks(config: ConveyorConfig): DoctorCheck[] {
+  const checks: DoctorCheck[] = [];
+  const agents = Object.entries(config.agents).sort(([a], [b]) => a.localeCompare(b));
+  const repositories = Object.entries(config.repositories).sort(([a], [b]) => a.localeCompare(b));
+  const placesOf = (repositoryId: string) => [
+    { repositoryId },
+    ...(config.pipelines?.[config.repositories[repositoryId]?.pipeline ?? ""]?.stages ?? []).map((stage) => ({ repositoryId, stageId: stage.id })),
+  ];
+  for (const [repositoryId] of repositories) {
+    const declared = new Set<string>();
+    for (const [agentId] of agents) for (const place of placesOf(repositoryId)) for (const dir of resolveRunAccess(config, { ...place, agentId }).toolchainPaths) declared.add(dir);
+    for (const dir of declared) {
+      if (existsSync(dir)) continue;
+      checks.push({
+        name: `toolchain path ${dir}`, status: "warn",
+        detail: `toolchain path ${dir} of repository ${repositoryId} does not exist on this host; its agents run without it`,
+        fix: `install the toolchain at ${dir}, or remove it from the toolchainPaths of repository ${repositoryId}`,
+      });
+    }
+  }
+  for (const [agentId, definition] of agents) {
+    if (definition.workspaceAccess === "read-only") continue;
+    const declared = new Set<string>();
+    for (const dir of resolveRunAccess(config, { agentId }).writableRoots) declared.add(dir);
+    for (const [repositoryId] of repositories) for (const place of placesOf(repositoryId)) for (const dir of resolveRunAccess(config, { ...place, agentId }).writableRoots) declared.add(dir);
+    for (const dir of declared) {
+      if (existsSync(dir)) continue;
+      checks.push({
+        name: `writable root ${dir}`, status: "warn",
+        detail: `writable root ${dir} of agent ${agentId} does not exist on this host; the agent cannot write there`,
+        fix: `create ${dir}, or remove it from the writableRoots of agent ${agentId}`,
+      });
+    }
+  }
+  return checks;
+}
+
 async function portAvailable(hostname: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const server = net.createServer();
@@ -276,6 +314,7 @@ export async function doctorReport(
       const check = harnessPlugin(runner.type)?.doctor?.({ runnerName: name, runner, findTool: find });
       if (check) checks.push(check);
     }
+    checks.push(...runAccessPathChecks(config));
     checks.push(...await mcpServerChecks(config, runtime.probeMcp, config));
     for (const command of scriptInterpreters(config)) {
       const missing = tool(`script interpreter ${command}`, command, command === "bun"

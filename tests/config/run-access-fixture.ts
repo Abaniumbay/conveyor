@@ -69,7 +69,7 @@ export async function load(levels: Levels) {
   directories.push(directory);
   await writeFile(path.join(directory, "config.yml"), configuration(levels, directory));
   const config = await loadConfig(directory, null, { plugins: PLUGINS });
-  return Object.assign(config, { warnings: config.warnings ?? [] });
+  return Object.assign(config, { warnings: config.warnings ?? [], location: directory });
 }
 
 export async function rejection(levels: Levels): Promise<string> {

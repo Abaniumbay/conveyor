@@ -144,6 +144,7 @@ server's stderr tail.
 An agent is not tied to one repository, so doctor probes it with the union of every repository's
 `agentToolchainPaths` and, only when all repositories set `agentEgress`, the first one's egress policy
 (sorted by id). Writable roots are the agent's configured roots that exist; a run also adds its worktree paths.
+It also warns about each resolved toolchain path (naming the repository) and each resolved writable root of a write-capable agent (naming the agent) that does not exist on the host; nothing is reported when they all exist, and doctor never creates them.
 For repositories that configure `refinement`, it
 also reads (never writes) whether the GitHub credentials can read the organization's issue types and
 issue fields and write them on the repository. Each failure comes with the fix. Agent sign-ins are
