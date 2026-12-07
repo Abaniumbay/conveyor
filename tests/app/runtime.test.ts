@@ -54,6 +54,7 @@ settings:
   artifacts: ${root}/artifacts
   # A check script gets only what the configuration lists; EVIDENCE_CAPTURE is the service's.
   environment: { PATH: , EVIDENCE_CAPTURE: }
+  httpsHosts: [root.example.com]
 web: {}
 sources:
   github: { type: github }
@@ -103,6 +104,7 @@ repositories:
     address: owner/repo
     folder: ${repository}
     pipeline: default
+    agentEgress: {}
 `);
     const config = await loadConfig(path.join(root, "config.yml"));
     const store = await ConveyorStore.open(config.settings.database);
@@ -254,6 +256,9 @@ repositories:
 
     expect(producerInputs).toHaveLength(1);
     expect(checkInputs).toHaveLength(1);
+    // AC-1.3: the resolved hosts reach the legacy producer and verifier too.
+    expect((producerInputs[0] as { egress: { httpsHosts: string[] } }).egress.httpsHosts).toEqual(["root.example.com"]);
+    expect((checkInputs[0] as { egress: { httpsHosts: string[] } }).egress.httpsHosts).toEqual(["root.example.com"]);
     expect(grants[0]).toEqual(["item.get", "conversation.get", "agent.reportProgress", "workspace.fetch"]);
     expect(grants[1]).toEqual(["item.get", "agent.reportProgress"]);
     expect((producerInputs[0] as { prompt: string }).prompt).toContain("workspace.fetch → tools.mcp__conveyor__workspace_fetch");

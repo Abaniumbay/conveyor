@@ -832,6 +832,78 @@ describe("agent.run", () => {
     expect(await Bun.file(path.join(git, "info", "exclude")).text()).toContain(".serena/");
   });
 
+  describe("httpsHosts resolved from the settings levels", () => {
+    /** Gives the world the host levels of a loaded configuration. */
+    async function useHosts(w: World, levels: AccessLevels) {
+      const loaded = await loadAccess({ ...levels, agents: { kaveh: { harness: "codex" }, jamshid: { harness: "claude" }, ...levels.agents } });
+      const config = w.deps.config as unknown as { settings: Record<string, unknown>; runners: Record<string, Record<string, unknown>>; agents: Record<string, Record<string, unknown>> } & Record<string, unknown>;
+      config.settings = { ...config.settings, httpsHosts: loaded.settings.httpsHosts };
+      config.repositories = loaded.repositories;
+      config.pipelines = loaded.pipelines;
+      config.runners.codex = { ...config.runners.codex, httpsHosts: (loaded.runners.codex as { httpsHosts?: unknown }).httpsHosts };
+      config.agents.kaveh = { ...config.agents.kaveh, httpsHosts: loaded.agents.kaveh!.httpsHosts };
+    }
+    const own = { extra: { agentEgress: { httpsHosts: ["own.example.com"] } } };
+    const egress = { extra: { agentEgress: {} } };
+
+    test("AC-1.1: the root's host joins the repository's own on fresh and resumed runs", async () => {
+      const w = await world();
+      await useHosts(w, { root: { httpsHosts: ["root.example.com"] }, repositories: { repo: own } });
+      expect((await w.run(false)).status).toBe("pass");
+      w.setBehaviour(asks("Which database?"));
+      await w.run(false);
+      answer(w, "PostgreSQL");
+      w.setBehaviour(() => ({}));
+      await w.run(true);
+      expect(w.calls.length).toBeGreaterThanOrEqual(3);
+      for (const call of w.calls) expect(call.egress!.httpsHosts).toEqual(["root.example.com", "own.example.com"]);
+    });
+
+    test("AC-2.1: a stage's host reaches that stage's runs and not another stage's", async () => {
+      const here = await world();
+      await useHosts(here, { stages: { implementation: { httpsHosts: ["impl.example.com"] } }, repositories: { repo: egress } });
+      expect((await here.run(false)).status).toBe("pass");
+      expect(here.calls[0]!.egress!.httpsHosts).toEqual(["impl.example.com"]);
+      const elsewhere = await world();
+      await useHosts(elsewhere, { stages: { review: { httpsHosts: ["review.example.com"] } }, repositories: { repo: egress } });
+      expect((await elsewhere.run(false)).status).toBe("pass");
+      expect(elsewhere.calls[0]!.egress!.httpsHosts).toEqual([]);
+    });
+
+    test("AC-3.1: a repository's host does not reach another repository's runs; moved to this one it does", async () => {
+      const w = await world();
+      await useHosts(w, { repositories: { repo: egress, other: { settings: { httpsHosts: ["other.example.com"] }, ...egress } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.egress!.httpsHosts).toEqual([]);
+      const moved = await world();
+      await useHosts(moved, { repositories: { repo: { settings: { httpsHosts: ["other.example.com"] }, ...egress }, other: egress } });
+      expect((await moved.run(false)).status).toBe("pass");
+      expect(moved.calls[0]!.egress!.httpsHosts).toEqual(["other.example.com"]);
+    });
+
+    test("AC-4.1: a repository without agentEgress gets no host from any level, even with an always-sandboxed harness", async () => {
+      const w = await world();
+      await useHosts(w, {
+        root: { httpsHosts: ["root.example.com"] },
+        repositories: { repo: { settings: { httpsHosts: ["repo.example.com"] } } },
+        stages: { implementation: { httpsHosts: ["stage.example.com"] } },
+        harnesses: { claude: { httpsHosts: ["harness.example.com"] }, codex: { httpsHosts: ["harness.example.com"] } },
+        agents: { kaveh: { harness: "codex", settings: { httpsHosts: ["agent.example.com"] } }, jamshid: { harness: "claude", settings: { httpsHosts: ["agent.example.com"] } } },
+      });
+      const config = w.deps.config as unknown as { runners: Record<string, unknown>; agents: Record<string, unknown> };
+      const hosts = { httpsHosts: ["root.example.com", "repo.example.com", "stage.example.com", "harness.example.com", "agent.example.com"] };
+      config.runners.claude = { type: "claude-code", command: "claude", ...hosts };
+      config.agents.jamshid = { ...config.agents.kaveh as object, name: "Jamshid", runner: "claude", workspaceAccess: "read-only", ...hosts };
+      const harnesses = w.deps.harnesses as Record<string, unknown>;
+      harnesses["claude-code"] = { ...harnesses.codex as Harness, profile: claudeCodeProfile };
+      await w.run(false, { agent: "kaveh" });
+      expect(w.calls[0]!.egress).toBeUndefined();
+      await w.run(false, { agent: "jamshid" });
+      expect(w.calls[1]!.egress).toBeDefined();
+      expect(w.calls[1]!.egress!.httpsHosts).toEqual([]);
+    });
+  });
+
   test("a Claude Code agent in a repository with agentEgress receives the policy on fresh and resumed runs; without it none", async () => {
     const w = await world();
     const config = w.deps.config as unknown as { runners: Record<string, unknown>; agents: Record<string, unknown>; repositories?: Record<string, unknown>; web: unknown; settings: { artifacts: string } };

@@ -258,3 +258,46 @@ describe("settings.writableRoots, toolchainPaths and httpsHosts", () => {
   });
 });
 
+
+describe("AC-5: settings.httpsHosts entries are validated like agentEgress.httpsHosts", () => {
+  const PATHS: Record<Level, string> = {
+    root: "settings.httpsHosts",
+    repository: "repositories.repo.settings.httpsHosts",
+    stage: "stage \"implementation\"",
+    harness: "runners.claude.settings.httpsHosts",
+    agent: "agents.worker.settings.httpsHosts",
+  };
+  const RULES: Array<[string, string]> = [
+    ["https://x.example.com", "schemes are not allowed"],
+    ["*.example.com", "wildcards are not allowed"],
+    ["10.0.0.1", "IP literals are not allowed"],
+    ["x.example.com:8080", "ports are not allowed"],
+    ["X.example.com", "must be lowercase"],
+    ["localhost", "must be a fully qualified DNS name"],
+  ];
+
+  for (const level of LEVELS) {
+    test(`AC-5.1: ${level} level rejects each bad entry naming entry and level`, async () => {
+      for (const [bad, rule] of RULES) {
+        const message = await rejection(at(level, { httpsHosts: [bad] }));
+        expect(message).toContain(bad);
+        expect(message).toContain(rule);
+        expect(message).toContain(PATHS[level]);
+      }
+      const duplicate = await rejection(at(level, { httpsHosts: ["a.example.com", "a.example.com"] }));
+      expect(duplicate).toContain("duplicate of httpsHosts[0]");
+      expect(duplicate).toContain(PATHS[level]);
+    });
+  }
+
+  test("AC-5.2: a bad entry after a valid one names its index; the deprecated key rejects the same entry", async () => {
+    const message = await rejection({ root: { httpsHosts: ["ok.example.com", "https://bad.example.com"] } });
+    expect(message).toContain("https://bad.example.com");
+    expect(message).toContain("settings.httpsHosts");
+    expect(message).toContain("1");
+    const old = await rejection({ repositories: { repo: { extra: { agentEgress: { httpsHosts: ["https://bad.example.com"] } } } } });
+    expect(old).toContain("schemes are not allowed");
+    const valid = (tag: string) => ({ httpsHosts: [`${tag}.example.com`] });
+    await load(merge(...LEVELS.map((level) => at(level, valid(level)))));
+  });
+});

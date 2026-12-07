@@ -28,6 +28,12 @@ describe("agentEgressFor", () => {
     });
   });
 
+  test("AC-4.2: resolved hosts give a repository without agentEgress no host", () => {
+    const policy = agentEgressFor(config({}), "legacy", { resolvedHttpsHosts: ["root.example.com"], sandboxed: true });
+    expect(policy?.httpsHosts).toEqual([]);
+    expect(agentEgressFor(config({}), "legacy", { resolvedHttpsHosts: ["root.example.com"] })).toBeUndefined();
+  });
+
   test("forwards the exact web port to the MCP-only socket when loopback MCP is allowed", () => {
     expect(
       agentEgressFor(config({ allowLoopbackMcp: true, httpsHosts: ["registry.npmjs.org"] }), "app", { controlPlaneHosts: ["x.example.com"] }),
