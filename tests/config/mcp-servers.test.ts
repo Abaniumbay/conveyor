@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -368,5 +369,76 @@ describe("readOnlyTools for read-only agents", () => {
   test("AC-6.3: readOnlyTools above agent level and an agent enabledTools partial still load", async () => {
     const config = await load({ harnesses: { claude: { s: { command: "s", readOnlyTools: ["r"] } } }, agents: { worker: { servers: { s: { enabledTools: ["w"] } } } } });
     expect(resolveMcpServers(config, at).s).toMatchObject({ enabledTools: ["w"] });
+  });
+});
+
+describe("a server's toolchainPaths", () => {
+  const engine = { command: "/opt/engine-mcp/bin/engine", toolchainPaths: ["/opt/engine-mcp"] };
+  const levelsFor: Array<[string, (servers: Servers) => Levels, string]> = [
+    ["root", (servers) => ({ root: servers }), "settings.mcpServers"],
+    ["repository", (servers) => ({ repositories: { repo: { servers } } }), "repositories.repo.settings.mcpServers"],
+    ["stage", (servers) => ({ stages: { implementation: servers } }), "settings.mcpServers"],
+    ["harness", (servers) => ({ harnesses: { claude: servers } }), "runners.claude.settings.mcpServers"],
+    ["agent", (servers) => ({ agents: { worker: { servers } } }), "agents.worker.settings.mcpServers"],
+  ];
+  const temporary: string[] = [];
+  afterEach(async () => {
+    await Promise.all(temporary.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  });
+
+  for (const [level, levels] of levelsFor) {
+    test(`AC-1.1: ${level} level accepts toolchainPaths and the resolved server carries it`, async () => {
+      const config = await load(levels({ engine }));
+      expect(resolveMcpServers(config, at).engine).toEqual({ command: engine.command, args: [], env: {}, toolchainPaths: ["/opt/engine-mcp"] });
+    });
+  }
+
+  test("AC-1.2: toolchainPaths merges field by field, the later level replacing the list, and is absent when unset", async () => {
+    const kept = await load({ repositories: { repo: { servers: { helper: { command: "helper", toolchainPaths: ["/opt/a"] } } } }, agents: { worker: { servers: { helper: { enabledTools: ["t"] } } } } });
+    expect(resolveMcpServers(kept, at).helper).toEqual({ command: "helper", args: [], env: {}, enabledTools: ["t"], toolchainPaths: ["/opt/a"] });
+    const replaced = await load({ repositories: { repo: { servers: { helper: { command: "helper", toolchainPaths: ["/opt/a"] } } } }, agents: { worker: { servers: { helper: { toolchainPaths: ["/opt/b"] } } } } });
+    expect(resolveMcpServers(replaced, at).helper!.toolchainPaths).toEqual(["/opt/b"]);
+    const none = await load({ root: { helper: { command: "helper" } } });
+    expect("toolchainPaths" in resolveMcpServers(none, at).helper!).toBe(false);
+  });
+
+  test("AC-1.3: entries must be a list of absolute, non-empty paths", async () => {
+    const relative = await rejection({ root: { engine: { command: "x", toolchainPaths: ["opt/engine"] } } });
+    expect(relative).toContain("absolute");
+    expect(relative).toContain("settings.mcpServers.engine.toolchainPaths");
+    for (const value of ["/opt/engine", [""]]) {
+      expect(await rejection({ root: { engine: { command: "x", toolchainPaths: value } } })).toContain("settings.mcpServers.engine.toolchainPaths");
+    }
+  });
+
+  test("AC-4.1: a protected location is rejected naming the server, the path and the key", async () => {
+    const message = await rejection({ root: { engine: { ...engine, toolchainPaths: ["/tmp/workspaces"] } } });
+    for (const part of ["engine", "/tmp/workspaces", "protected service location", "settings.mcpServers.engine.toolchainPaths"]) expect(message).toContain(part);
+  });
+
+  for (const [level, levels, where] of levelsFor.slice(1)) {
+    for (const entry of ["/tmp/workspaces", "/tmp/workspaces/x", "/tmp", "/", "/tmp/repo", path.join(homedir(), ".ssh")]) {
+      test(`AC-4.2: ${level} level rejects ${entry}`, async () => {
+        const message = await rejection(levels({ engine: { command: "x", toolchainPaths: [entry] } }));
+        expect(message).toContain("engine");
+        expect(message).toContain(`"${entry}"`);
+        expect(message).toContain(`${where}.engine.toolchainPaths`);
+      });
+    }
+  }
+
+  test("AC-4.3: a symlink into a protected location is rejected with both paths; a plain directory loads", async () => {
+    // Under the home: the fixture protects /tmp, its workspaces directory being inside it.
+    await mkdir(path.join(homedir(), ".cache"), { recursive: true });
+    const directory = await mkdtemp(path.join(homedir(), ".cache", "conveyor-toolchain-link-"));
+    temporary.push(directory);
+    await mkdir("/tmp/workspaces", { recursive: true });
+    await symlink("/tmp/workspaces", path.join(directory, "sdk-link"));
+    const plain = path.join(directory, "plain");
+    await mkdir(plain);
+    const message = await rejection({ root: { engine: { command: "x", toolchainPaths: [path.join(directory, "sdk-link")] } } });
+    for (const part of ["engine", path.join(directory, "sdk-link"), "resolves to", resolveFilesystemPath("/tmp/workspaces")]) expect(message).toContain(part);
+    const config = await load({ root: { engine: { command: "x", toolchainPaths: [plain] } } });
+    expect(resolveMcpServers(config, at).engine!.toolchainPaths).toEqual([plain]);
   });
 });

@@ -61,18 +61,18 @@ function overlaps(left: string, right: string): boolean {
  * lies inside, or is an ancestor of a protected location is refused, since mounting it would
  * expose that location.
  */
-export function resolveToolchainPaths(paths: readonly string[], protectedLocations: readonly string[]): string[] {
+export function resolveToolchainPaths(paths: readonly string[], protectedLocations: readonly string[], label = "agentToolchainPaths"): string[] {
   const resolved: string[] = [];
   for (const declared of paths) {
-    if (!path.isAbsolute(declared)) throw new Error(`agentToolchainPaths entry "${declared}" must be an absolute path`);
+    if (!path.isAbsolute(declared)) throw new Error(`${label} entry "${declared}" must be an absolute path`);
     const real = resolveFilesystemPath(declared);
     const clash = protectedLocations.find((location) => overlaps(real, location));
     if (clash) {
       const via = real === path.resolve(declared) ? "" : ` (resolves to ${real})`;
-      throw new Error(`agentToolchainPaths entry "${declared}"${via} would expose the protected service location ${clash}`);
+      throw new Error(`${label} entry "${declared}"${via} would expose the protected service location ${clash}`);
     }
     if (existsSync(real) && !statSync(real).isDirectory()) {
-      throw new Error(`agentToolchainPaths entry "${declared}" is not a directory`);
+      throw new Error(`${label} entry "${declared}" is not a directory`);
     }
     resolved.push(real);
   }

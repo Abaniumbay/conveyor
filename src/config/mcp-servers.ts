@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+
+import { resolveFilesystemPath } from "../core/paths";
+import { resolveRunAccess } from "./run-access";
 import { isHarnessRunner, isNativeStage, type ConveyorConfigData, type PipelineStageConfig, type McpServerFields, type McpServers } from "./schema";
 
 type Data = ConveyorConfigData;
@@ -19,10 +23,12 @@ export interface ResolvedMcpServer {
   enabledTools?: string[];
   /** Patterns for files the server writes in the worktree; absent when none. */
   gitExclude?: string[];
+  /** Directories the run's sandbox shows read-only because this server needs them; absent when none. */
+  toolchainPaths?: string[];
 }
 
 /** One level's `mcpServers` and where it is written in the configuration. */
-interface McpLayer {
+export interface McpLayer {
   servers: McpServers;
   path: string[];
 }
@@ -77,7 +83,7 @@ function mergeMcpLayers(
       orphans.push({ server: name, path: [...from, name] });
       continue;
     }
-    const { command, args, env, startupTimeoutSec, gitExclude } = fields;
+    const { command, args, env, startupTimeoutSec, gitExclude, toolchainPaths } = fields;
     // A server runs with the agent's grant: a read-only agent gets only the read-only list, and no server without one.
     if (readOnly && fields.readOnlyTools === undefined) {
       withheld.push(name);
@@ -91,6 +97,7 @@ function mergeMcpLayers(
       ...(startupTimeoutSec !== undefined ? { startupTimeoutSec } : {}),
       ...(enabledTools ? { enabledTools } : {}),
       ...(gitExclude && gitExclude.length > 0 ? { gitExclude } : {}),
+      ...(toolchainPaths && toolchainPaths.length > 0 ? { toolchainPaths } : {}),
     };
   }
   return { servers, orphans, withheld };
@@ -99,6 +106,24 @@ function mergeMcpLayers(
 /** The MCP servers a run of the agent starts, by name: its root, repository, stage, harness and agent levels resolved. */
 export function resolveMcpServers(config: McpLevels, at: At): Record<string, ResolvedMcpServer> {
   return mergeMcpLayers(mcpLayers(config, at), config.agents?.[at.agentId]?.workspaceAccess === "read-only").servers;
+}
+
+/** Every level that can write servers, wherever it is written: root, repositories, native stages of each pipeline, harness entries and agents. */
+export function mcpServerLevels(config: ConveyorConfigData): McpLayer[] {
+  const layers: McpLayer[] = [{ servers: config.settings.mcpServers ?? {}, path: ["settings", "mcpServers"] }];
+  for (const [id, repository] of Object.entries(config.repositories ?? {})) {
+    layers.push({ servers: repository.settings?.mcpServers ?? {}, path: ["repositories", id, "settings", "mcpServers"] });
+  }
+  for (const [id, pipeline] of Object.entries(config.pipelines ?? {})) {
+    pipeline.stages.forEach((stage, index) => {
+      if (isNativeStage(stage)) layers.push({ servers: stage.settings?.mcpServers ?? {}, path: ["pipelines", id, "stages", String(index), "settings", "mcpServers"] });
+    });
+  }
+  for (const [id, runner] of Object.entries(config.runners ?? {})) {
+    if (isHarnessRunner(runner)) layers.push({ servers: runner.mcpServers ?? {}, path: ["runners", id, "settings", "mcpServers"] });
+  }
+  for (const [id, agent] of Object.entries(config.agents ?? {})) layers.push({ servers: agent.mcpServers ?? {}, path: ["agents", id, "settings", "mcpServers"] });
+  return layers;
 }
 
 /**
@@ -176,4 +201,40 @@ export function stageAgents(config: ConveyorConfigData, repository: ConveyorConf
     if (verifier) agents.add(verifier);
   }
   return agents;
+}
+
+function within(child: string, parent: string): boolean {
+  return child === parent || child.startsWith(`${parent}/`);
+}
+
+/** The file a server's command starts, when it resolves: an absolute path that exists, or a bare name found on PATH. */
+function commandFile(command: string): string | undefined {
+  if (command.startsWith("/")) return existsSync(command) ? resolveFilesystemPath(command) : undefined;
+  if (command.includes("/")) return undefined;
+  const found = Bun.which(command);
+  return found ? resolveFilesystemPath(found) : undefined;
+}
+
+/**
+ * One warning per repository, stage and server whose command resolves to a file the agent's sandbox
+ * does not show: outside /usr, the repository's `agentToolchainPaths` and the server's own `toolchainPaths`.
+ */
+export function unreadableMcpServerWarnings(config: ConveyorConfigData): string[] {
+  const warnings = new Set<string>();
+  for (const [repositoryId, repository] of Object.entries(config.repositories ?? {})) {
+    for (const stage of config.pipelines?.[repository.pipeline ?? ""]?.stages ?? []) {
+      for (const agentId of stageAgents(config, repository, stage)) {
+        if (!config.agents?.[agentId]) continue;
+        for (const [name, server] of Object.entries(resolveMcpServers(config, { repositoryId, stageId: stage.id, agentId }))) {
+          const file = commandFile(server.command);
+          if (file === undefined || within(file, "/usr")) continue;
+          const shared = resolveRunAccess(config, { repositoryId, stageId: stage.id, agentId }).toolchainPaths.map((value) => resolveFilesystemPath(value));
+          const readable = [...shared, ...(server.toolchainPaths ?? []).map((value) => resolveFilesystemPath(value))];
+          if (readable.some((directory) => within(file, directory))) continue;
+          warnings.add(`repository ${repositoryId}, stage ${stage.id}: MCP server ${name} command ${server.command} is not readable in the sandbox: add its directory to the server's toolchainPaths or the repository's agentToolchainPaths`);
+        }
+      }
+    }
+  }
+  return [...warnings];
 }

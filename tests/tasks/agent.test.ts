@@ -802,6 +802,135 @@ describe("agent.run", () => {
       expect((await w.run(false)).status).toBe("pass");
       expect(w.calls[0]!.mcpServers).toEqual({ serena: { command: "serena2", args: [], env: {} } });
     });
+
+    describe("server toolchainPaths", () => {
+      const answering = `process.stdin.on("data", (c) => { for (const l of String(c).split("\\n").filter(Boolean)) { const { id, method } = JSON.parse(l); if (method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "fake", version: "1" } } }) + "\\n"); } });`;
+      const failures = (w: World) => w.store.listRunEvents(w.leases[0]!.runId).filter((event) => event.type === "mcp.failure");
+
+      /** A directory under the home: the fixture's configuration protects /tmp (its workspaces directory is inside it), and a sandbox hides /tmp. */
+      async function directory(under: string = path.join(homedir(), ".cache")): Promise<string> {
+        await mkdir(under, { recursive: true });
+        const created = await realpath(await mkdtemp(path.join(under, "conveyor-tc-")));
+        directories.push(created);
+        return created;
+      }
+      /** Gives the world the service state a toolchain path is checked against. */
+      function withState(w: World) {
+        const state = path.join(w.root, "state");
+        const config = w.deps.config;
+        config.root = path.join(w.root, "config");
+        config.settings = { ...config.settings, database: path.join(state, "db.sqlite"), logs: path.join(state, "logs"), workspaces: path.join(state, "workspaces"), artifacts: path.join(state, "artifacts") };
+        return state;
+      }
+
+      test("AC-2.1: a resolved server's paths are mounted without any agentToolchainPaths", async () => {
+        const [dirA, dirB] = [await directory(), await directory()];
+        const w = await world();
+        withState(w);
+        await useLevels(w, { root: { engine: { command: "engine", toolchainPaths: [dirA, dirB, dirA] } } });
+        expect((await w.run(false)).status).toBe("pass");
+        expect(w.calls[0]!.toolchainPaths).toEqual([dirA, dirB]);
+      });
+
+      test("AC-2.2: server paths add to agentToolchainPaths, once each, symlinks resolved", async () => {
+        const [dirR, dirA, dirS, dirT, links] = [await directory(), await directory(), await directory(), await directory(), await directory()];
+        await symlink(dirS, path.join(links, "link"));
+        const w = await world();
+        withState(w);
+        await useLevels(w, { root: { engine: { command: "engine", toolchainPaths: [dirA, dirS] }, other: { command: "other", toolchainPaths: [dirT, path.join(links, "link")] } } });
+        w.deps.config.repositories!.repo!.agentToolchainPaths = { paths: [dirR, dirA] };
+        expect((await w.run(false)).status).toBe("pass");
+        expect(w.calls[0]!.toolchainPaths).toEqual([dirR, dirA, dirS, dirT]);
+      });
+
+      test("AC-2.3: the harness gets the server without its toolchainPaths", async () => {
+        const dirA = await directory();
+        const w = await world();
+        withState(w);
+        const workspace = w.store.getActiveWorkspace("i1")!.path;
+        await useLevels(w, { root: { serena: { command: "serena", args: ["--project", "{workspace}"], toolchainPaths: [dirA] } } });
+        expect((await w.run(false)).status).toBe("pass");
+        expect(w.calls[0]!.mcpServers!.serena).toEqual({ command: "serena", args: ["--project", workspace], env: {} });
+        expect("toolchainPaths" in w.calls[0]!.mcpServers!.serena!).toBe(false);
+      });
+
+      test.skipIf(bwrapUnavailableReason() !== null)("AC-2.4: a server starts from a directory only its toolchainPaths exposes, read-only", async () => {
+        const dir = await directory();
+        await writeFile(path.join(dir, "server.js"), `try { require("node:fs").writeFileSync(${JSON.stringify(path.join(dir, "written"))}, "x"); process.exit(5); } catch {}\n${answering}`);
+        const server = { command: process.execPath, args: [path.join(dir, "server.js")], startupTimeoutSec: 10 };
+        const w = await world();
+        withState(w);
+        await useLevels(w, { root: { engine: { ...server, toolchainPaths: [dir] } } });
+        expect((await w.run(false)).status).toBe("pass");
+        expect(failures(w)).toEqual([]);
+        expect(w.store.listConversationMessages("i1").filter((m) => m.message.includes("MCP server"))).toEqual([]);
+        expect(await Bun.file(path.join(dir, "written")).exists()).toBe(false);
+        const control = await world();
+        withState(control);
+        await useLevels(control, { root: { engine: server } });
+        expect((await control.run(false)).status).toBe("pass");
+        expect(failures(control)).toHaveLength(1);
+        expect(JSON.stringify(failures(control)[0]!.payload)).toContain('"server":"engine"');
+      });
+
+      test("AC-3.1: a run that does not resolve the server mounts nothing of it", async () => {
+        const [dirA, dirR] = [await directory(), await directory()];
+        const server = { command: "engine", toolchainPaths: [dirA] };
+        const cases: Levels[] = [
+          { repositories: { repo: {}, other: { servers: { engine: server } } } },
+          { stages: { review: { engine: server } } },
+          { root: { engine: server }, repositories: { repo: { servers: { engine: false } } } },
+        ];
+        for (const levels of cases) {
+          const w = await world();
+          withState(w);
+          await useLevels(w, levels);
+          expect((await w.run(false)).status).toBe("pass");
+          expect(w.calls[0]!.toolchainPaths).toBeUndefined();
+        }
+        const w = await world();
+        withState(w);
+        await useLevels(w, cases[0]!);
+        w.deps.config.repositories!.repo!.agentToolchainPaths = { paths: [dirR] };
+        expect((await w.run(false)).status).toBe("pass");
+        expect(w.calls[0]!.toolchainPaths).toEqual([dirR]);
+      });
+
+      test.skipIf(bwrapUnavailableReason() !== null)("AC-3.2: another server's toolchain directory is invisible unless that server is resolved", async () => {
+        const dirA = await directory();
+        await writeFile(path.join(dirA, "marker"), "m");
+        const reader = { command: process.execPath, args: ["-e", `if (require("node:fs").existsSync(${JSON.stringify(path.join(dirA, "marker"))})) process.exit(5);\n${answering}`], startupTimeoutSec: 10 };
+        const other = { command: process.execPath, args: ["-e", answering], toolchainPaths: [dirA], startupTimeoutSec: 10 };
+        const apart = await world();
+        withState(apart);
+        await useLevels(apart, { repositories: { repo: { servers: { reader } }, other: { servers: { other } } } });
+        expect((await apart.run(false)).status).toBe("pass");
+        expect(failures(apart)).toEqual([]);
+        const together = await world();
+        withState(together);
+        await useLevels(together, { repositories: { repo: { servers: { reader, other } } } });
+        expect((await together.run(false)).status).toBe("pass");
+        const found = failures(together);
+        expect(found).toHaveLength(1);
+        expect(JSON.stringify(found[0]!.payload)).toContain('"server":"reader"');
+        expect(JSON.stringify(found[0]!.payload)).toContain("status 5");
+      });
+
+      test("AC-4.4: a link retargeted into the service's state fails the run before the harness, naming the server", async () => {
+        const [harmless, links] = [await directory(), await directory()];
+        const link = path.join(links, "link");
+        await symlink(harmless, link);
+        const w = await world();
+        const state = withState(w);
+        await useLevels(w, { root: { engine: { command: "engine", toolchainPaths: [link] } } });
+        await mkdir(path.join(state, "workspaces"), { recursive: true });
+        await rm(link);
+        await symlink(path.join(state, "workspaces"), link);
+        const failure = await w.run(false).then(() => "", (error: Error) => error.message);
+        expect(w.calls).toEqual([]);
+        for (const part of ["engine", link, "protected service location"]) expect(failure).toContain(part);
+      });
+    });
   });
 
   test("a workspace-write Claude Code agent gets its worktree, roots and MCP servers", async () => {

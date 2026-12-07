@@ -113,6 +113,15 @@ const mcpServerFieldsSchema = z
      * and never count as uncommitted changes.
      */
     gitExclude: z.array(z.string().min(1)).optional(),
+    /**
+     * Directories the server's command needs (its install, say), readable read-only inside the sandbox
+     * of the runs that resolve this server and of no other run. Refused where `agentToolchainPaths` is.
+     */
+    // A value that is not a list becomes an invalid entry: the union below reports a type error at the
+    // server, not at this key, but it reports an entry's own error at the entry.
+    toolchainPaths: z
+      .preprocess((value) => (Array.isArray(value) ? value : [""]), z.array(z.string().min(1).refine((entry) => path.isAbsolute(entry), "must be an absolute path")))
+      .optional(),
   })
   .strict();
 export type McpServerFields = z.infer<typeof mcpServerFieldsSchema>;

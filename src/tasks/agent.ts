@@ -307,7 +307,7 @@ async function runAgent(
           env: commandVariables(runVariables),
           readOnly: agent.workspaceAccess === "read-only",
           writableRoots: (await agentAccess(agent, workspace.path, access.writableRoots)).writableRoots,
-          toolchainPaths: toolchainFor(deps, access.toolchainPaths).toolchainPaths,
+          toolchainPaths: toolchainFor(deps, access.toolchainPaths, mcpServers).toolchainPaths,
           egress: egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways).egress,
         },
       });
@@ -325,7 +325,7 @@ async function runAgent(
         ...(await agentAccess(agent, workspace.path, access.writableRoots)),
         temporaryDirectory: workspaceScratchPath(workspace.path),
         ...await agentExtensions(agent, mcpServers, workspace.path),
-        ...toolchainFor(deps, access.toolchainPaths),
+        ...toolchainFor(deps, access.toolchainPaths, mcpServers),
         mcp: lease.configuration,
         interruptGraceMs: deps.config.settings.interruptGraceMs,
         ...(deps.signal ? { signal: deps.signal } : {}),
@@ -573,12 +573,19 @@ function runSettings(
 }
 
 /**
- * The repository's declared toolchain directories with symbolic links resolved, refused when one
- * would expose the service's own state. Re-checked per run: a link can change after configuration loads.
+ * The repository's declared toolchain directories and those of the servers the run resolves, with
+ * symbolic links resolved, refused when one would expose the service's own state. Re-checked per
+ * run: a link can change after configuration loads.
  */
-function toolchainFor(deps: Deps, declared: readonly string[]): { toolchainPaths?: string[] } {
-  if (declared.length === 0) return {};
-  return { toolchainPaths: resolveToolchainPaths(declared, protectedServiceLocations({ ...deps.config, root: deps.config.root })) };
+function toolchainFor(deps: Deps, declared: readonly string[], servers: Record<string, ResolvedMcpServer>): { toolchainPaths?: string[] } {
+  const named = Object.entries(servers).filter(([, server]) => (server.toolchainPaths ?? []).length > 0);
+  if (declared.length === 0 && named.length === 0) return {};
+  const protectedLocations = protectedServiceLocations({ ...deps.config, root: deps.config.root });
+  const paths = [
+    ...resolveToolchainPaths(declared, protectedLocations),
+    ...named.flatMap(([name, server]) => resolveToolchainPaths(server.toolchainPaths!, protectedLocations, `server ${name} toolchainPaths`)),
+  ];
+  return paths.length === 0 ? {} : { toolchainPaths: [...new Set(paths)] };
 }
 
 function egressFor(deps: Deps, runner: { controlPlaneHosts?: string[] | undefined; resolvedHttpsHosts?: readonly string[] | undefined }, sandboxed = false) {
