@@ -21,6 +21,7 @@ import type { TaskDeps } from "../../src/tasks/deps";
 import { parseManagedSections, upsertManagedSection, type ManagedSectionName } from "../../src/source/managed-sections";
 import { WorkspaceError } from "../../src/workspace/manager";
 import { load as loadLevels, type Levels } from "../config/mcp-servers-fixture";
+import { load as loadAccess, type Levels as AccessLevels } from "../config/run-access-fixture";
 
 const directories: string[] = [];
 afterAll(async () => {
@@ -486,6 +487,195 @@ describe("agent.run", () => {
     expect((await w.run(false)).status).toBe("pass");
     expect(w.calls[0]!.config).toBeUndefined();
     expect(w.calls[0]!.mcpServers).toBeUndefined();
+  });
+
+  describe("writable roots resolved from the settings levels", () => {
+    /** Gives the world the writable-root levels of a loaded configuration, and the access of the agent. */
+    async function useRoots(w: World, levels: AccessLevels, access: "workspace-write" | "read-only" | "confined" = "workspace-write") {
+      const loaded = await loadAccess({ ...levels, agents: { kaveh: { harness: "codex", ...levels.agents?.kaveh } } });
+      const config = w.deps.config;
+      Object.assign(config.settings, { writableRoots: loaded.settings.writableRoots });
+      Object.assign(config, { repositories: loaded.repositories, pipelines: loaded.pipelines });
+      Object.assign(config.runners.codex!, { writableRoots: "writableRoots" in loaded.runners.codex! ? loaded.runners.codex.writableRoots : undefined });
+      Object.assign(config.agents.kaveh!, { workspaceAccess: access, writableRoots: loaded.agents.kaveh!.writableRoots });
+    }
+    async function gitWorkspace(w: World) {
+      const workspace = w.store.getActiveWorkspace("i1")!.path;
+      await mkdir(workspace, { recursive: true });
+      Bun.spawnSync(["git", "init", "-q"], { cwd: workspace });
+      Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: workspace });
+      const git = path.join(workspace, ".git");
+      return { workspace, base: [git, ...["objects", "refs", "logs"].map((d) => path.join(git, d)), `${workspace}.tmp`] };
+    }
+    async function cacheDir(): Promise<string> {
+      await mkdir(path.join(homedir(), ".cache"), { recursive: true });
+      const dir = await mkdtemp(path.join(homedir(), ".cache/conveyor-agent-"));
+      directories.push(dir);
+      return realpath(dir);
+    }
+    const missing = (name: string) => path.join(homedir(), ".cache", `conveyor-agent-missing-${name}`);
+    async function tmpDir(): Promise<string> {
+      const dir = await mkdtemp("/tmp/conveyor-root-");
+      directories.push(dir);
+      return dir;
+    }
+
+    test("AC-1.1: a repository's writable root reaches the harness after the worktree roots", async () => {
+      const w = await world();
+      const { base } = await gitWorkspace(w);
+      const dir = await cacheDir();
+      await useRoots(w, { repositories: { repo: { settings: { writableRoots: [dir] } } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.writableRoots).toEqual([...base, dir]);
+    });
+
+    test("AC-1.2: a root listed at several levels is handed over once, in level order", async () => {
+      const w = await world();
+      const { base } = await gitWorkspace(w);
+      const [rootDir, repoDir, sharedDir] = [await cacheDir(), await cacheDir(), await cacheDir()];
+      await useRoots(w, {
+        root: { writableRoots: [rootDir] },
+        repositories: { repo: { settings: { writableRoots: [repoDir, sharedDir] } } },
+        agents: { kaveh: { settings: { writableRoots: [sharedDir] } } },
+      });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.writableRoots).toEqual([...base, rootDir, repoDir, sharedDir]);
+    });
+
+    test("AC-2.1: a stage's writable root reaches the harness", async () => {
+      const w = await world();
+      const { base } = await gitWorkspace(w);
+      const dir = await cacheDir();
+      await useRoots(w, { stages: { implementation: { writableRoots: [dir] } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.writableRoots).toEqual([...base, dir]);
+    });
+
+    test("AC-2.2: another stage's writable root is not handed over", async () => {
+      const w = await world();
+      const [stageDir, reviewDir] = [await cacheDir(), await cacheDir()];
+      await useRoots(w, { stages: { implementation: { writableRoots: [stageDir] }, review: { writableRoots: [reviewDir] } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.writableRoots).toContain(stageDir);
+      expect(w.calls[0]!.writableRoots).not.toContain(reviewDir);
+    });
+
+    test("AC-3.1: another repository's writable root is not handed over, its own is", async () => {
+      const [ownDir, otherDir] = [await cacheDir(), await cacheDir()];
+      const w = await world();
+      await useRoots(w, { repositories: { repo: { settings: { writableRoots: [ownDir] } }, other: { settings: { writableRoots: [otherDir] } } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.writableRoots).toContain(ownDir);
+      expect(w.calls[0]!.writableRoots).not.toContain(otherDir);
+      const moved = await world();
+      await useRoots(moved, { repositories: { repo: { settings: { writableRoots: [ownDir, otherDir] } }, other: {} } });
+      expect((await moved.run(false)).status).toBe("pass");
+      expect(moved.calls[0]!.writableRoots).toContain(otherDir);
+    });
+
+    test("AC-3.2: another repository's stage root is not handed over, even for the same stage id", async () => {
+      const w = await world();
+      const dir = await cacheDir();
+      await useRoots(w, { repositories: { repo: {}, other: {} }, stagesOf: { other: { implementation: { writableRoots: [dir] } } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.writableRoots ?? []).not.toContain(dir);
+    });
+
+    test("AC-4.1: a read-only agent gets no writable roots from any level", async () => {
+      const w = await world();
+      await gitWorkspace(w);
+      const [a, b, c, d, e] = [await cacheDir(), await cacheDir(), await cacheDir(), await cacheDir(), await cacheDir()];
+      await useRoots(w, {
+        root: { writableRoots: [a] },
+        repositories: { repo: { settings: { writableRoots: [b] } } },
+        stages: { implementation: { writableRoots: [c] } },
+        harnesses: { codex: { writableRoots: [d] } },
+        agents: { kaveh: { settings: { writableRoots: [e] } } },
+      }, "read-only");
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.sandbox).toBe("read-only");
+      expect(w.calls[0]!.writableRoots).toBeUndefined();
+    });
+
+    test("AC-4.2: a read-only run is not rejected for a host-tmp root", async () => {
+      const w = await world();
+      await useRoots(w, { repositories: { repo: { settings: { writableRoots: [await tmpDir()] } } } }, "read-only");
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls).toHaveLength(1);
+      expect(w.calls[0]!.writableRoots).toBeUndefined();
+    });
+
+    test("AC-5.1: a confined agent gets no writable roots from any level", async () => {
+      const w = await world();
+      await gitWorkspace(w);
+      const [a, b, c, d, e] = [await cacheDir(), await cacheDir(), await cacheDir(), await cacheDir(), await cacheDir()];
+      await useRoots(w, {
+        root: { writableRoots: [a] },
+        repositories: { repo: { settings: { writableRoots: [b] } } },
+        stages: { implementation: { writableRoots: [c] } },
+        harnesses: { codex: { writableRoots: [d] } },
+        agents: { kaveh: { settings: { writableRoots: [e] } } },
+      }, "confined");
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]).not.toHaveProperty("writableRoots");
+    });
+
+    test("AC-5.2: a confined run is not rejected for a host-tmp root", async () => {
+      const w = await world();
+      await useRoots(w, { repositories: { repo: { settings: { writableRoots: [await tmpDir()] } } } }, "confined");
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls).toHaveLength(1);
+      expect(w.calls[0]).not.toHaveProperty("writableRoots");
+    });
+
+    test("AC-6.1: a missing resolved root is skipped and existing ones are kept", async () => {
+      const w = await world();
+      const dir = await cacheDir();
+      await useRoots(w, { repositories: { repo: { settings: { writableRoots: [dir, missing("repo")] } } }, stages: { implementation: { writableRoots: [missing("stage")] } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls).toHaveLength(1);
+      expect(w.calls[0]!.writableRoots).toContain(dir);
+      expect(w.calls[0]!.writableRoots).not.toContain(missing("repo"));
+      expect(w.calls[0]!.writableRoots).not.toContain(missing("stage"));
+    });
+
+    test("AC-6.2: with every configured root missing, only the worktree roots remain", async () => {
+      const w = await world();
+      const { base } = await gitWorkspace(w);
+      await useRoots(w, { stages: { implementation: { writableRoots: [missing("only")] } } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.writableRoots).toEqual(base);
+    });
+
+    test("AC-7.1: a repository root inside host /tmp fails the run before the harness starts", async () => {
+      const w = await world();
+      await useRoots(w, { repositories: { repo: { settings: { writableRoots: [await tmpDir()] } } } });
+      await expect(w.run(false)).rejects.toThrow("agent writable root must not be host /tmp");
+      expect(w.calls).toHaveLength(0);
+      expect(w.store.listRunsForStage("i1", "implementation", "producer").map((run) => run.status)).toEqual(["failed"]);
+    });
+
+    test("AC-7.2: a stage root in /tmp, or a symlink into /tmp, fails the run before the harness starts", async () => {
+      const w = await world();
+      await useRoots(w, { stages: { implementation: { writableRoots: [await tmpDir()] } } });
+      await expect(w.run(false)).rejects.toThrow("host /tmp");
+      expect(w.calls).toHaveLength(0);
+      const alias = await world();
+      await mkdir(path.join(homedir(), ".cache"), { recursive: true });
+      const link = path.join(homedir(), ".cache", `conveyor-agent-link-${Date.now()}`);
+      await symlink(await tmpDir(), link);
+      directories.push(link);
+      await useRoots(alias, { stages: { implementation: { writableRoots: [link] } } });
+      await expect(alias.run(false)).rejects.toThrow("host /tmp");
+      expect(alias.calls).toHaveLength(0);
+    });
+
+    test("AC-7.3: an agent root in /tmp is still rejected", async () => {
+      const w = await world();
+      await useRoots(w, { agents: { kaveh: { settings: { writableRoots: [await tmpDir()] } } } });
+      await expect(w.run(false)).rejects.toThrow("host /tmp");
+      expect(w.calls).toHaveLength(0);
+    });
   });
 
   describe("MCP servers resolved from the settings levels", () => {
