@@ -1307,9 +1307,11 @@ describe("agent.run toolchain paths", () => {
   test("AC-4.2: a write-capable agent gets a toolchain path read-only, outside its writable roots", async () => {
     const w = await world();
     const sdk = await dir(w, "sdk");
-    const cache = await dir(w, "cache");
+    await mkdir(path.join(homedir(), ".cache"), { recursive: true });
+    const cache = await mkdtemp(path.join(homedir(), ".cache/conveyor-agent-"));
+    directories.push(cache);
     Object.assign(w.config.settings, { toolchainPaths: [sdk] });
-    Object.assign(w.config.agents.kaveh!, { workspaceAccess: "write", writableRoots: [cache] });
+    Object.assign(w.config.agents.kaveh!, { workspaceAccess: "workspace-write", writableRoots: [cache] });
     expect((await runAt(w, "repo", "implementation")).status).toBe("pass");
     expect(w.calls[0]!.toolchainPaths).toContain(await realpath(sdk));
     expect(w.calls[0]!.writableRoots).toContain(cache);
