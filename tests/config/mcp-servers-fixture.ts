@@ -17,6 +17,8 @@ export interface Levels {
   root?: Servers;
   repositories?: Record<string, { servers?: Servers; stages?: string[] }>;
   stages?: Record<string, Servers>;
+  /** The agent a stage runs, by stage id (default: the first agent). */
+  runs?: Record<string, string>;
   harnesses?: Record<string, Servers>;
   agents?: Record<string, { servers?: Servers; legacy?: Servers; harness?: string; access?: "read-only" | "workspace-write" }>;
 }
@@ -49,7 +51,7 @@ function configuration(levels: Levels): string {
       stages: (repository.stages ?? stageIds).map((stage) => ({
         id: stage, concurrency: 1,
         ...(levels.stages?.[stage] ? { settings: { mcpServers: levels.stages[stage] } } : {}),
-        actions: [{ task: "agent.run", with: { agent: Object.keys(levels.agents ?? { worker: {} })[0] } }],
+        actions: [{ task: "agent.run", with: { agent: levels.runs?.[stage] ?? Object.keys(levels.agents ?? { worker: {} })[0] } }],
         "exit-gate": [{ task: "change.mergeable" }],
       })),
     }])),

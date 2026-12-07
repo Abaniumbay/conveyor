@@ -14,7 +14,7 @@ import type { GitHubCallReport } from "../../app/control-sources";
 import { EXIT } from "../args";
 import { isHarnessRunner, type McpServers, type RunnerConfig } from "../../config/schema";
 import type { HarnessPlugin } from "../../core/plugins";
-import { resolveMcpServers, type McpLevels, type ResolvedMcpServer } from "../../config/mcp-servers";
+import { resolveMcpServers, stageAgents, type ResolvedMcpServer } from "../../config/mcp-servers";
 import { probeAgentMcpServers } from "../../isolation/mcp-probe";
 import { resolveRunAccess } from "../../config/run-access";
 import { agentEgressFor } from "../../isolation/agent-egress";
@@ -119,66 +119,54 @@ export async function configuredAgentSandboxChecks(
 }
 
 /**
- * The servers an agent starts in any repository and stage, by name (the first definition when
- * repositories differ): doctor probes an agent, not a run.
+ * Starts each MCP server a repository's runs start, once per repository, inside the sandbox of the
+ * runs that use it with the repository's resolved definition, and asks it to initialize.
  */
-function agentMcpServers(config: McpLevels, agentId: string): Record<string, ResolvedMcpServer> {
-  const places = Object.entries(config.repositories ?? {}).flatMap(([repositoryId, repository]) => [
-    { repositoryId },
-    ...(config.pipelines?.[repository.pipeline ?? ""]?.stages ?? []).map((stage) => ({ repositoryId, stageId: stage.id })),
-  ]);
-  const servers: Record<string, ResolvedMcpServer> = {};
-  for (const place of places.length > 0 ? places : [{}]) {
-    for (const [name, server] of Object.entries(resolveMcpServers(config, { ...place, agentId }))) servers[name] ??= server;
-  }
-  return servers;
-}
-
-/** Starts each configured MCP server of each agent once, inside the agent's sandbox, and asks it to initialize. */
 export async function mcpServerChecks(
-  config: { agents: Record<string, { runner?: string; environment?: EnvironmentSettings | undefined; writableRoots?: string[] | undefined; workspaceAccess?: string; mcpServers?: McpServers }> },
+  config: ConveyorConfig,
   probe: typeof probeAgentMcpServers = probeAgentMcpServers,
-  full?: ConveyorConfig,
 ): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [];
-  // An agent is not tied to one repository, so it is probed with what every repository grants:
-  // the union of their toolchain directories, and the egress policy only when all of them confine agents.
-  const repositories = Object.entries(full?.repositories ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  const confined = repositories.length > 0 && repositories.every(([, repository]) => repository.agentEgress);
   const workspace = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-workspace-"));
   try {
-    for (const [agent, definition] of Object.entries(config.agents).sort(([a], [b]) => a.localeCompare(b))) {
-      const servers = agentMcpServers(full ?? config, agent);
-      if (Object.keys(servers).length === 0) continue;
-      const readOnly = definition.workspaceAccess === "read-only";
-      const places = repositories.length > 0 ? repositories.map(([repositoryId]) => ({ repositoryId })) : [{}];
-      // A stage's own lists reach its runs, so the probe context includes every stage of every repository.
-      const accessPlaces = places.flatMap((place) => [
-        place,
-        ...("repositoryId" in place ? (full?.pipelines?.[full.repositories?.[place.repositoryId]?.pipeline ?? ""]?.stages ?? []).map((stage) => ({ ...place, stageId: stage.id })) : []),
-      ]);
-      const access = accessPlaces.map((place) => resolveRunAccess(full ?? config, { ...place, agentId: agent }));
-      const writableRoots = readOnly ? [] : [...new Set(access.flatMap((one) => one.writableRoots))].filter((root) => existsSync(root)).map(resolveFilesystemPath);
+    for (const [repositoryId, repository] of Object.entries(config.repositories).sort(([a], [b]) => a.localeCompare(b))) {
+      const servers: Record<string, ResolvedMcpServer> = {};
+      const users: Array<{ agentId: string; stageId: string }> = [];
+      for (const stage of config.pipelines[repository.pipeline ?? ""]?.stages ?? []) {
+        for (const agentId of [...stageAgents(config, repository, stage)].sort()) {
+          if (!config.agents[agentId]) continue;
+          const resolved = resolveMcpServers(config, { repositoryId, stageId: stage.id, agentId });
+          if (Object.keys(resolved).length === 0) continue;
+          users.push({ agentId, stageId: stage.id });
+          for (const [name, server] of Object.entries(resolved)) servers[name] ??= server;
+        }
+      }
+      if (users.length === 0) continue;
+      const access = users.map((user) => ({ ...user, ...resolveRunAccess(config, { repositoryId, stageId: user.stageId, agentId: user.agentId }) }));
+      const writing = access.filter((one) => config.agents[one.agentId]!.workspaceAccess !== "read-only");
+      const readOnly = writing.length === 0;
+      const writableRoots = [...new Set(writing.flatMap((one) => one.writableRoots))].filter((root) => existsSync(root)).map(resolveFilesystemPath);
       const declared = [...new Set(access.flatMap((one) => one.toolchainPaths))];
-      const toolchainPaths = full && declared.length > 0
-        ? resolveToolchainPaths(declared, protectedServiceLocations({ ...full, root: full.root }))
+      const toolchainPaths = declared.length > 0 ? resolveToolchainPaths(declared, protectedServiceLocations({ ...config, root: config.root })) : undefined;
+      const definition = config.agents[users[0]!.agentId]!;
+      const runner = config.runners[definition.runner ?? ""];
+      const egress = repository.agentEgress
+        ? agentEgressFor(config, repositoryId, { resolvedHttpsHosts: [...new Set(access.flatMap((one) => one.httpsHosts))], controlPlaneHosts: runner && "controlPlaneHosts" in runner ? runner.controlPlaneHosts : undefined })
         : undefined;
-      const runner = full?.runners[definition.runner ?? ""];
-      const egress = confined && full ? agentEgressFor(full, repositories[0]![0], { resolvedHttpsHosts: [...new Set(access.filter((_, index) => (accessPlaces[index] as { repositoryId?: string }).repositoryId === repositories[0]![0]).flatMap((one) => one.httpsHosts))], controlPlaneHosts: runner && "controlPlaneHosts" in runner ? runner.controlPlaneHosts : undefined }) : undefined;
       const failures = new Map((await probe(servers, {
-        // What the agent's commands get, without a repository: the root's and its own settings.environment.
-        workspace, env: resolveRunEnvironment([{ values: full?.settings.environment ?? DEFAULT_RUN_ENVIRONMENT }, { values: definition.environment ?? {} }]).variables, writableRoots, readOnly,
+        // What the runs' commands get: the root's and the first using agent's own settings.environment.
+        workspace, env: resolveRunEnvironment([{ values: config.settings.environment ?? DEFAULT_RUN_ENVIRONMENT }, { values: definition.environment ?? {} }]).variables, writableRoots, readOnly,
         ...(toolchainPaths ? { toolchainPaths } : {}),
         ...(egress ? { egress } : {}),
       })).map((failure) => [failure.server, failure.detail]));
       for (const server of Object.keys(servers)) {
         const detail = failures.get(server);
         checks.push(detail === undefined
-          ? { name: `mcp ${agent}/${server}`, status: "ok", detail: "answered initialize" }
+          ? { name: `mcp ${repositoryId}/${server}`, status: "ok", detail: "answered initialize" }
           : {
-              name: `mcp ${agent}/${server}`,
+              name: `mcp ${repositoryId}/${server}`,
               status: "fail",
-              detail: `MCP server ${server} of agent ${agent} did not answer initialize: ${detail}`,
+              detail: `MCP server ${server} of repository ${repositoryId} did not answer initialize: ${detail}`,
               fix: "run the server's command by hand to see its error; if the message mentions namespaces or bwrap, allow unprivileged user namespaces (see docs/operations.md)",
             });
       }
@@ -315,7 +303,7 @@ export async function doctorReport(
       if (check) checks.push(check);
     }
     checks.push(...runAccessPathChecks(config));
-    checks.push(...await mcpServerChecks(config, runtime.probeMcp, config));
+    checks.push(...await mcpServerChecks(config, runtime.probeMcp));
     for (const command of scriptInterpreters(config)) {
       const missing = tool(`script interpreter ${command}`, command, command === "bun"
         ? "install Bun (https://bun.sh), or set an interpreter for the scripts that need another one"
