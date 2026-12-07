@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { doctorChecks, mcpServerChecks, configuredAgentSandboxChecks, type DoctorCommand } from "../../src/cli/commands/doctor";
 import type { RunnerConfig } from "../../src/config/schema";
+import type { ResolvedMcpServer } from "../../src/config/mcp-servers";
 import { load } from "../config/mcp-servers-fixture";
 import { load as loadAccess } from "../config/run-access-fixture";
 
@@ -104,37 +105,145 @@ describe("configured agent sandbox doctor checks", () => {
 });
 
 describe("MCP server doctor checks", () => {
-  const server = { command: "serena", args: [], env: {} };
-  const agents = { darya: { mcpServers: { serena: server, other: server } }, plain: {} };
-
-  test("a server that does not answer initialize fails, naming the agent and the server", async () => {
-    const checks = await mcpServerChecks({ agents }, async () => [{ server: "serena", detail: "exited with status 1 before answering initialize: boom" }]);
-    expect(checks.find((c) => c.name === "mcp darya/serena")).toMatchObject({ status: "fail" });
-    expect(checks.find((c) => c.name === "mcp darya/serena")!.detail).toContain("serena of agent darya");
-    expect(checks.find((c) => c.name === "mcp darya/other")).toMatchObject({ status: "ok" });
-  });
-
-  test("every server answering passes, and each agent is probed once", async () => {
-    let probes = 0;
-    const checks = await mcpServerChecks({ agents }, async () => { probes += 1; return []; });
-    expect(checks.map((c) => c.status)).toEqual(["ok", "ok"]);
-    expect(probes).toBe(1);
-  });
-  test("each agent is probed with the repositories' toolchain directories and egress policy", async () => {
+  test("each agent sandbox context reaches the probe: read-only, environment, toolchain directories and egress policy", async () => {
     const tools = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-tools-"));
     try {
-      const full = {
-        root: "/nonexistent-root", settings: { database: "/x/db", logs: "/x/l", workspaces: "/x/w", artifacts: "/x/a" },
-        web: { listen: "127.0.0.1:8080" },
-        repositories: { r: { folder: "/x/r", agentToolchainPaths: { paths: [tools] }, agentEgress: { httpsHosts: ["example.com"] } } },
-        runners: { codex: { type: "codex", controlPlaneHosts: ["api.example"] } },
-        agents,
-      } as unknown as Parameters<typeof mcpServerChecks>[2];
+      const loaded = await loadAccess({
+        repositories: { r: { extra: { agentToolchainPaths: { paths: [tools] }, agentEgress: { httpsHosts: ["example.com"] } } } },
+        root: { mcpServers: { serena: { command: "serena", readOnlyTools: ["find_symbol"] } } },
+        agents: { darya: { settings: { environment: { A: "b" } }, extra: { workspaceAccess: "read-only" } } },
+      });
       let seen: Record<string, unknown> | undefined;
-      await mcpServerChecks({ agents: { darya: { runner: "codex", workspaceAccess: "read-only", environment: { A: "b" }, mcpServers: { serena: server } } } }, async (_servers, options) => { seen = options as never; return []; }, full);
-      expect(seen).toMatchObject({ readOnly: true, env: { A: "b" }, writableRoots: [], toolchainPaths: [await realpath(tools)], egress: { httpsHosts: ["example.com"], controlPlaneHosts: ["api.example"] } });
+      await mcpServerChecks(loaded, async (_servers, options) => { seen = options as never; return []; });
+      expect(seen).toMatchObject({ readOnly: true, env: { A: "b" }, writableRoots: [], toolchainPaths: [await realpath(tools)], egress: { httpsHosts: ["example.com"] } });
     } finally {
       await rm(tools, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("MCP server doctor probes per repository", () => {
+  const serena = { command: "serena" };
+  /** Every probe call: the repository (by its folder) and the servers it received. */
+  function recorder(failures: (repository: string, servers: Record<string, unknown>) => Array<{ server: string; detail: string }> = () => []) {
+    const calls: Array<{ repository: string; servers: Record<string, ResolvedMcpServer> }> = [];
+    const probe = (async (servers: Record<string, unknown>) => {
+      const repository = calls.length;
+      calls.push({ repository: String(repository), servers: servers as never });
+      return failures(String(repository), servers);
+    }) as never;
+    return { calls, probe };
+  }
+
+  test("AC-3.1: a server resolved by several agents and stages of a repository is probed once", async () => {
+    const config = await load({ root: { serena }, agents: { one: {}, two: {} }, runs: { implementation: "one", review: "two" } });
+    const { calls, probe } = recorder();
+    const checks = await mcpServerChecks(config, probe);
+    expect(calls.map((call) => Object.keys(call.servers))).toEqual([["serena"]]);
+    expect(checks).toEqual([expect.objectContaining({ name: "mcp repo/serena", status: "ok" })]);
+  });
+
+  test("AC-3.2: the same server in two repositories is probed once for each", async () => {
+    const config = await load({ root: { serena }, repositories: { alpha: {}, beta: {} } });
+    const { calls, probe } = recorder();
+    const checks = await mcpServerChecks(config, probe);
+    expect(calls).toHaveLength(2);
+    expect(checks.map((check) => check.name)).toEqual(["mcp alpha/serena", "mcp beta/serena"]);
+  });
+
+  test("AC-3.3: a server of an agent no stage runs is not probed", async () => {
+    const config = await load({ root: { serena }, agents: { worker: {}, idle: { servers: { idlesrv: { command: "idlesrv" } } } } });
+    const { calls, probe } = recorder();
+    await mcpServerChecks(config, probe);
+    expect(calls.map((call) => Object.keys(call.servers))).toEqual([["serena"]]);
+  });
+
+  test("AC-3.4: a repository with no servers is not probed and has no check", async () => {
+    const config = await load({});
+    const { calls, probe } = recorder();
+    expect(await mcpServerChecks(config, probe)).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  test("AC-4.1: the same server name with different settings is probed with each repository's definition", async () => {
+    const config = await load({ repositories: {
+      alpha: { servers: { serena: { command: "serena", args: ["--a"], env: { K: "one" } } } },
+      beta: { servers: { serena: { command: "serena", args: ["--b"], env: { K: "two" } } } },
+    } });
+    const { calls, probe } = recorder();
+    await mcpServerChecks(config, probe);
+    expect(calls.map((call) => call.servers)).toEqual([
+      { serena: { command: "serena", args: ["--a"], env: { K: "one" } } },
+      { serena: { command: "serena", args: ["--b"], env: { K: "two" } } },
+    ]);
+  });
+
+  test("AC-4.2: a repository's field-level override of a root definition is what is probed", async () => {
+    const config = await load({
+      root: { serena: { command: "serena", args: ["--root"], env: { A: "root" } } },
+      repositories: { alpha: { servers: { serena: { args: ["--alpha"] } } }, beta: {} },
+    });
+    const { calls, probe } = recorder();
+    await mcpServerChecks(config, probe);
+    expect(calls.map((call) => call.servers.serena)).toEqual([
+      { command: "serena", args: ["--alpha"], env: { A: "root" } },
+      { command: "serena", args: ["--root"], env: { A: "root" } },
+    ]);
+  });
+
+  test("AC-4.3: a server defined only at stage level is probed with its definition", async () => {
+    const config = await load({ stages: { review: { stagesrv: { command: "stagesrv" } } } });
+    const { calls, probe } = recorder();
+    await mcpServerChecks(config, probe);
+    expect(calls.map((call) => call.servers)).toEqual([{ stagesrv: { command: "stagesrv", args: [], env: {} } }]);
+  });
+
+  test("AC-5.1: a repository that removed a server with false does not probe it, another one does", async () => {
+    const config = await load({ root: { serena, other: { command: "other" } }, repositories: { alpha: { servers: { serena: false } }, beta: {} } });
+    const { calls, probe } = recorder();
+    const checks = await mcpServerChecks(config, probe);
+    expect(Object.keys(calls[0]!.servers)).toEqual(["other"]);
+    expect(Object.keys(calls[1]!.servers).sort()).toEqual(["other", "serena"]);
+    expect(checks.map((check) => check.name).sort()).toEqual(["mcp alpha/other", "mcp beta/other", "mcp beta/serena"]);
+  });
+
+  test("AC-5.2: a repository that removed its only server is not probed", async () => {
+    const config = await load({ root: { serena }, repositories: { repo: { servers: { serena: false } } } });
+    const { calls, probe } = recorder();
+    expect(await mcpServerChecks(config, probe)).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  test("AC-5.3: a server removed by an agent-level false is not probed", async () => {
+    const config = await load({ root: { serena, other: { command: "other" } }, agents: { darya: { servers: { other: false } } } });
+    const { calls, probe } = recorder();
+    const checks = await mcpServerChecks(config, probe);
+    expect(calls.map((call) => Object.keys(call.servers))).toEqual([["serena"]]);
+    expect(checks.map((check) => check.name)).toEqual(["mcp repo/serena"]);
+  });
+
+  test("AC-6.1: a failing probe names the repository and the server, and does not fail the other repository", async () => {
+    const config = await load({ root: { serena }, repositories: { alpha: {}, beta: {} } });
+    const { probe } = recorder((repository) => (repository === "1" ? [{ server: "serena", detail: "exited with status 1 before answering initialize: boom" }] : []));
+    const checks = await mcpServerChecks(config, probe);
+    const alpha = checks.find((check) => check.name.includes("alpha"))!;
+    const beta = checks.find((check) => check.name.includes("beta"))!;
+    expect(alpha.status).toBe("ok");
+    expect(`${alpha.name} ${alpha.detail}`).not.toContain("beta");
+    expect(beta.status).toBe("fail");
+    for (const text of ["beta", "serena", "boom"]) expect(`${beta.name} ${beta.detail}`).toContain(text);
+    expect(beta.fix).toBeTruthy();
+  });
+
+  test("AC-6.3: each failing server of a repository is named separately", async () => {
+    const config = await load({ root: { serena, other: { command: "other" } } });
+    const { probe } = recorder(() => [{ server: "serena", detail: "x" }, { server: "other", detail: "y" }]);
+    const checks = await mcpServerChecks(config, probe);
+    expect(checks.map((check) => check.status)).toEqual(["fail", "fail"]);
+    for (const server of ["serena", "other"]) {
+      const named = checks.filter((check) => check.name.includes(server));
+      expect(named).toHaveLength(1);
+      expect(`${named[0]!.name} ${named[0]!.detail}`).toContain("repo");
     }
   });
 });
@@ -155,7 +264,7 @@ describe("doctor probes of a loaded configuration's run access lists", () => {
       });
       const seen: Array<Record<string, unknown>> = [];
       for (const config of [deprecated, current]) {
-        await mcpServerChecks(config, async (_servers, options) => { seen.push(options as never); return []; }, config);
+        await mcpServerChecks(config, async (_servers, options) => { seen.push(options as never); return []; });
       }
       expect(seen[0]).toMatchObject({ writableRoots: [await realpath(cache)], toolchainPaths: [await realpath(tools)], egress: { httpsHosts: ["example.com"] } });
       expect(seen[1]).toMatchObject({ writableRoots: seen[0]!.writableRoots, toolchainPaths: seen[0]!.toolchainPaths, egress: { httpsHosts: ["example.com"] } });
@@ -175,7 +284,7 @@ describe("doctor probes of a loaded configuration's run access lists", () => {
         agents: { darya: { settings: { mcpServers: { serena: { command: "serena" } } } } },
       });
       let seen: Record<string, unknown> | undefined;
-      await mcpServerChecks(config, async (_servers, options) => { seen = options as never; return []; }, config);
+      await mcpServerChecks(config, async (_servers, options) => { seen = options as never; return []; });
       expect(seen).toMatchObject({ writableRoots: [await realpath(cache)], toolchainPaths: [await realpath(tools)], egress: { httpsHosts: ["stage.example.com"] } });
     } finally {
       await rm(tools, { recursive: true, force: true });
@@ -188,19 +297,19 @@ describe("MCP server doctor checks of a loaded configuration", () => {
   test("AC-2.4: a server from the root is probed for an agent that defines none, with its resolved definition", async () => {
     const config = await load({ root: { serena: { command: "serena" } }, agents: { darya: {} } });
     let probed: Record<string, unknown> | undefined;
-    const failing = await mcpServerChecks(config, async (servers) => { probed = servers; return [{ server: "serena", detail: "boom" }]; }, config);
+    const failing = await mcpServerChecks(config, async (servers) => { probed = servers; return [{ server: "serena", detail: "boom" }]; });
     expect(probed).toEqual({ serena: { command: "serena", args: [], env: {} } });
-    expect(failing.find((check) => check.name === "mcp darya/serena")).toMatchObject({ status: "fail" });
-    const passing = await mcpServerChecks(config, async () => [], config);
-    expect(passing.find((check) => check.name === "mcp darya/serena")).toMatchObject({ status: "ok" });
+    expect(failing.find((check) => check.name === "mcp repo/serena")).toMatchObject({ status: "fail" });
+    const passing = await mcpServerChecks(config, async () => []);
+    expect(passing.find((check) => check.name === "mcp repo/serena")).toMatchObject({ status: "ok" });
   });
 
   test("AC-6.3: a server an agent-level false removed is not probed and has no check", async () => {
     const config = await load({ root: { serena: { command: "serena" }, other: { command: "other" } }, agents: { darya: { servers: { other: false } } } });
     let probed: string[] = [];
-    const checks = await mcpServerChecks(config, async (servers) => { probed = Object.keys(servers); return []; }, config);
+    const checks = await mcpServerChecks(config, async (servers) => { probed = Object.keys(servers); return []; });
     expect(probed).toEqual(["serena"]);
-    expect(checks.map((check) => check.name)).toEqual(["mcp darya/serena"]);
+    expect(checks.map((check) => check.name)).toEqual(["mcp repo/serena"]);
   });
 
   test("AC-4.4: a read-only agent is probed only with the servers it would start, limited to readOnlyTools", async () => {
@@ -209,9 +318,24 @@ describe("MCP server doctor checks of a loaded configuration", () => {
       agents: { darya: { access: "read-only" } },
     });
     let probed: Record<string, unknown> | undefined;
-    const checks = await mcpServerChecks(config, async (servers) => { probed = servers; return []; }, config);
+    const checks = await mcpServerChecks(config, async (servers) => { probed = servers; return []; });
     expect(probed).toEqual({ serena: { command: "serena", args: [], env: {}, enabledTools: ["find_symbol"] } });
-    expect(checks.map((check) => check.name)).toEqual(["mcp darya/serena"]);
+    expect(checks.map((check) => check.name)).toEqual(["mcp repo/serena"]);
+  });
+});
+
+describe("doctor reports MCP probe failures", () => {
+  test("AC-6.2: a failing probe fails the doctor report, naming the repository and the server", async () => {
+    const config = await loadAccess({ root: { mcpServers: { serena: { command: "serena" } } } });
+    const runtime = { execute: async () => ({ code: 0, output: "" }), findTool: () => undefined, probeMcp: async () => [{ server: "serena", detail: "boom" }] } as never;
+    const home = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-home-"));
+    try {
+      const checks = await doctorChecks(home, (config as unknown as { location: string }).location, async () => true, undefined, undefined, runtime);
+      const named = checks.filter((check) => `${check.name} ${check.detail}`.includes("serena"));
+      expect(named).toHaveLength(1);
+      expect(named[0]!.status).toBe("fail");
+      expect(`${named[0]!.name} ${named[0]!.detail}`).toContain("repo");
+    } finally { await rm(home, { recursive: true, force: true }); }
   });
 });
 

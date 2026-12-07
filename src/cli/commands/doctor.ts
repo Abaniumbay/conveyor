@@ -14,7 +14,7 @@ import type { GitHubCallReport } from "../../app/control-sources";
 import { EXIT } from "../args";
 import { isHarnessRunner, type McpServers, type RunnerConfig } from "../../config/schema";
 import type { HarnessPlugin } from "../../core/plugins";
-import { resolveMcpServers, type McpLevels, type ResolvedMcpServer } from "../../config/mcp-servers";
+import { resolveMcpServers, stageAgents, type ResolvedMcpServer } from "../../config/mcp-servers";
 import { probeAgentMcpServers } from "../../isolation/mcp-probe";
 import { resolveRunAccess } from "../../config/run-access";
 import { agentEgressFor } from "../../isolation/agent-egress";
@@ -119,66 +119,65 @@ export async function configuredAgentSandboxChecks(
 }
 
 /**
- * The servers an agent starts in any repository and stage, by name (the first definition when
- * repositories differ): doctor probes an agent, not a run.
+ * Starts each MCP server a repository's runs start, once per repository, inside the sandbox of the
+ * runs that use it with the repository's resolved definition, and asks it to initialize.
  */
-function agentMcpServers(config: McpLevels, agentId: string): Record<string, ResolvedMcpServer> {
-  const places = Object.entries(config.repositories ?? {}).flatMap(([repositoryId, repository]) => [
-    { repositoryId },
-    ...(config.pipelines?.[repository.pipeline ?? ""]?.stages ?? []).map((stage) => ({ repositoryId, stageId: stage.id })),
-  ]);
-  const servers: Record<string, ResolvedMcpServer> = {};
-  for (const place of places.length > 0 ? places : [{}]) {
-    for (const [name, server] of Object.entries(resolveMcpServers(config, { ...place, agentId }))) servers[name] ??= server;
-  }
-  return servers;
-}
-
-/** Starts each configured MCP server of each agent once, inside the agent's sandbox, and asks it to initialize. */
 export async function mcpServerChecks(
-  config: { agents: Record<string, { runner?: string; environment?: EnvironmentSettings | undefined; writableRoots?: string[] | undefined; workspaceAccess?: string; mcpServers?: McpServers }> },
+  config: ConveyorConfig,
   probe: typeof probeAgentMcpServers = probeAgentMcpServers,
-  full?: ConveyorConfig,
 ): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [];
-  // An agent is not tied to one repository, so it is probed with what every repository grants:
-  // the union of their toolchain directories, and the egress policy only when all of them confine agents.
-  const repositories = Object.entries(full?.repositories ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  const confined = repositories.length > 0 && repositories.every(([, repository]) => repository.agentEgress);
   const workspace = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-workspace-"));
   try {
-    for (const [agent, definition] of Object.entries(config.agents).sort(([a], [b]) => a.localeCompare(b))) {
-      const servers = agentMcpServers(full ?? config, agent);
-      if (Object.keys(servers).length === 0) continue;
-      const readOnly = definition.workspaceAccess === "read-only";
-      const places = repositories.length > 0 ? repositories.map(([repositoryId]) => ({ repositoryId })) : [{}];
-      // A stage's own lists reach its runs, so the probe context includes every stage of every repository.
-      const accessPlaces = places.flatMap((place) => [
-        place,
-        ...("repositoryId" in place ? (full?.pipelines?.[full.repositories?.[place.repositoryId]?.pipeline ?? ""]?.stages ?? []).map((stage) => ({ ...place, stageId: stage.id })) : []),
-      ]);
-      const access = accessPlaces.map((place) => resolveRunAccess(full ?? config, { ...place, agentId: agent }));
-      const writableRoots = readOnly ? [] : [...new Set(access.flatMap((one) => one.writableRoots))].filter((root) => existsSync(root)).map(resolveFilesystemPath);
-      const declared = [...new Set(access.flatMap((one) => one.toolchainPaths))];
-      const toolchainPaths = full && declared.length > 0
-        ? resolveToolchainPaths(declared, protectedServiceLocations({ ...full, root: full.root }))
-        : undefined;
-      const runner = full?.runners[definition.runner ?? ""];
-      const egress = confined && full ? agentEgressFor(full, repositories[0]![0], { resolvedHttpsHosts: [...new Set(access.filter((_, index) => (accessPlaces[index] as { repositoryId?: string }).repositoryId === repositories[0]![0]).flatMap((one) => one.httpsHosts))], controlPlaneHosts: runner && "controlPlaneHosts" in runner ? runner.controlPlaneHosts : undefined }) : undefined;
-      const failures = new Map((await probe(servers, {
-        // What the agent's commands get, without a repository: the root's and its own settings.environment.
-        workspace, env: resolveRunEnvironment([{ values: full?.settings.environment ?? DEFAULT_RUN_ENVIRONMENT }, { values: definition.environment ?? {} }]).variables, writableRoots, readOnly,
-        ...(toolchainPaths ? { toolchainPaths } : {}),
-        ...(egress ? { egress } : {}),
-      })).map((failure) => [failure.server, failure.detail]));
-      for (const server of Object.keys(servers)) {
+    for (const [repositoryId, repository] of Object.entries(config.repositories).sort(([a], [b]) => a.localeCompare(b))) {
+      // Each server is probed once, in the sandbox of a run that starts it: the one granting the most paths and hosts.
+      const groups = new Map<string, { agentId: string; stageId: string; servers: Record<string, ResolvedMcpServer> }>();
+      const servers: string[] = [];
+      const chosen = new Map<string, { agentId: string; stageId: string; server: ResolvedMcpServer; weight: number }>();
+      for (const stage of config.pipelines[repository.pipeline ?? ""]?.stages ?? []) {
+        for (const agentId of [...stageAgents(config, repository, stage)].sort()) {
+          if (!config.agents[agentId]) continue;
+          for (const [name, server] of Object.entries(resolveMcpServers(config, { repositoryId, stageId: stage.id, agentId }))) {
+            const access = resolveRunAccess(config, { repositoryId, stageId: stage.id, agentId });
+            const weight = access.writableRoots.length + access.toolchainPaths.length + access.httpsHosts.length;
+            if (!chosen.has(name)) servers.push(name);
+            if (weight > (chosen.get(name)?.weight ?? -1)) chosen.set(name, { agentId, stageId: stage.id, server, weight });
+          }
+        }
+      }
+      for (const name of servers) {
+        const one = chosen.get(name)!;
+        const key = `${one.stageId}\0${one.agentId}`;
+        const group = groups.get(key) ?? { agentId: one.agentId, stageId: one.stageId, servers: {} };
+        group.servers[name] = one.server;
+        groups.set(key, group);
+      }
+      const failures = new Map<string, string>();
+      for (const group of groups.values()) {
+        const access = resolveRunAccess(config, { repositoryId, stageId: group.stageId, agentId: group.agentId });
+        const definition = config.agents[group.agentId]!;
+        const readOnly = definition.workspaceAccess === "read-only";
+        const writableRoots = readOnly ? [] : access.writableRoots.filter((root) => existsSync(root)).map(resolveFilesystemPath);
+        const toolchainPaths = access.toolchainPaths.length > 0 ? resolveToolchainPaths(access.toolchainPaths, protectedServiceLocations({ ...config, root: config.root })) : undefined;
+        const runner = config.runners[definition.runner ?? ""];
+        const egress = repository.agentEgress
+          ? agentEgressFor(config, repositoryId, { resolvedHttpsHosts: access.httpsHosts, controlPlaneHosts: runner && "controlPlaneHosts" in runner ? runner.controlPlaneHosts : undefined })
+          : undefined;
+        for (const failure of await probe(group.servers, {
+          // What the run's commands get: the root's and the using agent's own settings.environment.
+          workspace, env: resolveRunEnvironment([{ values: config.settings.environment ?? DEFAULT_RUN_ENVIRONMENT }, { values: definition.environment ?? {} }]).variables, writableRoots, readOnly,
+          ...(toolchainPaths ? { toolchainPaths } : {}),
+          ...(egress ? { egress } : {}),
+        })) failures.set(failure.server, failure.detail);
+      }
+      for (const server of servers) {
         const detail = failures.get(server);
         checks.push(detail === undefined
-          ? { name: `mcp ${agent}/${server}`, status: "ok", detail: "answered initialize" }
+          ? { name: `mcp ${repositoryId}/${server}`, status: "ok", detail: "answered initialize" }
           : {
-              name: `mcp ${agent}/${server}`,
+              name: `mcp ${repositoryId}/${server}`,
               status: "fail",
-              detail: `MCP server ${server} of agent ${agent} did not answer initialize: ${detail}`,
+              detail: `MCP server ${server} of repository ${repositoryId} did not answer initialize: ${detail}`,
               fix: "run the server's command by hand to see its error; if the message mentions namespaces or bwrap, allow unprivileged user namespaces (see docs/operations.md)",
             });
       }
@@ -315,7 +314,7 @@ export async function doctorReport(
       if (check) checks.push(check);
     }
     checks.push(...runAccessPathChecks(config));
-    checks.push(...await mcpServerChecks(config, runtime.probeMcp, config));
+    checks.push(...await mcpServerChecks(config, runtime.probeMcp));
     for (const command of scriptInterpreters(config)) {
       const missing = tool(`script interpreter ${command}`, command, command === "bun"
         ? "install Bun (https://bun.sh), or set an interpreter for the scripts that need another one"

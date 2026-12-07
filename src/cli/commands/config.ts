@@ -7,7 +7,7 @@ import { isNativeStage, STAGES_PIPELINE } from "../../config/schema";
 import { ConfigError, loadConfig, type ConveyorConfig } from "../../config/load";
 import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
-import { stageAgents } from "../../config/mcp-servers";
+import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
 import { resolveRunAccess } from "../../config/run-access";
 import { comparePlans } from "../../tasks/compare-plans";
 import type { TaskRegistry } from "../../tasks/contract";
@@ -94,6 +94,7 @@ function accessLines(config: ConveyorConfig, repositoryId: string): string[] {
         `    writable roots: ${list(writes ? access.writableRoots : [])}`,
         `    toolchain paths: ${list(access.toolchainPaths)}`,
         `    https hosts: ${list(access.httpsHosts)}`,
+        `    mcp servers: ${list(Object.keys(resolveMcpServers(config, { repositoryId, stageId: stage.id, agentId })).sort())}`,
       );
     }
   }

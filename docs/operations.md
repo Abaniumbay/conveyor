@@ -137,13 +137,15 @@ repositories with `agentEgress` report network and PID namespace support (`Agent
 and the filesystem mounts required by Conveyor's bubblewrap egress wrapper (`Agent sandbox mounts`).
 Without `agentEgress`, an agent needs no network namespace of its own, so doctor reports neither check
 for it. A denied capability names the requirement and suggests a host permission fix.
-It also starts each MCP server configured for an agent (`mcpServers`, such as a code index) once,
-inside that agent's sandbox, and sends it `initialize`. A server that exits or does not answer in its
-`startupTimeoutSec` (10 seconds by default) is a failing check naming the agent and the server, with the
-server's stderr tail.
-An agent is not tied to one repository, so doctor probes it with the union of every repository's
-`agentToolchainPaths` and, only when all repositories set `agentEgress`, the first one's egress policy
-(sorted by id). Writable roots are the agent's configured roots that exist; a run also adds its worktree paths.
+It also starts each MCP server a repository's runs start (`mcpServers`, such as a code index) once per
+repository, inside the sandbox of the runs that use it, and sends it `initialize`. The server is the
+repository's resolved definition (command, args, env), so the same name with different settings in two
+repositories is probed twice, and a server a repository removed with `false` is not probed there. A server
+that exits or does not answer in its `startupTimeoutSec` (10 seconds by default) is a failing check naming
+the repository and the server, with the server's stderr tail. The probe gets that repository's resolved
+toolchain directories, its egress policy when it sets `agentEgress`, and the writable roots of its
+write-capable runs that exist (a run also adds its worktree paths). `conveyor config check` lists the same
+servers per stage and agent (`mcp servers:`).
 It also warns about each resolved toolchain path (naming the repository) and each resolved writable root of a write-capable agent (naming the agent) that does not exist on the host; nothing is reported when they all exist, and doctor never creates them.
 For repositories that configure `refinement`, it
 also reads (never writes) whether the GitHub credentials can read the organization's issue types and

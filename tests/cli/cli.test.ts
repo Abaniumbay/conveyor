@@ -284,7 +284,7 @@ ${lists.repository}`);
     function block(out: string, repository: string, stage: string, agent: string): string | undefined {
       const lines = out.split("\n");
       const start = lines.findIndex((line, index) => line === `  Stage ${stage}, agent ${agent}:` && lines.slice(0, index).reverse().find((one) => one.startsWith("Repository ")) === `Repository ${repository}`);
-      return start < 0 ? undefined : lines.slice(start, start + 4).join("\n");
+      return start < 0 ? undefined : lines.slice(start, start + 5).join("\n");
     }
 
     function section(out: string, repository: string): string {
@@ -323,6 +323,115 @@ ${extra}`);
       agent: "writableRoots: [/opt/agent-cache]",
       agentSettings: "    toolchainPaths: [/opt/agent-sdk]\n    httpsHosts: [agent.example.com]\n",
     };
+
+    const srv = (name: string) => `${name}: { command: ${name} }`;
+    /** The server names listed on the `mcp servers:` line of one run's block. */
+    function servers(out: string, repository: string, stage: string, agent: string): string[] {
+      const line = block(out, repository, stage, agent)?.split("\n").find((one) => one.startsWith("    mcp servers: "));
+      if (line === undefined) return ["<no line>"];
+      const names = line.slice("    mcp servers: ".length);
+      return names === "none" ? [] : names.split(", ");
+    }
+    /** The packaged harnesses define serena after the repository level; drop it so only the levels written here define servers. */
+    async function withoutHarnessServers(home: string): Promise<void> {
+      const harnesses = (await readFile(path.join(EXAMPLES, "harnesses.yaml"), "utf8")).replace(/\n {4}mcpServers:[\s\S]*?gitExclude: \[\.serena\/\]/g, "");
+      await writeFile(path.join(home, "config/harnesses.yaml"), harnesses);
+      const entrypoint = path.join(home, "config/conveyor.yaml");
+      await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("harnesses: !include builtin:harnesses.yaml", "harnesses: !include harnesses.yaml"));
+    }
+    async function twoStages(home: string, buildSettings: string): Promise<void> {
+      const entrypoint = path.join(home, "config/conveyor.yaml");
+      await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace(
+        "stages: !include builtin:stages.yaml",
+        `stages:
+  - { id: build, concurrency: 1, ${buildSettings}actions: [{ id: write, task: agent.run, with: { agent: kaveh } }], exit-gate: [{ task: item.criteriaDefined }] }
+  - { id: verify, concurrency: 1, actions: [{ id: write, task: agent.run, with: { agent: jamshid } }], exit-gate: [{ task: item.criteriaDefined }] }`,
+      ));
+    }
+
+    test("AC-1.1 (mcp): lists the servers of each run from every level, names only", async () => {
+      const home = await homeWith({ repository: `settings: { mcpServers: { ${srv("reposrv")} } }\n`, root: `  mcpServers: { ${srv("rootsrv")} }\n`, agentSettings: `    mcpServers: { ${srv("agentsrv")} }\n` });
+      await twoStages(home, `settings: { mcpServers: { ${srv("stagesrv")} } }, `);
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.ok);
+      const build = servers(result.out, "app", "build", "kaveh");
+      expect(build).toEqual(expect.arrayContaining(["rootsrv", "reposrv", "stagesrv", "agentsrv"]));
+      expect(build).toEqual([...build].sort());
+      const verify = servers(result.out, "app", "verify", "jamshid");
+      expect(verify).toEqual(expect.arrayContaining(["rootsrv", "reposrv"]));
+      expect(verify).not.toContain("stagesrv");
+      expect(verify).not.toContain("agentsrv");
+      expect(result.out).not.toContain("command: rootsrv");
+      expect(block(result.out, "app", "build", "kaveh")!.split("\n").at(-1)).toStartWith("    mcp servers: ");
+    });
+
+    test("AC-1.2 (mcp): each repository lists its own servers", async () => {
+      const home = await homeWith({ repository: `settings: { mcpServers: { ${srv("onlyapp")} } }\n` });
+      await writeRepository(home, "lib", `settings: { mcpServers: { ${srv("onlylib")} } }\n`);
+      const result = await cli("config", "check", "--home", home);
+      expect(section(result.out, "app")).toContain("onlyapp");
+      expect(section(result.out, "app")).not.toContain("onlylib");
+      expect(section(result.out, "lib")).toContain("onlylib");
+      expect(section(result.out, "lib")).not.toContain("onlyapp");
+    });
+
+    test("AC-1.3 (mcp): a removed server and one withheld from a read-only agent are not listed", async () => {
+      const home = await homeWith({
+        repository: "settings: { mcpServers: { serena: false } }\n",
+        root: "  mcpServers: { serena: { command: serena }, lookup: { command: lookup, enabledTools: [x] } }\n",
+      });
+      await writeRepository(home, "other", "");
+      await withoutHarnessServers(home);
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.ok);
+      for (const line of section(result.out, "app").split("\n").filter((one) => one.startsWith("    mcp servers:"))) expect(line).not.toContain("serena");
+      expect(servers(result.out, "app", "implementation", "kaveh")).toContain("lookup");
+      expect(servers(result.out, "app", "review", "shaghayegh")).not.toContain("lookup");
+      expect(servers(result.out, "other", "implementation", "kaveh")).toContain("serena");
+    });
+
+    test("AC-1.4 (mcp): a legacy pipelines configuration prints the servers too", async () => {
+      const directory = await temporary();
+      const copy = path.join(directory, "legacy");
+      await cp(LEGACY, copy, { recursive: true });
+      const file = path.join(copy, "30-repositories.yaml");
+      await writeFile(file, `${await readFile(file, "utf8")}    settings: { mcpServers: { ${srv("legacysrv")} } }\n`);
+      expect(await checkConfig(copy)).toContain("Stage implementation, agent kaveh:");
+      expect(await checkConfig(copy)).toMatch(/Stage implementation, agent kaveh:\n(    .*\n)*    mcp servers: .*legacysrv/);
+    });
+
+    test("AC-1.5 (mcp): the output is deterministic and --json keeps its shape", async () => {
+      const home = await homeWith({ repository: `settings: { mcpServers: { ${srv("reposrv")} } }\n` });
+      const first = await cli("config", "check", "--home", home);
+      const second = await cli("config", "check", "--home", home);
+      expect(second.out).toBe(first.out);
+      const json = await cli("config", "check", "--json", "--home", home);
+      expect(json.code).toBe(EXIT.ok);
+      expect(JSON.parse(json.out)).toMatchObject({ valid: true });
+    });
+
+    test("AC-2.1 (mcp): an empty resolved set prints none in every block and exits 0", async () => {
+      const home = await homeWith({ repository: "settings: { mcpServers: { serena: false } }\n" });
+      await withoutHarnessServers(home);
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.ok);
+      expect(result.out).toContain("Configuration is valid");
+      expect(result.err).toBe("");
+      const blocks = result.out.split("\n").filter((line) => line.startsWith("  Stage "));
+      expect(blocks.length).toBeGreaterThan(0);
+      expect(result.out.split("\n").filter((line) => line.startsWith("    mcp servers:"))).toEqual(blocks.map(() => "    mcp servers: none"));
+    });
+
+    test("AC-2.2 (mcp): an empty stage does not affect a stage that has servers", async () => {
+      const home = await homeWith({ repository: "settings: { mcpServers: { serena: false } }\n" });
+      await withoutHarnessServers(home);
+      await twoStages(home, `settings: { mcpServers: { ${srv("stagesrv")} } }, `);
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.ok);
+      expect(servers(result.out, "app", "build", "kaveh")).toEqual(["stagesrv"]);
+      expect(servers(result.out, "app", "verify", "jamshid")).toEqual([]);
+      expect(block(result.out, "app", "verify", "jamshid")).toContain("    mcp servers: none");
+    });
 
     test("AC-1.1: prints the writable roots of each run in resolver order, one block per agent", async () => {
       const home = await homeWith(LISTS);
@@ -580,7 +689,7 @@ ${extra}`;
       const server = (fields: Record<string, unknown> = {}) => JSON.stringify({ enginemcp: { command: binary, readOnlyTools: ["lookup"], ...fields } });
       const check = async () => {
         const result = await cli("config", "check", "--home", home);
-        return { ...result, text: `${result.out}\n${result.err}`, lines: `${result.out}\n${result.err}`.split("\n").filter((line) => line.includes("enginemcp")) };
+        return { ...result, text: `${result.out}\n${result.err}`, lines: `${result.out}\n${result.err}`.split("\n").filter((line) => line.includes("enginemcp") && !line.startsWith("    mcp servers:")) };
       };
       return { home, root, binary, repository, server, check };
     }
