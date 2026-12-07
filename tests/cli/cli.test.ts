@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse, stringify } from "yaml";
 
 import { CliError, EXIT, parseArgs } from "../../src/cli/args";
+import { checkConfig } from "../../src/cli/commands/config";
+import { loadConfig } from "../../src/config/load";
+import { resolveRunAccess } from "../../src/config/run-access";
+import { PLUGINS } from "../../src/cli/plugins";
 import { doctorChecks, doctorReport } from "../../src/cli/commands/doctor";
 import { statusFilesystems } from "../../src/cli/commands/operations";
 import { RESTART_EXIT_CODE, stopAgentTransportsAfterService, SUPERVISED_RESTART_SHUTDOWN_TIMEOUT_MS } from "../../src/cli/commands/serve";
@@ -272,6 +276,213 @@ ${lists.repository}`);
       const report = JSON.parse(result.out) as { valid: boolean; warnings: string[] };
       expect(report.valid).toBe(true);
       expect(report.warnings.filter((text) => DEPRECATED.some((warning) => text.includes(warning)))).toEqual([]);
+    });
+  });
+
+  describe("config check access report", () => {
+    /** The three lines printed for one run, or undefined when the output has no such block. */
+    function block(out: string, repository: string, stage: string, agent: string): string | undefined {
+      const lines = out.split("\n");
+      const start = lines.findIndex((line, index) => line === `  Stage ${stage}, agent ${agent}:` && lines.slice(0, index).reverse().find((one) => one.startsWith("Repository ")) === `Repository ${repository}`);
+      return start < 0 ? undefined : lines.slice(start, start + 4).join("\n");
+    }
+
+    function section(out: string, repository: string): string {
+      return out.split(/\n(?=Repository )/).find((part) => part.startsWith(`Repository ${repository}\n`)) ?? "";
+    }
+
+    async function homeWith(options: { repository: string; agent?: string; agentSettings?: string; root?: string; agents?: (text: string) => string }): Promise<string> {
+      const home = await initialisedHome();
+      const entrypoint = path.join(home, "config/conveyor.yaml");
+      const agents = (await readFile(path.join(EXAMPLES, "agents.yaml"), "utf8"))
+        .replaceAll("./instructions/", `${EXAMPLES}/instructions/`)
+        // The packaged caches expand against the real HOME; drop them so the lists printed are exactly the ones written here.
+        .replace(/\n {4}writableRoots: \[~\/\.bun[^\]]*\]/, "")
+        .replace("\nkaveh:\n", `\nkaveh:\n  ${options.agent ?? ""}\n`)
+        .replace("\n  settings:\n    environment:", `\n  settings:\n${options.agentSettings ?? ""}    environment:`);
+      await writeFile(path.join(home, "config/agents.yaml"), options.agents ? options.agents(agents) : agents);
+      await writeFile(entrypoint, (await readFile(entrypoint, "utf8"))
+        .replace("agents: !include builtin:agents.yaml", "agents: !include agents.yaml")
+        .replace("settings:\n", `settings:\n${options.root ?? ""}`));
+      await writeRepository(home, "app", options.repository);
+      return home;
+    }
+
+    async function writeRepository(home: string, id: string, extra: string): Promise<void> {
+      await writeFile(path.join(home, `config/repositories/${id}.yaml`), `items: github
+code: github
+ci: { mode: disabled }
+address: owner/${id}
+folder: /tmp/${id}
+${extra}`);
+    }
+
+    const LISTS = {
+      root: "  writableRoots: [/opt/root-cache]\n  toolchainPaths: [/opt/root-sdk]\n  httpsHosts: [root.example.com]\n",
+      repository: "agentToolchainPaths: { paths: [/opt/sdk] }\nagentEgress: { httpsHosts: [registry.example.com] }\nsettings: { writableRoots: [/opt/repo-cache, /opt/root-cache], toolchainPaths: [/opt/sdk2], httpsHosts: [root.example.com, extra.example.com] }\n",
+      agent: "writableRoots: [/opt/agent-cache]",
+      agentSettings: "    toolchainPaths: [/opt/agent-sdk]\n    httpsHosts: [agent.example.com]\n",
+    };
+
+    test("AC-1.1: prints the writable roots of each run in resolver order, one block per agent", async () => {
+      const home = await homeWith(LISTS);
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.ok);
+      expect(block(result.out, "app", "implementation", "kaveh")).toContain("    writable roots: /opt/root-cache, /opt/repo-cache, /opt/agent-cache");
+      expect(block(result.out, "app", "implementation", "jamshid")).toContain("    writable roots: /opt/root-cache, /opt/repo-cache");
+    });
+
+    test("AC-1.2: each run is resolved at its own stage and equals resolveRunAccess", async () => {
+      const home = await homeWith({ repository: "settings: { writableRoots: [/opt/repo-cache] }\n" });
+      const entrypoint = path.join(home, "config/conveyor.yaml");
+      await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace(
+        "stages: !include builtin:stages.yaml",
+        `stages:
+  - { id: build, concurrency: 1, settings: { writableRoots: [/opt/build-cache] }, actions: [{ id: write, task: agent.run, with: { agent: kaveh } }], exit-gate: [{ task: item.criteriaDefined }] }
+  - { id: verify, concurrency: 1, actions: [{ id: write, task: agent.run, with: { agent: jamshid } }], exit-gate: [{ task: item.criteriaDefined }] }`,
+      ));
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.ok);
+      const config = await loadConfig(entrypoint, undefined, { home, plugins: PLUGINS });
+      const runs = [["build", "kaveh"], ["verify", "jamshid"]] as const;
+      for (const [stageId, agentId] of runs) {
+        const roots = resolveRunAccess(config, { repositoryId: "app", stageId, agentId }).writableRoots;
+        expect(block(result.out, "app", stageId, agentId)).toContain(`    writable roots: ${roots.join(", ")}`);
+      }
+      expect(block(result.out, "app", "build", "kaveh")).toContain("writable roots: /opt/repo-cache, /opt/build-cache");
+      expect(block(result.out, "app", "verify", "jamshid")).not.toContain("/opt/build-cache");
+    });
+
+    test("AC-1.3: repositories print sorted by id and the output is byte-identical between runs", async () => {
+      const home = await homeWith({ repository: "settings: { writableRoots: [/opt/app-cache] }\n" });
+      await writeRepository(home, "zeta", "settings: { writableRoots: [/opt/zeta-cache] }\n");
+      await writeRepository(home, "alpha", "settings: { writableRoots: [/opt/alpha-cache] }\n");
+      const first = await cli("config", "check", "--home", home);
+      const second = await cli("config", "check", "--home", home);
+      expect(first.code).toBe(EXIT.ok);
+      expect(second.out).toBe(first.out);
+      expect(first.out.indexOf("Repository alpha")).toBeGreaterThan(-1);
+      expect(first.out.indexOf("Repository alpha")).toBeLessThan(first.out.indexOf("Repository zeta"));
+      expect(section(first.out, "alpha")).toContain("/opt/alpha-cache");
+      expect(section(first.out, "alpha")).not.toContain("/opt/zeta-cache");
+      expect(section(first.out, "zeta")).toContain("/opt/zeta-cache");
+      expect(section(first.out, "zeta")).not.toContain("/opt/alpha-cache");
+      const agents = first.out.split("\n").filter((line) => line.startsWith("  Stage implementation, agent "));
+      expect(agents.slice(0, 2)).toEqual(["  Stage implementation, agent jamshid:", "  Stage implementation, agent kaveh:"]);
+    });
+
+    test("AC-1.4: a legacy pipelines configuration prints its runs too", async () => {
+      const directory = await temporary();
+      const copy = path.join(directory, "legacy");
+      await cp(LEGACY, copy, { recursive: true });
+      const file = path.join(copy, "30-repositories.yaml");
+      await writeFile(file, `${await readFile(file, "utf8")}    settings: { writableRoots: [/opt/legacy-cache] }\n`);
+      const report = await checkConfig(copy);
+      expect(report).toContain("Stage implementation, agent kaveh:\n    writable roots: /opt/legacy-cache");
+      expect(report).toContain("Repository service");
+    });
+
+    test("AC-2.1: prints toolchain paths from every level, including the deprecated repository name", async () => {
+      const home = await homeWith(LISTS);
+      const result = await cli("config", "check", "--home", home);
+      expect(block(result.out, "app", "implementation", "kaveh")).toContain("    toolchain paths: /opt/root-sdk, /opt/sdk, /opt/sdk2, /opt/agent-sdk");
+      const review = block(result.out, "app", "review", "shaghayegh");
+      expect(review).toContain("    toolchain paths: /opt/root-sdk, /opt/sdk, /opt/sdk2");
+      expect(review).not.toContain("/opt/agent-sdk");
+    });
+
+    test("AC-2.2: an empty toolchain list prints none in every block", async () => {
+      const home = await homeWith({ repository: "" });
+      const result = await cli("config", "check", "--home", home);
+      const blocks = result.out.split("\n").filter((line) => line.startsWith("  Stage "));
+      expect(blocks.length).toBeGreaterThan(0);
+      expect(result.out.split("\n").filter((line) => line.startsWith("    toolchain paths:"))).toEqual(blocks.map(() => "    toolchain paths: none"));
+    });
+
+    test("AC-3.1: prints the https hosts in level order, with no no-effect sentence when agentEgress is set", async () => {
+      const home = await homeWith(LISTS);
+      const result = await cli("config", "check", "--home", home);
+      expect(block(result.out, "app", "implementation", "kaveh")).toContain("    https hosts: root.example.com, registry.example.com, extra.example.com, agent.example.com");
+      expect(block(result.out, "app", "review", "shaghayegh")).toContain("    https hosts: root.example.com, registry.example.com, extra.example.com");
+      expect(block(result.out, "app", "review", "shaghayegh")).not.toContain("agent.example.com");
+      expect(result.out).not.toContain("no effect");
+    });
+
+    test("AC-3.2: no hosts anywhere prints none", async () => {
+      const home = await homeWith({ repository: "agentEgress: { allowLoopbackMcp: true }\n" });
+      const result = await cli("config", "check", "--home", home);
+      const lines = result.out.split("\n").filter((line) => line.startsWith("    https hosts:"));
+      expect(lines.length).toBeGreaterThan(0);
+      expect(lines.every((line) => line === "    https hosts: none")).toBe(true);
+    });
+
+    const READ_ONLY_ROOTS = (text: string) => text.replace("\nshaghayegh:\n", "\nshaghayegh:\n  writableRoots: [/opt/agent-cache]\n").replace(/(\nshaghayegh:[\s\S]*?)    mcpServers: \{ serena: false \}/, "$1    toolchainPaths: [/opt/ro-sdk]\n    httpsHosts: [ro.example.com]\n    mcpServers: { serena: false }");
+
+    test("AC-4.1: a read-only agent prints no writable roots, a workspace-write one still does", async () => {
+      const home = await homeWith({ repository: "settings: { writableRoots: [/opt/repo-cache] }\n", root: "  writableRoots: [/opt/root-cache]\n", agents: READ_ONLY_ROOTS });
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.ok);
+      for (const agent of ["shaghayegh", "shirin"]) {
+        const one = block(result.out, "app", "review", agent)!;
+        expect(one).toContain("    writable roots: none");
+        for (const root of ["/opt/root-cache", "/opt/repo-cache", "/opt/agent-cache"]) expect(one).not.toContain(root);
+      }
+      expect(block(result.out, "app", "review", "shaghayegh")).toContain("toolchain paths: /opt/ro-sdk");
+      expect(block(result.out, "app", "review", "shaghayegh")).toContain("https hosts: ro.example.com");
+      expect(block(result.out, "app", "implementation", "kaveh")).toContain("writable roots: /opt/root-cache, /opt/repo-cache");
+    });
+
+    test("AC-4.2: a confined agent cannot run a stage, so the loader rejects it before any roots are printed", async () => {
+      // Planned as a printed `none`; the loader refuses a confined agent in a stage and with writableRoots, so no block can exist.
+      const home = await homeWith({
+        repository: "",
+        root: "  writableRoots: [/opt/root-cache]\n",
+        agent: "writableRoots: [/opt/agent-cache]",
+        agents: (text) => text.replace(/(\nkaveh:[\s\S]*?\n {2}access: )workspace-write/, "$1confined"),
+      });
+      const result = await cli("config", "check", "--home", home);
+      expect(result.code).toBe(EXIT.config);
+      expect(result.err).toContain("kaveh is confined");
+      expect(result.out).not.toContain("writable roots:");
+    });
+
+    test("AC-4.3: a workspace-write agent that lists no roots prints none, while another repository prints its roots", async () => {
+      const home = await homeWith({ repository: "settings: { writableRoots: [/opt/repo-cache] }\n", agents: READ_ONLY_ROOTS });
+      await writeRepository(home, "extra", "");
+      const result = await cli("config", "check", "--home", home);
+      expect(block(result.out, "extra", "implementation", "kaveh")).toContain("    writable roots: none");
+      expect(block(result.out, "app", "implementation", "kaveh")).toContain("    writable roots: /opt/repo-cache");
+    });
+
+    test("AC-5.1: a repository without agentEgress states once that hosts have no effect, and still prints them", async () => {
+      const home = await homeWith({ repository: "settings: { httpsHosts: [registry.example.com] }\n", root: "  httpsHosts: [root.example.com]\n" });
+      const result = await cli("config", "check", "--home", home);
+      const app = section(result.out, "app");
+      expect(app.match(/no effect/g)?.length).toBe(1);
+      expect(app).toContain("agentEgress");
+      expect(block(result.out, "app", "implementation", "kaveh")).toContain("https hosts: root.example.com, registry.example.com");
+    });
+
+    test("AC-5.2: only the repository without agentEgress carries the no-effect statement", async () => {
+      const home = await homeWith({ repository: "settings: { httpsHosts: [a.example.com] }\n" });
+      await writeRepository(home, "plain", "settings: { httpsHosts: [a.example.com] }\n");
+      await writeRepository(home, "egress", "agentEgress: { allowLoopbackMcp: true }\nsettings: { httpsHosts: [a.example.com] }\n");
+      const result = await cli("config", "check", "--home", home);
+      expect(section(result.out, "plain")).toContain("no effect");
+      expect(section(result.out, "egress")).not.toContain("no effect");
+      expect(section(result.out, "egress")).toContain("https hosts: a.example.com");
+    });
+
+    test("AC-5.3: the statement leaves the check valid in plain and JSON output", async () => {
+      const home = await homeWith({ repository: "settings: { httpsHosts: [registry.example.com] }\n" });
+      const plain = await cli("config", "check", "--home", home);
+      expect(plain.code).toBe(EXIT.ok);
+      expect(plain.out).toContain("Configuration is valid");
+      const json = await cli("config", "check", "--json", "--home", home);
+      expect(json.code).toBe(EXIT.ok);
+      const report = JSON.parse(json.out) as Record<string, unknown>;
+      expect(Object.keys(report).sort()).toEqual(["hash", "mode", "plans", "valid", "warnings"]);
+      expect(report.valid).toBe(true);
     });
   });
 
