@@ -213,6 +213,7 @@ export function runAccessPathChecks(config: ConveyorConfig): DoctorCheck[] {
   for (const [agentId, definition] of agents) {
     if (definition.workspaceAccess === "read-only") continue;
     const declared = new Set<string>();
+    for (const dir of resolveRunAccess(config, { agentId }).writableRoots) declared.add(dir);
     for (const [repositoryId] of repositories) for (const place of placesOf(repositoryId)) for (const dir of resolveRunAccess(config, { ...place, agentId }).writableRoots) declared.add(dir);
     for (const dir of declared) {
       if (existsSync(dir)) continue;

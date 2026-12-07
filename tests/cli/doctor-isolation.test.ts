@@ -394,4 +394,14 @@ describe("doctor reports run access paths missing on the host", () => {
       expect(found[0]!.detail).not.toContain("reader");
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
+
+  test("AC-2.5: a missing root of an agent is reported when no repository is configured", async () => {
+    const dir = await fresh();
+    try {
+      const missing = path.join(dir, "missing-cache");
+      const found = mentioning(await checksOf({ root: { writableRoots: [missing] }, repositories: {}, agents: { worker: {} } }), missing);
+      expect(found).toHaveLength(1);
+      expect(found[0]!.detail).toContain("worker");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
 });
