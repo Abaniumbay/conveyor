@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { doctorChecks, mcpServerChecks, configuredAgentSandboxChecks, type DoctorCommand } from "../../src/cli/commands/doctor";
 import type { RunnerConfig } from "../../src/config/schema";
+import type { ResolvedMcpServer } from "../../src/config/mcp-servers";
 import { load } from "../config/mcp-servers-fixture";
 import { load as loadAccess } from "../config/run-access-fixture";
 
@@ -125,7 +126,7 @@ describe("MCP server doctor probes per repository", () => {
   const serena = { command: "serena" };
   /** Every probe call: the repository (by its folder) and the servers it received. */
   function recorder(failures: (repository: string, servers: Record<string, unknown>) => Array<{ server: string; detail: string }> = () => []) {
-    const calls: Array<{ repository: string; servers: Record<string, any> }> = [];
+    const calls: Array<{ repository: string; servers: Record<string, ResolvedMcpServer> }> = [];
     const probe = (async (servers: Record<string, unknown>) => {
       const repository = calls.length;
       calls.push({ repository: String(repository), servers: servers as never });
