@@ -491,10 +491,11 @@ async function agentAccess(
   workspace: string,
   configuredRoots: readonly string[],
 ): Promise<{ network?: true; writableRoots?: string[] }> {
-  // Read-only agents never receive configured writable roots, so those paths cannot reopen
+  // Read-only and confined agents never receive writable roots, so those paths cannot reopen
   // host /tmp writes. Validate roots only when they will be handed to a write-capable runner.
-  if (agent.workspaceAccess !== "read-only") assertNoHostTmpWritableRoots([...configuredRoots]);
-  const roots = agent.workspaceAccess === "read-only" ? [] : [...await worktreeGitPaths(workspace), workspaceScratchPath(workspace), ...configuredRoots];
+  const writes = agent.workspaceAccess !== "read-only" && agent.workspaceAccess !== "confined";
+  if (writes) assertNoHostTmpWritableRoots([...configuredRoots]);
+  const roots = !writes ? [] : [...await worktreeGitPaths(workspace), workspaceScratchPath(workspace), ...configuredRoots];
   const writableRoots = [...new Set(roots)].filter((root) => existsSync(root)).map(resolveFilesystemPath);
   return { ...(agent.network ? { network: true as const } : {}), ...(writableRoots.length > 0 ? { writableRoots } : {}) };
 }
