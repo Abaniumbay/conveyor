@@ -493,12 +493,11 @@ describe("agent.run", () => {
     /** Gives the world the writable-root levels of a loaded configuration, and the access of the agent. */
     async function useRoots(w: World, levels: AccessLevels, access: "workspace-write" | "read-only" | "confined" = "workspace-write") {
       const loaded = await loadAccess({ ...levels, agents: { kaveh: { harness: "codex", ...levels.agents?.kaveh } } });
-      const config = w.deps.config as unknown as { settings: Record<string, unknown>; runners: Record<string, Record<string, unknown>>; agents: Record<string, Record<string, unknown>> } & Record<string, unknown>;
-      config.settings = { ...config.settings, writableRoots: loaded.settings.writableRoots };
-      config.repositories = loaded.repositories;
-      config.pipelines = loaded.pipelines;
-      config.runners.codex = { ...config.runners.codex, writableRoots: (loaded.runners.codex as { writableRoots?: unknown }).writableRoots };
-      config.agents.kaveh = { ...config.agents.kaveh, workspaceAccess: access, writableRoots: loaded.agents.kaveh!.writableRoots };
+      const config = w.deps.config;
+      Object.assign(config.settings, { writableRoots: loaded.settings.writableRoots });
+      Object.assign(config, { repositories: loaded.repositories, pipelines: loaded.pipelines });
+      Object.assign(config.runners.codex!, { writableRoots: "writableRoots" in loaded.runners.codex! ? loaded.runners.codex.writableRoots : undefined });
+      Object.assign(config.agents.kaveh!, { workspaceAccess: access, writableRoots: loaded.agents.kaveh!.writableRoots });
     }
     async function gitWorkspace(w: World) {
       const workspace = w.store.getActiveWorkspace("i1")!.path;
