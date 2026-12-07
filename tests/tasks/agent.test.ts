@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { defaultRunVariables } from "../../src/isolation/run-environment";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
@@ -68,7 +68,20 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
   await writeFile(instructions, "You are Kaveh.");
   const config = {
     hash: "cfg",
-    settings: { artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, agentRunTokenWarning: 15_000_000 },
+    root: path.join(root, "conveyor-root"),
+    settings: {
+      database: path.join(root, "state", "db.sqlite"), logs: path.join(root, "state", "logs"),
+      workspaces: path.join(root, "state", "workspaces"), artifacts: path.join(root, "artifacts"),
+      interruptGraceMs: 100, agentRunTokenWarning: 15_000_000,
+    },
+    repositories: {
+      repo: { folder: path.join(root, "repo-folder"), pipeline: "repo" },
+      other: { folder: path.join(root, "other-folder"), pipeline: "other" },
+    },
+    pipelines: {
+      repo: { stages: [{ id: "implementation", actions: [], settings: {} }, { id: "review", actions: [], settings: {} }] },
+      other: { stages: [{ id: "implementation", actions: [], settings: {} }] },
+    },
     web: { listen: "127.0.0.1:4310" },
     agents: {
       kaveh: { runner: "codex", instructions, tasks: ["agent.reportProgress"], name: "Kaveh", title: "Implementer", workspaceAccess: "write" },
@@ -110,7 +123,7 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
       context, deps, config,
       instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed },
     });
-  return { store, run, context, deps, calls, leases, controller, managerCalls, root, setBehaviour: (b: Behaviour) => { behaviour = b; } };
+  return { store, run, context, deps, config, calls, leases, controller, managerCalls, root, setBehaviour: (b: Behaviour) => { behaviour = b; } };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -1205,5 +1218,132 @@ describe("agent tools", () => {
     expect(all.messages.length).toBeGreaterThanOrEqual(3);
     expect((await tool(w, "conversation.get", { limit: 1, extra: true }, undefined)).status).toBe("pass");
     expect(registry.require("conversation.get")).toMatchObject({ kind: "tool" });
+  });
+});
+
+describe("agent.run toolchain paths", () => {
+  const dir = async (w: World, name: string) => { const d = path.join(w.root, name); await mkdir(d, { recursive: true }); return d; };
+  /** A run of the world's agent in another repository or at another stage. */
+  const runAt = (w: World, repository: string, stage: string) => {
+    Object.assign(w.deps, { repository: { id: repository, address: "o/r", folder: "/f", baseBranch: "main" } });
+    Object.assign(w.context.run!, { stage });
+    return runTask(registry.require("agent.run"), {
+      context: w.context, deps: w.deps, config: { agent: "kaveh" },
+      instance: { id: "implement", stage, idempotencyKey: `key-${repository}-${stage}`, resumed: false },
+    });
+  };
+  const stageSettings = (w: World, repository: string, stage: string, settings: Record<string, unknown>) => {
+    Object.assign(w.config.pipelines[repository]!.stages.find((candidate) => candidate.id === stage)!, { settings });
+  };
+
+  test("AC-1.1: a root path reaches the harness as its real path, and no key is passed without one", async () => {
+    const w = await world();
+    const sdk = await dir(w, "sdk");
+    await symlink(sdk, path.join(w.root, "sdk-link"));
+    expect((await w.run(false)).status).toBe("pass");
+    expect("toolchainPaths" in w.calls[0]!).toBe(false);
+    Object.assign(w.config.settings, { toolchainPaths: [path.join(w.root, "sdk-link")] });
+    expect((await runAt(w, "repo", "implementation")).status).toBe("pass");
+    expect(w.calls[1]!.toolchainPaths).toEqual([await realpath(sdk)]);
+  });
+
+  test("AC-1.2: a root path reaches the runs of every repository", async () => {
+    const w = await world();
+    const sdk = await dir(w, "sdk");
+    Object.assign(w.config.settings, { toolchainPaths: [sdk] });
+    expect((await runAt(w, "repo", "implementation")).status).toBe("pass");
+    expect((await runAt(w, "other", "implementation")).status).toBe("pass");
+    expect(w.calls.map((call) => call.toolchainPaths)).toEqual([[await realpath(sdk)], [await realpath(sdk)]]);
+  });
+
+  test("AC-2.1 and AC-2.2: a repository path reaches that repository's runs only", async () => {
+    const w = await world();
+    const sdkA = await dir(w, "sdkA");
+    const sdkRoot = await dir(w, "sdkRoot");
+    Object.assign(w.config.repositories.repo!, { settings: { toolchainPaths: [sdkA] } });
+    expect((await runAt(w, "repo", "implementation")).status).toBe("pass");
+    expect((await runAt(w, "other", "implementation")).status).toBe("pass");
+    expect(w.calls[0]!.toolchainPaths).toEqual([await realpath(sdkA)]);
+    expect("toolchainPaths" in w.calls[1]!).toBe(false);
+    Object.assign(w.config.settings, { toolchainPaths: [sdkRoot] });
+    expect((await runAt(w, "other", "implementation")).status).toBe("pass");
+    expect(w.calls[2]!.toolchainPaths).toEqual([await realpath(sdkRoot)]);
+  });
+
+  test("AC-2.3: the deprecated repository list is mounted for its repository only, each path once", async () => {
+    const w = await world();
+    const sdkOld = await dir(w, "sdkOld");
+    const sdkA = await dir(w, "sdkA");
+    Object.assign(w.config.repositories.repo!, { agentToolchainPaths: { paths: [sdkOld, sdkA] } });
+    Object.assign(w.config.repositories.repo!, { settings: { toolchainPaths: [sdkA] } });
+    expect((await runAt(w, "repo", "implementation")).status).toBe("pass");
+    expect((await runAt(w, "other", "implementation")).status).toBe("pass");
+    expect(w.calls[0]!.toolchainPaths).toEqual([await realpath(sdkOld), await realpath(sdkA)]);
+    expect("toolchainPaths" in w.calls[1]!).toBe(false);
+  });
+
+  test("AC-3.1 and AC-3.2: a stage path reaches that stage's runs of its repository only", async () => {
+    const w = await world();
+    const sdkStage = await dir(w, "sdkStage");
+    stageSettings(w, "repo", "implementation", { toolchainPaths: [sdkStage] });
+    expect((await runAt(w, "repo", "implementation")).status).toBe("pass");
+    expect((await runAt(w, "repo", "review")).status).toBe("pass");
+    expect((await runAt(w, "other", "implementation")).status).toBe("pass");
+    expect(w.calls[0]!.toolchainPaths).toEqual([await realpath(sdkStage)]);
+    expect("toolchainPaths" in w.calls[1]!).toBe(false);
+    expect("toolchainPaths" in w.calls[2]!).toBe(false);
+  });
+
+  test("AC-3.3: root, repository and stage paths are mounted together in that order", async () => {
+    const w = await world();
+    const [sdkRoot, sdkRepo, sdkStage] = [await dir(w, "sdkRoot"), await dir(w, "sdkRepo"), await dir(w, "sdkStage")] as [string, string, string];
+    Object.assign(w.config.settings, { toolchainPaths: [sdkRoot] });
+    Object.assign(w.config.repositories.repo!, { settings: { toolchainPaths: [sdkRepo] } });
+    stageSettings(w, "repo", "implementation", { toolchainPaths: [sdkStage] });
+    expect((await runAt(w, "repo", "implementation")).status).toBe("pass");
+    expect(w.calls[0]!.toolchainPaths).toEqual(await Promise.all([sdkRoot, sdkRepo, sdkStage].map((d) => realpath(d))));
+  });
+
+  test("AC-4.2: a write-capable agent gets a toolchain path read-only, outside its writable roots", async () => {
+    const w = await world();
+    const sdk = await dir(w, "sdk");
+    await mkdir(path.join(homedir(), ".cache"), { recursive: true });
+    const cache = await mkdtemp(path.join(homedir(), ".cache/conveyor-agent-"));
+    directories.push(cache);
+    Object.assign(w.config.settings, { toolchainPaths: [sdk] });
+    Object.assign(w.config.agents.kaveh!, { workspaceAccess: "workspace-write", writableRoots: [cache] });
+    expect((await runAt(w, "repo", "implementation")).status).toBe("pass");
+    expect(w.calls[0]!.toolchainPaths).toContain(await realpath(sdk));
+    expect(w.calls[0]!.writableRoots).toContain(cache);
+    expect(w.calls[0]!.writableRoots).not.toContain(sdk);
+    expect(w.calls[0]!.writableRoots).not.toContain(await realpath(sdk));
+  });
+
+  test("AC-5.3: a link retargeted into a protected location after load fails the run before the harness starts", async () => {
+    const w = await world();
+    const safe = await dir(w, "safe");
+    const link = path.join(w.root, "sdk-link");
+    await symlink(safe, link);
+    Object.assign(w.config.settings, { toolchainPaths: [link] });
+    const protectedDirectory = await dir(w, path.join("state", "workspaces"));
+    await rm(link);
+    await symlink(protectedDirectory, link);
+    const result = await runAt(w, "repo", "implementation").catch((error: Error) => error);
+    expect(String(result instanceof Error ? result.message : JSON.stringify(result))).toContain("protected service location");
+    expect(String(result instanceof Error ? result.message : JSON.stringify(result))).toContain(link);
+    expect(w.calls).toEqual([]);
+  });
+
+  test("AC-7.3: a directory replaced by a file after load fails the stage run before the harness starts", async () => {
+    const w = await world();
+    const entry = await dir(w, "sdk");
+    stageSettings(w, "repo", "implementation", { toolchainPaths: [entry] });
+    await rm(entry, { recursive: true });
+    await writeFile(entry, "now a file");
+    const result = await runAt(w, "repo", "implementation").catch((error: Error) => error);
+    const text = result instanceof Error ? result.message : JSON.stringify(result);
+    expect(text).toContain(entry);
+    expect(text).toContain("is not a directory");
+    expect(w.calls).toEqual([]);
   });
 });
