@@ -10,6 +10,44 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.27.0] - 2026-12-14
+
+Merged since v0.26.0:
+
+- Codex relay runs use HTTP, not the Responses WebSocket (#813)
+- config check and doctor show resolved MCP servers per repository (#812)
+- MCP servers declare toolchain paths readable only in runs that use them (#811)
+- doctor reports resolved toolchain paths and writable roots missing on the host (#810)
+- config check prints resolved writable roots, toolchain paths and hosts (#809)
+- Agent runs under agentEgress reach the resolved HTTPS hosts (#808)
+- Agent runs write only the resolved writable roots (#807)
+- Agent runs mount the resolved toolchain paths read-only (#806)
+- Settings accept writableRoots, toolchainPaths and httpsHosts at every level (#805)
+- Read-only agents get only the read-only tools of an MCP server (#804)
+- MCP servers resolve through root, repository, stage, harness and agent settings (#803)
+
+### Added
+
+- `settings.mcpServers` is accepted at the root, in a repository, in a native stage, in a harness entry and on an agent. A run starts the servers resolved through those levels in that order: the last level naming a server wins, a level that sets some fields of a server changes just those, and `false` removes it (a later level can define it again). A partial definition no level defines fully is a configuration error. `agents.<id>.mcpServers` still works as the deprecated name of `agents.<id>.settings.mcpServers`, with a warning; setting both is an error.
+
+- An MCP server definition accepts `toolchainPaths`, directories its command needs. They are readable read-only in the sandbox of the runs that resolve the server, and of no other run, without being listed in the repository's `agentToolchainPaths`. An entry that `agentToolchainPaths` would reject as protected is rejected with the server and path named. `config check` now warns, per repository, stage and server, when a resolved server's command is outside `/usr`, the repository's `agentToolchainPaths` and the server's own `toolchainPaths`.
+
+- `settings.writableRoots`, `settings.toolchainPaths` and `settings.httpsHosts` are accepted at the root, in a repository, in a native stage, in a harness entry and on an agent. A run gets the union of those levels, each entry once. `agents.<id>.writableRoots`, `repositories.<id>.agentToolchainPaths.paths` and `repositories.<id>.agentEgress.httpsHosts` still work as the deprecated names of the `settings` keys, with a warning when the configuration loads. The packaged agents now use `settings.writableRoots`.
+
+- `conveyor doctor` warns about a resolved toolchain path (naming the repository) or a resolved writable root of a write-capable agent (naming the agent) that does not exist on the host.
+
+### Changed
+
+- **Breaking:** A server definition accepts `readOnlyTools`, the tools a `read-only` agent may use, at the root, in a repository, in a native stage and in a harness entry. A `read-only` agent now starts only servers that have `readOnlyTools`, limited to that list; a server without it is withheld from that agent, and `config check` warns naming the agent and the server. A `workspace-write` agent is unchanged and ignores `readOnlyTools`. Operators who gave read-only agents MCP servers through `enabledTools` must add `readOnlyTools` to those servers above agent level, or those agents will no longer get them. Setting `readOnlyTools` on an agent is an error.
+
+- `conveyor config check` lists the MCP servers each stage's agent starts, per repository. `conveyor doctor` probes each resolved MCP server once per repository that uses it, with that repository's definition and the sandbox of the run that starts it, and names the repository and the server in a failure; its checks are now named `mcp <repository>/<server>`.
+
+- `config check` now prints, for each repository, stage and agent, the writable roots, toolchain paths and HTTPS hosts that run resolves (`none` when empty; read-only agents print no writable roots). For a repository without `agentEgress` that resolves HTTPS hosts, it states that the hosts have no effect.
+
+### Fixed
+
+- Codex runs routed through the credential relay start again. Codex opens the Responses API over a WebSocket, which the relay refuses, and with a ChatGPT login it does not fall back to HTTP, so every routed run failed before its first turn (`failed to connect to Responses WebSocket`, logged after a harmless `Failed to refresh token status=401`). A routed run now uses a model provider of Conveyor's own that matches Codex's `openai` provider but has WebSocket turned off.
+
 ## [0.26.0] - 2026-11-25
 
 This release keeps an item's children and its dependencies apart. A child no longer inherits its parent's dependencies. Instead the scheduler holds back a work breakdown while any ancestor is blocked, and says so on the held-back item. `item.setDependencies` refuses relations that could deadlock a breakdown. Both changes are breaking for scripts that read `inheritedDependencies` from `get_item`. It also wakes CI and change waits from `gh event listen` instead of waiting for the next poll, keeps Codex and Claude Code logins on the host (refreshing them there), and finds linked tests whose names use escaped quotes or contain dots.
