@@ -1,6 +1,7 @@
 // Decides how a Codex run authenticates. A login Conveyor can route stays on the host: the harness
-// is pointed at the credential relay through Codex's `openai_base_url` setting, which carries both
-// the ChatGPT backend and the API calls, and holds only a per-run placeholder. Token refresh
+// is pointed at the credential relay through a model provider of its own (launch.ts,
+// `relayProviderArguments`), which carries both the ChatGPT backend and the API calls over HTTP,
+// and holds only a per-run placeholder. Token refresh
 // happens on the host (credential-source.ts). Anything else keeps a private copy of the login and
 // the run says so.
 

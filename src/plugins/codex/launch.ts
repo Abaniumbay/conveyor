@@ -15,6 +15,22 @@ export const CODEX_CONTROL_PLANE_HOSTS: readonly string[] = ["chatgpt.com", "api
  */
 export const CODEX_RELEASE_MANIFEST = "codex-package.json";
 
+/** The model provider a routed run uses: Codex's own `openai` provider, pointed at the relay. */
+export const CODEX_RELAY_PROVIDER = "conveyor_relay";
+
+/**
+ * `-c` overrides that send a routed run's model traffic to the credential relay at `url`. They
+ * declare a provider like Codex's built-in `openai` one (same wire API, same ChatGPT or API-key
+ * login, here the run's placeholder) with one difference: no WebSocket. Codex opens the Responses
+ * API over a WebSocket by default and, for a ChatGPT login, does not fall back to HTTP when the
+ * upgrade is refused; the relay is not a proxy and refuses every upgrade, so with `openai_base_url`
+ * alone every routed run failed before its first turn.
+ */
+export function relayProviderArguments(url: string): string[] {
+  const provider = `{name="Conveyor credential relay",base_url=${JSON.stringify(url)},wire_api="responses",requires_openai_auth=true,supports_websockets=false}`;
+  return ["-c", `model_provider=${JSON.stringify(CODEX_RELAY_PROVIDER)}`, "-c", `model_providers.${CODEX_RELAY_PROVIDER}=${provider}`];
+}
+
 /** The `-c` override that keeps these variables out of every command Codex runs. */
 function shellExclusionArguments(excluded: readonly string[]): string[] {
   return ["-c", `shell_environment_policy.exclude=[${[...new Set(excluded)].map((name) => JSON.stringify(name)).join(",")}]`];
@@ -86,7 +102,7 @@ export async function codexLaunch(options: {
       const { url, placeholder } = network.relay;
       environment = { ...environment, ...Object.fromEntries(route.placeholderVariables.map((name) => [name, placeholder])) };
       if (route.sandboxRecord) await writeFile(path.join(environment.CODEX_HOME!, "auth.json"), route.sandboxRecord(placeholder), { mode: 0o600 });
-      routing = ["-c", `openai_base_url=${JSON.stringify(url)}`];
+      routing = relayProviderArguments(url);
       hidden = [...hidden, ...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"];
     }
   } catch (error) {
