@@ -40,8 +40,9 @@ const hit = (buffer) => needles.some((needle) => buffer.includes(needle));
 const out = { args, env: { CODEX_HOME: process.env.CODEX_HOME, OPENAI_API_KEY: process.env.OPENAI_API_KEY, CODEX_API_KEY: process.env.CODEX_API_KEY }, hits: [], procHits: [], responses: [] };
 const read = (file) => { try { return fs.readFileSync(file); } catch (error) { return error; } };
 
-const baseArg = args.find((arg) => arg.startsWith("openai_base_url="));
-const base = baseArg ? new URL(JSON.parse(baseArg.slice("openai_base_url=".length))) : null;
+const providerArg = args.find((arg) => arg.startsWith("model_providers.conveyor_relay="));
+const baseUrl = providerArg ? /base_url=("[^"]*")/.exec(providerArg) : null;
+const base = baseUrl ? new URL(JSON.parse(baseUrl[1])) : null;
 const authText = read(process.env.CODEX_HOME + "/auth.json");
 out.record = Buffer.isBuffer(authText) ? authText.toString("utf8") : null;
 const parsed = out.record ? JSON.parse(out.record) : {};
@@ -236,8 +237,12 @@ describeSandbox("runCodex through the credential relay", () => {
 
     // Routing is by Codex settings only, and the wrapper stays Codex's only sandbox (AC-3.2, AC-6.1).
     const args: string[] = capture.args;
-    expect(args).toContain('openai_base_url="http://127.0.0.1:3140"');
-    expect(args.filter((arg) => /base_url|chatgpt/i.test(arg))).toEqual(['openai_base_url="http://127.0.0.1:3140"']);
+    // A provider of Conveyor's own, without WebSocket: the relay refuses upgrades, and Codex does
+    // not fall back to HTTP for a ChatGPT login when the WebSocket is refused.
+    expect(args).toContain('model_provider="conveyor_relay"');
+    expect(args.filter((arg) => /base_url|chatgpt/i.test(arg))).toEqual([
+      'model_providers.conveyor_relay={name="Conveyor credential relay",base_url="http://127.0.0.1:3140",wire_api="responses",requires_openai_auth=true,supports_websockets=false}',
+    ]);
     expect(args).toContain("danger-full-access");
     expect(args.join(" ")).not.toMatch(/bwrap|landlock/i);
     const exclude = args.find((arg) => arg.startsWith("shell_environment_policy.exclude="))!;

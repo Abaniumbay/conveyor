@@ -90,8 +90,10 @@ describeSandbox("Codex check and steering runs are routed like producer runs", (
       await start(f, {});
 
       const seen = JSON.parse(await readFile(f.capture, "utf8")) as { args: string[]; held: string | null };
-      const override = seen.args.find((arg) => arg.startsWith("openai_base_url="));
-      expect(override).toMatch(/^openai_base_url="https?:\/\/127\.0\.0\.1:\d+/);
+      const override = seen.args.find((arg) => arg.startsWith("model_providers.conveyor_relay="));
+      expect(override).toMatch(/base_url="https?:\/\/127\.0\.0\.1:\d+/);
+      expect(override).toContain("supports_websockets=false");
+      expect(seen.args).toContain('model_provider="conveyor_relay"');
       expect(seen.held).not.toBeNull();
       expect(seen.held).not.toContain(REAL_KEY);
       expect(JSON.stringify(seen)).not.toContain(REAL_KEY);
@@ -109,7 +111,7 @@ describeSandbox("Codex check and steering runs are routed like producer runs", (
       await start(f, {});
 
       const seen = JSON.parse(await readFile(f.capture, "utf8")) as { args: string[] };
-      expect(seen.args.some((arg) => arg.startsWith("openai_base_url="))).toBe(false);
+      expect(seen.args.some((arg) => arg.startsWith("model_provider"))).toBe(false);
       expect(warnings.filter((record) => record.level === "warn")).toHaveLength(1);
       expect(JSON.stringify(warnings)).not.toContain(REAL_KEY);
     });
