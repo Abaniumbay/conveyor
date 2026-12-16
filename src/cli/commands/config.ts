@@ -71,10 +71,10 @@ export interface ScriptStepReport {
   repository: string;
   stage: string;
   step: string;
-  hostExecution: "explicit" | "implicit";
+  hostExecution: "explicit";
 }
 
-/** The effective native `script.run` steps, which all run on the host in this release: skipped and legacy stages carry none. */
+/** The effective native `script.run` steps that run on the host (`sandbox: false`); default steps are sandboxed and not listed. Skipped and legacy stages carry none. */
 function scriptSteps(config: ConveyorConfig): ScriptStepReport[] {
   return config.plans
     .flatMap((plan) =>
@@ -82,13 +82,8 @@ function scriptSteps(config: ConveyorConfig): ScriptStepReport[] {
         .filter((stage) => !stage.skipped && !stage.legacy)
         .flatMap((stage) =>
           stage.actions
-            .filter((action) => action.task === "script.run")
-            .map((action) => ({
-              repository: plan.repositoryId,
-              stage: stage.id,
-              step: action.id,
-              hostExecution: action.with.sandbox === false ? ("explicit" as const) : ("implicit" as const),
-            })),
+            .filter((action) => action.task === "script.run" && action.with.sandbox === false)
+            .map((action) => ({ repository: plan.repositoryId, stage: stage.id, step: action.id, hostExecution: "explicit" as const })),
         ),
     );
 }

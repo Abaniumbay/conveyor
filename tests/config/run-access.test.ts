@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { resolveRunAccess } from "../../src/config/run-access";
+import { resolveRunAccess, resolveStepAccess } from "../../src/config/run-access";
 import { load, rejection, type Levels } from "./run-access-fixture";
 
 const KEYS = ["writableRoots", "toolchainPaths", "httpsHosts"] as const;
@@ -299,5 +299,45 @@ describe("AC-5: settings.httpsHosts entries are validated like agentEgress.https
     expect(old).toContain("schemes are not allowed");
     const valid = (tag: string) => ({ httpsHosts: [`${tag}.example.com`] });
     await load(merge(...LEVELS.map((level) => at(level, valid(level)))));
+  });
+});
+
+describe("a native script step's access", () => {
+  const step = (settings: Record<string, unknown>) => [{ task: "script.run", with: { script: "/opt/deploy.ts", recovery: "replay-safe", settings } }];
+  const levels = (stepSettings: Record<string, unknown>, extra: Levels = {}): Levels => ({
+    root: { writableRoots: ["/opt/a", "/opt/shared"], toolchainPaths: ["/opt/sdk-a", "/opt/sdk-shared"], httpsHosts: ["root.example.com", "shared.example.com"] },
+    repositories: {
+      repo: {
+        settings: { writableRoots: ["/opt/b", "/opt/shared"], toolchainPaths: ["/opt/sdk-shared"], httpsHosts: ["repo.example.com", "shared.example.com"] },
+        extra: { agentToolchainPaths: { paths: ["/opt/sdk-b"] }, agentEgress: { httpsHosts: ["legacy.example.com"] } },
+      },
+    },
+    stages: { implementation: { writableRoots: ["/opt/c"], toolchainPaths: ["/opt/sdk-c"], httpsHosts: ["stage.example.com"] } },
+    actions: step(stepSettings),
+    ...extra,
+  });
+  const resolve = async (stepSettings: Record<string, unknown>) => {
+    const config = await load(levels(stepSettings), { compile: true });
+    const stage = config.pipelines.repo!.stages.find((candidate) => candidate.id === "implementation")! as unknown as { actions: Array<{ with: { settings: Record<string, string[]> } }> };
+    return resolveStepAccess(config, { repositoryId: "repo", stageId: "implementation" }, stage.actions[0]!.with.settings);
+  };
+
+  test("AC-5.1: writable roots are the union of root, repository, stage and step in that order, once each", async () => {
+    const access = await resolve({ writableRoots: ["/opt/d", "/opt/a"] });
+    expect(access.writableRoots).toEqual(["/opt/a", "/opt/shared", "/opt/b", "/opt/c", "/opt/d"]);
+  });
+
+  test("AC-6.1: toolchain paths are the ordered union, the deprecated repository name included; a relative step entry is rejected", async () => {
+    const access = await resolve({ toolchainPaths: ["/opt/sdk-d", "/opt/sdk-a"] });
+    expect(access.toolchainPaths).toEqual(["/opt/sdk-a", "/opt/sdk-shared", "/opt/sdk-b", "/opt/sdk-c", "/opt/sdk-d"]);
+    const message = await rejection(levels({ toolchainPaths: ["relative/sdk"] }), { compile: true });
+    expect(message).toContain("must be an absolute path");
+  });
+
+  test("AC-7.1: https hosts are the ordered union, the deprecated repository name included; a wildcard step host is rejected like other levels", async () => {
+    const access = await resolve({ httpsHosts: ["step.example.com", "root.example.com"] });
+    expect(access.httpsHosts).toEqual(["root.example.com", "shared.example.com", "legacy.example.com", "repo.example.com", "stage.example.com", "step.example.com"]);
+    const message = await rejection(levels({ httpsHosts: ["*.example.com"] }), { compile: true });
+    expect(message).toContain('httpsHosts[0] "*.example.com": wildcards are not allowed');
   });
 });

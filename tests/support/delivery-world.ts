@@ -163,6 +163,8 @@ export async function deliveryWorld(options: {
   /** CI fails the first head with this log; the implementation attempt that follows pushes a new head, which passes. */
   ciFailsFirstHead?: string;
   deployScript?: string;
+  /** Leave the deploy and verify steps on the default sandbox instead of `sandbox: false`. */
+  sandboxedScripts?: boolean;
   interruptGrace?: string;
   /** GitHub closes the issue after the merge, as `Closes #n` does. False models a dropped auto-close. Default true. */
   githubClosesIssue?: boolean;
@@ -199,12 +201,15 @@ export async function deliveryWorld(options: {
   await writeFile(path.join(root, "deploy.ts"), options.deployScript ?? script("deploy"));
   await writeFile(path.join(root, "verify.ts"), script("verify"));
 
+  // The delivery flows test delivery, not confinement: their scripts run on the host (and log outside the workspace),
+  // unless a test asks for the default sandbox.
+  const scriptMode = options.sandboxedScripts ? {} : { sandbox: false };
   const example = parse(await readFile(path.join(EXAMPLES, "local/repositories.example.yaml"), "utf8")) as { repositories: Record<string, any> };
   const repository = { ...example.repositories.service, address: "owner/conveyor", folder };
   repository.overrides = {
     stages: {
-      deploy: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe" } } } },
-      verify: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe" } } } },
+      deploy: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe", ...scriptMode } } } },
+      verify: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
     },
   };
   const entrypoint = path.join(directory, "conveyor.yaml");

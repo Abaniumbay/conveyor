@@ -1460,18 +1460,24 @@ describe("config check native script steps", () => {
     return { text: text.out, json: JSON.parse(json.out) };
   }
 
-  test("AC-5.1 AC-6.1 AC-8.1: explicit and implicit steps are listed per repository, in stage order, in text and json", async () => {
+  test("AC-3.1 AC-4.1: default (sandboxed) steps are not listed; a repository with only default steps prints nothing and has an empty json list", async () => {
+    const root = await home([DEPLOY, STAGE("verify", [ACTION("verifyScript")])], { app: "", web: "" });
+    const { text, json } = await report(root);
+    expect(text).not.toMatch(/host execution/);
+    expect(text).not.toMatch(/implicit/);
+    expect(json).toMatchObject({ valid: true, scriptSteps: [] });
+    expect(JSON.stringify(json.scriptSteps)).not.toContain("implicit");
+  });
+
+  test("AC-3.2 AC-4.2: only explicit sandbox: false steps are listed per repository, in stage order, in text and json", async () => {
     const root = await home([DEPLOY, VERIFY], { app: "", web: override("verify", "{ skip: true }") });
     const { text, json } = await report(root);
-    expect(section(text, "app")).toContain("  Stage deploy, step deployScript: implicit host execution\n  Stage verify, step verifyScript: explicit host execution");
-    expect(section(text, "web")).toContain("  Stage deploy, step deployScript: implicit host execution");
+    expect(section(text, "app")).toContain("  Stage verify, step verifyScript: explicit host execution");
+    expect(section(text, "app")).not.toContain("deployScript");
+    expect(section(text, "web")).not.toContain("host execution");
     expect(json).toMatchObject({ valid: true });
     expect(Object.keys(json)).toEqual(expect.arrayContaining(["hash", "mode", "warnings", "plans"]));
-    expect(json.scriptSteps).toEqual([
-      { repository: "app", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
-      { repository: "app", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
-      { repository: "web", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
-    ]);
+    expect(json.scriptSteps).toEqual([{ repository: "app", stage: "verify", step: "verifyScript", hostExecution: "explicit" }]);
     expect(section(text, "web")).not.toContain("verifyScript");
   });
 
@@ -1487,14 +1493,13 @@ describe("config check native script steps", () => {
     expect(fromText.sort()).toEqual(fromJson.sort());
   });
 
-  test("AC-5.2 AC-5.3: the effective plan decides, per repository", async () => {
+  test("AC-3.2: the effective plan decides, per repository", async () => {
     const flip = override("deploy", `{ actions: { deployScript: { with: { script: ./deployScript.ts, recovery: replay-safe, sandbox: false } } } }`);
     const drop = override("verify", `{ actions: { verifyScript: { with: { script: ./verifyScript.ts, recovery: replay-safe } } } }`);
     const root = await home([DEPLOY, VERIFY], { app: flip, web: drop });
     const { text } = await report(root);
     expect(section(text, "app")).toContain("Stage deploy, step deployScript: explicit host execution");
-    expect(section(text, "web")).toContain("Stage deploy, step deployScript: implicit host execution");
-    expect(section(text, "web")).toContain("Stage verify, step verifyScript: implicit host execution");
+    expect(section(text, "web")).not.toContain("host execution");
     expect(section(text, "app")).toContain("Stage verify, step verifyScript: explicit host execution");
   });
 
@@ -1505,11 +1510,10 @@ describe("config check native script steps", () => {
     expect(section(text, "app")).not.toContain("deployScript");
     expect(section(text, "app")).not.toContain("Stage deploy");
     expect(section(text, "app")).toContain("skipped stages: deploy");
-    expect(section(text, "web")).toContain("Stage deploy, step deployScript: implicit host execution");
+    expect(section(text, "web")).not.toContain("deployScript");
     expect(section(text, "web")).toContain("Stage verify, step verifyScript: explicit host execution");
     expect(json.scriptSteps).toEqual([
       { repository: "app", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
-      { repository: "web", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
       { repository: "web", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
     ]);
   });
@@ -1539,12 +1543,13 @@ describe("config check native script steps", () => {
   });
 
   test("AC-6.2 AC-8.2: other tasks produce no line, and the packaged defaults have no script steps", async () => {
-    const other = `{ id: build, concurrency: 1, actions: [{ id: write, task: item.criteriaDefined }, ${ACTION("only")}], exit-gate: [{ id: ok, task: script.succeeded, with: { run: only } }] }`;
+    const other = `{ id: build, concurrency: 1, actions: [{ id: write, task: item.criteriaDefined }, ${ACTION("only", false)}, ${ACTION("quiet")}], exit-gate: [{ id: ok, task: script.succeeded, with: { run: only } }] }`;
     const root = await home([other], { app: "" });
     const { text, json } = await report(root);
     expect(text.match(/host execution/g)).toHaveLength(1);
-    expect(text).toContain("Stage build, step only: implicit host execution");
-    expect(json.scriptSteps).toEqual([{ repository: "app", stage: "build", step: "only", hostExecution: "implicit" }]);
+    expect(text).toContain("Stage build, step only: explicit host execution");
+    expect(text).not.toContain("step quiet");
+    expect(json.scriptSteps).toEqual([{ repository: "app", stage: "build", step: "only", hostExecution: "explicit" }]);
     const defaults = await initialisedHome();
     const packaged = await cli("config", "check", "--json", "--home", defaults);
     expect(JSON.parse(packaged.out)).toMatchObject({ valid: true, scriptSteps: [] });

@@ -38,7 +38,7 @@ async function world(control: Record<string, unknown>) {
     (await readFile(path.join(folder, "calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const run = (recovery: string, resumed: boolean, extra: Record<string, unknown> = {}) =>
     runTask(registry.require("script.run"), {
-      context, deps, config: { script: SCRIPT, recovery, ...extra },
+      context, deps, config: { script: SCRIPT, recovery, sandbox: false, ...extra },
       instance: { id: "deploy", stage: "deploy", idempotencyKey: "key-1", resumed },
     });
   return { run, calls, folder };
@@ -91,7 +91,7 @@ describe("script.run", () => {
     } as unknown as TaskDeps;
     const result = await runTask(registry.require("script.run"), {
       context: {}, deps,
-      config: { script, recovery: "replay-safe", interpreter: ["python3"] },
+      config: { script, recovery: "replay-safe", sandbox: false, interpreter: ["python3"] },
       instance: { id: "deploy", stage: "deploy", idempotencyKey: "key-9", resumed: false },
     });
     expect(output(result)).toMatchObject({ passed: true, summary: "python apply key-9" });
@@ -137,7 +137,7 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
         } as unknown as Partial<TaskContext>,
         deps,
         // An empty value takes the service's value of the variable.
-        config: { script, recovery: "replay-safe", settings: { environment: { SCRIPT_CAPTURE: null } } },
+        config: { script, recovery: "replay-safe", sandbox: false, settings: { environment: { SCRIPT_CAPTURE: null } } },
         instance: { id: "deploy", stage: "deploy", idempotencyKey: "key-path", resumed: false },
       });
       expect(output(result)).toMatchObject({ passed: true, summary: "captured" });
@@ -156,9 +156,9 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     }
   });
 
-  test("AC-3.1 AC-4.1: with sandbox omitted or false a script gets the same cwd, request, result and exactly its levels' variables, nothing else", async () => {
+  test("AC-2.1: with sandbox: false a script gets the cwd, request, result and exactly its levels' variables plus the service HOME, nothing else", async () => {
     const captures: Array<{ cwd: string; input: Record<string, unknown>; env: Record<string, string> }> = [];
-    for (const extra of [{}, { sandbox: false }] as const) {
+    for (const extra of [{ sandbox: false }] as const) {
       const root = await mkdtemp(path.join(tmpdir(), "conveyor-script-env-"));
       directories.push(root);
       const workspace = path.join(root, "workspace");
@@ -206,9 +206,6 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
       expect(captured.env.SERVICE_TOKEN).toBeUndefined();
       captures.push(captured);
     }
-    // The two runs used different temporary folders, so compare them with those paths made equal.
-    const normalised = captures.map((c) => JSON.stringify(c).replaceAll(/\/[^"]*conveyor-script-env-[^/"]+/g, "<root>"));
-    expect(normalised[1]).toBe(normalised[0]!);
   });
 
   test("a script step's environment may not set what Conveyor sets for every run", async () => {
@@ -231,6 +228,20 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     const script = path.join(w.folder, "tempfail.ts");
     await writeFile(script, "await new Response(Bun.stdin.stream()).text();\nprocess.exit(75);\n");
     await expect(w.run("replay-safe", false, { script, sandbox: false })).rejects.toBeInstanceOf(TransientScriptError);
+  });
+
+  test("AC-5.3: a step's settings.writableRoots is validated like the other levels", async () => {
+    const go = (settings: unknown) => runTask(registry.require("script.run"), {
+      context: {}, deps: undefined as never, config: { script: SCRIPT, recovery: "replay-safe", sandbox: false, settings },
+      instance: { id: "x", stage: "s", idempotencyKey: "k", resumed: false },
+    });
+    for (const writableRoots of ["/opt/a", ["relative/dir"], [1]]) {
+      const error = await go({ writableRoots }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TaskConfigError);
+      expect((error as Error).message).toContain("writableRoots");
+    }
+    await expect(go({ writableRoots: ["/opt/a"], toolchainPaths: ["/opt/b"], httpsHosts: ["api.example.com"] })).rejects.not.toThrow(TaskConfigError);
+    await expect(go({ unknown: [] })).rejects.toThrow(TaskConfigError);
   });
 
   test("AC-1.2 AC-2.2: sandbox accepts only a boolean and the schema stays strict", async () => {

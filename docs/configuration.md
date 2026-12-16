@@ -383,18 +383,68 @@ The script protocol (JSON request on stdin, JSON result on stdout, and `observe`
 scripts) is the same for every interpreter; see [tasks.md](tasks.md#script-protocol).
 `conveyor doctor` checks that every interpreter the configuration uses is installed.
 
-A native `script.run` step can state that it runs on the host with `with: { sandbox: false }`. In this
-release every script step runs on the host, so `sandbox: false` changes nothing yet, and a step that
-omits `sandbox` still runs on the host. `sandbox` accepts only a boolean. `conveyor config check`
-lists each effective native script step by repository, stage and step as explicit host execution
-(`sandbox: false`) or implicit host execution (the setting omitted); `--json` adds the same list as
-`scriptSteps`. Legacy script stages and check scripts are not affected.
+A native `script.run` step runs confined in Bubblewrap by default, for both `apply` and `observe`.
+The script sees an empty filesystem holding only what it is granted, in its own process namespace:
+
+- the working folder (the item's workspace, or the repository folder when there is none), writable;
+- the script file and the files in `with.readableFiles`, each read-only and exact: only that file,
+  never its folder. A relative entry resolves like `with.script`, against the directory of the
+  configuration document that holds the step; a missing entry or a directory fails setup;
+- the interpreter, read-only, found on the script's `PATH`;
+- the union of the `settings.writableRoots` (writable) and `settings.toolchainPaths` (read-only)
+  of the root, the repository, the effective native stage and the step (`with.settings`), in that
+  order, each entry once. A grant that would expose Conveyor's own state is refused;
+- a private `HOME` and `TMPDIR`, removed when the run ends.
+
+The script's environment is unchanged: the `settings.environment` of the same four levels plus the
+`CONVEYOR_*` run context, with `HOME` and `TMPDIR` replaced by the private directories. The request on
+stdin, the JSON result on stdout, exit 75 and `transient: true`, and the idempotency key do not change.
+
+Network: a repository without `agentEgress` leaves the script on the host network. A repository with
+`agentEgress` gives the script its own network namespace. It reaches only the union of the
+`settings.httpsHosts` of the four levels (and the repository's `agentEgress.httpsHosts`) through a
+proxy, and the repository's `localServices`; `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and the service
+variables are set for it and replace the service's own. A script never receives a credential relay or
+an MCP route.
+
+If the sandbox cannot be set up (Bubblewrap missing, an interpreter that is not installed, a declared
+file that does not exist, a grant that exposes Conveyor's state), the step fails as an infrastructure
+error, which the stage retries with `settings.retries` like an agent run. The script never runs on the
+host as a fallback, and no result is recorded. Interrupting or pausing the item ends the script's
+whole process tree.
+
+```yaml
+- id: deployScript
+  task: script.run
+  with:
+    script: ./stages/deploy.ts
+    recovery: replay-safe
+    readableFiles: [./assets/manifest.json]
+    settings:
+      writableRoots: [/var/lib/deploy-cache]
+      toolchainPaths: [/opt/deploy-sdk]
+      httpsHosts: [deploy.example.com]
+```
+
+To run a step directly on the host, as before, state it with `with: { sandbox: false }`. It is the
+only opt-out. `sandbox` accepts only a boolean. `conveyor config check` lists each effective native
+script step that runs on the host by repository, stage and step as explicit host execution
+(`sandbox: false`); `--json` adds the same list as `scriptSteps`. Sandboxed steps are not listed.
+Legacy script stages and check scripts are not affected: they keep running on the host.
 
 ```yaml
 - { id: deployScript, task: script.run, with: { script: ./stages/deploy.ts, recovery: replay-safe, sandbox: false } }
 ```
 
-A script runs on the host as the service, but with only the variables its configuration lists (see
+**Upgrading.** The default changed from the host to the sandbox. To keep every native step on the
+host at first, run `conveyor config migrate --preserve-script-host --to <dir>`: it writes a separate
+configuration with `with: { sandbox: false }` on each native script step. Then remove the setting
+from one step at a time, grant what that script needs (`readableFiles`, `settings.writableRoots`,
+`settings.toolchainPaths`, `settings.httpsHosts`), and check with `conveyor config check` and
+`conveyor doctor`.
+
+A script that runs on the host (`sandbox: false`, a legacy script stage or a check script) runs as the
+service, but with only the variables its configuration lists (see
 [Settings and run environments](#settings-and-run-environments)): the root's, the repository's, the
 stage's and the step's own `settings.environment`, plus the service's `HOME` and `TMPDIR` and the run's
 `CONVEYOR_*` context. A variable a script needs from the service, such as `SSH_AUTH_SOCK` or
@@ -537,7 +587,7 @@ The same levels take `settings.mcpServers` (root, repository, stage, harness ent
 
 ### Access lists
 
-`settings.writableRoots` (directories a workspace-write agent may write: absolute or `~/` paths), `settings.toolchainPaths` (read-only SDK and toolchain directories: absolute paths, outside Conveyor's own state) and `settings.httpsHosts` (hosts the run's commands may reach on 443 under a repository's `agentEgress`: fully qualified DNS names) are lists of strings at the root, in a repository, a native stage, a harness entry and an agent. A run gets the union of its levels in the order root, repository, stage, harness, agent, each entry once at its first position; a level never removes an entry. Each entry is checked like the deprecated name it replaces.
+`settings.writableRoots` (directories a workspace-write agent may write: absolute or `~/` paths), `settings.toolchainPaths` (read-only SDK and toolchain directories: absolute paths, outside Conveyor's own state) and `settings.httpsHosts` (hosts the run's commands may reach on 443 under a repository's `agentEgress`: fully qualified DNS names) are lists of strings at the root, in a repository, a native stage, a harness entry and an agent. A run gets the union of its levels in the order root, repository, stage, harness, agent, each entry once at its first position; a level never removes an entry. A native `script.run` step may carry the same three lists in its `with.settings`; its run gets the union of root, repository, stage and step (see [Operator scripts](#operator-scripts)). Each entry is checked like the deprecated name it replaces.
 
 Deprecated names, still read (with a warning when the configuration loads) as the `settings` key at their own level: `agents.<id>.writableRoots` is that agent's `settings.writableRoots`; `repositories.<id>.agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`; `repositories.<id>.agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. `agentEgress` itself (turning egress on, `allowLoopbackMcp`, `localServices`) stays a repository key.
 

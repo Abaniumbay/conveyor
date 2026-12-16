@@ -622,16 +622,29 @@ pipelines:
     expect(withScript(config)).toMatchObject({ task: "script.run", with: { sandbox: false } });
   });
 
-  test("AC-5.1 AC-6.1: config check reports native script steps of a pipelines-mode configuration in text", async () => {
+  test("AC-3.2: config check lists only the explicit native script steps of a pipelines-mode configuration in text", async () => {
     const explicit = await checkConfig(await validatedDirectory(stage(", sandbox: false") + repository()), createTaskRegistry());
     expect(explicit).toContain("Repository sample\n  Stage deploy, step deployScript: explicit host execution");
-    const implicit = await checkConfig(await validatedDirectory(stage("") + repository()), createTaskRegistry());
-    expect(implicit).toContain("Repository sample\n  Stage deploy, step deployScript: implicit host execution");
+    const sandboxed = await checkConfig(await validatedDirectory(stage("") + repository()), createTaskRegistry());
+    expect(sandboxed).not.toContain("host execution");
+    expect(sandboxed).not.toContain("implicit");
   });
 
   test("AC-4.2: an omitted sandbox stays absent", async () => {
     const config = await loadValidated(stage("") + repository());
     expect("sandbox" in withScript(config).with).toBe(false);
+  });
+
+  test("AC-8.1: readableFiles in a pipeline resolve like script; a non-array or empty entry fails naming the setting", async () => {
+    const config = await loadValidated(stage(", readableFiles: [./assets/data.json, /abs/other.json]") + repository());
+    const { script, readableFiles } = withScript(config).with as { script: string; readableFiles: string[] };
+    expect(readableFiles[0]).toBe(path.join(path.dirname(path.dirname(script)), "assets/data.json"));
+    expect(readableFiles[1]).toBe("/abs/other.json");
+    for (const bad of ["not-a-list", '[""]']) {
+      const message = await loadValidated(stage(`, readableFiles: ${bad}`) + repository()).then(() => "", (caught: unknown) => (caught as Error).message);
+      expect(message).toContain("invalid with for script.run");
+      expect(message).toContain("readableFiles");
+    }
   });
 
   test("AC-2.1: a string sandbox fails validation naming the setting", async () => {

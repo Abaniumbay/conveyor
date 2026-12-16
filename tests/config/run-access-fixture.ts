@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { loadConfig } from "../../src/config/load";
 import { PLUGINS } from "../../src/plugins";
+import { createTaskRegistry } from "../../src/tasks/catalogue";
 
 const directories: string[] = [];
 
@@ -22,6 +23,8 @@ export interface Levels {
   /** Stage lists of one repository only, by repository then stage id. */
   stagesOf?: Record<string, Record<string, Lists>>;
   harnesses?: Record<string, Lists>;
+  /** Replaces every stage's actions, for example with a native `script.run` step carrying its own `settings`. */
+  actions?: unknown[];
   agents?: Record<string, { settings?: Lists; extra?: Record<string, unknown>; harness?: string }>;
 }
 
@@ -56,7 +59,7 @@ function configuration(levels: Levels, directory: string): string {
         return {
           id: stage, concurrency: 1,
           ...(lists ? { settings: lists } : {}),
-          actions: [{ task: "agent.run", with: { agent: Object.keys(agents)[0] } }],
+          actions: levels.actions ?? [{ task: "agent.run", with: { agent: Object.keys(agents)[0] } }],
           "exit-gate": [{ task: "change.mergeable" }],
         };
       }),
@@ -64,17 +67,18 @@ function configuration(levels: Levels, directory: string): string {
   }).replaceAll("{dir}", directory);
 }
 
-export async function load(levels: Levels) {
+/** `compile` also compiles the task plans, so a native step's `with` is validated like it is at startup. */
+export async function load(levels: Levels, options: { compile?: boolean } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-run-access-"));
   directories.push(directory);
   await writeFile(path.join(directory, "config.yml"), configuration(levels, directory));
-  const config = await loadConfig(directory, null, { plugins: PLUGINS });
+  const config = await loadConfig(directory, options.compile ? createTaskRegistry() : null, { plugins: PLUGINS });
   return Object.assign(config, { warnings: config.warnings ?? [], location: directory });
 }
 
-export async function rejection(levels: Levels): Promise<string> {
+export async function rejection(levels: Levels, options: { compile?: boolean } = {}): Promise<string> {
   try {
-    await load(levels);
+    await load(levels, options);
   } catch (error) {
     return (error as Error).message;
   }

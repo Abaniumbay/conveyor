@@ -7,9 +7,11 @@ import { z } from "zod";
 
 import { RunnerProcessError, runProcess } from "../runner/json-process";
 import { resolveFilesystemPath } from "../core/paths";
+import { accessSettingsShape } from "../config/access-settings";
 import { scriptRunVariables } from "../config/run-environment";
 import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
+import { startSandboxedScript } from "./script-sandbox";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
 import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
@@ -35,9 +37,11 @@ const runConfig = z
     }),
     /** The argv prefix the script path is appended to; default `bun run`. `[]` executes the script itself. */
     interpreter: z.array(z.string().min(1)).optional(),
-    /** The step's settings: `environment`, added to the root's, the repository's and the stage's. */
-    settings: z.object({ environment: environmentSettingsSchema.default({}) }).strict().optional(),
-    /** `false` states that the step runs on the service host. Omitted also runs on the host in this release. */
+    /** The step's settings: `environment` and the access lists, added to the root's, the repository's and the stage's. */
+    settings: z.object({ environment: environmentSettingsSchema.default({}), ...accessSettingsShape }).strict().optional(),
+    /** Auxiliary files the sandboxed script may read, absolute once loaded (relative ones resolve like `script`). */
+    readableFiles: z.array(z.string().min(1)).optional(),
+    /** `false` runs the step directly on the service host. Omitted: the script is confined (default). */
     sandbox: z.boolean().optional(),
   })
   .strict();
@@ -113,7 +117,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "script.run",
   kind: "act",
   description:
-    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. `sandbox: false` states that the step runs on the service host; in this release a step that omits it also runs on the host.",
+    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. The script runs confined in Bubblewrap by default (empty filesystem, private home and scratch, the repository's `agentEgress` network policy); `sandbox: false` runs it directly on the service host.",
   reads: ["repository", "run"],
   writes: ["script"],
   invalidates: [],
@@ -126,23 +130,42 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
     const repository = { ...deps.repository, folder: resolveFilesystemPath(deps.repository.folder) };
     const call = async (phase: ScriptRecoveryRequest["phase"]) => {
       const request: ScriptRecoveryRequest = { phase, idempotencyKey: instance.idempotencyKey, taskInstanceId: instance.id };
+      // The legacy fields keep stage scripts written for `run: { type: script }` working unchanged.
+      const input = {
+        ...request, context,
+        issue, workspace, repository: context.repository ? { ...context.repository, folder: resolveFilesystemPath(context.repository.folder) } : repository,
+        runId: instance.idempotencyKey, stageId: instance.stage,
+        attempt: context.run?.attempt, feedback: context.run?.feedback ?? null,
+      };
+      const variables = scriptRunVariables(deps.config, {
+        runId: instance.idempotencyKey, repositoryId: deps.repository.id, itemId: String(issue.id), stageId: instance.stage,
+        step: config.settings?.environment,
+      });
+      const common = {
+        cwd: workspace ?? repository.folder,
+        input,
+        interruptGraceMs: deps.config?.settings?.interruptGraceMs ?? 10_000,
+        ...(deps.signal ? { signal: deps.signal } : {}),
+      };
+      let sandboxed: Awaited<ReturnType<typeof startSandboxedScript>> | undefined;
+      if (config.sandbox !== false) {
+        try {
+          sandboxed = await startSandboxedScript({
+            config: deps.config, repositoryId: deps.repository.id, repositoryFolder: repository.folder, workspace,
+            stageId: instance.stage, instanceKey: `${instance.id}\0${instance.idempotencyKey}`,
+            script: config.script, interpreter: config.interpreter, readableFiles: config.readableFiles, step: config.settings,
+            env: variables,
+          });
+        } catch (error) {
+          // A setup failure is infrastructure: it never runs the script on the host and records no result.
+          throw new InfrastructureError(`script.run ${phase}: cannot start ${config.script} in the sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        }
+      }
       try {
         return await runProcess({
-          command: scriptCommand(config.script, config.interpreter),
-          cwd: workspace ?? repository.folder,
-          env: scriptRunVariables(deps.config, {
-            runId: instance.idempotencyKey, repositoryId: deps.repository.id, itemId: String(issue.id), stageId: instance.stage,
-            step: config.settings?.environment,
-          }),
-          // The legacy fields keep stage scripts written for `run: { type: script }` working unchanged.
-          input: {
-            ...request, context,
-            issue, workspace, repository: context.repository ? { ...context.repository, folder: resolveFilesystemPath(context.repository.folder) } : repository,
-            runId: instance.idempotencyKey, stageId: instance.stage,
-            attempt: context.run?.attempt, feedback: context.run?.feedback ?? null,
-          },
-          interruptGraceMs: deps.config?.settings?.interruptGraceMs ?? 10_000,
-          ...(deps.signal ? { signal: deps.signal } : {}),
+          ...common,
+          command: sandboxed ? sandboxed.argv : scriptCommand(config.script, config.interpreter),
+          env: sandboxed ? sandboxed.env : variables,
         });
       } catch (error) {
         if (error instanceof RunnerProcessError && error.exitCode === EX_TEMPFAIL) {
@@ -150,6 +173,8 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         }
         if (error instanceof RunnerProcessError) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
         throw error;
+      } finally {
+        await sandboxed?.close().catch(() => undefined);
       }
     };
     const apply = async () => {
