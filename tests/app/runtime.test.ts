@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readlinkSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,6 +20,18 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
+/** What a legacy script reports about how it was launched: PID namespaces, HOME, network namespace and a host canary. */
+const PROBE_SOURCE = `
+import { readFileSync, readlinkSync } from "node:fs";
+const probe = () => ({
+  nspid: readFileSync("/proc/self/status", "utf8").split("\\n").find((line) => line.startsWith("NSpid:")).split(/\\s+/).slice(1),
+  home: process.env.HOME,
+  netns: readlinkSync("/proc/self/ns/net"),
+  canary: (() => { try { return readFileSync(process.env.CANARY_PATH, "utf8"); } catch { return null; } })(),
+});
+`;
+const serviceProbe = (canary: string) => ({ nspid: [expect.stringMatching(/^\d+$/)], home: process.env.HOME, netns: readlinkSync("/proc/self/ns/net"), canary });
+
 describe("ConfiguredStageRuntime", () => {
   test("runs configured producer and independent verifier with scoped MCP and journals usage", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-runtime-"));
@@ -27,7 +40,13 @@ describe("ConfiguredStageRuntime", () => {
     const repository = path.join(root, "repository");
     await mkdir(repositoryTarget);
     await symlink(repositoryTarget, repository);
-    await writeFile(path.join(root, "check.ts"), `
+    const canary = path.join(root, "canary.txt");
+    await writeFile(canary, "host-only");
+    await writeFile(path.join(root, "deploy.ts"), `${PROBE_SOURCE}
+await new Response(Bun.stdin.stream()).text();
+console.log(JSON.stringify({ version: 1, outcome: "success", status: "done", summary: JSON.stringify(probe()), reason: null }));
+`);
+    await writeFile(path.join(root, "check.ts"), `${PROBE_SOURCE}
 import { writeFile } from "node:fs/promises";
 const input = JSON.parse(await new Response(Bun.stdin.stream()).text());
 if (process.env.EVIDENCE_CAPTURE) {
@@ -35,6 +54,7 @@ if (process.env.EVIDENCE_CAPTURE) {
     cwd: process.cwd(),
     capture: process.env.EVIDENCE_CAPTURE,
     input,
+    probe: probe(),
   }));
 }
 console.log(JSON.stringify({
@@ -53,8 +73,10 @@ settings:
   workspaces: ${root}/workspaces
   artifacts: ${root}/artifacts
   # A check script gets only what the configuration lists; EVIDENCE_CAPTURE is the service's.
-  environment: { PATH: , EVIDENCE_CAPTURE: }
+  environment: { PATH: , EVIDENCE_CAPTURE: , CANARY_PATH: }
   httpsHosts: [root.example.com]
+  writableRoots: [/opt/cache]
+  toolchainPaths: [/opt/sdk]
 web: {}
 sources:
   github: { type: github }
@@ -229,6 +251,8 @@ repositories:
 
     expect(await runtime.runProducer(stage, context)).toEqual(producerResult);
     const originalEvidenceCapture = process.env.EVIDENCE_CAPTURE;
+    const originalCanary = process.env.CANARY_PATH;
+    process.env.CANARY_PATH = canary;
     const evidenceCapture = path.join(repository, "evidence.json");
     process.env.EVIDENCE_CAPTURE = evidenceCapture;
     try {
@@ -237,6 +261,9 @@ repositories:
         sessionId: "check-thread",
       });
       const evidence = JSON.parse(await readFile(resolveFilesystemPath(evidenceCapture), "utf8"));
+      // AC-19.1: a legacy check script keeps running directly on the host, with the service's HOME and network.
+      expect(evidence.probe).toMatchObject(serviceProbe("host-only"));
+      expect(evidence.probe.nspid).toHaveLength(1);
       expect(evidence).toMatchObject({
         cwd: resolveFilesystemPath(repository),
         capture: resolveFilesystemPath(evidenceCapture),
@@ -248,6 +275,8 @@ repositories:
     } finally {
       if (originalEvidenceCapture === undefined) delete process.env.EVIDENCE_CAPTURE;
       else process.env.EVIDENCE_CAPTURE = originalEvidenceCapture;
+      if (originalCanary === undefined) delete process.env.CANARY_PATH;
+      else process.env.CANARY_PATH = originalCanary;
     }
     expect(await runtime.runProducer(config.pipelines.default!.stages[1]! as StageConfig, {
       ...context,
@@ -311,6 +340,25 @@ repositories:
         message: "Deploy script completed: Deployment completed.",
       },
     ]);
+    // AC-18.1: a legacy script stage runs its real script directly on the host, whatever the access settings and agentEgress say.
+    process.env.CANARY_PATH = canary;
+    try {
+      const real = new ConfiguredStageRuntime(
+        config, store,
+        { issue, repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" }, workspace: { path: repository, branch: "conveyor/1-r1-feature" }, sourceGuidance: "Never close issues." },
+        { async create() { throw new Error("a script stage has no MCP"); } },
+        { async run() {} },
+        undefined,
+        { harnesses: {} },
+      );
+      const deployed = await real.runProducer(config.pipelines.default!.stages[1]! as StageConfig, { ...context, stageId: "deploy" });
+      const seen = JSON.parse(deployed.stageResult.summary) as { nspid: string[] };
+      expect(seen).toMatchObject(serviceProbe("host-only"));
+      expect(seen.nspid).toHaveLength(1);
+    } finally {
+      if (originalCanary === undefined) delete process.env.CANARY_PATH;
+      else process.env.CANARY_PATH = originalCanary;
+    }
     store.close();
   });
 

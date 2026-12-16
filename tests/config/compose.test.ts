@@ -46,7 +46,7 @@ overrides:
   stages:
     deploy:
       actions:
-        deployScript: { with: { script: ./scripts/deploy.ts, recovery: replay-safe } }
+        deployScript: { with: { script: ./scripts/deploy.ts, recovery: replay-safe, readableFiles: [./assets/data.json, /abs/other.json, ~/notes.json] } }
 `;
 
 async function failure(promise: Promise<unknown>): Promise<string> {
@@ -104,8 +104,10 @@ ${DEFAULTS}repositories: !include_dir_named repositories/
     expect(Object.keys(config.repositories)).toEqual(["meal-planner"]);
     const meal = config.repositories["meal-planner"]!;
     expect(meal.folder).toBe(path.join(homedir(), "codes/meal-planner"));
-    const override = meal.overrides!.stages.deploy!.actions!.deployScript as { with: { script: string } };
+    const override = meal.overrides!.stages.deploy!.actions!.deployScript as { with: { script: string; readableFiles: string[] } };
     expect(override.with.script).toBe(path.join(paths.config, "repositories/scripts/deploy.ts"));
+    // AC-8.1: declared files resolve like the script: against the declaring file's directory, `~/` to the home, absolute unchanged.
+    expect(override.with.readableFiles).toEqual([path.join(paths.config, "repositories/assets/data.json"), "/abs/other.json", path.join(homedir(), "notes.json")]);
   });
 
   test("nested includes resolve relative to each including file", async () => {

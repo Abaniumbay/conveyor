@@ -16,16 +16,21 @@ describe("docs/tasks.md", () => {
 
   test("AC-D.1: docs freshness", async () => {
     const tasks = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
-    expect(tasks).toContain("`sandbox: false` states that the step runs on the service host");
+    expect(tasks).toContain("runs confined in Bubblewrap by default");
+    expect(tasks).toContain("`sandbox: false` runs it directly on the service host");
     const config = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
     const section = config.split(/^## /m).find((part) => part.startsWith("Operator scripts\n")) ?? "";
     const text = section.replaceAll(/\s+/g, " ");
     expect(text).toContain("`with: { sandbox: false }`");
-    expect(text).toContain("every script step runs on the host");
-    expect(text).toContain("a step that omits `sandbox` still runs on the host");
+    expect(text).toContain("runs confined in Bubblewrap by default");
+    expect(text).toContain("only opt-out");
+    expect(text).toContain("`agentEgress`");
+    expect(text).toContain("`readableFiles`");
+    expect(text).toContain("`conveyor config migrate --preserve-script-host --to <dir>`");
     expect(text).toContain("`conveyor config check`");
     expect(text).toContain("explicit host execution");
-    expect(text).toContain("implicit host execution");
+    expect(text).not.toContain("implicit host execution");
+    expect(text).not.toContain("every script step runs on the host");
   });
 
   test("documents the review thread gate and tells the implementer to answer and resolve bot threads", async () => {

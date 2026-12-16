@@ -36,8 +36,8 @@ export interface RunAccess {
 
 type At = { repositoryId?: string | undefined; stageId?: string | undefined; agentId: string };
 
-/** The levels of a run, most general first: root, repository, stage, harness, agent. */
-function accessLayers(config: RunAccessLevels, at: At): AccessLists[] {
+/** The levels every script step and agent run shares, most general first: root, repository, native stage. */
+function placeLayers(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }): AccessLists[] {
   const layers: AccessLists[] = [config.settings ?? {}];
   const repository = at.repositoryId === undefined ? undefined : config.repositories?.[at.repositoryId];
   if (repository) {
@@ -50,6 +50,12 @@ function accessLayers(config: RunAccessLevels, at: At): AccessLists[] {
     const stage = at.stageId === undefined ? undefined : stages.find((candidate) => candidate.id === at.stageId);
     if (stage && isNativeStage(stage)) layers.push(stage.settings);
   }
+  return layers;
+}
+
+/** The levels of a run, most general first: root, repository, stage, harness, agent. */
+function accessLayers(config: RunAccessLevels, at: At): AccessLists[] {
+  const layers = placeLayers(config, at);
   const agent = config.agents?.[at.agentId];
   const runnerId = agent?.runner;
   const runner = runnerId === undefined ? undefined : config.runners?.[runnerId];
@@ -64,7 +70,22 @@ function accessLayers(config: RunAccessLevels, at: At): AccessLists[] {
  * deprecated names are read as the `settings` key they stand for, at their own level.
  */
 export function resolveRunAccess(config: RunAccessLevels, at: At): RunAccess {
-  const layers = accessLayers(config, at);
+  return unionOf(accessLayers(config, at));
+}
+
+function unionOf(layers: readonly AccessLists[]): RunAccess {
   const union = (key: keyof AccessLists) => [...new Set(layers.flatMap((layer) => layer[key] ?? []))];
   return { writableRoots: union("writableRoots"), toolchainPaths: union("toolchainPaths"), httpsHosts: union("httpsHosts") };
+}
+
+/**
+ * The lists a native script step gets: the union of the root, repository, effective native stage and
+ * the step's own `settings`, in that order, each entry once at its first position.
+ */
+export function resolveStepAccess(
+  config: RunAccessLevels,
+  at: { repositoryId?: string | undefined; stageId?: string | undefined },
+  step: AccessLists | undefined,
+): RunAccess {
+  return unionOf([...placeLayers(config, at), step ?? {}]);
 }

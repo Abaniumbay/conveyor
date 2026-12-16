@@ -11,6 +11,7 @@ import { AGENT_DENIED_TOOLS, canonicalToolName } from "../tasks/aliases";
 
 import type { Route } from "../tasks/contract";
 
+import { accessSettingsShape, homePathSchema } from "./access-settings";
 import { parseDuration } from "./duration";
 import { EVENT_CLASSES } from "../events/catalogue";
 
@@ -35,13 +36,6 @@ export const absolutePathSchema = z
   .string()
   .min(1)
   .refine((value) => value.startsWith("/"), "must resolve to an absolute path");
-
-/** An absolute path, or one under the service user's home written as `~/…`. */
-const homePathSchema = z
-  .string()
-  .min(1)
-  .transform((value) => (value === "~" || value.startsWith("~/") ? path.join(homedir(), value.slice(1)) : value))
-  .refine((value) => value.startsWith("/"), "must be an absolute path or start with ~/");
 
 export const identifierSchema = z.string().trim().min(1).max(100);
 
@@ -154,24 +148,6 @@ export const mcpServersSchema = z.record(z.string(), mcpServerEntrySchema).super
   }
 });
 export type McpServers = z.infer<typeof mcpServersSchema>;
-
-/**
- * The lists every level of `settings` may carry (root, repository, native stage, harness entry, agent):
- * what a run may write, the read-only toolchain directories it sees, and the hosts it may reach on 443.
- * Each level adds to the levels above; the entries are checked like the deprecated names they replace.
- */
-const accessSettingsShape = {
-  writableRoots: z.array(homePathSchema).optional(),
-  toolchainPaths: z.array(z.string().min(1).refine((value) => path.isAbsolute(value), "must be an absolute path")).optional(),
-  httpsHosts: z
-    .array(z.string())
-    .optional()
-    .superRefine((hosts, context) => {
-      for (const issue of validateHttpsHosts(hosts ?? [])) {
-        context.addIssue({ code: "custom", message: issue.message.replace("agentEgress.httpsHosts", "httpsHosts") });
-      }
-    }),
-};
 
 /** A `settings` block below the root: repositories and native stages. */
 const levelSettingsSchema = z

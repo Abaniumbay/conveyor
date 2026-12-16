@@ -285,6 +285,10 @@ function resolveScriptWith(holder: unknown, base: string): void {
   if (isObject(holder) && isObject(holder.with) && "script" in holder.with) {
     holder.with.script = resolvePath(holder.with.script, base);
   }
+  // Declared auxiliary files resolve exactly like the script, against the same document directory.
+  if (isObject(holder) && isObject(holder.with) && Array.isArray(holder.with.readableFiles)) {
+    holder.with.readableFiles = holder.with.readableFiles.map((entry: unknown) => resolvePath(entry, base));
+  }
 }
 
 function normalizeDocumentPaths(

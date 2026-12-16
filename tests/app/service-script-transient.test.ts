@@ -60,7 +60,7 @@ pipelines:
       - id: implementation
         concurrency: 1
         actions:
-          - { id: runScript, task: script.run, with: { script: ./stage.sh, interpreter: [bash], recovery: replay-safe } }
+          - { id: runScript, task: script.run, with: { script: ./stage.sh, interpreter: [bash], recovery: replay-safe, sandbox: false } }
         exit-gate: [{ id: scriptGate, task: script.succeeded, with: { run: runScript } }]
 repositories:
   repo:

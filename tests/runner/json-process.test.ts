@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,6 +11,10 @@ import {
   runJsonProcess,
 } from "../../src/runner/json-process";
 import { defaultRunVariables } from "../../src/isolation/run-environment";
+import { scriptFilesystemPlan } from "../../src/isolation/script-filesystem";
+import { startScriptLaunch } from "../../src/isolation/script-network";
+import { bwrapUnavailableReason } from "../support/bwrap";
+import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 /** A script run is given its environment; these tests give it the root default's. */
 const RUN_ENV = defaultRunVariables();
@@ -453,5 +458,83 @@ describe("runJsonProcess", () => {
       metrics: {},
     });
     expect(result.exitCode).toBe(0);
+  });
+});
+
+const unavailable = bwrapUnavailableReason();
+if (unavailable) console.warn(`SKIPPED sandboxed runProcess tests: \`bwrap\` is unavailable (${unavailable})`);
+const describeSandbox = unavailable ? describe.skip : describe;
+
+function hostProcessesWith(token: string): string[] {
+  return readdirSync("/proc").filter((entry) => /^\d+$/.test(entry) && Number(entry) !== process.pid).filter((entry) => {
+    try {
+      return readFileSync(`/proc/${entry}/cmdline`, "utf8").includes(token);
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function eventually(condition: () => boolean, ms = 3000): Promise<boolean> {
+  for (const deadline = Date.now() + ms; Date.now() < deadline;) {
+    if (condition()) return true;
+    await Bun.sleep(25);
+  }
+  return condition();
+}
+
+describeSandbox("runProcess timeout over the sandboxed script launch", () => {
+  /** A sandboxed script that starts two sleepers (one ignoring TERM), signals readiness, and waits. */
+  async function sandboxedHang(egress: { httpsHosts: string[] } | undefined) {
+    const root = await shortTemporaryDirectory("cv-timeout-", { visibleInSandbox: true });
+    temporaryDirectories.push(root);
+    const token = `tree-${crypto.randomUUID()}`;
+    const dirs = Object.fromEntries(["workspace", "artifacts", "home", "scratch", "net"].map((name) => [name, path.join(root, name)])) as Record<string, string>;
+    await Promise.all(Object.values(dirs).map((directory) => mkdir(directory, { recursive: true })));
+    const file = path.join(root, "hang.ts");
+    await writeFile(file, `
+import { writeFileSync } from "node:fs";
+await new Response(Bun.stdin.stream()).text();
+const spawn = (command) => Bun.spawn(["sh", "-c", command], { stdio: ["ignore", "ignore", "ignore"] });
+spawn("sleep 300; : ${token}-a");
+spawn("trap '' TERM; sleep 300; : ${token}-b");
+writeFileSync("ready", "1");
+await new Promise(() => {});
+`);
+    const env = { PATH: process.env.PATH ?? "" };
+    const plan = scriptFilesystemPlan({
+      interpreter: ["bun", "run"], script: file, env, workspace: dirs.workspace!, artifacts: dirs.artifacts!, home: dirs.home!, scratch: dirs.scratch!, writable: [dirs.workspace!],
+    });
+    const launch = await startScriptLaunch({ directory: path.join(dirs.net!, "run"), egress, filesystem: plan, argv: plan.argv, env: { ...env, HOME: dirs.home!, TMPDIR: dirs.scratch! } });
+    return { launch, token, workspace: dirs.workspace!, net: path.join(dirs.net!, "run") };
+  }
+
+  test("AC-15.1: the timeout ends the whole process tree of a filesystem-only launch", async () => {
+    const { launch, token, workspace } = await sandboxedHang(undefined);
+    const started = performance.now();
+    const error = await runProcess({ command: launch.argv, cwd: workspace, env: launch.env, input: {}, timeoutMs: 1500, interruptGraceMs: 100 }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RunnerProcessError);
+    expect((error as Error).message).toMatch(/timed out/);
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(existsSync(path.join(workspace, "ready"))).toBe(true);
+    expect(await eventually(() => hostProcessesWith(token).length === 0)).toBe(true);
+    await launch.close();
+  });
+
+  test("AC-15.2: the same holds for the egress launch, and its run network directory can be reused", async () => {
+    const { launch, token, workspace, net } = await sandboxedHang({ httpsHosts: ["a.example.com"] });
+    const error = await runProcess({ command: launch.argv, cwd: workspace, env: launch.env, input: {}, timeoutMs: 1500, interruptGraceMs: 100 }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RunnerProcessError);
+    expect((error as Error).message).toMatch(/timed out/);
+    expect(await eventually(() => hostProcessesWith(token).length === 0)).toBe(true);
+    await launch.close();
+    const again = await startScriptLaunch({
+      directory: net, egress: { httpsHosts: ["a.example.com"] }, filesystem: scriptFilesystemPlan({
+        interpreter: ["bun", "run"], script: path.join(path.dirname(workspace), "hang.ts"), env: { PATH: process.env.PATH ?? "" },
+        workspace, artifacts: path.join(path.dirname(workspace), "artifacts"), home: path.join(path.dirname(workspace), "home"), scratch: path.join(path.dirname(workspace), "scratch"),
+      }),
+      argv: ["bun"], env: { PATH: process.env.PATH ?? "" },
+    });
+    await again.close();
   });
 });
