@@ -11,6 +11,7 @@ import type { ConveyorConfig } from "../config/load";
 import { resolveStepAccess } from "../config/run-access";
 import { resolveFilesystemPath } from "../core/paths";
 import { agentEgressFor } from "../isolation/agent-egress";
+import { PROXY_VARIABLES } from "../isolation/sandbox";
 import { scriptFilesystemPlan } from "../isolation/script-filesystem";
 import { startScriptLaunch, type ScriptLaunch } from "../isolation/script-network";
 import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
@@ -84,11 +85,16 @@ export async function startSandboxedScript(options: SandboxedScriptOptions): Pro
     await Promise.all([mkdir(home, { recursive: true }), mkdir(scratch, { recursive: true })]);
     const interpreter = options.interpreter ?? DEFAULT_SCRIPT_INTERPRETER;
     const script = path.resolve(folder, options.script);
+    const egress = agentEgressFor(config, options.repositoryId, { resolvedHttpsHosts: access.httpsHosts });
+    // Where the run network is managed it alone supplies the proxy variables: a listed one would win over it as a `--setenv`.
+    const planEnv = egress
+      ? Object.fromEntries(Object.entries(options.env).filter(([name]) => !(PROXY_VARIABLES as readonly string[]).includes(name)))
+      : options.env;
     const plan = scriptFilesystemPlan({
       // `[]` executes the script itself: the plan wants a command, so it gets the script and the duplicate argument is dropped.
       interpreter: interpreter.length === 0 ? [script] : interpreter,
       script,
-      env: options.env,
+      env: planEnv,
       ...(options.workspace ? { workspace: options.workspace } : { repository: options.repositoryFolder }),
       artifacts: directory,
       home,
@@ -100,8 +106,7 @@ export async function startSandboxedScript(options: SandboxedScriptOptions): Pro
       protectedLocations: protectedLocations.filter((location) => !ancestors.includes(location) && !enclosing.includes(location)),
       configurationFolders: [root],
     });
-    const environment = { ...options.env, HOME: home, TMPDIR: scratch };
-    const egress = agentEgressFor(config, options.repositoryId, { resolvedHttpsHosts: access.httpsHosts });
+    const environment = { ...planEnv, HOME: home, TMPDIR: scratch };
     const launch = await startScriptLaunch({
       directory: network,
       egress,

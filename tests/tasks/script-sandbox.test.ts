@@ -286,12 +286,15 @@ done({ env: process.env, wroteHome: attempt(() => writeFileSync(home + "/h.txt",
     try {
       const settings = { environment: { LEVEL: "step", DEPLOY_TOKEN: "listed" } };
       seen = summaryOf(await w.run({ script, settings }));
-      seen.hostEnv = summaryOf(await w.run({ script, sandbox: false, settings })).env;
+      const probe = await w.script("env-probe.ts", `done({ env: process.env });`);
+      seen.hostEnv = summaryOf(await w.run({ script: probe, sandbox: false, settings })).env;
     } finally {
       if (saved === undefined) delete process.env.SERVICE_TOKEN;
       else process.env.SERVICE_TOKEN = saved;
     }
-    const { HOME, TMPDIR, ...rest } = seen.env;
+    // Bubblewrap adds PWD with --chdir; it is named here and must be the working folder.
+    const { HOME, TMPDIR, PWD: sandboxPwd, ...rest } = seen.env;
+    expect(typeof sandboxPwd).toBe("string");
     expect(rest).toMatchObject({
       ROOT_VALUE: "root", LEVEL: "step", DEPLOY_TOKEN: "listed",
       CONVEYOR_RUN_ID: "key-1", CONVEYOR_REPOSITORY_ID: "repo", CONVEYOR_ITEM_ID: "i1", CONVEYOR_STAGE_ID: "implementation",
@@ -299,7 +302,7 @@ done({ env: process.env, wroteHome: attempt(() => writeFileSync(home + "/h.txt",
     expect(rest.PATH).toBe(process.env.PATH!);
     expect(rest.SERVICE_TOKEN).toBeUndefined();
     // Apart from HOME and TMPDIR the sandbox adds and drops nothing against the host launch of the same step.
-    const { HOME: hostHome, TMPDIR: hostTmp, ...hostRest } = seen.hostEnv;
+    const { HOME: hostHome, TMPDIR: hostTmp, PWD: hostPwd, ...hostRest } = seen.hostEnv;
     expect(rest).toEqual(hostRest);
     expect(HOME).not.toBe(TMPDIR);
     expect([HOME, TMPDIR]).not.toContain(process.env.HOME);
