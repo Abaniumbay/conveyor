@@ -65,6 +65,7 @@ cli-option conveyor cleanup --artifacts
 cli-option conveyor cleanup --dry-run
 cli-option conveyor cleanup --run-history
 cli-option conveyor config migrate --from
+cli-option conveyor config migrate --preserve-script-host
 cli-option conveyor config migrate --stages
 cli-option conveyor config migrate --to
 cli-option conveyor diagnostics export --output

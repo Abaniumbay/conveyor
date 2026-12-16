@@ -196,12 +196,15 @@ export const configMigrate: Command = {
   options: {
     from: { type: "string", value: "<dir-or-file>", description: "the configuration to migrate (default: --config)" },
     to: { type: "string", value: "<dir>", description: "an absent or empty directory for the new configuration" },
+    "preserve-script-host": { type: "boolean", description: "use --to to mark native script.run steps for host execution with sandbox: false" },
     stages: { type: "boolean", description: "convert the pipelines of the configuration file into one installation-wide stages list, written beside it as *.migrated.yaml" },
   },
-  details: "Instruction files are copied into the new directory; script, folder and state paths are kept as they are, so the compiled plans stay identical. Exits 1 when the result is not identical.",
+  details: "Instruction files are copied into the new directory. Script, folder and state paths are kept as they are. With --preserve-script-host, verification accounts for the explicit host execution declarations, and operators can remove them from individual steps. Exits 1 if verification finds any unexpected difference.",
   async run(context) {
     const from = path.resolve(stringOption(context, "from") ?? context.paths.config);
+    const preserveScriptHost = context.options["preserve-script-host"] === true;
     if (context.options.stages === true) {
+      if (preserveScriptHost) throw new CliError("--preserve-script-host cannot be combined with --stages", EXIT.usage);
       try {
         const migrated = await migrateStages(from, { home: context.paths.home, plugins: PLUGINS });
         if (context.json) printJson(context, migrated);
@@ -218,7 +221,7 @@ export const configMigrate: Command = {
     if (!to) throw new CliError("--to is required", EXIT.usage);
     let result;
     try {
-      result = await migrateConfiguration(from, to, { home: context.paths.home, plugins: PLUGINS });
+      result = await migrateConfiguration(from, to, { home: context.paths.home, plugins: PLUGINS, preserveScriptHost });
     } catch (error) {
       if (error instanceof ConfigError) throw new CliError(error.message, EXIT.config);
       throw error;

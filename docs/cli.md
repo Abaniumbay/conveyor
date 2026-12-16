@@ -70,12 +70,13 @@ Compile two configurations and compare their plans (left defaults to the current
 
 Write a tag-based conveyor.yaml reproducing a configuration directory, and verify it.
 
-Instruction files are copied into the new directory; script, folder and state paths are kept as they are, so the compiled plans stay identical. Exits 1 when the result is not identical.
+Instruction files are copied into the new directory. Script, folder and state paths are kept as they are. With --preserve-script-host, verification accounts for the explicit host execution declarations, and operators can remove them from individual steps. Exits 1 if verification finds any unexpected difference.
 
 | Option | Description |
 | --- | --- |
 | `--from <dir-or-file>` | the configuration to migrate (default: --config) |
 | `--to <dir>` | an absent or empty directory for the new configuration |
+| `--preserve-script-host` | use --to to mark native script.run steps for host execution with sandbox: false |
 | `--stages` | convert the pipelines of the configuration file into one installation-wide stages list, written beside it as *.migrated.yaml |
 
 ### `conveyor config builtin [<file>]`
