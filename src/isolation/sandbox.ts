@@ -332,7 +332,7 @@ export function privateTmpCommand(options: { argv: readonly string[]; env: Recor
   };
 }
 
-function findOnPath(command: string, pathValue: string | undefined): string | undefined {
+export function findOnPath(command: string, pathValue: string | undefined): string | undefined {
   if (path.isAbsolute(command)) return resolveFilesystemPath(command);
   for (const directory of (pathValue ?? process.env.PATH ?? "").split(path.delimiter)) {
     if (!directory) continue;
