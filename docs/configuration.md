@@ -383,6 +383,17 @@ The script protocol (JSON request on stdin, JSON result on stdout, and `observe`
 scripts) is the same for every interpreter; see [tasks.md](tasks.md#script-protocol).
 `conveyor doctor` checks that every interpreter the configuration uses is installed.
 
+A native `script.run` step can state that it runs on the host with `with: { sandbox: false }`. In this
+release every script step runs on the host, so `sandbox: false` changes nothing yet, and a step that
+omits `sandbox` still runs on the host. `sandbox` accepts only a boolean. `conveyor config check`
+lists each effective native script step by repository, stage and step as explicit host execution
+(`sandbox: false`) or implicit host execution (the setting omitted); `--json` adds the same list as
+`scriptSteps`. Legacy script stages and check scripts are not affected.
+
+```yaml
+- { id: deployScript, task: script.run, with: { script: ./stages/deploy.ts, recovery: replay-safe, sandbox: false } }
+```
+
 A script runs on the host as the service, but with only the variables its configuration lists (see
 [Settings and run environments](#settings-and-run-environments)): the root's, the repository's, the
 stage's and the step's own `settings.environment`, plus the service's `HOME` and `TMPDIR` and the run's

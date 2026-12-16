@@ -37,6 +37,8 @@ const runConfig = z
     interpreter: z.array(z.string().min(1)).optional(),
     /** The step's settings: `environment`, added to the root's, the repository's and the stage's. */
     settings: z.object({ environment: environmentSettingsSchema.default({}) }).strict().optional(),
+    /** `false` states that the step runs on the service host. Omitted also runs on the host in this release. */
+    sandbox: z.boolean().optional(),
   })
   .strict();
 type RunConfig = z.output<typeof runConfig>;
@@ -111,7 +113,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "script.run",
   kind: "act",
   description:
-    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`.",
+    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. `sandbox: false` states that the step runs on the service host; in this release a step that omits it also runs on the host.",
   reads: ["repository", "run"],
   writes: ["script"],
   invalidates: [],

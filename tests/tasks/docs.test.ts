@@ -14,6 +14,20 @@ describe("docs/tasks.md", () => {
     }
   });
 
+  test("AC-D.1: docs freshness", async () => {
+    const tasks = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
+    expect(tasks).toContain("`sandbox: false` states that the step runs on the service host");
+    const config = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const section = config.split(/^## /m).find((part) => part.startsWith("Operator scripts\n")) ?? "";
+    const text = section.replaceAll(/\s+/g, " ");
+    expect(text).toContain("`with: { sandbox: false }`");
+    expect(text).toContain("every script step runs on the host");
+    expect(text).toContain("a step that omits `sandbox` still runs on the host");
+    expect(text).toContain("`conveyor config check`");
+    expect(text).toContain("explicit host execution");
+    expect(text).toContain("implicit host execution");
+  });
+
   test("documents the review thread gate and tells the implementer to answer and resolve bot threads", async () => {
     const [taskDocs, pipelineDocs, instructions] = await Promise.all([
       readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8"),
