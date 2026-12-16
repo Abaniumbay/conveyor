@@ -51,7 +51,8 @@ export function protectedServiceLocations(input: ProtectedLocationInput): string
   return [...new Set(locations.map((location) => resolveFilesystemPath(location)))];
 }
 
-function overlaps(left: string, right: string): boolean {
+/** Whether one path equals, contains or lies inside the other. */
+export function overlaps(left: string, right: string): boolean {
   const within = (child: string, parent: string) => child === parent || parent === "/" || child.startsWith(`${parent}/`);
   return within(left, right) || within(right, left);
 }

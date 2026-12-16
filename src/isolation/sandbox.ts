@@ -64,6 +64,8 @@ export interface AgentFilesystemOptions {
    * `standaloneRelease`); absent: the executable is always mounted on its own.
    */
   releaseManifest?: string;
+  /** The directory the command starts in (one of the mounted paths); absent: the launching process's. */
+  workingDirectory?: string;
 }
 
 /** A prepared, narrow bubblewrap filesystem used by every agent harness. */
@@ -193,6 +195,7 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   // The root is a tmpfs created above: without this, a command could write anywhere in it. Binds
   // mounted over it keep their own access, so only the authorized write set stays writable.
   mounts.push("--remount-ro", "/");
+  if (options.workingDirectory) mounts.push("--chdir", resolveFilesystemPath(options.workingDirectory));
   return { mounts };
 }
 
