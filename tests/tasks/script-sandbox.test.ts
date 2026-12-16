@@ -34,6 +34,7 @@ const PRELUDE = `
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 const input = JSON.parse(await new Response(Bun.stdin.stream()).text());
+const pidns = () => readlinkSync("/proc/self/ns/pid");
 const nspid = () => readFileSync("/proc/self/status", "utf8").split("\\n").find((line) => line.startsWith("NSpid:")).split(/\\s+/).slice(1);
 const attempt = (action) => { try { action(); return true; } catch { return false; } };
 const done = (summary, extra = {}) => console.log(JSON.stringify({ outcome: "success", summary: typeof summary === "string" ? summary : JSON.stringify(summary), ...extra }));
@@ -118,7 +119,7 @@ async function eventually(condition: () => boolean, ms = 3000): Promise<boolean>
 const PROBE = `
 const canary = process.env.CANARY;
 done({
-  nspid: nspid(), cwd: process.cwd(), home: process.env.HOME, tmpdir: process.env.TMPDIR,
+  nspid: nspid(), pidns: pidns(), cwd: process.cwd(), home: process.env.HOME, tmpdir: process.env.TMPDIR,
   canary: canary ? attempt(() => readFileSync(canary, "utf8")) : null,
   parents: (() => { const names = []; for (let pid = process.ppid; pid > 1; ) { try { const status = readFileSync("/proc/" + pid + "/status", "utf8"); names.push(status.match(/Name:\\s*(.*)/)[1]); pid = Number(status.match(/PPid:\\s*(\\d+)/)[1]); } catch { break; } } return names; })(),
 });
@@ -133,7 +134,7 @@ describeSandbox("script.run sandbox default", () => {
     const result = await w.run({ script, settings: { environment: { CANARY: canary } } });
     const seen = summaryOf(result);
     expect(output(result).passed).toBe(true);
-    expect(seen.nspid).toHaveLength(2);
+    expect(seen.pidns).not.toBe(readlinkSync("/proc/self/ns/pid"));
     expect(seen.cwd).toBe(resolveFilesystemPath(w.workspace));
     expect(seen.canary).toBe(false);
     expect(seen.home).not.toBe(process.env.HOME);
@@ -144,12 +145,12 @@ describeSandbox("script.run sandbox default", () => {
     const script = path.join(w.base, "scripts", "direct.sh");
     await writeFile(script, `#!/bin/sh
 cat > /dev/null
-while read key rest; do case "$key" in NSpid:) set -- $rest; count=$#;; esac; done < /proc/self/status
-printf '{"outcome":"success","summary":"nspid:%s"}' "$count"
+printf '{"outcome":"success","summary":"%s"}' "$(readlink /proc/self/ns/pid)"
 `);
     await chmod(script, 0o755);
     const result = await w.run({ script, interpreter: [] });
-    expect(output(result)).toMatchObject({ passed: true, summary: "nspid:2" });
+    expect(output(result)).toMatchObject({ passed: true, summary: expect.stringMatching(/^pid:\[\d+\]$/) });
+    expect(output(result).summary).not.toBe(readlinkSync("/proc/self/ns/pid"));
   });
 
   test("AC-2.1: sandbox: false starts the process directly on the host with the service HOME and TMPDIR", async () => {
@@ -164,6 +165,7 @@ printf '{"outcome":"success","summary":"nspid:%s"}' "$count"
       await mkdir(process.env.TMPDIR);
       const seen = summaryOf(await w.run({ script, sandbox: false, settings: { environment: { CANARY: canary } } }));
       expect(seen.nspid).toHaveLength(1);
+      expect(seen.pidns).toBe(readlinkSync("/proc/self/ns/pid"));
       expect(seen.canary).toBe(true);
       expect(seen.home).toBe("/home/service-user");
       expect(seen.tmpdir).toBe(process.env.TMPDIR);
@@ -282,16 +284,23 @@ done({ env: process.env, wroteHome: attempt(() => writeFileSync(home + "/h.txt",
     process.env.SERVICE_TOKEN = "service-only";
     let seen: Record<string, any>;
     try {
-      seen = summaryOf(await w.run({ script, settings: { environment: { LEVEL: "step", DEPLOY_TOKEN: "listed" } } }));
+      const settings = { environment: { LEVEL: "step", DEPLOY_TOKEN: "listed" } };
+      seen = summaryOf(await w.run({ script, settings }));
+      seen.hostEnv = summaryOf(await w.run({ script, sandbox: false, settings })).env;
     } finally {
       if (saved === undefined) delete process.env.SERVICE_TOKEN;
       else process.env.SERVICE_TOKEN = saved;
     }
     const { HOME, TMPDIR, ...rest } = seen.env;
-    expect(rest).toEqual({
-      PATH: process.env.PATH!, ROOT_VALUE: "root", LEVEL: "step", DEPLOY_TOKEN: "listed",
+    expect(rest).toMatchObject({
+      ROOT_VALUE: "root", LEVEL: "step", DEPLOY_TOKEN: "listed",
       CONVEYOR_RUN_ID: "key-1", CONVEYOR_REPOSITORY_ID: "repo", CONVEYOR_ITEM_ID: "i1", CONVEYOR_STAGE_ID: "implementation",
     });
+    expect(rest.PATH).toBe(process.env.PATH!);
+    expect(rest.SERVICE_TOKEN).toBeUndefined();
+    // Apart from HOME and TMPDIR the sandbox adds and drops nothing against the host launch of the same step.
+    const { HOME: hostHome, TMPDIR: hostTmp, ...hostRest } = seen.hostEnv;
+    expect(rest).toEqual(hostRest);
     expect(HOME).not.toBe(TMPDIR);
     expect([HOME, TMPDIR]).not.toContain(process.env.HOME);
     expect([HOME, TMPDIR]).not.toContain(process.env.TMPDIR);
@@ -318,7 +327,7 @@ const reply = await new Promise((resolve) => {
 done({
   https: process.env.HTTPS_PROXY, http: process.env.HTTP_PROXY, all: process.env.ALL_PROXY, db: process.env.DB_URL,
   namespace: readlinkSync("/proc/self/ns/net"),
-  interfaces: readFileSync("/proc/net/dev", "utf8").split("\n").slice(2).map((line) => line.split(":")[0].trim()).filter(Boolean),
+  interfaces: readFileSync("/proc/net/dev", "utf8").split("\\n").slice(2).map((line) => line.split(":")[0].trim()).filter(Boolean),
   reply,
 });
 `);
@@ -375,7 +384,7 @@ done({
 
   test("AC-11.2: exit 75, transient: true and non-JSON stdout keep their outcomes in the sandbox", async () => {
     const w = await world();
-    const tempfail = await w.script("tempfail.ts", `process.stderr.write("busy\n"); process.exit(75);`);
+    const tempfail = await w.script("tempfail.ts", `process.stderr.write("busy\\n"); process.exit(75);`);
     const transient = await w.script("transient.ts", `console.log(JSON.stringify({ transient: true, summary: "not ready" }));`);
     const garbage = await w.script("garbage.ts", `console.log("not json");`);
     const first = await w.run({ script: tempfail }).catch((error: unknown) => error);
@@ -405,7 +414,7 @@ done({
       const log = await calls();
       expect(log).toHaveLength(1);
       expect(log[0]).toMatchObject({ phase: "observe", idempotencyKey: "key-1" });
-      expect(log[0].nspid).toHaveLength(2);
+      expect(log[0].pidns).not.toBe(readlinkSync("/proc/self/ns/pid"));
       expect(result).toMatchObject({ passed: true, recovery: "reconcile", externalOperationId: "op-9" });
     });
 
@@ -415,7 +424,7 @@ done({
       const log = await notApplied.calls();
       expect(log.map((call) => call.phase)).toEqual(["observe", "apply"]);
       expect(log.map((call) => call.idempotencyKey)).toEqual(["key-1", "key-1"]);
-      expect(log.every((call) => call.nspid.length === 2)).toBe(true);
+      expect(log.every((call) => call.pidns !== readlinkSync("/proc/self/ns/pid"))).toBe(true);
 
       const unknown = await recovering({ observe: { state: "indeterminate", reason: "cannot tell" } });
       expect(await unknown.w.run({ script: unknown.script }, { recovery: "reconcile", resumed: true })).toEqual({ status: "fail", message: "cannot tell", route: { stop: "needs-intervention" } });

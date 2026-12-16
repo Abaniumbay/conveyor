@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import path from "node:path";
 
 import { bwrapUnavailableReason } from "../support/bwrap";
@@ -60,12 +60,11 @@ describeSandbox("a sandboxed deploy script", () => {
       // The steps keep the default: no `sandbox` key confines the script.
       sandboxedScripts: true,
       deployScript: [
-        'import { readFileSync, writeFileSync } from "node:fs";',
+        'import { readlinkSync, writeFileSync } from "node:fs";',
         'const spawn = (command: string) => Bun.spawn(["sh", "-c", command], { stdio: ["ignore", "ignore", "ignore"] });',
         `spawn("sleep 300; : ${token}-a");`,
         `spawn("trap '' TERM; sleep 300; : ${token}-b");`,
-        'const nspid = readFileSync("/proc/self/status", "utf8").split("\\n").find((line) => line.startsWith("NSpid:"))!;',
-        'writeFileSync("script-ready", nspid);',
+        'writeFileSync("script-ready", readlinkSync("/proc/self/ns/pid"));',
         'await new Promise<never>(() => {});',
       ].join("\n"),
     });
@@ -76,7 +75,7 @@ describeSandbox("a sandboxed deploy script", () => {
     await w.service.postIssueMessage("issue", "Start deploy", "operator");
     const ready = path.join(w.root, "repos", "conveyor", "script-ready");
     await waitForFile(ready);
-    expect(readFileSync(ready, "utf8").trim().split(/\s+/).slice(1)).toHaveLength(2);
+    expect(readFileSync(ready, "utf8").trim()).not.toBe(readlinkSync("/proc/self/ns/pid"));
 
     const startedAt = Date.now();
     await w.service.pauseIssue("issue", "operator");
