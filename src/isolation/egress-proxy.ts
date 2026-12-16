@@ -102,6 +102,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   const resolve = options.resolve ?? (async (host) => (await dns.lookup(host, { all: true })).map((entry) => entry.address));
   const dial = options.dial ?? ((address: string, port: number) => net.connect({ host: address, port }));
   const sockets = new Set<net.Socket>();
+  let closing = false;
 
   async function handle(client: net.Socket, head: string, rest: Buffer): Promise<void> {
     const lines = head.split("\r\n");
@@ -130,6 +131,11 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       addresses = await resolve(host);
     } catch {
       return reply(client, 502, "Bad Gateway");
+    }
+    // A request still resolving when the proxy closed must not dial out afterwards.
+    if (closing) {
+      client.destroy();
+      return;
     }
     if (addresses.length === 0) return reply(client, 502, "Bad Gateway");
     if (addresses.some(isNonPublicAddress)) return deny(target, `resolves to a non-public address (${addresses.join(", ")})`);
@@ -190,6 +196,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   return {
     socketPath: options.socketPath,
     async close() {
+      closing = true;
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((done) => server.close(() => done()));
       await rm(options.socketPath, { force: true });

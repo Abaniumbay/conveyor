@@ -757,6 +757,7 @@ task-config item.dependenciesMet after
 task-config item.issueClosed graceMinutes
 task-config script.run interpreter
 task-config script.run recovery
+task-config script.run sandbox
 task-config script.run script
 task-config script.run settings
 task-config script.run settings.environment

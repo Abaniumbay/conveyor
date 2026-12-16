@@ -361,7 +361,7 @@ function isWithin(pathname: string, directory: string): boolean {
 }
 
 /** Returns active filesystem sockets at the paths the host network namespace exposes. */
-function hostSocketPaths(): string[] {
+export function hostSocketPaths(): string[] {
   let table: string;
   try {
     table = readFileSync("/proc/net/unix", "utf8");
