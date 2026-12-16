@@ -2,7 +2,7 @@
 // configuration of a deprecated configuration directory (or a pinned import), then proves it by
 // loading both and comparing their compiled plans and effective configuration.
 
-import { chmod, copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Scalar, stringify } from "yaml";
 
@@ -10,6 +10,7 @@ import type { TaskRegistry } from "../tasks/contract";
 import { ConfigError } from "./errors";
 import { placeholderKey } from "./compose";
 import { loadConfig, readConfiguration, type ConveyorConfig } from "./load";
+import { STAGES_PIPELINE } from "./schema";
 import type { Plugin } from "../core/plugins";
 
 type Document = Record<string, unknown>;
@@ -62,6 +63,57 @@ function canonical(merged: Document): Document {
   return document;
 }
 
+/** Marks authored native actions and the replacement arguments that would otherwise hide the mark. */
+function preserveScriptHost(document: Document): void {
+  const pipelines = new Map<string, unknown[]>();
+  if (isObject(document.pipelines)) {
+    for (const [name, pipeline] of Object.entries(document.pipelines)) {
+      if (isObject(pipeline) && Array.isArray(pipeline.stages)) pipelines.set(name, pipeline.stages);
+    }
+  }
+  if (Array.isArray(document.stages)) pipelines.set(STAGES_PIPELINE, document.stages);
+
+  for (const stages of pipelines.values()) {
+    for (const stage of stages) {
+      if (!isObject(stage) || !Array.isArray(stage.actions)) continue;
+      for (const action of stage.actions) {
+        if (isObject(action) && action.task === "script.run") {
+          action.with = { ...(isObject(action.with) ? action.with : {}), sandbox: false };
+        }
+      }
+    }
+  }
+
+  if (!isObject(document.repositories)) return;
+  for (const repository of Object.values(document.repositories)) {
+    if (!isObject(repository) || !isObject(repository.overrides) || !isObject(repository.overrides.stages)) continue;
+    const stages = pipelines.get(typeof repository.pipeline === "string" ? repository.pipeline : STAGES_PIPELINE);
+    for (const stage of stages ?? []) {
+      if (!isObject(stage) || typeof stage.id !== "string" || !Array.isArray(stage.actions)) continue;
+      const override = repository.overrides.stages[stage.id];
+      if (!isObject(override) || override.skip === true || !isObject(override.actions)) continue;
+      for (const action of stage.actions) {
+        if (!isObject(action) || action.task !== "script.run") continue;
+        const replacement = override.actions[typeof action.id === "string" ? action.id : action.task];
+        if (isObject(replacement) && isObject(replacement.with)) {
+          replacement.with = { ...replacement.with, sandbox: false };
+        }
+      }
+    }
+  }
+}
+
+/** Resolves symlinks in existing parents even when the target directory has yet to be created. */
+async function prospectiveRealpath(target: string): Promise<string> {
+  try {
+    return await realpath(target);
+  } catch (error) {
+    const parent = path.dirname(target);
+    if (!isObject(error) || error.code !== "ENOENT" || parent === target) throw error;
+    return path.join(await prospectiveRealpath(parent), path.basename(target));
+  }
+}
+
 /** The parts of a loaded configuration that must survive the migration, instructions compared by content. */
 async function comparable(config: ConveyorConfig): Promise<Document> {
   const { hash: _hash, root: _root, plans: _plans, mode: _mode, warnings: _warnings, secrets: _secrets, import: _import, ...data } = config;
@@ -102,22 +154,29 @@ function restoreSecretReferences(document: Document): Set<string> {
 export async function migrateConfiguration(
   from: string,
   to: string,
-  options: { home?: string; registry?: TaskRegistry | null; plugins?: readonly Plugin[] } = {},
+  options: { home?: string; registry?: TaskRegistry | null; plugins?: readonly Plugin[]; preserveScriptHost?: boolean } = {},
 ): Promise<MigrationResult> {
   const target = path.resolve(to);
   const existing = await stat(target).catch(() => undefined);
   if (existing && (!existing.isDirectory() || (await readdir(target)).length > 0)) {
     throw new ConfigError(`${target} must not exist or must be an empty directory`);
   }
+  if (options.preserveScriptHost && (await stat(from).catch(() => undefined))?.isDirectory()) {
+    const relative = path.relative(await realpath(from), await prospectiveRealpath(target));
+    if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)) {
+      throw new ConfigError(`migration target ${target} overlaps the source directory`);
+    }
+  }
   const loadOptions = { ...(options.home ? { home: options.home } : {}), ...(options.plugins ? { plugins: options.plugins } : {}) };
   const old = await loadConfig(from, options.registry, loadOptions);
   // Placeholders mark exactly where each !secret was, so the references are restored by place.
   const source = await readConfiguration(from, { ...loadOptions, secretPlaceholders: true });
   const document = canonical(source.merged);
+  if (options.preserveScriptHost) preserveScriptHost(document);
   const notes: string[] = [];
 
   // Instruction files move into the configuration; everything else (scripts, folders, state
-  // paths) keeps its absolute path, so the compiled plans stay identical.
+  // paths) keeps its absolute path, so the compiled plans keep pointing to the same files.
   const copied: Array<[string, string]> = [];
   const destinations = new Map<string, string>();
   for (const [name, agent] of Object.entries(isObject(document.agents) ? document.agents : {})) {
@@ -186,6 +245,19 @@ export async function migrateConfiguration(
   const entrypoint = path.join(target, "conveyor.yaml");
   const migrated = await loadConfig(entrypoint, options.registry, loadOptions);
   const [left, right] = [await comparable(old), await comparable(migrated)];
+  const expectedPlans = options.preserveScriptHost ? structuredClone(old.plans) : old.plans;
+  if (options.preserveScriptHost) {
+    preserveScriptHost(left);
+    for (const plan of expectedPlans) {
+      for (const stage of plan.stages) {
+        if (stage.legacy) continue;
+        for (const action of stage.actions) {
+          if (action.task === "script.run") action.with.sandbox = false;
+        }
+      }
+    }
+    notes.push("Verification accounts for the explicit host execution declarations on native script steps.");
+  }
   const differences = [...new Set([...Object.keys(left), ...Object.keys(right)])]
     .filter((key) => !Bun.deepEquals(left[key], right[key], true))
     .sort();
@@ -193,7 +265,7 @@ export async function migrateConfiguration(
     entrypoint,
     written,
     copied,
-    plansIdentical: Bun.deepEquals(old.plans, migrated.plans, true),
+    plansIdentical: Bun.deepEquals(expectedPlans, migrated.plans, true),
     differences,
     notes,
   };
