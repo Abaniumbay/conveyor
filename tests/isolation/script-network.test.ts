@@ -409,7 +409,9 @@ describeSandbox("script launch: declared local services", () => {
     // The script's environment is what was supplied plus the network-owned proxy variables, nothing else.
     const supplied = Object.keys(env());
     expect(Object.keys(started.env).filter((key) => !supplied.includes(key) && !/proxy/i.test(key))).toEqual([]);
-    expect(Object.keys(seen.env).filter((key) => !(key in started.env))).toEqual([]);
+    // Bubblewrap and the runtime may add their own working-directory variables; no service or relay variable appears.
+    const runtimeKeys = ["PWD", "OLDPWD", "SHLVL", "_"];
+    expect(Object.keys(seen.env).filter((key) => !(key in started.env) && !runtimeKeys.includes(key))).toEqual([]);
   });
 });
 
