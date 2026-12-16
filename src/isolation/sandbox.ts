@@ -4,6 +4,7 @@ import path from "node:path";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { INTERNAL, selfCommand, sourceCheckoutRuntime } from "../self";
 import { BUILD } from "../version";
+import { overlaps } from "./toolchain-paths";
 
 export const PROXY_VARIABLES = [
   "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
@@ -64,11 +65,29 @@ export interface AgentFilesystemOptions {
    * `standaloneRelease`); absent: the executable is always mounted on its own.
    */
   releaseManifest?: string;
+  /** The directory the command starts in (one of the mounted paths); absent: the launching process's. */
+  workingDirectory?: string;
+  /** Rules only a native script launch sets. Absent for agents, whose plan is unchanged. */
+  script?: ScriptMountRules;
+}
+
+/** What a native script launch adds to the empty-root plan; every path is canonical. */
+export interface ScriptMountRules {
+  /** Service locations no mount source may expose; a source that equals, contains or lies inside one fails setup. */
+  protectedLocations: readonly string[];
+  /** Sources checked beforehand (the working folder, run directories, exact declared files): exempt from that check. */
+  trusted: readonly string[];
+  /** Files bound read-only after every other mount, so no writable directory covers them. */
+  readOnlyLast: readonly string[];
+  /** The command's environment, applied inside the namespace so the host-side wrapper never sees it. */
+  environment: Readonly<Record<string, string>>;
 }
 
 /** A prepared, narrow bubblewrap filesystem used by every agent harness. */
 export interface AgentFilesystemPlan {
   mounts: string[];
+  /** The host's bubblewrap, selected from the service's own PATH; set for script plans. */
+  bubblewrap?: string;
 }
 
 /**
@@ -107,10 +126,19 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
     mounts.push("--dir", target);
     directories.add(target);
   };
-  const addPath = (sourcePath: string, writable: boolean, directoryOnly = false) => {
+  const rules = options.script;
+  const protectedLocations = rules?.protectedLocations ?? [];
+  // A linked worktree's metadata may sit inside a protected repository folder; only what it would expose counts.
+  const refuse = (source: string, narrow: boolean) => {
+    if (!rules || rules.trusted.includes(source)) return;
+    const clash = protectedLocations.find((location) => (narrow ? location === source || location.startsWith(`${source}/`) : overlaps(source, location)));
+    if (clash) throw new Error(`script mount ${source} would expose the protected service location ${clash}`);
+  };
+  const addPath = (sourcePath: string, writable: boolean, directoryOnly = false, narrow = false) => {
     const target = path.resolve(sourcePath);
     const source = resolveFilesystemPath(sourcePath);
     if (!existsSync(source) || target.startsWith("/usr/")) return;
+    refuse(source, narrow);
     const stat = statSync(source);
     if (directoryOnly && !stat.isDirectory()) return;
     addDirectory(stat.isDirectory() ? target : path.dirname(target));
@@ -134,7 +162,8 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   // A source install starts the run-scoped MCP server as `bun <checkout>/src/cli.ts __mcp`. Bun is
   // mounted above; the checkout's src/ and node_modules are mounted read-only here, and the rest of the
   // checkout (.git, service home, configuration) stays invisible. Compiled builds add nothing.
-  for (const sourcePath of sourceCheckoutRuntime()) addPath(sourcePath, false);
+  // A script has no MCP server, so it never needs the checkout.
+  if (!rules) for (const sourcePath of sourceCheckoutRuntime()) addPath(sourcePath, false);
   // Mount runtimes before run material. A runtime package can be adjacent to an artifact or
   // scratch directory in tests and installations; the run's explicit writable mounts must win.
   // Its parent directories are otherwise only empty mount targets, so siblings stay invisible.
@@ -144,7 +173,7 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   addPath(scratch, true, true);
   // A linked worktree's .git file points at private metadata and a shared object store outside
   // the worktree. Git needs those reads even for reviewers, but nothing above those exact paths.
-  const git = linkedGitPaths(workspace);
+  const git = rules ? strictLinkedGitPaths(workspace) : linkedGitPaths(workspace);
   // Git replaces packed-refs by renaming packed-refs.lock over it, which a file bind mount cannot
   // survive and a read-only parent forbids. A writable agent therefore gets the common directory
   // itself, with everything but the ref stores (objects, refs, logs, packed-refs) hidden or read-only.
@@ -165,15 +194,24 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
       } else if (entry.isFile()) mounts.push("--ro-bind", "/dev/null", target);
     }
   }
-  for (const gitPath of git.directories) addPath(gitPath, options.writableGit || writable.has(gitPath), true);
+  // A grant that overlaps the common directory could show other worktrees' metadata and hooks.
+  if (rules && git.commonDir) {
+    for (const granted of [...writable, ...(options.toolchain ?? []).map((declared) => resolveFilesystemPath(declared)), ...(options.readable ?? []).map((declared) => resolveFilesystemPath(declared))]) {
+      if (existsSync(granted) && statSync(granted).isDirectory() && overlaps(granted, git.commonDir)) {
+        throw new Error(`script mount ${granted} would expose the Git common directory ${git.commonDir}`);
+      }
+    }
+  }
+  for (const gitPath of git.directories) addPath(gitPath, options.writableGit || writable.has(gitPath), true, Boolean(rules));
   // Packed refs, configuration and exclude rules resolve names like `main` and `origin/main`; they stay read-only.
-  for (const gitFile of git.files) if (!sharedGit || !gitFile.startsWith(`${sharedGit}/`)) addPath(gitFile, false);
+  for (const gitFile of git.files) if (!sharedGit || !gitFile.startsWith(`${sharedGit}/`)) addPath(gitFile, false, false, Boolean(rules));
   for (const writablePath of writable) addPath(writablePath, true, true);
   for (const readable of options.readable ?? []) addPath(readable, false);
   for (const hidden of options.hidden ?? []) {
     const target = path.join(resolveFilesystemPath(path.dirname(hidden)), path.basename(hidden));
     if (existsSync(target)) mounts.push("--ro-bind", "/dev/null", target);
   }
+  for (const exact of rules?.readOnlyLast ?? []) addPath(exact, false);
   const runMaterial = [workspace, artifacts, home, scratch, ...git.directories, ...writable];
   for (const declared of options.toolchain ?? []) {
     const source = resolveFilesystemPath(declared);
@@ -193,7 +231,10 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   // The root is a tmpfs created above: without this, a command could write anywhere in it. Binds
   // mounted over it keep their own access, so only the authorized write set stays writable.
   mounts.push("--remount-ro", "/");
-  return { mounts };
+  if (options.workingDirectory) mounts.push("--chdir", resolveFilesystemPath(options.workingDirectory));
+  if (!rules) return { mounts };
+  for (const environment of Object.entries(rules.environment)) mounts.push("--setenv", ...environment);
+  return { mounts, bubblewrap: hostBubblewrap() };
 }
 
 /**
@@ -321,6 +362,40 @@ function linkedGitPaths(workspace: string): { directories: string[]; files: stri
     // A non-Git workspace has no administrative paths to expose.
     return none;
   }
+}
+
+/**
+ * A linked worktree's Git paths for a script, taken only from a layout that proves it: `.git` names
+ * `<common>/worktrees/<name>`, which names this checkout back. Any other `.git` file fails setup, so
+ * crafted metadata can never name arbitrary host directories as mounts.
+ */
+function strictLinkedGitPaths(workspace: string): { directories: string[]; files: string[]; commonDir?: string } {
+  const dotGit = path.join(workspace, ".git");
+  if (!existsSync(dotGit) || !statSync(dotGit).isFile()) return { directories: [], files: [] };
+  const invalid = (reason: string) => new Error(`script working folder ${workspace} has unexpected Git metadata: ${reason}`);
+  const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(dotGit, "utf8"));
+  if (!match?.[1]) throw invalid(".git does not name a Git directory");
+  const gitDir = resolveFilesystemPath(path.resolve(workspace, match[1]));
+  const commonFile = path.join(gitDir, "commondir");
+  const backLink = path.join(gitDir, "gitdir");
+  if (!existsSync(commonFile) || !existsSync(backLink)) throw invalid("not a linked worktree directory");
+  const commonDir = resolveFilesystemPath(path.resolve(gitDir, readFileSync(commonFile, "utf8").trim()));
+  if (path.basename(path.dirname(gitDir)) !== "worktrees" || path.dirname(path.dirname(gitDir)) !== commonDir) throw invalid("not inside the common directory's worktrees");
+  const named = path.resolve(gitDir, readFileSync(backLink, "utf8").trim());
+  if (!existsSync(named) || resolveFilesystemPath(named) !== dotGit) throw invalid("the worktree directory belongs to another checkout");
+  const inCommon = (names: string[]) => names.map((name) => path.join(commonDir, name)).filter(existsSync);
+  return {
+    directories: [gitDir, ...inCommon(["objects", "refs", "logs"])],
+    files: inCommon(["packed-refs", "config", "info/exclude"]),
+    commonDir,
+  };
+}
+
+/** The host's bubblewrap, found on the service's own PATH and never on a command's environment. */
+export function hostBubblewrap(): string {
+  const bubblewrap = findOnPath("bwrap", undefined);
+  if (!bubblewrap) throw new Error("agent filesystem confinement requires bubblewrap on PATH; install it (for example: sudo apt install bubblewrap) and run `conveyor doctor`");
+  return bubblewrap;
 }
 
 /** Runs locally with a private /tmp while preserving ordinary host networking. */
@@ -456,7 +531,7 @@ export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
   const allowedSockets = forwards.map((forward) => forward.socket);
   const filesystem = options.filesystem;
   if (filesystem) {
-    const bubblewrap = findOnPath("bwrap", options.env.PATH);
+    const bubblewrap = filesystem.bubblewrap ?? findOnPath("bwrap", options.env.PATH);
     if (!bubblewrap) throw new Error("agent filesystem confinement requires bubblewrap on PATH; install it (for example: sudo apt install bubblewrap) and run `conveyor doctor`");
     return {
       argv: [bubblewrap, "--unshare-net", "--unshare-pid", "--die-with-parent", ...filesystem.mounts, "--", ...confinedBridgeCommand(spec)],
