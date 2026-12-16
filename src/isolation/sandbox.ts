@@ -332,7 +332,7 @@ export function privateTmpCommand(options: { argv: readonly string[]; env: Recor
   };
 }
 
-export function findOnPath(command: string, pathValue: string | undefined): string | undefined {
+function findOnPath(command: string, pathValue: string | undefined): string | undefined {
   if (path.isAbsolute(command)) return resolveFilesystemPath(command);
   for (const directory of (pathValue ?? process.env.PATH ?? "").split(path.delimiter)) {
     if (!directory) continue;
@@ -358,7 +358,7 @@ function isWithin(pathname: string, directory: string): boolean {
 }
 
 /** Returns active filesystem sockets at the paths the host network namespace exposes. */
-function hostSocketPaths(): string[] {
+export function hostSocketPaths(): string[] {
   let table: string;
   try {
     table = readFileSync("/proc/net/unix", "utf8");

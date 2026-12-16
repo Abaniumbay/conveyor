@@ -6,12 +6,13 @@ import type { EgressProxy } from "./egress-proxy";
 /**
  * Serves `socketPath` and pipes each connection to one declared host loopback TCP listener. The
  * sandbox bridge reaches it like any other forwarded Unix socket; nothing else on the host loopback
- * is reachable through it.
+ * is reachable through it. With `upstreamSocket` it relays to one host Unix socket instead, so the
+ * sandbox never sees the service's own socket and closing the relay revokes access.
  */
-export async function startTcpRelay(options: { socketPath: string; host: string; port: number }): Promise<EgressProxy> {
+export async function startTcpRelay(options: { socketPath: string } & ({ host: string; port: number } | { upstreamSocket: string })): Promise<EgressProxy> {
   const connections = new Set<net.Socket>();
   const server = net.createServer((client) => {
-    const upstream = net.connect({ host: options.host, port: options.port });
+    const upstream = "upstreamSocket" in options ? net.connect({ path: options.upstreamSocket }) : net.connect({ host: options.host, port: options.port });
     for (const socket of [client, upstream]) {
       connections.add(socket);
       socket.once("close", () => {
