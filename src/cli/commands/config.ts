@@ -59,10 +59,43 @@ function stagesReport(config: ConveyorConfig): string {
       `Repository ${id}`,
       `  overrides: ${changed.length > 0 ? changed.join(", ") : "none"}`,
       `  skipped stages: ${skipped.length > 0 ? skipped.join(", ") : "none"}`,
+      ...scriptStepLines(config, id),
       ...accessLines(config, id),
     ].join("\n");
   });
   return [`Stages (all repositories):`, ...stages, "", ...repositories.flatMap((repository) => [repository, ""])].join("\n").trimEnd();
+}
+
+export interface ScriptStepReport {
+  repository: string;
+  stage: string;
+  step: string;
+  hostExecution: "explicit" | "implicit";
+}
+
+/** The effective native `script.run` steps, which all run on the host in this release: skipped and legacy stages carry none. */
+function scriptSteps(config: ConveyorConfig): ScriptStepReport[] {
+  return config.plans
+    .flatMap((plan) =>
+      plan.stages
+        .filter((stage) => !stage.skipped && !stage.legacy)
+        .flatMap((stage) =>
+          stage.actions
+            .filter((action) => action.task === "script.run")
+            .map((action) => ({
+              repository: plan.repositoryId,
+              stage: stage.id,
+              step: action.id,
+              hostExecution: action.with.sandbox === false ? ("explicit" as const) : ("implicit" as const),
+            })),
+        ),
+    );
+}
+
+function scriptStepLines(config: ConveyorConfig, repositoryId: string): string[] {
+  return scriptSteps(config)
+    .filter((step) => step.repository === repositoryId)
+    .map((step) => `  Stage ${step.stage}, step ${step.step}: ${step.hostExecution} host execution`);
 }
 
 /** The access of the legacy (pipelines-mode) repositories, which have no stages report to carry it. */
@@ -107,7 +140,7 @@ export const configCheck: Command = {
   async run(context) {
     const config = await loadCommandConfig(context);
     if (context.json) {
-      printJson(context, { valid: true, hash: config.hash, mode: config.mode, warnings: config.warnings ?? [], plans: config.plans });
+      printJson(context, { valid: true, hash: config.hash, mode: config.mode, warnings: config.warnings ?? [], plans: config.plans, scriptSteps: scriptSteps(config) });
       return;
     }
     context.out(checkReport(config));

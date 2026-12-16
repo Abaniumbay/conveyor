@@ -417,7 +417,7 @@ ${extra}`);
       expect(result.code).toBe(EXIT.ok);
       expect(result.out).toContain("Configuration is valid");
       expect(result.err).toBe("");
-      const blocks = result.out.split("\n").filter((line) => line.startsWith("  Stage "));
+      const blocks = result.out.split("\n").filter((line) => line.startsWith("  Stage ") && line.includes(", agent "));
       expect(blocks.length).toBeGreaterThan(0);
       expect(result.out.split("\n").filter((line) => line.startsWith("    mcp servers:"))).toEqual(blocks.map(() => "    mcp servers: none"));
     });
@@ -503,7 +503,7 @@ ${extra}`);
     test("AC-2.2: an empty toolchain list prints none in every block", async () => {
       const home = await homeWith({ repository: "" });
       const result = await cli("config", "check", "--home", home);
-      const blocks = result.out.split("\n").filter((line) => line.startsWith("  Stage "));
+      const blocks = result.out.split("\n").filter((line) => line.startsWith("  Stage ") && line.includes(", agent "));
       expect(blocks.length).toBeGreaterThan(0);
       expect(result.out.split("\n").filter((line) => line.startsWith("    toolchain paths:"))).toEqual(blocks.map(() => "    toolchain paths: none"));
     });
@@ -590,7 +590,7 @@ ${extra}`);
       const json = await cli("config", "check", "--json", "--home", home);
       expect(json.code).toBe(EXIT.ok);
       const report = JSON.parse(json.out) as Record<string, unknown>;
-      expect(Object.keys(report).sort()).toEqual(["hash", "mode", "plans", "valid", "warnings"]);
+      expect(Object.keys(report).sort()).toEqual(["hash", "mode", "plans", "scriptSteps", "valid", "warnings"]);
       expect(report.valid).toBe(true);
     });
   });
@@ -1425,5 +1425,135 @@ describe("conveyor status filesystem capacity", () => {
       expect.objectContaining({ name: "artifacts", location: path.join(home, "artifacts") }),
       expect.objectContaining({ name: "temporary", location: tmpdir() }),
     ]));
+  });
+});
+
+describe("config check native script steps", () => {
+  const ACTION = (id: string, sandbox?: boolean) =>
+    `{ id: ${id}, task: script.run, with: { script: ./${id}.ts, recovery: replay-safe${sandbox === undefined ? "" : `, sandbox: ${sandbox}`} } }`;
+  const STAGES = (stages: string[]) => `stages:\n${stages.map((stage) => `  - ${stage}`).join("\n")}`;
+  const STAGE = (id: string, actions: string[]) =>
+    `{ id: ${id}, concurrency: 1, actions: [${actions.join(", ")}], exit-gate: [{ task: item.criteriaDefined }] }`;
+  const override = (stage: string, body: string) => `overrides: { stages: { ${stage}: ${body} } }\n`;
+
+  function section(out: string, repository: string): string {
+    return out.split(/\n(?=Repository )/).find((part) => part.startsWith(`Repository ${repository}\n`)) ?? "";
+  }
+
+  async function home(stages: string[], repositories: Record<string, string>): Promise<string> {
+    const root = await initialisedHome();
+    const entrypoint = path.join(root, "config/conveyor.yaml");
+    await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("stages: !include builtin:stages.yaml", STAGES(stages)));
+    for (const [id, extra] of Object.entries(repositories)) {
+      await writeFile(path.join(root, `config/repositories/${id}.yaml`), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/${id}\nfolder: /tmp/${id}\n${extra}`);
+    }
+    return root;
+  }
+
+  const DEPLOY = STAGE("deploy", [ACTION("deployScript")]);
+  const VERIFY = STAGE("verify", [ACTION("verifyScript", false)]);
+
+  async function report(root: string): Promise<{ text: string; json: { scriptSteps: unknown[]; [key: string]: unknown } }> {
+    const text = await cli("config", "check", "--home", root);
+    expect(text.code).toBe(EXIT.ok);
+    const json = await cli("config", "check", "--json", "--home", root);
+    return { text: text.out, json: JSON.parse(json.out) };
+  }
+
+  test("AC-5.1 AC-6.1 AC-8.1: explicit and implicit steps are listed per repository, in stage order, in text and json", async () => {
+    const root = await home([DEPLOY, VERIFY], { app: "", web: "" });
+    const { text, json } = await report(root);
+    expect(section(text, "app")).toContain("  Stage deploy, step deployScript: implicit host execution\n  Stage verify, step verifyScript: explicit host execution");
+    expect(section(text, "web")).toContain("  Stage deploy, step deployScript: implicit host execution");
+    expect(json).toMatchObject({ valid: true });
+    expect(Object.keys(json)).toEqual(expect.arrayContaining(["hash", "mode", "warnings", "plans"]));
+    expect(json.scriptSteps).toEqual([
+      { repository: "app", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
+      { repository: "app", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
+      { repository: "web", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
+      { repository: "web", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
+    ]);
+  });
+
+  test("AC-8.3: text is deterministic and lists the same steps as json", async () => {
+    const root = await home([DEPLOY, VERIFY], { app: "", web: "" });
+    const first = await report(root);
+    expect((await report(root)).text).toBe(first.text);
+    const fromText = [...first.text.matchAll(/^Repository (\S+)$|^ {2}Stage (\S+), step (\S+): (\w+) host execution$/gm)].reduce<{ repository: string; entries: string[] }>(
+      (state, match) => (match[1] ? { ...state, repository: match[1] } : { ...state, entries: [...state.entries, `${state.repository}/${match[2]}/${match[3]}/${match[4]}`] }),
+      { repository: "", entries: [] },
+    ).entries;
+    const fromJson = (first.json.scriptSteps as Array<{ repository: string; stage: string; step: string; hostExecution: string }>).map((s) => `${s.repository}/${s.stage}/${s.step}/${s.hostExecution}`);
+    expect(fromText.sort()).toEqual(fromJson.sort());
+  });
+
+  test("AC-5.2 AC-5.3: the effective plan decides, per repository", async () => {
+    const flip = override("deploy", `{ actions: { deployScript: { with: { script: ./deployScript.ts, recovery: replay-safe, sandbox: false } } } }`);
+    const drop = override("verify", `{ actions: { verifyScript: { with: { script: ./verifyScript.ts, recovery: replay-safe } } } }`);
+    const root = await home([DEPLOY, VERIFY], { app: flip, web: drop });
+    const { text } = await report(root);
+    expect(section(text, "app")).toContain("Stage deploy, step deployScript: explicit host execution");
+    expect(section(text, "web")).toContain("Stage deploy, step deployScript: implicit host execution");
+    expect(section(text, "web")).toContain("Stage verify, step verifyScript: implicit host execution");
+    expect(section(text, "app")).toContain("Stage verify, step verifyScript: explicit host execution");
+  });
+
+  test("AC-7.1 AC-7.2 AC-8.2: a skipped stage's steps are omitted, even an explicit one", async () => {
+    const root = await home([DEPLOY, VERIFY], { app: override("verify", "{ skip: true }"), web: override("deploy", "{ skip: true }") });
+    const { text, json } = await report(root);
+    expect(section(text, "app")).toContain("deployScript");
+    expect(section(text, "app")).not.toContain("verifyScript");
+    expect(section(text, "app")).toContain("skipped stages: verify");
+    expect(section(text, "web")).not.toContain("deployScript");
+    expect(section(text, "web")).toContain("Stage verify, step verifyScript: explicit host execution");
+    expect(section(text, "web")).toContain("skipped stages: deploy");
+    expect(json.scriptSteps).toEqual([
+      { repository: "app", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
+      { repository: "web", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
+    ]);
+  });
+
+  test("AC-7.2: a skipped explicit step leaves no host execution text", async () => {
+    const root = await home([VERIFY], { app: override("verify", "{ skip: true }") });
+    const { text, json } = await report(root);
+    expect(section(text, "app")).not.toContain("host execution");
+    expect(section(text, "app")).toContain("skipped stages: verify");
+    expect(json.scriptSteps).toEqual([]);
+  });
+
+  test("AC-6.2: legacy script stages and check scripts produce no line and no scriptSteps", async () => {
+    const home = await temporary();
+    const out = await cli("config", "check", "--config", LEGACY, "--home", home);
+    expect(out.code).toBe(EXIT.ok);
+    expect(out.out).not.toContain("host execution");
+    const json = await cli("config", "check", "--json", "--config", LEGACY, "--home", home);
+    expect(JSON.parse(json.out).scriptSteps).toEqual([]);
+  });
+
+  test("AC-6.2 AC-8.2: other tasks produce no line, and the packaged defaults have no script steps", async () => {
+    const other = STAGE("build", ["{ id: write, task: item.criteriaDefined }", ACTION("only")]);
+    const root = await home([other], { app: "" });
+    const { text } = await report(root);
+    expect(text.match(/host execution/g)).toHaveLength(1);
+    expect(text).toContain("Stage build, step only: implicit host execution");
+    const defaults = await initialisedHome();
+    const packaged = await cli("config", "check", "--json", "--home", defaults);
+    expect(JSON.parse(packaged.out)).toMatchObject({ valid: true, scriptSteps: [] });
+    expect((await cli("config", "check", "--home", defaults)).out).not.toContain("host execution");
+  });
+});
+
+describe("config check rejects a string sandbox", () => {
+  test("AC-2.1: check names the step and the setting and exits with the configuration code", async () => {
+    const root = await initialisedHome();
+    const entrypoint = path.join(root, "config/conveyor.yaml");
+    await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace(
+      "stages: !include builtin:stages.yaml",
+      'stages:\n  - { id: deploy, concurrency: 1, actions: [{ id: deployScript, task: script.run, with: { script: ./d.ts, recovery: replay-safe, sandbox: "false" } }], exit-gate: [{ task: item.criteriaDefined }] }',
+    ));
+    await writeFile(path.join(root, "config/repositories/app.yaml"), "items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: /tmp/app\n");
+    const result = await cli("config", "check", "--home", root);
+    expect(result.code).toBe(EXIT.config);
+    expect(result.err).toMatch(/invalid with for script\.run[\s\S]*sandbox/);
   });
 });

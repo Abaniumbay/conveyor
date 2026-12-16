@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { loadConfig } from "../../src/config/load";
 import type { Plugin } from "../../src/core/plugins";
+import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { PLUGINS } from "../../src/plugins";
 import { piProfile } from "../../src/plugins/pi/profile";
 import { isNativeStage, type NativeStageConfig } from "../../src/config/schema";
@@ -588,5 +589,50 @@ runners:
 
   test.each(["*.anthropic.com", "10.0.0.5"])("rejects %p", async (host) => {
     await expect(load(runners(`["${host}"]`) + NATIVE_PIPELINE + repository())).rejects.toThrow("controlPlaneHosts");
+  });
+});
+
+describe("script.run sandbox setting", () => {
+  const stage = (sandbox: string) => `
+pipelines:
+  default:
+    stages:
+      - id: deploy
+        concurrency: 1
+        actions:
+          - { id: deployScript, task: script.run, with: { script: ./stages/deploy.ts, recovery: replay-safe${sandbox} } }
+        exit-gate: [{ id: ok, task: script.succeeded, with: { run: deployScript } }]
+`;
+  async function loadValidated(body: string) {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-task-stages-"));
+    directories.push(directory);
+    await writeFile(path.join(directory, "config.yml"), HEADER + body);
+    return loadConfig(directory, createTaskRegistry(), { plugins: PLUGINS });
+  }
+  const withScript = (config: Awaited<ReturnType<typeof loadValidated>>) =>
+    config.plans[0]!.stages[0]!.actions.find((action) => action.id === "deployScript")!;
+
+  test("AC-1.1: sandbox: false compiles and is kept in the step", async () => {
+    const config = await loadValidated(stage(", sandbox: false") + repository());
+    expect(withScript(config)).toMatchObject({ task: "script.run", with: { sandbox: false } });
+  });
+
+  test("AC-4.2: an omitted sandbox stays absent", async () => {
+    const config = await loadValidated(stage("") + repository());
+    expect("sandbox" in withScript(config).with).toBe(false);
+  });
+
+  test("AC-2.1: a string sandbox fails validation naming the setting", async () => {
+    await expect(loadValidated(stage(', sandbox: "false"') + repository())).rejects.toThrow(/invalid with for script\.run[\s\S]*sandbox/);
+  });
+
+  test("AC-2.3: a string sandbox in a repository override fails validation", async () => {
+    const override = `    overrides:
+      stages:
+        deploy:
+          actions:
+            deployScript: { with: { script: ./stages/deploy.ts, recovery: replay-safe, sandbox: "no" } }
+`;
+    await expect(loadValidated(stage("") + repository(override))).rejects.toThrow(/invalid with for script\.run[\s\S]*sandbox/);
   });
 });

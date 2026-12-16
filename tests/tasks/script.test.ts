@@ -36,9 +36,9 @@ async function world(control: Record<string, unknown>) {
   } as unknown as Partial<TaskContext>;
   const calls = async () =>
     (await readFile(path.join(folder, "calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const run = (recovery: string, resumed: boolean) =>
+  const run = (recovery: string, resumed: boolean, extra: Record<string, unknown> = {}) =>
     runTask(registry.require("script.run"), {
-      context, deps, config: { script: SCRIPT, recovery },
+      context, deps, config: { script: SCRIPT, recovery, ...extra },
       instance: { id: "deploy", stage: "deploy", idempotencyKey: "key-1", resumed },
     });
   return { run, calls, folder };
@@ -156,7 +156,8 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     }
   });
 
-  test("a script gets exactly its levels' variables, its run context and the service's home, nothing else", async () => {
+  for (const [label, extra] of [["omitted", {}], ["sandbox: false", { sandbox: false }]] as const) {
+  test(`AC-3.1 AC-4.1: with sandbox ${label} a script gets exactly its levels' variables, its run context and the service's home, nothing else`, async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-script-env-"));
     directories.push(root);
     const script = path.join(root, "env.ts");
@@ -180,7 +181,7 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     try {
       await runTask(registry.require("script.run"), {
         context: {}, deps,
-        config: { script, recovery: "replay-safe", settings: { environment: { LEVEL: "step", DEPLOY_TOKEN: "listed" } } },
+        config: { script, recovery: "replay-safe", ...extra, settings: { environment: { LEVEL: "step", DEPLOY_TOKEN: "listed" } } },
         instance: { id: "deploy", stage: "deploy", idempotencyKey: "key-env", resumed: false },
       });
     } finally {
@@ -194,6 +195,7 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     });
     expect(env.SERVICE_TOKEN).toBeUndefined();
   });
+}
 
   test("a script step's environment may not set what Conveyor sets for every run", async () => {
     const go = (environment: Record<string, string>) => runTask(registry.require("script.run"), {
@@ -201,6 +203,25 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
       instance: { id: "x", stage: "s", idempotencyKey: "k", resumed: false },
     });
     await expect(go({ HOME: "/tmp" })).rejects.toThrow("HOME is set by Conveyor for every run");
+  });
+
+  test("AC-3.2: reconcile resumed with not-applied observes then applies under sandbox: false", async () => {
+    const w = await world({ observe: { state: "not-applied" }, apply: success() });
+    const result = output(await w.run("reconcile", true, { sandbox: false }));
+    expect((await w.calls()).map((c) => c.phase)).toEqual(["observe", "apply"]);
+    expect(result.passed).toBe(true);
+  });
+
+  test("AC-1.2 AC-2.2: sandbox accepts only a boolean and the schema stays strict", async () => {
+    const go = (config: unknown) => runTask(registry.require("script.run"), { context: {}, deps: undefined as never, config, instance: { id: "x", stage: "s", idempotencyKey: "k", resumed: false } });
+    const base = { script: SCRIPT, recovery: "replay-safe" };
+    // Accepted configs get past validation and fail only on the missing dependencies.
+    for (const config of [{ ...base, sandbox: false }, { ...base, sandbox: false, interpreter: [], settings: { environment: { A: "1" } } }]) {
+      await expect(go(config)).rejects.not.toThrow(TaskConfigError);
+    }
+    for (const sandbox of ["off", "true", "false", 0, null]) await expect(go({ ...base, sandbox })).rejects.toThrow(TaskConfigError);
+    await expect(go({ ...base, sandbox: "off" })).rejects.toThrow(/sandbox/);
+    await expect(go({ ...base, bogus: 1 })).rejects.toThrow(TaskConfigError);
   });
 
   test("reconcile applies on the first run without observing", async () => {
