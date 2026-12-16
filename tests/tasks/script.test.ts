@@ -7,7 +7,7 @@ import { captureOutput } from "../../src/engine/stage-context";
 import { resolveFilesystemPath } from "../../src/core/paths";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext, TaskContext } from "../../src/tasks/context";
-import { runTask, TaskConfigError, type TaskResult } from "../../src/tasks/contract";
+import { runTask, TaskConfigError, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 
 const directories: string[] = [];
@@ -156,19 +156,22 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     }
   });
 
-  test("AC-3.1 AC-4.1: with sandbox omitted or false a script gets exactly its levels' variables, its run context and the service's home, nothing else", async () => {
+  test("AC-3.1 AC-4.1: with sandbox omitted or false a script gets the same cwd, request, result and exactly its levels' variables, nothing else", async () => {
+    const captures: Array<{ cwd: string; input: Record<string, unknown>; env: Record<string, string> }> = [];
     for (const extra of [{}, { sandbox: false }] as const) {
       const root = await mkdtemp(path.join(tmpdir(), "conveyor-script-env-"));
       directories.push(root);
+      const workspace = path.join(root, "workspace");
+      await mkdir(workspace);
       const script = path.join(root, "env.ts");
       const capture = path.join(root, "env.json");
       await writeFile(script, `
-  await new Response(Bun.stdin.stream()).text();
-  await Bun.write(${JSON.stringify(capture)}, JSON.stringify(process.env));
+  const input = JSON.parse(await new Response(Bun.stdin.stream()).text());
+  await Bun.write(${JSON.stringify(capture)}, JSON.stringify({ cwd: process.cwd(), input, env: process.env }));
   console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
   `);
       const deps = {
-        store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null },
+        store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace }) },
         config: {
           settings: { interruptGraceMs: 100, environment: { PATH: null, ROOT_VALUE: "root" } },
           repositories: { repo: { settings: { environment: { LEVEL: "repository" } } } },
@@ -178,8 +181,9 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
       } as unknown as TaskDeps;
       const saved = process.env.SERVICE_TOKEN;
       process.env.SERVICE_TOKEN = "service-only";
+      let result: TaskResult;
       try {
-        await runTask(registry.require("script.run"), {
+        result = await runTask(registry.require("script.run"), {
           context: {}, deps,
           config: { script, recovery: "replay-safe", ...extra, settings: { environment: { LEVEL: "step", DEPLOY_TOKEN: "listed" } } },
           instance: { id: "deploy", stage: "deploy", idempotencyKey: "key-env", resumed: false },
@@ -188,13 +192,23 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
         if (saved === undefined) delete process.env.SERVICE_TOKEN;
         else process.env.SERVICE_TOKEN = saved;
       }
-      const env = JSON.parse(await readFile(capture, "utf8")) as Record<string, string>;
-      expect(env).toMatchObject({
+      expect(output(result)).toMatchObject({ passed: true, summary: "captured" });
+      const captured = JSON.parse(await readFile(capture, "utf8")) as (typeof captures)[number];
+      expect(captured.cwd).toBe(resolveFilesystemPath(workspace));
+      expect(captured.input).toMatchObject({
+        phase: "apply", idempotencyKey: "key-env", stageId: "deploy",
+        workspace: resolveFilesystemPath(workspace), repository: { id: "repo", baseBranch: "main" },
+      });
+      expect(captured.env).toMatchObject({
         PATH: process.env.PATH!, ROOT_VALUE: "root", LEVEL: "step", DEPLOY_TOKEN: "listed", HOME: process.env.HOME!,
         CONVEYOR_RUN_ID: "key-env", CONVEYOR_REPOSITORY_ID: "repo", CONVEYOR_ITEM_ID: "i1", CONVEYOR_STAGE_ID: "deploy",
       });
-      expect(env.SERVICE_TOKEN).toBeUndefined();
+      expect(captured.env.SERVICE_TOKEN).toBeUndefined();
+      captures.push(captured);
     }
+    // The two runs used different temporary folders, so compare them with those paths made equal.
+    const normalised = captures.map((c) => JSON.stringify(c).replaceAll(/\/[^"]*conveyor-script-env-[^/"]+/g, "<root>"));
+    expect(normalised[1]).toBe(normalised[0]!);
   });
 
   test("a script step's environment may not set what Conveyor sets for every run", async () => {
@@ -212,6 +226,13 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     expect(result.passed).toBe(true);
   });
 
+  test("AC-3.2: exit 75 under sandbox: false is a transient script failure", async () => {
+    const w = await world({});
+    const script = path.join(w.folder, "tempfail.ts");
+    await writeFile(script, "await new Response(Bun.stdin.stream()).text();\nprocess.exit(75);\n");
+    await expect(w.run("replay-safe", false, { script, sandbox: false })).rejects.toBeInstanceOf(TransientScriptError);
+  });
+
   test("AC-1.2 AC-2.2: sandbox accepts only a boolean and the schema stays strict", async () => {
     const go = (config: unknown) => runTask(registry.require("script.run"), { context: {}, deps: undefined as never, config, instance: { id: "x", stage: "s", idempotencyKey: "k", resumed: false } });
     const base = { script: SCRIPT, recovery: "replay-safe" };
@@ -219,8 +240,11 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     for (const config of [{ ...base, sandbox: false }, { ...base, sandbox: false, interpreter: [], settings: { environment: { A: "1" } } }]) {
       await expect(go(config)).rejects.not.toThrow(TaskConfigError);
     }
-    for (const sandbox of ["off", "true", "false", 0, null]) await expect(go({ ...base, sandbox })).rejects.toThrow(TaskConfigError);
-    await expect(go({ ...base, sandbox: "off" })).rejects.toThrow(/sandbox/);
+    for (const sandbox of ["off", "true", "false", 0, null]) {
+      const error = await go({ ...base, sandbox }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TaskConfigError);
+      expect((error as Error).message).toContain("sandbox");
+    }
     await expect(go({ ...base, bogus: 1 })).rejects.toThrow(TaskConfigError);
   });
 

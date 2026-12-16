@@ -18,9 +18,14 @@ describe("docs/tasks.md", () => {
     const tasks = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
     expect(tasks).toContain("`sandbox: false` states that the step runs on the service host");
     const config = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
-    expect(config).toContain("sandbox: false");
-    expect(config).toContain("explicit host execution");
-    expect(config).toContain("implicit host execution");
+    const section = config.split(/^## /m).find((part) => part.startsWith("Operator scripts\n")) ?? "";
+    const text = section.replaceAll(/\s+/g, " ");
+    expect(text).toContain("`with: { sandbox: false }`");
+    expect(text).toContain("every script step runs on the host");
+    expect(text).toContain("a step that omits `sandbox` still runs on the host");
+    expect(text).toContain("`conveyor config check`");
+    expect(text).toContain("explicit host execution");
+    expect(text).toContain("implicit host execution");
   });
 
   test("documents the review thread gate and tells the implementer to answer and resolve bot threads", async () => {

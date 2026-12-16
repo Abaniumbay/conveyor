@@ -1461,7 +1461,7 @@ describe("config check native script steps", () => {
   }
 
   test("AC-5.1 AC-6.1 AC-8.1: explicit and implicit steps are listed per repository, in stage order, in text and json", async () => {
-    const root = await home([DEPLOY, VERIFY], { app: "", web: "" });
+    const root = await home([DEPLOY, VERIFY], { app: "", web: override("verify", "{ skip: true }") });
     const { text, json } = await report(root);
     expect(section(text, "app")).toContain("  Stage deploy, step deployScript: implicit host execution\n  Stage verify, step verifyScript: explicit host execution");
     expect(section(text, "web")).toContain("  Stage deploy, step deployScript: implicit host execution");
@@ -1471,12 +1471,12 @@ describe("config check native script steps", () => {
       { repository: "app", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
       { repository: "app", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
       { repository: "web", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
-      { repository: "web", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
     ]);
+    expect(section(text, "web")).not.toContain("verifyScript");
   });
 
   test("AC-8.3: text is deterministic and lists the same steps as json", async () => {
-    const root = await home([DEPLOY, VERIFY], { app: "", web: "" });
+    const root = await home([DEPLOY, VERIFY], { app: "", web: override("verify", "{ skip: true }") });
     const first = await report(root);
     expect((await report(root)).text).toBe(first.text);
     const fromText = [...first.text.matchAll(/^Repository (\S+)$|^ {2}Stage (\S+), step (\S+): (\w+) host execution$/gm)].reduce<{ repository: string; entries: string[] }>(
@@ -1498,19 +1498,27 @@ describe("config check native script steps", () => {
     expect(section(text, "app")).toContain("Stage verify, step verifyScript: explicit host execution");
   });
 
-  test("AC-7.1 AC-7.2 AC-8.2: a skipped stage's steps are omitted, even an explicit one", async () => {
-    const root = await home([DEPLOY, VERIFY], { app: override("verify", "{ skip: true }"), web: override("deploy", "{ skip: true }") });
+  test("AC-7.1: a repository that skips a stage loses its steps; one without a skip keeps both", async () => {
+    const root = await home([DEPLOY, VERIFY], { app: override("deploy", "{ skip: true }"), web: "" });
     const { text, json } = await report(root);
-    expect(section(text, "app")).toContain("deployScript");
-    expect(section(text, "app")).not.toContain("verifyScript");
-    expect(section(text, "app")).toContain("skipped stages: verify");
-    expect(section(text, "web")).not.toContain("deployScript");
+    expect(section(text, "app")).toContain("Stage verify, step verifyScript: explicit host execution");
+    expect(section(text, "app")).not.toContain("deployScript");
+    expect(section(text, "app")).not.toContain("Stage deploy");
+    expect(section(text, "app")).toContain("skipped stages: deploy");
+    expect(section(text, "web")).toContain("Stage deploy, step deployScript: implicit host execution");
     expect(section(text, "web")).toContain("Stage verify, step verifyScript: explicit host execution");
-    expect(section(text, "web")).toContain("skipped stages: deploy");
     expect(json.scriptSteps).toEqual([
-      { repository: "app", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
+      { repository: "app", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
+      { repository: "web", stage: "deploy", step: "deployScript", hostExecution: "implicit" },
       { repository: "web", stage: "verify", step: "verifyScript", hostExecution: "explicit" },
     ]);
+  });
+
+  test("AC-8.2: json omits a skipped script stage and shows a step overridden to explicit", async () => {
+    const stages = [DEPLOY, STAGE("verify", [ACTION("verifyScript")])];
+    const flip = `overrides: { stages: { deploy: { skip: true }, verify: { actions: { verifyScript: { with: { script: ./verifyScript.ts, recovery: replay-safe, sandbox: false } } } } } }\n`;
+    const { json } = await report(await home(stages, { app: flip }));
+    expect(json.scriptSteps).toEqual([{ repository: "app", stage: "verify", step: "verifyScript", hostExecution: "explicit" }]);
   });
 
   test("AC-7.2: a skipped explicit step leaves no host execution text", async () => {
@@ -1531,11 +1539,12 @@ describe("config check native script steps", () => {
   });
 
   test("AC-6.2 AC-8.2: other tasks produce no line, and the packaged defaults have no script steps", async () => {
-    const other = STAGE("build", ["{ id: write, task: item.criteriaDefined }", ACTION("only")]);
+    const other = `{ id: build, concurrency: 1, actions: [{ id: write, task: item.criteriaDefined }, ${ACTION("only")}], exit-gate: [{ id: ok, task: script.succeeded, with: { run: only } }] }`;
     const root = await home([other], { app: "" });
-    const { text } = await report(root);
+    const { text, json } = await report(root);
     expect(text.match(/host execution/g)).toHaveLength(1);
     expect(text).toContain("Stage build, step only: implicit host execution");
+    expect(json.scriptSteps).toEqual([{ repository: "app", stage: "build", step: "only", hostExecution: "implicit" }]);
     const defaults = await initialisedHome();
     const packaged = await cli("config", "check", "--json", "--home", defaults);
     expect(JSON.parse(packaged.out)).toMatchObject({ valid: true, scriptSteps: [] });

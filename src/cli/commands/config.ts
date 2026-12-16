@@ -24,6 +24,7 @@ export async function checkConfig(configPath: string, registry?: TaskRegistry, h
 
 function checkReport(config: ConveyorConfig): string {
   const warnings = (config.warnings ?? []).map((warning) => `Warning: ${warning}`);
+  const steps = scriptSteps(config);
   const junit = Object.entries(config.repositories)
     .map(([id, repository]) => {
       const locator = repository.ci.junit;
@@ -35,12 +36,12 @@ function checkReport(config: ConveyorConfig): string {
     `Configuration is valid (${config.hash})`,
     ...(junit.length === 0 ? [] : [`JUnit report locators:\n${junit.join("\n")}`]),
     ...warnings,
-    ...(config.stages ? [stagesReport(config)] : [...config.plans.map(renderPlan), legacyAccessReport(config)]),
+    ...(config.stages ? [stagesReport(config, steps)] : [...config.plans.map(renderPlan), legacyAccessReport(config, steps)]),
   ].join("\n\n");
 }
 
 /** The one installation-wide stage list, then per repository only its overrides and skipped stages. */
-function stagesReport(config: ConveyorConfig): string {
+function stagesReport(config: ConveyorConfig, steps: ScriptStepReport[]): string {
   const stages = (config.stages ?? []).map((stage, index) => {
     const tasks = isNativeStage(stage)
       ? ` (actions: ${stage.actions.map((action) => action.id ?? action.task).join(", ") || "none"}; exit-gate: ${stage.exitGate.map((gate) => gate.id ?? gate.task).join(", ")})`
@@ -59,7 +60,7 @@ function stagesReport(config: ConveyorConfig): string {
       `Repository ${id}`,
       `  overrides: ${changed.length > 0 ? changed.join(", ") : "none"}`,
       `  skipped stages: ${skipped.length > 0 ? skipped.join(", ") : "none"}`,
-      ...scriptStepLines(config, id),
+      ...scriptStepLines(steps, id),
       ...accessLines(config, id),
     ].join("\n");
   });
@@ -92,17 +93,17 @@ function scriptSteps(config: ConveyorConfig): ScriptStepReport[] {
     );
 }
 
-function scriptStepLines(config: ConveyorConfig, repositoryId: string): string[] {
-  return scriptSteps(config)
+function scriptStepLines(steps: ScriptStepReport[], repositoryId: string): string[] {
+  return steps
     .filter((step) => step.repository === repositoryId)
     .map((step) => `  Stage ${step.stage}, step ${step.step}: ${step.hostExecution} host execution`);
 }
 
 /** The access of the legacy (pipelines-mode) repositories, which have no stages report to carry it. */
-function legacyAccessReport(config: ConveyorConfig): string {
+function legacyAccessReport(config: ConveyorConfig, steps: ScriptStepReport[]): string {
   return Object.keys(config.repositories)
     .sort((a, b) => a.localeCompare(b))
-    .map((id) => [`Repository ${id}`, ...accessLines(config, id)].join("\n"))
+    .map((id) => [`Repository ${id}`, ...scriptStepLines(steps, id), ...accessLines(config, id)].join("\n"))
     .join("\n\n");
 }
 
