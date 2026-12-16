@@ -14,6 +14,15 @@ describe("docs/tasks.md", () => {
     }
   });
 
+  test("AC-D.1: docs freshness", async () => {
+    const tasks = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
+    expect(tasks).toContain("`sandbox: false` states that the step runs on the service host");
+    const config = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    expect(config).toContain("sandbox: false");
+    expect(config).toContain("explicit host execution");
+    expect(config).toContain("implicit host execution");
+  });
+
   test("documents the review thread gate and tells the implementer to answer and resolve bot threads", async () => {
     const [taskDocs, pipelineDocs, instructions] = await Promise.all([
       readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8"),
