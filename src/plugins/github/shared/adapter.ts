@@ -1449,11 +1449,11 @@ export class GitHubAdapter implements ItemSourceClient {
         if (!file || Array.isArray(file) || typeof file !== "object" || !FILE_STATUSES.has(file.status as string) || !valid(file.filename) || primary.has(file.filename)) {
           return unavailable("incomplete");
         }
-        // GitHub names the commit a row was listed for in its contents link; another commit means the head moved.
-        if (typeof file.contents_url === "string") {
-          const ref = /[?&]ref=([^&#]*)/.exec(file.contents_url)?.[1];
-          if (ref !== expectedHeadSha) return unavailable("head-moved");
-        }
+        // GitHub names the commit a row was listed for in its contents link; a row without one cannot be
+        // bound to the head. A removed file's link may name the base commit that still holds it.
+        const ref = typeof file.contents_url === "string" ? /[?&]ref=([^&#]*)/.exec(file.contents_url)?.[1] : undefined;
+        if (ref === undefined) return unavailable("incomplete");
+        if (ref !== expectedHeadSha && !(file.status === "removed" && ref === before.base.sha)) return unavailable("head-moved");
         primary.add(file.filename);
         paths.add(file.filename);
         if (file.status === "renamed" && !valid(file.previous_filename)) return unavailable("incomplete");

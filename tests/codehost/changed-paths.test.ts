@@ -3,6 +3,8 @@ import { GitHubCodeHost } from "../../src/plugins/github/code/codehost";
 import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubTransportRequest } from "../../src/plugins/github/shared/adapter";
 import { GitHubReadCache } from "../../src/plugins/github/shared/read-cache";
 
+const linkFor = (sha: string) => `https://example.com/repos/owner/repo/contents/a.ts?ref=${sha}`;
+
 type File = { filename: string; previous_filename?: string; status: string };
 
 class Script implements GitHubTransport {
@@ -22,7 +24,11 @@ class Script implements GitHubTransport {
     },
   ) {}
   private page(n: number): unknown[] {
-    return (this.opts.files as unknown[]).slice((n - 1) * 100, n * 100);
+    return (this.opts.files as unknown[]).slice((n - 1) * 100, n * 100).map((row) => {
+      const file = row as { filename?: unknown; contents_url?: unknown } | null;
+      if (!file || typeof file !== "object" || Array.isArray(file) || typeof file.filename !== "string" || "contents_url" in file) return row;
+      return { ...file, contents_url: linkFor("abc123") };
+    });
   }
   async request<T>(request: GitHubTransportRequest): Promise<T> {
     this.requests.push(request);
@@ -187,11 +193,24 @@ describe("GitHub listChangedPaths validation", () => {
     expect(await call(new Script({ ...one, files: added(1), pull }))).toEqual({ available: false, reason: "head-moved" });
   });
   test("rows listed for another head are unavailable even when pull metadata is identical", async () => {
-    const contents_url = (sha: string) => `https://api.github.com/repos/owner/repo/contents/a.ts?ref=${sha}`;
+    const contents_url = linkFor;
     const stale = [{ filename: "a.ts", status: "added", contents_url: contents_url("def456") }];
     expect(await call(new Script({ ...one, files: stale }))).toEqual({ available: false, reason: "head-moved" });
     const fresh = [{ filename: "a.ts", status: "added", contents_url: contents_url("abc123") }];
     expect(await call(new Script({ ...one, files: fresh }))).toEqual({ available: true, paths: ["a.ts"] });
+  });
+  test("row without a contents link cannot be bound to the head and is unavailable", async () => {
+    const row = { filename: "a.ts", status: "added", contents_url: undefined };
+    expect(await call(new Script({ ...one, files: [row] }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("deleted row whose contents link names the base commit keeps its former path", async () => {
+    const row = (ref: string) => [{ filename: "deleted.ts", status: "removed", contents_url: linkFor(ref) }];
+    expect(await call(new Script({ ...one, files: row("base1") }))).toEqual({ available: true, paths: ["deleted.ts"] });
+    expect(await call(new Script({ ...one, files: row("other") }))).toEqual({ available: false, reason: "head-moved" });
+  });
+  test("only a deleted row may name the base commit", async () => {
+    const files = [{ filename: "a.ts", status: "modified", contents_url: linkFor("base1") }];
+    expect(await call(new Script({ ...one, files }))).toEqual({ available: false, reason: "head-moved" });
   });
   test("row without status is unavailable", async () => {
     expect(await call(new Script({ ...one, files: [{ filename: "moved.ts" }] }))).toEqual({ available: false, reason: "incomplete" });
@@ -202,40 +221,31 @@ describe("GitHub listChangedPaths validation", () => {
   test("decoding failure is unavailable", async () => {
     expect(await call(new Script({ ...one, files: [], throwOnFiles: new SyntaxError("bad json") }))).toEqual({ available: false, reason: "failed" });
   });
-  test("overlapping read does not reuse another read's in-flight files", async () => {
-    const deferred = () => { let go!: () => void; const p = new Promise<void>((r) => (go = r)); return { p, go }; };
-    const aFiles = deferred();
-    const aFilesAsked = deferred();
-    const bPull = deferred();
-    const bPullAsked = deferred();
+  test("a stale listing cached while the operation's first pull is held is not reused", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let asked!: () => void;
+    const pullAsked = new Promise<void>((r) => (asked = r));
     let pulls = 0;
     let filesCalls = 0;
     const transport: GitHubTransport = {
       async request<T>(request: GitHubTransportRequest): Promise<T> {
         if (request.path.includes("/files")) {
           const n = ++filesCalls;
-          if (n === 1) { aFilesAsked.go(); await aFiles.p; bPull.go(); }
-          return [{ filename: n === 1 ? "a.ts" : "b.ts", status: "added" }] as T;
+          return [{ filename: n === 1 ? "old.ts" : "fresh.ts", status: "added", contents_url: linkFor("abc123") }] as T;
         }
-        const n = ++pulls;
-        // Read 1 is B's first pull: hold it while A reads its pull and requests its listing.
-        if (n === 1) { bPullAsked.go(); await bPull.p; }
-        const sha = n === 1 || n === 4 ? "def456" : "abc123";
-        return { number: 8, html_url: "u", state: "open", draft: true, head: { ref: "f", sha }, base: { ref: "main", sha: "b" }, changed_files: 1 } as T;
+        if (++pulls === 1) { asked(); await held; }
+        return { number: 8, html_url: "u", state: "open", draft: true, head: { ref: "f", sha: "abc123" }, base: { ref: "main", sha: "b" }, changed_files: 1 } as T;
       },
     };
-    const host = new GitHubCodeHost(new GitHubAdapter(new GitHubReadCache(transport as never), "conveyor"));
-    const input = { address: "owner/repo", id: "github:owner/repo#pr-8" };
-    const second = host.listChangedPaths({ ...input, expectedHeadSha: "def456" });
-    await bPullAsked.p;
-    const first = host.listChangedPaths({ ...input, expectedHeadSha: "abc123" });
-    await aFilesAsked.p;
-    // B proceeds while A's stale listing is still in flight; B must not reuse it.
-    // A's listing completes and B's held pull is released in the same step, so A's listing is
-    // cached when B asks for its own.
-    aFiles.go();
-    expect(ok(await second)).toEqual(["b.ts"]);
+    const cache = new GitHubReadCache(transport as never);
+    const host = new GitHubCodeHost(new GitHubAdapter(cache, "conveyor"));
+    const result = host.listChangedPaths({ address: "owner/repo", id: "github:owner/repo#pr-8", expectedHeadSha: "abc123" });
+    await pullAsked;
+    // Another reader completes (and caches) a listing while the operation's first pull is still held.
+    await cache.request({ method: "GET", path: "repos/owner/repo/pulls/8/files?per_page=100", paginate: true });
+    release();
+    expect(ok(await result)).toEqual(["fresh.ts"]);
     expect(filesCalls).toBe(2);
-    await first;
   });
 });
