@@ -202,6 +202,12 @@ interface GitHubComment {
   body: string | null;
 }
 
+interface GitHubPullFile {
+  filename: string;
+  previous_filename?: string;
+  status?: string;
+}
+
 interface GitHubPullRequest {
   number: number;
   html_url: string;
@@ -210,6 +216,7 @@ interface GitHubPullRequest {
   merged_at?: string | null;
   body?: string | null;
   merge_commit_sha?: string | null;
+  changed_files?: number;
   draft?: boolean;
   mergeable_state?: string;
   head?: { ref: string; sha: string };
@@ -1375,6 +1382,48 @@ export class GitHubAdapter implements ItemSourceClient {
     const body = current.body ?? "";
     const updated = upsertManagedSection(body, section, markdown, parseManagedSections(body).revision);
     if (updated !== body) await this.transport.request<GitHubPullRequest>({ method: "PATCH", path, body: { body: updated } });
+  }
+
+  /**
+   * Reads every changed path of a pull request at `expectedHeadSha`. The head is read before and
+   * after the file listing, bypassing the read cache, so a head that moved mid-read is reported.
+   * GitHub lists at most 3000 files; the pull's `changed_files` count proves completeness.
+   */
+  async listChangedPaths(
+    address: string,
+    pullRequestNumber: number,
+    expectedHeadSha: string,
+  ): Promise<{ available: true; paths: string[] } | { available: false; reason: "head-moved" | "incomplete" | "failed" }> {
+    const pullPath = `repos/${address}/pulls/${pullRequestNumber}`;
+    const readPull = async () => {
+      this.forgetChange(address, pullRequestNumber);
+      return this.transport.request<GitHubPullRequest>({ method: "GET", path: pullPath });
+    };
+    try {
+      const before = await readPull();
+      if (before.head?.sha !== expectedHeadSha) return { available: false, reason: "head-moved" };
+      const pages = await this.transport.request<Array<GitHubPullFile | GitHubPullFile[]>>({
+        method: "GET",
+        path: `${pullPath}/files?per_page=100`,
+        paginate: true,
+      });
+      const files = (Array.isArray(pages) ? pages : []).flat();
+      const after = await readPull();
+      if (after.head?.sha !== expectedHeadSha) return { available: false, reason: "head-moved" };
+      const count = before.changed_files;
+      if (typeof count !== "number" || count > 3000 || after.changed_files !== count || files.length !== count) {
+        return { available: false, reason: "incomplete" };
+      }
+      const paths = new Set<string>();
+      for (const file of files) {
+        paths.add(file.filename);
+        if (file.previous_filename) paths.add(file.previous_filename);
+      }
+      return { available: true, paths: [...paths] };
+    } catch (error) {
+      if (error instanceof GitHubTransportError) return { available: false, reason: "failed" };
+      throw error;
+    }
   }
 
   async getPullRequestHead(

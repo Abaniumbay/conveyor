@@ -200,6 +200,7 @@ repositories:
     async ensureChange() { throw new Error("not expected"); },
     async getChange() { throw new Error("not expected"); },
     async readFileAtRevision() { throw new Error("not expected"); },
+    async listChangedPaths() { throw new Error("not expected"); },
     sourceFileUrl() { return "https://example.com/change"; },
     async mergeChange() { throw new Error("not expected"); },
     async setChangeChecklist() { throw new Error("not expected"); },
