@@ -10,6 +10,24 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.28.0] - 2026-12-18
+
+Native script steps now run in the sandbox by default. A script.run step gets an empty filesystem with only its working folder, the script and what its configuration grants, a private home, and under agentEgress only the allowed hosts. Steps that need the host state it with sandbox: false, and config check lists them. config migrate --preserve-script-host keeps existing steps on the host while you upgrade.
+
+### Added
+
+- A native `script.run` step can state `with: { sandbox: false }` to opt out of sandboxing explicitly. In this release every script step still runs on the host, whether or not the setting is given. `conveyor config check` now lists each effective native script step by repository, stage and step as explicit or implicit host execution, and `config check --json` adds the same list as `scriptSteps`. `sandbox` accepts only a boolean.
+
+- `conveyor config migrate --preserve-script-host --to <dir>` writes a separate configuration that explicitly keeps native script steps on the host. It marks steps in stage lists, named pipelines, and repository overrides with `with.sandbox: false`. You can remove the setting from individual steps.
+
+### Changed
+
+- **Breaking:** A native `script.run` step now runs confined in Bubblewrap by default, for both `apply` and `observe`: an empty filesystem with only the working folder, the script, `with.readableFiles`, and the `writableRoots` and `toolchainPaths` granted at the root, repository, stage and step (`with.settings`), a private `HOME` and `TMPDIR`, and, under repository `agentEgress`, the script network policy with the `httpsHosts` of the same levels. A step that cannot be set up fails as an infrastructure error and is retried; it never falls back to the host. `with: { sandbox: false }` is the only opt-out and keeps the previous host execution. `conveyor config check` and `--json` `scriptSteps` now list only steps with `sandbox: false`. To upgrade, run `conveyor config migrate --preserve-script-host --to <dir>` to keep existing steps on the host, then remove the setting step by step. Legacy script stages and check scripts are unchanged.
+
+### Fixed
+
+- `settings.history.contextSummaryBytes` now sets the most a stage context may take. Before, the service ignored it and always used 65536 bytes, so raising it could not unblock an item stopped with "Context for … is N bytes, over the 65536 byte limit". If you set a value below 65536, it now applies too: contexts larger than it are refused.
+
 ## [0.27.0] - 2026-12-14
 
 Merged since v0.26.0:
