@@ -32,9 +32,12 @@ function checkReport(config: ConveyorConfig): string {
         ? `  ${id}: artifact "${locator.artifact}", path "${locator.path}"`
         : `  ${id}: not configured (source-link fallback)`;
     });
+  const quality = Object.entries(config.repositories)
+    .flatMap(([id, repository]) => repository.ci.quality ? [`  ${id}: artifact "${repository.ci.quality.artifact}", path "${repository.ci.quality.path}"`] : []);
   return [
     `Configuration is valid (${config.hash})`,
     ...(junit.length === 0 ? [] : [`JUnit report locators:\n${junit.join("\n")}`]),
+    ...(quality.length === 0 ? [] : [`Quality report locators:\n${quality.join("\n")}`]),
     ...warnings,
     ...(config.stages ? [stagesReport(config, steps)] : [...config.plans.map(renderPlan), legacyAccessReport(config, steps)]),
   ].join("\n\n");

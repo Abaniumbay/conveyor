@@ -213,6 +213,9 @@ config repositories.<name>.ci.junit.artifact
 config repositories.<name>.ci.junit.path
 config repositories.<name>.ci.mode
 config repositories.<name>.ci.provider
+config repositories.<name>.ci.quality
+config repositories.<name>.ci.quality.artifact
+config repositories.<name>.ci.quality.path
 config repositories.<name>.codeHost
 config repositories.<name>.concurrency
 config repositories.<name>.extraTrustedLogins

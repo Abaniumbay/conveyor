@@ -190,6 +190,15 @@ describe("check-config", () => {
     expect(output).toContain('JUnit report locators:\n  sample: artifact "junit-results", path "reports/**/*.xml"');
   });
 
+  test("shows each repository's effective quality report locator and does not warn when absent", async () => {
+    const output = await checkConfig(await write(NATIVE, "    ci: { mode: required, quality: { artifact: quality-report, path: quality-report.json } }\n"), registry());
+    expect(output).toContain('Quality report locators:\n  sample: artifact "quality-report", path "quality-report.json"');
+    expect(output).not.toContain("ci.quality is not configured");
+    const without = await checkConfig(await write(NATIVE, "    ci: { mode: required }\n"), registry());
+    expect(without).not.toContain("Quality report locators");
+    expect(without).not.toContain("ci.quality");
+  });
+
   test("prints the plan of a legacy repository", async () => {
     const output = await checkConfig(await write(LEGACY), registry());
     expect(output).toMatch(/^Configuration is valid \([0-9a-f]{64}\)\n/);
