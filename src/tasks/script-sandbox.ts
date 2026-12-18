@@ -14,7 +14,7 @@ import { resolveFilesystemPath } from "../core/paths";
 import { agentEgressFor } from "../isolation/agent-egress";
 import { PROXY_VARIABLES } from "../isolation/sandbox";
 import { scriptFilesystemPlan } from "../isolation/script-filesystem";
-import { startScriptLaunch, type ScriptLaunch } from "../isolation/script-network";
+import { findBubblewrap, startScriptLaunch, type ScriptLaunch } from "../isolation/script-network";
 import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
 import { overlaps, protectedServiceLocations } from "../isolation/toolchain-paths";
 import { DEFAULT_SCRIPT_INTERPRETER } from "../self";
@@ -102,6 +102,8 @@ function validateSetup(
     ...(mode.validateOnly ? { validateOnly: true } : {}),
     ...(mode.skipWorkingFolderChecks ? { skipWorkingFolderChecks: true } : {}),
   });
+  // The launch looks for Bubblewrap on the script's own PATH; the check must reject what it would reject.
+  findBubblewrap(planEnv.PATH);
   return { plan, planEnv, egress, interpreter };
 }
 

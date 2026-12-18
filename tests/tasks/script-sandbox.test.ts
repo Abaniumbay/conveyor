@@ -497,7 +497,7 @@ describeSetup("script.run sandbox setup failures", () => {
 });
 
 describeSetup("sandboxed script setup check", () => {
-  type Step = { writableRoots?: string[]; toolchainPaths?: string[] };
+  type Step = { writableRoots?: string[]; toolchainPaths?: string[]; environment?: Record<string, string | null> };
   interface Case { script: string; interpreter?: string[]; readableFiles?: string[]; step?: Step; workspace?: string | null; skip?: boolean }
   const options = (w: World, c: Case) => ({
     config: w.config, repositoryId: "repo", repositoryFolder: w.repository, workspace: c.workspace === undefined ? w.workspace : c.workspace, stageId: "implementation",
@@ -505,7 +505,7 @@ describeSetup("sandboxed script setup check", () => {
   });
   const check = async (w: World, c: Case) => checkSandboxedScriptSetup({ ...options(w, c), ...(c.skip ? { skipWorkingFolderChecks: true } : {}) });
   const launch = async (w: World, c: Case): Promise<Error | undefined> => {
-    const env = scriptRunVariables(w.config, { runId: "run", repositoryId: "repo", itemId: "i1", stageId: "implementation" });
+    const env = scriptRunVariables(w.config, { runId: "run", repositoryId: "repo", itemId: "i1", stageId: "implementation", step: c.step?.environment });
     const started = await startSandboxedScript({ ...options(w, c), instanceKey: "k", env }).then(
       async (script) => { await script.close(); return undefined; },
       (error: unknown) => error as Error,
@@ -646,6 +646,16 @@ describeSetup("sandboxed script setup check", () => {
     const failure = await check(w, c);
     const error = await launch(w, c);
     expect(failure).toBeDefined();
+    expect(failure!.message).toBe(error!.message);
+  });
+
+  test("AC-6.4: Bubblewrap missing from the script's own PATH fails like the launch", async () => {
+    const w = await world();
+    const empty = await directory(w, "no-bwrap");
+    const c = { script: await valid(w), step: { environment: { PATH: empty } } };
+    const failure = await check(w, c);
+    const error = await launch(w, c);
+    expect(failure?.message).toMatch(/requires bubblewrap on PATH/);
     expect(failure!.message).toBe(error!.message);
   });
 

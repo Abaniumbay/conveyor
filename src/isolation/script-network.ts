@@ -29,7 +29,7 @@ export interface ScriptLaunch {
 /** Run network directories owned by a live launch: two launches must never share socket names. */
 const ownedDirectories = new Set<string>();
 
-function findBubblewrap(pathValue: string | undefined): string {
+export function findBubblewrap(pathValue: string | undefined): string {
   for (const directory of (pathValue ?? process.env.PATH ?? "").split(path.delimiter)) {
     if (!directory) continue;
     const candidate = path.join(directory, "bwrap");
