@@ -217,6 +217,7 @@ interface GitHubPullRequest {
   body?: string | null;
   merge_commit_sha?: string | null;
   changed_files?: number;
+  updated_at?: string;
   draft?: boolean;
   mergeable_state?: string;
   head?: { ref: string; sha: string };
@@ -1392,13 +1393,22 @@ export class GitHubAdapter implements ItemSourceClient {
     expectedHeadSha: string,
   ): Promise<{ available: true; paths: string[] } | { available: false; reason: "head-moved" | "incomplete" | "failed" }> {
     const pullPath = `repos/${address}/pulls/${pullRequestNumber}`;
+    const unavailable = (reason: "head-moved" | "incomplete" | "failed") => ({ available: false, reason }) as const;
     const readFresh = async () => {
       this.forgetChange(address, pullRequestNumber);
       return this.readPullRequest(address, pullRequestNumber);
     };
+    const identified = (
+      pull: GitHubPullRequest | null | undefined,
+    ): pull is GitHubPullRequest & { head: { ref: string; sha: string }; base: { ref: string; sha: string } } =>
+      !!pull && typeof pull.head?.sha === "string" && pull.head.sha !== "" && typeof pull.base?.sha === "string" && pull.base.sha !== "";
+    // A path is canonical when it is relative with no empty, "." or ".." component.
+    const valid = (name: unknown): name is string =>
+      typeof name === "string" && name !== "" && !name.includes("\0") && name.split("/").every((part) => part !== "" && part !== "." && part !== "..");
     try {
       const before = await readFresh();
-      if (before.head?.sha !== expectedHeadSha) return { available: false, reason: "head-moved" };
+      if (!identified(before)) return unavailable("incomplete");
+      if (before.head.sha !== expectedHeadSha) return unavailable("head-moved");
       // Drop anything an overlapping read cached, immediately before requesting the files.
       this.forgetChange(address, pullRequestNumber);
       const pages = await this.transport.request<unknown>({
@@ -1407,34 +1417,39 @@ export class GitHubAdapter implements ItemSourceClient {
         paginate: true,
       });
       const after = await readFresh();
-      if (after.head?.sha !== expectedHeadSha || after.base?.sha !== before.base?.sha) {
-        return { available: false, reason: "head-moved" };
+      if (!identified(after)) return unavailable("incomplete");
+      // A head that moved and came back still changes the pull's update time.
+      if (
+        after.head.sha !== expectedHeadSha ||
+        after.base.sha !== before.base.sha ||
+        after.updated_at !== before.updated_at
+      ) {
+        return unavailable("head-moved");
       }
       const count = before.changed_files;
       if (typeof count !== "number" || count > 3000 || after.changed_files !== count || !Array.isArray(pages)) {
-        return { available: false, reason: "incomplete" };
+        return unavailable("incomplete");
       }
       const files = (pages as unknown[]).flat();
-      if (files.length !== count) return { available: false, reason: "incomplete" };
-      const valid = (name: unknown): name is string =>
-        typeof name === "string" && name !== "" && !name.startsWith("/");
+      if (files.length !== count) return unavailable("incomplete");
       const primary = new Set<string>();
       const paths = new Set<string>();
       for (const entry of files) {
         const file = entry as GitHubPullFile | null;
-        if (!file || !valid(file.filename) || primary.has(file.filename)) return { available: false, reason: "incomplete" };
+        if (!file || typeof file.status !== "string" || file.status === "" || !valid(file.filename) || primary.has(file.filename)) {
+          return unavailable("incomplete");
+        }
         primary.add(file.filename);
         paths.add(file.filename);
-        if (file.status === "renamed" && !valid(file.previous_filename)) return { available: false, reason: "incomplete" };
+        if (file.status === "renamed" && !valid(file.previous_filename)) return unavailable("incomplete");
         if (file.previous_filename !== undefined) {
-          if (!valid(file.previous_filename)) return { available: false, reason: "incomplete" };
+          if (!valid(file.previous_filename)) return unavailable("incomplete");
           paths.add(file.previous_filename);
         }
       }
       return { available: true, paths: [...paths] };
-    } catch (error) {
-      if (error instanceof GitHubTransportError || error instanceof SyntaxError) return { available: false, reason: "failed" };
-      throw error;
+    } catch {
+      return unavailable("failed");
     }
   }
 

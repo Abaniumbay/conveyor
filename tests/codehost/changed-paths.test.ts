@@ -13,6 +13,8 @@ class Script implements GitHubTransport {
     private readonly opts: {
       heads?: string[];
       bases?: string[];
+      updated?: string[];
+      pull?: (i: number) => unknown;
       changed?: number;
       files: unknown;
       pageError?: boolean;
@@ -44,7 +46,10 @@ class Script implements GitHubTransport {
     const heads = this.opts.heads ?? ["abc123"];
     const bases = this.opts.bases ?? ["base1"];
     const i = this.pullReads++;
+    if (this.opts.pull) return this.opts.pull(i) as T;
+    const updated = this.opts.updated ?? ["t1"];
     return {
+      updated_at: updated[Math.min(i, updated.length - 1)],
       number: 8, html_url: "u", state: "open", draft: true, mergeable_state: "clean",
       head: { ref: "feature", sha: heads[Math.min(i, heads.length - 1)] },
       base: { ref: "main", sha: bases[Math.min(i, bases.length - 1)] },
@@ -96,12 +101,13 @@ describe("GitHub listChangedPaths", () => {
     expect(paths).toContain("p2/old.ts");
   });
   test("AC-7.1 head moves during read", async () => {
-    expect(await call(new Script({ heads: ["abc123", "def456"], changed: 1, files: [{ filename: "a.ts", status: "added" }] }))).toEqual({ available: false, reason: "head-moved" });
-  });
-  test("AC-7.1 head read order around files", async () => {
     const t = new Script({ heads: ["abc123", "def456"], changed: 1, files: [{ filename: "a.ts", status: "added" }] });
-    await call(t);
+    expect(await call(t)).toEqual({ available: false, reason: "head-moved" });
     expect(t.order).toEqual(["pull", "files", "pull"]);
+  });
+  test("head that moves and returns is unavailable", async () => {
+    const t = new Script({ updated: ["t1", "t2"], changed: 1, files: [{ filename: "a.ts", status: "added" }] });
+    expect(await call(t)).toEqual({ available: false, reason: "head-moved" });
   });
   test("base moving during read is unavailable", async () => {
     const t = new Script({ bases: ["b1", "b2"], changed: 1, files: [{ filename: "a.ts", status: "added" }] });
@@ -155,35 +161,62 @@ describe("GitHub listChangedPaths validation", () => {
     const files = [...added(100), added(100)[99]];
     expect(await call(new Script({ changed: 101, files }))).toEqual({ available: false, reason: "incomplete" });
   });
+  test("null pull is unavailable", async () => {
+    expect(await call(new Script({ ...one, files: added(1), pull: () => null }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("pull without base sha is unavailable", async () => {
+    const pull = () => ({ number: 8, html_url: "u", state: "open", head: { ref: "f", sha: "abc123" }, base: { ref: "main" }, changed_files: 1 });
+    expect(await call(new Script({ ...one, files: added(1), pull }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  for (const filename of ["./protected/approval.ts", "a/../b.ts", "a//b.ts", "dir/", "a/./b.ts"]) {
+    test(`non-canonical path ${filename} is unavailable`, async () => {
+      expect(await call(new Script({ ...one, files: [{ filename, status: "added" }] }))).toEqual({ available: false, reason: "incomplete" });
+    });
+  }
+  test("non-canonical previous path is unavailable", async () => {
+    expect(await call(new Script({ ...one, files: [{ filename: "n.ts", previous_filename: "./o.ts", status: "renamed" }] }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("row without status is unavailable", async () => {
+    expect(await call(new Script({ ...one, files: [{ filename: "moved.ts" }] }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("plain Error from transport is unavailable", async () => {
+    expect(await call(new Script({ ...one, files: [], throwOnFiles: new Error("spawn gh ENOENT") }))).toEqual({ available: false, reason: "failed" });
+  });
   test("decoding failure is unavailable", async () => {
     expect(await call(new Script({ ...one, files: [], throwOnFiles: new SyntaxError("bad json") }))).toEqual({ available: false, reason: "failed" });
   });
   test("overlapping read does not reuse another read's cached files", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    let filesCalls = 0;
+    const deferred = () => { let go!: () => void; const p = new Promise<void>((r) => (go = r)); return { p, go }; };
+    const aFiles = deferred();
+    const aFilesAsked = deferred();
+    const bPull = deferred();
+    const bPullAsked = deferred();
     let pulls = 0;
+    let filesCalls = 0;
     const transport: GitHubTransport = {
       async request<T>(request: GitHubTransportRequest): Promise<T> {
         if (request.path.includes("/files")) {
-          const call = ++filesCalls;
-          if (call === 1) await gate;
-          return [{ filename: call === 1 ? "a.ts" : "b.ts", status: "added" }] as T;
+          const n = ++filesCalls;
+          if (n === 1) { aFilesAsked.go(); await aFiles.p; }
+          return [{ filename: n === 1 ? "a.ts" : "b.ts", status: "added" }] as T;
         }
-        pulls++;
-        return { number: 8, html_url: "u", state: "open", draft: true, head: { ref: "f", sha: "abc123" }, base: { ref: "main", sha: "b" }, changed_files: 1 } as T;
+        const n = ++pulls;
+        // Read 2 is B's first pull: hold it while A's listing completes.
+        if (n === 2) { bPullAsked.go(); await bPull.p; }
+        const sha = n === 1 ? "abc123" : "def456";
+        return { number: 8, html_url: "u", state: "open", draft: true, head: { ref: "f", sha }, base: { ref: "main", sha: "b" }, changed_files: 1 } as T;
       },
     };
     const host = new GitHubCodeHost(new GitHubAdapter(new GitHubReadCache(transport as never), "conveyor"));
-    const input = { address: "owner/repo", id: "github:owner/repo#pr-8", expectedHeadSha: "abc123" };
-    const first = host.listChangedPaths(input);
-    await new Promise((r) => setTimeout(r, 0));
-    const second = host.listChangedPaths(input);
-    await new Promise((r) => setTimeout(r, 0));
-    release();
+    const input = { address: "owner/repo", id: "github:owner/repo#pr-8" };
+    const first = host.listChangedPaths({ ...input, expectedHeadSha: "abc123" });
+    await aFilesAsked.p;
+    const second = host.listChangedPaths({ ...input, expectedHeadSha: "def456" });
+    await bPullAsked.p;
+    aFiles.go();
     await first;
+    bPull.go();
     expect(ok(await second)).toEqual(["b.ts"]);
     expect(filesCalls).toBe(2);
-    expect(pulls).toBeGreaterThan(0);
   });
 });
