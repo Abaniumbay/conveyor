@@ -386,7 +386,7 @@ describe("change checks", () => {
     w.deps.config = { repositories: { repo: { ci: { quality: { artifact: "quality-report", path: "quality-report.json" } } } } } as never;
     locators.length = 0;
     const fallback = await run("change.criterionTestsPassed", { context: ctx(), deps: w.deps });
-    expect(fallback.status).toBe("pass");
+    expect(fallback).toEqual({ status: "pass", output: { fallback: "source-link verification" } });
     expect(locators).toEqual([]);
   });
 

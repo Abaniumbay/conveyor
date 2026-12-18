@@ -25,9 +25,11 @@ function rejected(value: unknown): string {
 
 describe("quality report validation", () => {
   test("accepts version 1, keeps producer order and an omitted line", () => {
-    const result = parse({ version: 1, checks: [check(), check({ id: "a-1", title: "T", status: "pass", summary: "ok", violations: [] })] });
+    const input = { version: 1, checks: [check(), check({ id: "a-1", title: "T", status: "pass", summary: "ok", violations: [] })] };
+    const result = parse(input);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
+    expect(result.report).toEqual(input as never);
     expect(result.report.checks.map((entry) => entry.id)).toEqual(["lint", "a-1"]);
     expect("line" in result.report.checks[0]!.violations[0]!).toBe(false);
     const withLine = parse(report({ checks: [check({ violations: [violation({ line: 3 })] })] }));
@@ -68,9 +70,9 @@ describe("quality report validation", () => {
   test("rejects unknown properties at every level without echoing values", () => {
     const marker = "SECRET-MARKER";
     const cases: Array<[Json, string]> = [
-      [report({ generatedAt: marker }), "generatedAt"],
-      [report({ checks: [check({ duration: marker })] }), "checks[0]"],
-      [report({ checks: [check({ violations: [violation({ column: marker })] })] }), "checks[0].violations[0]"],
+      [report({ generatedAt: marker }), "report: unrecognized key \"generatedAt\""],
+      [report({ checks: [check({ duration: marker })] }), "checks[0]: unrecognized key \"duration\""],
+      [report({ checks: [check({ violations: [violation({ column: marker })] })] }), "checks[0].violations[0]: unrecognized key \"column\""],
     ];
     for (const [value, where] of cases) {
       const reason = rejected(value);
@@ -78,6 +80,27 @@ describe("quality report validation", () => {
       expect(reason).not.toContain(marker);
     }
     expect(rejected(report({ [`${marker} key!`]: 1 }))).not.toContain(marker);
+  });
+
+  test("never echoes an invalid check id in duplicate or violation-count reasons", () => {
+    const bad = "Bad SECRET-MARKER";
+    const duplicate = rejected(report({ checks: [check({ id: bad }), check({ id: bad })] }));
+    expect(duplicate).toContain("duplicate check id at index 1");
+    expect(duplicate).not.toContain("SECRET");
+    const many = rejected(report({ checks: [check({ id: bad, violations: Array.from({ length: QUALITY_REPORT_MAX_VIOLATIONS + 1 }, () => violation()) })] }));
+    expect(many).toContain("checks[0].violations");
+    expect(many).toContain(`more than ${QUALITY_REPORT_MAX_VIOLATIONS}`);
+    expect(many).not.toContain("SECRET");
+    const named = rejected(report({ checks: [check({ violations: Array.from({ length: QUALITY_REPORT_MAX_VIOLATIONS + 1 }, () => violation()) })] }));
+    expect(named).toContain('"lint"');
+  });
+
+  test("count limits are reported before invalid children are validated", () => {
+    const manyChecks = rejected(report({ checks: Array.from({ length: QUALITY_REPORT_MAX_CHECKS + 1 }, () => 5) }));
+    expect(manyChecks).toBe(`the report does not match version 1 (checks: must contain at most ${QUALITY_REPORT_MAX_CHECKS} checks)`);
+    const manyViolations = rejected(report({ checks: [check({ violations: Array.from({ length: QUALITY_REPORT_MAX_VIOLATIONS + 1 }, () => 5) })] }));
+    expect(manyViolations).toContain(`more than ${QUALITY_REPORT_MAX_VIOLATIONS} violations`);
+    expect(manyViolations.split(";").length).toBe(1);
   });
 
   test("rejects missing properties and wrong types with the field path", () => {

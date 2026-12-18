@@ -94,8 +94,13 @@ const CHANGE_EVENTS = ["pull_request", "pull_request_target", "push"];
 function u16(bytes: Uint8Array, offset: number): number { return bytes[offset]! | (bytes[offset + 1]! << 8); }
 function u32(bytes: Uint8Array, offset: number): number { return (bytes[offset]! | (bytes[offset + 1]! << 8) | (bytes[offset + 2]! << 16) | (bytes[offset + 3]! << 24)) >>> 0; }
 
-/** Extracts matching regular ZIP entries. Actions artifacts are ZIP files. */
+/**
+ * Extracts matching regular ZIP entries. Actions artifacts are ZIP files. With `maxBytes` (quality
+ * reads) the archive is validated strictly and a bad entry becomes an entry-level error that keeps
+ * its path, so the caller still sees every match; without it (JUnit) a bad entry fails the archive.
+ */
 function zipEntries(bytes: Uint8Array, pattern: string, maxBytes?: number): Array<{ path: string; content: string; error?: string }> {
+  const strict = maxBytes !== undefined;
   let eocd = -1;
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65_557); at -= 1) {
     if (u32(bytes, at) === 0x06054b50) { eocd = at; break; }
@@ -103,39 +108,54 @@ function zipEntries(bytes: Uint8Array, pattern: string, maxBytes?: number): Arra
   if (eocd < 0) throw new Error("artifact is not a ZIP archive");
   const glob = new Bun.Glob(pattern);
   const decoder = new TextDecoder();
-  const entries: Array<{ path: string; content: string; error?: string }> = [];
+  const matches: Array<{ path: string; compression: number; compressed: number; declared: number; local: number }> = [];
   let at = u32(bytes, eocd + 16);
   const end = at + u32(bytes, eocd + 12);
+  if (strict && end > eocd) throw new Error("artifact ZIP central directory is out of range");
+  let walked = 0;
   while (at < end) {
+    if (strict && at + 46 > end) throw new Error("artifact ZIP central directory is malformed");
     if (u32(bytes, at) !== 0x02014b50) throw new Error("artifact ZIP central directory is malformed");
-    const compression = u16(bytes, at + 10);
-    const compressed = u32(bytes, at + 20);
-    const declared = u32(bytes, at + 24);
     const nameLength = u16(bytes, at + 28);
     const extraLength = u16(bytes, at + 30);
     const commentLength = u16(bytes, at + 32);
-    const local = u32(bytes, at + 42);
     const path = decoder.decode(bytes.slice(at + 46, at + 46 + nameLength));
+    const entry = { path, compression: u16(bytes, at + 10), compressed: u32(bytes, at + 20), declared: u32(bytes, at + 24), local: u32(bytes, at + 42) };
     at += 46 + nameLength + extraLength + commentLength;
-    if (!glob.match(path)) continue;
-    const tooLarge = { path, content: "", error: `artifact entry ${path} is larger than the ${maxBytes} byte limit` };
-    if (maxBytes !== undefined && declared > maxBytes) { entries.push(tooLarge); continue; }
-    if (u32(bytes, local) !== 0x04034b50) throw new Error(`artifact entry ${path} is malformed`);
-    const localName = u16(bytes, local + 26);
-    const localExtra = u16(bytes, local + 28);
-    const data = bytes.slice(local + 30 + localName + localExtra, local + 30 + localName + localExtra + compressed);
-    if (compression !== 0 && compression !== 8) throw new Error(`artifact entry ${path} uses unsupported ZIP compression`);
-    let content: Uint8Array = data;
-    if (compression === 8) {
-      try {
-        content = maxBytes === undefined ? inflateRawSync(data) : inflateRawSync(data, { maxOutputLength: maxBytes });
-      } catch (error) {
-        if ((error as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") { entries.push(tooLarge); continue; }
-        throw error;
+    walked += 1;
+    if (glob.match(path)) matches.push(entry);
+  }
+  if (strict && (at !== end || walked !== u16(bytes, eocd + 10))) throw new Error("artifact ZIP central directory does not match its declared entries");
+  const utf8 = strict ? new TextDecoder("utf-8", { fatal: true }) : decoder;
+  const entries: Array<{ path: string; content: string; error?: string }> = [];
+  for (const { path, compression, compressed, declared, local } of matches) {
+    try {
+      const tooLarge = { path, content: "", error: `artifact entry ${path} is larger than the ${maxBytes} byte limit` };
+      if (maxBytes !== undefined && declared > maxBytes) { entries.push(tooLarge); continue; }
+      if (u32(bytes, local) !== 0x04034b50) throw new Error(`artifact entry ${path} is malformed`);
+      const localName = u16(bytes, local + 26);
+      const localExtra = u16(bytes, local + 28);
+      const data = bytes.slice(local + 30 + localName + localExtra, local + 30 + localName + localExtra + compressed);
+      if (compression !== 0 && compression !== 8) throw new Error(`artifact entry ${path} uses unsupported ZIP compression`);
+      let content: Uint8Array = data;
+      if (compression === 8) {
+        try {
+          content = maxBytes === undefined ? inflateRawSync(data) : inflateRawSync(data, { maxOutputLength: maxBytes });
+        } catch (error) {
+          if ((error as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") { entries.push(tooLarge); continue; }
+          throw error;
+        }
       }
+      if (maxBytes !== undefined && content.length > maxBytes) { entries.push(tooLarge); continue; }
+      try {
+        entries.push({ path, content: utf8.decode(content) });
+      } catch {
+        entries.push({ path, content: "", error: `artifact entry ${path} is not valid UTF-8` });
+      }
+    } catch (error) {
+      if (!strict) throw error;
+      entries.push({ path, content: "", error: `artifact entry ${path} is not readable: ${error instanceof Error ? error.message : String(error)}` });
     }
-    if (maxBytes !== undefined && content.length > maxBytes) { entries.push(tooLarge); continue; }
-    entries.push({ path, content: decoder.decode(content) });
   }
   return entries;
 }

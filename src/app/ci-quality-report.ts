@@ -38,11 +38,14 @@ const checkSchema = z.object({
   status: z.enum(["pass", "fail"]),
   summary: z.string().max(QUALITY_REPORT_MAX_SUMMARY, `must be at most ${QUALITY_REPORT_MAX_SUMMARY} characters`),
   violations: z.array(violationSchema),
-}).strict().superRefine((check, context) => {
-  if (check.violations.length > QUALITY_REPORT_MAX_VIOLATIONS) {
-    context.addIssue({ code: "custom", path: ["violations"], message: `check "${check.id}" has more than ${QUALITY_REPORT_MAX_VIOLATIONS} violations` });
-  }
-});
+}).strict();
+
+const CHECK_ID = /^[a-z0-9-]+$/;
+
+/** The id only when it is a valid one; otherwise the position, so an invalid id is never echoed. */
+function checkName(id: unknown, index: number): string {
+  return typeof id === "string" && id.length <= QUALITY_REPORT_MAX_ID && CHECK_ID.test(id) ? `"${id}"` : `at index ${index}`;
+}
 
 export const qualityReportSchema = z.object({
   version: z.literal(1),
@@ -51,8 +54,8 @@ export const qualityReportSchema = z.object({
     .max(QUALITY_REPORT_MAX_CHECKS, `must contain at most ${QUALITY_REPORT_MAX_CHECKS} checks`)
     .superRefine((checks, context) => {
       const seen = new Set<string>();
-      for (const check of checks) {
-        if (seen.has(check.id)) context.addIssue({ code: "custom", message: `duplicate check id "${check.id}"` });
+      for (const [index, check] of checks.entries()) {
+        if (seen.has(check.id)) context.addIssue({ code: "custom", message: `duplicate check id ${checkName(check.id, index)}` });
         seen.add(check.id);
       }
     }),
@@ -66,11 +69,27 @@ function pathText(path: ReadonlyArray<PropertyKey>): string {
   return path.reduce<string>((text, part) => typeof part === "number" ? `${text}[${part}]` : text === "" ? String(part) : `${text}.${String(part)}`, "") || "report";
 }
 
+/** Count limits are checked before any child is validated, so an oversized array costs one issue. */
+function countLimitReason(value: object): string | undefined {
+  const checks = (value as { checks?: unknown }).checks;
+  if (!Array.isArray(checks)) return undefined;
+  if (checks.length > QUALITY_REPORT_MAX_CHECKS) return `checks: must contain at most ${QUALITY_REPORT_MAX_CHECKS} checks`;
+  for (const [index, check] of checks.entries()) {
+    const violations = check !== null && typeof check === "object" ? (check as { violations?: unknown }).violations : undefined;
+    if (Array.isArray(violations) && violations.length > QUALITY_REPORT_MAX_VIOLATIONS) {
+      return `checks[${index}].violations: check ${checkName((check as { id?: unknown }).id, index)} has more than ${QUALITY_REPORT_MAX_VIOLATIONS} violations`;
+    }
+  }
+  return undefined;
+}
+
 /** Validates decoded report text. The reason names the failing field and rule, never report content. */
 export function parseQualityReport(text: string): QualityReportParse {
   let value: unknown;
   try { value = JSON.parse(text); } catch { return { ok: false, reason: "the report is not valid JSON" }; }
   if (value === null || typeof value !== "object" || Array.isArray(value)) return { ok: false, reason: "the report is not a JSON object" };
+  const oversized = countLimitReason(value);
+  if (oversized) return { ok: false, reason: `the report does not match version 1 (${oversized})` };
   const result = qualityReportSchema.safeParse(value);
   if (result.success) return { ok: true, report: result.data };
   const reasons = result.error.issues.slice(0, 5).map((issue) => {

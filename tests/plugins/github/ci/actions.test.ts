@@ -411,13 +411,13 @@ describe("GitHub Actions quality report evidence", () => {
 
   test("an unusable reason never echoes the document", async () => {
     const marker = "SECRET-MARKER-123";
-    const documents = [
-      JSON.stringify({ version: 1, checks: [], extra: marker }),
-      JSON.stringify({ version: 1, checks: [{ id: "lint", title: marker, status: "x", summary: "", violations: [] }] }),
-      JSON.stringify({ version: marker, checks: [] }),
-      `${marker} not json`,
+    const documents: Array<[string, string]> = [
+      [JSON.stringify({ version: 1, checks: [], extra: marker }), 'unrecognized key "extra"'],
+      [JSON.stringify({ version: 1, checks: [{ id: "lint", title: marker, status: "x", summary: "", violations: [] }] }), "checks[0].status"],
+      [JSON.stringify({ version: marker, checks: [] }), "version"],
+      [`${marker} not json`, "the report is not valid JSON"],
     ];
-    for (const document of documents) {
+    for (const [document, rule] of documents) {
       const transport = new FakeTransport();
       completed(transport);
       transport.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }];
@@ -427,6 +427,7 @@ describe("GitHub Actions quality report evidence", () => {
       if (evidence.kind === "unusable") {
         expect(evidence.reason).not.toContain("SECRET");
         expect(evidence.reason).toContain("quality-report.json");
+        expect(evidence.reason).toContain(rule);
       }
     }
   });
@@ -465,12 +466,18 @@ describe("GitHub Actions quality report evidence", () => {
     const stored = await read(storedZip("quality-report.json", over)).evidence;
     expect(stored.kind).toBe("unusable");
     const storedReason = stored.kind === "unusable" ? stored.reason : "";
-    expect(storedReason).toContain(String(QUALITY_REPORT_MAX_BYTES));
+    expect(storedReason).toContain(`artifact entry quality-report.json is larger than the ${QUALITY_REPORT_MAX_BYTES} byte limit`);
     expect(storedReason).not.toContain("SECRET");
+    const oneOver = validReport + " ".repeat(QUALITY_REPORT_MAX_BYTES + 1 - encoder.encode(validReport).length);
+    expect((await read(storedZip("quality-report.json", oneOver)).evidence)).toMatchObject({ kind: "unusable", reason: expect.stringContaining(`artifact entry quality-report.json is larger than the ${QUALITY_REPORT_MAX_BYTES} byte limit`) });
     // multi-byte: fewer characters than the limit, more bytes
     const multibyte = "é".repeat(QUALITY_REPORT_MAX_BYTES / 2 + 1);
     expect(multibyte.length).toBeLessThan(QUALITY_REPORT_MAX_BYTES);
-    expect((await read(storedZip("quality-report.json", multibyte)).evidence).kind).toBe("unusable");
+    expect((await read(storedZip("quality-report.json", multibyte)).evidence)).toMatchObject({ kind: "unusable", reason: expect.stringContaining("byte limit") });
+    const multibyteValid = validReport.replace('"bad"', `"${"é".repeat(QUALITY_REPORT_MAX_BYTES / 2)}"`);
+    expect(multibyteValid.length).toBeLessThan(QUALITY_REPORT_MAX_BYTES);
+    expect(encoder.encode(multibyteValid).length).toBeGreaterThan(QUALITY_REPORT_MAX_BYTES);
+    expect((await read(storedZip("quality-report.json", multibyteValid)).evidence)).toMatchObject({ kind: "unusable", reason: expect.stringContaining("byte limit") });
     // zip bomb: tiny compressed, huge inflated
     const bomb = deflatedZip("quality-report.json", new Uint8Array(QUALITY_REPORT_MAX_BYTES * 100).fill(97));
     const started = performance.now();
@@ -487,4 +494,100 @@ describe("GitHub Actions quality report evidence", () => {
       expect(await provider(transport).reports(change, "commit-1", [hasLog("101")], junit)).toEqual([{ runId: "1", artifactId: "11", path: "reports/results.xml", content: xml }]);
     }
   });
+
+  test("the inflate cap, not only the declared size, stops a stream with an in-range declared length", async () => {
+    const content = new Uint8Array(QUALITY_REPORT_MAX_BYTES * 100).fill(97);
+    const limit = `artifact entry quality-report.json is larger than the ${QUALITY_REPORT_MAX_BYTES} byte limit`;
+    const lying = buildZip([{ path: "quality-report.json", data: deflateRawSync(content), method: 8, declared: 1_000 }]);
+    const honest = buildZip([{ path: "quality-report.json", data: deflateRawSync(content), method: 8, declared: content.length }]);
+    const run = (archive: Uint8Array, artifact: string, path: string, maxBytes?: number) => {
+      const transport = new FakeTransport();
+      completed(transport);
+      transport.artifacts[1] = [{ id: 11, name: artifact, expired: false }];
+      transport.archives[11] = archive;
+      return provider(transport).reports(change, "commit-1", [hasLog("101")], { artifact, path }, maxBytes === undefined ? {} : { maxBytes });
+    };
+    expect(await run(lying, "quality-report", "quality-report.json", QUALITY_REPORT_MAX_BYTES)).toEqual([{ runId: "1", artifactId: "11", path: "quality-report.json", content: "", error: limit }]);
+    expect(await run(honest, "quality-report", "quality-report.json", QUALITY_REPORT_MAX_BYTES)).toEqual([{ runId: "1", artifactId: "11", path: "quality-report.json", content: "", error: limit }]);
+    for (const archive of [lying, honest]) {
+      const unlimited = await run(archive, "junit", "quality-report.json");
+      expect(unlimited).toHaveLength(1);
+      expect(unlimited[0]!.content.length).toBe(content.length);
+      expect(unlimited[0]!.error).toBeUndefined();
+    }
+  });
+
+  test("a quality archive keeps every match when one entry is unreadable, and names the failing entry", async () => {
+    const archive = buildZip([
+      { path: "a.json", data: encoder.encode(validReport) },
+      { path: "b.json", data: encoder.encode("{}"), badLocal: true },
+    ]);
+    const read = (path: string) => {
+      const transport = new FakeTransport();
+      completed(transport);
+      transport.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }];
+      transport.archives[11] = archive;
+      return readQualityEvidence(provider(transport), change, "commit-1", [hasLog("101")], { artifact: "quality-report", path });
+    };
+    expect(await read("*.json")).toEqual({ kind: "multiple", count: 2, paths: ["a.json", "b.json"] });
+    expect(await read("b.json")).toMatchObject({ kind: "unusable", reason: expect.stringContaining('path "b.json"') });
+    expect(await read("b.json")).toMatchObject({ reason: expect.stringContaining("artifact entry b.json is not readable") });
+  });
+
+  test("a directory that does not match its declared entries is unusable, a genuinely empty ZIP is none", async () => {
+    const read = (archive: Uint8Array) => {
+      const transport = new FakeTransport();
+      completed(transport);
+      transport.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }];
+      transport.archives[11] = archive;
+      return readQualityEvidence(provider(transport), change, "commit-1", [hasLog("101")], quality);
+    };
+    const zip = storedZip("quality-report.json", validReport);
+    const eocd = zip.length - 22;
+    const emptyDirectory = zip.slice();
+    new DataView(emptyDirectory.buffer).setUint32(eocd + 12, 0, true); // zero-length directory that still declares one entry
+    expect(await read(emptyDirectory)).toMatchObject({ kind: "unusable", reason: expect.stringContaining("does not match its declared entries") });
+    const outOfRange = zip.slice();
+    new DataView(outOfRange.buffer).setUint32(eocd + 12, 100_000, true);
+    expect(await read(outOfRange)).toMatchObject({ kind: "unusable", reason: expect.stringContaining("out of range") });
+    expect(await read(buildZip([]))).toEqual({ kind: "none" });
+  });
+
+  test("malformed UTF-8 in a quality payload is unusable while JUnit decoding keeps its replacement behaviour", async () => {
+    const prefix = encoder.encode('{"version":1,"checks":[{"id":"lint","title":"');
+    const suffix = encoder.encode('","status":"pass","summary":"ok","violations":[]}]}');
+    const transport = new FakeTransport();
+    completed(transport);
+    transport.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }];
+    transport.archives[11] = buildZip([{ path: "quality-report.json", data: new Uint8Array([...prefix, 0xff, ...suffix]) }]);
+    expect(await readQualityEvidence(provider(transport), change, "commit-1", [hasLog("101")], quality)).toMatchObject({ kind: "unusable", reason: expect.stringContaining("artifact entry quality-report.json is not valid UTF-8") });
+    const junit = await provider(transport).reports(change, "commit-1", [hasLog("101")], quality);
+    expect(junit[0]!.content).toContain("\uFFFD");
+    expect(junit[0]!.error).toBeUndefined();
+  });
 });
+
+interface ZipSpec { path: string; data: Uint8Array; method?: 0 | 8; declared?: number; badLocal?: boolean }
+
+/** A ZIP of the given entries; `declared` lies about the uncompressed size and `badLocal` corrupts the local header. */
+function buildZip(entries: ZipSpec[]): Uint8Array {
+  const bytes: number[] = [];
+  const u16 = (value: number) => bytes.push(value & 0xff, value >>> 8 & 0xff);
+  const u32 = (value: number) => bytes.push(value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff);
+  const locals: number[] = [];
+  for (const entry of entries) {
+    const name = encoder.encode(entry.path);
+    locals.push(bytes.length);
+    u32(entry.badLocal ? 0 : 0x04034b50); u16(20); u16(0); u16(entry.method ?? 0); u16(0); u16(0); u32(0); u32(entry.data.length); u32(entry.declared ?? entry.data.length); u16(name.length); u16(0);
+    for (const part of [name, entry.data]) for (const byte of part) bytes.push(byte);
+  }
+  const centralStart = bytes.length;
+  entries.forEach((entry, index) => {
+    const name = encoder.encode(entry.path);
+    u32(0x02014b50); u16(20); u16(20); u16(0); u16(entry.method ?? 0); u16(0); u16(0); u32(0); u32(entry.data.length); u32(entry.declared ?? entry.data.length); u16(name.length); u16(0); u16(0); u16(0); u16(0); u32(0); u32(locals[index]!);
+    bytes.push(...name);
+  });
+  const centralSize = bytes.length - centralStart;
+  u32(0x06054b50); u16(0); u16(0); u16(entries.length); u16(entries.length); u32(centralSize); u32(centralStart); u16(0);
+  return new Uint8Array(bytes);
+}
