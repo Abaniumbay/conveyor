@@ -110,6 +110,12 @@ export interface CodeHost {
   getChange(input: { address: string; id: string }): Promise<ChangeRequest>;
   /** Reads a repository file at an immutable change head; null means that path does not exist. */
   readFileAtRevision(input: { address: string; path: string; headSha: string }): Promise<string | null>;
+  /**
+   * Lists every repository-relative path changed at `expectedHeadSha`, including the former path of
+   * deletions and both sides of renames (deduplicated). An empty inventory is a complete success.
+   * Anything else (head moved, incomplete listing, failed read) is `available: false` and carries no paths.
+   */
+  listChangedPaths(input: { address: string; id: string; expectedHeadSha: string }): Promise<ChangedPathsResult>;
   /** Returns a stable source URL for a repository file, optionally pinned to a line, at an immutable change head. */
   sourceFileUrl(input: { address: string; path: string; headSha: string; line?: number }): string;
   mergeChange(input: {
@@ -184,3 +190,7 @@ export interface CodeHost {
 
 /** How an agent closed a finding: the problem is fixed, or the finding is invalid (wrong, not applicable or already satisfied). */
 export type FindingVerdict = "fixed" | "invalid";
+
+export type ChangedPathsResult =
+  | { available: true; paths: string[] }
+  | { available: false; reason: "head-moved" | "incomplete" | "failed" };

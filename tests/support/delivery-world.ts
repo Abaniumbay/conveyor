@@ -109,6 +109,7 @@ function fakeHost(options: { afterChecklistUpdate?: () => void } = {}): FakeHost
     async ensureChange() { host.ensures += 1; return change(); },
     async getChange() { return change(); },
     async readFileAtRevision() { return "feature\n"; },
+    async listChangedPaths() { return { available: true, paths: [] }; },
     sourceFileUrl(input) { return `https://example.com/${input.headSha}/${input.path}#L${input.line}`; },
     async mergeChange(input) {
       host.merges.push({ id: input.id, ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}) });

@@ -45,6 +45,7 @@ function hostFake(state: {
     async ensureChange(input) { calls.push(["ensure", input]); return state.change ?? request(); },
     async getChange(input) { calls.push(["get", input]); return { ...(state.change ?? request()), body }; },
     async readFileAtRevision(input) { return state.files?.[input.path] ?? null; },
+    async listChangedPaths() { return { available: true, paths: [] }; },
     sourceFileUrl(input) { return `https://example.com/${input.headSha}/${input.path}#L${input.line}`; },
     async setChangeChecklist(input) {
       calls.push(["checklist", input]);

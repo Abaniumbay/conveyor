@@ -202,6 +202,15 @@ interface GitHubComment {
   body: string | null;
 }
 
+interface GitHubPullFile {
+  filename: string;
+  previous_filename?: string;
+  status?: string;
+  contents_url?: string;
+}
+
+const FILE_STATUSES: ReadonlySet<string> = new Set(["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]);
+
 interface GitHubPullRequest {
   number: number;
   html_url: string;
@@ -210,10 +219,15 @@ interface GitHubPullRequest {
   merged_at?: string | null;
   body?: string | null;
   merge_commit_sha?: string | null;
+  changed_files?: number;
+  additions?: number;
+  deletions?: number;
+  commits?: number;
+  updated_at?: string;
   draft?: boolean;
   mergeable_state?: string;
   head?: { ref: string; sha: string };
-  base?: { ref: string };
+  base?: { ref: string; sha?: string };
 }
 
 export interface GitHubCheckRun {
@@ -1335,10 +1349,7 @@ export class GitHubAdapter implements ItemSourceClient {
     mergedAt: string | null;
     body?: string;
   }> {
-    const pullRequest = await this.transport.request<GitHubPullRequest>({
-      method: "GET",
-      path: `repos/${address}/pulls/${pullRequestNumber}`,
-    });
+    const pullRequest = await this.readPullRequest(address, pullRequestNumber);
     if (!pullRequest.head?.sha) {
       throw new Error(`GitHub pull request #${pullRequestNumber} has no head commit`);
     }
@@ -1377,14 +1388,98 @@ export class GitHubAdapter implements ItemSourceClient {
     if (updated !== body) await this.transport.request<GitHubPullRequest>({ method: "PATCH", path, body: { body: updated } });
   }
 
+  /**
+   * Reads every changed path of a pull request at `expectedHeadSha`. The head is read before and
+   * after the file listing, bypassing the read cache, so a head that moved mid-read is reported.
+   * GitHub lists at most 3000 files; the pull's `changed_files` count proves completeness.
+   */
+  async listChangedPaths(
+    address: string,
+    pullRequestNumber: number,
+    expectedHeadSha: string,
+  ): Promise<{ available: true; paths: string[] } | { available: false; reason: "head-moved" | "incomplete" | "failed" }> {
+    const pullPath = `repos/${address}/pulls/${pullRequestNumber}`;
+    const unavailable = (reason: "head-moved" | "incomplete" | "failed") => ({ available: false, reason }) as const;
+    const readFresh = async () => {
+      this.forgetChange(address, pullRequestNumber);
+      return this.readPullRequest(address, pullRequestNumber);
+    };
+    const identified = (
+      pull: GitHubPullRequest | null | undefined,
+    ): pull is GitHubPullRequest & { head: { ref: string; sha: string }; base: { ref: string; sha: string } } =>
+      !!pull && typeof pull.head?.sha === "string" && pull.head.sha !== "" && typeof pull.base?.sha === "string" && pull.base.sha !== "";
+    // A path is canonical when it is relative with no empty, "." or ".." component.
+    const valid = (name: unknown): name is string =>
+      typeof name === "string" && name !== "" && !name.includes("\0") && name.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+    try {
+      const before = await readFresh();
+      if (!identified(before)) return unavailable("incomplete");
+      if (before.head.sha !== expectedHeadSha) return unavailable("head-moved");
+      // Drop anything an overlapping read cached, immediately before requesting the files.
+      this.forgetChange(address, pullRequestNumber);
+      const pages = await this.transport.request<unknown>({
+        method: "GET",
+        path: `${pullPath}/files?per_page=100`,
+        paginate: true,
+      });
+      const after = await readFresh();
+      if (!identified(after)) return unavailable("incomplete");
+      // A head that moved and came back still changes the pull's update time.
+      if (
+        after.head.sha !== expectedHeadSha ||
+        after.base.sha !== before.base.sha ||
+        after.updated_at !== before.updated_at ||
+        after.additions !== before.additions ||
+        after.deletions !== before.deletions ||
+        after.commits !== before.commits
+      ) {
+        return unavailable("head-moved");
+      }
+      const count = before.changed_files;
+      if (typeof count !== "number" || count > 3000 || after.changed_files !== count || !Array.isArray(pages)) {
+        return unavailable("incomplete");
+      }
+      // The transport already flattens pages; validate the rows exactly as received.
+      const files = pages as unknown[];
+      if (files.length !== count) return unavailable("incomplete");
+      const primary = new Set<string>();
+      const paths = new Set<string>();
+      for (const entry of files) {
+        const file = entry as GitHubPullFile | null;
+        if (!file || Array.isArray(file) || typeof file !== "object" || !FILE_STATUSES.has(file.status as string) || !valid(file.filename) || primary.has(file.filename)) {
+          return unavailable("incomplete");
+        }
+        // GitHub names the commit a row was listed for in its contents link; a row without one cannot be
+        // bound to the head. A removed file's link may name the base commit that still holds it.
+        const ref = typeof file.contents_url === "string" ? /[?&]ref=([^&#]*)/.exec(file.contents_url)?.[1] : undefined;
+        if (ref === undefined) return unavailable("incomplete");
+        if (ref !== expectedHeadSha && !(file.status === "removed" && ref === before.base.sha)) return unavailable("head-moved");
+        primary.add(file.filename);
+        paths.add(file.filename);
+        if (file.status === "renamed" && !valid(file.previous_filename)) return unavailable("incomplete");
+        if (file.previous_filename !== undefined) {
+          if (!valid(file.previous_filename)) return unavailable("incomplete");
+          paths.add(file.previous_filename);
+        }
+      }
+      return { available: true, paths: [...paths] };
+    } catch {
+      return unavailable("failed");
+    }
+  }
+
+  private readPullRequest(address: string, pullRequestNumber: number): Promise<GitHubPullRequest> {
+    return this.transport.request<GitHubPullRequest>({
+      method: "GET",
+      path: `repos/${address}/pulls/${pullRequestNumber}`,
+    });
+  }
+
   async getPullRequestHead(
     address: string,
     pullRequestNumber: number,
   ): Promise<{ sha: string }> {
-    const pullRequest = await this.transport.request<GitHubPullRequest>({
-      method: "GET",
-      path: `repos/${address}/pulls/${pullRequestNumber}`,
-    });
+    const pullRequest = await this.readPullRequest(address, pullRequestNumber);
     if (!pullRequest.head?.sha) {
       throw new Error(`GitHub pull request #${pullRequestNumber} has no head commit`);
     }

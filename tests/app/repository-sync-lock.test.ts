@@ -112,7 +112,7 @@ repositories:
   };
   const unexpected = async () => { throw new Error("not expected"); };
   const codeHost: CodeHost = {
-    pushBranch: unexpected, ensureChange: unexpected, getChange: unexpected, readFileAtRevision: unexpected,
+    pushBranch: unexpected, ensureChange: unexpected, getChange: unexpected, readFileAtRevision: unexpected, listChangedPaths: unexpected,
     sourceFileUrl() { return "https://example.com/change"; },
     mergeChange: unexpected, setChangeChecklist: unexpected, setChangeDescription: unexpected,
     async getChangeDelivery(input) {
