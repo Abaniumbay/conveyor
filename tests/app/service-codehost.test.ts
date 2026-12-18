@@ -166,6 +166,7 @@ describe("CodeHost service integration", () => {
       },
       async getChange() { throw new Error("not expected"); },
       async readFileAtRevision() { throw new Error("not expected"); },
+      async listChangedPaths() { throw new Error("not expected"); },
       sourceFileUrl() { throw new Error("not expected"); },
       async mergeChange() { throw new Error("not expected"); },
       async setChangeChecklist() { throw new Error("not expected"); },

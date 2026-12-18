@@ -6,6 +6,7 @@ import type {
   ChangeRequest,
   CodeHost,
   FindingVerdict,
+  ChangedPathsResult,
   MergeChangeResult,
   MergeRefusal,
   ReviewArtifact,
@@ -233,6 +234,10 @@ export class GitHubCodeHost implements CodeHost {
       mergedAt: pull.mergedAt,
       body: pull.body ?? "",
     };
+  }
+
+  async listChangedPaths(input: { address: string; id: string; expectedHeadSha: string }): Promise<ChangedPathsResult> {
+    return this.github.listChangedPaths(input.address, reference(input.address, input.id), input.expectedHeadSha);
   }
 
   async mergeChange(input: {
