@@ -509,7 +509,29 @@ describeSandbox("script launch: no MCP route, credential relay or control plane"
       const proxy = new URL(seen.env[name]);
       expect([name, proxy.username, proxy.password]).toEqual([name, "", ""]);
     }
-    expect([seen.env.NO_PROXY, seen.env.no_proxy]).toEqual(["", ""]);
+    for (const value of [seen.env.NO_PROXY, seen.env.no_proxy]) expect(value.split(",").sort()).toEqual(["127.0.0.1", "::1", "localhost"]);
+    expect(offline.dialed).toEqual([]);
+  });
+
+  test("AC-5.1/AC-6.1: a proxy-aware client reaches a loopback server the script started, and a non-allowed host is still refused", async () => {
+    const { offline, egress } = await allowing(["api.example.com"]);
+    const started = await launch(egress, `
+      (async () => {
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("loopback-ok") });
+        const get = async (url) => { try { const r = await fetch(url, { signal: AbortSignal.timeout(5000) }); return { status: r.status, body: await r.text() }; } catch { return { error: true }; } };
+        const loopback = await get("http://127.0.0.1:" + server.port + "/");
+        const name = await get("http://localhost:" + server.port + "/");
+        const other = await get("http://other.example.com/");
+        const otherTls = await get("https://other.example.com/");
+        console.log(JSON.stringify({ loopback, name, other, otherTls }));
+        process.exit(0);
+      })();`);
+    const result = await run(started);
+    expect(result.code).toBe(0);
+    const seen = JSON.parse(result.stdout);
+    expect(seen.loopback).toEqual({ status: 200, body: "loopback-ok" });
+    expect(seen.name).toEqual({ status: 200, body: "loopback-ok" });
+    for (const refused of [seen.other, seen.otherTls]) expect(refused.error === true || refused.status === 403).toBe(true);
     expect(offline.dialed).toEqual([]);
   });
 });

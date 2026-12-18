@@ -86,7 +86,8 @@ describeSandbox("runCodex with agent egress", () => {
     const set = args.find((arg) => arg.startsWith("shell_environment_policy.set="))!;
     expect(set).toMatch(/HTTPS_PROXY="http:\/\/127\.0\.0\.1:\d+"/);
     expect(set).not.toContain("conveyor:");
-    expect(set).toContain('NO_PROXY=""');
+    const noProxy = /NO_PROXY="([^"]*)"/.exec(set)?.[1] ?? "";
+    expect(noProxy.split(",").sort()).toEqual(["127.0.0.1", "::1", "localhost"]);
     const exclude = args.find((arg) => arg.startsWith("shell_environment_policy.exclude=") && arg.includes("HTTPS_PROXY"))!;
     for (const name of ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "npm_config_https_proxy", "NO_PROXY"]) {
       expect(exclude).toContain(`"${name}"`);

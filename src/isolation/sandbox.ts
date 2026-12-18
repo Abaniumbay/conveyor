@@ -418,8 +418,11 @@ function findOnPath(command: string, pathValue: string | undefined): string | un
 }
 
 
-function proxyEnvironment(proxy: string, loopbackService: boolean): Record<string, string> {
-  const noProxy = loopbackService ? "127.0.0.1" : "";
+/** Loopback never goes through the egress proxy: it stays inside the run's network namespace. */
+const LOOPBACK_NO_PROXY = "127.0.0.1,localhost,::1";
+
+function proxyEnvironment(proxy: string): Record<string, string> {
+  const noProxy = LOOPBACK_NO_PROXY;
   return {
     HTTPS_PROXY: proxy, HTTP_PROXY: proxy, ALL_PROXY: proxy,
     https_proxy: proxy, http_proxy: proxy, all_proxy: proxy,
@@ -501,7 +504,6 @@ function isolationMounts(runTmp: string | undefined, allowedSockets?: readonly s
 export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
   const servicePorts = options.localServices?.map((service) => service.port) ?? [];
   const taken = new Set<number>([...servicePorts, ...(options.mcp ? [options.mcp.port] : []), ...(options.relay ? [options.relay.port] : [])]);
-  const loopbackService = Boolean(options.mcp || options.relay || options.localServices?.length);
   const freePort = (preferred: number): number => {
     let port = preferred;
     while (taken.has(port)) port += 2;
@@ -510,7 +512,7 @@ export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
   };
   const dataPort = freePort(3128);
   const forwards = [{ port: dataPort, socket: options.dataProxySocket }];
-  const dataEnv = proxyEnvironment(`http://127.0.0.1:${dataPort}`, loopbackService);
+  const dataEnv = proxyEnvironment(`http://127.0.0.1:${dataPort}`);
   let commandEnv = dataEnv;
   if (options.controlProxySocket) {
     if (!options.controlToken) throw new Error("a control-plane proxy requires a token");
@@ -519,7 +521,7 @@ export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
     const credentials = `conveyor:${encodeURIComponent(options.controlToken)}`;
     const control = `http://${credentials}@127.0.0.1:${controlPort}`;
     commandEnv = {
-      ...proxyEnvironment(control, loopbackService),
+      ...proxyEnvironment(control),
       HTTP_PROXY: "", http_proxy: "", ALL_PROXY: "", all_proxy: "",
       npm_config_proxy: "", npm_config_https_proxy: "",
     };

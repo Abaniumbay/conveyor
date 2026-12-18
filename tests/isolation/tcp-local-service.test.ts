@@ -73,3 +73,43 @@ describeSandbox("declared loopback TCP local services (bwrap --unshare-net)", ()
     expect(await probe(network, undeclared.port)).toBe("denied");
   });
 });
+
+describeSandbox("agent run network without localServices (bwrap --unshare-net)", () => {
+  test("AC-4.1/AC-6.1: a proxy-aware client reaches a server started on loopback; other hosts stay refused", async () => {
+    const directory = await shortTemporaryDirectory("conveyor-loop-", { socketPath: "service-45433.sock", visibleInSandbox: true });
+    const dialed: Array<[string, number]> = [];
+    const network = await startRunNetwork({
+      directory: path.join(directory, "net"),
+      policy: {
+        httpsHosts: ["registry.fake.test"],
+        controlPlaneHosts: [],
+        resolve: async () => ["203.0.113.1"],
+        dial: (address, port) => { dialed.push([address, port]); return net.connect(1, "127.0.0.1"); },
+      },
+    });
+    try {
+      const script = `
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("loopback-ok") });
+        const get = async (url) => { try { const r = await fetch(url, { signal: AbortSignal.timeout(5000) }); return { status: r.status, body: await r.text() }; } catch { return { error: true }; } };
+        const loopback = await get("http://127.0.0.1:" + server.port + "/");
+        const name = await get("http://localhost:" + server.port + "/");
+        const other = await get("http://other.example.com/");
+        console.log(JSON.stringify({ loopback, name, other }));
+        process.exit(0);`;
+      for (const useDataEnv of [true, false]) {
+        const sandboxed = network.wrap({ PATH: process.env.PATH ?? "" }, () => [process.execPath, "-e", script]);
+        const child = Bun.spawn(sandboxed.argv, { env: useDataEnv ? { ...sandboxed.env, ...sandboxed.dataEnv } : sandboxed.env, stdout: "pipe", stderr: "pipe" });
+        const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        expect([code, err]).toEqual([0, ""]);
+        const seen = JSON.parse(out);
+        expect(seen.loopback).toEqual({ status: 200, body: "loopback-ok" });
+        expect(seen.name).toEqual({ status: 200, body: "loopback-ok" });
+        expect(seen.other.error === true || seen.other.status === 403).toBe(true);
+      }
+      expect(dialed).toEqual([]);
+    } finally {
+      await network.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
