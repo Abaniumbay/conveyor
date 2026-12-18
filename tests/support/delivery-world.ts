@@ -174,6 +174,8 @@ export async function deliveryWorld(options: {
   onGithubCall?: (method: string) => void | Promise<void>;
   /** Every agent invocation fails with this error before doing any work, as a crashed runner does. */
   agentFailure?: Error;
+  /** The summary every agent run reports, in place of "<stage> done". */
+  agentSummary?: string;
   /** Extra `settings` entries of the configuration, such as `history` or `retries`. */
   settings?: Record<string, unknown>;
   /** The service's pull request event listener. */
@@ -406,7 +408,7 @@ export async function deliveryWorld(options: {
           }
         }
       }
-      return envelope(`${stage} done`);
+      return envelope(options.agentSummary ?? `${stage} done`);
     },
   };
 
