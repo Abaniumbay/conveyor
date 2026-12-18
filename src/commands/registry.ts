@@ -30,7 +30,7 @@ export const COMMANDS = {
 
   // Questions, gates and review
   "question.answer": define("superuser", "Answer an open question.", z.object({ questionId: id, answer: z.string().min(1).max(4_000) }).strict()),
-  "gate.approve": define("superuser", "Approve the configured entry or exit gate, or board approval, the item is waiting on.", z.object({ issueId: id, stageId: id, gateId: id.nullable() }).strict()),
+  "gate.approve": define("superuser", "Approve the configured entry or exit gate, or board approval, the item is waiting on. A gate that waits on a change head (protected paths) accepts the head the approval was given for and refuses it when the gate waits on another.", z.object({ issueId: id, stageId: id, gateId: id.nullable(), headSha: z.string().regex(/^[0-9a-f]{7,64}$/).optional() }).strict()),
   "gate.setItemApproval": define("superuser", "Require or remove a final board approval for one item stage.", z.object({ issueId: id, stageId: id, required: z.boolean() }).strict()),
   "finding.dismiss": define("superuser", "Dismiss an open review finding with a reason.", z.object({ issueId: id, findingId: id, reason: z.string().trim().min(1).max(2_000) }).strict()),
   "finding.reclassify": define("superuser", "Change the type of a stored review finding; the same type again changes nothing.", z.object({ issueId: id, findingId: id, type: z.enum(FINDING_TYPES) }).strict()),

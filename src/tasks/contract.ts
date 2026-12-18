@@ -17,7 +17,7 @@ export type Route = { retry: true } | { return: string } | { stop: string };
 
 export type TaskResult =
   | { status: "pass"; output?: unknown }
-  | { status: "pending"; message: string; after?: number; waitFor?: WaitFor }
+  | { status: "pending"; message: string; after?: number; waitFor?: WaitFor; approval?: { headSha: string } }
   | { status: "fail"; message: string; details?: unknown; route?: Route };
 
 export function pass(output?: unknown): TaskResult {
@@ -27,11 +27,13 @@ export function pass(output?: unknown): TaskResult {
 /**
  * Not yet. `after` is when to look again; `waitFor` names the events that should make the task look
  * sooner (a commit's CI, a pull request, an issue), with a fallback deadline from configuration.
+ * `approval` makes a gate wait for a person's receipt for that change head instead of polling.
  */
-export function pending(message: string, options: { after?: number; waitFor?: WaitFor } = {}): TaskResult {
+export function pending(message: string, options: { after?: number; waitFor?: WaitFor; approval?: { headSha: string } } = {}): TaskResult {
   return {
     status: "pending",
     message,
+    ...(options.approval !== undefined ? { approval: options.approval } : {}),
     ...(options.after !== undefined ? { after: options.after } : {}),
     ...(options.waitFor !== undefined && options.waitFor.topics.length > 0 ? { waitFor: options.waitFor } : {}),
   };
@@ -228,6 +230,10 @@ function validateResult(task: string, result: unknown): TaskResult {
   if (r.status === "pending") {
     if (typeof r.message !== "string") throw bad("pending needs a message");
     if (r.after !== undefined && typeof r.after !== "number") throw bad("pending.after must be a number");
+    const approval = r.approval as { headSha?: unknown } | undefined;
+    if (approval !== undefined && (typeof approval !== "object" || approval === null || typeof approval.headSha !== "string" || approval.headSha === "")) {
+      throw bad("pending.approval must be { headSha }");
+    }
     return result as TaskResult;
   }
   if (r.status === "fail") {

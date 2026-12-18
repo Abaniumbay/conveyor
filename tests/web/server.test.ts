@@ -710,6 +710,29 @@ describe("createWebHandler", () => {
     expect(calls.manualApprovals[1]?.slice(0, 3)).toEqual(["issue-1", "implementation", null]);
   });
 
+  test("forwards the head the approval form was shown for, and rejects a malformed or over-long head", async () => {
+    const { handler, auth, calls } = setup({ maxBodyBytes: 1024 });
+    const { cookie } = await login(handler);
+    const csrf = auth.getSession(cookie)!.csrfToken;
+    const post = (fields: Record<string, string>) => handler(new Request("http://localhost/manual-gates/approve", {
+      method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...fields }),
+    }));
+    const head = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const form = { issueId: "issue-1", stageId: "review", gateId: "protectedPaths" };
+
+    expect((await post({ ...form, headSha: head })).status).toBe(303);
+    expect(calls.manualApprovals[0]?.slice(0, 3)).toEqual(["issue-1", "review", "protectedPaths"]);
+    expect(calls.manualApprovals[0]?.[4]).toBe(head);
+
+    expect((await post(form)).status).toBe(303);
+    expect(calls.manualApprovals[1]?.[4]).toBeUndefined();
+
+    for (const headSha of ["not a head", "A1B2C3D4E5F6", "abc", "a".repeat(65), ""]) {
+      expect((await post({ ...form, headSha })).status).toBe(400);
+    }
+    expect(calls.manualApprovals).toHaveLength(2);
+  });
+
   test("returns actionable validation errors for blank or rejected question answers", async () => {
     const { handler, auth, calls } = setup({ answerQuestion: async () => { throw new Error("Choose one of the available answers."); } });
     const { cookie } = await login(handler);

@@ -286,7 +286,8 @@ function compileTask(
     const parsed = definition.config.safeParse(withValue);
     if (!parsed.success) {
       const detail = parsed.error.issues.map((issue) => `${issue.path.join(".") || "with"}: ${issue.message}`).join("; ");
-      errors.push(`${path}: invalid with for ${definition.name}: ${detail}`);
+      const origin = override?.with === undefined ? "" : ` (repositories.${input.repositoryId}.overrides.stages.${stage.id}.${list}.${entry.id}.with)`;
+      errors.push(`${path}: invalid with for ${definition.name}${origin}: ${detail}`);
     } else if (definition.name === DEPENDENCIES_TASK) {
       const { after } = parsed.data as { after?: string };
       if (after !== undefined && !stageIds.includes(after)) errors.push(`${path}: after names unknown stage "${after}"`);

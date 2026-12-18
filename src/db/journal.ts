@@ -451,6 +451,15 @@ export class ExecutionStore {
     return row ? toRecord(row) : null;
   }
 
+  /** The change head a gate task is parked on awaiting a person's approval, or null when it is not parked on one. */
+  approvalHead(fields: IdempotencyFields): string | null {
+    const row = this.#db.query("SELECT state, result_json FROM task_executions WHERE idempotency_key = ?")
+      .get(this.idempotencyKey(fields)) as { state: string; result_json: string | null } | null;
+    if (!row || row.state !== "pending" || row.result_json === null) return null;
+    const headSha = (JSON.parse(row.result_json) as { approval?: { headSha?: unknown } }).approval?.headSha;
+    return typeof headSha === "string" ? headSha : null;
+  }
+
   #execution(id: string): TaskExecutionRecord {
     const record = this.getExecution(id);
     if (!record) throw new Error(`Unknown task execution ${id}`);
@@ -486,7 +495,7 @@ export class ExecutionStore {
    */
   markPending(
     id: string,
-    times: { wakeAt: string | null; deadlineAt: string | null; message?: string; waitFor?: WaitFor | null },
+    times: { wakeAt: string | null; deadlineAt: string | null; message?: string; waitFor?: WaitFor | null; approval?: { headSha: string } },
     expectedEpoch: number,
   ): TaskExecutionRecord {
     return this.#update(
@@ -514,7 +523,7 @@ export class ExecutionStore {
       times.wakeAt,
       this.#timestamp(),
       times.deadlineAt,
-      times.message === undefined ? null : JSON.stringify({ status: "pending", message: times.message }),
+      times.message === undefined ? null : JSON.stringify({ status: "pending", message: times.message, ...(times.approval ? { approval: times.approval } : {}) }),
     );
   }
 

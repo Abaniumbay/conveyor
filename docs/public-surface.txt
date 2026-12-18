@@ -681,6 +681,7 @@ task change.load
 task change.merge
 task change.mergeable
 task change.merged
+task change.protectedPathsApproved
 task change.recordCriterionTests
 task change.resolveFinding
 task change.reviewThreadsResolved
@@ -749,6 +750,7 @@ task-config agent.run agents
 task-config change.ensure closingReference
 task-config change.ensure criteriaChecklist
 task-config change.merge method
+task-config change.protectedPathsApproved paths
 task-config ci.passed logLines
 task-config ci.passed settleSeconds
 task-config ci.settled logLines

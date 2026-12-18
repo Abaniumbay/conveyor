@@ -1458,7 +1458,9 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       const issueId = oneValue(form, "issueId");
       const stageId = oneValue(form, "stageId");
       const gateId = oneValue(form, "gateId");
-      if (!issueId || !stageId || issueId.length > 200 || stageId.length > 200 || (gateId !== null && gateId.length > 200)) {
+      const headSha = oneValue(form, "headSha");
+      if (!issueId || !stageId || issueId.length > 200 || stageId.length > 200 || (gateId !== null && gateId.length > 200)
+        || (headSha !== null && !/^[0-9a-f]{7,64}$/.test(headSha))) {
         return text("Invalid manual gate request", 400);
       }
       try {
@@ -1468,7 +1470,7 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
           if (required !== "true" && required !== "false") return text("Invalid manual gate request", 400);
           ({ correlationId } = await dependencies.dispatch("gate.setItemApproval", { issueId, stageId, required: required === "true" }, actorOf(currentSession)));
         } else {
-          ({ correlationId } = await dependencies.dispatch("gate.approve", { issueId, stageId, gateId: gateId ?? null }, actorOf(currentSession)));
+          ({ correlationId } = await dependencies.dispatch("gate.approve", { issueId, stageId, gateId: gateId ?? null, ...(headSha === null ? {} : { headSha }) }, actorOf(currentSession)));
         }
         if (wantsJson(request)) return json({ ok: true, correlationId });
         return redirect("/board");
