@@ -208,6 +208,8 @@ interface GitHubPullFile {
   status?: string;
 }
 
+const FILE_STATUSES: ReadonlySet<string> = new Set(["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]);
+
 interface GitHubPullRequest {
   number: number;
   html_url: string;
@@ -217,6 +219,9 @@ interface GitHubPullRequest {
   body?: string | null;
   merge_commit_sha?: string | null;
   changed_files?: number;
+  additions?: number;
+  deletions?: number;
+  commits?: number;
   updated_at?: string;
   draft?: boolean;
   mergeable_state?: string;
@@ -1422,7 +1427,10 @@ export class GitHubAdapter implements ItemSourceClient {
       if (
         after.head.sha !== expectedHeadSha ||
         after.base.sha !== before.base.sha ||
-        after.updated_at !== before.updated_at
+        after.updated_at !== before.updated_at ||
+        after.additions !== before.additions ||
+        after.deletions !== before.deletions ||
+        after.commits !== before.commits
       ) {
         return unavailable("head-moved");
       }
@@ -1430,13 +1438,14 @@ export class GitHubAdapter implements ItemSourceClient {
       if (typeof count !== "number" || count > 3000 || after.changed_files !== count || !Array.isArray(pages)) {
         return unavailable("incomplete");
       }
-      const files = (pages as unknown[]).flat();
+      // The transport already flattens pages; validate the rows exactly as received.
+      const files = pages as unknown[];
       if (files.length !== count) return unavailable("incomplete");
       const primary = new Set<string>();
       const paths = new Set<string>();
       for (const entry of files) {
         const file = entry as GitHubPullFile | null;
-        if (!file || typeof file.status !== "string" || file.status === "" || !valid(file.filename) || primary.has(file.filename)) {
+        if (!file || Array.isArray(file) || typeof file !== "object" || !FILE_STATUSES.has(file.status as string) || !valid(file.filename) || primary.has(file.filename)) {
           return unavailable("incomplete");
         }
         primary.add(file.filename);

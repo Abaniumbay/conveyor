@@ -176,6 +176,16 @@ describe("GitHub listChangedPaths validation", () => {
   test("non-canonical previous path is unavailable", async () => {
     expect(await call(new Script({ ...one, files: [{ filename: "n.ts", previous_filename: "./o.ts", status: "renamed" }] }))).toEqual({ available: false, reason: "incomplete" });
   });
+  test("unrecognized status is unavailable", async () => {
+    expect(await call(new Script({ ...one, files: [{ filename: "new.ts", status: "unexpected" }] }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("nested row array is unavailable, not an empty inventory", async () => {
+    expect(await call(new Script({ changed: 0, files: [[]] }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("same-second head change and reset with a different diff is unavailable", async () => {
+    const pull = (i: number) => ({ number: 8, html_url: "u", state: "open", head: { ref: "f", sha: "abc123" }, base: { ref: "main", sha: "b" }, changed_files: 1, updated_at: "t1", additions: i === 0 ? 1 : 9 });
+    expect(await call(new Script({ ...one, files: added(1), pull }))).toEqual({ available: false, reason: "head-moved" });
+  });
   test("row without status is unavailable", async () => {
     expect(await call(new Script({ ...one, files: [{ filename: "moved.ts" }] }))).toEqual({ available: false, reason: "incomplete" });
   });
@@ -185,7 +195,7 @@ describe("GitHub listChangedPaths validation", () => {
   test("decoding failure is unavailable", async () => {
     expect(await call(new Script({ ...one, files: [], throwOnFiles: new SyntaxError("bad json") }))).toEqual({ available: false, reason: "failed" });
   });
-  test("overlapping read does not reuse another read's cached files", async () => {
+  test("overlapping read does not reuse another read's in-flight files", async () => {
     const deferred = () => { let go!: () => void; const p = new Promise<void>((r) => (go = r)); return { p, go }; };
     const aFiles = deferred();
     const aFilesAsked = deferred();
@@ -197,26 +207,28 @@ describe("GitHub listChangedPaths validation", () => {
       async request<T>(request: GitHubTransportRequest): Promise<T> {
         if (request.path.includes("/files")) {
           const n = ++filesCalls;
-          if (n === 1) { aFilesAsked.go(); await aFiles.p; }
+          if (n === 1) { aFilesAsked.go(); await aFiles.p; bPull.go(); }
           return [{ filename: n === 1 ? "a.ts" : "b.ts", status: "added" }] as T;
         }
         const n = ++pulls;
-        // Read 2 is B's first pull: hold it while A's listing completes.
-        if (n === 2) { bPullAsked.go(); await bPull.p; }
-        const sha = n === 1 ? "abc123" : "def456";
+        // Read 1 is B's first pull: hold it while A reads its pull and requests its listing.
+        if (n === 1) { bPullAsked.go(); await bPull.p; }
+        const sha = n === 1 || n === 4 ? "def456" : "abc123";
         return { number: 8, html_url: "u", state: "open", draft: true, head: { ref: "f", sha }, base: { ref: "main", sha: "b" }, changed_files: 1 } as T;
       },
     };
     const host = new GitHubCodeHost(new GitHubAdapter(new GitHubReadCache(transport as never), "conveyor"));
     const input = { address: "owner/repo", id: "github:owner/repo#pr-8" };
-    const first = host.listChangedPaths({ ...input, expectedHeadSha: "abc123" });
-    await aFilesAsked.p;
     const second = host.listChangedPaths({ ...input, expectedHeadSha: "def456" });
     await bPullAsked.p;
+    const first = host.listChangedPaths({ ...input, expectedHeadSha: "abc123" });
+    await aFilesAsked.p;
+    // B proceeds while A's stale listing is still in flight; B must not reuse it.
+    // A's listing completes and B's held pull is released in the same step, so A's listing is
+    // cached when B asks for its own.
     aFiles.go();
-    await first;
-    bPull.go();
     expect(ok(await second)).toEqual(["b.ts"]);
     expect(filesCalls).toBe(2);
+    await first;
   });
 });
