@@ -685,6 +685,7 @@ task change.merge
 task change.mergeable
 task change.merged
 task change.protectedPathsApproved
+task change.qualityPassed
 task change.recordCriterionTests
 task change.resolveFinding
 task change.reviewThreadsResolved
