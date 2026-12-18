@@ -99,7 +99,7 @@ function u32(bytes: Uint8Array, offset: number): number { return (bytes[offset]!
  * reads) the archive is validated strictly and a bad entry becomes an entry-level error that keeps
  * its path, so the caller still sees every match; without it (JUnit) a bad entry fails the archive.
  */
-function zipEntries(bytes: Uint8Array, pattern: string, maxBytes?: number): Array<{ path: string; content: string; error?: string }> {
+function zipEntries(bytes: Uint8Array, pattern: string, maxBytes?: number, decode = true): Array<{ path: string; content: string; error?: string }> {
   const strict = maxBytes !== undefined;
   let eocd = -1;
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65_557); at -= 1) {
@@ -128,6 +128,10 @@ function zipEntries(bytes: Uint8Array, pattern: string, maxBytes?: number): Arra
   if (strict && (at !== end || walked !== u16(bytes, eocd + 10))) throw new Error("artifact ZIP central directory does not match its declared entries");
   const utf8 = strict ? new TextDecoder("utf-8", { fatal: true }) : decoder;
   const entries: Array<{ path: string; content: string; error?: string }> = [];
+  // Once a quality read is ambiguous only the count and paths matter, so nothing is inflated.
+  if (strict && (matches.length > 1 || !decode)) {
+    return matches.map(({ path }) => ({ path, content: "", error: `artifact entry ${path} is not read because the report is ambiguous` }));
+  }
   for (const { path, compression, compressed, declared, local } of matches) {
     try {
       const tooLarge = { path, content: "", error: `artifact entry ${path} is larger than the ${maxBytes} byte limit` };
@@ -258,7 +262,7 @@ export class GitHubActionsCiProvider implements CiProvider {
       for (const artifact of artifacts.filter((candidate) => candidate.name === locator.artifact && !candidate.expired)) {
         const archive = await this.github.downloadWorkflowArtifact(change.repository, artifact.id);
         try {
-          for (const report of zipEntries(archive, locator.path, options.maxBytes)) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...report });
+          for (const report of zipEntries(archive, locator.path, options.maxBytes, reports.length === 0)) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...report });
         } catch (error) {
           reports.push({
             runId: String(run.id),

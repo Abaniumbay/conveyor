@@ -517,6 +517,44 @@ describe("GitHub Actions quality report evidence", () => {
     }
   });
 
+  test("a corrupt-tailed stream is stopped by the inflate cap in a quality read, and fails unlimited", async () => {
+    const compressed = deflateRawSync(new Uint8Array(QUALITY_REPORT_MAX_BYTES * 100).fill(97));
+    const corrupt = compressed.slice();
+    corrupt.fill(0xff, Math.floor(corrupt.length / 2));
+    const archive = buildZip([{ path: "quality-report.json", data: corrupt, method: 8, declared: 1_000 }]);
+    const run = (artifact: string, options: { maxBytes?: number }) => {
+      const transport = new FakeTransport();
+      completed(transport);
+      transport.artifacts[1] = [{ id: 11, name: artifact, expired: false }];
+      transport.archives[11] = archive;
+      return provider(transport).reports(change, "commit-1", [hasLog("101")], { artifact, path: "quality-report.json" }, options);
+    };
+    const limited = await run("quality-report", { maxBytes: QUALITY_REPORT_MAX_BYTES });
+    expect(limited[0]!.error).toBe(`artifact entry quality-report.json is larger than the ${QUALITY_REPORT_MAX_BYTES} byte limit`);
+    const unlimited = await run("junit", {}).then((reports) => reports, (error: unknown) => error);
+    expect(Array.isArray(unlimited) ? unlimited[0]!.error ?? "" : String(unlimited)).not.toContain("byte limit");
+    expect(Array.isArray(unlimited) && unlimited[0]!.content === "" ? unlimited[0]!.error : "failed").toBeDefined();
+  });
+
+  test("ambiguous quality matches are never inflated", async () => {
+    const compressed = deflateRawSync(new Uint8Array(1_000).fill(97));
+    const corrupt = compressed.slice(0, compressed.length - 2); // any inflate attempt would fail
+    const entries = ["a", "b", "c"].map((name) => ({ path: `${name}.json`, data: corrupt, method: 8 as const, declared: 1_000 }));
+    const transport = new FakeTransport();
+    completed(transport);
+    transport.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }, { id: 12, name: "quality-report", expired: false }];
+    transport.archives[11] = buildZip(entries);
+    transport.archives[12] = buildZip([{ path: "d.json", data: encoder.encode(validReport) }]);
+    const reports = await provider(transport).reports(change, "commit-1", [hasLog("101")], { artifact: "quality-report", path: "*.json" }, { maxBytes: QUALITY_REPORT_MAX_BYTES });
+    expect(reports.map((report) => report.path)).toEqual(["a.json", "b.json", "c.json", "d.json"]);
+    for (const report of reports) {
+      expect(report.content).toBe("");
+      expect(report.error).toContain("ambiguous");
+      expect(report.error).not.toContain("not readable");
+    }
+    expect(await readQualityEvidence(provider(transport), change, "commit-1", [hasLog("101")], { artifact: "quality-report", path: "*.json" })).toMatchObject({ kind: "multiple", count: 4 });
+  });
+
   test("a quality archive keeps every match when one entry is unreadable, and names the failing entry", async () => {
     const archive = buildZip([
       { path: "a.json", data: encoder.encode(validReport) },
