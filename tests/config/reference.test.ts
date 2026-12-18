@@ -234,6 +234,94 @@ describe("reference configuration", () => {
     }
   });
 
+  describe("packaged implementer instructions on repository quality checks", () => {
+    const kaveh = (): string => BUILTIN_FILES["instructions/kaveh.md"]!;
+    const lines = (text: string): string[] => text.split("\n");
+    const prePush = (text: string): string | undefined =>
+      lines(text).find((l) => /quality (command|check)/i.test(l) && /document/i.test(l) && /before (you )?push/i.test(l));
+    const fixLine = (text: string): string | undefined => lines(text).find((l) => /gate/i.test(l) && /violation/i.test(l) && /fix/i.test(l));
+    const disputeLine = (text: string): string | undefined => lines(text).find((l) => /(dispute|disagree|object)/i.test(l) && /limit/i.test(l));
+    const suppressLine = (text: string): string | undefined => lines(text).find((l) => /(never|do not|must not)[^\n]*(add|adding)[^\n]*suppress/i.test(l));
+    const raiseLine = (text: string): string | undefined => lines(text).find((l) => /(never|do not|must not)[^\n]*rais(e|ing)[^\n]*limit/i.test(l));
+
+    test("AC-1.1 requires running a repository-documented quality command before pushing", () => {
+      const line = prePush(kaveh());
+      expect(line).toBeDefined();
+      expect(line).toMatch(/when the repository documents/i);
+      expect(line).toMatch(/\b(must|never push)\b/i);
+      expect(line).not.toMatch(/consider|\bmay\b/i);
+    });
+
+    test("AC-1.2 leaves quality commands, limits and checks to the repository and names none", () => {
+      const line = prePush(kaveh())!;
+      expect(line).toMatch(/repositor(y|ies)[^\n]*(own|define|document)[^\n]*(command|limit|check)/i);
+      expect(line).not.toMatch(/eslint|bun run|npm run|\d/i);
+    });
+
+    test("AC-1.3 both implementers receive the same quality passage as the embedded copy", async () => {
+      const config = await loadReference();
+      const embedded = kaveh();
+      for (const name of ["kaveh", "jamshid"]) {
+        const text = await readFile(config.agents[name]!.instructions, "utf8");
+        expect(text).toBe(embedded);
+        expect(prePush(text)).toBeDefined();
+      }
+    });
+
+    test("AC-2.1 requires fixing a valid reported violation in the change", () => {
+      const line = fixLine(kaveh());
+      expect(line).toBeDefined();
+      expect(line).toMatch(/fix[^\n]*violation[^\n]*(in|within) the change|valid[^\n]*violation[^\n]*fix/i);
+      expect(line).toMatch(/\bmust\b/i);
+      expect(line).toMatch(/pipeline returns/i);
+    });
+
+    test("AC-2.2 places the violation rule in feedback step 9 and keeps the failing-check rule", () => {
+      const text = kaveh();
+      const step9 = text.indexOf("9. If feedback is supplied");
+      const next = text.indexOf("## Todo list");
+      expect(step9).toBeGreaterThan(-1);
+      const region = text.slice(step9, next);
+      expect(region).toContain(fixLine(text)!.trim());
+      expect(text).toContain("Never weaken, skip or delete the failing check");
+    });
+
+    test("AC-3.1 tells the implementer to explain a disputed limit in the item", () => {
+      const line = disputeLine(kaveh());
+      expect(line).toBeDefined();
+      expect(line).toMatch(/explain[^\n]*objection[^\n]*(in the item|agent\.reportProgress)/i);
+      expect(line).toMatch(/stays as reported until the owner or (the )?repository/i);
+    });
+
+    test("AC-3.2 keeps the dispute path separate from fixing and from raising or suppressing", () => {
+      const text = kaveh();
+      const line = disputeLine(text)!;
+      expect(line).not.toBe(fixLine(text));
+      expect(line).not.toMatch(/\b(raise|suppress|loosen|relax)/i);
+    });
+
+    test("AC-4.1 prohibits adding a suppression and names its forms", () => {
+      const line = suppressLine(kaveh());
+      expect(line).toBeDefined();
+      expect(line).toMatch(/ignore comments/i);
+      expect(line).toMatch(/disable directives/i);
+      expect(line).toMatch(/baseline/i);
+      expect(line).toMatch(/allowlist/i);
+    });
+
+    test("AC-5.1 prohibits raising the limit", () => {
+      expect(raiseLine(kaveh())).toBeDefined();
+    });
+
+    test("AC-5.2 states the dispute and both prohibitions in one passage", () => {
+      const text = lines(kaveh());
+      const idx = [disputeLine, suppressLine, raiseLine].map((f) => text.indexOf(f(kaveh())!));
+      expect(idx.every((i) => i >= 0)).toBe(true);
+      expect(Math.max(...idx) - Math.min(...idx)).toBeLessThanOrEqual(3);
+      expect(lines(kaveh()).find((l) => suppressLine(l) && /violation/i.test(l))).toBeDefined();
+    });
+  });
+
   test("packaged implementer and reviewer instructions record and approve criteria incrementally", () => {
     const kaveh = BUILTIN_FILES["instructions/kaveh.md"]!;
     expect(kaveh).toContain("as soon as that criterion's proving test is committed, immediately record its exact test name");
