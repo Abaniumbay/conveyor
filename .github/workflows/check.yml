@@ -79,6 +79,22 @@ jobs:
             baseline=(--baseline-lcov coverage/main/lcov.info)
           fi
           bun run scripts/check-changed-coverage.ts --base origin/main --lcov coverage/lcov.info "${baseline[@]}"
+      - name: Quality checks
+        shell: bash
+        run: |
+          baseline=()
+          if [[ -e coverage/main/lcov.info ]]; then
+            baseline=(--baseline-lcov coverage/main/lcov.info)
+          fi
+          bun run quality --base origin/main --lcov coverage/lcov.info "${baseline[@]}"
+      - name: Upload quality report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quality-report
+          path: quality-report.json
+          if-no-files-found: warn
+          retention-days: 7
       - run: bun run benchmark:dashboard
       - run: bun run typecheck
       - name: Verify release tests after release preparation

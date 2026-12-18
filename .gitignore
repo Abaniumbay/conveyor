@@ -2,6 +2,7 @@
 node_modules/
 coverage/
 test-results/
+quality-report.json
 dist/
 dist-*/
 
