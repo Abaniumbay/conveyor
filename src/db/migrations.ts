@@ -1186,4 +1186,23 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE criterion_test_evidence_tests ADD COLUMN case_id TEXT;
     `,
   },
+  {
+    version: 52,
+    sql: `
+      -- A receipt for a gate that waits on one change head (protected paths) names that head, so a
+      -- receipt for one head never satisfies another. Earlier receipts stay in manual_gate_approvals.
+      CREATE TABLE manual_gate_head_approvals (
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        stage_id TEXT NOT NULL,
+        gate_id TEXT NOT NULL,
+        stage_epoch INTEGER NOT NULL,
+        attempt INTEGER NOT NULL,
+        head_sha TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        account_name TEXT NOT NULL,
+        approved_at TEXT NOT NULL,
+        PRIMARY KEY (issue_id, stage_id, gate_id, stage_epoch, attempt, head_sha)
+      );
+    `,
+  },
 ];

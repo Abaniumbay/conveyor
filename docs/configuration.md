@@ -31,6 +31,7 @@ Contents:
   - [Repository in-progress limit](#repository-in-progress-limit)
   - [Installation stages, overrides and skip](#installation-stages-overrides-and-skip)
   - [Manual exit-gate approval](#manual-exit-gate-approval)
+  - [Protected-path approval](#protected-path-approval)
   - [Manual stage-entry approval](#manual-stage-entry-approval)
   - [Merge recovery](#merge-recovery)
   - [Legacy configuration (deprecated, still supported)](#legacy-configuration-deprecated-still-supported)
@@ -947,6 +948,26 @@ exit-gate:
 ```
 
 Configured manual approvals remain task-specific and configuration-owned: the board cannot turn them off. They appear separately from board approvals and retain their own approval button and receipt.
+
+### Protected-path approval
+
+`change.protectedPathsApproved` holds a change for a person's approval when its current head touches a path the repository protects, such as CI workflows or quality rules. It is opt-in: no packaged stage uses it. Put it in the exit gate of the **review** stage, so the protected-path decision is part of the review gate that establishes the head eligible for merge: the `reviewPassed` checkpoint, and with it the merge, exists only for a head that passed the whole gate, including this entry. Add it to the stage list you maintain (copy the packaged list first; a repository's `overrides` change an entry's `with` but cannot add one):
+
+```yaml
+- id: review
+  concurrency: 1
+  actions:
+    - { id: ciSettled, task: ci.settled }
+  exit-gate:
+    - { id: findings, task: change.findingsResolved }
+    - id: protectedPaths
+      task: change.protectedPathsApproved
+      with: { paths: [".github/workflows/**", "quality/**", "bunfig.toml"] }
+```
+
+Write the entry as above: it needs no `manual: true`. `with.paths` is required and takes glob patterns relative to the repository root (`**` crosses directories; `bunfig.toml` matches only that file at the root). A pattern must not be blank, must not start with `/` and must not contain a `..` segment, and `with` accepts no other key; `config check` rejects anything else. The effective patterns are `with.paths`, or, when a repository sets `overrides.stages.review.exit-gate.<id>.with.paths`, that list instead (it replaces the configured patterns, it is not merged with them).
+
+The gate reads the code host's complete list of changed paths for the head under review. Added, modified and deleted paths count, and both sides of a rename. When no path matches, the gate passes and no approval is asked for. When one does, the gate waits for a superuser to approve on the board, and the waiting message names every matching path. An approval is for the head it was shown for: a new head is checked again, a head that still touches a protected path waits for its own approval, and a form submitted for an earlier head is refused. A list the code host cannot confirm as complete, because the head moved or the read failed, is not a pass: the stage retries like any other infrastructure failure. The receipt records the account and time, survives a restart and is valid only for that stage visit.
 
 ### Manual stage-entry approval
 

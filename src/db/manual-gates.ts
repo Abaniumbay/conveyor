@@ -13,6 +13,11 @@ export interface ManualGateApproval {
   approvedAt: string;
 }
 
+/** A receipt for one change head of a gate that waits on a head. */
+export interface ManualGateHeadApproval extends ManualGateApproval {
+  headSha: string;
+}
+
 export interface BoardApprovalRequirement {
   issueId: string;
   stageId: string;
@@ -22,6 +27,7 @@ export interface BoardApprovalRequirement {
 export interface BoardApproval extends Omit<ManualGateApproval, "gateId"> {}
 
 interface ApprovalRow { issue_id: string; stage_id: string; gate_id: string; stage_epoch: number; attempt: number; account_id: string; account_name: string; approved_at: string }
+interface HeadApprovalRow extends ApprovalRow { head_sha: string }
 interface BoardRequirementRow { issue_id: string; stage_id: string; changed_at: string }
 interface BoardApprovalRow { issue_id: string; stage_id: string; stage_epoch: number; attempt: number; account_id: string; account_name: string; approved_at: string }
 
@@ -78,6 +84,29 @@ export class ManualGateApprovals {
     ).get(issueId, stageId, gateId, stageEpoch, attempt) as ApprovalRow | null;
     return row === null ? null : {
       issueId: row.issue_id, stageId: row.stage_id, gateId: row.gate_id, stageEpoch: row.stage_epoch, attempt: row.attempt,
+      accountId: row.account_id, accountName: row.account_name, approvedAt: row.approved_at,
+    };
+  }
+
+  /** Returns false for a harmless duplicate receipt for this stage visit and head. */
+  approveHead(input: ManualGateHeadApproval): boolean {
+    return this.database.transaction(() => {
+      const result = this.database.query(
+        `INSERT INTO manual_gate_head_approvals(issue_id, stage_id, gate_id, stage_epoch, attempt, head_sha, account_id, account_name, approved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(issue_id, stage_id, gate_id, stage_epoch, attempt, head_sha) DO NOTHING`,
+      ).run(input.issueId, input.stageId, input.gateId, input.stageEpoch, input.attempt, input.headSha, input.accountId, input.accountName, input.approvedAt);
+      if (result.changes > 0) eventLog(this.database).append("gate.approved", { stageId: input.stageId, gateId: input.gateId, stageEpoch: input.stageEpoch, attempt: input.attempt }, { issueId: input.issueId });
+      return result.changes > 0;
+    })();
+  }
+
+  getHeadApproval(issueId: string, stageId: string, gateId: string, stageEpoch: number, attempt: number, headSha: string): ManualGateHeadApproval | null {
+    const row = this.database.query(
+      `SELECT issue_id, stage_id, gate_id, stage_epoch, attempt, head_sha, account_id, account_name, approved_at
+       FROM manual_gate_head_approvals WHERE issue_id = ? AND stage_id = ? AND gate_id = ? AND stage_epoch = ? AND attempt = ? AND head_sha = ?`,
+    ).get(issueId, stageId, gateId, stageEpoch, attempt, headSha) as HeadApprovalRow | null;
+    return row === null ? null : {
+      issueId: row.issue_id, stageId: row.stage_id, gateId: row.gate_id, stageEpoch: row.stage_epoch, attempt: row.attempt, headSha: row.head_sha,
       accountId: row.account_id, accountName: row.account_name, approvedAt: row.approved_at,
     };
   }

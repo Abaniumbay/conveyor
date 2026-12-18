@@ -12,7 +12,7 @@
 import type { StageExecutionResult } from "../core/pipeline";
 import type { CompiledPipeline, CompiledStage, CompiledTask } from "../tasks/plan";
 import type { Feedback, TaskContext } from "../tasks/context";
-import { pending, runTask, type Route, type TaskRegistry, type TaskResult } from "../tasks/contract";
+import { pass, pending, runTask, type Route, type TaskRegistry, type TaskResult } from "../tasks/contract";
 import { StaleEpochError, type ExecutionStore, type StageCursor } from "../db/journal";
 import { RepositoryPausedError } from "../core/repository-pause";
 import {
@@ -65,6 +65,8 @@ export type ManualGateResolver = (input: {
   attempt: number;
   configured: boolean;
   task: string;
+  /** Set for a gate that waits on one change head: the receipt must be for this head. */
+  headSha?: string;
 }) => ManualGateState;
 
 export type ManualGateWaitingNotifier = (input: {
@@ -103,7 +105,7 @@ type List = "actions" | "exit-gate";
 type Step =
   | { kind: "pass" }
   | { kind: "aborted" }
-  | { kind: "pending"; wakeAt: string }
+  | { kind: "pending"; wakeAt: string | null }
   | { kind: "fail"; message: string; details?: unknown; route?: Route | undefined };
 
 interface Run {
@@ -302,7 +304,15 @@ export class StageExecutor {
           if (!(error instanceof RepositoryPausedError)) throw error;
           result = pending(error.message, { after: 60_000 });
         }
-        if (result.status === "pending" && expired(running.deadlineAt)) result = timeoutFail(result.message);
+        if (result.status === "pending" && result.approval && list === "exit-gate") {
+          // A person's receipt for exactly this head ends the wait; a receipt for another head never does.
+          const receipt = this.#o.manualGate?.({
+            issueId, stageId: run.stage.id, gateId: task.id, stageEpoch: run.epoch, attempt: run.cursor.attempt,
+            configured: true, task: task.task, headSha: result.approval.headSha,
+          });
+          if (receipt?.approved) result = pass();
+        }
+        if (result.status === "pending" && !result.approval && expired(running.deadlineAt)) result = timeoutFail(result.message);
       }
       if (result.status === "pass") journal.completeExecution(record.id, result, run.epoch);
       else if (result.status === "fail") journal.failExecution(record.id, result, run.epoch);
@@ -332,6 +342,14 @@ export class StageExecutor {
         this.#persist(run, task.id);
       }
       return { kind: "fail", message: result.message, details: result.details, route: result.route };
+    }
+    if (result.approval) {
+      // Waiting for a person has no wake time and no deadline: the receipt's event wakes the item.
+      const waiting = journal.markPending(record.id, { wakeAt: null, deadlineAt: null, message: result.message, approval: result.approval }, run.epoch);
+      await this.#save(run, { state: "pending", pendingSince: waiting.pendingSince, wakeAt: null, deadlineAt: null });
+      this.#persist(run, task.id);
+      await this.#o.setStatus(result.message);
+      return { kind: "pending", wakeAt: null };
     }
     const now = clock().getTime();
     // A task that names the events it waits for sleeps until one of them, at most until its fallback.

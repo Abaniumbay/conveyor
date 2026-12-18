@@ -2,6 +2,7 @@ import { TaskRegistry, type TaskGroup } from "./contract";
 import { agentGroup } from "./agent";
 import { breakdownGroup } from "./breakdown";
 import { changeGroup } from "./change";
+import { protectedPathsGroup } from "./change-protected-paths";
 import { ciGroup } from "./ci";
 import { conversationGroup } from "./conversation";
 import type { TaskDeps } from "./deps";
@@ -22,6 +23,7 @@ const NATIVE_GROUPS: TaskGroup<TaskDeps>[] = [
   breakdownGroup,
   workspaceGroup,
   changeGroup,
+  protectedPathsGroup,
   ciGroup,
   agentGroup,
   conversationGroup,

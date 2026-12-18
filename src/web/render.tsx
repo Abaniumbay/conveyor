@@ -323,6 +323,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
                     <input type="hidden" name="issueId" value={issue.id} />
                     <input type="hidden" name="stageId" value={gate.stageId} />
                     {gate.gateId !== null && <input type="hidden" name="gateId" value={gate.gateId} />}
+                    {gate.headSha !== undefined && <input type="hidden" name="headSha" value={gate.headSha} />}
                     <button type="submit" class="manual-gate-approve action-button action-button--secondary">{gate.kind === "follow-up" ? "Done" : "Approve"}</button>
                   </form>}
                   <p class="manual-gate-status" role="status" data-manual-gate-status />

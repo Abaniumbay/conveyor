@@ -63,6 +63,8 @@ export interface ManualGateViewModel {
   kind: "board" | "entry" | "configured" | "follow-up";
   /** Human-authored post-delivery work, present for a waiting Follow-ups acknowledgement. */
   notes?: readonly string[];
+  /** The change head a protected-path gate waits on; the approval form submits it back. */
+  headSha?: string;
   required: boolean;
   waiting: boolean;
   approvedBy: string | null;

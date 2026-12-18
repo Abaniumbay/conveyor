@@ -74,6 +74,7 @@ import type { FindingType } from "../db/review-findings";
 import { BOARD_APPROVAL_TASK_ID, ENTRY_APPROVAL_TASK_ID, type BoardApprovalResolver, type ManualGateResolver, type ManualGateWaitingNotifier } from "../engine/stage-executor";
 
 const FOLLOW_UP_GATE_TASK = "item.followUps";
+const PROTECTED_PATHS_TASK = "change.protectedPathsApproved";
 const CLOSED_ITEM_RECOVERY_AGE_MS = 60 * 60 * 1000;
 
 /** Code host methods that change a change or its branch; each drops what was read about the repository's changes. */
@@ -997,7 +998,7 @@ export class ConveyorService {
     commands.handle("repository.resume", (input) => this.resumeRepository(input.repositoryId));
     commands.handle("item.postMessage", (input, actor) => this.postIssueMessage(input.issueId, input.message, actor.name));
     commands.handle("question.answer", (input, actor) => this.answerQuestion(input.questionId, input.answer, actor.name));
-    commands.handle("gate.approve", (input, actor) => this.approveManualGate(input.issueId, input.stageId, input.gateId, account(actor)));
+    commands.handle("gate.approve", (input, actor) => this.approveManualGate(input.issueId, input.stageId, input.gateId, account(actor), input.headSha));
     commands.handle("gate.setItemApproval", (input) => this.setBoardApprovalRequirement(input.issueId, input.stageId, input.required));
     commands.handle("finding.dismiss", (input, actor) => this.dismissFinding(input.issueId, input.findingId, input.reason, actor.name));
     commands.handle("finding.reclassify", (input, actor) => this.reclassifyFinding(input.issueId, input.findingId, input.type, actor.name));
@@ -1211,11 +1212,16 @@ export class ConveyorService {
       return { stageId, gateId, configured: true, task: ENTRY_APPROVAL_TASK_ID };
     }
     const task = stage.exitGate.find((candidate) => candidate.id === gateId);
-    if (!task?.manual) throw new Error("manual approval is available only for configured manual gates");
+    if (!task?.manual && task?.task !== PROTECTED_PATHS_TASK) throw new Error("manual approval is available only for configured manual gates");
     return { stageId, gateId, configured: true, task: task.task };
   }
 
-  private readonly manualGateStatus: ManualGateResolver = ({ issueId, stageId, gateId, stageEpoch, attempt, configured, task }) => {
+  private readonly manualGateStatus: ManualGateResolver = ({ issueId, stageId, gateId, stageEpoch, attempt, configured, task, headSha }) => {
+    if (task === PROTECTED_PATHS_TASK) {
+      // The executor asks with the head it evaluated; a `manual: true` flag adds nothing to this gate.
+      const receipt = headSha === undefined ? null : this.#manualGateApprovals.getHeadApproval(issueId, stageId, gateId, stageEpoch, attempt, headSha);
+      return { required: headSha !== undefined, approved: receipt !== null, message: `Waiting for approval of protected paths in gate "${gateId}".` };
+    }
     const approval = this.#manualGateApprovals.getApproval(issueId, stageId, gateId, stageEpoch, attempt);
     const followUps = task === FOLLOW_UP_GATE_TASK ? followUpsFromBody(this.store.getIssue(issueId)?.body ?? "") : [];
     return {
@@ -1301,8 +1307,14 @@ export class ConveyorService {
           approvedAt: entryApproval?.approvedAt ?? null,
         }] : [];
         const configured = stage.exitGate.flatMap((task) => {
-          if (!task.manual) return [];
-          const approval = visit ? this.#manualGateApprovals.getApproval(issue.id, stage.id, task.id, epoch, visit.attempt) : null;
+          const byHead = task.task === PROTECTED_PATHS_TASK;
+          if (!task.manual && !byHead) return [];
+          const waitingHead = byHead && visit
+            ? this.store.executions().approvalHead({ issueId: issue.id, stage: stage.id, stageEpoch: epoch, attempt: visit.attempt, taskInstanceId: task.id })
+            : null;
+          const approval = !visit ? null
+            : byHead ? (waitingHead === null ? null : this.#manualGateApprovals.getHeadApproval(issue.id, stage.id, task.id, epoch, visit.attempt, waitingHead))
+            : this.#manualGateApprovals.getApproval(issue.id, stage.id, task.id, epoch, visit.attempt);
           const followUp = task.task === FOLLOW_UP_GATE_TASK;
           return [{
             stageId: stage.id,
@@ -1313,6 +1325,7 @@ export class ConveyorService {
             approvedBy: approval?.accountName ?? null,
             approvedAt: approval?.approvedAt ?? null,
             ...(followUp ? { notes: followUpsFromBody(issue.body) } : {}),
+            ...(waitingHead === null ? {} : { headSha: waitingHead }),
           }];
         });
         return [board, ...entry, ...configured];
@@ -1346,7 +1359,7 @@ export class ConveyorService {
   }
 
   /** Records a human receipt only for the current manual gate visit, then wakes that item. */
-  approveManualGate(issueId: string, stageId: string, gateId: string | null, account: { id: string; username: string }): void {
+  approveManualGate(issueId: string, stageId: string, gateId: string | null, account: { id: string; username: string }, headSha?: string): void {
     const issue = this.store.getIssue(issueId);
     if (!issue || issue.projectedState === "unlisted") throw new Error("issue not found");
     this.assertRepositoryActive(issue.repositoryId);
@@ -1359,6 +1372,10 @@ export class ConveyorService {
     if (!cursor || cursor.stage !== stageId || cursor.stageEpoch !== stageEpoch || cursor.list !== expectedList ||
       cursor.taskInstanceId !== (gateId ?? BOARD_APPROVAL_TASK_ID) || cursor.state !== "pending") {
       throw new Error(gateId === null ? "board approval is not waiting for approval" : "manual gate is not waiting for approval");
+    }
+    if (candidate?.task === PROTECTED_PATHS_TASK) {
+      this.approveProtectedPaths({ issueId, stageId, gateId: gateId!, stageEpoch, attempt: cursor.attempt, wakeAt: cursor.wakeAt, headSha, account });
+      return;
     }
     const status = gateId === null
       ? this.boardApprovalStatus({ issueId, stageId, stageEpoch, attempt: cursor.attempt })
@@ -1386,6 +1403,35 @@ export class ConveyorService {
       });
     }
     // The approval event wakes the item.
+  }
+
+  /**
+   * A protected-path receipt is for the one head the gate waits on. The submission names the head its
+   * form was shown for; a gate that has moved on to another head refuses it rather than approving that one.
+   */
+  private approveProtectedPaths(input: {
+    issueId: string; stageId: string; gateId: string; stageEpoch: number; attempt: number; wakeAt: string | null;
+    headSha: string | undefined; account: { id: string; username: string };
+  }): void {
+    const waitingHead = this.store.executions().approvalHead({
+      issueId: input.issueId, stage: input.stageId, stageEpoch: input.stageEpoch, attempt: input.attempt, taskInstanceId: input.gateId,
+    });
+    if (waitingHead === null) throw new Error("manual gate is not waiting for approval");
+    if (input.headSha !== undefined && input.headSha !== waitingHead) throw new Error("manual gate is waiting for approval of a different head");
+    // A repeat after the first submission woke the item is a harmless no-op, as for every other gate.
+    if (this.#manualGateApprovals.getHeadApproval(input.issueId, input.stageId, input.gateId, input.stageEpoch, input.attempt, waitingHead)) return;
+    if (input.wakeAt !== null) throw new Error("manual gate is not waiting for approval");
+    const { account } = input;
+    const recorded = this.#manualGateApprovals.approveHead({
+      issueId: input.issueId, stageId: input.stageId, gateId: input.gateId, stageEpoch: input.stageEpoch, attempt: input.attempt, headSha: waitingHead,
+      accountId: account.id, accountName: account.username, approvedAt: new Date().toISOString(),
+    });
+    if (recorded) {
+      this.store.appendConversationMessage({
+        issueId: input.issueId, runId: null, stageId: input.stageId, actorType: "user", actorId: account.id,
+        actorName: account.username, actorTitle: "Superuser", message: `Approved configured manual gate \"${input.gateId}\".`,
+      });
+    }
   }
 
   /** Log correlation for an item: its repository and <repository>:<number>. */
