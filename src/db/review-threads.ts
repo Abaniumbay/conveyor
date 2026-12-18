@@ -7,6 +7,7 @@
 import type { Database } from "bun:sqlite";
 
 import type { ReviewThreadState } from "../codehost/types";
+import type { ChangeContext } from "../tasks/context";
 
 export interface ReviewThreadEvidence {
   providerKey: string;
@@ -32,6 +33,23 @@ interface Row {
 
 /** Whether a thread is open for the merge: counted and unresolved, or resolved with an unanswered counted comment. */
 export const threadIsOpen = (thread: ReviewThreadEvidence): boolean => thread.counted && (!thread.resolved || thread.newComment);
+
+/**
+ * The review history as a stage context carries it: open findings and open threads in full, closed
+ * ones as counts. Gates read only the open ones; the database and `change.listFindings` keep all.
+ * Applying it again, or to a context saved before the bound existed, changes nothing but the counts.
+ */
+export function boundReviewHistory<T extends Pick<ChangeContext, "findings" | "closedFindings" | "reviewThreads">>(change: T): T & { closedFindings: NonNullable<ChangeContext["closedFindings"]> } {
+  const closedFindings = { resolved: 0, dismissed: 0, withdrawn: 0, ...change.closedFindings };
+  const findings = change.findings.filter((finding) => {
+    if (finding.state === "open") return true;
+    closedFindings[finding.state] += 1;
+    return false;
+  });
+  const threads = change.reviewThreads.threads.filter(threadIsOpen);
+  const settledThreads = (change.reviewThreads.settledThreads ?? 0) + change.reviewThreads.threads.length - threads.length;
+  return { ...change, findings, closedFindings, reviewThreads: { ...change.reviewThreads, threads, settledThreads } };
+}
 
 export class ReviewThreads {
   readonly #db: Database;

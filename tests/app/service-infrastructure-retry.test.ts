@@ -98,6 +98,70 @@ describe("infrastructure failures", () => {
     }
   });
 
+  test("an item whose context cannot fit stops as error on the first failed save, without retry, and the note names the key and the setting", async () => {
+    // Same limit, two different largest keys: the base context's "repository", and an oversized agent summary's "agent".
+    for (const [summary, key] of [[undefined, "repository"], ["x".repeat(3_000), "agent"]] as const) {
+      const world = await deliveryWorld({ ...(summary === undefined ? {} : { agentSummary: summary }), settings: { history: { contextSummaryBytes: 1_000 } } });
+      try {
+        await world.step();
+        expect(world.labelWrites).toHaveLength(1);
+        expect(world.labelWrites[0]).toContain("conveyor:error");
+        expect(world.store.getIssue("issue")!.warning ?? "").not.toContain("will retry");
+        const notes = world.store.listConversationMessages("issue").map((message) => message.message);
+        const note = notes.filter((message) => message.includes("settings.history.contextSummaryBytes"));
+        expect(note).toHaveLength(1);
+        expect(note[0]).toMatch(new RegExp(`is \\d+ bytes, over the 1000 byte limit; largest key is "${key}"`));
+        expect(note[0]).toContain("Raise settings.history.contextSummaryBytes");
+        expect(note[0]).not.toContain("failed attempts");
+        await world.step();
+        expect(world.labelWrites).toHaveLength(1);
+      } finally {
+        await world.close();
+      }
+    }
+  });
+
+  test("a failed label write of the context-size stop is retried without running the stage again", async () => {
+    let failures = 1;
+    const world = await deliveryWorld({
+      settings: { history: { contextSummaryBytes: 400 }, retries: { minBackoff: "10ms", maxBackoff: "20ms" } },
+      onGithubCall: (method) => { if (method === "replaceConveyorLabels" && failures-- > 0) throw new Error("label write refused"); },
+    });
+    try {
+      await world.step();
+      expect(world.labelWrites).toEqual([]);
+      const runs = world.agentRuns.length;
+      const deadline = Date.now() + 5_000;
+      while (world.labelWrites.length === 0 && Date.now() < deadline) await Bun.sleep(20);
+      expect(world.labelWrites).toHaveLength(1);
+      expect(world.labelWrites[0]).toContain("conveyor:error");
+      expect(world.agentRuns).toHaveLength(runs);
+    } finally {
+      await world.close();
+    }
+  });
+
+  test("a plain failure keeps the retry backoff and stops only when the attempts are used up", async () => {
+    const world = await deliveryWorld({ agentFailure: new Error("runner crashed") });
+    try {
+      const attempts = world.config.settings.retries.infrastructureAttempts;
+      const warnings: string[] = [];
+      for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        await world.step();
+        warnings.push(world.store.getIssue("issue")!.warning ?? "");
+        expect(world.labelWrites).toEqual([]);
+        world.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+      }
+      expect(warnings[0]).toContain("will retry in 30 seconds");
+      expect(warnings[1]).toContain("will retry in 1 minute");
+      await world.step();
+      expect(world.labelWrites.at(-1)).toContain("conveyor:error");
+      expect(world.store.listConversationMessages("issue").at(-1)!.message).toContain("failed attempts: runner crashed");
+    } finally {
+      await world.close();
+    }
+  });
+
   test("a sandbox setup failure is retried like other infrastructure failures and the stop reason names the sandbox error", async () => {
     const error = new InfrastructureError("Codex sandbox could not start commands: bwrap: No permissions to create a new namespace");
     const world = await deliveryWorld({ agentFailure: error });
