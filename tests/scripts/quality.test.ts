@@ -107,17 +107,13 @@ test("AC-1.2 malformed, extended or missing limits fail the command", async () =
   }
 });
 
-test("AC-2.1 / AC-3.1 / AC-6.1 writes a strict-valid report and exits zero when everything passes", async () => {
+test("AC-2.1 writes a strictly valid report at the repository root", async () => {
   const result = await quality(await fixture());
-  expect(result.code).toBe(0);
   expect(result.report?.version).toBe(1);
   const architecture = result.report?.checks.filter((check) => check.id === "architecture") ?? [];
   expect(architecture).toHaveLength(1);
-  expect(architecture[0]?.title).not.toBe("");
-  expect(architecture[0]?.summary).not.toBe("");
-  expect(architecture[0]?.status).toBe("pass");
-  expect(architecture[0]?.violations).toEqual([]);
-  expect(result.report?.checks.every((check) => check.status === "pass")).toBe(true);
+  expect(architecture[0]?.title).toMatch(/\S/);
+  expect(architecture[0]?.summary).toMatch(/\S/);
 });
 
 test("AC-2.2 the report schema is strict at every level", () => {
@@ -156,10 +152,11 @@ test("AC-2.3 defaults to origin/main and coverage/lcov.info and accepts a baseli
   await git(seed, "push", "--quiet", origin, "main");
   await git(parent, "clone", "--quiet", origin, clone);
   await git(clone, "checkout", "--quiet", "-b", "feature");
-  await writeFiles(clone, { "src/core/a.ts": "export const a = 2;\n", "coverage/lcov.info": "", "coverage/main/lcov.info": "" });
+  await writeFiles(clone, { "src/core/a.ts": "export const a = 2;\n", "coverage/lcov.info": "" });
   await git(clone, "add", "src");
   await git(clone, "commit", "--quiet", "--message", "change");
   for (const args of [[], ["--baseline-lcov", "coverage/main/lcov.info"]]) {
+    if (args.length > 0) await writeFiles(clone, { "coverage/main/lcov.info": "" });
     await rm(path.join(clone, "quality-report.json"), { force: true });
     const result = await run(clone, ["bun", SCRIPT, ...args]);
     expect(result.code).toBe(0);
@@ -195,15 +192,28 @@ test("AC-2.5 the command is a package script and the report is git-ignored", asy
   expect((await run(REPO, ["git", "check-ignore", "quality-report.json"])).code).toBe(0);
 });
 
+test("changed lines preserve text starting with plus signs and Git-quoted filenames", async () => {
+  const file = "src/core/quoted\tfile.ts";
+  const root = await fixture({ [file]: "++counter\n+++counter\n" });
+  expect(changedLines(root, "main").filter((line) => line.file !== "src/core/a.ts")).toEqual([
+    { file, line: 1, text: "++counter" },
+    { file, line: 2, text: "+++counter" },
+  ]);
+});
+
+test("AC-3.1 architecture passes with no violations", async () => {
+  const result = await quality(await fixture());
+  expect(result.report?.checks.find((check) => check.id === "architecture")).toMatchObject({ status: "pass", violations: [] });
+});
+
 test("AC-3.2 an allowlisted violation passes", async () => {
   const result = await quality(await fixture(SCHEDULER, [SCHEDULER_KEY]));
   expect(result.code).toBe(0);
   expect(result.report?.checks.find((check) => check.id === "architecture")).toMatchObject({ status: "pass", violations: [] });
 });
 
-test("AC-4.1 / AC-5.1 an unallowlisted violation fails the check and the command", async () => {
+test("AC-4.1 an unallowlisted violation names the importer, target and rule", async () => {
   const result = await quality(await fixture(SCHEDULER));
-  expect(result.code).not.toBe(0);
   const architecture = result.report?.checks.find((check) => check.id === "architecture");
   expect(architecture?.status).toBe("fail");
   expect(architecture?.summary).toContain("violation");
@@ -231,4 +241,16 @@ test("AC-4.3 a partial allowlist reports only the rest", async () => {
   expect(architecture?.status).toBe("fail");
   expect(architecture?.violations).toHaveLength(1);
   expect(architecture?.violations[0]?.message).toContain("plugin-import");
+});
+
+test("AC-5.1 writes the failed report before exiting non-zero", async () => {
+  const result = await quality(await fixture(SCHEDULER));
+  expect(result.code).not.toBe(0);
+  expect(result.report?.checks.some((check) => check.status === "fail")).toBe(true);
+});
+
+test("AC-6.1 exits zero when all checks pass", async () => {
+  const result = await quality(await fixture());
+  expect(result.code).toBe(0);
+  expect(result.report?.checks.every((check) => check.status === "pass")).toBe(true);
 });

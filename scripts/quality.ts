@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // The quality command: runs every check in scripts/quality/checks/ and writes quality-report.json at
-// the repository root. It never runs tests; it reads the LCOV file of an earlier run. Exits non-zero
+// the repository root. It passes LCOV paths from earlier test runs to checks. Exits non-zero
 // when a check fails. The check contract is documented in scripts/quality/contract.ts.
 //
 //   bun run quality [--base <git-ref>] [--lcov <file>] [--baseline-lcov <file>]

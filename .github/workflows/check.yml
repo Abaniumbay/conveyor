@@ -71,14 +71,6 @@ jobs:
           path: coverage/main
           if_no_artifact_found: ignore
           workflow_conclusion: ''
-      - name: Check changed production-line coverage
-        shell: bash
-        run: |
-          baseline=()
-          if [[ -e coverage/main/lcov.info ]]; then
-            baseline=(--baseline-lcov coverage/main/lcov.info)
-          fi
-          bun run scripts/check-changed-coverage.ts --base origin/main --lcov coverage/lcov.info "${baseline[@]}"
       - name: Quality checks
         shell: bash
         run: |
@@ -95,6 +87,14 @@ jobs:
           path: quality-report.json
           if-no-files-found: warn
           retention-days: 7
+      - name: Check changed production-line coverage
+        shell: bash
+        run: |
+          baseline=()
+          if [[ -e coverage/main/lcov.info ]]; then
+            baseline=(--baseline-lcov coverage/main/lcov.info)
+          fi
+          bun run scripts/check-changed-coverage.ts --base origin/main --lcov coverage/lcov.info "${baseline[@]}"
       - run: bun run benchmark:dashboard
       - run: bun run typecheck
       - name: Verify release tests after release preparation

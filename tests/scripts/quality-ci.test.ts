@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse } from "yaml";
 
@@ -14,9 +14,12 @@ async function workflow(): Promise<Workflow> {
 
 test("AC-7.1 the Check job runs the quality command after the tests with the LCOV arguments", async () => {
   const flow = await workflow();
+  expect(flow.jobs.check?.name).toBe("Tests and typecheck");
   const steps = flow.jobs.check!.steps;
   const names = steps.map((step) => step.name);
   const quality = steps.findIndex((step) => step.run?.includes("bun run quality"));
+  expect(names).toContain("Run tests with coverage and JUnit report");
+  expect(names).toContain("Download latest main LCOV");
   expect(quality).toBeGreaterThan(names.indexOf("Run tests with coverage and JUnit report"));
   expect(quality).toBeGreaterThan(names.indexOf("Download latest main LCOV"));
   const run = steps[quality]!.run!;
@@ -25,6 +28,10 @@ test("AC-7.1 the Check job runs the quality command after the tests with the LCO
   expect(names).toContain("Check changed production-line coverage");
   expect(names).toContain("Store main LCOV");
   expect(Object.keys(flow.jobs)).toEqual(["check", "package", "screenshots"]);
+  const workflows = await readdir(path.join(REPO, ".github/workflows"));
+  expect(workflows.filter((file) => /\.ya?ml$/.test(file)).sort()).toEqual([
+    "check.yml", "release-start.yml", "release-tag.yml", "release.yml",
+  ]);
 });
 
 test("AC-7.2 a failing quality check fails the job", async () => {

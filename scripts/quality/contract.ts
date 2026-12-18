@@ -95,14 +95,31 @@ function runGit(cwd: string, args: string[]): string {
 
 /** The lines added in `<base>...HEAD`, in diff order. */
 export function changedLines(root: string, base: string): ChangedLine[] {
-  const diff = runGit(root, ["diff", "--no-ext-diff", "--unified=0", "--find-renames", "--diff-filter=ACMRT", `${base}...HEAD`, "--"]);
+  const diff = runGit(root, [
+    "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+    "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--find-renames", "--diff-filter=ACMRT",
+    `${base}...HEAD`, "--",
+  ]);
   const lines: ChangedLine[] = [];
   let file: string | undefined;
   let nextLine: number | undefined;
   for (const line of diff.split("\n")) {
-    if (line.startsWith("+++ b/")) {
-      file = line.slice(6);
+    if (line.startsWith("diff --git ")) {
+      file = undefined;
       nextLine = undefined;
+      continue;
+    }
+    if (nextLine === undefined && line.startsWith("+++ ")) {
+      const target = line.slice(4).split("\t", 1)[0] ?? "";
+      // Git C-quotes special characters even with core.quotePath disabled.
+      const decoded: string = target.startsWith('"')
+        ? JSON.parse(target.replace(/\\(\\|a|v|[0-7]{3})/g, (escape, code: string) => {
+          if (code === "\\") return escape;
+          const value = code === "a" ? 7 : code === "v" ? 11 : Number.parseInt(code, 8);
+          return "\\u" + value.toString(16).padStart(4, "0");
+        }))
+        : target;
+      file = decoded.startsWith("b/") ? decoded.slice(2) : undefined;
       continue;
     }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
@@ -110,7 +127,7 @@ export function changedLines(root: string, base: string): ChangedLine[] {
       nextLine = Number(hunk[1]);
       continue;
     }
-    if (file !== undefined && nextLine !== undefined && line.startsWith("+") && !line.startsWith("+++")) {
+    if (file !== undefined && nextLine !== undefined && line.startsWith("+")) {
       lines.push({ file, line: nextLine, text: line.slice(1) });
       nextLine += 1;
     }
