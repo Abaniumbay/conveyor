@@ -8,6 +8,7 @@ import { dispatchTool } from "../../src/tasks/dispatch";
 import type { ChangeDelivery, ChangeRequest, CodeHost, MergeChangeResult, ReviewArtifact, ReviewThreadState } from "../../src/codehost/types";
 import { ConveyorStore } from "../../src/db/store";
 import { ExecutionStore } from "../../src/db/journal";
+import { findingsView } from "../../src/tasks/change-findings";
 import { ReviewFindings } from "../../src/db/review-findings";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ChangeContext, TaskContext } from "../../src/tasks/context";
@@ -1665,6 +1666,7 @@ describe("planned cases that need no linked test", () => {
 
 describe("bounded review history in the stage context", () => {
   type World = Awaited<ReturnType<typeof world>>;
+  type HostState = Parameters<typeof hostFake>[0];
   const thread = (over: Partial<ReviewThreadState> = {}): ReviewThreadState => ({
     providerKey: "thread:T1", author: "alice", url: "https://example.com/t1", counted: true, resolved: false,
     comments: [{ counted: true, own: false }], ...over,
@@ -1673,27 +1675,49 @@ describe("bounded review history in the stage context", () => {
     providerKey: `thread:R${i}`, url: `https://example.com/resolved/${i}`, resolved: true, author: `reviewer-${i}`,
     comments: [{ counted: true, own: false }, { counted: true, own: true }],
   }));
+  const nativeArtifact = (over: Partial<ReviewArtifact> = {}): ReviewArtifact => ({
+    providerKey: "thread:H", author: "alice", trusted: true, body: "Human finding", url: "https://example.com/h", path: "h.ts", line: 1, resolved: false, ...over,
+  });
+  const reviewer = { id: "reviewer", name: "Reviewer", title: "Reviewer" };
   const store = (w: World) => new ReviewFindings(w.store.sqlite());
   const load = async (w: World) => (await run("change.load", { context: {}, deps: w.deps }) as Pass).output as ChangeContext;
   const dispatch = (w: World, name: string, input: unknown) =>
     dispatchTool(
-      { name, input, actor: { id: "reviewer", name: "Reviewer", title: "Reviewer" } as never, grant: { runId: "run1", stageId: "review", issueScoped: true, actor: null, tasks: new Set([name]) } },
+      { name, input, actor: reviewer as never, grant: { runId: "run1", stageId: "review", issueScoped: true, actor: null, tasks: new Set([name]) } },
       { registry, deps: () => w.deps, liveHeadSha: async () => "head1", store: w.store },
     );
 
-  /** Closed findings, each with a url and path, as many review rounds leave them. */
-  function closeFindings(w: World, count: number) {
+  /**
+   * Closed findings as many review rounds leave them: resolved and dismissed agent findings, and native
+   * findings withdrawn because their thread vanished from the host. Returns how many of each there are.
+   */
+  function closedHistory(w: World, count: number) {
+    const states = ["resolved", "dismissed", "withdrawn"] as const;
+    const withdrawn: ReviewArtifact[] = [];
     for (let i = 0; i < count; i++) {
+      const kind = states[i % 3]!;
+      if (kind === "withdrawn") {
+        withdrawn.push(nativeArtifact({ providerKey: `thread:W${i}`, url: `https://example.com/withdrawn/${i}`, body: `Withdrawn finding number ${i}` }));
+        continue;
+      }
       const finding = store(w).create({ issueId: "i1", runId: "run1", author: "reviewer", headSha: "head1", path: `src/file-${i}.ts`, line: i + 1, body: `Closed finding number ${i} with some text` });
       store(w).project(finding.id, `https://example.com/finding/${i}`, `inline:${i}`);
-      if (i % 2 === 0) store(w).resolve("i1", finding.id, "kaveh");
+      if (kind === "resolved") store(w).resolve("i1", finding.id, "kaveh");
       else store(w).dismiss("i1", finding.id, { actor: "human:amir", reason: "not needed", at: "2026-01-01T00:00:00Z" });
     }
+    store(w).importNative("i1", withdrawn, "head1", "2026-01-01T00:00:00Z");
+    store(w).importNative("i1", [], "head1", "2026-01-02T00:00:00Z");
+    return closedCounts(w);
   }
-  const openFinding = (w: World) => {
-    const finding = store(w).create({ issueId: "i1", runId: "run1", author: "reviewer", headSha: "head1", path: "a.ts", line: 3, body: "Open" });
-    store(w).project(finding.id, "https://example.com/finding/open", "inline:1");
-    return finding;
+  const closedCounts = (w: World) => {
+    const counts = { resolved: 0, dismissed: 0, withdrawn: 0 };
+    for (const finding of store(w).list("i1")) if (finding.state !== "open") counts[finding.state] += 1;
+    return counts;
+  };
+  /** An open agent finding created through the tool a reviewer uses. */
+  const commentFinding = async (w: World, line = 3) => {
+    const output = await dispatch(w, "change.comment", { body: `Open agent finding on line ${line}`, headSha: "head1", path: "a.ts", line }) as { findingId: string };
+    return store(w).get("i1", output.findingId)!;
   };
   const taskContext = (change: ChangeContext | null): TaskContext => ({
     schemaVersion: 1, configHash: "hash",
@@ -1703,76 +1727,122 @@ describe("bounded review history in the stage context", () => {
     checkpoints: { ciPassed: null, reviewPassed: null },
     change,
   });
+  const bytesOf = (change: ChangeContext) => Buffer.byteLength(JSON.stringify(taskContext(change)));
+  /** The context as it was before the bound: every finding and every recorded thread. */
+  const unbounded = (w: World, loaded: ChangeContext): ChangeContext => ({
+    ...loaded, findings: findingsView(w.deps), reviewThreads: w.store.reviewThreads().get("i1"),
+  });
   /** Saves the context through a real journal and returns what a later stage reads back. */
   function persist(w: World, loaded: ChangeContext, limit = 65536) {
     const journal = new ExecutionStore(w.store.sqlite(), { contextSummaryBytes: limit });
-    journal.saveContext("i1", taskContext(loaded), { stage: "review", taskInstanceId: "t1", expectedEpoch: journal.stageEpoch("i1") });
+    const version = journal.saveContext("i1", taskContext(loaded), { stage: "review", taskInstanceId: "t1", expectedEpoch: journal.stageEpoch("i1") });
     const saved = journal.getContext("i1")!.context;
-    return { saved, bytes: Buffer.byteLength(JSON.stringify(saved)), change: saved.change! };
+    return { version, saved, bytes: Buffer.byteLength(JSON.stringify(saved)), change: saved.change! };
   }
   const gate = (name: string, w: World, change: ChangeContext) => run(name, { context: { change }, deps: w.deps });
+  const LIMIT = 16384;
 
   test("closed findings and settled threads no longer push the context over its limit, and the open ones stay", async () => {
     const w = await world({ artifacts: [], threadStates: [...resolvedThreads(80), thread()] });
-    closeFindings(w, 80);
-    const open = openFinding(w);
-    const old = Buffer.byteLength(JSON.stringify({ findings: store(w).listVisible("i1"), reviewThreads: w.store.reviewThreads().get("i1") }));
+    const counts = closedHistory(w, 81);
+    expect(counts).toEqual({ resolved: 27, dismissed: 27, withdrawn: 27 });
+    const open = await commentFinding(w);
     const loaded = await load(w);
-    const oldShape = Buffer.byteLength(JSON.stringify({ findings: store(w).listVisible("i1"), reviewThreads: w.store.reviewThreads().get("i1") }));
-    expect(Math.max(old, oldShape)).toBeGreaterThan(16384);
-    const { bytes, change } = persist(w, loaded, 16384);
-    expect(bytes).toBeLessThanOrEqual(16384);
+    const full = bytesOf(unbounded(w, loaded));
+    const openOnly = bytesOf({ ...loaded, findings: findingsView(w.deps).filter((f) => f.state === "open"), reviewThreads: { ...w.store.reviewThreads().get("i1"), threads: w.store.reviewThreads().get("i1").threads.filter((t) => t.providerKey === "thread:T1") } });
+    expect(full).toBeGreaterThan(LIMIT);
+    expect(openOnly).toBeLessThan(LIMIT / 2);
+    const { version, bytes, change } = persist(w, loaded, LIMIT);
+    expect(version).toBeGreaterThan(0);
+    expect(bytes).toBeLessThanOrEqual(LIMIT);
     expect(change.findings.map((f) => f.id)).toEqual([open.id]);
     expect(change.reviewThreads.threads.map((t) => t.providerKey)).toEqual(["thread:T1"]);
-    expect(change.closedFindings).toEqual({ resolved: 40, dismissed: 40, withdrawn: 0 });
+    expect(change.closedFindings).toEqual(counts);
   });
 
   test("the saved context does not grow when the closed history quadruples", async () => {
     const sizes: number[] = [];
     for (const count of [40, 160]) {
       const w = await world({ threadStates: [...resolvedThreads(count), thread()] });
-      closeFindings(w, count);
-      openFinding(w);
-      sizes.push(persist(w, await load(w)).bytes);
+      closedHistory(w, count);
+      await commentFinding(w);
+      const loaded = await load(w);
+      if (count === 160) expect(bytesOf(unbounded(w, loaded))).toBeGreaterThan(65536);
+      sizes.push(persist(w, loaded).bytes);
     }
     expect(Math.abs(sizes[1]! - sizes[0]!)).toBeLessThanOrEqual(64);
   });
 
-  test("an open agent finding, an imported open finding and a reopened one are all kept among closed ones", async () => {
-    const state: Parameters<typeof hostFake>[0] = {
-      artifacts: [
-        { providerKey: "thread:H", author: "alice", trusted: true, body: "Human", url: "https://example.com/h", path: "h.ts", line: 1, resolved: false },
-        { providerKey: "thread:Z", author: "alice", trusted: true, body: "Zed", url: "https://example.com/z", path: "z.ts", line: 2, resolved: true },
-      ],
+  test("an open agent finding, an imported open finding and a reopened one are kept among many closed ones", async () => {
+    const state: HostState = {
+      artifacts: [nativeArtifact(), nativeArtifact({ providerKey: "thread:Z", url: "https://example.com/z", path: "z.ts", line: 2, resolved: true })],
       threadStates: [...resolvedThreads(80), thread({ providerKey: "thread:Z", url: "https://example.com/z", resolved: true })],
     };
     const w = await world(state);
-    closeFindings(w, 80);
-    const agent = openFinding(w);
+    const counts = closedHistory(w, 81);
+    const agent = await commentFinding(w);
     await load(w);
+    const zBefore = store(w).list("i1").find((f) => f.providerKey === "thread:Z")!;
+    expect(zBefore.state).toBe("resolved");
     state.threadStates = [...resolvedThreads(80), thread({ providerKey: "thread:Z", url: "https://example.com/z", resolved: true, comments: [{ counted: true, own: false }, { counted: true, own: false }] })];
     const loaded = await load(w);
-    expect(loaded.findings.map((f) => f.state)).toEqual(["open", "open", "open"]);
-    expect(loaded.findings.map((f) => f.providerKey).sort()).toEqual([null, "thread:H", "thread:Z"]);
-    expect(loaded.findings.find((f) => f.id === agent.id)).toMatchObject({ path: "a.ts", line: 3, url: "https://example.com/finding/open", author: "reviewer", type: "general", criterionIds: [] });
-    const { change } = persist(w, loaded);
+    const byKey = new Map(loaded.findings.map((f) => [f.providerKey, f]));
+    expect([...byKey.keys()].sort()).toEqual([null, "thread:H", "thread:Z"].sort());
+    expect(byKey.get(null)).toMatchObject({ id: agent.id, state: "open", path: "a.ts", line: 3, url: agent.url, author: "reviewer", type: agent.type, criterionIds: [] });
+    expect(byKey.get("thread:H")).toMatchObject({ state: "open", path: "h.ts", line: 1, url: "https://example.com/h", author: "alice", type: expect.any(String), criterionIds: [] });
+    expect(byKey.get("thread:Z")).toMatchObject({ id: zBefore.id, state: "open", path: "z.ts", line: 2, url: "https://example.com/z", author: "alice", type: expect.any(String), criterionIds: [] });
+    expect(loaded.findings.every((f) => f.state === "open")).toBe(true);
+    expect(loaded.closedFindings).toEqual(counts);
+    expect(closedCounts(w)).toEqual(counts);
+  });
+
+  test("an open finding blocks the findings gate from the persisted context exactly as the unbounded view does", async () => {
+    const w = await world({ threadStates: resolvedThreads(80) });
+    closedHistory(w, 81);
+    const open = store(w).create({ issueId: "i1", runId: "run1", author: "reviewer", headSha: "head1", path: "a.ts", line: 3, body: "Open" });
+    store(w).project(open.id, "https://example.com/finding/open", "inline:1");
+    const loaded = await load(w);
+    const { change } = persist(w, loaded, LIMIT);
     const failed = await gate("change.findingsResolved", w, change) as Fail;
     expect(failed.status).toBe("fail");
-    expect(failed.message).toStartWith("3 review findings are still open:");
-    expect(failed.message).toContain(`- ${agent.id} (a.ts:3) by reviewer`);
-    expect(failed).toEqual(await gate("change.findingsResolved", w, loaded) as Fail);
+    expect(failed.message).toStartWith("1 review finding is still open:");
+    expect(failed.message).toContain(`- ${open.id} (a.ts:3) by reviewer`);
+    expect(failed).toEqual(await gate("change.findingsResolved", w, { ...loaded, findings: findingsView(w.deps) }) as Fail);
   });
 
   test("a change with only closed findings passes the findings gate from the persisted context", async () => {
     const w = await world({ threadStates: resolvedThreads(80) });
-    closeFindings(w, 80);
-    const { change } = persist(w, await load(w), 16384);
+    closedHistory(w, 81);
+    const loaded = await load(w);
+    expect(bytesOf(unbounded(w, loaded))).toBeGreaterThan(LIMIT);
+    const { change } = persist(w, loaded, LIMIT);
     expect((await gate("change.findingsResolved", w, change)).status).toBe("pass");
+  });
+
+  test("a reopened imported finding stays open in the persisted context among many closed findings and settled threads", async () => {
+    const state: HostState = {
+      artifacts: [nativeArtifact({ providerKey: "thread:T1", url: "https://example.com/t1", path: "a.ts", line: 3, resolved: true })],
+      threadStates: [...resolvedThreads(80), thread({ resolved: true })],
+    };
+    const w = await world(state);
+    closedHistory(w, 81);
+    await load(w);
+    state.threadStates = [...resolvedThreads(80), thread({ resolved: true, comments: [{ counted: true, own: false }, { counted: true, own: false }] })];
+    const loaded = await load(w);
+    expect(bytesOf(unbounded(w, loaded))).toBeGreaterThan(LIMIT);
+    const { change } = persist(w, loaded, LIMIT);
+    expect(change.findings.map((f) => f.state)).toEqual(["open"]);
+    const failed = await gate("change.findingsResolved", w, change) as Fail;
+    expect(failed.status).toBe("fail");
+    expect(failed.message).toContain(change.findings[0]!.id);
   });
 
   test("an unresolved counted thread blocks the thread gate from the persisted context among many settled ones", async () => {
     const w = await world({ threadStates: [...resolvedThreads(80), thread()] });
-    const { change } = persist(w, await load(w), 16384);
+    closedHistory(w, 81);
+    const loaded = await load(w);
+    expect(bytesOf(unbounded(w, loaded))).toBeGreaterThan(LIMIT);
+    const { change } = persist(w, loaded, LIMIT);
     const failed = await gate("change.reviewThreadsResolved", w, change) as Fail;
     expect(failed.status).toBe("fail");
     expect(failed.message).toContain("1 review thread is still open on the code host");
@@ -1781,93 +1851,103 @@ describe("bounded review history in the stage context", () => {
 
   test("settled and uncounted threads pass the thread gate, and the imported head is kept", async () => {
     const w = await world({ threadStates: [...resolvedThreads(80), thread({ providerKey: "thread:U", counted: false, url: "https://example.com/u" })] });
-    const { change } = persist(w, await load(w), 16384);
+    closedHistory(w, 81);
+    const loaded = await load(w);
+    expect(bytesOf(unbounded(w, loaded))).toBeGreaterThan(LIMIT);
+    const { change } = persist(w, loaded, LIMIT);
+    expect(change.reviewThreads.threads).toEqual([]);
     expect((await gate("change.reviewThreadsResolved", w, change)).status).toBe("pass");
     const moved = await gate("change.reviewThreadsResolved", w, { ...change, headSha: "head2" });
     expect(moved).toMatchObject({ status: "pending", message: "Review threads have not been imported for head head2" });
   });
 
   test("a resolved thread with a new counted comment blocks from the persisted context; an answer or an uncounted comment does not", async () => {
-    const variants: Array<[ReviewThreadState["comments"], string]> = [
-      [[{ counted: true, own: false }, { counted: true, own: false }], "fail"],
-      [[{ counted: true, own: false }, { counted: true, own: false }, { counted: true, own: true }], "pass"],
-      [[{ counted: true, own: false }, { counted: false, own: false }], "pass"],
+    const variants: Array<{ name: string; comments: ReviewThreadState["comments"]; status: "fail" | "pass" }> = [
+      { name: "unanswered", comments: [{ counted: true, own: false }, { counted: true, own: false }], status: "fail" },
+      { name: "answered by Conveyor", comments: [{ counted: true, own: false }, { counted: true, own: false }, { counted: true, own: true }], status: "pass" },
+      { name: "uncounted", comments: [{ counted: true, own: false }, { counted: false, own: false }], status: "pass" },
     ];
-    for (const [comments, status] of variants) {
-      const state: Parameters<typeof hostFake>[0] = { threadStates: [...resolvedThreads(80), thread({ resolved: true })] };
+    for (const { name, comments, status } of variants) {
+      const state: HostState = { threadStates: [...resolvedThreads(80), thread({ resolved: true })] };
       const w = await world(state);
+      closedHistory(w, 81);
       await load(w);
       state.threadStates = [...resolvedThreads(80), thread({ resolved: true, comments })];
-      const { change } = persist(w, await load(w), 16384);
+      const loaded = await load(w);
+      expect(bytesOf(unbounded(w, loaded))).toBeGreaterThan(LIMIT);
+      const { change } = persist(w, loaded, LIMIT);
       const result = await gate("change.reviewThreadsResolved", w, change);
-      expect(result.status).toBe(status);
+      expect(result.status, name).toBe(status);
       if (status === "fail") {
         const message = (result as Fail).message;
+        expect(change.reviewThreads.threads.map((t) => t.providerKey)).toEqual(["thread:T1"]);
+        expect(message).toContain("1 review thread is still open on the code host");
         expect(message).toContain("(new comment on a resolved thread)");
         expect(message).toContain("https://example.com/t1 by alice");
-        expect(message).not.toContain("resolved/0");
+        expect(message).not.toContain("https://example.com/resolved/");
       }
     }
   });
 
-  test("a reopened imported finding stays open in the persisted context", async () => {
-    const state: Parameters<typeof hostFake>[0] = {
-      artifacts: [{ providerKey: "thread:T1", author: "alice", trusted: true, body: "x", url: "https://example.com/t1", path: "a.ts", line: 3, resolved: true }],
-      threadStates: [thread({ resolved: true })],
-    };
-    const w = await world(state);
-    closeFindings(w, 80);
-    await load(w);
-    state.threadStates = [thread({ resolved: true, comments: [{ counted: true, own: false }, { counted: true, own: false }] })];
-    const { change } = persist(w, await load(w), 16384);
-    expect(change.findings.map((f) => f.state)).toEqual(["open"]);
-    const failed = await gate("change.findingsResolved", w, change) as Fail;
-    expect(failed.status).toBe("fail");
-    expect(failed.message).toContain(change.findings[0]!.id);
-  });
-
   test("the thread record keeps every thread for the imported head after a bounded save", async () => {
     const n = (comments: ReviewThreadState["comments"]) => thread({ providerKey: "thread:N", resolved: true, url: "https://example.com/n", comments });
-    const state: Parameters<typeof hostFake>[0] = { threadStates: [
-      ...resolvedThreads(80), thread(), thread({ providerKey: "thread:U", counted: false, url: "https://example.com/u" }), n([{ counted: true, own: false }]),
-    ] };
+    const settled = [...resolvedThreads(80), thread(), thread({ providerKey: "thread:U", counted: false, url: "https://example.com/u" })];
+    const state: HostState = { threadStates: [...settled, n([{ counted: true, own: false }])] };
     const w = await world(state);
+    closedHistory(w, 81);
     await load(w);
-    state.threadStates = [...state.threadStates!.slice(0, 82), n([{ counted: true, own: false }, { counted: true, own: false }])];
-    persist(w, await load(w), 16384);
+    state.threadStates = [...settled, n([{ counted: true, own: false }, { counted: true, own: false }])];
+    const loaded = await load(w);
+    expect(bytesOf(unbounded(w, loaded))).toBeGreaterThan(LIMIT);
+    const { change } = persist(w, loaded, LIMIT);
+    expect(change.reviewThreads.threads.map((t) => t.providerKey).sort()).toEqual(["thread:N", "thread:T1"]);
     const record = w.store.reviewThreads().get("i1");
     expect(record.importedHeadSha).toBe("head1");
+    expect(record.threads).toHaveLength(state.threadStates!.length);
     expect(record.threads).toHaveLength(83);
-    expect(record.threads.find((t) => t.providerKey === "thread:N")).toMatchObject({ counted: true, resolved: true, newComment: true });
-    expect(record.threads.find((t) => t.providerKey === "thread:U")).toMatchObject({ counted: false, resolved: false, newComment: false });
-    expect(record.threads.find((t) => t.providerKey === "thread:R0")).toMatchObject({ counted: true, resolved: true, newComment: false });
+    const flags = new Map(record.threads.map((t) => [t.providerKey, `${t.counted}/${t.resolved}/${t.newComment}`]));
+    const expected = new Map<string, string>([
+      ...Array.from({ length: 80 }, (_, i): [string, string] => [`thread:R${i}`, "true/true/false"]),
+      ["thread:T1", "true/false/false"], ["thread:U", "false/false/false"], ["thread:N", "true/true/true"],
+    ]);
+    expect(flags).toEqual(expected);
   });
 
   test("a thread settled in an earlier bounded load still reopens when a counted comment arrives", async () => {
-    const state: Parameters<typeof hostFake>[0] = { threadStates: [...resolvedThreads(80), thread({ resolved: true })] };
+    const state: HostState = { threadStates: [...resolvedThreads(80), thread({ resolved: true })] };
     const w = await world(state);
-    const first = persist(w, await load(w), 16384);
+    closedHistory(w, 81);
+    const first = persist(w, await load(w), LIMIT);
     expect(first.change.reviewThreads.threads).toEqual([]);
     state.threadStates = [...resolvedThreads(80), thread({ resolved: true, comments: [{ counted: true, own: false }, { counted: true, own: false }] })];
-    const second = persist(w, await load(w), 16384);
+    const second = persist(w, await load(w), LIMIT);
     expect(w.store.reviewThreads().get("i1").threads.find((t) => t.providerKey === "thread:T1")!.newComment).toBe(true);
     expect(((await gate("change.reviewThreadsResolved", w, second.change)) as Fail).message).toContain("(new comment on a resolved thread)");
   });
 
   test("an unfiltered change.listFindings still returns every stored finding after a bounded save, and hides untrusted ones", async () => {
-    const w = await world({ artifacts: [{ providerKey: "thread:X", author: "outsider", trusted: false, body: "Untrusted text", url: "https://example.com/x", path: "x.ts", line: 1, resolved: false }] });
-    closeFindings(w, 80);
-    openFinding(w);
-    openFinding(w);
-    const { saved } = persist(w, await load(w), 16384);
+    const w = await world({
+      artifacts: [nativeArtifact({ providerKey: "thread:X", author: "outsider", trusted: false, body: "Untrusted text", url: "https://example.com/x", path: "x.ts" })],
+      threadStates: resolvedThreads(80),
+    });
+    closedHistory(w, 81);
+    const first = await commentFinding(w);
+    const second = await commentFinding(w, 4);
+    const loaded = await load(w);
+    expect(bytesOf(unbounded(w, loaded))).toBeGreaterThan(LIMIT);
+    const { saved } = persist(w, loaded, LIMIT);
     expect(JSON.stringify(saved)).not.toContain("Untrusted text");
-    const list = async (input: unknown) => ((await dispatch(w, "change.listFindings", input)) as { findings: Array<{ id: string; body: string }> }).findings;
+    const list = async (input: unknown) => ((await dispatch(w, "change.listFindings", input)) as { findings: Array<{ id: string; state: string; body: string; providerKey: string | null }> }).findings;
     const all = await list({});
-    expect(all.map((f) => f.id).sort()).toEqual(store(w).listVisible("i1").map((f) => f.id).sort());
-    expect(all).toHaveLength(82);
-    expect(all.every((f) => typeof f.body === "string" && f.body.length > 0)).toBe(true);
-    expect(await list({ state: "open" })).toHaveLength(2);
-    expect(await list({ state: "resolved" })).toHaveLength(40);
-    expect(store(w).skippedNative("i1").map((s) => s.providerKey)).toContain("thread:X");
+    const expected = store(w).listVisible("i1").map(({ projection: _projection, ...rest }) => rest);
+    expect(all).toEqual(expected);
+    expect(all).toHaveLength(83);
+    expect(all.every((f) => f.body !== "Untrusted text")).toBe(true);
+    expect(all.map((f) => f.body)).toContain("Closed finding number 0 with some text");
+    expect((await list({ state: "open" })).map((f) => f.id).sort()).toEqual([first.id, second.id].sort());
+    expect((await list({ state: "resolved" })).map((f) => f.id).sort()).toEqual(expected.filter((f) => f.state === "resolved").map((f) => f.id).sort());
+    expect(expected.filter((f) => f.state === "resolved")).toHaveLength(27);
+    expect(store(w).skippedNative("i1").find((s) => s.providerKey === "thread:X")).toMatchObject({ active: true });
+    expect(all.find((f) => f.providerKey === "thread:X")).toBeUndefined();
   });
 });

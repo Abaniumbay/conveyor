@@ -4,6 +4,7 @@
 import type { Database } from "bun:sqlite";
 
 import { boundSnapshotLogs } from "../app/ci-gate";
+import { boundReviewHistory } from "./review-threads";
 import { eventLog, type EventLog } from "./event-log";
 import type { WaitFor, WaitKind } from "../events/topics";
 import type { Feedback, TaskContext, TaskExecutionRecord } from "../tasks/context";
@@ -254,10 +255,15 @@ export class ExecutionStore {
       json = JSON.stringify(context);
       size = Buffer.byteLength(json);
     }
-    if (size > this.#limit) {
-      throw new ContextSizeError(issueId, size, this.#limit, largestKey(context));
+    // A snapshot saved before the review history was bounded still carries it whole: bound it here too.
+    if (size > this.#limit && context.change) {
+      context = { ...context, change: boundReviewHistory(context.change) };
+      json = JSON.stringify(context);
+      size = Buffer.byteLength(json);
     }
     return this.#fenced(issueId, meta.expectedEpoch, () => {
+      // Inside the fence: a superseded stage gets StaleEpochError, not a size verdict on stale context.
+      if (size > this.#limit) throw new ContextSizeError(issueId, size, this.#limit, largestKey(context));
       const at = this.#timestamp();
       const row = this.#db
         .query(

@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { pushAndEnsureChange } from "../codehost/actions";
 import type { ChangeDelivery, CodeHost } from "../codehost/types";
-import { threadIsOpen } from "../db/review-threads";
+import { boundReviewHistory } from "../db/review-threads";
 import { changeTopic } from "../events/topics";
 import { parseManagedSections } from "../source/managed-sections";
 import type { ChangeContext } from "./context";
@@ -67,20 +67,13 @@ function toContext(delivery: ChangeDelivery, deps: Deps): ChangeContext {
   };
 }
 
-/**
- * The review history as the stage context carries it: open findings and open threads in full, closed
- * history as counts. The gates read only the open ones; the database and `change.listFindings` keep all.
- */
+/** The review history the stage context carries: see `boundReviewHistory`. */
 function boundedReview(deps: Deps): Pick<ChangeContext, "findings" | "closedFindings" | "reviewThreads"> {
-  const closedFindings = { resolved: 0, dismissed: 0, withdrawn: 0 };
-  const findings: ChangeContext["findings"] = [];
-  for (const finding of findingsView(deps)) {
-    if (finding.state === "open") findings.push(finding);
-    else closedFindings[finding.state] += 1;
-  }
-  const record = deps.store.reviewThreads().get(deps.issueId);
-  const threads = record.threads.filter(threadIsOpen);
-  return { findings, closedFindings, reviewThreads: { importedHeadSha: record.importedHeadSha, threads, settledThreads: record.threads.length - threads.length } };
+  const { findings, closedFindings, reviewThreads } = boundReviewHistory({
+    findings: findingsView(deps),
+    reviewThreads: deps.store.reviewThreads().get(deps.issueId),
+  });
+  return { findings, closedFindings, reviewThreads };
 }
 
 const load: TaskDefinition<unknown, unknown, Deps> = {

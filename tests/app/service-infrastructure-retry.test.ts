@@ -15,7 +15,7 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-async function setup(contextSummaryBytes?: number) {
+async function setup() {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-infra-retry-"));
   directories.push(root);
   const repositoryPath = path.join(root, "repo");
@@ -27,7 +27,7 @@ settings:
   logs: ${root}/logs
   workspaces: ${root}/workspaces
   artifacts: ${root}/artifacts
-  ${contextSummaryBytes ? `history: { contextSummaryBytes: ${contextSummaryBytes} }\n  ` : ""}retries: { infrastructureAttempts: 2, usageLimitAttempts: unlimited, minBackoff: 1s, maxBackoff: 4s }
+  retries: { infrastructureAttempts: 2, usageLimitAttempts: unlimited, minBackoff: 1s, maxBackoff: 4s }
 web: {}
 sources: { github: { type: github } }
 runners: { codex: { type: codex } }
@@ -54,7 +54,7 @@ repositories:
     pipeline: default
 `);
   const config = await loadConfig(path.join(root, "config.yml"));
-  const store = await ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
+  const store = await ConveyorStore.open(config.settings.database);
   const labels: string[][] = [];
   const github = {
     async replaceConveyorLabels(_address: string, _number: number, next: readonly string[]) { labels.push([...next]); },
@@ -98,47 +98,64 @@ describe("infrastructure failures", () => {
     }
   });
 
-  test("a context over its byte limit stops the item as error on the first failure and names the key and the setting", async () => {
-    for (const key of ["change", "agent"] as const) {
-      const { service, store, labels, execute, internals } = await setup(4096);
-      const retries: number[] = [];
-      internals.retryLater = (_issueId: string, delayMs: number) => { retries.push(delayMs); };
-      const big = { summary: "x".repeat(5000) };
-      const context = {
-        schemaVersion: 1, configHash: "h", checkpoints: { ciPassed: null, reviewPassed: null },
-        ...(key === "agent" ? { agent: { agentId: "a", status: "s", summary: big.summary, reason: null, sessionId: null, runId: "r" } } : { change: { url: big.summary } }),
-      } as never;
-      const saved = () => store.executions().saveContext("issue", context, { stage: "implementation", taskInstanceId: "t", expectedEpoch: store.executions().stageEpoch("issue") });
-      const failure = (() => { try { saved(); } catch (error) { return error; } })();
-      const spy = spyOn(IssueExecutor.prototype, "execute").mockRejectedValue(failure);
-      try {
-        await execute(store.getIssue("issue")!);
-        expect(retries).toEqual([]);
-        expect(labels).toEqual([["conveyor", "conveyor:error", "conveyor:implementation"]]);
-        const [note] = store.listConversationMessages("issue").map((message) => message.message);
-        expect(note).toContain(`largest key is "${key}"`);
-        expect(note).toMatch(/is \d+ bytes, over the 4096 byte limit/);
-        expect(note).toContain("settings.history.contextSummaryBytes");
-        expect(note).not.toContain("failed attempts");
-      } finally {
-        spy.mockRestore();
-        await service.close();
-      }
+  test("an item whose context cannot fit stops as error on the first failed save, without retry, and the note names the key and the setting", async () => {
+    const world = await deliveryWorld({ settings: { history: { contextSummaryBytes: 400 } } });
+    try {
+      await world.step();
+      expect(world.labelWrites).toHaveLength(1);
+      expect(world.labelWrites[0]).toContain("conveyor:error");
+      expect(world.store.getIssue("issue")!.warning ?? "").not.toContain("will retry");
+      const notes = world.store.listConversationMessages("issue").map((message) => message.message);
+      const note = notes.filter((message) => message.includes("settings.history.contextSummaryBytes"));
+      expect(note).toHaveLength(1);
+      expect(note[0]).toMatch(/is \d+ bytes, over the 400 byte limit; largest key is "\w+"/);
+      expect(note[0]).toContain("Raise settings.history.contextSummaryBytes");
+      expect(note[0]).not.toContain("failed attempts");
+      await world.step();
+      expect(world.labelWrites).toHaveLength(1);
+    } finally {
+      await world.close();
     }
   });
 
-  test("the configured contextSummaryBytes is the limit the store enforces", async () => {
-    const { service, store } = await setup(4096);
+  test("a failed label write of the context-size stop is retried without running the stage again", async () => {
+    let failures = 1;
+    const world = await deliveryWorld({
+      settings: { history: { contextSummaryBytes: 400 }, retries: { minBackoff: "10ms", maxBackoff: "20ms" } },
+      onGithubCall: (method) => { if (method === "replaceConveyorLabels" && failures-- > 0) throw new Error("label write refused"); },
+    });
     try {
-      const context = (size: number) => ({
-        schemaVersion: 1, configHash: "h", checkpoints: { ciPassed: null, reviewPassed: null },
-        agent: { agentId: "a", status: "s", summary: "x".repeat(size), reason: null, sessionId: null, runId: "r" },
-      }) as never;
-      const meta = () => ({ stage: "implementation", taskInstanceId: "t", expectedEpoch: store.executions().stageEpoch("issue") });
-      expect(() => store.executions().saveContext("issue", context(6000), meta())).toThrow("4096 byte limit");
-      expect(store.executions().saveContext("issue", context(3000), meta())).toBe(1);
+      await world.step();
+      expect(world.labelWrites).toEqual([]);
+      const runs = world.agentRuns.length;
+      const deadline = Date.now() + 5_000;
+      while (world.labelWrites.length === 0 && Date.now() < deadline) await Bun.sleep(20);
+      expect(world.labelWrites).toHaveLength(1);
+      expect(world.labelWrites[0]).toContain("conveyor:error");
+      expect(world.agentRuns).toHaveLength(runs);
     } finally {
-      await service.close();
+      await world.close();
+    }
+  });
+
+  test("a plain failure keeps the retry backoff and stops only when the attempts are used up", async () => {
+    const world = await deliveryWorld({ agentFailure: new Error("runner crashed") });
+    try {
+      const attempts = world.config.settings.retries.infrastructureAttempts;
+      const warnings: string[] = [];
+      for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        await world.step();
+        warnings.push(world.store.getIssue("issue")!.warning ?? "");
+        expect(world.labelWrites).toEqual([]);
+        world.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+      }
+      expect(warnings[0]).toContain("will retry in 30 seconds");
+      expect(warnings[1]).toContain("will retry in 1 minute");
+      await world.step();
+      expect(world.labelWrites.at(-1)).toContain("conveyor:error");
+      expect(world.store.listConversationMessages("issue").at(-1)!.message).toContain("failed attempts: runner crashed");
+    } finally {
+      await world.close();
     }
   });
 
