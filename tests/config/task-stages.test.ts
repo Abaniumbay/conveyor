@@ -322,6 +322,33 @@ ci:
     await expect(load(pipeline + repository("    ci: { mode: required, junit: { artifact: test-results, path: ../reports.xml } }\n"))).rejects.toThrow(/relative path pattern/);
   });
 
+  test("accepts a quality artifact locator beside JUnit and keeps it absent otherwise", async () => {
+    const { config } = await load(pipeline + repository("    ci: { mode: required, quality: { artifact: quality-report, path: quality-report.json } }\n"));
+    expect(config.repositories.sample!.ci.quality).toEqual({ artifact: "quality-report", path: "quality-report.json" });
+    const both = await load(pipeline + repository("    ci: { mode: required, junit: { artifact: test-results, path: reports/**/*.xml }, quality: { artifact: quality-report, path: reports/**/quality-report.json } }\n"));
+    expect(both.config.repositories.sample!.ci.junit).toEqual({ artifact: "test-results", path: "reports/**/*.xml" });
+    expect(both.config.repositories.sample!.ci.quality).toEqual({ artifact: "quality-report", path: "reports/**/quality-report.json" });
+    const plain = await load(pipeline + repository("    ci: { mode: required }\n"));
+    expect("quality" in plain.config.repositories.sample!.ci).toBe(false);
+    const legacy = await load("\nci:\n  actions: { type: github-actions }\n" + pipeline + repository("    ci: actions\n"));
+    expect("quality" in legacy.config.repositories.sample!.ci).toBe(false);
+  });
+
+  test("rejects unsafe quality locator values and unknown fields", async () => {
+    const quality = (locator: string) => load(pipeline + repository(`    ci: { mode: required, quality: ${locator} }\n`));
+    await expect(quality("{ artifact: '', path: quality-report.json }")).rejects.toThrow(/artifact/);
+    await expect(quality("{ artifact: '   ', path: quality-report.json }")).rejects.toThrow(/artifact/);
+    await expect(quality(`{ artifact: ${"a".repeat(257)}, path: quality-report.json }`)).rejects.toThrow(/artifact/);
+    await expect(quality("{ artifact: quality-report, path: /quality-report.json }")).rejects.toThrow(/relative path pattern/);
+    await expect(quality("{ artifact: quality-report, path: '' }")).rejects.toThrow(/path/);
+    await expect(quality(`{ artifact: quality-report, path: ${"p".repeat(513)} }`)).rejects.toThrow(/path/);
+    await expect(quality("{ artifact: quality-report, path: ../quality-report.json }")).rejects.toThrow(/relative path pattern/);
+    await expect(quality("{ artifact: quality-report, path: reports/../quality-report.json }")).rejects.toThrow(/relative path pattern/);
+    await expect(quality("{ artifact: quality-report, path: quality-report.json, format: json }")).rejects.toThrow(/format|unrecognized/i);
+    const dots = await quality("{ artifact: quality-report, path: reports/..quality/report.json }");
+    expect(dots.config.repositories.sample!.ci.quality).toEqual({ artifact: "quality-report", path: "reports/..quality/report.json" });
+  });
+
   test("rejects an unknown mode and an unknown provider", async () => {
     await expect(load(pipeline + repository("    ci: { mode: sometimes }\n"))).rejects.toThrow(/ci/);
     await expect(load(pipeline + repository("    ci: { provider: nope, mode: required }\n"))).rejects.toThrow(

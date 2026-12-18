@@ -694,7 +694,8 @@ const pipelineSchema = z
 
 const ciModeSchema = z.enum(["required", "advisory", "disabled"]);
 
-const junitReportSchema = z.object({
+/** One strict artifact locator, shared by ci.junit and ci.quality. */
+const ciReportLocatorSchema = z.object({
   artifact: z.string().trim().min(1, "must name an artifact").max(256),
   path: z.string().trim().min(1, "must name a report path").max(512).refine(
     (value) => !value.startsWith("/") && !value.split("/").includes(".."),
@@ -702,7 +703,7 @@ const junitReportSchema = z.object({
   ),
 }).strict();
 
-/** A legacy provider name, or an object; normalised to { provider, mode, ignoreChecks, junit }. */
+/** A legacy provider name, or an object; normalised to { provider, mode, ignoreChecks, junit, quality }. */
 const repositoryCiSchema = z
   .union([
     identifierSchema,
@@ -711,7 +712,8 @@ const repositoryCiSchema = z
         provider: identifierSchema.optional(),
         mode: ciModeSchema,
         ignoreChecks: z.array(identifierSchema).default([]),
-        junit: junitReportSchema.optional(),
+        junit: ciReportLocatorSchema.optional(),
+        quality: ciReportLocatorSchema.optional(),
       })
       .strict(),
   ])
@@ -723,7 +725,7 @@ const repositoryCiSchema = z
     if (typeof value === "string") {
       return { provider: value as string | null, mode: "required" as z.infer<typeof ciModeSchema>, ignoreChecks: [] as string[] };
     }
-    return { provider: (value.provider ?? null) as string | null, mode: value.mode, ignoreChecks: value.ignoreChecks, ...(value.junit === undefined ? {} : { junit: value.junit }) };
+    return { provider: (value.provider ?? null) as string | null, mode: value.mode, ignoreChecks: value.ignoreChecks, ...(value.junit === undefined ? {} : { junit: value.junit }), ...(value.quality === undefined ? {} : { quality: value.quality }) };
   });
 
 /** What refinement may write on the issue page and what it must fill before leaving the stage. */

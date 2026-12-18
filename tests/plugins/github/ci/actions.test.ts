@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { deflateRawSync } from "node:zlib";
+import { QUALITY_REPORT_MAX_BYTES, readQualityEvidence } from "../../../../src/app/ci-quality-report";
+import { InfrastructureError } from "../../../../src/tasks/contract";
 import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubTransportRequest } from "../../../../src/plugins/github/shared/adapter";
 import { GitHubActionsCiProvider } from "../../../../src/plugins/github/ci/actions";
 import { ciProviderContract } from "../../../app/ci-provider.contract";
@@ -52,7 +55,7 @@ function storedZip(path: string, content: string): Uint8Array {
   const u16 = (value: number) => bytes.push(value & 0xff, value >>> 8 & 0xff);
   const u32 = (value: number) => bytes.push(value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff);
   u32(0x04034b50); u16(20); u16(0); u16(0); u16(0); u16(0); u32(0); u32(data.length); u32(data.length); u16(name.length); u16(0);
-  bytes.push(...name, ...data);
+  for (const part of [name, data]) for (const byte of part) bytes.push(byte);
   const centralStart = bytes.length;
   u32(0x02014b50); u16(20); u16(20); u16(0); u16(0); u16(0); u16(0); u32(0); u32(data.length); u32(data.length); u16(name.length); u16(0); u16(0); u16(0); u16(0); u32(0); u32(0);
   bytes.push(...name);
@@ -296,5 +299,192 @@ describe("GitHub Actions CI definitions", () => {
     expect(transport.requests).toHaveLength(first);
     await instance.definitions(change, "sha2");
     expect(transport.requests.length).toBeGreaterThan(first);
+  });
+});
+
+function deflatedZip(path: string, content: Uint8Array): Uint8Array {
+  const name = new TextEncoder().encode(path);
+  const data = deflateRawSync(content);
+  const bytes: number[] = [];
+  const u16 = (value: number) => bytes.push(value & 0xff, value >>> 8 & 0xff);
+  const u32 = (value: number) => bytes.push(value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff);
+  u32(0x04034b50); u16(20); u16(0); u16(8); u16(0); u16(0); u32(0); u32(data.length); u32(content.length); u16(name.length); u16(0);
+  for (const part of [name, data]) for (const byte of part) bytes.push(byte);
+  const centralStart = bytes.length;
+  u32(0x02014b50); u16(20); u16(20); u16(0); u16(8); u16(0); u16(0); u32(0); u32(data.length); u32(content.length); u16(name.length); u16(0); u16(0); u16(0); u16(0); u32(0); u32(0);
+  bytes.push(...name);
+  const centralSize = bytes.length - centralStart;
+  u32(0x06054b50); u16(0); u16(0); u16(1); u16(1); u32(centralSize); u32(centralStart); u16(0);
+  return new Uint8Array(bytes);
+}
+
+const quality = { artifact: "quality-report", path: "quality-report.json" };
+const validReport = JSON.stringify({ version: 1, checks: [{ id: "lint", title: "Lint", status: "fail", summary: "1 problem", violations: [{ file: "src/a.ts", message: "bad" }] }, { id: "a-1", title: "T", status: "pass", summary: "ok", violations: [] }] });
+const hasLog = (id: string) => ({ id, name: "Check", state: "passed" as const, url: null, canRerun: false, hasLog: true });
+const encoder = new TextEncoder();
+
+function completed(transport: FakeTransport, runId = 1) {
+  transport.jobs[101] = { run_id: runId };
+  transport.workflowRuns = [{ id: runId, head_sha: "commit-1", status: "completed" }];
+}
+
+describe("GitHub Actions quality report evidence", () => {
+  test("returns only the locator-matching entry, stored or deflated, and never downloads other artifacts", async () => {
+    for (const zip of [storedZip, (path: string, content: string) => deflatedZip(path, encoder.encode(content))]) {
+      const transport = new FakeTransport();
+      completed(transport);
+      transport.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }, { id: 12, name: "other", expired: false }];
+      transport.archives[11] = zip("quality-report.json", validReport);
+      expect(await provider(transport).reports(change, "commit-1", [hasLog("101")], quality)).toEqual([
+        { runId: "1", artifactId: "11", path: "quality-report.json", content: validReport },
+      ]);
+      expect(transport.requests.some((request) => request.path.includes("/artifacts/12/zip"))).toBe(false);
+    }
+    const transport = new FakeTransport();
+    completed(transport);
+    transport.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }];
+    transport.archives[11] = storedZip("other.json", validReport);
+    expect(await provider(transport).reports(change, "commit-1", [hasLog("101")], quality)).toEqual([]);
+  });
+
+  test("excludes artifacts of an older head, of unfinished runs, expired artifacts and unreferenced runs", async () => {
+    const stale = new FakeTransport();
+    stale.jobs[101] = { run_id: 2 };
+    stale.workflowRuns = [{ id: 2, head_sha: "old-commit", status: "completed" }, { id: 1, head_sha: "commit-1", status: "completed" }];
+    stale.artifacts[2] = [{ id: 21, name: "quality-report", expired: false }];
+    stale.archives[21] = storedZip("quality-report.json", validReport);
+    expect(await provider(stale).reports(change, "commit-1", [hasLog("101")], quality)).toEqual([]);
+    expect(stale.requests.some((request) => request.path.includes("/runs/2/artifacts") || request.path.includes("/artifacts/21/zip"))).toBe(false);
+
+    const running = new FakeTransport();
+    running.jobs[101] = { run_id: 3 };
+    running.jobs[102] = { run_id: 5 };
+    running.workflowRuns = [{ id: 3, head_sha: "commit-1", status: "in_progress" }, { id: 5, head_sha: "commit-1", status: "queued" }];
+    for (const [run, artifact] of [[3, 31], [5, 51]] as const) {
+      running.artifacts[run] = [{ id: artifact, name: "quality-report", expired: false }];
+      running.archives[artifact] = storedZip("quality-report.json", validReport);
+    }
+    expect(await provider(running).reports(change, "commit-1", [hasLog("101"), hasLog("102")], quality)).toEqual([]);
+    expect(running.requests.some((request) => request.path.includes("/artifacts"))).toBe(false);
+
+    const expired = new FakeTransport();
+    completed(expired);
+    expired.workflowRuns = [{ id: 1, head_sha: "commit-1", status: "completed" }, { id: 4, head_sha: "commit-1", status: "completed" }];
+    expired.artifacts[1] = [{ id: 11, name: "quality-report", expired: true }];
+    expired.archives[11] = storedZip("quality-report.json", validReport);
+    expired.artifacts[4] = [{ id: 41, name: "quality-report", expired: false }];
+    expired.archives[41] = storedZip("quality-report.json", validReport);
+    expect(await provider(expired).reports(change, "commit-1", [hasLog("101")], quality)).toEqual([]);
+    expect(expired.requests.some((request) => request.path.includes("/artifacts/11/zip") || request.path.includes("/runs/4/artifacts") || request.path.includes("/artifacts/41/zip"))).toBe(false);
+  });
+
+  test("distinguishes none, one valid, multiple and unusable reports", async () => {
+    const read = (setup: (transport: FakeTransport) => void) => {
+      const transport = new FakeTransport();
+      completed(transport);
+      setup(transport);
+      return readQualityEvidence(provider(transport), change, "commit-1", [hasLog("101")], quality);
+    };
+    expect((await read(() => {})).kind).toBe("none");
+    const valid = await read((t) => { t.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }]; t.archives[11] = storedZip("quality-report.json", validReport); });
+    expect(valid.kind).toBe("valid");
+    if (valid.kind === "valid") expect(valid.report.checks.map((entry) => entry.id)).toEqual(["lint", "a-1"]);
+    const twoArtifacts = await read((t) => {
+      t.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }, { id: 12, name: "quality-report", expired: false }];
+      t.archives[11] = storedZip("quality-report.json", validReport);
+      t.archives[12] = storedZip("quality-report.json", validReport);
+    });
+    expect(twoArtifacts).toEqual({ kind: "multiple", count: 2, paths: ["quality-report.json", "quality-report.json"] });
+    const globbed = await (async () => {
+      const transport = new FakeTransport();
+      completed(transport);
+      transport.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }];
+      transport.archives[11] = storedZip("quality-report.json", validReport);
+      return readQualityEvidence(provider(transport), change, "commit-1", [hasLog("101")], { artifact: "quality-report", path: "*.json" });
+    })();
+    expect(globbed.kind).toBe("valid");
+    const invalid = await read((t) => { t.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }]; t.archives[11] = storedZip("quality-report.json", "not json"); });
+    expect(invalid).toMatchObject({ kind: "unusable", reason: expect.stringContaining("quality-report.json") });
+    const notZip = await read((t) => { t.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }]; t.archives[11] = new Uint8Array([1, 2, 3]); });
+    expect(notZip).toMatchObject({ kind: "unusable", reason: expect.stringContaining("not a readable ZIP archive") });
+  });
+
+  test("an unusable reason never echoes the document", async () => {
+    const marker = "SECRET-MARKER-123";
+    const documents = [
+      JSON.stringify({ version: 1, checks: [], extra: marker }),
+      JSON.stringify({ version: 1, checks: [{ id: "lint", title: marker, status: "x", summary: "", violations: [] }] }),
+      JSON.stringify({ version: marker, checks: [] }),
+      `${marker} not json`,
+    ];
+    for (const document of documents) {
+      const transport = new FakeTransport();
+      completed(transport);
+      transport.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }];
+      transport.archives[11] = storedZip("quality-report.json", document);
+      const evidence = await readQualityEvidence(provider(transport), change, "commit-1", [hasLog("101")], quality);
+      expect(evidence.kind).toBe("unusable");
+      if (evidence.kind === "unusable") {
+        expect(evidence.reason).not.toContain("SECRET");
+        expect(evidence.reason).toContain("quality-report.json");
+      }
+    }
+  });
+
+  test("a provider outage throws InfrastructureError instead of none or unusable", async () => {
+    const download = new FakeTransport();
+    completed(download);
+    download.artifacts[1] = [{ id: 11, name: "quality-report", expired: false }];
+    const failing = new GitHubActionsCiProvider(new GitHubAdapter({ request: async (request) => {
+      if (request.path.endsWith("/zip")) throw new GitHubTransportError("500 boom", 1, "500 boom");
+      return download.request(request);
+    } }, "conveyor"), triggerSet);
+    await expect(readQualityEvidence(failing, change, "commit-1", [hasLog("101")], quality)).rejects.toBeInstanceOf(InfrastructureError);
+    const listing = new FakeTransport();
+    listing.jobs[101] = { run_id: 1 };
+    const failingList = new GitHubActionsCiProvider(new GitHubAdapter({ request: async (request) => {
+      if (request.path.includes("head_sha=")) throw new Error("outage");
+      return listing.request(request);
+    } }, "conveyor"), triggerSet);
+    await expect(readQualityEvidence(failingList, change, "commit-1", [hasLog("101")], quality)).rejects.toBeInstanceOf(InfrastructureError);
+  });
+
+  test("the byte limit is measured on decoded bytes and bounds inflation", async () => {
+    const read = (archive: Uint8Array, locator = quality) => {
+      const transport = new FakeTransport();
+      completed(transport);
+      transport.artifacts[1] = [{ id: 11, name: locator.artifact, expired: false }];
+      transport.archives[11] = archive;
+      return { transport, evidence: readQualityEvidence(provider(transport), change, "commit-1", [hasLog("101")], locator) };
+    };
+    const atLimit = validReport + " ".repeat(QUALITY_REPORT_MAX_BYTES - encoder.encode(validReport).length);
+    expect(encoder.encode(atLimit).length).toBe(QUALITY_REPORT_MAX_BYTES);
+    expect((await read(storedZip("quality-report.json", atLimit)).evidence).kind).toBe("valid");
+    expect((await read(deflatedZip("quality-report.json", encoder.encode(atLimit))).evidence).kind).toBe("valid");
+    const over = `{"version":1,"x":"SECRET-MARKER${"a".repeat(QUALITY_REPORT_MAX_BYTES)}"}`;
+    const stored = await read(storedZip("quality-report.json", over)).evidence;
+    expect(stored.kind).toBe("unusable");
+    const storedReason = stored.kind === "unusable" ? stored.reason : "";
+    expect(storedReason).toContain(String(QUALITY_REPORT_MAX_BYTES));
+    expect(storedReason).not.toContain("SECRET");
+    // multi-byte: fewer characters than the limit, more bytes
+    const multibyte = "é".repeat(QUALITY_REPORT_MAX_BYTES / 2 + 1);
+    expect(multibyte.length).toBeLessThan(QUALITY_REPORT_MAX_BYTES);
+    expect((await read(storedZip("quality-report.json", multibyte)).evidence).kind).toBe("unusable");
+    // zip bomb: tiny compressed, huge inflated
+    const bomb = deflatedZip("quality-report.json", new Uint8Array(QUALITY_REPORT_MAX_BYTES * 100).fill(97));
+    const started = performance.now();
+    expect(await read(bomb).evidence).toMatchObject({ kind: "unusable", reason: expect.stringContaining(String(QUALITY_REPORT_MAX_BYTES)) });
+    expect(performance.now() - started).toBeLessThan(2_000);
+    // JUnit is not tightened by the quality limit
+    const junit = { artifact: "junit", path: "reports/*.xml" };
+    const xml = `<testsuite><!--${"x".repeat(QUALITY_REPORT_MAX_BYTES + 1_024)}--><testcase name="passes"/></testsuite>`;
+    for (const archive of [storedZip("reports/results.xml", xml), deflatedZip("reports/results.xml", encoder.encode(xml))]) {
+      const transport = new FakeTransport();
+      completed(transport);
+      transport.artifacts[1] = [{ id: 11, name: "junit", expired: false }];
+      transport.archives[11] = archive;
+      expect(await provider(transport).reports(change, "commit-1", [hasLog("101")], junit)).toEqual([{ runId: "1", artifactId: "11", path: "reports/results.xml", content: xml }]);
+    }
   });
 });

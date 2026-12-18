@@ -36,6 +36,11 @@ export interface CiTestReportLocator {
   path: string;
 }
 
+export interface CiReportReadOptions {
+  /** Decoded bytes an entry may have; a larger entry is returned with `error` and no content. Unset reads any size. */
+  maxBytes?: number;
+}
+
 /** Whether CI is defined for a commit. `provable: false` means the provider could not tell. */
 export interface CiDefinition {
   defined: boolean;
@@ -50,7 +55,7 @@ export interface CiProvider {
   definitions(change: CiChange, commit: string): Promise<CiDefinition>;
   log(change: CiChange, runId: string, lines?: number): Promise<string>;
   /** Reports are optional so non-GitHub and older providers retain the source-link fallback. */
-  reports?(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator): Promise<CiTestReport[]>;
+  reports?(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options?: CiReportReadOptions): Promise<CiTestReport[]>;
 }
 
 export function isCiRunState(value: unknown): value is CiRunState {

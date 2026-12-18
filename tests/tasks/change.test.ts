@@ -375,6 +375,21 @@ describe("change checks", () => {
     expect((await run("change.criterionTestsPassed", { context: ctx(), deps: w.deps })).status).toBe("pass");
   });
 
+  test("criterionTestsPassed reads only the JUnit locator when a quality locator is also configured", async () => {
+    const w = await world();
+    w.deps.config = { repositories: { repo: { ci: { junit: { artifact: "junit", path: "report.xml" }, quality: { artifact: "quality-report", path: "quality-report.json" } } } } } as never;
+    const locators: unknown[] = [];
+    w.deps.ci = { provider: () => ({ reports: async (_change: unknown, _commit: unknown, _runs: unknown, locator: unknown) => { locators.push(locator); return []; } }) as never };
+    const result = await run("change.criterionTestsPassed", { context: ctx({ ci: { headSha: "head1", awaitingStart: [], runs: [] } as never }), deps: w.deps }) as Fail;
+    expect(locators).toEqual([{ artifact: "junit", path: "report.xml" }]);
+    expect(result.message).toContain('No JUnit report matched artifact "junit" and path "report.xml"');
+    w.deps.config = { repositories: { repo: { ci: { quality: { artifact: "quality-report", path: "quality-report.json" } } } } } as never;
+    locators.length = 0;
+    const fallback = await run("change.criterionTestsPassed", { context: ctx(), deps: w.deps });
+    expect(fallback.status).toBe("pass");
+    expect(locators).toEqual([]);
+  });
+
   test("criterionTestsPassed waits for a live head change", async () => {
     const w = await world({ change: request({ headSha: "head2" }) });
     w.deps.config = { repositories: { repo: { ci: { junit: { artifact: "junit", path: "report.xml" } } } } } as never;

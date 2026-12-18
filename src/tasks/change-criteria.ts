@@ -5,6 +5,7 @@
 import { z } from "zod";
 
 import type { CiTestReport } from "../app/ci-provider";
+import { safeRepositoryPath } from "../app/ci-quality-report";
 import type { CodeHost } from "../codehost/types";
 import { criterionTextHash, isCriterionApprovedAt, type CriterionApprovals } from "../db/review-records";
 import { formatAcceptanceCriteria, ManagedSectionError, parseManagedSections, testPlanOf } from "../source/managed-sections";
@@ -26,7 +27,7 @@ type CriteriaHost = NonNullable<Deps["codeHost"]>;
 const criterionInput = z.object({ criterionId: z.string().min(1), headSha: z.string().min(1) }).strict();
 type CriterionInput = z.output<typeof criterionInput>;
 const oneLine = z.string().refine((value) => value.trim().length > 0 && !/[\r\n]/.test(value), "must be non-empty and one line");
-const repositoryFile = z.string().refine((value) => value.length > 0 && !value.startsWith("/") && !value.includes("\\") && !value.includes("\0") && value.split("/").every((part) => part.length > 0 && part !== "." && part !== ".."), "must be a safe repository-relative path");
+const repositoryFile = safeRepositoryPath;
 const linkedTest = z.object({ name: oneLine, file: repositoryFile, line: z.number().int().positive().optional(), description: oneLine.optional(), caseId: oneLine.optional() }).strict();
 const criterionEvidence = z.union([z.object({ criterionId: z.string().min(1), tests: z.array(linkedTest).min(1) }).strict(), z.object({ criterionId: z.string().min(1), manual: z.literal(true) }).strict()]);
 const recordEvidenceInput = z.object({ headSha: z.string().min(1).optional(), criteria: z.array(criterionEvidence).min(1).superRefine((entries, context) => { const seen = new Set<string>(); entries.forEach((entry, index) => { if (seen.has(entry.criterionId)) context.addIssue({ code: z.ZodIssueCode.custom, path: [index, "criterionId"], message: "criterion ids must be unique" }); seen.add(entry.criterionId); }); }) }).strict();
