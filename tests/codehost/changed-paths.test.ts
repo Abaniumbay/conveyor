@@ -186,6 +186,13 @@ describe("GitHub listChangedPaths validation", () => {
     const pull = (i: number) => ({ number: 8, html_url: "u", state: "open", head: { ref: "f", sha: "abc123" }, base: { ref: "main", sha: "b" }, changed_files: 1, updated_at: "t1", additions: i === 0 ? 1 : 9 });
     expect(await call(new Script({ ...one, files: added(1), pull }))).toEqual({ available: false, reason: "head-moved" });
   });
+  test("rows listed for another head are unavailable even when pull metadata is identical", async () => {
+    const contents_url = (sha: string) => `https://api.github.com/repos/owner/repo/contents/a.ts?ref=${sha}`;
+    const stale = [{ filename: "a.ts", status: "added", contents_url: contents_url("def456") }];
+    expect(await call(new Script({ ...one, files: stale }))).toEqual({ available: false, reason: "head-moved" });
+    const fresh = [{ filename: "a.ts", status: "added", contents_url: contents_url("abc123") }];
+    expect(await call(new Script({ ...one, files: fresh }))).toEqual({ available: true, paths: ["a.ts"] });
+  });
   test("row without status is unavailable", async () => {
     expect(await call(new Script({ ...one, files: [{ filename: "moved.ts" }] }))).toEqual({ available: false, reason: "incomplete" });
   });

@@ -206,6 +206,7 @@ interface GitHubPullFile {
   filename: string;
   previous_filename?: string;
   status?: string;
+  contents_url?: string;
 }
 
 const FILE_STATUSES: ReadonlySet<string> = new Set(["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]);
@@ -1447,6 +1448,11 @@ export class GitHubAdapter implements ItemSourceClient {
         const file = entry as GitHubPullFile | null;
         if (!file || Array.isArray(file) || typeof file !== "object" || !FILE_STATUSES.has(file.status as string) || !valid(file.filename) || primary.has(file.filename)) {
           return unavailable("incomplete");
+        }
+        // GitHub names the commit a row was listed for in its contents link; another commit means the head moved.
+        if (typeof file.contents_url === "string") {
+          const ref = /[?&]ref=([^&#]*)/.exec(file.contents_url)?.[1];
+          if (ref !== expectedHeadSha) return unavailable("head-moved");
         }
         primary.add(file.filename);
         paths.add(file.filename);
