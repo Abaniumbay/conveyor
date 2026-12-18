@@ -7,6 +7,7 @@ import path from "node:path";
 import { migrations } from "../../src/db/migrations";
 import { ConveyorStore } from "../../src/db/store";
 import {
+  ContextSizeError,
   ExecutionStore,
   StaleEpochError,
   type StageCursor,
@@ -142,13 +143,69 @@ describe("ExecutionStore context", () => {
     store.close();
   });
 
-  test("rejects an oversized context naming the largest key", async () => {
+  const agent = (size: number) => context({ agent: { agentId: "a", status: "s", summary: "x".repeat(size), reason: null, sessionId: null, runId: "r" } });
+  const save = (journal: ExecutionStore, value: TaskContext) => journal.saveContext("issue-1", value, { stage: "s", taskInstanceId: "t", expectedEpoch: 0 });
+
+  test("rejects a context still over the limit after compaction with a context-size error and stores nothing", async () => {
     const { store, journal } = await setup({ contextSummaryBytes: 2000 });
-    const big = context({ agent: { agentId: "a", status: "s", summary: "x".repeat(3000), reason: null, sessionId: null, runId: "r" } });
-    expect(() =>
-      journal.saveContext("issue-1", big, { stage: "s", taskInstanceId: "t", expectedEpoch: 0 }),
-    ).toThrow(/"agent"/);
-    expect(journal.getContext("issue-1")).toBeNull();
+    const run = { id: "1", name: "Tests", state: "failed" as const, url: null, rerunnable: false, hasLog: true, log: "y".repeat(6000) };
+    const shrinkable = agent(0);
+    shrinkable.ci = { headSha: "h", defined: true, definitionProvable: true, definitionSummary: "", observedAt: "", firstSeenAt: "", reruns: [], awaitingStart: [], runs: [run] };
+    expect(save(journal, shrinkable)).toBe(1);
+    expect(Buffer.byteLength(JSON.stringify(journal.getContext("issue-1")!.context))).toBeLessThanOrEqual(2000);
+    const stored = JSON.stringify(journal.getContext("issue-1"));
+
+    let thrown: unknown;
+    try { save(journal, agent(3000)); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(ContextSizeError);
+    expect((thrown as Error).message).toMatch(/limit; largest key is "agent"/);
+    expect((thrown as Error).message).toContain("2000 byte limit");
+    expect((thrown as Error).message).toContain("settings.history.contextSummaryBytes");
+    expect(JSON.stringify(journal.getContext("issue-1"))).toBe(stored);
+
+    const base = Buffer.byteLength(JSON.stringify(agent(0)));
+    expect(Buffer.byteLength(JSON.stringify(agent(2000 - base)))).toBe(2000);
+    expect(save(journal, agent(2000 - base))).toBe(2);
+    const exact = JSON.stringify(journal.getContext("issue-1"));
+    expect(() => save(journal, agent(2001 - base))).toThrow(ContextSizeError);
+    expect(JSON.stringify(journal.getContext("issue-1"))).toBe(exact);
+    store.close();
+  });
+
+  test("a context over the limit from a superseded epoch fails as stale, not as a size error", async () => {
+    const { store, journal } = await setup({ contextSummaryBytes: 2000 });
+    const epoch = journal.bumpStageEpoch("issue-1");
+    expect(() => journal.saveContext("issue-1", agent(3000), { stage: "s", taskInstanceId: "t", expectedEpoch: epoch - 1 })).toThrow(StaleEpochError);
+    store.close();
+  });
+
+  test("a snapshot saved before the review history was bounded is compacted instead of rejected", async () => {
+    const { store, journal } = await setup({ contextSummaryBytes: 2000 });
+    const finding = (id: number, state: "open" | "resolved") => ({
+      id: `f${id}`, providerKey: null, author: "reviewer", source: "human" as const, headSha: "h", state, path: "a.ts", line: 1,
+      url: `https://example.com/${id}`, body: "x".repeat(60), type: "bug", criterionIds: [],
+    });
+    const legacy = context({
+      change: {
+        headSha: "h",
+        findings: [finding(0, "open"), ...Array.from({ length: 40 }, (_, index) => finding(index + 1, "resolved"))],
+        reviewThreads: { importedHeadSha: "h", threads: [] },
+      } as never,
+    });
+    expect(Buffer.byteLength(JSON.stringify(legacy))).toBeGreaterThan(2000);
+    expect(save(journal, legacy)).toBe(1);
+    const saved = journal.getContext("issue-1")!.context.change!;
+    expect(saved.findings.map((entry) => entry.id)).toEqual(["f0"]);
+    expect(saved.closedFindings).toEqual({ resolved: 40, dismissed: 0, withdrawn: 0 });
+    store.close();
+  });
+
+  test("names the largest key of the compacted context, not one that was already shrunk", async () => {
+    const { store, journal } = await setup({ contextSummaryBytes: 3000 });
+    const run = { id: "1", name: "Tests", state: "failed" as const, url: null, rerunnable: false, hasLog: true, log: "y".repeat(6000) };
+    const big = agent(4000);
+    big.ci = { headSha: "h", defined: true, definitionProvable: true, definitionSummary: "", observedAt: "", firstSeenAt: "", reruns: [], awaitingStart: [], runs: [run] };
+    expect(() => save(journal, big)).toThrow(/3000 byte limit; largest key is "agent".*settings\.history\.contextSummaryBytes/);
     store.close();
   });
 });

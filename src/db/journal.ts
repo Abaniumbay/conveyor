@@ -4,6 +4,7 @@
 import type { Database } from "bun:sqlite";
 
 import { boundSnapshotLogs } from "../app/ci-gate";
+import { boundReviewHistory } from "./review-threads";
 import { eventLog, type EventLog } from "./event-log";
 import type { WaitFor, WaitKind } from "../events/topics";
 import type { Feedback, TaskContext, TaskExecutionRecord } from "../tasks/context";
@@ -96,6 +97,17 @@ export type PlannedExecution = Pick<
   "itemId" | "stage" | "stageEpoch" | "attempt" | "list" | "taskInstanceId"
 > &
   Partial<Pick<TaskExecutionRecord, "recoveryState">>;
+
+/** A stage context that does not fit the byte limit even after compaction; retrying cannot change that. */
+export class ContextSizeError extends Error {
+  constructor(readonly issueId: string, readonly size: number, readonly limit: number, readonly largestKey: string) {
+    super(
+      `Context for ${issueId} is ${size} bytes, over the ${limit} byte limit; largest key is "${largestKey}". `
+      + `Raise settings.history.contextSummaryBytes above ${size}, or reduce what "${largestKey}" carries.`,
+    );
+    this.name = "ContextSizeError";
+  }
+}
 
 export interface ExecutionStoreOptions {
   contextSummaryBytes?: number;
@@ -243,12 +255,15 @@ export class ExecutionStore {
       json = JSON.stringify(context);
       size = Buffer.byteLength(json);
     }
-    if (size > this.#limit) {
-      throw new Error(
-        `Context for ${issueId} is ${size} bytes, over the ${this.#limit} byte limit; largest key is "${largestKey(context)}"`,
-      );
+    // A snapshot saved before the review history was bounded still carries it whole: bound it here too.
+    if (size > this.#limit && context.change) {
+      context = { ...context, change: boundReviewHistory(context.change) };
+      json = JSON.stringify(context);
+      size = Buffer.byteLength(json);
     }
     return this.#fenced(issueId, meta.expectedEpoch, () => {
+      // Inside the fence: a superseded stage gets StaleEpochError, not a size verdict on stale context.
+      if (size > this.#limit) throw new ContextSizeError(issueId, size, this.#limit, largestKey(context));
       const at = this.#timestamp();
       const row = this.#db
         .query(

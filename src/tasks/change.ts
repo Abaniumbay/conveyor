@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { pushAndEnsureChange } from "../codehost/actions";
 import type { ChangeDelivery, CodeHost } from "../codehost/types";
+import { boundReviewHistory } from "../db/review-threads";
 import { changeTopic } from "../events/topics";
 import { parseManagedSections } from "../source/managed-sections";
 import type { ChangeContext } from "./context";
@@ -62,9 +63,17 @@ function toContext(delivery: ChangeDelivery, deps: Deps): ChangeContext {
     criteria: criteriaView(deps, change.body ?? "", change.headSha),
     projectedCriterionIds: [...projectedChecklist(change.body ?? "").checked.keys()],
     projectionError: projectedChecklist(change.body ?? "").error,
+    ...boundedReview(deps),
+  };
+}
+
+/** The review history the stage context carries: see `boundReviewHistory`. */
+function boundedReview(deps: Deps): Pick<ChangeContext, "findings" | "closedFindings" | "reviewThreads"> {
+  const { findings, closedFindings, reviewThreads } = boundReviewHistory({
     findings: findingsView(deps),
     reviewThreads: deps.store.reviewThreads().get(deps.issueId),
-  };
+  });
+  return { findings, closedFindings, reviewThreads };
 }
 
 const load: TaskDefinition<unknown, unknown, Deps> = {

@@ -174,6 +174,10 @@ export async function deliveryWorld(options: {
   onGithubCall?: (method: string) => void | Promise<void>;
   /** Every agent invocation fails with this error before doing any work, as a crashed runner does. */
   agentFailure?: Error;
+  /** The summary every agent run reports, in place of "<stage> done". */
+  agentSummary?: string;
+  /** Extra `settings` entries of the configuration, such as `history` or `retries`. */
+  settings?: Record<string, unknown>;
   /** The service's pull request event listener. */
   waitEvents?: WaitEventListenerFactory;
   /** Reads a commit's CI runs instead of the fake provider, as a test that goes through the GitHub client does. */
@@ -219,6 +223,7 @@ export async function deliveryWorld(options: {
         database: path.join(root, "data/conveyor.sqlite"), logs: path.join(root, "data/logs"),
         workspaces: path.join(root, "data/worktrees"), artifacts: path.join(root, "data/artifacts"),
         ...(options.interruptGrace === undefined ? {} : { interruptGrace: options.interruptGrace }),
+        ...options.settings,
       },
       repositories: { conveyor: repository },
     }),
@@ -226,7 +231,7 @@ export async function deliveryWorld(options: {
     "",
   ].join("\n"));
   const config = await loadConfig(entrypoint, undefined, { home: root });
-  const store = await ConveyorStore.open(config.settings.database);
+  const store = await ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
   store.upsertRepository({ id: "conveyor", configName: "conveyor", source: "github", address: "owner/conveyor", folder, configHash: config.hash });
 
   let pauseBeforeCiStart = options.pauseBeforeCiStart ?? false;
@@ -403,7 +408,7 @@ export async function deliveryWorld(options: {
           }
         }
       }
-      return envelope(`${stage} done`);
+      return envelope(options.agentSummary ?? `${stage} done`);
     },
   };
 

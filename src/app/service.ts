@@ -9,6 +9,7 @@ import { isNativeStage } from "../config/schema";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { SchedulerCandidate } from "../core/scheduler";
 import { applyClosedItemOffboarding, applyStageTransition } from "../core/transition";
+import { ContextSizeError } from "../db/journal";
 import { ConveyorStore, type StoredIssue } from "../db/store";
 import type { Harness, SteeringRunInput, SteeringRunResult } from "../harness/types";
 import { DEFAULT_CI_TYPE, pluginContext, PluginRegistry, type WebhookReceipt } from "../core/plugins";
@@ -1491,6 +1492,13 @@ export class ConveyorService {
     const stageId = this.store.getStageState(issue.id)?.stageId ?? issue.projectedStage ?? "";
     const previous = this.#infrastructureFailures.get(issue.id);
     const failures = previous?.stageId === stageId ? previous.count + 1 : 1;
+    if (error instanceof ContextSizeError) {
+      // The same context is rebuilt on every retry, so retrying only delays the stop.
+      this.releaseOutageItem(issue.id);
+      log.error("Stage context is over its byte limit; stopping as error", { ...this.itemFields(issue.id), stage: stageId }, error);
+      await this.stopAfterContextSize(issue.id, stageId, `${displayName(stageId)} stopped: ${message}`, 0);
+      return;
+    }
     const upstream = classifyUpstreamError(error);
     if (hasTransientScriptCause(error)) {
       await this.waitOutGithubOutage(issue, stageId, failures, message, previous?.stageId === stageId ? previous.waiting?.since : undefined, "script");
@@ -1614,6 +1622,23 @@ export class ConveyorService {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Stops an item whose context cannot fit. When the source write fails the stop is tried again with
+   * backoff, without running the stage again (its context save would only fail the same way).
+   */
+  private async stopAfterContextSize(issueId: string, stageId: string, reason: string, failures: number): Promise<void> {
+    const issue = this.store.getIssue(issueId);
+    if (!issue || this.#shuttingDown) return;
+    if (await this.stopStage(issue, stageId, "error", reason)) return;
+    const retries = this.config.settings.retries;
+    const timer = setTimeout(() => {
+      this.#retryTimers.delete(timer);
+      const state = this.store.getStageState(issueId);
+      if (state?.stageId === stageId && state.status === "error") void this.stopAfterContextSize(issueId, stageId, reason, failures + 1);
+    }, Math.min(retries.maxBackoff, retries.minBackoff * 2 ** Math.min(failures, 30)));
+    this.#retryTimers.add(timer);
   }
 
   private async stopStage(issue: StoredIssue, stageId: string, state: string, reason: string): Promise<boolean> {
