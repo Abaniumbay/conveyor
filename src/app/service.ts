@@ -443,7 +443,9 @@ export class ConveyorService {
     implementations: Pick<ServiceImplementations, "plugins" | "codeHosts" | "githubCalls" | "waitEvents"> = {},
   ): Promise<ConveyorService> {
     await ensureRuntimeDirectories(config);
-    const store = await ConveyorStore.open(config.settings.database);
+    const store = await ConveyorStore.open(config.settings.database, {
+      contextSummaryBytes: config.settings.history.contextSummaryBytes,
+    });
     const removedRepositories = store.removeRepositoriesExcept(Object.keys(config.repositories));
     if (removedRepositories.length > 0) {
       log.info("Removed unconfigured repositories from the local index", { repositories: removedRepositories });

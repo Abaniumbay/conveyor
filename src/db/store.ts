@@ -10,7 +10,7 @@ import type { SourceMirrorStorage } from "../source/client";
 import { AdvisoryCiWatchStore } from "./advisory-ci";
 import { vacuumInto } from "./backup";
 import { eventLog, type EventLog } from "./event-log";
-import { ExecutionStore } from "./journal";
+import { ExecutionStore, type ExecutionStoreOptions } from "./journal";
 import { ManualGateApprovals } from "./manual-gates";
 import { migrations } from "./migrations";
 import { ReportQueries } from "./reports";
@@ -418,9 +418,9 @@ export class ConveyorStore {
   /** Transcript lines are many: they are recorded as at most one `run.progressed` per run and second. */
   readonly #runProgress: EventThrottle;
 
-  private constructor(database: Database) {
+  private constructor(database: Database, options: Pick<ExecutionStoreOptions, "contextSummaryBytes">) {
     this.#database = database;
-    this.#executions = new ExecutionStore(database);
+    this.#executions = new ExecutionStore(database, options);
     this.#events = eventLog(database);
     this.#findings = new ReviewFindings(database);
     this.#criterionApprovals = new CriterionApprovals(database);
@@ -439,14 +439,21 @@ export class ConveyorStore {
    * Opens (creating when absent) and migrates the database. With `migrateExisting: false`, as the
    * CLI's direct operations use, a new database is still initialised but an existing one at another
    * schema is refused: only the service and an upgrade, which backs up first, migrate it.
+   * `contextSummaryBytes` is the most a stage context may take (`settings.history.contextSummaryBytes`).
    */
-  static async open(filename: string, options: { migrateExisting?: boolean } = {}): Promise<ConveyorStore> {
+  static async open(
+    filename: string,
+    options: { migrateExisting?: boolean; contextSummaryBytes?: number } = {},
+  ): Promise<ConveyorStore> {
     await mkdir(path.dirname(filename), { recursive: true });
     const database = new Database(filename, { create: true, strict: true });
     database.exec("PRAGMA journal_mode = WAL");
     database.exec("PRAGMA foreign_keys = ON");
     database.exec("PRAGMA busy_timeout = 5000");
-    const store = new ConveyorStore(database);
+    const store = new ConveyorStore(
+      database,
+      options.contextSummaryBytes === undefined ? {} : { contextSummaryBytes: options.contextSummaryBytes },
+    );
     try {
       if (options.migrateExisting === false) store.requireCurrentSchema();
       store.migrate();
