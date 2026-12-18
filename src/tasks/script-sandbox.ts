@@ -9,6 +9,7 @@ import path from "node:path";
 
 import type { ConveyorConfig } from "../config/load";
 import { resolveStepAccess } from "../config/run-access";
+import { scriptRunVariables } from "../config/run-environment";
 import { resolveFilesystemPath } from "../core/paths";
 import { agentEgressFor } from "../isolation/agent-egress";
 import { PROXY_VARIABLES } from "../isolation/sandbox";
@@ -40,12 +41,16 @@ export interface SandboxedScript extends ScriptLaunch {
   close(): Promise<void>;
 }
 
-/**
- * Prepares the confined launch. Throws, before anything runs, when the confinement cannot be built:
- * an unreadable declared file, a grant that exposes the service's own state, a missing interpreter,
- * Bubblewrap missing from the script's PATH.
- */
-export async function startSandboxedScript(options: SandboxedScriptOptions): Promise<SandboxedScript> {
+type SetupOptions = Omit<SandboxedScriptOptions, "instanceKey" | "env" | "step"> & {
+  step: (NonNullable<SandboxedScriptOptions["step"]> & { environment?: Readonly<Record<string, string | null>> | undefined }) | undefined;
+};
+
+/** The pre-launch validation shared by the launch and the setup check: it builds the confinement plan or throws the setup failure. */
+function validateSetup(
+  options: SetupOptions & { env: Record<string, string> },
+  directories: { directory: string; home: string; scratch: string },
+  mode: { validateOnly: boolean; skipWorkingFolderChecks: boolean },
+) {
   const { config } = options;
   const folder = resolveFilesystemPath(options.workspace ?? options.repositoryFolder);
   const access = resolveStepAccess(config, { repositoryId: options.repositoryId, stageId: options.stageId }, options.step);
@@ -72,6 +77,57 @@ export async function startSandboxedScript(options: SandboxedScriptOptions): Pro
   }
   assertNoHostTmpWritableRoots(access.writableRoots);
 
+  const interpreter = options.interpreter ?? DEFAULT_SCRIPT_INTERPRETER;
+  const script = path.resolve(folder, options.script);
+  const egress = agentEgressFor(config, options.repositoryId, { resolvedHttpsHosts: access.httpsHosts });
+  // Where the run network is managed it alone supplies the proxy variables: a listed one would win over it as a `--setenv`.
+  const planEnv = egress
+    ? Object.fromEntries(Object.entries(options.env).filter(([name]) => !(PROXY_VARIABLES as readonly string[]).includes(name)))
+    : options.env;
+  const plan = scriptFilesystemPlan({
+    // `[]` executes the script itself: the plan wants a command, so it gets the script and the duplicate argument is dropped.
+    interpreter: interpreter.length === 0 ? [script] : interpreter,
+    script,
+    env: planEnv,
+    ...(options.workspace ? { workspace: options.workspace } : { repository: options.repositoryFolder }),
+    artifacts: directories.directory,
+    home: directories.home,
+    scratch: directories.scratch,
+    // The working folder is writable, as it is for a script on the host; the other roots are the configured ones that exist.
+    writable: [folder, ...access.writableRoots.filter((root) => existsSync(root))],
+    readableFiles: (options.readableFiles ?? []).map((declared) => path.resolve(folder, declared)),
+    toolchain: access.toolchainPaths,
+    protectedLocations: protectedLocations.filter((location) => !ancestors.includes(location) && !enclosing.includes(location)),
+    configurationFolders: [root],
+    ...(mode.validateOnly ? { validateOnly: true } : {}),
+    ...(mode.skipWorkingFolderChecks ? { skipWorkingFolderChecks: true } : {}),
+  });
+  return { plan, planEnv, egress, interpreter };
+}
+
+/**
+ * Checks a sandboxed step's setup without launching it: the same validation as the launch, over the same
+ * configuration, but nothing is created or started. Returns the setup failure the launch would throw, or nothing.
+ * `skipWorkingFolderChecks` leaves out the working folder's existence and overlap checks, for a folder that only exists at run time.
+ */
+export function checkSandboxedScriptSetup(options: SetupOptions & { skipWorkingFolderChecks?: boolean }): Error | undefined {
+  try {
+    const env = scriptRunVariables(options.config, { repositoryId: options.repositoryId, itemId: "setup-check", stageId: options.stageId, step: options.step?.environment });
+    const directory = path.join(options.config.settings.artifacts, "script-check");
+    validateSetup({ ...options, env }, { directory, home: path.join(directory, "home"), scratch: path.join(directory, "scratch") }, { validateOnly: true, skipWorkingFolderChecks: options.skipWorkingFolderChecks === true });
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
+}
+
+/**
+ * Prepares the confined launch. Throws, before anything runs, when the confinement cannot be built:
+ * an unreadable declared file, a grant that exposes the service's own state, a missing interpreter,
+ * Bubblewrap missing from the script's PATH.
+ */
+export async function startSandboxedScript(options: SandboxedScriptOptions): Promise<SandboxedScript> {
+  const { config } = options;
   const key = createHash("sha256").update(options.instanceKey).digest("hex").slice(0, 12);
   const directory = path.join(config.settings.artifacts, `script-${key}`);
   const network = path.join(config.settings.artifacts, `script-net-${key}`);
@@ -83,29 +139,7 @@ export async function startSandboxedScript(options: SandboxedScriptOptions): Pro
   await release();
   try {
     await Promise.all([mkdir(home, { recursive: true }), mkdir(scratch, { recursive: true })]);
-    const interpreter = options.interpreter ?? DEFAULT_SCRIPT_INTERPRETER;
-    const script = path.resolve(folder, options.script);
-    const egress = agentEgressFor(config, options.repositoryId, { resolvedHttpsHosts: access.httpsHosts });
-    // Where the run network is managed it alone supplies the proxy variables: a listed one would win over it as a `--setenv`.
-    const planEnv = egress
-      ? Object.fromEntries(Object.entries(options.env).filter(([name]) => !(PROXY_VARIABLES as readonly string[]).includes(name)))
-      : options.env;
-    const plan = scriptFilesystemPlan({
-      // `[]` executes the script itself: the plan wants a command, so it gets the script and the duplicate argument is dropped.
-      interpreter: interpreter.length === 0 ? [script] : interpreter,
-      script,
-      env: planEnv,
-      ...(options.workspace ? { workspace: options.workspace } : { repository: options.repositoryFolder }),
-      artifacts: directory,
-      home,
-      scratch,
-      // The working folder is writable, as it is for a script on the host; the other roots are the configured ones that exist.
-      writable: [folder, ...access.writableRoots.filter((root) => existsSync(root))],
-      readableFiles: (options.readableFiles ?? []).map((declared) => path.resolve(folder, declared)),
-      toolchain: access.toolchainPaths,
-      protectedLocations: protectedLocations.filter((location) => !ancestors.includes(location) && !enclosing.includes(location)),
-      configurationFolders: [root],
-    });
+    const { plan, planEnv, egress, interpreter } = validateSetup(options, { directory, home, scratch }, { validateOnly: false, skipWorkingFolderChecks: false });
     const environment = { ...planEnv, HOME: home, TMPDIR: scratch };
     const launch = await startScriptLaunch({
       directory: network,

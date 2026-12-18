@@ -38,6 +38,10 @@ export interface ScriptFilesystemOptions {
    * are mounted from it.
    */
   configurationFolders?: readonly string[];
+  /** Skips the working folder's existence and its overlap with the configuration folders and protected locations. */
+  skipWorkingFolderChecks?: boolean;
+  /** Validates only: the working folder and the private directories need not exist, nothing is created. */
+  validateOnly?: boolean;
 }
 
 /** The filesystem plan plus the command line to run inside it. */
@@ -100,13 +104,14 @@ function prepare(options: ScriptFilesystemOptions): { agent: AgentFilesystemOpti
   const declaredFolder = options.workspace || options.repository;
   if (!declaredFolder) throw new Error("script filesystem confinement requires a workspace or repository folder as the working folder");
   const folder = resolveFilesystemPath(declaredFolder);
-  if (!isDirectory(folder)) throw new Error(`script working folder does not exist: ${declaredFolder}`);
+  const skipFolder = options.skipWorkingFolderChecks === true;
+  if (!skipFolder && !isDirectory(folder)) throw new Error(`script working folder does not exist: ${declaredFolder}`);
   reserve("working folder", declaredFolder, folder, false);
-  const configurationClash = configuration.find((location) => overlaps(folder, location));
+  const configurationClash = skipFolder ? undefined : configuration.find((location) => overlaps(folder, location));
   if (configurationClash) throw new Error(`script working folder "${declaredFolder}" would expose the configuration folder ${configurationClash}`);
   // Protected files inside the working folder are masked; anything else that overlaps it is refused.
   const hidden: string[] = [];
-  for (const location of locations) {
+  for (const location of skipFolder ? [] : locations) {
     if (!overlaps(folder, location)) continue;
     const maskable = location.startsWith(`${folder}/`) && existsSync(location) && statSync(location).isFile();
     if (!maskable) throw new Error(`script working folder "${declaredFolder}" would expose the protected service location ${location}`);
@@ -149,6 +154,7 @@ function prepare(options: ScriptFilesystemOptions): { agent: AgentFilesystemOpti
     command: executable,
     env: environment,
     workspace: folder,
+    ...(options.validateOnly ? { unprepared: true } : {}),
     artifacts,
     home,
     scratch,
