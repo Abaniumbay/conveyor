@@ -9,6 +9,7 @@ import { isNativeStage } from "../config/schema";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { SchedulerCandidate } from "../core/scheduler";
 import { applyClosedItemOffboarding, applyStageTransition } from "../core/transition";
+import { ContextSizeError } from "../db/journal";
 import { ConveyorStore, type StoredIssue } from "../db/store";
 import type { Harness, SteeringRunInput, SteeringRunResult } from "../harness/types";
 import { DEFAULT_CI_TYPE, pluginContext, PluginRegistry, type WebhookReceipt } from "../core/plugins";
@@ -1491,6 +1492,13 @@ export class ConveyorService {
     const stageId = this.store.getStageState(issue.id)?.stageId ?? issue.projectedStage ?? "";
     const previous = this.#infrastructureFailures.get(issue.id);
     const failures = previous?.stageId === stageId ? previous.count + 1 : 1;
+    if (error instanceof ContextSizeError) {
+      // The same context is rebuilt on every retry, so retrying only delays the stop.
+      this.releaseOutageItem(issue.id);
+      log.error("Stage context is over its byte limit; stopping as error", { ...this.itemFields(issue.id), stage: stageId }, error);
+      await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped: ${message}`);
+      return;
+    }
     const upstream = classifyUpstreamError(error);
     if (hasTransientScriptCause(error)) {
       await this.waitOutGithubOutage(issue, stageId, failures, message, previous?.stageId === stageId ? previous.waiting?.since : undefined, "script");

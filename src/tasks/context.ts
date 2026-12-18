@@ -196,10 +196,17 @@ export interface ChangeContext {
     dismissal?: { actor: string; reason: string; at: string };
     withdrawal?: { actor: string; reason: "provider-artifact-deleted" | "provider-artifact-untrusted"; at: string };
   }>;
+  /**
+   * Counts of the closed findings left out of `findings`, which lists only the open ones; the full list
+   * stays in the database and `change.listFindings` returns it.
+   */
+  closedFindings?: { resolved: number; dismissed: number; withdrawn: number };
   /** The code host's review threads as last imported; `importedHeadSha` is null before the first import. */
   reviewThreads: {
     importedHeadSha: string | null;
+    /** Only the open threads (see `threadIsOpen`); settled ones stay in the thread record. */
     threads: Array<{ providerKey: string; author: string | null; url: string; counted: boolean; resolved: boolean; newComment: boolean }>;
+    settledThreads?: number;
   };
 }
 

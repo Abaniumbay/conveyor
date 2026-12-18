@@ -15,7 +15,7 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-async function setup() {
+async function setup(contextSummaryBytes?: number) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-infra-retry-"));
   directories.push(root);
   const repositoryPath = path.join(root, "repo");
@@ -27,7 +27,7 @@ settings:
   logs: ${root}/logs
   workspaces: ${root}/workspaces
   artifacts: ${root}/artifacts
-  retries: { infrastructureAttempts: 2, usageLimitAttempts: unlimited, minBackoff: 1s, maxBackoff: 4s }
+  ${contextSummaryBytes ? `history: { contextSummaryBytes: ${contextSummaryBytes} }\n  ` : ""}retries: { infrastructureAttempts: 2, usageLimitAttempts: unlimited, minBackoff: 1s, maxBackoff: 4s }
 web: {}
 sources: { github: { type: github } }
 runners: { codex: { type: codex } }
@@ -54,7 +54,7 @@ repositories:
     pipeline: default
 `);
   const config = await loadConfig(path.join(root, "config.yml"));
-  const store = await ConveyorStore.open(config.settings.database);
+  const store = await ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
   const labels: string[][] = [];
   const github = {
     async replaceConveyorLabels(_address: string, _number: number, next: readonly string[]) { labels.push([...next]); },
@@ -94,6 +94,50 @@ describe("infrastructure failures", () => {
       expect(notes[0]).toContain("conversation message must not exceed 4000 characters");
     } finally {
       spy.mockRestore();
+      await service.close();
+    }
+  });
+
+  test("a context over its byte limit stops the item as error on the first failure and names the key and the setting", async () => {
+    for (const key of ["change", "agent"] as const) {
+      const { service, store, labels, execute, internals } = await setup(4096);
+      const retries: number[] = [];
+      internals.retryLater = (_issueId: string, delayMs: number) => { retries.push(delayMs); };
+      const big = { summary: "x".repeat(5000) };
+      const context = {
+        schemaVersion: 1, configHash: "h", checkpoints: { ciPassed: null, reviewPassed: null },
+        ...(key === "agent" ? { agent: { agentId: "a", status: "s", summary: big.summary, reason: null, sessionId: null, runId: "r" } } : { change: { url: big.summary } }),
+      } as never;
+      const saved = () => store.executions().saveContext("issue", context, { stage: "implementation", taskInstanceId: "t", expectedEpoch: store.executions().stageEpoch("issue") });
+      const failure = (() => { try { saved(); } catch (error) { return error; } })();
+      const spy = spyOn(IssueExecutor.prototype, "execute").mockRejectedValue(failure);
+      try {
+        await execute(store.getIssue("issue")!);
+        expect(retries).toEqual([]);
+        expect(labels).toEqual([["conveyor", "conveyor:error", "conveyor:implementation"]]);
+        const [note] = store.listConversationMessages("issue").map((message) => message.message);
+        expect(note).toContain(`largest key is "${key}"`);
+        expect(note).toMatch(/is \d+ bytes, over the 4096 byte limit/);
+        expect(note).toContain("settings.history.contextSummaryBytes");
+        expect(note).not.toContain("failed attempts");
+      } finally {
+        spy.mockRestore();
+        await service.close();
+      }
+    }
+  });
+
+  test("the configured contextSummaryBytes is the limit the store enforces", async () => {
+    const { service, store } = await setup(4096);
+    try {
+      const context = (size: number) => ({
+        schemaVersion: 1, configHash: "h", checkpoints: { ciPassed: null, reviewPassed: null },
+        agent: { agentId: "a", status: "s", summary: "x".repeat(size), reason: null, sessionId: null, runId: "r" },
+      }) as never;
+      const meta = () => ({ stage: "implementation", taskInstanceId: "t", expectedEpoch: store.executions().stageEpoch("issue") });
+      expect(() => store.executions().saveContext("issue", context(6000), meta())).toThrow("4096 byte limit");
+      expect(store.executions().saveContext("issue", context(3000), meta())).toBe(1);
+    } finally {
       await service.close();
     }
   });

@@ -97,6 +97,17 @@ export type PlannedExecution = Pick<
 > &
   Partial<Pick<TaskExecutionRecord, "recoveryState">>;
 
+/** A stage context that does not fit the byte limit even after compaction; retrying cannot change that. */
+export class ContextSizeError extends Error {
+  constructor(readonly issueId: string, readonly size: number, readonly limit: number, readonly largestKey: string) {
+    super(
+      `Context for ${issueId} is ${size} bytes, over the ${limit} byte limit; largest key is "${largestKey}". `
+      + `Raise settings.history.contextSummaryBytes above ${size}, or reduce what "${largestKey}" carries.`,
+    );
+    this.name = "ContextSizeError";
+  }
+}
+
 export interface ExecutionStoreOptions {
   contextSummaryBytes?: number;
   now?: () => Date;
@@ -244,9 +255,7 @@ export class ExecutionStore {
       size = Buffer.byteLength(json);
     }
     if (size > this.#limit) {
-      throw new Error(
-        `Context for ${issueId} is ${size} bytes, over the ${this.#limit} byte limit; largest key is "${largestKey(context)}"`,
-      );
+      throw new ContextSizeError(issueId, size, this.#limit, largestKey(context));
     }
     return this.#fenced(issueId, meta.expectedEpoch, () => {
       const at = this.#timestamp();

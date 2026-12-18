@@ -643,7 +643,7 @@ settings:
   maxReturns: 5
   agentRunTokenWarning: 15000000   # warn (never stop) when one agent run uses more input tokens
   history:
-    contextSummaryBytes: 65536
+    contextSummaryBytes: 65536       # the bound on one item's stored context; a context still over it stops the item as error
   retries:
     infrastructureAttempts: 5
     usageLimitAttempts: unlimited

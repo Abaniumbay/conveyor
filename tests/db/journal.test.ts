@@ -7,6 +7,7 @@ import path from "node:path";
 import { migrations } from "../../src/db/migrations";
 import { ConveyorStore } from "../../src/db/store";
 import {
+  ContextSizeError,
   ExecutionStore,
   StaleEpochError,
   type StageCursor,
@@ -142,13 +143,36 @@ describe("ExecutionStore context", () => {
     store.close();
   });
 
-  test("rejects an oversized context naming the largest key", async () => {
+  const agent = (size: number) => context({ agent: { agentId: "a", status: "s", summary: "x".repeat(size), reason: null, sessionId: null, runId: "r" } });
+  const save = (journal: ExecutionStore, value: TaskContext) => journal.saveContext("issue-1", value, { stage: "s", taskInstanceId: "t", expectedEpoch: 0 });
+
+  test("rejects a context still over the limit after compaction with a context-size error", async () => {
     const { store, journal } = await setup({ contextSummaryBytes: 2000 });
-    const big = context({ agent: { agentId: "a", status: "s", summary: "x".repeat(3000), reason: null, sessionId: null, runId: "r" } });
-    expect(() =>
-      journal.saveContext("issue-1", big, { stage: "s", taskInstanceId: "t", expectedEpoch: 0 }),
-    ).toThrow(/"agent"/);
+    let thrown: unknown;
+    try { save(journal, agent(3000)); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(ContextSizeError);
+    expect((thrown as Error).message).toMatch(/limit; largest key is "agent"/);
+    expect((thrown as Error).message).toContain("2000 byte limit");
+    expect((thrown as Error).message).toContain("settings.history.contextSummaryBytes");
     expect(journal.getContext("issue-1")).toBeNull();
+    store.close();
+  });
+
+  test("accepts a context of exactly the limit and rejects one byte more", async () => {
+    const { store, journal } = await setup({ contextSummaryBytes: 2000 });
+    const base = Buffer.byteLength(JSON.stringify(agent(0)));
+    expect(Buffer.byteLength(JSON.stringify(agent(2000 - base)))).toBe(2000);
+    expect(save(journal, agent(2000 - base))).toBe(1);
+    expect(() => save(journal, agent(2001 - base))).toThrow(ContextSizeError);
+    store.close();
+  });
+
+  test("names the largest key of the compacted context, not one that was already shrunk", async () => {
+    const { store, journal } = await setup({ contextSummaryBytes: 3000 });
+    const run = { id: "1", name: "Tests", state: "failed" as const, url: null, rerunnable: false, hasLog: true, log: "y".repeat(6000) };
+    const big = agent(4000);
+    big.ci = { headSha: "h", defined: true, definitionProvable: true, definitionSummary: "", observedAt: "", firstSeenAt: "", reruns: [], awaitingStart: [], runs: [run] };
+    expect(() => save(journal, big)).toThrow(/3000 byte limit; largest key is "agent".*settings\.history\.contextSummaryBytes/);
     store.close();
   });
 });
