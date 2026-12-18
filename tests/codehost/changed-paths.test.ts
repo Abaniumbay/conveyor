@@ -7,20 +7,47 @@ type File = { filename: string; previous_filename?: string; status: string };
 
 class Script implements GitHubTransport {
   readonly requests: GitHubTransportRequest[] = [];
+  readonly order: string[] = [];
   pullReads = 0;
-  constructor(private readonly opts: { heads?: string[]; changed?: number; files: File[] | Error; pageError?: boolean }) {}
+  constructor(
+    private readonly opts: {
+      heads?: string[];
+      bases?: string[];
+      changed?: number;
+      files: unknown;
+      pageError?: boolean;
+      throwOnFiles?: Error;
+    },
+  ) {}
+  private page(n: number): unknown[] {
+    return (this.opts.files as unknown[]).slice((n - 1) * 100, n * 100);
+  }
   async request<T>(request: GitHubTransportRequest): Promise<T> {
     this.requests.push(request);
     if (request.path.includes("/files")) {
-      if (this.opts.files instanceof Error) throw this.opts.files;
-      if (this.opts.pageError) throw new GitHubTransportError("gh failed", 1, "HTTP 502");
-      return this.opts.files as T;
+      this.order.push("files");
+      if (this.opts.throwOnFiles) throw this.opts.throwOnFiles;
+      if (!Array.isArray(this.opts.files)) return this.opts.files as T;
+      if (request.paginate) {
+        const pages: unknown[][] = [];
+        for (let n = 1; this.page(n).length > 0; n++) {
+          if (this.opts.pageError && n === 2) throw new GitHubTransportError("gh failed", 1, "HTTP 502");
+          pages.push(this.page(n));
+        }
+        return pages.flat() as T;
+      }
+      const n = Number(/page=(\d+)/.exec(request.path)?.[1] ?? 1);
+      if (this.opts.pageError && n === 2) throw new GitHubTransportError("gh failed", 1, "HTTP 502");
+      return this.page(n) as T;
     }
+    this.order.push("pull");
     const heads = this.opts.heads ?? ["abc123"];
-    const sha = heads[Math.min(this.pullReads++, heads.length - 1)];
+    const bases = this.opts.bases ?? ["base1"];
+    const i = this.pullReads++;
     return {
       number: 8, html_url: "u", state: "open", draft: true, mergeable_state: "clean",
-      head: { ref: "feature", sha }, base: { ref: "main" },
+      head: { ref: "feature", sha: heads[Math.min(i, heads.length - 1)] },
+      base: { ref: "main", sha: bases[Math.min(i, bases.length - 1)] },
       ...(this.opts.changed === undefined ? {} : { changed_files: this.opts.changed }),
     } as T;
   }
@@ -59,6 +86,7 @@ describe("GitHub listChangedPaths", () => {
     const paths = ok(await call(t));
     expect(paths).toHaveLength(101);
     expect(paths).toContain("later/page-two.ts");
+    expect(paths).toContain("src/f000.ts");
     expect(t.requests.find((r) => r.path.includes("/files"))).toMatchObject({ paginate: true });
     expect(t.requests.find((r) => r.path.includes("/files"))!.path).toStartWith("repos/owner/repo/pulls/8/files");
   });
@@ -70,6 +98,15 @@ describe("GitHub listChangedPaths", () => {
   test("AC-7.1 head moves during read", async () => {
     expect(await call(new Script({ heads: ["abc123", "def456"], changed: 1, files: [{ filename: "a.ts", status: "added" }] }))).toEqual({ available: false, reason: "head-moved" });
   });
+  test("AC-7.1 head read order around files", async () => {
+    const t = new Script({ heads: ["abc123", "def456"], changed: 1, files: [{ filename: "a.ts", status: "added" }] });
+    await call(t);
+    expect(t.order).toEqual(["pull", "files", "pull"]);
+  });
+  test("base moving during read is unavailable", async () => {
+    const t = new Script({ bases: ["b1", "b2"], changed: 1, files: [{ filename: "a.ts", status: "added" }] });
+    expect(await call(t)).toEqual({ available: false, reason: "head-moved" });
+  });
   test("AC-7.2 stale head", async () => {
     expect(await call(new Script({ heads: ["def456"], changed: 1, files: [{ filename: "a.ts", status: "added" }] }))).toEqual({ available: false, reason: "head-moved" });
   });
@@ -77,6 +114,7 @@ describe("GitHub listChangedPaths", () => {
     const t = new Script({ heads: ["abc123", "def456"], changed: 1, files: [{ filename: "a.ts", status: "added" }] });
     expect(await call(t, true)).toEqual({ available: false, reason: "head-moved" });
     expect(t.pullReads).toBe(2);
+    expect(t.order).toEqual(["pull", "files", "pull"]);
   });
   test("AC-8.1 3000-file limit", async () => {
     expect(await call(new Script({ changed: 3001, files: added(3000) }))).toEqual({ available: false, reason: "incomplete" });
@@ -88,9 +126,64 @@ describe("GitHub listChangedPaths", () => {
     expect(await call(new Script({ files: added(1) }))).toEqual({ available: false, reason: "incomplete" });
   });
   test("AC-8.4 failed read", async () => {
-    expect(await call(new Script({ changed: 1, files: new GitHubTransportError("gh failed", 1, "HTTP 502") }))).toEqual({ available: false, reason: "failed" });
+    expect(await call(new Script({ changed: 1, files: [], throwOnFiles: new GitHubTransportError("gh failed", 1, "HTTP 502") }))).toEqual({ available: false, reason: "failed" });
   });
   test("AC-8.5 failure on later page discards earlier pages", async () => {
-    expect(await call(new Script({ changed: 101, files: added(100), pageError: true }))).toEqual({ available: false, reason: "failed" });
+    expect(await call(new Script({ changed: 101, files: added(101), pageError: true }))).toEqual({ available: false, reason: "failed" });
+  });
+});
+
+describe("GitHub listChangedPaths validation", () => {
+  const one = { changed: 1 };
+  test("shared path deduplicated across rename and file", async () => {
+    const paths = ok(await call(new Script({ changed: 2, files: [
+      { filename: "new.ts", previous_filename: "shared.ts", status: "renamed" },
+      { filename: "shared.ts", status: "removed" },
+    ] })));
+    expect([...paths].sort()).toEqual(["new.ts", "shared.ts"]);
+  });
+  test("non-array listing is unavailable", async () => {
+    expect(await call(new Script({ changed: 0, files: null }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("entry without filename is unavailable", async () => {
+    expect(await call(new Script({ ...one, files: [{}] }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("rename without previous filename is unavailable", async () => {
+    expect(await call(new Script({ ...one, files: [{ filename: "n.ts", status: "renamed" }] }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("repeated file row is unavailable", async () => {
+    const files = [...added(100), added(100)[99]];
+    expect(await call(new Script({ changed: 101, files }))).toEqual({ available: false, reason: "incomplete" });
+  });
+  test("decoding failure is unavailable", async () => {
+    expect(await call(new Script({ ...one, files: [], throwOnFiles: new SyntaxError("bad json") }))).toEqual({ available: false, reason: "failed" });
+  });
+  test("overlapping read does not reuse another read's cached files", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let filesCalls = 0;
+    let pulls = 0;
+    const transport: GitHubTransport = {
+      async request<T>(request: GitHubTransportRequest): Promise<T> {
+        if (request.path.includes("/files")) {
+          const call = ++filesCalls;
+          if (call === 1) await gate;
+          return [{ filename: call === 1 ? "a.ts" : "b.ts", status: "added" }] as T;
+        }
+        pulls++;
+        return { number: 8, html_url: "u", state: "open", draft: true, head: { ref: "f", sha: "abc123" }, base: { ref: "main", sha: "b" }, changed_files: 1 } as T;
+      },
+    };
+    const host = new GitHubCodeHost(new GitHubAdapter(new GitHubReadCache(transport as never), "conveyor"));
+    const input = { address: "owner/repo", id: "github:owner/repo#pr-8", expectedHeadSha: "abc123" };
+    const first = host.listChangedPaths(input);
+    await new Promise((r) => setTimeout(r, 0));
+    const second = host.listChangedPaths(input);
+    await new Promise((r) => setTimeout(r, 0));
+    release();
+    await first;
+    expect(ok(await second)).toEqual(["b.ts"]);
+    expect(filesCalls).toBe(2);
+    expect(pulls).toBeGreaterThan(0);
   });
 });

@@ -220,7 +220,7 @@ interface GitHubPullRequest {
   draft?: boolean;
   mergeable_state?: string;
   head?: { ref: string; sha: string };
-  base?: { ref: string };
+  base?: { ref: string; sha?: string };
 }
 
 export interface GitHubCheckRun {
@@ -1342,10 +1342,7 @@ export class GitHubAdapter implements ItemSourceClient {
     mergedAt: string | null;
     body?: string;
   }> {
-    const pullRequest = await this.transport.request<GitHubPullRequest>({
-      method: "GET",
-      path: `repos/${address}/pulls/${pullRequestNumber}`,
-    });
+    const pullRequest = await this.readPullRequest(address, pullRequestNumber);
     if (!pullRequest.head?.sha) {
       throw new Error(`GitHub pull request #${pullRequestNumber} has no head commit`);
     }
@@ -1395,45 +1392,64 @@ export class GitHubAdapter implements ItemSourceClient {
     expectedHeadSha: string,
   ): Promise<{ available: true; paths: string[] } | { available: false; reason: "head-moved" | "incomplete" | "failed" }> {
     const pullPath = `repos/${address}/pulls/${pullRequestNumber}`;
-    const readPull = async () => {
+    const readFresh = async () => {
       this.forgetChange(address, pullRequestNumber);
-      return this.transport.request<GitHubPullRequest>({ method: "GET", path: pullPath });
+      return this.readPullRequest(address, pullRequestNumber);
     };
     try {
-      const before = await readPull();
+      const before = await readFresh();
       if (before.head?.sha !== expectedHeadSha) return { available: false, reason: "head-moved" };
-      const pages = await this.transport.request<Array<GitHubPullFile | GitHubPullFile[]>>({
+      // Drop anything an overlapping read cached, immediately before requesting the files.
+      this.forgetChange(address, pullRequestNumber);
+      const pages = await this.transport.request<unknown>({
         method: "GET",
         path: `${pullPath}/files?per_page=100`,
         paginate: true,
       });
-      const files = (Array.isArray(pages) ? pages : []).flat();
-      const after = await readPull();
-      if (after.head?.sha !== expectedHeadSha) return { available: false, reason: "head-moved" };
+      const after = await readFresh();
+      if (after.head?.sha !== expectedHeadSha || after.base?.sha !== before.base?.sha) {
+        return { available: false, reason: "head-moved" };
+      }
       const count = before.changed_files;
-      if (typeof count !== "number" || count > 3000 || after.changed_files !== count || files.length !== count) {
+      if (typeof count !== "number" || count > 3000 || after.changed_files !== count || !Array.isArray(pages)) {
         return { available: false, reason: "incomplete" };
       }
+      const files = (pages as unknown[]).flat();
+      if (files.length !== count) return { available: false, reason: "incomplete" };
+      const valid = (name: unknown): name is string =>
+        typeof name === "string" && name !== "" && !name.startsWith("/");
+      const primary = new Set<string>();
       const paths = new Set<string>();
-      for (const file of files) {
+      for (const entry of files) {
+        const file = entry as GitHubPullFile | null;
+        if (!file || !valid(file.filename) || primary.has(file.filename)) return { available: false, reason: "incomplete" };
+        primary.add(file.filename);
         paths.add(file.filename);
-        if (file.previous_filename) paths.add(file.previous_filename);
+        if (file.status === "renamed" && !valid(file.previous_filename)) return { available: false, reason: "incomplete" };
+        if (file.previous_filename !== undefined) {
+          if (!valid(file.previous_filename)) return { available: false, reason: "incomplete" };
+          paths.add(file.previous_filename);
+        }
       }
       return { available: true, paths: [...paths] };
     } catch (error) {
-      if (error instanceof GitHubTransportError) return { available: false, reason: "failed" };
+      if (error instanceof GitHubTransportError || error instanceof SyntaxError) return { available: false, reason: "failed" };
       throw error;
     }
+  }
+
+  private readPullRequest(address: string, pullRequestNumber: number): Promise<GitHubPullRequest> {
+    return this.transport.request<GitHubPullRequest>({
+      method: "GET",
+      path: `repos/${address}/pulls/${pullRequestNumber}`,
+    });
   }
 
   async getPullRequestHead(
     address: string,
     pullRequestNumber: number,
   ): Promise<{ sha: string }> {
-    const pullRequest = await this.transport.request<GitHubPullRequest>({
-      method: "GET",
-      path: `repos/${address}/pulls/${pullRequestNumber}`,
-    });
+    const pullRequest = await this.readPullRequest(address, pullRequestNumber);
     if (!pullRequest.head?.sha) {
       throw new Error(`GitHub pull request #${pullRequestNumber} has no head commit`);
     }
