@@ -96,7 +96,7 @@ test("network isolation retains explicitly forwarded proxy and MCP sockets in it
     expect(mounts).not.toContain(`--ro-bind\u0000/dev/null\u0000${dataSocket}`);
     expect(mounts).not.toContain(`--ro-bind\u0000/dev/null\u0000${mcpSocket}`);
     expect(mounts).not.toContain(`--ro-bind\u0000/dev/null\u0000${postgresSocket}`);
-    expect(launch.dataEnv.NO_PROXY).toBe("127.0.0.1");
+    expectLoopbackOnly(launch.dataEnv);
   } finally {
     await Promise.all([
       closeServer(dataServer),
@@ -105,6 +105,37 @@ test("network isolation retains explicitly forwarded proxy and MCP sockets in it
     ]);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+const LOOPBACK = ["127.0.0.1", "::1", "localhost"];
+function expectLoopbackOnly(env: Record<string, string>) {
+  for (const name of ["NO_PROXY", "no_proxy"]) {
+    expect([name, (env[name] ?? "").split(",").sort()]).toEqual([name, LOOPBACK]);
+  }
+  expect(env.NO_PROXY).toBe(env.no_proxy);
+}
+
+test("AC-1.1/AC-2.1/AC-6.2: without forwards NO_PROXY and no_proxy list exactly the loopback names", () => {
+  const plain = sandboxCommand({ argv: ["echo", "x"], env: { PATH: "/usr/bin" }, dataProxySocket: "/tmp/d.sock" });
+  expectLoopbackOnly(plain.env);
+  expectLoopbackOnly(plain.dataEnv);
+  const control = sandboxCommand({ argv: ["echo", "x"], env: { PATH: "/usr/bin" }, dataProxySocket: "/tmp/d.sock", controlProxySocket: "/tmp/c.sock", controlToken: "token-1" });
+  expectLoopbackOnly(control.env);
+  expectLoopbackOnly(control.dataEnv);
+  expect(control.env.HTTP_PROXY).toBe("");
+});
+
+test("AC-3.1/AC-6.2: a declared local service keeps the same loopback list", () => {
+  const launch = sandboxCommand({
+    argv: ["echo", "x"],
+    env: { PATH: "/usr/bin" },
+    dataProxySocket: "/tmp/d.sock",
+    controlProxySocket: "/tmp/c.sock",
+    controlToken: "token-1",
+    localServices: [{ port: 54_321, socket: "/tmp/pg.sock" }],
+  });
+  expectLoopbackOnly(launch.env);
+  expectLoopbackOnly(launch.dataEnv);
 });
 
 const TOKEN = "per-run-token-1234";
