@@ -130,9 +130,18 @@ function wire(config: Awaited<ReturnType<typeof loadConfig>>, store: ConveyorSto
   const cursor = () => store.executions().getCursor("issue");
   const gates = () => dashboardViews(service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 20, runId: null, issueId: "issue" }).selectedIssue?.manualGates ?? [];
   const protectedGate = () => gates().find((gate) => gate.gateId === "protectedPaths");
-  const receipts = () => store.sqlite().query("SELECT head_sha FROM manual_gate_head_approvals WHERE issue_id = 'issue' ORDER BY head_sha").all() as Array<{ head_sha: string }>;
-  const plain = () => (store.sqlite().query("SELECT COUNT(*) AS count FROM manual_gate_approvals").get() as { count: number }).count;
-  return { service, host, execute, cursor, gates, protectedGate, receipts, plain, retries };
+  const epoch = () => store.executions().stageEpoch("issue");
+  // A receipt belongs to one visit; the epoch moves when the stage advances, so look across the visits so far.
+  const headReceipt = (head: string) => {
+    for (let visit = epoch(); visit >= 0; visit -= 1) {
+      const receipt = store.manualGates().getHeadApproval("issue", "review", "protectedPaths", visit, 1, head);
+      if (receipt) return receipt;
+    }
+    return null;
+  };
+  const receipts = () => [H1, H2].filter((head) => headReceipt(head) !== null).map((head_sha) => ({ head_sha }));
+  const plain = () => ([...Array(epoch() + 1).keys()].filter((visit) => store.manualGates().getApproval("issue", "review", "protectedPaths", visit, 1) !== null).length);
+  return { service, host, execute, cursor, gates, protectedGate, receipts, headReceipt, plain, retries };
 }
 
 function hostState() {
@@ -299,7 +308,7 @@ test("a superuser's approval through the board route lets the shown head pass wi
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ ok: true, correlationId: expect.any(String) });
   expect(w.receipts()).toEqual([{ head_sha: H1 }]);
-  expect(w.store.sqlite().query("SELECT account_id, account_name FROM manual_gate_head_approvals").all()).toEqual([{ account_id: "admin-1", account_name: "admin" }]);
+  expect(w.headReceipt(H1)).toMatchObject({ accountId: "admin-1", accountName: "admin" });
   expect(w.store.listConversationMessages("issue").at(-1)).toMatchObject({ actorType: "user", actorId: "admin-1", message: 'Approved configured manual gate "protectedPaths".' });
   await w.service.eventsSettled();
   expect(w.cursor()?.wakeAt).toEqual(expect.any(String));
@@ -405,7 +414,8 @@ test("a head receipt saved in the visit survives a restart and still gates only 
   for (const movedHead of [false, true]) {
     const w = await parked();
     approve(w, H1);
-    const before = w.store.sqlite().query("SELECT account_id, account_name, approved_at FROM manual_gate_head_approvals").all();
+    const before = w.headReceipt(H1);
+    expect(before).not.toBeNull();
     await w.service.close();
     const store = await ConveyorStore.open(w.config.settings.database);
     const reopened = wire(w.config, store);
@@ -415,7 +425,7 @@ test("a head receipt saved in the visit survives a restart and still gates only 
       expect(reopened.protectedGate()).toMatchObject({ waiting: true, approvedBy: null, headSha: H2 });
     } else {
       expect(reopened.cursor()).toBeNull();
-      expect(store.sqlite().query("SELECT account_id, account_name, approved_at FROM manual_gate_head_approvals").all()).toEqual(before);
+      expect(reopened.headReceipt(H1)).toEqual(before);
     }
     await reopened.service.close();
   }
@@ -427,7 +437,7 @@ test("a duplicate submission after the first woke the item is a no-op", async ()
   await w.service.eventsSettled();
   expect(() => w.service.approveManualGate("issue", "review", "protectedPaths", { id: "admin-2", username: "other" }, H1)).not.toThrow();
   expect(w.receipts()).toEqual([{ head_sha: H1 }]);
-  expect(w.store.sqlite().query("SELECT account_name FROM manual_gate_head_approvals").all()).toEqual([{ account_name: "admin" }]);
+  expect(w.headReceipt(H1)).toMatchObject({ accountName: "admin" });
   await w.service.close();
 });
 
