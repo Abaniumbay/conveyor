@@ -51,3 +51,25 @@ test("persists stage board requirements and keeps their approvals distinct from 
   expect(approvals.getBoardApproval("issue", "review", 4, 1)).toMatchObject({ approvedAt: "2026-01-01T00:01:00.000Z" });
   store.close();
 });
+
+test("keys head receipts by head, keeps them append-only and records one event per new receipt", async () => {
+  const { store, approvals } = await setup();
+  const base = { issueId: "issue", stageId: "review", gateId: "protectedPaths", stageEpoch: 3, attempt: 1 };
+  const first = { ...base, headSha: "aaaaaaa", accountId: "account-1", accountName: "operator", approvedAt: "2026-01-01T00:01:00.000Z" };
+  const events = () => store.events().read({ type: "gate.approved" }).length;
+
+  expect(approvals.approveHead(first)).toBe(true);
+  expect(approvals.approveHead({ ...first, accountId: "account-2", accountName: "another", approvedAt: "2026-01-01T00:02:00.000Z" })).toBe(false);
+  expect(approvals.getHeadApproval("issue", "review", "protectedPaths", 3, 1, "aaaaaaa")).toMatchObject({ accountId: "account-1", accountName: "operator", headSha: "aaaaaaa" });
+  expect(events()).toBe(1);
+
+  expect(approvals.approveHead({ ...first, headSha: "bbbbbbb", accountId: "account-2", accountName: "another" })).toBe(true);
+  expect(approvals.getHeadApproval("issue", "review", "protectedPaths", 3, 1, "bbbbbbb")).toMatchObject({ accountId: "account-2" });
+  expect(approvals.getHeadApproval("issue", "review", "protectedPaths", 3, 1, "aaaaaaa")).toMatchObject({ accountId: "account-1" });
+  expect(approvals.getHeadApproval("issue", "review", "protectedPaths", 3, 1, "ccccccc")).toBeNull();
+  expect(approvals.getHeadApproval("issue", "review", "protectedPaths", 3, 2, "aaaaaaa")).toBeNull();
+  // A head receipt is never a plain gate receipt.
+  expect(approvals.getApproval("issue", "review", "protectedPaths", 3, 1)).toBeNull();
+  expect(events()).toBe(2);
+  store.close();
+});

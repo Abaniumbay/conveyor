@@ -695,3 +695,93 @@ pipelines:
     await expect(loadValidated(stage("") + repository(override))).rejects.toThrow(/invalid with for script\.run[\s\S]*sandbox/);
   });
 });
+
+describe("change.protectedPathsApproved configuration", () => {
+  /** What `conveyor config check` runs: the loader with the task registry, so every entry is compiled. */
+  async function compile(body: string) {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-task-stages-"));
+    directories.push(directory);
+    await writeFile(path.join(directory, "config.yml"), HEADER + body);
+    return { config: await loadConfig(directory, createTaskRegistry(), { plugins: PLUGINS }) };
+  }
+
+  const pipeline = (withBlock: string | null, list: "actions" | "exit-gate" = "exit-gate") => {
+    const entry = `{ id: protectedPaths, task: change.protectedPathsApproved${withBlock === null ? "" : `, with: ${withBlock}`} }`;
+    return `
+pipelines:
+  default:
+    stages:
+      - id: review
+        concurrency: 1
+        actions: [${list === "actions" ? entry : ""}]
+        exit-gate: [${list === "exit-gate" ? entry : "{ task: change.mergeable }"}]
+`;
+  };
+  const accepted = (withBlock: string) => compile(pipeline(withBlock) + repository());
+  const rejected = (withBlock: string | null, pattern: RegExp) => expect(compile(pipeline(withBlock) + repository())).rejects.toThrow(pattern);
+
+  test("accepts the entry in the proposed id, task and with form", async () => {
+    const { config } = await accepted('{ paths: [".github/workflows/**", "quality/**", "bunfig.toml"] }');
+    const task = config.plans[0]!.stages[0]!.exitGate[0]!;
+    expect([task.id, task.task, task.manual]).toEqual(["protectedPaths", "change.protectedPathsApproved", false]);
+    expect(task.with).toEqual({ paths: [".github/workflows/**", "quality/**", "bunfig.toml"] });
+  });
+
+  test("is a check: accepted in actions like every other check, and known to the registry", async () => {
+    expect(createTaskRegistry().require("change.protectedPathsApproved").kind).toBe("check");
+    const { config } = await compile(pipeline('{ paths: ["quality/**"] }', "actions") + repository());
+    expect(config.plans[0]!.stages[0]!.actions[0]!.task).toBe("change.protectedPathsApproved");
+  });
+
+  test("rejects a missing paths, with or without a with block", async () => {
+    await rejected(null, /pipelines\.default\.stages\[0\]\.exit-gate\[0\].*paths/);
+    await rejected("{}", /pipelines\.default\.stages\[0\]\.exit-gate\[0\].*paths/);
+  });
+
+  test("rejects an empty paths list", async () => {
+    await rejected("{ paths: [] }", /paths/);
+  });
+
+  test("rejects a blank pattern, even beside a valid one", async () => {
+    await rejected('{ paths: [""] }', /paths\.0/);
+    await rejected('{ paths: ["   "] }', /paths\.0/);
+    await rejected('{ paths: ["quality/**", ""] }', /paths\.1/);
+  });
+
+  test("rejects a pattern that begins with a slash, and accepts one that has a slash later", async () => {
+    await rejected('{ paths: ["/etc/**"] }', /paths\.0/);
+    await rejected('{ paths: ["/"] }', /paths\.0/);
+    await rejected('{ paths: ["quality/**", "/bunfig.toml"] }', /paths\.1/);
+    await accepted('{ paths: ["a/b"] }');
+  });
+
+  test("rejects a .. segment anywhere but not .. inside a name", async () => {
+    await rejected('{ paths: ["../secrets/**"] }', /paths\.0/);
+    await rejected('{ paths: ["a/../b"] }', /paths\.0/);
+    await rejected('{ paths: ["a/.."] }', /paths\.0/);
+    await rejected('{ paths: [".."] }', /paths\.0/);
+    await accepted('{ paths: ["a..b/**", "..hidden/**", "file..txt"] }');
+  });
+
+  test("rejects an unknown key in with", async () => {
+    await rejected('{ paths: ["quality/**"], ignore: ["x"] }', /ignore/);
+    await rejected('{ paths: ["quality/**"], manual: true }', /manual/);
+  });
+
+  describe("repository override", () => {
+    const override = (withBlock: string) => repository(`    overrides: { stages: { review: { exit-gate: { protectedPaths: { with: ${withBlock} } } } } }\n`);
+
+    test("replaces the configured patterns", async () => {
+      const { config } = await compile(pipeline('{ paths: [".github/workflows/**"] }') + override('{ paths: ["docs/**"] }'));
+      expect(config.plans[0]!.stages[0]!.exitGate[0]!.with).toEqual({ paths: ["docs/**"] });
+    });
+
+    test("is validated like the base list, naming the repository, stage and entry", async () => {
+      const base = pipeline('{ paths: ["quality/**"] }');
+      const where = /repositories\.sample\.overrides\.stages\.review\.exit-gate\.protectedPaths\.with/;
+      await expect(compile(base + override("{ paths: [] }"))).rejects.toThrow(where);
+      await expect(compile(base + override('{ paths: ["/abs/**"] }'))).rejects.toThrow(where);
+      await expect(compile(base + override('{ paths: ["a/**"], extra: 1 }'))).rejects.toThrow(where);
+    });
+  });
+});

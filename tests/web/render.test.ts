@@ -712,6 +712,22 @@ describe("renderDashboard", () => {
     expect(superuser).toContain('<button type="submit" class="manual-gate-approve action-button action-button--secondary">Approve</button>');
   });
 
+  test("the approval form of a waiting head-bound gate carries the head it was shown for", () => {
+    const head = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const selectedIssue = {
+      ...parent,
+      csrfToken: "csrf-token",
+      manualGates: [
+        { stageId: "review", gateId: "protectedPaths", kind: "configured", required: true, waiting: true, approvedBy: null, approvedAt: null, headSha: head },
+        { stageId: "review", gateId: "ciGate", kind: "configured", required: true, waiting: true, approvedBy: null, approvedAt: null },
+      ],
+    } satisfies IssueCardViewModel;
+    const html = renderDashboard({ ...dashboard, selectedIssue, account: { id: "admin", username: "admin", role: "superuser", avatar: "🦊" } });
+    expect(html).toContain(`<input type="hidden" name="headSha" value="${head}"/>`);
+    // A gate that does not wait on a head submits no head field.
+    expect(html.match(/name="headSha"/g)).toHaveLength(1);
+  });
+
   test("renders waiting Follow-ups once, escapes every note, and limits Done to superusers", () => {
     const selectedIssue = {
       ...parent,
