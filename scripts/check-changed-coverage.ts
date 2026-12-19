@@ -10,6 +10,8 @@ export interface ChangedLineCoverageOptions {
   base: string;
   lcov: string;
   baselineLcov?: string;
+  /** Minimum percentage of changed executable lines that must be covered; defaults to 80. */
+  threshold?: number;
 }
 
 export interface UncoveredChangedLine {
@@ -21,6 +23,8 @@ export interface UncoveredChangedLine {
 export interface ChangedLineCoverageResult {
   covered: number;
   total: number;
+  /** Changed-line coverage percentage; 100 when no executable line changed. */
+  percentage: number;
   passed: boolean;
   changedLinePassed: boolean;
   uncovered: UncoveredChangedLine[];
@@ -190,7 +194,8 @@ export async function checkChangedCoverage(options: ChangedLineCoverageOptions):
     uncovered.push(changed);
   }
 
-  const changedLinePassed = total === 0 || (covered / total) * 100 >= THRESHOLD;
+  const percentage = total === 0 ? 100 : (covered / total) * 100;
+  const changedLinePassed = total === 0 || percentage >= (options.threshold ?? THRESHOLD);
   let baseline: BaselineCoverageComparison | null = null;
   let currentUncovered: UncoveredChangedLine[] = [];
   if (options.baselineLcov !== undefined) {
@@ -202,7 +207,7 @@ export async function checkChangedCoverage(options: ChangedLineCoverageOptions):
     if (!baseline.passed) currentUncovered = await uncoveredProductionLines(options.cwd, coverage);
   }
 
-  return { covered, total, changedLinePassed, passed: changedLinePassed && (baseline?.passed ?? true), uncovered, currentUncovered, baseline };
+  return { covered, total, percentage, changedLinePassed, passed: changedLinePassed && (baseline?.passed ?? true), uncovered, currentUncovered, baseline };
 }
 
 function ranges(lines: UncoveredChangedLine[]): UncoveredChangedLine[][] {
@@ -226,11 +231,10 @@ export function formatChangedCoverageFailure(result: ChangedLineCoverageResult):
     const location = first.line === last.line ? `${first.file}:${first.line}` : `${first.file}:${first.line}-${last.line}`;
     return [location, ...range.map((line) => `  ${line.line} | ${line.source}`)];
   });
-  const percentage = result.total === 0 ? 100 : (result.covered / result.total) * 100;
   const baseline = result.baseline && !result.baseline.passed
     ? [`Total line coverage: ${result.baseline.current.percentage.toFixed(1)}% (main baseline: ${result.baseline.baseline.percentage.toFixed(1)}%; drop: ${result.baseline.drop.toFixed(1)} percentage points; maximum: 0.1)`]
     : [];
-  return [...details, `Changed-line coverage: ${result.covered}/${result.total} (${percentage.toFixed(1)}%)`, ...baseline, ADVICE].join("\n");
+  return [...details, `Changed-line coverage: ${result.covered}/${result.total} (${result.percentage.toFixed(1)}%)`, ...baseline, ADVICE].join("\n");
 }
 
 /** Parses the command-line options accepted by the changed-line coverage check. */
@@ -261,8 +265,7 @@ async function main(): Promise<void> {
   const { baselineLcov, ...options } = parseChangedCoverageArguments(Bun.argv.slice(2));
   const result = await checkChangedCoverage({ cwd: process.cwd(), ...options, ...(baselineLcov === undefined ? {} : { baselineLcov }) });
   if (result.passed) {
-    const percentage = result.total === 0 ? 100 : (result.covered / result.total) * 100;
-    console.log(`Changed-line coverage: ${result.covered}/${result.total} (${percentage.toFixed(1)}%)`);
+      console.log(`Changed-line coverage: ${result.covered}/${result.total} (${result.percentage.toFixed(1)}%)`);
     return;
   }
   console.error(formatChangedCoverageFailure(result));

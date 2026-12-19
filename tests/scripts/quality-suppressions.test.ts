@@ -408,6 +408,7 @@ test("AC-8.1 a clean change passes, also through the command", async () => {
   expect(entry.status).toBe("pass");
   expect(entry.violations).toEqual([]);
   expect(entry.summary.length).toBeGreaterThan(0);
+  await writeFile(path.join(root, "lcov.info"), "SF:src/core/a.ts\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nend_of_record\n");
   const result = await commandReport(root);
   expect(result.code).toBe(0);
   expect(result.report.checks.find((item) => item.id === "suppressions")?.status).toBe("pass");

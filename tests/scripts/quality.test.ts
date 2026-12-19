@@ -43,6 +43,9 @@ async function limitsText(): Promise<string> {
   return readFile(path.join(REPO, "quality/limits.json"), "utf8");
 }
 
+const COVERED_LCOV = ["src/core/a.ts", "src/core/scheduler.ts", "src/plugins/github/adapter.ts", "src/core/db-user.ts", "src/plugins/a/x.ts", "src/plugins/b/y.ts", "src/core/quoted\tfile.ts"]
+  .map((file) => `SF:${file}\nDA:1,1\nDA:2,1\nend_of_record\n`).join("");
+
 async function fixture(files: Record<string, string> = {}, allowlist: string[] = [], limits?: string): Promise<string> {
   const root = await tempDirectory();
   await git(root, "init", "--initial-branch=main", "--quiet");
@@ -50,7 +53,7 @@ async function fixture(files: Record<string, string> = {}, allowlist: string[] =
     "src/core/a.ts": "import { b } from \"./b\";\nexport const a = b;\n",
     "src/core/b.ts": "export const b = 1;\n",
     "scripts/architecture-allowlist.json": JSON.stringify(allowlist),
-    "lcov.info": "",
+    "lcov.info": COVERED_LCOV,
     ...(limits === undefined ? { "quality/limits.json": await limitsText() } : limits === "" ? {} : { "quality/limits.json": limits }),
   });
   await git(root, "add", ".");
@@ -152,11 +155,11 @@ test("AC-2.3 defaults to origin/main and coverage/lcov.info and accepts a baseli
   await git(seed, "push", "--quiet", origin, "main");
   await git(parent, "clone", "--quiet", origin, clone);
   await git(clone, "checkout", "--quiet", "-b", "feature");
-  await writeFiles(clone, { "src/core/a.ts": "export const a = 2;\n", "coverage/lcov.info": "" });
+  await writeFiles(clone, { "src/core/a.ts": "export const a = 2;\n", "coverage/lcov.info": "SF:src/core/a.ts\nDA:1,1\nend_of_record\n" });
   await git(clone, "add", "src");
   await git(clone, "commit", "--quiet", "--message", "change");
   for (const args of [[], ["--baseline-lcov", "coverage/main/lcov.info"]]) {
-    if (args.length > 0) await writeFiles(clone, { "coverage/main/lcov.info": "" });
+    if (args.length > 0) await writeFiles(clone, { "coverage/main/lcov.info": "SF:src/core/a.ts\nDA:1,1\nend_of_record\n" });
     await rm(path.join(clone, "quality-report.json"), { force: true });
     const result = await run(clone, ["bun", SCRIPT, ...args]);
     expect(result.code).toBe(0);
