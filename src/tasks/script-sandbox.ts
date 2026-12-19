@@ -14,7 +14,8 @@ import { scriptRunVariables } from "../config/run-environment";
 import { resolveFilesystemPath } from "../core/paths";
 import { agentEgressFor } from "../isolation/agent-egress";
 import { containerGrantMounts } from "../isolation/container-grants";
-import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount } from "../isolation/container-launch";
+import { packageCacheMount, prepareCacheVolume } from "../isolation/package-cache";
+import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount, type ContainerVolume } from "../isolation/container-launch";
 import { startContainerNetwork } from "../isolation/container-network";
 import { hostPlatform, prepareImage } from "../isolation/image-preparation";
 import { PROXY_VARIABLES } from "../isolation/sandbox";
@@ -228,6 +229,7 @@ async function startContainer(
   const { config } = options;
   const runtime = config.settings.containerRuntime;
   if (!runtime) throw new Error("settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings");
+  const cache = config.repositories[options.repositoryId]?.settings.packageCache;
   const user = { uid: process.getuid!(), gid: process.getgid!() };
   assertServiceUser(user);
   const { container, interpreter, egress, planEnv } = validateSetup(options, run, { validateOnly: false, skipWorkingFolderChecks: false, container: true });
@@ -242,17 +244,20 @@ async function startContainer(
   // Preparation can take long; a run interrupted meanwhile must not start its external apply.
   if (options.signal?.aborted) throw new Error("the run was interrupted before the container started");
 
+  if (cache) await prepareCacheVolume({ executable, engine: runtime.engine, env, timeoutMs: graceMs }, packageCacheMount(options.repositoryId, cache.target), { reference: image.reference, platform: hostPlatform() }, user);
+
   // A script inside the working folder is read-only through its /workspace path too, not only through its own mount.
   const insideFolder = container!.script.startsWith(`${folder}/`);
   const scriptTarget = insideFolder
     ? path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, container!.script))
     : `${CONTAINER_SCRIPT_FOLDER}/${path.basename(container!.script)}`;
-  const mounts: ContainerMount[] = [
+  const mounts: (ContainerMount | ContainerVolume)[] = [
     { source: folder, target: CONTAINER_WORKSPACE, readOnly: false },
     { source: container!.script, target: scriptTarget, readOnly: true },
     { source: run.home, target: CONTAINER_HOME, readOnly: false },
     { source: run.scratch, target: CONTAINER_SCRATCH, readOnly: false },
     ...container!.grants.filter((grant) => grant.target !== scriptTarget),
+    ...(cache ? [packageCacheMount(options.repositoryId, cache.target)] : []),
     ...container!.hidden.map((location) => ({ source: "/dev/null", target: path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, location)), readOnly: true })),
   ];
   // The host's PATH names host directories: only an explicitly configured PATH is passed, else the image's own applies.

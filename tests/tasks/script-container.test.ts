@@ -12,6 +12,7 @@ import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import { load } from "../config/run-access-fixture";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { bwrapUnavailableReason } from "../support/bwrap";
 
 setDefaultTimeout(30_000);
 const registry = createTaskRegistry();
@@ -68,12 +69,17 @@ case "$1" in
       cat > /dev/null
       rm -f "${dir}/containers/$holder"; exit 0
     fi
+    # A named volume (a source without '/') is created on first reference, as docker and podman do.
+    for argument in "$@"; do case "$argument" in [!/]*:/*) mkdir -p "${dir}/volumes/\${argument%%:*}" ;; esac; done
+    # The ownership helper of a fresh docker volume runs as root and never runs the script.
+    case " $* " in *" --user 0:0 "*) exit 0 ;; esac
     echo RUN >> "${dir}/runs.log"
     interactive=""; name=""; remove=""; envfile=""
     for argument in "$@"; do
       printf '%s\\n' "$argument" >> "${dir}/runs.log"
       [ "$envfile" = "next" ] && envfile="$argument"
       [ "$argument" = "--env-file" ] && envfile="next"
+      case "$argument" in [!/]*:/*) CACHE_DIR="${dir}/volumes/\${argument%%:*}" ;; esac
       case "$argument" in /*:/conveyor/*) [ -e "\${argument%%:*}" ] && echo "\${argument%%:*}" >> "${dir}/live-mounts" ;; esac
       [ "$name" = "next" ] && name="$argument"
       [ "$argument" = "--name" ] && name="next"
@@ -103,7 +109,7 @@ async function fakes(engines: readonly Engine[] = ENGINES, extra: readonly strin
     await writeFile(path.join(bin, engine), FAKE(dir, engine));
     await chmod(path.join(bin, engine), 0o755);
   }
-  for (const tool of ["sh", "grep", "cat", "rm", "mkdir", "sleep", ...extra]) await symlink(Bun.which(tool, { PATH: originalPath ?? "" })!, path.join(bin, tool));
+  for (const tool of ["sh", "grep", "cat", "rm", "mkdir", "sleep", "ls", ...extra]) await symlink(Bun.which(tool, { PATH: originalPath ?? "" })!, path.join(bin, tool));
   process.env.PATH = bin;
   const read = async (name: string) => ((await Bun.file(path.join(dir, name)).exists()) ? readFile(path.join(dir, name), "utf8") : "");
   return {
@@ -124,7 +130,7 @@ async function fakes(engines: readonly Engine[] = ENGINES, extra: readonly strin
   };
 }
 
-interface Options { engine?: Engine | null; ociRuntime?: string; image?: boolean; environment?: Record<string, string | null>; noWorkspace?: boolean; rootLists?: (base: string) => Record<string, unknown>; agentEgress?: Record<string, unknown> }
+interface Options { repositoryId?: string; repositories?: Record<string, Record<string, unknown>>; engine?: Engine | null; ociRuntime?: string; image?: boolean; environment?: Record<string, string | null>; noWorkspace?: boolean; rootLists?: (base: string) => Record<string, unknown>; agentEgress?: Record<string, unknown> }
 
 async function world(options: Options = {}) {
   const base = await shortTemporaryDirectory("cv-ctr-", { visibleInSandbox: true, socketPath: "state/artifacts/script-net-000000000000/service-65535.sock" });
@@ -133,7 +139,7 @@ async function world(options: Options = {}) {
   await Promise.all([workspace, repository, scripts].map((directory) => mkdir(directory, { recursive: true })));
   const engine = options.engine === undefined ? "docker" : options.engine;
   const config = await load({
-    ...(options.agentEgress ? { repositories: { repo: { extra: { agentEgress: options.agentEgress } } } } : {}),
+    ...(options.agentEgress || options.repositories ? { repositories: { ...Object.fromEntries(Object.entries(options.repositories ?? {}).map(([id, settings]) => [id, { settings }])), ...(options.agentEgress ? { repo: { ...(options.repositories?.repo ? { settings: options.repositories.repo } : {}), extra: { agentEgress: options.agentEgress } } } : {}) } } : {}),
     root: {
       artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`,
       interruptGrace: "100ms",
@@ -146,7 +152,7 @@ async function world(options: Options = {}) {
   const deps = {
     store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace }) },
     config,
-    repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" },
+    repository: { id: options.repositoryId ?? "repo", address: "owner/repo", folder: repository, baseBranch: "main" },
     issueId: "i1",
   };
   const context = {
@@ -1126,5 +1132,126 @@ describe("the run network of a container", () => {
     expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
     await fake.behave(`echo '{"outcome":"success","summary":"ok"}'`);
     expect(output(await w.run()).passed).toBe(true);
+  });
+});
+
+describe("package cache volume of a repository (#856)", () => {
+  const cache = (target = "/cache/npm") => ({ repo: { packageCache: { target } } });
+  const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+  const named = (argv: string[]) => mountsOf(argv).filter((mount) => !mount.source.startsWith("/"));
+
+  test("AC-1.1: a repository with packageCache gets one writable named volume at the target, for both engines", async () => {
+    for (const engine of ENGINES) {
+      const fake = await fakes();
+      const w = await world({ engine, repositories: cache() });
+      expect(output(await w.run()).passed).toBe(true);
+      const runs = await fake.runs();
+      expect(runs).toHaveLength(1);
+      const mounts = mountsOf(runs[0]!);
+      const volumes = named(runs[0]!);
+      expect(volumes).toHaveLength(1);
+      expect(volumes[0]!.source).toMatch(NAME);
+      expect(volumes[0]!.target).toBe("/cache/npm");
+      expect(volumes[0]!.readOnly).toBe(false);
+      expect(mounts.filter((mount) => mount.source.startsWith("/")).map((mount) => mount.target)).toEqual(["/workspace", "/conveyor/script/job.ts", "/conveyor/home", "/conveyor/scratch"]);
+    }
+  });
+
+  test("AC-1.2: every containerized step of the repository gets the same volume, also with another step image", async () => {
+    const fake = await fakes();
+    const w = await world({ repositories: cache() });
+    await w.run({}, { key: "k1" });
+    await w.run({ settings: { image: { reference: "example.com/other:2" } } }, { key: "k2" });
+    const runs = await fake.runs();
+    expect(runs).toHaveLength(2);
+    expect(runs[1]).toContain("example.com/other:2");
+    const [first, second] = runs.map((argv) => named(argv));
+    expect(first).toHaveLength(1);
+    expect(second).toEqual(first);
+  });
+
+  test("AC-1.4: host and Bubblewrap steps ignore the setting and call no engine", async () => {
+    const fake = await fakes(ENGINES, bwrapUnavailableReason() === null ? ["bwrap"] : []);
+    const ok = path.join(fake.dir, "ok.ts");
+    await writeFile(ok, 'console.log(JSON.stringify({ outcome: "success", summary: "ok" }));\n');
+    const host = await world({ repositories: cache() });
+    expect(output(await host.run({ script: ok, sandbox: false, interpreter: [process.execPath] })).summary).toBe("ok");
+    expect(await fake.calls()).toEqual([]);
+    expect(await fake.runs()).toEqual([]);
+    if (bwrapUnavailableReason() === null) {
+      const bubblewrap = await world({ repositories: cache(), image: false, engine: null });
+      expect(output(await bubblewrap.run({ script: ok, interpreter: [process.execPath] })).summary).toBe("ok");
+      expect(await fake.calls()).toEqual([]);
+    }
+  });
+
+  test("AC-1.5: Conveyor sets no package-manager variable; a configured one passes through", async () => {
+    const names = ["npm_config_cache", "NUGET_PACKAGES", "PUB_CACHE", "PIP_CACHE_DIR"];
+    const fake = await fakes();
+    await (await world({ repositories: cache() })).run({}, { key: "k1" });
+    const environment = await fake.env(1);
+    for (const name of names) expect(environment[name]).toBeUndefined();
+    await (await world({ repositories: { repo: { packageCache: { target: "/cache/npm" }, environment: { npm_config_cache: "/cache/npm" } } } })).run({}, { key: "k2" });
+    const configured = await fake.env(2);
+    expect(configured.npm_config_cache).toBe("/cache/npm");
+    for (const name of names.slice(1)) expect(configured[name]).toBeUndefined();
+  });
+
+  test("AC-2.1: a file one step writes under the target is in the next step, in another workspace", async () => {
+    const fake = await fakes();
+    await fake.behave(`printf warm > "$CACHE_DIR/pkg.txt"; echo '{"outcome":"success","summary":"wrote"}'`);
+    expect(output(await (await world({ repositories: cache() })).run({}, { key: "k1" })).summary).toBe("wrote");
+    expect(fake.containers()).toEqual([]);
+    await fake.behave(`echo "{\\"outcome\\":\\"success\\",\\"summary\\":\\"$(cat "$CACHE_DIR/pkg.txt")\\"}"`);
+    const second = await world({ repositories: cache() });
+    expect(output(await second.run({}, { key: "k2" })).summary).toBe("warm");
+    expect(fake.containers()).toEqual([]);
+  });
+
+  test("AC-3.1: two repositories get different names, each stable; the helper prepares the docker volume once per step", async () => {
+    const fake = await fakes();
+    const both = { alpha: { packageCache: { target: "/cache" } }, beta: { packageCache: { target: "/cache" } } };
+    for (const [id, key] of [["alpha", "k1"], ["beta", "k2"], ["alpha", "k3"]] as const) await (await world({ repositoryId: id, repositories: both })).run({}, { key });
+    const [a1, b, a2] = (await fake.runs()).map((argv) => named(argv));
+    expect(a1).toHaveLength(1);
+    expect(a1).toEqual(a2!);
+    expect(b![0]!.source).not.toBe(a1![0]!.source);
+    expect(b![0]!.target).toBe("/cache");
+    // The ownership helper runs as root only to hand the cache folder over; it is not the step.
+    const helpers = (await fake.calls()).filter((call) => / run .*--user 0:0 /.test(call));
+    expect(helpers).toHaveLength(3);
+    for (const helper of helpers) expect(helper).toMatch(/chown \d+:\d+ \/cache$/);
+  });
+
+  test("AC-3.3: one repository's cache is not visible to another", async () => {
+    const fake = await fakes();
+    const both = { alpha: { packageCache: { target: "/cache" } }, beta: { packageCache: { target: "/cache" } } };
+    await fake.behave(`printf x > "$CACHE_DIR/secret"; echo '{"outcome":"success","summary":"w"}'`);
+    await (await world({ repositoryId: "alpha", repositories: both })).run({}, { key: "k1" });
+    await fake.behave(`echo "{\\"outcome\\":\\"success\\",\\"summary\\":\\"[$(ls "$CACHE_DIR")]\\"}"`);
+    expect(output(await (await world({ repositoryId: "beta", repositories: both })).run({}, { key: "k2" })).summary).toBe("[]");
+    expect(output(await (await world({ repositoryId: "alpha", repositories: both })).run({}, { key: "k3" })).summary).toBe("[secret]");
+  });
+
+  test("AC-4.1: without packageCache, or for a repository without it, no named volume is mounted and no volume command runs", async () => {
+    for (const engine of ENGINES) {
+      const fake = await fakes();
+      await (await world({ engine })).run({}, { key: "k1" });
+      await (await world({ engine, repositoryId: "beta", repositories: { alpha: { packageCache: { target: "/cache" } }, beta: {} } })).run({}, { key: "k2" });
+      for (const argv of await fake.runs()) {
+        expect(named(argv)).toEqual([]);
+        expect(mountsOf(argv).map((mount) => mount.target)).toEqual(["/workspace", "/conveyor/script/job.ts", "/conveyor/home", "/conveyor/scratch"]);
+      }
+      expect((await fake.calls()).filter((call) => / volume |--user 0:0/.test(call))).toEqual([]);
+    }
+  });
+
+  test("a docker volume that cannot be handed to the service user is an infrastructure error naming the volume", async () => {
+    const fake = await fakes();
+    await writeFile(path.join(fake.bin, "docker"), (await readFile(path.join(fake.bin, "docker"), "utf8")).replace(`*" --user 0:0 "*) exit 0`, `*" --user 0:0 "*) echo "chown: not permitted" >&2; exit 1`));
+    const error = await rejection((await world({ repositories: cache() })).run());
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error!.message).toMatch(/package cache volume conveyor-cache-\w+ could not be prepared.*not permitted/);
+    expect(await fake.runs()).toEqual([]);
   });
 });

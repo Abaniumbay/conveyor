@@ -101,3 +101,13 @@ describe("docs/configuration.md container grants", () => {
     }
   });
 });
+
+describe("docs/configuration.md package cache", () => {
+  test("AC-5.5: docs/configuration.md documents the setting", async () => {
+    const text = (await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8")).replace(/\s+/g, " ");
+    const section = text.slice(text.indexOf("### Package cache"), text.indexOf("### Access lists"));
+    for (const phrase of ["settings.packageCache", "target", "absolute", "named volume", "each repository gets its own and none is shared", "Without `settings.packageCache` nothing is mounted", "Bubblewrap and `sandbox: false` host steps ignore the setting", "through `settings.environment`", "npm_config_cache", "NUGET_PACKAGES", "PUB_CACHE", "PIP_CACHE_DIR"]) {
+      expect(section).toContain(phrase);
+    }
+  });
+});

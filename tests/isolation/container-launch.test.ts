@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { assertServiceUser, CONTAINER_WORKSPACE, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { packageCacheMount, packageCacheVolumeName } from "../../src/isolation/package-cache";
 
 const base = (engine: "docker" | "podman"): ContainerLaunchSpec => ({
   engine, name: "c1", image: "example.com/app:1", platform: "linux/amd64", environmentFile: "/host/env", workdir: CONTAINER_WORKSPACE,
@@ -43,6 +44,27 @@ describe("renderContainerArgv", () => {
     expect(docker.indexOf("--runtime")).toBeGreaterThan(docker.indexOf("run"));
     expect(docker[docker.indexOf("--runtime") + 1]).toBe("runsc");
     for (const engine of ["docker", "podman"] as const) expect(renderContainerArgv(base(engine)).some((argument) => /^--runtime(=|$)/.test(argument))).toBe(false);
+  });
+
+  test("AC-1.3: docker: a named volume renders as a writable name:target next to host mounts and changes nothing else", () => {
+    for (const engine of ["docker", "podman"] as const) {
+      const spec = base(engine);
+      const plain = renderContainerArgv(spec);
+      const withCache = renderContainerArgv({ ...spec, mounts: [...spec.mounts, packageCacheMount("repo", "/cache/npm")] });
+      const name = packageCacheVolumeName("repo");
+      expect(withCache).toContain(`${name}:/cache/npm`);
+      expect(name.startsWith("/")).toBe(false);
+      const at = withCache.indexOf(`${name}:/cache/npm`);
+      expect(withCache[at - 1]).toBe("--volume");
+      expect([...withCache.slice(0, at - 1), ...withCache.slice(at + 1)]).toEqual(plain);
+      expect(withCache.some((argument) => argument === `${name}:/cache/npm:ro`)).toBe(false);
+    }
+  });
+
+  test("AC-1.3: a volume name or target the engine would split is refused", () => {
+    for (const mount of [{ volume: "a:b", target: "/x" }, { volume: "a,b", target: "/x" }, { volume: "cache", target: "/x:y" }, { volume: "cache", target: "/x,y" }]) {
+      expect(() => renderContainerArgv({ ...base("docker"), mounts: [mount] })).toThrow(/cannot contain/);
+    }
   });
 
   test("a mount path the engine would split is refused", () => {
