@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { cp, mkdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -2026,6 +2026,397 @@ describe("config check container image needs a runtime", () => {
     expect(result.err).toContain("settings.containerRuntime.engine");
     expect(result.out).not.toContain("Configuration is valid");
   }, 120_000);
+});
+
+describe("doctor container runtime and images", () => {
+  const REF = "example.com/app:1";
+  const HOST = process.arch === "arm64" ? "linux/arm64" : "linux/amd64";
+  const OTHER = HOST === "linux/amd64" ? "linux/arm64" : "linux/amd64";
+  const originalPath = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = originalPath;
+  });
+
+  type Level = "root" | "repository" | "stage" | "step";
+  type Rootless = "rootless" | "rootful" | "decoy" | "broken";
+
+  /** A home with the given image YAML per level (`{ reference: ... }`) and the root containerRuntime (or none). */
+  async function home(images: Partial<Record<Level, string>>, engine?: string, repositoryExtra = ""): Promise<string> {
+    const at = (level: Level) => (images[level] ? `, settings: { image: ${images[level]} }` : "");
+    const stage = `{ id: verify, concurrency: 1${at("stage")}, actions: [{ id: verifyScript, task: script.run, with: { script: ./verifyScript.ts, interpreter: [${INTERPRETER}], recovery: replay-safe${at("step")} } }], exit-gate: [{ task: item.criteriaDefined }] }`;
+    const root = await nativeHome([stage], { app: { folder: await temporary(), extra: `${images.repository ? `settings: { image: ${images.repository} }\n` : ""}${repositoryExtra}` } });
+    const lines = [images.root ? `image: ${images.root}` : "", engine ? `containerRuntime: { engine: ${engine} }` : ""].filter(Boolean);
+    const entry = path.join(root, "config/conveyor.yaml");
+    if (lines.length > 0) await writeFile(entry, (await readFile(entry, "utf8")).replace("settings:\n", `settings:\n${lines.map((line) => `  ${line}\n`).join("")}`));
+    return root;
+  }
+
+  /** Fake engines on a PATH that holds only them and sh/grep/head; `state` lines are "reference platform". */
+  async function fakes(options: { engines?: Record<string, Rootless>; present?: string[]; failPullFor?: string } = {}) {
+    const dir = await temporary();
+    const bin = path.join(dir, "bin");
+    await mkdir(bin);
+    await writeFile(path.join(dir, "state"), (options.present ?? []).map((line) => `${line}\n`).join(""));
+    for (const [engine, mode] of Object.entries(options.engines ?? {})) {
+      const info = engine === "docker"
+        ? mode === "rootless" ? '["name=seccomp,profile=builtin","name=rootless"]' : mode === "decoy" ? '["name=seccomp,profile=/etc/docker/name=rootless.json"]' : '["name=seccomp,profile=builtin"]'
+        : mode === "rootless" ? "true" : "false";
+      const script = `#!/bin/sh
+echo "${engine} $*" >> "${dir}/calls.log"
+case "$1" in
+  info)
+    ${mode === "broken" ? 'echo "Cannot connect to the Docker daemon" >&2; exit 1' : `[ "$2 $3" = "--format ${engine === "docker" ? "{{json .SecurityOptions}}" : "{{.Host.Security.Rootless}}"}" ] && { echo '${info}'; exit 0; }; echo "unsupported info format" >&2; exit 1`} ;;
+  image)
+    line=$(grep "^$5 " "${dir}/state" | head -n 1)
+    [ -z "$line" ] && { echo "no such image" >&2; exit 1; }
+    echo "\${line#* }"; exit 0 ;;
+  pull)
+    { [ "$4" = "${options.failPullFor ?? "-"}" ] || [ "${options.failPullFor ?? "-"}" = "*" ]; } && { echo "no matching manifest for $3" >&2; exit 1; }
+    echo "$4 $3" >> "${dir}/state"; exit 0 ;;
+esac
+exit 2
+`;
+      await writeFile(path.join(bin, engine), script);
+      await chmod(path.join(bin, engine), 0o755);
+    }
+    for (const tool of ["sh", "grep", "head"]) await symlink(Bun.which(tool, { PATH: originalPath ?? "" })!, path.join(bin, tool));
+    process.env.PATH = bin;
+    const log = async () => ((await Bun.file(path.join(dir, "calls.log")).exists()) ? (await readFile(path.join(dir, "calls.log"), "utf8")).split("\n").filter(Boolean) : []);
+    return { log };
+  }
+
+  const container = async (root: string, prefix: string) =>
+    (await doctorChecks(root, path.join(root, "config/conveyor.yaml"), async () => false)).filter((check) => check.name.startsWith(prefix));
+  const REFERENCE = `{ reference: ${REF} }`;
+
+  test("AC-1.1: a rootless engine is an ok runtime check", async () => {
+    for (const engine of ["docker", "podman"]) {
+      const root = await home({}, engine);
+      await fakes({ engines: { [engine]: "rootless" } });
+      const checks = await container(root, "container");
+      expect(checks).toHaveLength(1);
+      expect(checks[0]).toMatchObject({ name: "container runtime", status: "ok" });
+      expect(checks[0]!.fix).toBeUndefined();
+      expect(checks[0]!.detail).toContain(engine);
+    }
+  }, 120_000);
+
+  test("AC-1.2: only the configured engine is asked", async () => {
+    const root = await home({}, "podman");
+    const { log } = await fakes({ engines: { podman: "rootless", docker: "rootful" } });
+    expect((await container(root, "container runtime"))[0]!.status).toBe("ok");
+    const calls = await log();
+    expect(calls.some((line) => line.startsWith("podman info"))).toBe(true);
+    expect(calls.some((line) => line.startsWith("docker"))).toBe(false);
+  }, 120_000);
+
+  test("AC-2.1: a missing engine fails with an install fix, even when the other engine is installed", async () => {
+    for (const engine of ["docker", "podman"]) {
+      const other = engine === "docker" ? "podman" : "docker";
+      for (const engines of [{}, { [other]: "rootless" as Rootless }]) {
+        const root = await home({}, engine);
+        await fakes({ engines });
+        const checks = await container(root, "container runtime");
+        expect(checks).toHaveLength(1);
+        expect(checks[0]).toMatchObject({ status: "fail" });
+        expect(checks[0]!.detail).toContain(engine);
+        expect(checks[0]!.detail).toContain("not installed");
+        expect(checks[0]!.fix).toContain("install");
+        expect(checks[0]!.fix).toContain(engine);
+      }
+    }
+  }, 120_000);
+
+  test("AC-3.1: a rootful engine fails with a rootless fix that does not say to install", async () => {
+    for (const engine of ["docker", "podman"]) {
+      const root = await home({}, engine);
+      await fakes({ engines: { [engine]: "rootful" } });
+      const checks = await container(root, "container runtime");
+      expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+      const [check] = checks;
+      expect(check!.detail).toContain("not running rootless");
+      expect(check!.fix).toContain("rootless");
+      expect(check!.fix).toContain(engine);
+      expect(check!.fix).not.toContain("install");
+    }
+  }, 120_000);
+
+  test("a rootful Docker whose option value contains the rootless marker is not rootless", async () => {
+    const root = await home({}, "docker");
+    await fakes({ engines: { docker: "decoy" } });
+    const checks = await container(root, "container runtime");
+    expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+    expect(checks[0]!.detail).toContain("not running rootless");
+  }, 120_000);
+
+  test("an engine whose info hangs past the deadline with open output pipes fails within it", async () => {
+    const root = await home({}, "docker");
+    await fakes({});
+    const bin = process.env.PATH!;
+    await symlink(Bun.which("sleep", { PATH: originalPath ?? "" })!, path.join(bin, "sleep"));
+    await writeFile(path.join(bin, "docker"), "#!/bin/sh\nsleep 5 &\nsleep 5\n");
+    await chmod(path.join(bin, "docker"), 0o755);
+    const started = Date.now();
+    const checks = (await doctorChecks(root, path.join(root, "config/conveyor.yaml"), async () => false, undefined, undefined, { containerProbeTimeoutMs: 500 })).filter((check) => check.name.startsWith("container"));
+    expect(Date.now() - started).toBeLessThan(4_500);
+    expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+    expect(checks[0]!.detail).toContain("did not answer");
+    expect(checks[0]!.fix).toBeTruthy();
+  }, 120_000);
+
+  test("AC-3.2: an engine whose info fails is never ok", async () => {
+    for (const engine of ["docker", "podman"]) {
+      const root = await home({}, engine);
+      await fakes({ engines: { [engine]: "broken" } });
+      const checks = await container(root, "container runtime");
+      expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+      const [check] = checks;
+      expect(check!.fix).toBeTruthy();
+      expect(check!.detail).toContain("Cannot connect to the Docker daemon");
+    }
+  }, 120_000);
+
+  test("AC-4.1: a reference present for the host is an ok image check", async () => {
+    for (const engine of ["docker", "podman"]) {
+      const root = await home({ root: REFERENCE }, engine);
+      const { log } = await fakes({ engines: { [engine]: "rootless" }, present: [`${REF} ${HOST}`] });
+      const checks = await container(root, "container image");
+      expect(checks).toHaveLength(1);
+      expect(checks[0]).toMatchObject({ name: `container image ${REF}`, status: "ok" });
+      expect(checks[0]!.fix).toBeUndefined();
+      const calls = await log();
+      expect(calls).toContain(`${engine} image inspect --format {{.Os}}/{{.Architecture}} ${REF}`);
+      expect(calls.filter((line) => line.includes(" pull "))).toEqual([]);
+    }
+  }, 120_000);
+
+  test("AC-4.2: an absent reference is pulled for the host like a run does", async () => {
+    for (const engine of ["docker", "podman"]) {
+      const root = await home({ root: REFERENCE }, engine);
+      const { log } = await fakes({ engines: { [engine]: "rootless" } });
+      const [check] = await container(root, "container image");
+      expect(check).toMatchObject({ name: `container image ${REF}`, status: "ok" });
+      expect(await log()).toContain(`${engine} pull --platform ${HOST} ${REF}`);
+    }
+  }, 120_000);
+
+  test("AC-4.3: each distinct reference gets one check, whichever level sets it", async () => {
+    const at = (name: string) => `{ reference: example.com/${name}:1 }`;
+    const root = await home({ root: at("root"), repository: at("repo"), stage: at("stage"), step: at("step") }, "docker");
+    await fakes({ engines: { docker: "rootless" } });
+    const checks = await container(root, "container image");
+    expect(checks.map((check) => check.name).sort()).toEqual(["root", "repo", "stage", "step"].map((name) => `container image example.com/${name}:1`).sort());
+    expect(checks.every((check) => check.status === "ok")).toBe(true);
+    const again = await home({ root: REFERENCE, step: REFERENCE }, "docker");
+    await fakes({ engines: { docker: "rootless" } });
+    expect((await container(again, "container image")).map((check) => check.name)).toEqual([`container image ${REF}`]);
+  }, 120_000);
+
+  test("AC-5.1: an unresolvable reference fails naming the reference and the host platform", async () => {
+    for (const engine of ["docker", "podman"]) {
+      const root = await home({ root: "{ reference: example.com/missing:1 }" }, engine);
+      await fakes({ engines: { [engine]: "rootless" }, failPullFor: "*" });
+      const checks = await container(root, "container image");
+      expect(checks).toHaveLength(1);
+      expect(checks[0]).toMatchObject({ name: "container image example.com/missing:1", status: "fail" });
+      expect(checks[0]!.detail).toBe(`${engine} could not pull image example.com/missing:1 for platform ${HOST}: no matching manifest for ${HOST}`);
+    }
+  }, 120_000);
+
+  test("an image without a root containerRuntime fails naming the reference, the host platform and the missing setting", async () => {
+    const root = await home({ root: REFERENCE, step: `{ reference: ${REF}, platform: ${OTHER} }` });
+    const { log } = await fakes({ engines: { docker: "rootless" } });
+    const checks = await container(root, "container image");
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({ name: `container image ${REF}`, status: "fail" });
+    for (const text of [OTHER, HOST, REF, "settings.containerRuntime"]) expect(checks[0]!.detail).toContain(text);
+    expect(checks[0]!.fix).toContain("settings.containerRuntime");
+    expect(await log()).toEqual([]);
+    const only = await home({ root: REFERENCE });
+    const second = await fakes({ engines: { docker: "rootless" } });
+    expect((await container(only, "container image")).map((check) => [check.name, check.status])).toEqual([[`container image ${REF}`, "fail"]]);
+    expect(await second.log()).toEqual([]);
+  }, 120_000);
+
+  test("a configured engine missing from PATH fails the image check with the host platform and an install fix", async () => {
+    const root = await home({ root: REFERENCE }, "docker");
+    await fakes({});
+    const [check] = await container(root, "container image");
+    expect(check!.status).toBe("fail");
+    for (const text of [REF, HOST, "not installed"]) expect(check!.detail).toContain(text);
+    expect(check!.fix).toContain("install docker");
+  }, 120_000);
+
+  test("AC-5.2: an image present only for another platform fails", async () => {
+    const root = await home({ root: REFERENCE }, "docker");
+    await fakes({ engines: { docker: "rootless" }, present: [`${REF} ${OTHER}`], failPullFor: "*" });
+    const [check] = await container(root, "container image");
+    expect(check!.status).toBe("fail");
+    expect(check!.detail).toContain(REF);
+    expect(check!.detail).toContain(HOST);
+  }, 120_000);
+
+  test("AC-5.3: one failing reference does not fail the others", async () => {
+    const root = await home({ root: "{ reference: example.com/ok:1 }", step: "{ reference: example.com/bad:1 }" }, "docker");
+    await fakes({ engines: { docker: "rootless" }, present: [`example.com/ok:1 ${HOST}`], failPullFor: "example.com/bad:1" });
+    const checks = await container(root, "container image");
+    expect(checks.map((check) => [check.name, check.status]).sort()).toEqual([
+      ["container image example.com/bad:1", "fail"],
+      ["container image example.com/ok:1", "ok"],
+    ]);
+    const before = await home({ root: "{ reference: example.com/bad:1 }", step: "{ reference: example.com/ok:1 }" }, "docker");
+    await fakes({ engines: { docker: "rootless" }, present: [`example.com/ok:1 ${HOST}`], failPullFor: "example.com/bad:1" });
+    expect((await container(before, "container image")).map((check) => [check.name, check.status])).toEqual([
+      ["container image example.com/bad:1", "fail"],
+      ["container image example.com/ok:1", "ok"],
+    ]);
+  }, 120_000);
+
+  test("AC-6.1: an image of another platform fails naming both platforms without contacting the engine", async () => {
+    for (const level of ["root", "step"] as const) {
+      const root = await home({ [level]: `{ reference: ${REF}, platform: ${OTHER} }` }, "docker");
+      const { log } = await fakes({ engines: { docker: "rootless" } });
+      const [check] = await container(root, "container image");
+      expect(check!.status).toBe("fail");
+      expect(check!.detail).toContain(`image ${REF} requires platform ${OTHER} but this host is ${HOST}`);
+      expect((await log()).filter((line) => line.includes(REF))).toEqual([]);
+    }
+    const missing = await home({ root: `{ reference: ${REF}, platform: ${OTHER} }` }, "docker");
+    await fakes({});
+    const [absent] = await container(missing, "container image");
+    expect(absent!.status).toBe("fail");
+    expect(absent!.detail).toContain(`requires platform ${OTHER} but this host is ${HOST}`);
+    expect(absent!.fix).not.toContain("install");
+    const same = await home({ root: `{ reference: ${REF}, platform: ${HOST} }` }, "docker");
+    await fakes({ engines: { docker: "rootless" } });
+    expect((await container(same, "container image"))[0]!.status).toBe("ok");
+  }, 120_000);
+
+  test("a step repeating a root reference with another platform is still checked", async () => {
+    const root = await home({ root: `{ reference: ${REF} }`, step: `{ reference: ${REF}, platform: ${OTHER} }` }, "docker");
+    await fakes({ engines: { docker: "rootless" }, present: [`${REF} ${HOST}`] });
+    const checks = await container(root, "container image");
+    expect(checks).toHaveLength(1);
+    expect(checks[0]!.status).toBe("fail");
+    for (const text of [OTHER, HOST, REF]) expect(checks[0]!.detail).toContain(text);
+  }, 120_000);
+
+  test("a failing host pull does not hide the platform mismatch of a repeated reference", async () => {
+    const root = await home({ root: `{ reference: ${REF} }`, step: `{ reference: ${REF}, platform: ${OTHER} }` }, "docker");
+    await fakes({ engines: { docker: "rootless" }, failPullFor: "*" });
+    const checks = await container(root, "container image");
+    expect(checks).toHaveLength(1);
+    expect(checks[0]!.status).toBe("fail");
+    for (const text of [OTHER, HOST, REF, "no matching manifest", "requires platform"]) expect(checks[0]!.detail).toContain(text);
+  }, 120_000);
+
+  test("a step image replaced by a repository override is still checked", async () => {
+    const effective = `with: { script: ./verifyScript.ts, interpreter: [${INTERPRETER}], recovery: replay-safe, settings: { image: { reference: example.com/effective:1 } } }`;
+    const root = await home({ step: "{ reference: example.com/hidden:1 }" }, "docker", `overrides: { stages: { verify: { actions: { verifyScript: { ${effective} } } } } }\n`);
+    await fakes({ engines: { docker: "rootless" } });
+    expect((await container(root, "container image")).map((check) => check.name).sort()).toEqual(["container image example.com/effective:1", "container image example.com/hidden:1"]);
+  }, 120_000);
+
+  test("an override that belongs to no script action configures no image check", async () => {
+    const root = await home({}, undefined, "overrides: { stages: { verify: { actions: { unrelated: { with: { settings: { image: { reference: example.com/unused:1 } } } } } } } }\n");
+    await fakes({});
+    expect(await container(root, "container")).toEqual([]);
+  }, 120_000);
+
+  test("a configured secret never appears in the container checks", async () => {
+    const secret = "secret-registry.example.com/private:1";
+    const root = await home({ root: "{ reference: !secret image_ref }" }, "docker");
+    await writeFile(path.join(root, "config/secrets.yaml"), `image_ref: "${secret}"\n`);
+    await fakes({ engines: { docker: "rootless" }, failPullFor: "*" });
+    const checks = await container(root, "container image");
+    expect(checks).toHaveLength(1);
+    expect(checks[0]!.status).toBe("fail");
+    expect(JSON.stringify(checks)).not.toContain(secret);
+  }, 120_000);
+
+  test("a secret equal to a status or a fixed word leaves statuses and fixed names intact", async () => {
+    const root = await home({ root: "{ reference: !secret image_ref }" }, "docker");
+    await writeFile(path.join(root, "config/secrets.yaml"), `image_ref: "fail"\n`);
+    await fakes({ engines: { docker: "rootless" }, failPullFor: "*" });
+    const checks = await container(root, "container");
+    expect(checks.map((check) => check.status)).toEqual(["ok", "fail"]);
+    expect(checks[0]!.name).toBe("container runtime");
+    expect(checks[1]!.name).toBe("container image <redacted>");
+    expect(JSON.stringify(checks[1])).not.toContain("could not pull image fail");
+  }, 120_000);
+
+  test("an engine diagnostic with control characters cannot rewrite the text report, and stays intact in JSON", async () => {
+    const root = await home({ root: REFERENCE }, "docker");
+    await fakes({ engines: { docker: "rootless" } });
+    const bin = process.env.PATH!;
+    await writeFile(path.join(bin, "docker"), `#!/bin/sh
+case "$1" in
+  info) echo '["name=rootless"]'; exit 0 ;;
+  image) exit 1 ;;
+  pull) printf 'bad\\nok  forged: line\\033[2K' >&2; exit 1 ;;
+esac
+`);
+    await chmod(path.join(bin, "docker"), 0o755);
+    const text = (await cli("doctor", "--home", root)).out;
+    expect(text).not.toContain("\u001b");
+    expect(text).not.toContain("\nok  forged");
+    expect(text).toContain("bad\\nok  forged: line\\x1b[2K");
+    const json = JSON.parse((await cli("doctor", "--json", "--home", root)).out) as { checks: Array<{ name: string; detail: string }> };
+    expect(json.checks.find((check) => check.name === `container image ${REF}`)!.detail).toContain("bad\nok  forged: line\u001b[2K");
+  }, 120_000);
+
+  test("an engine that cannot start is a runtime failure and does not hide the image checks", async () => {
+    const root = await home({ root: REFERENCE }, "docker");
+    await fakes({});
+    const bin = process.env.PATH!;
+    await writeFile(path.join(bin, "docker"), "#!/nonexistent/interpreter\n");
+    await chmod(path.join(bin, "docker"), 0o755);
+    const checks = await container(root, "container");
+    expect(checks.map((check) => check.name)).toEqual(["container runtime", `container image ${REF}`]);
+    expect(checks[0]).toMatchObject({ status: "fail" });
+    expect(checks[0]!.fix).toBeTruthy();
+  }, 120_000);
+
+  test("a pull error that mentions a missing tool does not tell to install a working engine", async () => {
+    const root = await home({ root: REFERENCE }, "docker");
+    await fakes({});
+    const bin = process.env.PATH!;
+    await writeFile(path.join(bin, "docker"), `#!/bin/sh
+case "$1" in
+  info) echo "[name=rootless]"; exit 0 ;;
+  image) exit 1 ;;
+  pull) echo "credential helper is not installed" >&2; exit 1 ;;
+esac
+exit 2
+`);
+    await chmod(path.join(bin, "docker"), 0o755);
+    const [check] = await container(root, "container image");
+    expect(check!.status).toBe("fail");
+    expect(check!.detail).toContain("credential helper is not installed");
+    expect(check!.fix).not.toContain("install docker");
+  }, 120_000);
+
+  test("AC-7.1: neither containerRuntime nor image adds no container check and never asks an engine", async () => {
+    const root = await home({});
+    const { log } = await fakes({ engines: { docker: "rootless", podman: "rootless" } });
+    expect(await container(root, "container")).toEqual([]);
+    expect(await log()).toEqual([]);
+  }, 120_000);
+
+  test("AC-7.2: a containerRuntime without an image yields the runtime check only", async () => {
+    const root = await home({}, "docker");
+    await fakes({ engines: { docker: "rootless" } });
+    expect((await container(root, "container")).map((check) => check.name)).toEqual(["container runtime"]);
+  }, 120_000);
+
+  test("AC-7.3: the operator guide describes the container checks", async () => {
+    const guide = await readFile(path.join(import.meta.dir, "../../docs/operations.md"), "utf8");
+    const paragraph = guide.split("\n").find((line) => line.includes("`container runtime`")) ?? "";
+    expect(paragraph).toMatch(/`settings\.containerRuntime`[^;]*`container runtime`[^;]*Docker[^;]*Podman[^;]*rootless/);
+    expect(paragraph).toMatch(/every distinct image reference[^;]*`settings\.image`[^;]*`container image <reference>`[^;]*host platform/);
+    expect(paragraph).toMatch(/without[^;]*`settings\.containerRuntime`[^;]*fail/);
+    expect(paragraph).toMatch(/neither[^;]*`settings\.containerRuntime`[^;]*`settings\.image`[^;]*(not run|no container)/);
+  });
 });
 
 describeSetup("config check step images", () => {

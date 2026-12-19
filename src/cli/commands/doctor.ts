@@ -12,6 +12,7 @@ import { publicRepositoryTrustPolicy } from "../../source/trust";
 import { CALL_SOURCES } from "../../source/calls";
 import type { GitHubCallReport } from "../../app/control-sources";
 import { EXIT } from "../args";
+import { imageSettingsSchema, type ImageSettings } from "../../config/image-settings";
 import { isHarnessRunner, type McpServers, type RunnerConfig } from "../../config/schema";
 import type { HarnessPlugin } from "../../core/plugins";
 import { resolveMcpServers, stageAgents, type ResolvedMcpServer } from "../../config/mcp-servers";
@@ -25,6 +26,8 @@ import { inspectSandboxedScriptSteps } from "./config";
 import { control, serviceRunning } from "../control-client";
 import { autoUpgradeSummary } from "./service";
 import { filesystemPressure, filesystemPressureDetail, type FilesystemMeasure, type FilesystemPressure } from "../filesystem-pressure";
+import { hostPlatform, prepareImage } from "../../isolation/image-preparation";
+import { redactSecrets } from "../../config/compose";
 import { doctorItemSource, PLUGINS, type DoctorItemSource, type DoctorTransport } from "../plugins";
 
 export interface DoctorCheck {
@@ -51,6 +54,8 @@ export interface DoctorRuntime {
   probeMcp?: typeof probeAgentMcpServers;
   execute?: DoctorCommand;
   findTool?: ToolFinder;
+  /** How long the container engine may take to answer `info`, in milliseconds. */
+  containerProbeTimeoutMs?: number;
 }
 
 interface AgentSandboxConfig {
@@ -323,6 +328,7 @@ export async function doctorReport(
       checks.push(missing ?? { name: `script interpreter ${command}`, status: "ok", detail: find(command)! });
     }
     checks.push(...scriptSetupChecks(config, home));
+    checks.push(...await containerChecks(config, runtime.containerProbeTimeoutMs ?? 15_000));
     for (const [id, repository] of Object.entries(config.repositories)) {
       const probe = await execute(["git", "-C", repository.folder, "rev-parse", "--is-inside-work-tree"]);
       checks.push(probe.code === 0
@@ -360,6 +366,141 @@ function scriptSetupChecks(config: ConveyorConfig, home: string): DoctorCheck[] 
     detail: error.reason,
     fix: "move the file into the configuration folder, grant a different path, or set `sandbox: false` on the step",
   }));
+}
+
+/** Every distinct image setting configured at the root, a repository, a native stage or a script step, by reference. */
+function configuredImages(config: ConveyorConfig): Map<string, ImageSettings[]> {
+  const images = new Map<string, ImageSettings[]>();
+  const add = (candidate: unknown) => {
+    if (candidate === undefined) return;
+    // An invalid image is the configuration check's to report; it must not reach the engine.
+    const parsed = imageSettingsSchema.safeParse(candidate);
+    if (!parsed.success) return;
+    const variant = parsed.data;
+    const variants = images.get(variant.reference) ?? [];
+    if (!variants.some((seen) => seen.platform === variant.platform && seen.pull === variant.pull)) variants.push(variant);
+    images.set(variant.reference, variants);
+  };
+  type Level = { settings?: { image?: unknown } };
+  type Action = { task?: string; with?: { settings?: { image?: unknown } } };
+  add(config.settings.image);
+  for (const repository of Object.values(config.repositories)) add(repository.settings?.image);
+  for (const pipeline of Object.values(config.pipelines ?? {})) {
+    for (const stage of pipeline.stages) {
+      add((stage as Level).settings?.image);
+      for (const action of (stage as { actions?: Action[] }).actions ?? []) {
+        if (action.task === "script.run") add(action.with?.settings?.image);
+      }
+    }
+  }
+  // The compiled plans carry each script step as it runs, with the repository's overrides merged in.
+  for (const plan of config.plans) {
+    for (const stage of plan.stages) {
+      if (stage.skipped || stage.legacy) continue;
+      for (const action of stage.actions) {
+        if (action.task === "script.run") add((action.with as Action["with"])?.settings?.image);
+      }
+    }
+  }
+  return images;
+}
+
+/** Control characters would let a diagnostic from an engine rewrite neighbouring lines of the text report. */
+function printable(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (char) => (char === "\n" ? "\\n" : char === "\t" ? "\\t" : `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`));
+}
+
+/** The container runtime and each configured image; nothing unless a root containerRuntime or some image is configured. */
+async function containerChecks(config: ConveyorConfig, timeoutMs: number): Promise<DoctorCheck[]> {
+  const runtime = config.settings.containerRuntime;
+  const images = configuredImages(config);
+  if (!runtime && images.size === 0) return [];
+  const secrets = config.secrets ?? [];
+  // Only the dynamic text is redacted: statuses and the fixed check names must stay what the CLI reads.
+  const hide = (text: string) => redactSecrets(text, secrets);
+  const checks: DoctorCheck[] = [];
+  if (runtime) {
+    const check = await containerRuntimeCheck(runtime.engine, timeoutMs);
+    checks.push({ ...check, detail: hide(check.detail), ...(check.fix ? { fix: hide(check.fix) } : {}) });
+  }
+  const host = hostPlatform();
+  for (const [reference, variants] of images) {
+    const name = `container image ${hide(reference)}`;
+    const failures: string[] = [];
+    let mismatch = false;
+    const note = (message: string) => {
+      if (!failures.includes(message)) failures.push(message);
+    };
+    for (const image of variants) {
+      const incompatible = image.platform !== undefined && image.platform !== host;
+      mismatch ||= incompatible;
+      // prepareImage rejects a platform mismatch before it looks for an engine, so none is contacted without a runtime.
+      if (!runtime && !incompatible) continue;
+      try {
+        await prepareImage({ engine: runtime?.engine ?? "docker", reference: image.reference, pull: image.pull, ...(image.platform ? { platform: image.platform } : {}) });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        note(message.includes(reference) && message.includes(host) ? message : `${message} (image ${reference}, host platform ${host})`);
+      }
+    }
+    if (!runtime) note(`image ${reference} for host platform ${host} cannot be prepared: settings.containerRuntime is not set at the root`);
+    let fix = "check the image reference and its platform, or set another settings.image";
+    if (!runtime) fix = "set settings.containerRuntime at the root of the configuration";
+    else if (!mismatch && Bun.which(runtime.engine, { PATH: process.env.PATH ?? "" }) === null) fix = `install ${runtime.engine} and make it available on PATH`;
+    checks.push(failures.length === 0
+      ? { name, status: "ok", detail: hide(`${reference} is available for ${host}`) }
+      : { name, status: "fail", detail: hide(failures.join("; ")), fix: hide(fix) });
+  }
+  return checks;
+}
+
+async function containerRuntimeCheck(engine: "docker" | "podman", timeoutMs: number): Promise<DoctorCheck> {
+  const name = "container runtime";
+  const executable = Bun.which(engine, { PATH: process.env.PATH ?? "" });
+  if (executable === null) {
+    return { name, status: "fail", detail: `${engine} is not installed or not found on PATH`, fix: `install ${engine} and make it available on PATH` };
+  }
+  const format = engine === "docker" ? "{{json .SecurityOptions}}" : "{{.Host.Security.Rootless}}";
+  const startFix = `start ${engine} and set it up in rootless mode, so containers do not run as root`;
+  let stdout: string;
+  let stderr: string;
+  let code: number;
+  try {
+    const child = Bun.spawn([executable, "info", "--format", format], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const output = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    output.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), timeoutMs);
+    });
+    const result = await Promise.race([output, deadline]);
+    clearTimeout(timer);
+    if (result === "timeout") {
+      // A helper that inherited the pipes can keep them open after the engine is killed, so the output is not awaited.
+      child.kill("SIGKILL");
+      return { name, status: "fail", detail: `${engine} info did not answer within ${Math.round(timeoutMs / 1000)} seconds`, fix: startFix };
+    }
+    [stdout, stderr, code] = result;
+  } catch (error) {
+    return { name, status: "fail", detail: `${engine} info could not run: ${error instanceof Error ? error.message : String(error)}`, fix: startFix };
+  }
+  if (code !== 0) {
+    return { name, status: "fail", detail: `${engine} info failed: ${stderr.trim() || `exit ${code}`}`, fix: startFix };
+  }
+  const rootless = engine === "docker" ? dockerRootless(stdout) : stdout.trim() === "true";
+  return rootless
+    ? { name, status: "ok", detail: `${engine} runs rootless` }
+    : { name, status: "fail", detail: `${engine} is not running rootless`, fix: engine === "docker" ? "set up rootless mode for docker: run the daemon as a non-root user with dockerd-rootless-setuptool.sh and point the docker CLI at its socket" : "run podman as a non-root user so it is rootless" };
+}
+
+/** Docker lists `name=rootless` as one entry of SecurityOptions; the name is the entry's first field, never text inside another option's value. */
+function dockerRootless(output: string): boolean {
+  try {
+    const options: unknown = JSON.parse(output);
+    return Array.isArray(options) && options.some((option) => typeof option === "string" && option.split(",")[0] === "name=rootless");
+  } catch {
+    return false;
+  }
 }
 
 /** Backwards-compatible checks-only API for callers that do not need structured capacity data. */
@@ -525,7 +666,8 @@ export const doctor: Command = {
     const failed = checks.some((check) => check.status === "fail");
     if (context.json) printJson(context, { ok: !failed, checks, filesystems, warnings: filesystems.filter((filesystem) => filesystem.status === "warn") });
     else {
-      context.out(checks.map((check) => `${SYMBOL[check.status]}  ${check.name}: ${check.detail}${check.fix ? `\n        fix: ${check.fix}` : ""}`).join("\n"));
+      const text = (check: DoctorCheck, value: string) => (check.name.startsWith("container ") ? printable(value) : value);
+      context.out(checks.map((check) => `${SYMBOL[check.status]}  ${text(check, check.name)}: ${text(check, check.detail)}${check.fix ? `\n        fix: ${text(check, check.fix)}` : ""}`).join("\n"));
     }
     return failed ? EXIT.failure : EXIT.ok;
   },
