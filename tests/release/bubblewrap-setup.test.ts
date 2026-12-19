@@ -52,3 +52,21 @@ test("both the Check and Release workflows reference the shared action", async (
     expect(await readFile(path.join(workflowsDir, file), "utf8")).toContain(`uses: ${action}`);
   }
 });
+
+test("every workflow job that runs the whole test suite installs the pinned lizard first", async () => {
+  let checked = 0;
+  for (const file of (await readdir(workflowsDir)).filter((name) => /\.ya?ml$/.test(name))) {
+    const workflow = parse(await readFile(path.join(workflowsDir, file), "utf8")) as { jobs: Record<string, Job> };
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      const steps = job.steps ?? [];
+      // The quality tests measure functions with the real lizard, so a suite without it fails.
+      const suite = steps.findIndex((step) => /\bbun (run check|test)\b/.test(step.run ?? ""));
+      if (suite < 0) continue;
+      checked += 1;
+      const install = steps.findIndex((step) => (step.run ?? "").includes("pip install -r quality/requirements.txt"));
+      expect(install, `${file} job ${name} does not install lizard before its tests`).toBeGreaterThanOrEqual(0);
+      expect(install, `${file} job ${name} installs lizard after running tests`).toBeLessThan(suite);
+    }
+  }
+  expect(checked).toBeGreaterThanOrEqual(2);
+});
