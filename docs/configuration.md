@@ -539,7 +539,7 @@ configured. The run's `settings.retries` apply to every failure below.
   home, never the engine's arguments.
 - **Environment.** The run's environment (including `PATH`) is passed through a private file, so the image should provide the
   tools the host `PATH` names (`bash` for Claude Code).
-- **Upgrading.** Setting `settings.image` at the root, a repository or a stage now also applies to agent runs, which used
+- **Existing installations.** Setting `settings.image` at the root, a repository or a stage now also applies to agent runs, which used
   to ignore it. Scope the image to the script steps that need it (a native stage), or use an image with the libraries the host
   harness needs (glibc, Bash, Node for pi), before upgrading.
 - **Failures.** An image that cannot be prepared, a missing `settings.containerRuntime`, a root service, a run network that cannot
