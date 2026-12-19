@@ -8,6 +8,7 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
+import { ContainerSetupError } from "../../isolation/agent-container";
 import type { CredentialRelayPolicy, EgressInput } from "../../isolation/run-network";
 import { codexCredentialSource, jwtClaims, parseRecord, type CodexLoginMode } from "./credential-source";
 import { log } from "../../log/logger";
@@ -148,8 +149,13 @@ export async function prepareCodexRun(options: {
   egress: EgressInput | undefined;
   seams?: CodexRoutingSeams | undefined;
   resumeSessionId?: string | undefined;
+  /** A containerized run: a login that cannot be routed through the relay fails the setup instead of being copied into the run's home or environment. */
+  containerized?: boolean | undefined;
 }): Promise<{ route: CodexRoute; environment: Record<string, string>; promoteAuth: boolean }> {
   const route = await planCodexRoute({ serviceHome: serviceCodexHome(options.variables), variables: options.variables, egress: options.egress, seams: options.seams });
+  if (options.containerized && !route.routed && route.exposed) {
+    throw new ContainerSetupError(`the Codex login cannot be routed through the credential relay (${route.reason}); a container never holds a real credential`);
+  }
   if (!route.routed && route.exposed) {
     log.warn("Codex login is not routed through the credential relay and stays readable by the run's commands", { artifactsDirectory: options.artifactsDirectory, reason: route.reason });
   }

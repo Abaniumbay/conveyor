@@ -10,7 +10,7 @@
 // infrastructure error. The service's own state is never mounted to do this.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -21,8 +21,8 @@ import { sourceCheckoutRuntime } from "../self";
 import { startHolder } from "./container-holder";
 import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
-import { agentLaunchCommand, checkToolchainPath, standaloneRelease, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
-import { overlaps } from "./toolchain-paths";
+import { agentLaunchCommand, checkToolchainPath, linkedGitPaths, standaloneRelease, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
+import { overlaps, protectedServiceLocations, type ProtectedLocationInput } from "./toolchain-paths";
 
 /** How long the holder container may take to start listening (the engine starts a container, which can be slow). */
 const DEFAULT_READY_MS = 60_000;
@@ -37,8 +37,10 @@ export interface AgentContainer {
   graceMs: number;
   /** Bounds the wait for the holder to listen (default 60s). */
   readyTimeoutMs?: number | undefined;
-  /** Service state no mount may expose: the database, logs, artifacts and workspaces roots, the configuration folder and the Conveyor home. */
+  /** Service state no mount may expose: the database, logs, artifacts and workspaces roots, the configuration folder, the Conveyor home and the harnesses' credential and state directories. */
   stateLocations: readonly string[];
+  /** The run's scoped MCP context file (it holds the run's lease); the Conveyor MCP server reads it, so it is mounted read-only. */
+  mcpContext?: string | undefined;
   /** Ends the preparation when the run is interrupted. */
   signal?: AbortSignal | undefined;
 }
@@ -90,27 +92,49 @@ export function assertContainerStarted(container: { engine: string } | undefined
   if (failure) throw decorate(failure);
 }
 
-/** The service state a mount must not expose, from the root configuration. */
-export function serviceStateLocations(config: { root: string; settings: { database: string; logs: string; workspaces: string; artifacts: string } }): string[] {
-  const home = process.env.CONVEYOR_HOME ?? path.join(homedir(), ".conveyor");
-  return [...new Set([config.root, path.dirname(config.settings.database), config.settings.logs, config.settings.workspaces, config.settings.artifacts, home].map((location) => resolveFilesystemPath(location)))];
+/** Directories of the service user's home that hold tool installations rather than credentials: a harness lives there. */
+const INSTALLATION_ROOTS = [".config", ".local/share"];
+
+/**
+ * The service state a mount must not expose: everything the Bubblewrap launch's toolchain guard protects (state
+ * roots, the Conveyor home, credential and runner-state directories) except the repositories' folders and the user's
+ * installation directories, where the harness and the Conveyor checkout may be installed.
+ */
+export function containerStateLocations(config: ProtectedLocationInput): string[] {
+  const installations = INSTALLATION_ROOTS.map((name) => resolveFilesystemPath(path.join(homedir(), name)));
+  const repositories = Object.values(config.repositories).map((repository) => resolveFilesystemPath(repository.folder));
+  return protectedServiceLocations(config).filter((location) => !installations.includes(location) && !repositories.includes(location));
 }
 
-/** Whether a command that names a path (not just a program name) can be mounted: it exists and lies outside service state. */
-export function checkMountableCommand(command: string, stateLocations: readonly string[]): string | undefined {
-  if (!path.isAbsolute(command)) return undefined;
-  if (!existsSync(command)) return `the command ${command} does not exist`;
-  const real = resolveFilesystemPath(command);
-  const clash = stateLocations.find((location) => overlaps(real, location));
-  return clash ? `the command ${command} lies in the protected service location ${clash}` : undefined;
-}
-
-/** Fails the run before any container starts when a configured MCP server cannot be made available inside it. */
-export function checkContainerMcpServers(servers: Record<string, { command: string }> | undefined, stateLocations: readonly string[]): void {
-  for (const [name, server] of Object.entries(servers ?? {})) {
-    const problem = checkMountableCommand(server.command, stateLocations);
-    if (problem) throw new ContainerSetupError(`MCP server ${name} cannot be made available in the container: ${problem}`);
+/**
+ * A command made available inside the container: its canonical host path. A bare name is searched on the host's
+ * PATH. It must be an executable file outside the protected service locations; the mount and the harness's
+ * configuration both use this path, so a symbolic link cannot point at a path the container lacks.
+ */
+export function resolveContainerCommand(command: string, label: string, stateLocations: readonly string[], searchPath = process.env.PATH ?? ""): string {
+  const found = path.isAbsolute(command) ? command : Bun.which(command, { PATH: searchPath });
+  if (!found || !existsSync(found)) throw new ContainerSetupError(`${label} cannot be made available in the container: the command ${command} does not exist${path.isAbsolute(command) ? "" : " on PATH"}`);
+  const real = resolveFilesystemPath(found);
+  try {
+    if (!statSync(real).isFile()) throw new Error("not a file");
+    accessSync(real, constants.X_OK);
+  } catch {
+    throw new ContainerSetupError(`${label} cannot be made available in the container: the command ${command} is not an executable file`);
   }
+  const clash = stateLocations.find((location) => overlaps(real, location));
+  if (clash) throw new ContainerSetupError(`${label} cannot be made available in the container: the command ${command} (${real}) lies in the protected service location ${clash}`);
+  return real;
+}
+
+/** The configured MCP servers with their commands resolved for the container, or the first that cannot be made available (before anything starts). */
+export function resolveContainerMcpServers<T extends { command: string }>(servers: Record<string, T> | undefined, stateLocations: readonly string[]): Record<string, T> {
+  return Object.fromEntries(Object.entries(servers ?? {}).map(([name, server]) => [name, { ...server, command: resolveContainerCommand(server.command, `MCP server ${name}`, stateLocations) }]));
+}
+
+/** The host path of a path the harness named inside the container (`/workspace/...` is the working folder). */
+export function hostWorkspacePath(value: string, workspace: string): string {
+  if (value === CONTAINER_WORKSPACE) return workspace;
+  return value.startsWith(`${CONTAINER_WORKSPACE}/`) ? path.join(workspace, value.slice(CONTAINER_WORKSPACE.length + 1)) : value;
 }
 
 export interface PreparedContainer {
@@ -188,6 +212,9 @@ export function containerHarnessCommand(filesystem: Pick<AgentFilesystemOptions,
   }
 }
 
+/** Mount points the image itself provides; no grant may replace them. */
+const FIXED_MOUNTS = ["/", "/tmp", "/usr", "/dev", "/proc", "/sys", "/etc"];
+
 /** The mounts of one run: the working folder, private home and scratch, the harness and the commands it starts, and the declared grants. */
 function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptions, skip: ReadonlySet<string>): { mounts: ContainerMount[]; executable: string } {
   const folder = resolveFilesystemPath(filesystem.workspace);
@@ -196,15 +223,22 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
   const artifacts = resolveFilesystemPath(filesystem.artifacts);
   const inside = (candidate: string, directory: string) => candidate === directory || candidate.startsWith(`${directory}/`);
   const mounts = new Map<string, ContainerMount>();
+  // The image's own mount points, the workspace and the run's other mounts are never replaced by a grant.
   const add = (source: string, target: string, readOnly: boolean) => {
+    if (target !== CONTAINER_WORKSPACE && FIXED_MOUNTS.includes(target)) throw new ContainerSetupError(`the mount ${source} would replace the fixed mount ${target} of the container`);
     if (!mounts.has(target)) mounts.set(target, { source, target, readOnly });
   };
-  // The run's own material (working folder, private home and scratch) may lie in service state; everything else may not.
-  const guard = (label: string, real: string, own: readonly string[] = [folder, home, scratch]) => {
+  // The run's own material (working folder, private home and scratch) lies in service state; everything else may not. `except` names the one enclosing location a narrower directory may lie in.
+  const guard = (label: string, real: string, own: readonly string[] = [folder, home, scratch], except?: string) => {
     if (own.some((material) => inside(real, material))) return;
-    const clash = container.stateLocations.find((location) => overlaps(real, location));
+    const clash = container.stateLocations.find((location) => location !== except && overlaps(real, location));
     if (clash) throw new ContainerSetupError(`${label} ${real} would expose the protected service location ${clash}`);
   };
+  // The run's own directories must not enclose service state either (a working folder that holds the artifacts root).
+  for (const [label, real] of [["the working folder", folder], ["the private home", home], ["the scratch directory", scratch]] as const) {
+    const exposed = container.stateLocations.find((location) => location !== real && location.startsWith(`${real}/`));
+    if (exposed) throw new ContainerSetupError(`${label} ${real} would expose the protected service location ${exposed}`);
+  }
 
   const writable = new Set((filesystem.writable ?? []).filter(existsSync).map(resolveFilesystemPath));
   add(folder, CONTAINER_WORKSPACE, !writable.has(folder));
@@ -216,12 +250,28 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
     guard("agent writable root", root);
     add(root, root, false);
   }
+  for (const session of filesystem.sessionDirectories ?? []) {
+    const real = resolveFilesystemPath(session);
+    guard("the session directory", real, [folder, home, scratch], path.dirname(real));
+    add(real, real, false);
+  }
 
   if (filesystem.resultDirectory) {
     const real = resolveFilesystemPath(filesystem.resultDirectory);
     guard("the result directory", real, [folder, home, scratch, artifacts]);
     add(real, real, false);
   }
+  if (container.mcpContext && existsSync(container.mcpContext)) {
+    // The run's lease: this one file of the artifacts root, for the Conveyor MCP server.
+    const real = resolveFilesystemPath(container.mcpContext);
+    guard("the MCP context", real, [artifacts]);
+    add(real, real, true);
+  }
+
+  // A linked worktree's `.git` names metadata outside the working folder at host paths; the same narrow set Bubblewrap gives is mounted at them.
+  const git = linkedGitPaths(folder);
+  for (const directory of git.directories) add(directory, directory, filesystem.writableGit !== true && !writable.has(directory));
+  for (const file of git.files) add(file, file, true);
 
   const executable = containerHarnessCommand(filesystem);
   const program = (label: string, real: string) => {
@@ -238,11 +288,12 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
     program(`the command ${runtime}`, resolveFilesystemPath(runtime));
   }
   // A source install starts the run-scoped MCP server from the checkout's src and node_modules; a compiled build adds nothing.
-  for (const source of sourceCheckoutRuntime()) if (existsSync(source)) add(resolveFilesystemPath(source), resolveFilesystemPath(source), true);
+  for (const source of sourceCheckoutRuntime()) if (existsSync(source)) program("the Conveyor checkout", resolveFilesystemPath(source));
 
-  const around = [folder, home, scratch, ...roots];
+  const around = [folder, home, scratch, ...roots, ...git.directories];
   for (const declared of filesystem.toolchain ?? []) {
     const real = checkToolchainPath(declared, around);
+    guard("agent toolchain path", real);
     add(real, real, true);
   }
   for (const readable of filesystem.readable ?? []) {

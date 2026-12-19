@@ -21,7 +21,8 @@ import { isHarnessRunner } from "../config/schema";
 import type { ConversationStore, RunLogStore } from "../db/ports";
 import type { StoredQuestion } from "../db/store";
 import type { Harness, HarnessProfile, HarnessRunInput } from "../harness/types";
-import { checkContainerMcpServers, ContainerSetupError, serviceStateLocations, type AgentContainer } from "../isolation/agent-container";
+import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
+import { containerStateLocations, ContainerSetupError, hostWorkspacePath, resolveContainerCommand, resolveContainerMcpServers, type AgentContainer } from "../isolation/agent-container";
 import { agentEgressFor } from "../isolation/agent-egress";
 import { probeAgentMcpServers, type AgentMcpProbeOptions, type McpServerSpec } from "../isolation/mcp-probe";
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
@@ -286,11 +287,13 @@ async function runAgent(
   runIds.push(runId);
   const started = performance.now();
   const runVariables = agentRunVariables(deps.config, { runId, repositoryId: deps.repository.id, itemId: String(issue.id), stageId, agentId });
-  const mcpServers = resolveMcpServers(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
+  const configuredServers = resolveMcpServers(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   const access = resolveRunAccess(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   try {
     // The run's effective image decides where its harness starts: in a container from it, else in Bubblewrap.
     const container = containerFor(deps, stageId);
+    // The servers' commands are resolved once, for the mount and for the harness's configuration alike.
+    const mcpServers = container ? resolveContainerMcpServers(configuredServers, container.stateLocations) : configuredServers;
     const lease = await deps.mcp.create({
       runId,
       stageId,
@@ -305,9 +308,8 @@ async function runAgent(
     let result: RunEnvelope;
     try {
       const handover = await buildHandover(deps, { runId, stageId, agentId, kind: KIND, workspace: { path: workspace.path, branch: workspace.branch } });
-      // A containerized run never invokes Bubblewrap: its servers must be mountable, and the harness starts them in the container.
-      if (container) checkContainerMcpServers(mcpServers, container.stateLocations);
-      else await probeConfiguredMcpServers(store, {
+      // A containerized run never invokes Bubblewrap: its servers were resolved above, and the harness starts them in the container.
+      if (!container) await probeConfiguredMcpServers(store, {
         issueId: issue.id, stageId, runId, agentId, servers: mcpServers,
         sandbox: {
           workspace: workspace.path,
@@ -328,13 +330,14 @@ async function runAgent(
         ...(agent.effort ? { effort: agent.effort } : {}),
         ...runSettings(harness.profile, runner, agent, runVariables.env),
         programVariables: runVariables.programVariables,
-        ...egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways),
+        // A container's run network always has the MCP route its repository allows.
+        ...egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways || container !== undefined),
         ...(await agentAccess(agent, workspace.path, access.writableRoots)),
         temporaryDirectory: workspaceScratchPath(workspace.path),
-        ...await agentExtensions(agent, mcpServers, workspace.path),
+        ...await agentExtensions(agent, mcpServers, workspace.path, container ? CONTAINER_WORKSPACE : workspace.path),
         ...toolchainFor(deps, access.toolchainPaths, mcpServers),
-        ...(container ? { container } : {}),
-        mcp: lease.configuration,
+        ...(container ? { container: { ...container, mcpContext: contextFile(lease.configuration.args) } } : {}),
+        mcp: container ? { ...lease.configuration, command: resolveContainerCommand(lease.configuration.command, "the Conveyor MCP command", []) } : lease.configuration,
         interruptGraceMs: deps.config.settings.interruptGraceMs,
         ...(deps.signal ? { signal: deps.signal } : {}),
         onEvent: (event: unknown) => { store.appendRunEvent(runId, "harness", event); },
@@ -390,6 +393,8 @@ async function runAgent(
         stageResult: { ...result.stageResult, status: "interrupted", outcome: "failure", summary: "Agent control connection was interrupted by service shutdown" },
       };
     }
+    // The harness names files by the paths it saw; a container's working folder is /workspace there.
+    if (container) result = { ...result, artifacts: result.artifacts.map((artifact) => ({ ...artifact, path: hostWorkspacePath(artifact.path, workspace.path) })) };
     finishRun(store, runId, interrupted ? "interrupted" : "succeeded", result);
     warnOnTokenUsage(store, deps.config, issue.id, stageId, runId, agentId, result.usage.inputTokens);
     agentMessage(store, deps.config, issue.id, stageId, runId, agentId, producerConversationMessage(stageId, result));
@@ -518,6 +523,8 @@ async function agentExtensions(
   agent: { harnessSettings?: Record<string, string | number | boolean> },
   resolved: Record<string, ResolvedMcpServer>,
   workspace: string,
+  /** The working folder as the harness names it in server arguments (`/workspace` in a container). */
+  visibleWorkspace = workspace,
 ): Promise<{ config?: Record<string, string | number | boolean>; mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string>; startupTimeoutSec?: number; enabledTools?: string[] }> }> {
   const servers = Object.entries(resolved);
   await ensureGitExcludes(workspace, servers.flatMap(([, server]) => server.gitExclude ?? []));
@@ -530,7 +537,7 @@ async function agentExtensions(
             name,
             {
               command,
-              args: args.map((arg) => arg.replaceAll("{workspace}", workspace)),
+              args: args.map((arg) => arg.replaceAll("{workspace}", visibleWorkspace)),
               env,
               ...(startupTimeoutSec !== undefined ? { startupTimeoutSec } : {}),
               ...(enabledTools ? { enabledTools } : {}),
@@ -539,6 +546,12 @@ async function agentExtensions(
         }
       : {}),
   };
+}
+
+/** The context file the run-scoped MCP server is given (`--context <file>`). */
+function contextFile(args: readonly string[]): string | undefined {
+  const index = args.indexOf("--context");
+  return index >= 0 ? args[index + 1] : undefined;
 }
 
 /** The container the run's harness starts in, or undefined when no level sets an image for it. Throws when the runtime is not configured. */
@@ -552,7 +565,7 @@ function containerFor(deps: Deps, stageId: string): AgentContainer | undefined {
     ociRuntime: runtime.ociRuntime,
     image,
     graceMs: deps.config.settings.interruptGraceMs ?? 10_000,
-    stateLocations: serviceStateLocations(deps.config),
+    stateLocations: containerStateLocations({ ...deps.config, root: deps.config.root }),
     signal: deps.signal,
   };
 }

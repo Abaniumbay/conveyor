@@ -49,16 +49,19 @@ case "$1" in
       rm -f "${dir}/containers/$holder"; exit 0
     fi
     echo RUN >> "${dir}/runs.log"
-    name=""; envfile=""
+    name=""; envfile=""; mcp=""
     for argument in "$@"; do
       printf '%s\\n' "$argument" >> "${dir}/runs.log"
       [ "$envfile" = "next" ] && envfile="$argument"
       [ "$argument" = "--env-file" ] && envfile="next"
+      [ "$mcp" = "next" ] && mcp="$argument"
+      [ "$argument" = "--mcp-config" ] && mcp="next"
       [ "$name" = "next" ] && name="$argument"
       [ "$argument" = "--name" ] && name="next"
     done
     count=$(grep -c '^RUN$' "${dir}/runs.log")
     [ -n "$envfile" ] && cat "$envfile" > "${dir}/env-$count"
+    [ -n "$mcp" ] && [ -f "$mcp" ] && cat "$mcp" > "${dir}/mcp-$count"
     mkdir -p "${dir}/containers"; : > "${dir}/containers/$name"
     if [ -f "${dir}/fail-run-once" ]; then rm "${dir}/fail-run-once"; echo "cannot start" >&2; rm -f "${dir}/containers/$name"; exit 125; fi
     cat > "${dir}/stdin-$count"
@@ -101,6 +104,8 @@ export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unkno
     stdin: async (n = 1) => read(`stdin-${n}`),
     /** The environment file the engine was given for the nth harness run. */
     env: async (n = 1) => Object.fromEntries((await read(`env-${n}`)).split("\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)])),
+    /** The MCP configuration file the nth harness run was given (`--mcp-config <file>`), read while the run lived. */
+    mcpConfig: async (n = 1) => JSON.parse(await read(`mcp-${n}`) || "null") as { mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }> } | null,
     holders: async () => Promise.all((await read("holders.log")).split("\n").filter(Boolean).map(async (name) => (await read(`holder-${name}`)).split("\n").slice(0, -1))),
     bwrap: () => read("bwrap.log"),
     containers: () => (existsSync(path.join(dir, "containers")) ? readdirSync(path.join(dir, "containers")) : []),

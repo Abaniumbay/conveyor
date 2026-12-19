@@ -74,27 +74,40 @@ describe("a Claude Code run with an image starts in a container", () => {
     }
   });
 
-  test("AC-1.5: the mounts are the working folder, private run directories, the harness and the commands, and no service state", async () => {
-    const w = await world();
-    await w.run({ toolchainPaths: [w.dirs.toolchain!], writableRoots: [w.dirs.roots!] });
-    const [argv] = await w.fake.runs();
-    const mounts = mountsOf(argv!);
+  test("AC-1.5: the mounts are exactly the working folder, private run directories, the harness and the commands, the grants and the sessions", async () => {
     const real = (value: string) => resolveFilesystemPath(value);
-    const own = [real(w.dirs["state/artifacts/run"]!)];
-    expect(mounts).toContainEqual({ source: real(w.dirs.ws!), target: "/workspace", readOnly: false });
-    expect(mounts).toContainEqual({ source: real(w.claude), target: real(w.claude), readOnly: true });
-    expect(mounts).toContainEqual({ source: real(w.mcp), target: real(w.mcp), readOnly: true });
-    expect(mounts).toContainEqual({ source: real(w.dirs.toolchain!), target: real(w.dirs.toolchain!), readOnly: true });
-    expect(mounts).toContainEqual({ source: real(w.dirs.roots!), target: real(w.dirs.roots!), readOnly: false });
-    for (const mount of mounts) {
-      if (mount.source === "/dev/null") continue;
-      const inOwn = own.some((directory) => mount.source.startsWith(`${directory}/`));
-      const clash = w.container.stateLocations.find((location) => mount.source === location || mount.source.startsWith(`${location}/`) || location.startsWith(`${mount.source}/`));
-      if (clash) expect(inOwn).toBe(true);
+    const checkout = real(path.resolve(import.meta.dir, "../../.."));
+    // A source checkout also gives the Conveyor MCP server its sources (a compiled build adds nothing).
+    const checkoutMounts = existsSync(path.join(checkout, "node_modules")) ? ["src", "package.json", "node_modules"].map((entry) => path.join(checkout, entry)) : [];
+    for (const sandbox of ["workspace-write", "read-only"] as const) {
+      const w = await world({ sandbox });
+      await w.run({ toolchainPaths: [w.dirs.toolchain!], writableRoots: [w.dirs.roots!] });
+      const [argv] = await w.fake.runs();
+      const mounts = mountsOf(argv!);
+      const home = real(path.join(w.dirs["state/artifacts/run"]!, "home"));
+      const scratch = mounts.find((mount) => /conveyor-run-/.test(mount.target))!.target;
+      const expected = [
+        { source: real(w.dirs.ws!), target: "/workspace", readOnly: sandbox === "read-only" },
+        { source: home, target: home, readOnly: false },
+        { source: scratch, target: scratch, readOnly: false },
+        // Only the session records of the service's Claude Code directory, never the directory with the login.
+        { source: real(path.join(w.dirs["claude-config"]!, "projects")), target: real(path.join(w.dirs["claude-config"]!, "projects")), readOnly: false },
+        { source: real(w.claude), target: real(w.claude), readOnly: true },
+        { source: real(w.mcp), target: real(w.mcp), readOnly: true },
+        { source: real(w.dirs.toolchain!), target: real(w.dirs.toolchain!), readOnly: true },
+        { source: real(path.join(w.dirs["state/artifacts/run"]!, "net/shell-prefix")), target: real(path.join(w.dirs["state/artifacts/run"]!, "net/shell-prefix")), readOnly: true },
+        ...(sandbox === "workspace-write" ? [{ source: real(w.dirs.roots!), target: real(w.dirs.roots!), readOnly: false }] : []),
+        ...checkoutMounts.map((entry) => ({ source: entry, target: entry, readOnly: true })),
+      ];
+      const sort = (list: typeof expected) => [...list].sort((left, right) => left.target.localeCompare(right.target));
+      expect(sort(mounts)).toEqual(sort(expected));
+      // The login file and the directory that holds it are not reachable, nor the mcp socket and the engine socket.
+      for (const mount of mounts) {
+        expect(path.join(real(w.dirs["claude-config"]!), ".credentials.json").startsWith(`${mount.source}/`)).toBe(false);
+        expect(mount.source === w.mcpSocket || /docker\.sock|podman\.sock/.test(mount.source)).toBe(false);
+      }
+      expect((await w.fake.env()).CLAUDE_CONFIG_DIR).toBe(path.join(home, ".claude-run"));
     }
-    // The credential file is masked, and the mcp socket and the engine socket are never mounted.
-    expect(mounts).toContainEqual({ source: "/dev/null", target: real(path.join(w.dirs["claude-config"]!, ".credentials.json")), readOnly: true });
-    expect(mounts.some((mount) => mount.source === w.mcpSocket || /docker\.sock|podman\.sock/.test(mount.source))).toBe(false);
   });
 
   test("AC-1.5: a harness under protected service state fails the setup and nothing runs", async () => {
@@ -155,8 +168,8 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(network).toBe(`container:${holder![holder!.indexOf("--name") + 1]}`);
     expect(JSON.stringify(argv)).not.toContain("host");
     expect(values(argv!, "--volume").some((volume) => volume.includes(w.mcpSocket))).toBe(false);
-    const config = JSON.parse(valueOf(argv!, "--mcp-config")!) as { mcpServers: { conveyor: { command: string } } };
-    expect(config.mcpServers.conveyor.command).toBe(w.mcp);
+    const config = (await w.fake.mcpConfig())!;
+    expect(config.mcpServers.conveyor!.command).toBe(resolveFilesystemPath(w.mcp));
     expect(mountsOf(argv!).some((mount) => mount.source === resolveFilesystemPath(w.mcp) && mount.readOnly)).toBe(true);
     // The holder is removed when the run ends.
     expect((await w.fake.calls()).some((call) => / rm --force conveyor-net-/.test(call))).toBe(true);
@@ -172,8 +185,11 @@ describe("a Claude Code run with an image starts in a container", () => {
     const [argv] = await w.fake.runs();
     const mounts = mountsOf(argv!);
     expect(mounts.some((mount) => mount.target === resolveFilesystemPath(server) && mount.readOnly)).toBe(true);
-    const config = JSON.parse(valueOf(argv!, "--mcp-config")!) as { mcpServers: Record<string, { command: string; env?: Record<string, string> }> };
-    expect(config.mcpServers.docs!.command).toBe(server);
+    const config = (await w.fake.mcpConfig())!;
+    expect(config.mcpServers.docs!.command).toBe(resolveFilesystemPath(server));
+    // The server's environment is in the private configuration file, never in the engine's arguments.
+    expect(config.mcpServers.docs!.env).toEqual({ DOCS_TOKEN: "docs-secret" });
+    expect(JSON.stringify(argv)).not.toContain("docs-secret");
   });
 
   test("AC-5.1: the harness gets the relay's loopback URL and placeholder, never the credential, and the holder forwards the relay port", async () => {

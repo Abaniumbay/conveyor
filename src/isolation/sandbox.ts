@@ -72,6 +72,8 @@ export interface AgentFilesystemOptions {
   workingDirectory?: string;
   /** Only a container launch mounts it, read-write: the directory in the run's artifacts where the harness writes its result. */
   resultDirectory?: string;
+  /** Only a container launch mounts these, read-write: a harness's session directories inside service state, narrower than the state around them. */
+  sessionDirectories?: readonly string[];
   /** Rules only a native script launch sets. Absent for agents, whose plan is unchanged. */
   script?: ScriptMountRules;
 }
@@ -352,7 +354,7 @@ function maskableCommonDirectory(commonDir: string): boolean {
   }
 }
 
-function linkedGitPaths(workspace: string): { directories: string[]; files: string[]; commonDir?: string } {
+export function linkedGitPaths(workspace: string): { directories: string[]; files: string[]; commonDir?: string } {
   const dotGit = path.join(workspace, ".git");
   const none = { directories: [], files: [] };
   try {

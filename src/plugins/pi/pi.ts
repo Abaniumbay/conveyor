@@ -18,7 +18,7 @@ import path from "node:path";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
 import { cleanupSanitizedHome, prepareAgentEnvironment } from "../../isolation/environment";
 import { defaultRunVariables } from "../../isolation/run-environment";
-import { assertContainerStarted } from "../../isolation/agent-container";
+import { assertContainerStarted, ContainerSetupError } from "../../isolation/agent-container";
 import { agentFilesystemCommand, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
 import type { RunNetwork } from "../../isolation/run-network";
@@ -326,6 +326,10 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   };
   try {
     const programVariables = piProgramVariables(input, runner);
+    // pi has no credential relay: a container is never given a real key, so a configured one fails the setup.
+    if (input.container && Object.keys(credentialValues(runner.credentialVariables)).length > 0) {
+      throw new ContainerSetupError(`pi's credentialVariables (${Object.keys(credentialValues(runner.credentialVariables)).join(", ")}) would put a real credential in the container: pi has no credential relay, so run pi without an image`);
+    }
     const environment = await prepareAgentEnvironment({
       artifactsDirectory, workspace,
       variables: { ...(input.env ?? defaultRunVariables()), ...credentialValues(runner.credentialVariables) },
@@ -340,6 +344,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
       settings: piSettings({ shell: environment.SHELL!, programVariables, provider: runner.provider, commandEnvironment }),
       mcp: piMcpConfiguration(input, commandEnvironment ? { shell: environment.SHELL!, commandEnvironment } : undefined),
       resumeSessionId: input.resumeSessionId,
+      withoutCredentials: Boolean(input.container),
     });
     environment[PI_AGENT_DIRECTORY] = agentDirectory.directory;
     environment.PI_SKIP_VERSION_CHECK = "1";

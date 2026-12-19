@@ -1,4 +1,4 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -237,6 +237,14 @@ function configArguments(input: CodexRunInput): string[] {
   return Object.entries(input.config ?? {}).flatMap(([key, value]) => ["-c", `${key}=${tomlValue(value)}`]);
 }
 
+/** Writes the configured servers' environment into the private Codex home's `config.toml`, which a container reads in place of `-c` arguments. */
+async function writeServerEnvironment(codexHome: string, servers: CodexRunInput["mcpServers"]): Promise<void> {
+  const lines = Object.entries(servers ?? {})
+    .filter(([, server]) => Object.keys(server.env).length > 0)
+    .map(([name, server]) => `mcp_servers.${name}.env = ${tomlInlineTable(resolvePathEnvironment(server.env))}\n`);
+  if (lines.length > 0) await writeFile(path.join(codexHome, "config.toml"), lines.join(""), { mode: 0o600 });
+}
+
 function mcpArguments(input: CodexRunInput): string[] {
   const args = [
     "-c",
@@ -251,7 +259,7 @@ function mcpArguments(input: CodexRunInput): string[] {
   for (const [name, server] of Object.entries(input.mcpServers ?? {})) {
     const key = `mcp_servers.${name}`;
     args.push("-c", `${key}.command=${tomlString(server.command)}`, "-c", `${key}.args=${tomlArray(server.args)}`);
-    if (Object.keys(server.env).length > 0) args.push("-c", `${key}.env=${tomlInlineTable(resolvePathEnvironment(server.env))}`);
+    if (Object.keys(server.env).length > 0 && !input.container) args.push("-c", `${key}.env=${tomlInlineTable(resolvePathEnvironment(server.env))}`);
     if (server.startupTimeoutSec !== undefined) args.push("-c", `${key}.startup_timeout_sec=${server.startupTimeoutSec}`);
     if (server.enabledTools) args.push("-c", `${key}.enabled_tools=${tomlArray(server.enabledTools)}`);
     args.push("-c", `${key}.default_tools_approval_mode="approve"`);
@@ -319,7 +327,11 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
   let promoteAuth = true;
   const scratch = await acquireScratch(input.temporaryDirectory);
   try {
-    const { route, environment, promoteAuth: promote } = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress: runInput.egress, seams: input.routing, resumeSessionId: input.resumeSessionId });
+    // A container's network is the run network's holder: without a policy it only has empty allowlists, and the relay still hosts the login.
+    const egress = runInput.egress ?? (input.container ? { httpsHosts: [] } : undefined);
+    const { route, environment, promoteAuth: promote } = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress, seams: input.routing, resumeSessionId: input.resumeSessionId, containerized: Boolean(input.container) });
+    // Server environment values reach the container through the private home's configuration, never the engine's arguments.
+    if (input.container) await writeServerEnvironment(environment.CODEX_HOME!, input.mcpServers);
     promoteAuth = promote;
     environment.TMPDIR = scratch.path;
     const resolvedEnvironment = resolvePathEnvironment(environment);
@@ -333,7 +345,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
       artifactsDirectory,
       programVariables: input.programVariables,
       route,
-      egress: runInput.egress,
+      egress,
       privateTmp: !input.container && runInput.sandbox === "danger-full-access",
       container: input.container,
       filesystem: {

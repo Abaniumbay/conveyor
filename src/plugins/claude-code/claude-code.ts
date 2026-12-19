@@ -7,7 +7,7 @@
 // workspace-write agent also gets Edit and Write in acceptEdits mode.
 
 import { existsSync } from "node:fs";
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
@@ -139,11 +139,8 @@ export function claudeSchema(raw: string): string {
   return JSON.stringify(schema);
 }
 
-/** The `claude` arguments for one run. */
-export function claudeArguments(input: ClaudeCodeRunInput, schema: string): string[] {
-  const writes = input.sandbox === "workspace-write";
-  const web = input.network ? WEB_TOOLS : [];
-  const fileTools = input.shell === false ? READ_ONLY_TOOLS.filter((tool) => tool !== "Bash") : READ_ONLY_TOOLS;
+/** The MCP servers of one run (the Conveyor server and the configured ones) and the tool names that allow them. */
+function mcpServersOf(input: ClaudeCodeRunInput): { servers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>; serverTools: string[] } {
   const servers: Record<string, { command: string; args: string[]; env?: Record<string, string> }> = {
     conveyor: { command: input.mcp.command, args: input.mcp.args },
   };
@@ -152,12 +149,42 @@ export function claudeArguments(input: ClaudeCodeRunInput, schema: string): stri
     servers[name] = { command: server.command, args: server.args, ...(Object.keys(server.env).length > 0 ? { env: resolvePathEnvironment(server.env) } : {}) };
     serverTools.push(...(server.enabledTools ? server.enabledTools.map((tool) => `mcp__${name}__${tool}`) : [`mcp__${name}`]));
   }
+  return { servers, serverTools };
+}
+
+/** The `--mcp-config` document of one run, which carries the servers' environment values. */
+export function claudeMcpConfiguration(input: ClaudeCodeRunInput): string {
+  return JSON.stringify({ mcpServers: mcpServersOf(input).servers });
+}
+
+/**
+ * The private Claude Code configuration of a container run, inside its private home: the service's session records
+ * (`projects`, linked to the service's own directory, which is mounted alone) and the MCP configuration, a private
+ * file because its server environment values must not appear in the engine's arguments.
+ */
+async function privateContainerConfig(home: string, serviceConfigDir: string, input: ClaudeCodeRunInput): Promise<{ directory: string; sessions: string; mcpConfiguration: string }> {
+  const directory = path.join(home, ".claude-run");
+  const sessions = path.join(serviceConfigDir, "projects");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await mkdir(sessions, { recursive: true, mode: 0o700 });
+  await symlink(sessions, path.join(directory, "projects"));
+  const mcpConfiguration = path.join(directory, "mcp-config.json");
+  await writeFile(mcpConfiguration, claudeMcpConfiguration(input), { mode: 0o600 });
+  return { directory, sessions: resolveFilesystemPath(sessions), mcpConfiguration };
+}
+
+/** The `claude` arguments for one run; `mcpConfigFile` names a file holding the `--mcp-config` document instead of passing it inline. */
+export function claudeArguments(input: ClaudeCodeRunInput, schema: string, mcpConfigFile?: string): string[] {
+  const writes = input.sandbox === "workspace-write";
+  const web = input.network ? WEB_TOOLS : [];
+  const fileTools = input.shell === false ? READ_ONLY_TOOLS.filter((tool) => tool !== "Bash") : READ_ONLY_TOOLS;
+  const { servers, serverTools } = mcpServersOf(input);
   const args = [
     "-p", "--output-format", "stream-json", "--verbose",
     // No user, project or local settings: no personal hooks, plugins or permission rules leak in.
     "--setting-sources", "",
     "--strict-mcp-config",
-    "--mcp-config", JSON.stringify({ mcpServers: servers }),
+    "--mcp-config", mcpConfigFile ?? JSON.stringify({ mcpServers: servers }),
     "--tools", [...fileTools, ...(writes ? EDIT_TOOLS : []), ...web].join(","),
     "--allowedTools", [...fileTools, ...web, "mcp__conveyor", ...serverTools].join(","),
     // acceptEdits accepts edits inside the working directory only; anything else would need a prompt, so it is refused.
@@ -262,7 +289,9 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     environment.TMPDIR = scratch.path;
     // The real credential stays on the host with the relay; the sandbox gets only a placeholder.
     const credentials = claudeCredentials(resolvePathEnvironment(environment), resolvedConfigDir, input.egress?.relay, input.loginRefresh);
-    const resolvedEnvironment = credentials.environment;
+    // A container never sees the service's config directory (it holds the login): it gets a private one and only the session records.
+    const containerConfig = input.container ? await privateContainerConfig(preparedHome, resolvedConfigDir, input) : undefined;
+    const resolvedEnvironment = containerConfig ? { ...credentials.environment, CLAUDE_CONFIG_DIR: containerConfig.directory } : credentials.environment;
     const schema = claudeSchema(OUTPUT_SCHEMAS.producer);
     const filesystemOptions: AgentFilesystemOptions = {
       command: input.command,
@@ -273,11 +302,12 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       scratch: scratch.path,
       writableGit: input.sandbox === "workspace-write",
       writable: [
-        resolvedEnvironment.CLAUDE_CONFIG_DIR!,
+        ...(containerConfig ? [] : [resolvedEnvironment.CLAUDE_CONFIG_DIR!]),
         ...(input.sandbox === "workspace-write" ? [workspace, ...writableRoots] : []),
       ],
+      ...(containerConfig ? { sessionDirectories: [containerConfig.sessions] } : {}),
       // Session data stays; the login file never reaches the sandbox.
-      hidden: [path.join(resolvedConfigDir, CLAUDE_CREDENTIAL_FILE)],
+      hidden: containerConfig ? [] : [path.join(resolvedConfigDir, CLAUDE_CREDENTIAL_FILE)],
       runtime: [input.mcp.command, ...Object.values(input.mcpServers ?? {}).map((server) => server.command)],
       ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
     };
@@ -289,7 +319,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       egress: { httpsHosts: [], ...input.egress, relay: credentials.relay },
       unset: claudeCommandUnset(input.programVariables),
       filesystem: filesystemOptions,
-      buildArguments: () => claudeArguments(input, schema),
+      buildArguments: () => claudeArguments(input, schema, containerConfig?.mcpConfiguration),
       container: input.container,
     });
     network = launch.network;

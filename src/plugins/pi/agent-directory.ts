@@ -6,6 +6,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { ContainerSetupError } from "../../isolation/agent-container";
 import type { Environment } from "../../isolation/environment";
 
 /** The variable that points pi at its agent directory. */
@@ -53,12 +54,17 @@ export async function preparePiAgentDirectory(options: {
   settings: Record<string, unknown>;
   mcp: Record<string, unknown>;
   resumeSessionId?: string | undefined;
+  /** A containerized run: pi has no credential relay, so a login in the service's directory fails the setup instead of being copied into the run's home. */
+  withoutCredentials?: boolean | undefined;
 }): Promise<PiAgentDirectory> {
   const directory = privatePiAgentDirectory(options.home);
   const sessions = path.join(directory, PRIVATE_SESSIONS);
   await mkdir(sessions, { recursive: true, mode: 0o700 });
   for (const name of LOGIN_FILES) {
     const content = await readServiceFile(path.join(options.serviceDirectory, name));
+    if (content && options.withoutCredentials && holdsCredential(name, content)) {
+      throw new ContainerSetupError(`pi's ${name} holds a credential, and a container never holds a real credential: pi has no credential relay, so run pi without an image`);
+    }
     if (content) await writeFile(path.join(directory, name), content, { mode: 0o600 });
   }
   await writeFile(path.join(directory, "settings.json"), `${JSON.stringify(options.settings, null, 2)}\n`, { mode: 0o600 });
@@ -72,6 +78,11 @@ export async function preparePiAgentDirectory(options: {
   const resumeFile = path.join(sessions, name);
   await writeFile(resumeFile, content, { mode: 0o600 });
   return { directory, sessions, resumeFile };
+}
+
+/** Whether a login file carries a credential: any `auth.json` content, or a custom provider's key in `models.json`. */
+function holdsCredential(name: string, content: Buffer): boolean {
+  return name === "auth.json" ? content.toString("utf8").trim() !== "" && content.toString("utf8").trim() !== "{}" : /"(apiKey|api_key|token|secret)"/i.test(content.toString("utf8"));
 }
 
 /**
