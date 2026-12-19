@@ -18,7 +18,7 @@ import path from "node:path";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
 import { cleanupSanitizedHome, prepareAgentEnvironment } from "../../isolation/environment";
 import { defaultRunVariables } from "../../isolation/run-environment";
-import { assertContainerStarted, ContainerSetupError } from "../../isolation/agent-container";
+import { assertContainerStarted, ContainerSetupError, removalFailure, spawnContainerClient } from "../../isolation/agent-container";
 import { agentFilesystemCommand, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
 import type { RunNetwork } from "../../isolation/run-network";
@@ -321,8 +321,11 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   const cleanup = async (): Promise<string | undefined> => {
     if (cleaned) return undefined;
     cleaned = true;
-    await network?.close();
-    return cleanupPiRun({ artifactsDirectory, scratch, home, serviceDirectory });
+    // The private home and scratch are cleared even when the network cannot be closed; the container's removal failure is then the run's.
+    const removal = await removalFailure(network);
+    const cleanupError = await cleanupPiRun({ artifactsDirectory, scratch, home, serviceDirectory });
+    if (removal) throw withCleanupError(removal, cleanupError);
+    return cleanupError;
   };
   try {
     const programVariables = piProgramVariables(input, runner);
@@ -390,7 +393,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
       launch = agentFilesystemCommand(filesystemOptions, argv);
       verifyAgentWrapper(launch, launched[0]);
     }
-    const child = Bun.spawn(launch.argv, { cwd: workspace, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    const child = spawnContainerClient(input.container, () => Bun.spawn(launch.argv, { cwd: workspace, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
     // Release the per-run network whenever the process ends, even if later handling throws.
     void child.exited.finally(() => network?.close()).catch(() => undefined);
     child.stdin.write(input.prompt);
@@ -433,6 +436,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     const timeoutTimer = input.timeoutMs ? setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs) : undefined;
     const onAbort = (): void => { interrupted = true; stop(); };
     input.signal?.addEventListener("abort", onAbort, { once: true });
+    if (input.signal?.aborted) onAbort();
 
     let exitCode: number;
     let cleanupError: string | undefined;

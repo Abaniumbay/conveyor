@@ -11,7 +11,7 @@ import { mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
-import { assertContainerStarted } from "../../isolation/agent-container";
+import { assertContainerStarted, spawnContainerClient } from "../../isolation/agent-container";
 import { prepareAgentEnvironment } from "../../isolation/environment";
 import type { RunNetwork } from "../../isolation/run-network";
 import { CLAUDE_CREDENTIAL_FILE, claudeCommandUnset, claudeCredentials, claudeLaunch } from "./launch";
@@ -325,7 +325,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     network = launch.network;
     const argv = launch.argv;
     const spawnEnvironment = launch.env;
-    const child = Bun.spawn(argv, { cwd: workspace, env: spawnEnvironment, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    const child = spawnContainerClient(input.container, () => Bun.spawn(argv, { cwd: workspace, env: spawnEnvironment, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
     // Release the per-run network whenever the process ends, even if later setup throws.
     // A failed removal of the container is reported where the run awaits it below.
     void child.exited.finally(() => network?.close()).catch(() => undefined);
@@ -355,6 +355,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     const timeoutTimer = input.timeoutMs ? setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs) : undefined;
     const onAbort = (): void => { interrupted = true; stop(); };
     input.signal?.addEventListener("abort", onAbort, { once: true });
+    if (input.signal?.aborted) onAbort();
 
     let exitCode: number;
     try {

@@ -31,7 +31,10 @@ async function world(options: { engine?: Engine; sandbox?: "read-only" | "worksp
   const marker = path.join(base, "ran-on-host");
   const stateLocations = [dirs.root!, path.join(base, "state"), path.join(base, "state/artifacts"), path.join(base, "state/logs"), path.join(base, "state/workspaces")].map(resolveFilesystemPath);
   const container: AgentContainer = { engine: options.engine ?? "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 200, readyTimeoutMs: 1_000, stateLocations, ...options.container };
+  // The service's MCP socket is live: the holder is only asked to reach a socket that exists.
   const mcpSocket = path.join(dirs["state/artifacts/run"]!, "..", "mcp.sock");
+  const listener = Bun.listen({ unix: mcpSocket, socket: { data() {}, open() {}, close() {} } });
+  cleanups.push(() => listener.stop(true));
   const input = (): ClaudeCodeRunInput => ({
     command: claude, workspace: dirs.ws!, artifactsDirectory: dirs["state/artifacts/run"]!, prompt: "do it", sandbox: options.sandbox ?? "workspace-write", automaticApprovals: false,
     mcp: { command: mcp, args: ["__mcp"] },

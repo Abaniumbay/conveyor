@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type net from "node:net";
 
 import { resolvePathEnvironment } from "../core/paths";
-import { agentContainerLaunch, prepareAgentContainer, startAgentHolder, type AgentContainer } from "./agent-container";
+import { agentContainerLaunch, ContainerSetupError, prepareAgentContainer, startAgentHolder, type AgentContainer } from "./agent-container";
 import { startCredentialRelay } from "./credential-relay";
 import { startTcpRelay } from "./tcp-relay";
 
@@ -71,6 +72,16 @@ const DEFAULT_RELAY_PORT = 3140;
  * control-plane proxy for the harness's own endpoint, and the sandbox launcher that wires both.
  */
 export async function startRunNetwork(options: { directory: string; policy: AgentNetworkPolicy; container?: AgentContainer | undefined }): Promise<RunNetwork> {
+  if (!options.container) return startNetwork(options);
+  // In a container, whatever cannot be set up (a port collision, a socket path, a proxy or holder that does not start) is an infrastructure error.
+  try {
+    return await startNetwork(options);
+  } catch (error) {
+    throw error instanceof ContainerSetupError ? error : new ContainerSetupError(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+}
+
+async function startNetwork(options: { directory: string; policy: AgentNetworkPolicy; container?: AgentContainer | undefined }): Promise<RunNetwork> {
   const { directory, policy, container } = options;
   const dataSocket = path.join(directory, "data.sock");
   const controlSocket = path.join(directory, "control.sock");
@@ -134,6 +145,9 @@ export async function startRunNetwork(options: { directory: string; policy: Agen
   if (container && prepared) {
     const { forwards } = runPortPlan(portOptions);
     try {
+      // Every forwarded socket is live before the holder is asked to reach it.
+      const missing = forwards.find((forward) => !existsSync(forward.socket));
+      if (missing) throw new ContainerSetupError(`the loopback port ${missing.port} is forwarded to ${missing.socket}, which does not exist`);
       holder = await startAgentHolder({ container, prepared, directory, forwards });
     } catch (error) {
       await Promise.all(proxies.map((proxy) => proxy.close()));

@@ -96,7 +96,7 @@ export async function codexLaunch(options: {
   try {
     command = options.container ? containerHarnessCommand(confined) : agentLaunchCommand(confined);
   } catch (error) {
-    await network.close();
+    await network.close().catch(() => undefined);
     throw error;
   }
   let environment = options.environment;
@@ -111,15 +111,16 @@ export async function codexLaunch(options: {
       hidden = [...hidden, ...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"];
     }
   } catch (error) {
-    await network.close();
+    await network.close().catch(() => undefined);
     throw error;
   }
-  const sandboxed = network.wrap(environment, (dataEnv) => [command, ...options.buildArguments([...shellPolicyArguments(dataEnv, hidden), ...routing])], filesystem);
   try {
+    // Planning the mounts and writing the environment can fail (a harness in protected state): the network is closed then too.
+    const sandboxed = network.wrap(environment, (dataEnv) => [command, ...options.buildArguments([...shellPolicyArguments(dataEnv, hidden), ...routing])], filesystem);
     if (!options.container) verifyAgentWrapper(sandboxed, command);
+    return { argv: sandboxed.argv, env: sandboxed.env, network };
   } catch (error) {
-    await network.close();
+    await network.close().catch(() => undefined);
     throw error;
   }
-  return { argv: sandboxed.argv, env: sandboxed.env, network };
 }

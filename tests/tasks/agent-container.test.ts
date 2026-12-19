@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ConveyorConfig } from "../../src/config/load";
 import { resolveFilesystemPath } from "../../src/core/paths";
 import { ConveyorStore } from "../../src/db/store";
 import type { Harness } from "../../src/harness/types";
-import { ContainerSetupError } from "../../src/isolation/agent-container";
+import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
 import { runClaudeCode } from "../../src/plugins/claude-code/claude-code";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
@@ -45,6 +45,9 @@ async function world(levels: Levels = {}) {
   const claude = dir("tools/claude");
   const mcp = dir("tools/conveyor");
   for (const file of [claude, mcp]) { await writeFile(file, `#!/bin/sh\ntouch "${base}/ran-on-host"\n`); await chmod(file, 0o755); }
+  // The service's MCP socket is live, as the service's own listener makes it.
+  const listener = Bun.listen({ unix: mcpSocketPath(dir("artifacts")), socket: { data() {}, open() {}, close() {} } });
+  cleanups.push(() => listener.stop(true));
   const store = await ConveyorStore.open(dir("db/db.sqlite"));
   cleanups.push(() => store.close?.());
   store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "o/r", folder: "/f", configHash: "h" });
@@ -104,6 +107,13 @@ async function world(levels: Levels = {}) {
   return { fake, base, dir, claude, mcp, store, config, run, started: () => started };
 }
 
+/** The one run the agent task recorded, read from the store. */
+const recorded = (w: Awaited<ReturnType<typeof world>>) => {
+  const runs = w.store.listRunsForStage("i1", "implementation", "producer");
+  expect(runs).toHaveLength(1);
+  return runs[0]!;
+};
+
 const rejection = async (promise: Promise<unknown>) => promise.then(() => undefined, (error: Error) => error);
 const imageOfRun = async (w: Awaited<ReturnType<typeof world>>) => {
   const [argv] = await w.fake.runs();
@@ -112,13 +122,17 @@ const imageOfRun = async (w: Awaited<ReturnType<typeof world>>) => {
 
 describe("an agent run takes its image from the most specific level", () => {
   test("AC-1.2: the root, repository or native stage image, as a whole object", async () => {
+    const other = HOST === "linux/amd64" ? "linux/arm64" : "linux/amd64";
     const root = await world({ root: { image: image("example.com/a:1") } });
     expect((await root.run()).status).toBe("pass");
     expect(await imageOfRun(root)).toBe("example.com/a:1");
 
-    const repository = await world({ root: { image: image("example.com/a:1") }, repo: { image: image("example.com/b:1") } });
+    // The root's pull policy and platform would pull, or fail on a platform mismatch, if the repository's image inherited them.
+    const repository = await world({ root: { image: image("example.com/a:1", { pull: "always", platform: other }) }, repo: { image: image("example.com/b:1") } });
     await repository.run();
     expect(await imageOfRun(repository)).toBe("example.com/b:1");
+    expect((await repository.fake.calls()).some((call) => / pull /.test(call))).toBe(false);
+    expect((await repository.fake.calls()).some((call) => / image inspect /.test(call))).toBe(true);
 
     const stage = await world({ root: { image: image("example.com/a:1") }, repo: { image: image("example.com/b:1") }, stage: { image: image("example.com/c:1", { pull: "always", platform: HOST }) } });
     await stage.run();
@@ -140,6 +154,8 @@ describe("an agent run takes its image from the most specific level", () => {
     expect((await w.run()).status).toBe("pass");
     expect(await w.fake.bwrap()).toBe("");
     expect((await w.fake.runs())).toHaveLength(1);
+    // Without any Bubblewrap on PATH the run still completes: the server is resolved, mounted and started in the container.
+    expect(existsSync(path.join(w.fake.bin, "bwrap"))).toBe(true);
     expect(mountsOf((await w.fake.runs())[0]!).some((mount) => mount.target === resolveFilesystemPath(server) && mount.readOnly)).toBe(true);
     expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
   });
@@ -166,6 +182,7 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(missing.fake.containers()).toEqual([]);
     expect((await missing.fake.calls()).filter((call) => / run /.test(call))).toHaveLength(0);
     expect(await missing.fake.bwrap()).toBe("");
+    expect(recorded(missing).status).toBe("failed");
 
     const guarded = await world({ root: { image: image(IMAGE) } });
     const inState = guarded.dir("artifacts/docs-mcp");
@@ -176,6 +193,19 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(second).toBeInstanceOf(InfrastructureError);
     expect(second!.message).toContain("protected service location");
     expect((await guarded.fake.calls()).filter((call) => / run /.test(call))).toHaveLength(0);
+    expect(recorded(guarded).status).toBe("failed");
+    // A bare name is searched on PATH; one that is not there fails as well, and a symbolic link is mounted at its target.
+    const bare = await world({ root: { image: image(IMAGE) }, mcpServers: { docs: { command: "docs-mcp-absent", args: [], env: {} } } });
+    expect((await rejection(bare.run()))?.message).toContain("does not exist on PATH");
+    const linked = await world({ root: { image: image(IMAGE) } });
+    const target = linked.dir("tools/docs-real");
+    await writeFile(target, "#!/bin/sh\n");
+    await chmod(target, 0o755);
+    await symlink(target, linked.dir("tools/docs-link"));
+    linked.config.settings.mcpServers = { docs: { command: linked.dir("tools/docs-link"), args: [], env: {} } } as never;
+    await linked.run();
+    expect(mountsOf((await linked.fake.runs())[0]!).some((mount) => mount.target === resolveFilesystemPath(target) && mount.readOnly)).toBe(true);
+    expect((await linked.fake.mcpConfig())!.mcpServers.docs!.command).toBe(resolveFilesystemPath(target));
   });
 
   test("AC-6.1: a container that cannot start is an infrastructure error and no fallback agent runs", async () => {
@@ -189,6 +219,7 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(await w.fake.runs()).toHaveLength(1);
     expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
     expect(await w.fake.bwrap()).toBe("");
+    expect(recorded(w).status).toBe("failed");
   });
 
   test("AC-6.2: the infrastructure error is what the executor retries, and the retried run starts a new container", async () => {
@@ -196,7 +227,6 @@ describe("an agent run takes its image from the most specific level", () => {
     await w.fake.flag("fail-run-once");
     const first = await rejection(w.run());
     expect(first).toBeInstanceOf(InfrastructureError);
-    expect(first).not.toBeInstanceOf(ContainerSetupError);
     expect((await w.run()).status).toBe("pass");
     expect(await w.fake.runs()).toHaveLength(2);
     expect(await w.fake.bwrap()).toBe("");

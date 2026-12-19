@@ -8,7 +8,7 @@ import { cleanupSanitizedHome } from "../../isolation/environment";
 import { serviceCodexHome, syncCodexHome } from "./home";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
 import type { EgressInput, RunNetwork } from "../../isolation/run-network";
-import { assertContainerStarted, type AgentContainer } from "../../isolation/agent-container";
+import { assertContainerStarted, removalFailure, spawnContainerClient, type AgentContainer } from "../../isolation/agent-container";
 import { CODEX_CONTROL_PLANE_HOSTS, codexLaunch } from "./launch";
 import { prepareCodexRun, type CodexRoutingSeams } from "./routing";
 import { log } from "../../log/logger";
@@ -365,7 +365,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
       buildArguments: (extra) => buildArguments(run, outputFile, schemaFile, extra),
     });
     network = launch.network;
-    child = spawnPiped(launch.argv, workspace, launch.env);
+    child = spawnContainerClient(input.container, () => spawnPiped(launch.argv, workspace, launch.env));
     // Release the per-run network whenever the process ends, even if later setup throws.
     void child.exited.finally(() => network?.close()).catch(() => undefined);
   } catch (error) {
@@ -424,17 +424,22 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
     stop();
   };
   input.signal?.addEventListener("abort", onAbort, { once: true });
+  if (input.signal?.aborted) onAbort();
 
   let exitCode: number;
   let cleanupError: string | undefined;
+  let removal: Error | undefined;
   try {
     exitCode = await child.exited;
   } finally {
     if (timeoutTimer) clearTimeout(timeoutTimer);
     if (forceKillTimer) clearTimeout(forceKillTimer);
     input.signal?.removeEventListener("abort", onAbort);
+    removal = await removalFailure(network);
     cleanupError = await cleanupCodexRun({ artifactsDirectory, network, scratch, env: input.env, promoteAuth });
   }
+  // A container that may still run must not look finished: its removal failure is the run's failure.
+  if (removal) throw withCleanupError(removal, cleanupError);
   const [{ raw, invalidLine }, stderr] = await Promise.all([
     stdoutPromise,
     stderrPromise,

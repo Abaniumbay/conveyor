@@ -72,6 +72,25 @@ export function containerStartFailure(container: { engine: string }, exitCode: n
   return new ContainerSetupError(`the ${container.engine} container for the harness could not start (exit ${exitCode})${detail ? `: ${detail}` : ""}`);
 }
 
+/** Starts the container engine's client; a client that cannot be spawned (a missing or unusable engine) is an infrastructure error, not a harness failure. */
+export function spawnContainerClient<T>(container: unknown, spawn: () => T): T {
+  try {
+    return spawn();
+  } catch (error) {
+    throw container ? setup(error, "the container engine client could not start: ") : error;
+  }
+}
+
+/** Closes a run network; returns the failure to remove its container (an infrastructure error), which no other cleanup may hide. */
+export async function removalFailure(network: { close(): Promise<void> } | null): Promise<ContainerSetupError | undefined> {
+  try {
+    await network?.close();
+  } catch (error) {
+    if (error instanceof ContainerSetupError) return error;
+  }
+  return undefined;
+}
+
 /** What a harness's run showed: how it ended, whether it printed anything (`output`), and its stderr. */
 export interface HarnessOutcome {
   exitCode: number | null;
@@ -335,28 +354,37 @@ export function agentContainerLaunch(options: {
   const skip = new Set(options.forwarded.flatMap((socket) => [path.resolve(socket), resolveFilesystemPath(socket)]));
   const environmentFile = path.join(path.resolve(options.directory), "harness-environment");
   let name: string | undefined;
+  const start = ({ environment, argv, filesystem }: Parameters<AgentContainerLaunch["command"]>[0]): SandboxedCommand => {
+    const { mounts } = agentMounts(container, filesystem, skip);
+    const inContainer = mapper(resolveFilesystemPath(filesystem.workspace));
+    const variables = withoutInheritedProxies(container.engine, Object.fromEntries(Object.entries(environment).map(([key, value]) => [key, inContainer(value)])));
+    name = `conveyor-agent-${randomBytes(6).toString("hex")}`;
+    writeFileSync(environmentFile, renderEnvironmentFile(variables), { mode: 0o600 });
+    const spec: ContainerLaunchSpec = {
+      engine: container.engine,
+      ociRuntime: container.ociRuntime,
+      name,
+      image: container.image.reference,
+      platform: prepared.platform,
+      workdir: CONTAINER_WORKSPACE,
+      mounts,
+      network: { mode: "container", name: holder.name },
+      environment: variables,
+      environmentFile,
+      user: prepared.user,
+      command: argv.map(inContainer),
+    };
+    return { argv: [prepared.executable, ...renderContainerArgv(spec)], env: prepared.env, dataEnv: {} };
+  };
   return {
-    command({ environment, argv, filesystem }) {
-      const { mounts } = agentMounts(container, filesystem, skip);
-      const inContainer = mapper(resolveFilesystemPath(filesystem.workspace));
-      const variables = withoutInheritedProxies(container.engine, Object.fromEntries(Object.entries(environment).map(([key, value]) => [key, inContainer(value)])));
-      name = `conveyor-agent-${randomBytes(6).toString("hex")}`;
-      writeFileSync(environmentFile, renderEnvironmentFile(variables), { mode: 0o600 });
-      const spec: ContainerLaunchSpec = {
-        engine: container.engine,
-        ociRuntime: container.ociRuntime,
-        name,
-        image: container.image.reference,
-        platform: prepared.platform,
-        workdir: CONTAINER_WORKSPACE,
-        mounts,
-        network: { mode: "container", name: holder.name },
-        environment: variables,
-        environmentFile,
-        user: prepared.user,
-        command: argv.map(inContainer),
-      };
-      return { argv: [prepared.executable, ...renderContainerArgv(spec)], env: prepared.env, dataEnv: {} };
+    command(input) {
+      // The last check before the harness starts: a run interrupted during setup never starts it.
+      if (container.signal?.aborted) throw new ContainerSetupError("the run was interrupted before the container started");
+      try {
+        return start(input);
+      } catch (error) {
+        throw setup(error);
+      }
     },
     async close() {
       try {
