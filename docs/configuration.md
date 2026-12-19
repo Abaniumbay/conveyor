@@ -498,6 +498,41 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
 - When the step ends, or is interrupted, the container is force-removed and the removal is confirmed within the
   interrupt grace; a container that cannot be removed is an infrastructure error.
 
+#### Agent runs
+
+An agent run (`agent.run`) whose effective image is set starts its harness in a container from that image instead of in
+Bubblewrap, for Claude Code, Codex and pi alike. The effective image is the most specific `settings.image` of the root, the
+repository and the native stage the agent runs in, as a whole object, resolved as for a script step; an image set for another
+repository or stage does not apply. Without one the run keeps the Bubblewrap launch, even when `settings.containerRuntime` is
+configured. The run's `settings.retries` apply to every failure below.
+
+- **The harness binary comes from the host.** The image is not required to contain the harness. The harness executable (with
+  its standalone release directory when that layout applies, such as Codex's), the Conveyor MCP command and each configured MCP
+  server command are mounted read-only from the host at their resolved paths, as explicit grants. The image supplies the
+  libraries and interpreters they need (a glibc image for the packaged Bun, Node for a `#!/usr/bin/env node` harness): a
+  mismatch makes the harness exit as the engine does when a command cannot be run, which is an infrastructure error. A command
+  that does not exist, or that lies in Conveyor's own state (the database, logs, artifacts and workspaces directories, the
+  configuration folder, the Conveyor home), fails the run before any container starts, naming the server or the command. Conveyor's
+  own state is never mounted to make a harness available, nor is the engine's socket.
+- **Mounts.** The working folder is bind-mounted at `/workspace`, read-write for a `workspace-write` agent and read-only for a
+  `read-only` one, and is the working directory; every variable or argument that names it names `/workspace`. The run's private
+  home and scratch, and the harness's own state directory, are mounted at their own paths, with the login file masked.
+  `writableRoots` (workspace-write only) are mounted read-write and `toolchainPaths` read-only at their own paths, under the
+  guards of the Bubblewrap launch. Codex also gets its result directory. Nothing else of the host is mounted. A linked worktree's
+  Git metadata is not mounted: Git commands that need it do not work inside the container.
+- **Network.** The container joins a run network holder (the same holder as for script steps), never the host network and never a
+  published port. The holder forwards the same loopback ports as the Bubblewrap launch: the data-plane proxy, the control-plane
+  proxy of the harness's own endpoint, the credential relay, the MCP route and the repository's `localServices`. The harness
+  authenticates through the relay with a per-run placeholder; the real credential, tokens and other secrets never enter the
+  engine's arguments or a mount.
+- **Environment.** The run's environment (including `PATH`) is passed through a private file, so the image should provide the
+  tools the host `PATH` names (`bash` for Claude Code).
+- **Failures.** An image that cannot be prepared, a missing `settings.containerRuntime`, a root service, a run network that cannot
+  be set up, a harness that cannot be made available and a container that cannot start (exit 125, 126 or 127 with no output) are
+  infrastructure errors retried under `settings.retries`. The run never falls back to Bubblewrap, the host or another agent. The
+  pre-run probe of MCP servers is not run through Bubblewrap for such a run. When the run ends or is interrupted the container is
+  force-removed by name; a removal that fails is reported.
+
 ```yaml
 - { id: deployScript, task: script.run, with: { script: ./stages/deploy.py, interpreter: [python3], recovery: reconcile } }
 - { id: verifyScript, task: script.run, with: { script: ./stages/verify, interpreter: [], recovery: replay-safe } }   # executed directly
