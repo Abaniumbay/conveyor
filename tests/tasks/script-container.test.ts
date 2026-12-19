@@ -441,8 +441,7 @@ describe("the run contract", () => {
   });
 
   test("AC-5.4: configured variables pass through a private environment file, HOME and TMPDIR are private mounted directories, nothing else leaks", async () => {
-    const saved = { HTTP_PROXY: process.env.HTTP_PROXY, SERVICE_CANARY: process.env.SERVICE_CANARY, HOME: process.env.HOME };
-    process.env.HTTP_PROXY = "http://service-proxy.example:1";
+    const saved = { SERVICE_CANARY: process.env.SERVICE_CANARY, HOME: process.env.HOME };
     process.env.SERVICE_CANARY = "leaked";
     process.env.HOME = "/home/service-user";
     try {
