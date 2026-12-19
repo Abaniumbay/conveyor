@@ -139,15 +139,33 @@ export async function runEngine(executable: string, args: string[], env: Record<
 }
 
 /**
- * Docker maps `--user <uid>:<gid>` to the same host ids only on an identity-mapped daemon. Rootless Docker and
- * Docker with user-namespace remapping map them elsewhere: the workspace would be unwritable or owned by another id.
+ * Why a Docker daemon does not map `--user <uid>:<gid>` to the same host ids, or null when it does. `securityOptions` is
+ * the JSON of `docker info --format "{{json .SecurityOptions}}"`. Rootless Docker and Docker with user-namespace remapping
+ * map the ids elsewhere: the workspace would be unwritable or owned by another id. A run and `conveyor doctor` both ask
+ * here, so doctor never approves a daemon a run refuses.
  */
+export function dockerIdentityProblem(securityOptions: string): string | null {
+  let options: unknown;
+  try {
+    options = JSON.parse(securityOptions);
+  } catch {
+    options = null;
+  }
+  if (!Array.isArray(options)) return "docker did not report its security options, so its user mapping is unknown";
+  // The name is the entry's first field, never text inside another option's value (such as a seccomp profile's path).
+  const remapped = options.some((option) => typeof option === "string" && ["name=rootless", "name=userns"].includes(option.split(",")[0] ?? ""));
+  return remapped ? "docker runs rootless or with user-namespace remapping, which maps the service user to another host id" : null;
+}
+
+/** The operator's way out of a `dockerIdentityProblem`. */
+export const DOCKER_IDENTITY_FIX = "use a Docker daemon without remapping or rootless Podman";
+
+/** Throws unless the daemon gives the service user's ids to a container's files (see `dockerIdentityProblem`). */
 export async function assertDockerIdentityMapped(executable: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
   const info = await runEngine(executable, ["info", "--format", "{{json .SecurityOptions}}"], env, timeoutMs);
   if (info.code !== 0) throw new Error(`docker could not report its configuration${info.timedOut ? ` within ${timeoutMs}ms` : ""}${info.stderr.trim() ? `: ${info.stderr.trim()}` : ""}`);
-  if (/name=(rootless|userns)/.test(info.stdout)) {
-    throw new Error("docker runs rootless or with user-namespace remapping, which maps the service user to another host id: use a Docker daemon without remapping or rootless Podman");
-  }
+  const problem = dockerIdentityProblem(info.stdout);
+  if (problem !== null) throw new Error(`${problem}: ${DOCKER_IDENTITY_FIX}`);
 }
 
 const ABSENT = /no such (container|object)|no container with (name or )?id/i;

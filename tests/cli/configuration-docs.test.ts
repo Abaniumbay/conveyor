@@ -85,10 +85,10 @@ describe("docs/configuration.md step images", () => {
 });
 
 describe("docs/configuration.md container grants", () => {
-  test("AC-6.4: every Container launch section describes the granted mounts", async () => {
+  test("AC-6.4: the one Container launch section describes the granted mounts", async () => {
     const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
     const sections = text.split("### Container launch").slice(1).map((part) => part.slice(0, part.indexOf("\n```")));
-    expect(sections.length).toBeGreaterThanOrEqual(2);
+    expect(sections).toHaveLength(1);
     for (const section of sections) {
       const flat = section.replace(/\s+/g, " ");
       expect(flat).toMatch(/each `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that exact file \(its folder is not mounted\)/);
