@@ -785,3 +785,42 @@ pipelines:
     });
   });
 });
+
+describe("change.qualityPassed configuration", () => {
+  async function compile(body: string) {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-task-stages-"));
+    directories.push(directory);
+    await writeFile(path.join(directory, "config.yml"), HEADER + body);
+    return { config: await loadConfig(directory, createTaskRegistry(), { plugins: PLUGINS }) };
+  }
+  const pipeline = (entry: string) => `
+pipelines:
+  default:
+    stages:
+      - id: review
+        concurrency: 1
+        actions: []
+        exit-gate: [${entry}]
+`;
+  const quality = repository("    ci: { mode: advisory, quality: { artifact: quality-report, path: quality-report.json } }\n");
+
+  test("loads as a check without a with block, registered after protectedPathsApproved with ci.passed's wait", async () => {
+    const { config } = await compile(pipeline("{ id: quality, task: change.qualityPassed }") + quality);
+    const task = config.plans[0]!.stages[0]!.exitGate[0]!;
+    expect([task.id, task.task]).toEqual(["quality", "change.qualityPassed"]);
+    const registry = createTaskRegistry();
+    const definition = registry.require("change.qualityPassed");
+    expect(task.implicitLoads).toEqual(["change"]);
+    expect(definition.kind).toBe("check");
+    expect(definition.observesExternal).toBe(true);
+    expect(definition.defaultWait).toEqual(registry.require("ci.passed").defaultWait);
+    expect(definition.defaultWait).toEqual({ timeoutMs: 3 * 3_600_000, pollMs: 60_000 });
+    const names = registry.list().map((entry) => entry.name);
+    expect(names.indexOf("change.qualityPassed")).toBeGreaterThan(names.indexOf("change.protectedPathsApproved"));
+  });
+
+  test("a with block is ignored, as for any task without a configuration schema (AC-1.2 unknown-key variant)", async () => {
+    const outcome = await compile(pipeline("{ id: quality, task: change.qualityPassed, with: { extra: 1 } }") + quality).then(() => "accepted", () => "rejected");
+    expect(outcome).toBe("accepted");
+  });
+});
