@@ -8,7 +8,7 @@ import { cleanupSanitizedHome } from "../../isolation/environment";
 import { serviceCodexHome, syncCodexHome } from "./home";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
 import type { EgressInput, RunNetwork } from "../../isolation/run-network";
-import { containerStartFailure, type AgentContainer } from "../../isolation/agent-container";
+import { assertContainerStarted, type AgentContainer } from "../../isolation/agent-container";
 import { CODEX_CONTROL_PLANE_HOSTS, codexLaunch } from "./launch";
 import { prepareCodexRun, type CodexRoutingSeams } from "./routing";
 import { log } from "../../log/logger";
@@ -431,8 +431,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
   const failureDetail = [stderr.trim(), ...messages].filter(Boolean).join("\n");
 
   // A container that could not start is an infrastructure error, not a harness that ran and failed.
-  const notStarted = network?.container && !timedOut && !interrupted ? containerStartFailure(network.container, exitCode, raw, stderr) : undefined;
-  if (notStarted) throw withCleanupError(notStarted, cleanupError);
+  assertContainerStarted(network?.container, { exitCode, timedOut, interrupted, output: raw.trim(), stderr }, (error) => withCleanupError(error, cleanupError));
   if (timedOut) {
     throw withCleanupError(new CodexRunnerError(
       `Codex timed out after ${input.timeoutMs}ms${failureDetail ? `: ${failureDetail}` : ""}`,

@@ -18,7 +18,7 @@ import path from "node:path";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
 import { cleanupSanitizedHome, prepareAgentEnvironment } from "../../isolation/environment";
 import { defaultRunVariables } from "../../isolation/run-environment";
-import { containerStartFailure } from "../../isolation/agent-container";
+import { assertContainerStarted } from "../../isolation/agent-container";
 import { agentFilesystemCommand, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
 import type { RunNetwork } from "../../isolation/run-network";
@@ -449,8 +449,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     const failure = (message: string, kind: PiErrorKind) => withCleanupError(new PiRunnerError(message, kind, exitCode, stderr), cleanupError);
 
     // A container that could not start is an infrastructure error, not a harness that ran and failed.
-    const notStarted = network?.container && !timedOut && !interrupted ? containerStartFailure(network.container, exitCode, sawOutput || invalidLine ? "output" : "", stderr) : undefined;
-    if (notStarted) throw withCleanupError(notStarted, cleanupError);
+    assertContainerStarted(network?.container, { exitCode, timedOut, interrupted, output: [sawOutput, invalidLine].find(Boolean), stderr }, (error) => withCleanupError(error, cleanupError));
     if (timedOut) throw failure(`pi timed out after ${input.timeoutMs}ms${detail ? `: ${detail}` : ""}`, "timeout");
     if (interrupted) throw failure(`pi was interrupted${detail ? `: ${detail}` : ""}`, "interrupted");
     if (sandboxError) throw failure(`pi sandbox could not start commands: ${sandboxError}`, "sandbox");

@@ -19,7 +19,7 @@ import type { ImageSettings } from "../config/image-settings";
 import { resolveFilesystemPath } from "../core/paths";
 import { sourceCheckoutRuntime } from "../self";
 import { startHolder } from "./container-holder";
-import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount } from "./container-launch";
+import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { agentLaunchCommand, checkToolchainPath, standaloneRelease, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
 import { overlaps } from "./toolchain-paths";
@@ -68,6 +68,26 @@ export function containerStartFailure(container: { engine: string }, exitCode: n
   if (exitCode === null || !ENGINE_FAILURES.includes(exitCode) || stdout.trim() !== "") return undefined;
   const detail = stderr.trim().split("\n").slice(-5).join(" ");
   return new ContainerSetupError(`the ${container.engine} container for the harness could not start (exit ${exitCode})${detail ? `: ${detail}` : ""}`);
+}
+
+/** What a harness's run showed: how it ended, whether it printed anything (`output`), and its stderr. */
+export interface HarnessOutcome {
+  exitCode: number | null;
+  timedOut: boolean;
+  interrupted: boolean;
+  /** Anything the harness wrote to stdout, valid or not. */
+  output: unknown;
+  stderr: string;
+}
+
+/**
+ * Throws the infrastructure error (through `decorate`, which a runner uses to attach its cleanup error) when the run
+ * was containerized and the container could not start; a run that was stopped, or that ran and failed, is untouched.
+ */
+export function assertContainerStarted(container: { engine: string } | undefined, outcome: HarnessOutcome, decorate: (error: ContainerSetupError) => Error): void {
+  const stopped = outcome.timedOut || outcome.interrupted;
+  const failure = container && !stopped ? containerStartFailure(container, outcome.exitCode, outcome.output ? "output" : "", outcome.stderr) : undefined;
+  if (failure) throw decorate(failure);
 }
 
 /** The service state a mount must not expose, from the root configuration. */
@@ -271,24 +291,21 @@ export function agentContainerLaunch(options: {
       const variables = withoutInheritedProxies(container.engine, Object.fromEntries(Object.entries(environment).map(([key, value]) => [key, inContainer(value)])));
       name = `conveyor-agent-${randomBytes(6).toString("hex")}`;
       writeFileSync(environmentFile, renderEnvironmentFile(variables), { mode: 0o600 });
-      return {
-        argv: [prepared.executable, ...renderContainerArgv({
-          engine: container.engine,
-          ociRuntime: container.ociRuntime,
-          name,
-          image: container.image.reference,
-          platform: prepared.platform,
-          workdir: CONTAINER_WORKSPACE,
-          mounts,
-          network: { mode: "container", name: holder.name },
-          environment: variables,
-          environmentFile,
-          user: prepared.user,
-          command: argv.map(inContainer),
-        })],
-        env: prepared.env,
-        dataEnv: {},
+      const spec: ContainerLaunchSpec = {
+        engine: container.engine,
+        ociRuntime: container.ociRuntime,
+        name,
+        image: container.image.reference,
+        platform: prepared.platform,
+        workdir: CONTAINER_WORKSPACE,
+        mounts,
+        network: { mode: "container", name: holder.name },
+        environment: variables,
+        environmentFile,
+        user: prepared.user,
+        command: argv.map(inContainer),
       };
+      return { argv: [prepared.executable, ...renderContainerArgv(spec)], env: prepared.env, dataEnv: {} };
     },
     async close() {
       try {

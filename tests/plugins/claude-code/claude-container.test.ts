@@ -289,10 +289,10 @@ describe("a Claude Code run with an image starts in a container", () => {
 
   test("AC-6.7: an interrupted run removes its container by name and a failed removal is reported", async () => {
     const w = await world();
-    await w.fake.behave("sleep 30");
+    await w.fake.behave(`: > "${w.fake.dir}/ready"; exec sleep 30`);
     const controller = new AbortController();
     const running = rejection(w.run({ signal: controller.signal, interruptGraceMs: 100 }));
-    for (let attempt = 0; attempt < 100 && (await w.fake.runs()).length === 0; attempt++) await Bun.sleep(50);
+    for (let attempt = 0; attempt < 100 && !existsSync(path.join(w.fake.dir, "ready")); attempt++) await Bun.sleep(50);
     controller.abort();
     const error = (await running) as ClaudeCodeRunnerError;
     expect(error.kind).toBe("interrupted");
@@ -300,11 +300,11 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(w.fake.containers()).toEqual([]);
 
     const stuck = await world();
-    await stuck.fake.behave("sleep 30");
+    await stuck.fake.behave(`: > "${stuck.fake.dir}/ready"; exec sleep 30`);
     await stuck.fake.flag("rm-fails");
     const abort = new AbortController();
     const second = rejection(stuck.run({ signal: abort.signal, interruptGraceMs: 100 }));
-    for (let attempt = 0; attempt < 100 && (await stuck.fake.runs()).length === 0; attempt++) await Bun.sleep(50);
+    for (let attempt = 0; attempt < 100 && !existsSync(path.join(stuck.fake.dir, "ready")); attempt++) await Bun.sleep(50);
     abort.abort();
     const failure = await second;
     expect(failure).toBeInstanceOf(ContainerSetupError);
