@@ -16,12 +16,14 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
+import { localBackend } from "../../execution/local";
+import { superviseProcess, type SupervisedExit } from "../../execution/supervise";
+import type { PreparedExecution } from "../../execution/types";
 import { cleanupSanitizedHome, prepareAgentEnvironment } from "../../isolation/environment";
 import { defaultRunVariables } from "../../isolation/run-environment";
-import { assertContainerStarted, asContainerSetup, ContainerSetupError, removalFailure, spawnContainerClient } from "../../isolation/agent-container";
-import { agentFilesystemCommand, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
+import { assertContainerStarted, asContainerSetup, ContainerSetupError, removalFailure } from "../../isolation/agent-container";
+import type { AgentFilesystemOptions } from "../../isolation/sandbox";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
-import type { RunNetwork } from "../../isolation/run-network";
 import { log } from "../../log/logger";
 import type { HarnessRunInput } from "../../harness/types";
 import { OUTPUT_SCHEMAS } from "../../runner/output-schemas";
@@ -29,7 +31,7 @@ import { EMPTY_USAGE, UNAVAILABLE_COST, producerResultSchema, type RunEnvelope }
 import { sandboxSetupError } from "../../runner/sandbox-failure";
 import { PI_AGENT_DIRECTORY, preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory } from "./agent-directory";
 import { piRunnerSchema, type PiRunnerConfig } from "./config";
-import { PI_MCP_LAUNCH, piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piLaunch, piMountRoot, piShellCommandPrefix } from "./launch";
+import { PI_MCP_LAUNCH, piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piJob, piMountRoot, piShellCommandPrefix } from "./launch";
 import { piProfile } from "./profile";
 
 export interface PiRunInput extends HarnessRunInput {
@@ -316,13 +318,13 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   const startedAt = performance.now();
   let home: string | undefined;
   let serviceDirectory: string | undefined;
-  let network: RunNetwork | null = null;
+  let prepared: PreparedExecution | null = null;
   let cleaned = false;
   const cleanup = async (): Promise<string | undefined> => {
     if (cleaned) return undefined;
     cleaned = true;
     // The private home and scratch are cleared even when the network cannot be closed; the container's removal failure is then the run's.
-    const removal = await removalFailure(network);
+    const removal = await removalFailure(prepared);
     const cleanupError = await cleanupPiRun({ artifactsDirectory, scratch, home, serviceDirectory });
     if (removal) throw withCleanupError(removal, cleanupError);
     return cleanupError;
@@ -383,26 +385,14 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
       ...launched,
       ...piArguments(input, { sessions: agentDirectory.sessions, resumeFile: agentDirectory.resumeFile, provider: runner.provider, schema: OUTPUT_SCHEMAS.producer }),
     ];
-    let launch: { argv: string[]; env: Record<string, string> };
-    if (egress) {
-      // Fails closed: without the namespace and its proxies pi is never started.
-      const egressLaunch = await piLaunch({
-        environment: resolvedEnvironment, artifactsDirectory, egress, controlPlaneHosts,
-        filesystem: filesystemOptions, argv, unset: piProcessVariables(programVariables), container: input.container,
-      });
-      network = egressLaunch.network;
-      launch = egressLaunch;
-    } else {
-      launch = agentFilesystemCommand(filesystemOptions, argv);
-      verifyAgentWrapper(launch, launched[0]);
-    }
+    // Fails closed: without its confinement (and, with egress, the namespace and its proxies) pi is never started.
+    prepared = await (input.execution ?? localBackend).agent(piJob({
+      environment: resolvedEnvironment, artifactsDirectory, egress, controlPlaneHosts,
+      filesystem: filesystemOptions, argv, unset: piProcessVariables(programVariables), container: input.container,
+    }));
     // Interrupted while the network was being set up: the harness never starts.
     if (input.signal?.aborted) throw new PiRunnerError("pi was interrupted before it started", "interrupted", null, "");
-    const child = spawnContainerClient(input.container, () => Bun.spawn(launch.argv, { cwd: workspace, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
-    // Release the per-run network whenever the process ends, even if later handling throws.
-    void child.exited.finally(() => network?.close()).catch(() => undefined);
-    child.stdin.write(input.prompt);
-    child.stdin.end();
+    const child = prepared.start(input.prompt);
 
     let sessionId: string | null = null;
     let final: PiMessage | null = null;
@@ -430,29 +420,14 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     });
     const stderrPromise = new Response(child.stderr).text();
 
-    let timedOut = false;
-    let interrupted = false;
-    let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
-    const stop = (): void => {
-      if (child.exitCode !== null) return;
-      child.kill("SIGTERM");
-      forceKillTimer = setTimeout(() => child.exitCode === null && child.kill("SIGKILL"), input.interruptGraceMs ?? 10_000);
-    };
-    const timeoutTimer = input.timeoutMs ? setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs) : undefined;
-    const onAbort = (): void => { interrupted = true; stop(); };
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    if (input.signal?.aborted) onAbort();
-
-    let exitCode: number;
+    let exit: SupervisedExit;
     let cleanupError: string | undefined;
     try {
-      exitCode = await child.exited;
+      exit = await superviseProcess(child, input);
     } finally {
-      if (timeoutTimer) clearTimeout(timeoutTimer);
-      if (forceKillTimer) clearTimeout(forceKillTimer);
-      input.signal?.removeEventListener("abort", onAbort);
       cleanupError = await cleanup();
     }
+    const { exitCode, timedOut, interrupted } = exit;
     const [{ invalidLine }, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
     const last = final as PiMessage | null;
@@ -463,7 +438,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     const failure = (message: string, kind: PiErrorKind) => withCleanupError(new PiRunnerError(message, kind, exitCode, stderr), cleanupError);
 
     // A container that could not start is an infrastructure error, not a harness that ran and failed.
-    assertContainerStarted(network?.container, { exitCode, timedOut, interrupted, output: [sawOutput, invalidLine].find(Boolean), stderr }, (error) => withCleanupError(error, cleanupError));
+    assertContainerStarted(prepared.container, { exitCode, timedOut, interrupted, output: [sawOutput, invalidLine].find(Boolean), stderr }, (error) => withCleanupError(error, cleanupError));
     if (timedOut) throw failure(`pi timed out after ${input.timeoutMs}ms${detail ? `: ${detail}` : ""}`, "timeout");
     if (interrupted) throw failure(`pi was interrupted${detail ? `: ${detail}` : ""}`, "interrupted");
     if (sandboxError) throw failure(`pi sandbox could not start commands: ${sandboxError}`, "sandbox");

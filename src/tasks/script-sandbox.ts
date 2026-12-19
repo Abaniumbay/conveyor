@@ -1,10 +1,11 @@
-// The confined launch of a native `script.run` step: the empty-root filesystem (#818) and the script
-// network policy (#819) over the step's resolved access. Every failure here is a setup failure: the
-// caller never falls back to the host and never records a result for it.
+// What a confined `script.run` step may see and reach, resolved from the configuration into a job an execution
+// backend sets up: the filesystem roles (#818) and the script network policy (#819) over the step's resolved
+// access. Every failure here is a setup failure: the caller never falls back to the host and never records a
+// result for it.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import type { ConveyorConfig } from "../config/load";
@@ -14,13 +15,12 @@ import { scriptRunVariables } from "../config/run-environment";
 import { resolveFilesystemPath } from "../core/paths";
 import { agentEgressFor } from "../isolation/agent-egress";
 import { containerGrantMounts } from "../isolation/container-grants";
-import { packageCacheMount, prepareCacheVolume } from "../isolation/package-cache";
-import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount, type ContainerVolume } from "../isolation/container-launch";
-import { startContainerNetwork } from "../isolation/container-network";
-import { hostPlatform, prepareImage } from "../isolation/image-preparation";
+import { assertServiceUser } from "../isolation/container-launch";
+import { packageCacheMount } from "../isolation/package-cache";
 import { PROXY_VARIABLES } from "../isolation/sandbox";
-import { scriptFilesystemPlan } from "../isolation/script-filesystem";
-import { findBubblewrap, startScriptLaunch, type ScriptLaunch } from "../isolation/script-network";
+import { scriptFilesystemPlan, type ScriptFilesystemOptions } from "../isolation/script-filesystem";
+import { removeScriptDirectories, startScriptConfinement, type ConfinedScript, type ScriptConfinement, type ScriptDirectories } from "../isolation/script-launch";
+import { findBubblewrap } from "../isolation/script-network";
 import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
 import { overlaps, protectedServiceLocations } from "../isolation/toolchain-paths";
 import { DEFAULT_SCRIPT_INTERPRETER } from "../self";
@@ -44,23 +44,12 @@ export interface SandboxedScriptOptions {
   signal?: AbortSignal | undefined;
 }
 
-export interface SandboxedScript extends ScriptLaunch {
-  /** Set when the script runs in a container: the engine whose start failures are setup failures. */
-  container?: { engine: string };
-  /** Releases the forwarding endpoints and removes the run's private directories. */
-  close(): Promise<void>;
-}
-
 type SetupOptions = Omit<SandboxedScriptOptions, "instanceKey" | "env" | "step"> & {
   step: (NonNullable<SandboxedScriptOptions["step"]> & { environment?: Readonly<Record<string, string | null>> | undefined }) | undefined;
 };
 
-/** The pre-launch validation shared by the launch and the setup check: it builds the confinement plan or throws the setup failure. */
-function validateSetup(
-  options: SetupOptions & { env: Record<string, string> },
-  directories: { directory: string; home: string; scratch: string },
-  mode: { validateOnly: boolean; skipWorkingFolderChecks: boolean; container?: boolean },
-) {
+/** What the launch and the setup check both resolve from the configuration: the step's grants, network policy and environment, or the setup failure. */
+function resolveSetup(options: SetupOptions & { env: Record<string, string> }) {
   const { config } = options;
   const folder = resolveFilesystemPath(options.workspace ?? options.repositoryFolder);
   const access = resolveStepAccess(config, { repositoryId: options.repositoryId, stageId: options.stageId }, options.step);
@@ -94,9 +83,16 @@ function validateSetup(
   const planEnv = egress
     ? Object.fromEntries(Object.entries(options.env).filter(([name]) => !(PROXY_VARIABLES as readonly string[]).includes(name)))
     : options.env;
-  if (mode.container) return { plan: undefined, planEnv, egress, interpreter, container: containerSetup(options, { folder, script, protectedLocations, ancestors, enclosing, root, access }) };
-  const plan = scriptFilesystemPlan({
-    // `[]` executes the script itself: the plan wants a command, so it gets the script and the duplicate argument is dropped.
+  return { folder, script, interpreter, egress, planEnv, access, protectedLocations, ancestors, enclosing, root };
+}
+
+type ResolvedSetup = ReturnType<typeof resolveSetup>;
+
+/** The roles of the step's Bubblewrap filesystem. */
+function sandboxFilesystem(options: SetupOptions, setup: ResolvedSetup, directories: Omit<ScriptDirectories, "network">): ScriptFilesystemOptions {
+  const { folder, script, interpreter, planEnv, access, protectedLocations, ancestors, enclosing, root } = setup;
+  return {
+    // `[]` executes the script itself: the plan wants a command, so it gets the script and the launch drops the duplicate argument.
     interpreter: interpreter.length === 0 ? [script] : interpreter,
     script,
     env: planEnv,
@@ -105,24 +101,16 @@ function validateSetup(
     home: directories.home,
     scratch: directories.scratch,
     // The working folder is writable, as it is for a script on the host; the other roots are the configured ones that exist.
-    writable: [folder, ...access.writableRoots.filter((root) => existsSync(root))],
+    writable: [folder, ...access.writableRoots.filter((writable) => existsSync(writable))],
     readableFiles: (options.readableFiles ?? []).map((declared) => path.resolve(folder, declared)),
     toolchain: access.toolchainPaths,
     protectedLocations: protectedLocations.filter((location) => !ancestors.includes(location) && !enclosing.includes(location)),
     configurationFolders: [root],
-    ...(mode.validateOnly ? { validateOnly: true } : {}),
-    ...(mode.skipWorkingFolderChecks ? { skipWorkingFolderChecks: true } : {}),
-  });
-  // The launch looks for Bubblewrap on the script's own PATH; the check must reject what it would reject.
-  findBubblewrap(planEnv.PATH);
-  return { plan, planEnv, egress, interpreter, container: undefined };
+  };
 }
 
 /** The working-folder and script checks of a container launch: the same refusals as the plan's, without Bubblewrap or a host interpreter. */
-function containerSetup(
-  options: SetupOptions,
-  at: { folder: string; script: string; protectedLocations: readonly string[]; ancestors: readonly string[]; enclosing: readonly string[]; root: string; access: { writableRoots: readonly string[]; toolchainPaths: readonly string[] } },
-) {
+function containerSetup(options: SetupOptions, at: ResolvedSetup) {
   const { folder } = at;
   const script = resolveFilesystemPath(at.script);
   // A working folder strictly inside service state (a workspace) and the step's own repository folder are allowed; the state's own directories are not.
@@ -164,7 +152,11 @@ export function checkSandboxedScriptSetup(options: SetupOptions & { skipWorkingF
   try {
     const env = scriptRunVariables(options.config, { repositoryId: options.repositoryId, itemId: "setup-check", stageId: options.stageId, step: options.step?.environment });
     const directory = path.join(options.config.settings.artifacts, "script-check");
-    validateSetup({ ...options, env }, { directory, home: path.join(directory, "home"), scratch: path.join(directory, "scratch") }, { validateOnly: true, skipWorkingFolderChecks: options.skipWorkingFolderChecks === true });
+    const setup = resolveSetup({ ...options, env });
+    const filesystem = sandboxFilesystem(options, setup, { directory, home: path.join(directory, "home"), scratch: path.join(directory, "scratch") });
+    scriptFilesystemPlan({ ...filesystem, validateOnly: true, ...(options.skipWorkingFolderChecks === true ? { skipWorkingFolderChecks: true } : {}) });
+    // The launch looks for Bubblewrap on the script's own PATH; the check must reject what it would reject.
+    findBubblewrap(setup.planEnv.PATH);
     return undefined;
   } catch (error) {
     return error instanceof Error ? error : new Error(String(error));
@@ -172,150 +164,54 @@ export function checkSandboxedScriptSetup(options: SetupOptions & { skipWorkingF
 }
 
 /**
- * Prepares the confined launch. Throws, before anything runs, when the confinement cannot be built:
- * an unreadable declared file, a grant that exposes the service's own state, a missing interpreter,
- * Bubblewrap missing from the script's PATH.
+ * The job of a confined step. Throws when the configuration does not allow it: a grant that exposes the
+ * service's own state, an image without a container runtime. A refused step leaves no private directory, not even
+ * one an earlier attempt that crashed left behind.
  */
-export async function startSandboxedScript(options: SandboxedScriptOptions): Promise<SandboxedScript> {
+export async function confinedScriptJob(options: SandboxedScriptOptions): Promise<ScriptConfinement> {
   const { config } = options;
   const image = resolveStepImage(config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step });
   const key = createHash("sha256").update(options.instanceKey).digest("hex").slice(0, 12);
   const directory = path.join(config.settings.artifacts, `script-${key}`);
-  const network = path.join(config.settings.artifacts, `script-net-${key}`);
-  const home = path.join(directory, "home");
-  const scratch = path.join(directory, "scratch");
-  const release = async () => {
-    await Promise.all([rm(directory, { recursive: true, force: true }), rm(network, { recursive: true, force: true })]).catch(() => undefined);
+  const directories: ScriptDirectories = {
+    directory, network: path.join(config.settings.artifacts, `script-net-${key}`), home: path.join(directory, "home"), scratch: path.join(directory, "scratch"),
   };
-  await release();
-  try {
-    await Promise.all([mkdir(home, { recursive: true }), mkdir(scratch, { recursive: true })]);
-    if (image) return await startContainer(options, image, { directory, network, home, scratch, key, release });
-    const { plan, planEnv, egress, interpreter } = validateSetup(options, { directory, home, scratch }, { validateOnly: false, skipWorkingFolderChecks: false });
-    if (!plan) throw new Error("script confinement plan was not built");
-    const environment = { ...planEnv, HOME: home, TMPDIR: scratch };
-    const launch = await startScriptLaunch({
-      directory: network,
-      egress,
-      filesystem: plan,
-      argv: interpreter.length === 0 ? plan.argv.slice(0, 1) : plan.argv,
-      env: environment,
-    });
-    return { ...launch, close: async () => { try { await launch.close(); } finally { await release(); } } };
-  } catch (error) {
-    await release();
-    throw error;
+  await removeScriptDirectories(directories);
+  await mkdir(config.settings.artifacts, { recursive: true });
+  if (!image) {
+    const setup = resolveSetup(options);
+    return {
+      confinement: "sandbox", folder: setup.folder, directories, egress: setup.egress,
+      filesystem: sandboxFilesystem(options, setup, directories), runsScriptItself: setup.interpreter.length === 0,
+    };
   }
-}
-
-/** How long the run network's holder container may take to start listening (the engine starts a container, which can be slow). */
-const NETWORK_READY_MS = 60_000;
-
-/** The container paths of the step's private home, scratch and script. */
-const CONTAINER_HOME = "/conveyor/home";
-const CONTAINER_SCRATCH = "/conveyor/scratch";
-const CONTAINER_SCRIPT_FOLDER = "/conveyor/script";
-
-/**
- * The container launch: the image is prepared first, then the engine starts it with the working folder at
- * /workspace, the script as an exact read-only file and private home and scratch. Nothing here falls back
- * to Bubblewrap or the host; every failure is a setup failure.
- */
-async function startContainer(
-  options: SandboxedScriptOptions,
-  image: ImageSettings,
-  run: { directory: string; network: string; home: string; scratch: string; key: string; release: () => Promise<void> },
-): Promise<SandboxedScript> {
-  const { config } = options;
   const runtime = config.settings.containerRuntime;
   if (!runtime) throw new Error("settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings");
-  const cache = config.repositories[options.repositoryId]?.settings.packageCache;
   const user = { uid: process.getuid!(), gid: process.getgid!() };
   assertServiceUser(user);
-  const { container, interpreter, egress, planEnv } = validateSetup(options, run, { validateOnly: false, skipWorkingFolderChecks: false, container: true });
-  const folder = resolveFilesystemPath(options.workspace ?? options.repositoryFolder);
-  await prepareImage({ engine: runtime.engine, ...image });
-  const executable = Bun.which(runtime.engine, { PATH: process.env.PATH ?? "" });
-  if (executable === null) throw new Error(`container engine ${runtime.engine} is not installed: install ${runtime.engine} and make it available on PATH`);
-  // The engine client needs the service's own environment (daemon address, rootless runtime directory); the script gets only its environment file.
-  const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-  const graceMs = config.settings.interruptGraceMs ?? 10_000;
-  if (runtime.engine === "docker") await assertDockerIdentityMapped(executable, env, graceMs);
-  // Preparation can take long; a run interrupted meanwhile must not start its external apply.
-  if (options.signal?.aborted) throw new Error("the run was interrupted before the container started");
-
-  if (cache) await prepareCacheVolume({ executable, engine: runtime.engine, env, timeoutMs: graceMs }, packageCacheMount(options.repositoryId, cache.target), { reference: image.reference, platform: hostPlatform() }, user);
-
-  // A script inside the working folder is read-only through its /workspace path too, not only through its own mount.
-  const insideFolder = container!.script.startsWith(`${folder}/`);
-  const scriptTarget = insideFolder
-    ? path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, container!.script))
-    : `${CONTAINER_SCRIPT_FOLDER}/${path.basename(container!.script)}`;
-  const mounts: (ContainerMount | ContainerVolume)[] = [
-    { source: folder, target: CONTAINER_WORKSPACE, readOnly: false },
-    { source: container!.script, target: scriptTarget, readOnly: true },
-    { source: run.home, target: CONTAINER_HOME, readOnly: false },
-    { source: run.scratch, target: CONTAINER_SCRATCH, readOnly: false },
-    ...container!.grants.filter((grant) => grant.target !== scriptTarget),
-    ...(cache ? [packageCacheMount(options.repositoryId, cache.target)] : []),
-    ...container!.hidden.map((location) => ({ source: "/dev/null", target: path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, location)), readOnly: true })),
-  ];
+  const setup = resolveSetup(options);
+  const cache = config.repositories[options.repositoryId]?.settings.packageCache;
   // The host's PATH names host directories: only an explicitly configured PATH is passed, else the image's own applies.
   const explicit = scriptRunVariables(config, { repositoryId: options.repositoryId, itemId: "container", stageId: options.stageId, step: options.step?.environment }, {});
   // Where the run network is managed it alone supplies the proxy variables (`planEnv` leaves the configured ones out).
-  const { PATH: _hostPath, HOME: _home, TMPDIR: _tmp, ...configured } = planEnv;
-  // The working folder only exists at /workspace in the container.
-  const inContainer = (value: string) => (value === folder ? CONTAINER_WORKSPACE : value.startsWith(`${folder}/`) ? path.posix.join(CONTAINER_WORKSPACE, value.slice(folder.length + 1)) : value);
-  // Without a policy the container has no network; with one it joins the run network that routes to the proxy and the declared services.
-  const runNetwork = await startContainerNetwork({
-    directory: run.network,
-    egress,
+  const { PATH: _hostPath, HOME: _home, TMPDIR: _tmp, ...configured } = setup.planEnv;
+  return {
+    confinement: "container", folder: setup.folder, directories, egress: setup.egress,
+    ...containerSetup(options, setup),
+    key, runtime, image, user,
+    interpreter: setup.interpreter,
+    environment: { ...configured, ...(explicit.PATH !== undefined ? { PATH: explicit.PATH } : {}) },
+    cache: cache ? packageCacheMount(options.repositoryId, cache.target) : undefined,
+    graceMs: config.settings.interruptGraceMs ?? 10_000,
     signal: options.signal,
-    engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs, readyTimeoutMs: NETWORK_READY_MS },
-  });
-  try {
-    if (options.signal?.aborted) throw new Error("the run was interrupted before the container started");
-    const environment = withoutInheritedProxies(runtime.engine, {
-      ...Object.fromEntries(Object.entries(configured).map(([name, value]) => [name, inContainer(value)])),
-      ...(explicit.PATH !== undefined ? { PATH: inContainer(explicit.PATH) } : {}),
-      ...runNetwork.environment,
-      HOME: CONTAINER_HOME,
-      TMPDIR: CONTAINER_SCRATCH,
-    });
-    const environmentFile = path.join(run.directory, "environment");
-    await writeFile(environmentFile, renderEnvironmentFile(environment), { mode: 0o600 });
-    const name = `conveyor-script-${run.key}-${randomBytes(4).toString("hex")}`;
-    const argv = [executable, ...renderContainerArgv({
-      engine: runtime.engine,
-      ociRuntime: runtime.ociRuntime,
-      name,
-      image: image.reference,
-      platform: hostPlatform(),
-      workdir: CONTAINER_WORKSPACE,
-      mounts,
-      network: runNetwork.network,
-      environment,
-      environmentFile,
-      user,
-      command: interpreter.length === 0 ? [scriptTarget] : [...interpreter, scriptTarget],
-    })];
-    return {
-      argv, env, container: { engine: runtime.engine },
-      close: async () => {
-        try {
-          // Stopping the engine client does not always stop its container: remove it by name and confirm it.
-          await removeContainer(executable, name, env, graceMs);
-        } finally {
-          try {
-            await runNetwork.close();
-          } finally {
-            await run.release();
-          }
-        }
-      },
-    };
-  } catch (error) {
-    await runNetwork.close().catch(() => undefined);
-    throw error;
-  }
+  };
+}
+
+/**
+ * Resolves a confined step and sets up its launch on this host. Throws, before anything runs, when the
+ * confinement cannot be built: an unreadable declared file, a grant that exposes the service's own state, a
+ * missing interpreter, Bubblewrap missing from the script's PATH.
+ */
+export async function startSandboxedScript(options: SandboxedScriptOptions): Promise<ConfinedScript> {
+  return startScriptConfinement(await confinedScriptJob(options));
 }

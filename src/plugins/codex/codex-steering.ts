@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
+import { localBackend } from "../../execution/local";
+import { superviseProcess, type SupervisedExit } from "../../execution/supervise";
+import type { ExecutionProcess, PreparedExecution } from "../../execution/types";
 import { prepareCodexRun, type CodexRoute } from "./routing";
 import { acquireScratch, assertNoHostTmpWritableRoots } from "../../isolation/scratch";
-import type { RunNetwork } from "../../isolation/run-network";
-import { codexLaunch } from "./launch";
+import { codexJob } from "./launch";
 import { CodexRunnerError, cleanupCodexRun, withCleanupError } from "./codex";
 import { EMPTY_USAGE } from "../../runner/result";
 import type { SteeringRunInput, SteeringRunResult } from "../../harness/types";
@@ -112,17 +114,17 @@ export async function runCodexSteering(
     writableRoots: (input.writableRoots ?? []).filter(existsSync).map(resolveFilesystemPath),
   };
   const scratch = await acquireScratch(input.temporaryDirectory);
-  let network: RunNetwork | null = null;
+  let prepared: PreparedExecution | null = null;
   let route: CodexRoute | undefined;
   let promoteAuth = true;
-  let child: Bun.Subprocess<"pipe", "pipe", "pipe">;
+  let child: ExecutionProcess;
   try {
     const confined = input.filesystem === "scratch";
     const agentWorkspace = confined ? scratch.path : workspace;
-    const prepared = await prepareCodexRun({ artifactsDirectory, workspace: agentWorkspace, variables: input.env, egress: runInput.egress });
-    route = prepared.route;
-    promoteAuth = prepared.promoteAuth;
-    const environment = prepared.environment;
+    const codex = await prepareCodexRun({ artifactsDirectory, workspace: agentWorkspace, variables: input.env, egress: runInput.egress });
+    route = codex.route;
+    promoteAuth = codex.promoteAuth;
+    const environment = codex.environment;
     environment.TMPDIR = scratch.path;
     const resolvedEnvironment = resolvePathEnvironment(environment);
     const run = runInput.sandbox === "workspace-write"
@@ -135,7 +137,7 @@ export async function runCodexSteering(
           ],
         }
       : runInput;
-    const launch = await codexLaunch({
+    prepared = await (input.execution ?? localBackend).agent(codexJob({
       command: input.command,
       environment: resolvedEnvironment,
       artifactsDirectory,
@@ -155,22 +157,12 @@ export async function runCodexSteering(
         runtime: input.mcp ? [input.mcp.command] : [],
       },
       buildArguments: (extra) => argumentsFor({ ...run, workspace: agentWorkspace }, extra),
-    });
-    network = launch.network;
-    child = Bun.spawn(launch.argv, { cwd: agentWorkspace, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-    void child.exited.finally(() => network?.close());
+    }));
+    child = prepared.start(input.prompt);
   } catch (error) {
-    const cleanupError = await cleanupCodexRun({ artifactsDirectory, network, scratch, env: input.env, promoteAuth });
+    const cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth });
     throw withCleanupError(error, cleanupError);
   }
-  try {
-    child.stdin.write(input.prompt);
-    child.stdin.end();
-  } catch (error) {
-    // A harness that exits without reading its prompt has already finished; only a closed pipe is ignored.
-    if ((error as NodeJS.ErrnoException)?.code !== "EPIPE") throw error;
-  }
-
   let sessionId: string | null = null;
   let summary = "";
   const usage = { ...EMPTY_USAGE };
@@ -190,39 +182,14 @@ export async function runCodexSteering(
   });
   const stderrPromise = new Response(child.stderr).text();
 
-  let timedOut = false;
-  let interrupted = false;
-  let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
-  const stop = () => {
-    if (child.exitCode !== null) return;
-    child.kill("SIGTERM");
-    forceKillTimer = setTimeout(
-      () => child.exitCode === null && child.kill("SIGKILL"),
-      input.interruptGraceMs ?? 10_000,
-    );
-  };
-  const timeoutTimer = input.timeoutMs
-    ? setTimeout(() => {
-        timedOut = true;
-        stop();
-      }, input.timeoutMs)
-    : undefined;
-  const onAbort = () => {
-    interrupted = true;
-    stop();
-  };
-  input.signal?.addEventListener("abort", onAbort, { once: true });
-
-  let exitCode: number;
+  let exit: SupervisedExit;
   let cleanupError: string | undefined;
   try {
-    exitCode = await child.exited;
+    exit = await superviseProcess(child, input);
   } finally {
-    if (timeoutTimer) clearTimeout(timeoutTimer);
-    if (forceKillTimer) clearTimeout(forceKillTimer);
-    input.signal?.removeEventListener("abort", onAbort);
-    cleanupError = await cleanupCodexRun({ artifactsDirectory, network, scratch, env: input.env, promoteAuth });
+    cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth });
   }
+  const { exitCode, timedOut, interrupted } = exit;
   const [{ raw, invalidLine }, stderr] = await Promise.all([stdout, stderrPromise]);
   const detail = [stderr.trim(), ...errors].filter(Boolean).join("\n");
 

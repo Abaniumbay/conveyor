@@ -11,10 +11,12 @@ import { mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
-import { assertContainerStarted, spawnContainerClient } from "../../isolation/agent-container";
+import { localBackend } from "../../execution/local";
+import { superviseProcess, type SupervisedExit } from "../../execution/supervise";
+import type { PreparedExecution } from "../../execution/types";
+import { assertContainerStarted } from "../../isolation/agent-container";
 import { prepareAgentEnvironment } from "../../isolation/environment";
-import type { RunNetwork } from "../../isolation/run-network";
-import { CLAUDE_CREDENTIAL_FILE, claudeCommandUnset, claudeCredentials, claudeLaunch } from "./launch";
+import { CLAUDE_CREDENTIAL_FILE, claudeCommandUnset, claudeCredentials, claudeJob } from "./launch";
 import type { AgentFilesystemOptions } from "../../isolation/sandbox";
 import { acquireScratch, assertNoHostTmpWritableRoots } from "../../isolation/scratch";
 import { log } from "../../log/logger";
@@ -258,7 +260,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
   const startedAt = performance.now();
   let privateHome: string | undefined;
   let privateHomeClearAttempted = false;
-  let network: RunNetwork | null = null;
+  let prepared: PreparedExecution | null = null;
   const clearPrivateHome = async (): Promise<string | undefined> => {
     if (!privateHome || privateHomeClearAttempted) return undefined;
     privateHomeClearAttempted = true;
@@ -312,7 +314,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
     };
     // Fails closed: without the namespace, its proxies and the relay Claude Code is never started.
-    const launch = await claudeLaunch({
+    prepared = await (input.execution ?? localBackend).agent(claudeJob({
       command: input.command,
       environment: resolvedEnvironment,
       artifactsDirectory,
@@ -321,18 +323,10 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       filesystem: filesystemOptions,
       buildArguments: () => claudeArguments(input, schema, containerConfig?.mcpConfiguration),
       container: input.container,
-    });
-    network = launch.network;
+    }));
     // Interrupted while the network was being set up: the harness never starts.
     if (input.signal?.aborted) throw new ClaudeCodeRunnerError("Claude Code was interrupted before it started", "interrupted", null, "");
-    const argv = launch.argv;
-    const spawnEnvironment = launch.env;
-    const child = spawnContainerClient(input.container, () => Bun.spawn(argv, { cwd: workspace, env: spawnEnvironment, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
-    // Release the per-run network whenever the process ends, even if later setup throws.
-    // A failed removal of the container is reported where the run awaits it below.
-    void child.exited.finally(() => network?.close()).catch(() => undefined);
-    child.stdin.write(input.prompt);
-    child.stdin.end();
+    const child = prepared.start(input.prompt);
 
     let sessionId: string | null = null;
     let result: ClaudeEvent | null = null;
@@ -346,39 +340,24 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     });
     const stderrPromise = new Response(child.stderr).text();
 
-    let timedOut = false;
-    let interrupted = false;
-    let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
-    const stop = (): void => {
-      if (child.exitCode !== null) return;
-      child.kill("SIGTERM");
-      forceKillTimer = setTimeout(() => child.exitCode === null && child.kill("SIGKILL"), input.interruptGraceMs ?? 10_000);
-    };
-    const timeoutTimer = input.timeoutMs ? setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs) : undefined;
-    const onAbort = (): void => { interrupted = true; stop(); };
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    if (input.signal?.aborted) onAbort();
-
-    let exitCode: number;
+    let exit: SupervisedExit;
     try {
-      exitCode = await child.exited;
+      exit = await superviseProcess(child, input);
     } finally {
-      if (timeoutTimer) clearTimeout(timeoutTimer);
-      if (forceKillTimer) clearTimeout(forceKillTimer);
-      input.signal?.removeEventListener("abort", onAbort);
       try {
-        await network?.close();
+        await prepared.close();
       } finally {
         await scratch.cleanup();
       }
     }
+    const { exitCode, timedOut, interrupted } = exit;
     const [{ raw, invalidLine }, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
     const final = result as ClaudeEvent | null;
     const detail = [stderr.trim(), final?.is_error ? final.result ?? "" : ""].filter(Boolean).join("\n");
 
     // A container that could not start is an infrastructure error, not a harness that ran and failed.
-    assertContainerStarted(network?.container, { exitCode, timedOut, interrupted, output: raw.trim(), stderr }, (error) => error);
+    assertContainerStarted(prepared.container, { exitCode, timedOut, interrupted, output: raw.trim(), stderr }, (error) => error);
     if (timedOut) throw new ClaudeCodeRunnerError(`Claude Code timed out after ${input.timeoutMs}ms${detail ? `: ${detail}` : ""}`, "timeout", exitCode, stderr);
     if (interrupted) throw new ClaudeCodeRunnerError(`Claude Code was interrupted${detail ? `: ${detail}` : ""}`, "interrupted", exitCode, stderr);
     if (sandboxError) throw new ClaudeCodeRunnerError(`Claude Code sandbox could not start commands: ${sandboxError}`, "sandbox", exitCode, stderr);
@@ -422,7 +401,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     };
   } catch (error) {
     // A failed removal of the container was already thrown; it must not hide the error that ended the run.
-    await network?.close().catch(() => undefined);
+    await prepared?.close().catch(() => undefined);
     await scratch.cleanup();
     const cleanupError = await clearPrivateHome();
     throw withCleanupError(error, cleanupError);

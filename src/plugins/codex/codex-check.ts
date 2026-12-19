@@ -5,10 +5,12 @@ import { existsSync } from "node:fs";
 import { z } from "zod";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
+import { localBackend } from "../../execution/local";
+import { superviseProcess, type SupervisedExit } from "../../execution/supervise";
+import type { ExecutionProcess, PreparedExecution } from "../../execution/types";
 import { prepareCodexRun, type CodexRoute } from "./routing";
 import { acquireScratch, assertNoHostTmpWritableRoots } from "../../isolation/scratch";
-import type { RunNetwork } from "../../isolation/run-network";
-import { codexLaunch } from "./launch";
+import { codexJob } from "./launch";
 import {
   CodexRunnerError,
   cleanupCodexRun,
@@ -179,17 +181,17 @@ export async function runCodexCheck(
     `codex-check-${randomUUID()}.json`,
   );
   const startedAt = performance.now();
-  let child: Bun.Subprocess<"pipe", "pipe", "pipe">;
-  let network: RunNetwork | null = null;
+  let child: ExecutionProcess;
+  let prepared: PreparedExecution | null = null;
   let schemaFile: string;
   let route: CodexRoute | undefined;
   let promoteAuth = true;
   try {
     schemaFile = await writeOutputSchema(artifactsDirectory, "check");
-    const prepared = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress: runInput.egress });
-    route = prepared.route;
-    promoteAuth = prepared.promoteAuth;
-    const environment = prepared.environment;
+    const codex = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress: runInput.egress });
+    route = codex.route;
+    promoteAuth = codex.promoteAuth;
+    const environment = codex.environment;
     environment.TMPDIR = scratch.path;
     const resolvedEnvironment = resolvePathEnvironment(environment);
     const run =
@@ -203,7 +205,9 @@ export async function runCodexCheck(
             ],
           }
         : runInput;
-    const launch = await codexLaunch({
+    prepared = await (input.execution ?? localBackend).agent(codexJob({
+      // The check ends its descendants too: one that holds the output pipes would keep it waiting.
+      stopDescendants: true,
       command: input.command,
       environment: resolvedEnvironment,
       artifactsDirectory,
@@ -223,13 +227,10 @@ export async function runCodexCheck(
         runtime: [input.mcp.command],
       },
       buildArguments: (extra) => buildArguments(run, outputFile, schemaFile, extra),
-    });
-    network = launch.network;
-    child = Bun.spawn(launch.argv, { cwd: workspace, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: true });
-    // Release the per-run network whenever the process ends, even if later setup throws.
-    void child.exited.finally(() => network?.close());
+    }));
+    child = prepared.start(input.prompt);
   } catch (error) {
-    const cleanupError = await cleanupCodexRun({ artifactsDirectory, network, scratch, env: input.env, promoteAuth });
+    const cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth });
     throw withCleanupError(new CodexRunnerError(
       `Could not start Codex: ${error instanceof Error ? error.message : String(error)}`,
       "process",
@@ -238,14 +239,6 @@ export async function runCodexCheck(
       { cause: error },
     ), cleanupError);
   }
-  try {
-    child.stdin.write(input.prompt);
-    child.stdin.end();
-  } catch (error) {
-    // A harness that exits without reading its prompt has already finished; only a closed pipe is ignored.
-    if ((error as NodeJS.ErrnoException)?.code !== "EPIPE") throw error;
-  }
-
   let sessionId: string | null = null;
   const usage = { ...EMPTY_USAGE };
   const messages: string[] = [];
@@ -263,46 +256,16 @@ export async function runCodexCheck(
   });
   const stderrPromise = new Response(child.stderr).text();
 
-  let timedOut = false;
-  let interrupted = input.signal?.aborted ?? false;
-  let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
-  // The child leads its own process group, so descendants that hold the output pipes are signalled too.
-  const signalTree = (signal: NodeJS.Signals): void => {
-    try {
-      process.kill(-child.pid, signal);
-    } catch {
-      // The group is already gone.
-    }
-  };
-  const stop = (): void => {
-    signalTree("SIGTERM");
-    forceKillTimer ??= setTimeout(() => signalTree("SIGKILL"), input.interruptGraceMs ?? 10_000);
-  };
-  const timeoutTimer = input.timeoutMs
-    ? setTimeout(() => {
-        timedOut = true;
-        stop();
-      }, input.timeoutMs)
-    : undefined;
-  const onAbort = (): void => {
-    interrupted = true;
-    stop();
-  };
-  input.signal?.addEventListener("abort", onAbort, { once: true });
-  if (interrupted) stop();
-
-  let exitCode: number;
+  let exit: SupervisedExit;
   let cleanupError: string | undefined;
   try {
-    exitCode = await child.exited;
+    exit = await superviseProcess(child, input);
     // Descendants may outlive the child and keep the pipes open; end them once a stop was requested.
-    if (timedOut || interrupted) signalTree("SIGKILL");
+    if (exit.timedOut || exit.interrupted) child.kill();
   } finally {
-    if (timeoutTimer) clearTimeout(timeoutTimer);
-    if (forceKillTimer) clearTimeout(forceKillTimer);
-    input.signal?.removeEventListener("abort", onAbort);
-    cleanupError = await cleanupCodexRun({ artifactsDirectory, network, scratch, env: input.env, promoteAuth });
+    cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth });
   }
+  const { exitCode, timedOut, interrupted } = exit;
   const [{ raw, invalidLine }, stderr] = await Promise.all([
     stdoutPromise,
     stderrPromise,

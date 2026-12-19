@@ -12,16 +12,17 @@ export interface Violation {
   rule: BoundaryRule;
   /** Repository-relative path of the module that crosses the boundary. */
   file: string;
-  /** What it reaches: a repository-relative module path, `bun:sqlite` or `.sqlite()`. */
+  /** What it reaches: a repository-relative module path, `bun:sqlite`, `.sqlite()` or the call that starts a process. */
   target: string;
 }
 
-export type BoundaryRule = "implementation-import" | "plugin-import" | "sqlite-access";
+export type BoundaryRule = "implementation-import" | "plugin-import" | "sqlite-access" | "process-start";
 
 export const RULES: Record<BoundaryRule, string> = {
   "implementation-import": "Only the composition root and the implementation itself may import a provider or harness implementation; everything else goes through a port (src/codehost/types.ts, src/app/ci-provider.ts, src/harness/types.ts, src/source/types.ts, src/core/plugins.ts).",
   "plugin-import": "A plugin may not import another plugin; shared provider code lives in that provider's own folder.",
   "sqlite-access": "Only src/db may use SQLite directly; everything else goes through a store method.",
+  "process-start": "A task, a runner or a harness plugin may not start a process: a script step or an agent run is a job of the execution backend (src/execution/types.ts).",
 };
 
 /** Provider and harness implementations (every plugin is one): reached only through ports. */
@@ -31,6 +32,9 @@ const IMPLEMENTATIONS = [
 
 /** The composition root builds implementations and hands their ports to the core. */
 const COMPOSITION_ROOTS = new Set(["src/cli/commands/serve.ts", "src/cli/plugins.ts", "src/plugins/index.ts"]);
+
+/** Modules whose work runs as a job of the execution backend: tasks, runners and the harness plugins. */
+const STARTS_JOBS = /^src\/(?:tasks|runner|harness|plugins\/(?!github\/|dashboard\/)[^/]+)\//;
 
 const SOURCE = /\.(ts|tsx)$/;
 
@@ -82,6 +86,9 @@ export function violationsOf(file: string, source: string, files: ReadonlySet<st
   }
   if (!file.startsWith("src/db/") && /\.sqlite\(\)/.test(source)) {
     violations.push({ rule: "sqlite-access", file, target: ".sqlite()" });
+  }
+  if (STARTS_JOBS.test(file)) {
+    for (const [call] of source.matchAll(/\bBun\.spawn(?:Sync)?\b|\bnode:child_process\b/g)) violations.push({ rule: "process-start", file, target: call });
   }
   return dedupe(violations);
 }

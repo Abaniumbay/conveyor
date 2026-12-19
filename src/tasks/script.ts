@@ -5,8 +5,10 @@
 
 import { z } from "zod";
 
-import { RunnerProcessError, runProcess } from "../runner/json-process";
-import { resolveFilesystemPath } from "../core/paths";
+import { localBackend } from "../execution/local";
+import type { PreparedExecution } from "../execution/types";
+import { collectProcess, resolveProcessInput, RunnerProcessError } from "../runner/json-process";
+import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { accessSettingsShape } from "../config/access-settings";
 import { imageSettingsSchema } from "../config/image-settings";
 import { scriptRunVariables } from "../config/run-environment";
@@ -14,13 +16,13 @@ import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { log } from "../log/logger";
-import { startSandboxedScript } from "./script-sandbox";
+import { confinedScriptJob } from "./script-sandbox";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
 import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 
 /** What the script group uses: the stored item and workspace, the repository folder and the interrupt signal. */
-export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal"> {
+export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution"> {
   store: Pick<TaskStore, "getIssue" | "getActiveWorkspace">;
 }
 
@@ -158,33 +160,33 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         runId: instance.idempotencyKey, repositoryId: deps.repository.id, itemId: String(issue.id), stageId: instance.stage,
         step: config.settings?.environment,
       });
-      const common = {
-        cwd: workspace ?? repository.folder,
-        input,
-        interruptGraceMs: deps.config?.settings?.interruptGraceMs ?? 10_000,
-        ...(deps.signal ? { signal: deps.signal } : {}),
-      };
-      let sandboxed: Awaited<ReturnType<typeof startSandboxedScript>> | undefined;
-      if (config.sandbox !== false) {
+      const folder = workspace ?? repository.folder;
+      const execution = deps.execution ?? localBackend;
+      let prepared: PreparedExecution;
+      if (config.sandbox === false) {
+        prepared = await execution.script({
+          confinement: "host", command: scriptCommand(config.script, config.interpreter),
+          workingDirectory: resolveFilesystemPath(folder), environment: resolvePathEnvironment(variables),
+        });
+      } else {
         try {
-          sandboxed = await startSandboxedScript({
+          prepared = await execution.script(await confinedScriptJob({
             config: deps.config, repositoryId: deps.repository.id, repositoryFolder: repository.folder, workspace,
             stageId: instance.stage, instanceKey: `${instance.id}\0${instance.idempotencyKey}`,
             script: config.script, interpreter: config.interpreter, readableFiles: config.readableFiles, step: config.settings,
             env: variables, signal: deps.signal,
-          });
+          }));
         } catch (error) {
           // A setup failure is infrastructure: it never runs the script on the host and records no result.
           throw new InfrastructureError(`script.run ${phase}: cannot start ${config.script} in the sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         }
       }
+      const { container } = prepared;
       let failed = false;
       try {
-        return await runProcess({
-          ...common,
-          ...(sandboxed?.container ? { input: inContainer(input, workspace !== null), canonicalizeInput: false } : {}),
-          command: sandboxed ? sandboxed.argv : scriptCommand(config.script, config.interpreter),
-          env: sandboxed ? sandboxed.env : variables,
+        const request = container ? inContainer(input, workspace !== null) : resolveProcessInput(input);
+        return await collectProcess(prepared.start(JSON.stringify(request)), {
+          interruptGraceMs: deps.config?.settings?.interruptGraceMs ?? 10_000, signal: deps.signal,
         });
       } catch (error) {
         failed = true;
@@ -193,20 +195,20 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         }
         // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
         // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
-        if (sandboxed?.container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
-          throw new InfrastructureError(`script.run ${phase}: the ${sandboxed.container.engine} container for ${config.script} could not start (exit ${error.exitCode})${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
+        if (container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
+          throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start (exit ${error.exitCode})${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
         }
         if (error instanceof RunnerProcessError) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
         // The engine client could not even be spawned.
-        if (sandboxed?.container) throw new InfrastructureError(`script.run ${phase}: the ${sandboxed.container.engine} container for ${config.script} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        if (container) throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         throw error;
       } finally {
         try {
-          await sandboxed?.close();
+          await prepared.close();
         } catch (error) {
           // A container that may still run must not be reported as a finished step; an earlier failure keeps its own error.
-          if (sandboxed?.container && !failed) throw new InfrastructureError(`script.run ${phase}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-          if (sandboxed?.container) log.warn("Container cleanup failed after a failed script step", { script: config.script }, error);
+          if (container && !failed) throw new InfrastructureError(`script.run ${phase}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+          if (container) log.warn("Container cleanup failed after a failed script step", { script: config.script }, error);
         }
       }
     };

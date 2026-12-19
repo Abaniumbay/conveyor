@@ -1,10 +1,12 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { containerHarnessCommand, type AgentContainer } from "../../isolation/agent-container";
-import { startRunNetwork, withBridgeSockets, type AgentNetworkPolicy, type EgressInput, type RunNetwork } from "../../isolation/run-network";
+import { prepareAgentLaunch } from "../../execution/local";
+import type { AgentJob } from "../../execution/types";
+import type { AgentContainer } from "../../isolation/agent-container";
+import type { EgressInput, RunNetwork } from "../../isolation/run-network";
+import { PROXY_VARIABLES, type AgentFilesystemOptions } from "../../isolation/sandbox";
 import type { CodexRoute } from "./routing";
-import { agentFilesystemCommand, agentLaunchCommand, privateTmpCommand, PROXY_VARIABLES, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
 
 /** Hosts Codex itself needs for its model backend and authentication. */
 export const CODEX_CONTROL_PLANE_HOSTS: readonly string[] = ["chatgpt.com", "api.openai.com", "auth.openai.com"];
@@ -52,11 +54,7 @@ export function shellPolicyArguments(dataEnv: Record<string, string>, programVar
   ];
 }
 
-/**
- * The argv/env to spawn Codex with its confined filesystem. Egress additionally wraps the command
- * in the network sandbox, and its `network` must be closed when the run ends.
- */
-export async function codexLaunch(options: {
+export interface CodexLaunchOptions {
   command: string;
   environment: Record<string, string>;
   artifactsDirectory: string;
@@ -72,55 +70,45 @@ export async function codexLaunch(options: {
   buildArguments: (extra: string[]) => string[];
   /** Set: Codex starts in this container, never in Bubblewrap; the run always has a network. */
   container?: AgentContainer | undefined;
-}): Promise<{ argv: string[]; env: Record<string, string>; network: RunNetwork | null }> {
-  const confined: AgentFilesystemOptions = { ...options.filesystem, releaseManifest: CODEX_RELEASE_MANIFEST };
+  /** Whether stopping the run also signals what Codex started. */
+  stopDescendants?: boolean;
+}
+
+/** The job of a Codex run: its confined filesystem and, with egress, its network and credential relay. */
+export function codexJob(options: CodexLaunchOptions): AgentJob {
+  const filesystem: AgentFilesystemOptions = { ...options.filesystem, releaseManifest: CODEX_RELEASE_MANIFEST };
+  const directory = path.join(options.artifactsDirectory, "net");
+  const programVariables = options.programVariables ?? [];
   // A container's network is the run network's holder: without a policy it only has empty allowlists.
   const requested = options.egress ?? (options.container ? { httpsHosts: [] } : undefined);
+  const base = { filesystem, directory, stopDescendants: options.stopDescendants };
   if (!requested) {
-    const exclusion = shellExclusionArguments(["CODEX_HOME", ...(options.programVariables ?? [])]);
-    const plain = { argv: [options.command, ...options.buildArguments(exclusion)], env: options.environment };
-    const launch = options.privateTmp ? privateTmpCommand(plain) : agentFilesystemCommand(confined, plain.argv);
-    if (!options.privateTmp) verifyAgentWrapper(launch, agentLaunchCommand(confined));
-    return { argv: launch.argv, env: launch.env, network: null };
+    const exclusion = shellExclusionArguments(["CODEX_HOME", ...programVariables]);
+    return {
+      ...base,
+      privateTmpOnly: options.privateTmp,
+      launch: ({ command }) => ({ argv: [command, ...options.buildArguments(exclusion)], environment: options.environment }),
+    };
   }
   const route = options.route?.routed ? options.route : undefined;
   const { relay: _callerRelay, ...egress } = requested;
-  const policy: AgentNetworkPolicy = {
-    ...egress,
-    controlPlaneHosts: requested.controlPlaneHosts ?? CODEX_CONTROL_PLANE_HOSTS,
-    ...(route ? { relay: route.policy } : {}),
+  return {
+    ...base,
+    network: { ...egress, controlPlaneHosts: requested.controlPlaneHosts ?? CODEX_CONTROL_PLANE_HOSTS, ...(route ? { relay: route.policy } : {}) },
+    container: options.container,
+    async launch({ command, commandEnvironment, relay }) {
+      if (!route || !relay) {
+        return { argv: [command, ...options.buildArguments(shellPolicyArguments(commandEnvironment, programVariables))], environment: options.environment };
+      }
+      const environment = { ...options.environment, ...Object.fromEntries(route.placeholderVariables.map((name) => [name, relay.placeholder])) };
+      if (route.sandboxRecord) await writeFile(path.join(environment.CODEX_HOME!, "auth.json"), route.sandboxRecord(relay.placeholder), { mode: 0o600 });
+      const hidden = [...programVariables, ...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"];
+      return { argv: [command, ...options.buildArguments([...shellPolicyArguments(commandEnvironment, hidden), ...relayProviderArguments(relay.url)])], environment };
+    },
   };
-  const network = await startRunNetwork({ directory: path.join(options.artifactsDirectory, "net"), policy, container: options.container, filesystem: confined });
-  const filesystem = withBridgeSockets(confined, policy);
-  let command: string;
-  try {
-    command = options.container ? containerHarnessCommand(confined) : agentLaunchCommand(confined);
-  } catch (error) {
-    await network.close().catch(() => undefined);
-    throw error;
-  }
-  let environment = options.environment;
-  let routing: string[] = [];
-  let hidden: readonly string[] = options.programVariables ?? [];
-  try {
-    if (route && network.relay) {
-      const { url, placeholder } = network.relay;
-      environment = { ...environment, ...Object.fromEntries(route.placeholderVariables.map((name) => [name, placeholder])) };
-      if (route.sandboxRecord) await writeFile(path.join(environment.CODEX_HOME!, "auth.json"), route.sandboxRecord(placeholder), { mode: 0o600 });
-      routing = relayProviderArguments(url);
-      hidden = [...hidden, ...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"];
-    }
-  } catch (error) {
-    await network.close().catch(() => undefined);
-    throw error;
-  }
-  try {
-    // Planning the mounts and writing the environment can fail (a harness in protected state): the network is closed then too.
-    const sandboxed = network.wrap(environment, (dataEnv) => [command, ...options.buildArguments([...shellPolicyArguments(dataEnv, hidden), ...routing])], filesystem);
-    if (!options.container) verifyAgentWrapper(sandboxed, command);
-    return { argv: sandboxed.argv, env: sandboxed.env, network };
-  } catch (error) {
-    await network.close().catch(() => undefined);
-    throw error;
-  }
+}
+
+/** The local launch of a Codex run, not started; its `network` must be closed when the run ends. */
+export async function codexLaunch(options: CodexLaunchOptions): Promise<{ argv: string[]; env: Record<string, string>; network: RunNetwork | null }> {
+  return prepareAgentLaunch(codexJob(options));
 }

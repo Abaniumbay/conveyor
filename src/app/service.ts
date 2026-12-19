@@ -11,6 +11,8 @@ import type { SchedulerCandidate } from "../core/scheduler";
 import { applyClosedItemOffboarding, applyStageTransition } from "../core/transition";
 import { ContextSizeError } from "../db/journal";
 import { ConveyorStore, type StoredIssue } from "../db/store";
+import { localBackend } from "../execution/local";
+import type { ExecutionBackend } from "../execution/types";
 import type { Harness, SteeringRunInput, SteeringRunResult } from "../harness/types";
 import { DEFAULT_CI_TYPE, pluginContext, PluginRegistry, type WebhookReceipt } from "../core/plugins";
 import type { ItemSourceClient } from "../source/client";
@@ -113,6 +115,8 @@ interface ServiceImplementations {
   codeHosts?: CodeHostRegistry;
   /** Agent harnesses by runner type; by default the registered harness plugins. */
   harnesses?: Record<string, Harness>;
+  /** Where native stages start their script steps and agent runs; by default this host. */
+  execution?: ExecutionBackend;
   /** How long a stop-summary run may take; ten minutes by default. */
   stopSummaryTimeoutMs?: number;
   /** Counts the item source's requests to its provider; a fresh meter when it has none. */
@@ -206,6 +210,7 @@ export class ConveyorService {
   readonly #waitDispatcher: WaitDispatcher;
   readonly #waitListener: WaitEventListener | null;
   readonly #harnesses: Record<string, Harness>;
+  readonly #execution: ExecutionBackend;
   readonly #plugins: PluginRegistry;
   readonly #manualGateApprovals: ManualGateApprovals;
   /** Onboarding, the startup pass, reconciles, syncs, created and delivered items. */
@@ -335,6 +340,7 @@ export class ConveyorService {
     this.#sinks = sinks.map((sink) => new SinkRunner(store.events(), sink));
     this.workspaceManager = new WorkspaceManager(config.settings.workspaces);
     this.#harnesses = implementations.harnesses ?? this.#plugins.harnesses();
+    this.#execution = implementations.execution ?? localBackend;
     this.#manualGateApprovals = store.manualGates();
     this.#sync = new RepositorySync({
       config,
@@ -1156,6 +1162,7 @@ export class ConveyorService {
       workspaces: this.workspaceManager,
       mcp: this.mcpFactory(),
       harnesses: this.#harnesses,
+      execution: this.#execution,
       delivery: () => this.loadDeliveryState(issueId, repository.address),
       forgetChange: () => this.forgetChange(issueId, repository.address),
       codeHost: this.executionCodeHost(issueId, this.codeHostFor(repository.id)),

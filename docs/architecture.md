@@ -74,6 +74,7 @@ flowchart LR
 | Scoped MCP server | Serves the registry's `tool` tasks to each live run under an exact grant, through one dispatcher that re-checks the grant and preconditions. Grants expire with the run; they are created, and their tool calls dispatched, in `src/app/mcp-grants.ts`. |
 | Steering and the Operator | Runs a person's steering request, the scheduled Operator check of stopped items and the read-only stop-summary run after each stop, each through a system-scoped MCP grant, and serves the Operator's board, item lookup, bounded history and the scheduled check's answers and outcomes (`src/app/steering.ts`). |
 | Agent isolation | Each run's environment exactly as configured (`settings.environment`), the empty-root filesystem sandbox and, per repository, a network namespace with allowlisting proxies (`src/isolation`). |
+| Execution backend | Starts the process of every script step and agent run, streams its output and stops it (`src/execution`). A job says what to run and what it may see by role; the local backend turns it into a Bubblewrap or container launch on the service's host. |
 | SQLite store | Persists source projections, stage state, events, transitions, runs and their logs, questions and conversations, costs, review findings, criterion approvals, advisory CI watches and idempotency records in WAL mode. |
 | Web control plane | Serves the authenticated dashboard application (a Preact application that runs in the browser), its JSON endpoints for issue conversations, stage history, technical logs, views and steering runs, health endpoints, and the live SSE stream. The dashboard is a presentation plugin (`src/plugins/dashboard`): it builds its view models from `DashboardSources` (`src/app/dashboard-sources.ts`: the store reads it makes, the configuration and the service's live state), never from the service or the whole store, and serves them to the routes. The other routes (accounts, push, commands, the webhook, the agents' MCP endpoint, reports) take `WebSources` (`src/app/web-sources.ts`). Its live model (`src/plugins/dashboard/feed.ts`, `src/web/model.ts`) follows the event bus, is rebuilt once per burst of changes and is sent as a snapshot plus field-level patches (`/api/v1/snapshot`, `/api/v1/stream`), so the work per change does not grow with the number of open dashboards. |
 | Control interface and releases | Serves the CLI over a private Unix socket with the same operations as the dashboard; drains, backs up, switches the installed release and restarts under systemd for upgrades and rollbacks (`src/control`). The socket, the release coordinator and the operator MCP read only `ControlSources` (`src/app/control-sources.ts`: the store reads they make, the configuration, the service's live state and the command bus), never the service or the whole store; every change they make is a command. |
@@ -96,6 +97,7 @@ the rule new code follows; the current state is tracked by the boundary test.
 | Code host | `CodeHost` (`src/codehost/types.ts`) | GitHub pull requests |
 | CI | `CiProvider` (`src/app/ci-provider.ts`) | GitHub Actions |
 | Agent harness | `Harness` and its `HarnessProfile` (`src/harness/types.ts`); legacy checks and the Operator are optional harness runs | Codex (also legacy stages, checks and the Operator), Claude Code, pi (agent runs only) |
+| Execution | `ExecutionBackend` (`src/execution/types.ts`): an `AgentJob` or `ScriptJob` in, a process to stream, await and stop out | The local backend (`src/execution/local.ts`) |
 | Presentation | `DashboardSources` (`src/app/dashboard-sources.ts`) in, `DashboardReads` (`src/web/server.ts`) out; the other web routes take `WebSources` (`src/app/web-sources.ts`) and the control socket, release coordinator and operator MCP take `ControlSources` (`src/app/control-sources.ts`), all assembled by the composition root (`src/cli/commands/serve.ts`) | The web dashboard |
 | Storage | Per-domain store ports (`src/db/ports.ts`): items, journal, evidence, events, run logs, conversations, provider cache, webhook deliveries, accounts, reports; `ConveyorStore` implements them all | SQLite |
 
@@ -128,7 +130,10 @@ the rule new code follows; the current state is tracked by the boundary test.
   agent directory in `src/plugins/pi/agent-directory.ts`) and launch (Codex's shell policy arguments
   in `src/plugins/codex/launch.ts`, Claude Code's shell prefix in `src/plugins/claude-code/launch.ts`,
   pi's package, interpreter, official-installer release and shell prefix in `src/plugins/pi/launch.ts`), built from the harness-neutral sandbox, run network and
-  run environment in `src/isolation/`. A run gets exactly the variables its configuration levels
+  run environment in `src/isolation/`. A plugin describes its launch as an `AgentJob` and never
+  starts a process itself: the execution backend sets up the confinement and network, gives the job
+  the harness's path, the proxy variables and the credential relay to write its command line from,
+  and starts it. A run gets exactly the variables its configuration levels
   list (`settings.environment` of the root, repository, stage, harness entry and agent, resolved in
   `src/isolation/run-environment.ts`); the harness entry's reach the harness program only, and the
   harness removes them before each command it runs (`HarnessRunInput.programVariables`).
@@ -141,7 +146,8 @@ the rule new code follows; the current state is tracked by the boundary test.
   delivered item if it is newer than its copy, and otherwise reads only the items an event names.
 - **Enforcement:** `tests/scripts/architecture-boundaries.test.ts` fails when code outside an
   implementation or the composition root imports a provider or harness implementation, when a
-  plugin imports another plugin, or when code outside `src/db` uses SQLite. Existing violations are
+  plugin imports another plugin, when code outside `src/db` uses SQLite,
+  or when a task, a runner or a harness plugin starts a process itself. Existing violations are
   listed in `scripts/architecture-allowlist.json`, which may only shrink.
 
 ## Issue and pipeline model
