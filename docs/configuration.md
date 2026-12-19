@@ -432,6 +432,14 @@ only opt-out. `sandbox` accepts only a boolean. `conveyor config check` lists ea
 script step that runs on the host by repository, stage and step as explicit host execution
 (`sandbox: false`); `--json` adds the same list as `scriptSteps`. Sandboxed steps are not listed.
 Legacy script stages and check scripts are not affected: they keep running on the host.
+`conveyor config check` also checks, without launching it, that each effective sandboxed step can be
+set up, and reports each step that cannot by repository, stage and step with the reason, for example
+a script under a protected service location or an interpreter that is not installed. No item or
+workspace exists at check time, so the repository folder stands in for the working folder and the
+working-folder checks are skipped. `--json` lists the failing steps as `sandboxSetupErrors`
+(`repository`, `stage`, `step`, `reason`) and sets `valid` to `false`. Any such error makes the exit
+code 3 in text and JSON mode. Steps with `sandbox: false` and the packaged placeholder scripts are
+not checked.
 
 ```yaml
 - { id: deployScript, task: script.run, with: { script: ./stages/deploy.ts, recovery: replay-safe, sandbox: false } }

@@ -25,3 +25,19 @@ describe("docs/configuration.md MCP servers", () => {
     expect(text).toContain("The same levels take `settings.mcpServers` (root, repository, stage, harness entry and agent");
   });
 });
+
+describe("docs/configuration.md sandboxed script setup check", () => {
+  test("AC-3.3: the config check paragraph documents sandboxSetupErrors, the folder stand-in and exit 3", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const start = text.indexOf("conveyor config check` lists each effective native");
+    const end = text.indexOf("**Upgrading.**", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const paragraph = text.slice(start, end);
+    expect(paragraph).toContain("`sandboxSetupErrors`");
+    expect(paragraph).toMatch(/by repository, stage and step/);
+    expect(paragraph).toMatch(/repository folder stands in for the working folder/);
+    expect(paragraph).toMatch(/working-folder checks are skipped/);
+    expect(paragraph).toMatch(/exit\s+code 3/);
+  });
+});

@@ -11,6 +11,8 @@ import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
 import { resolveRunAccess } from "../../config/run-access";
 import { comparePlans } from "../../tasks/compare-plans";
 import type { TaskRegistry } from "../../tasks/contract";
+import { checkSandboxedScriptSetup } from "../../tasks/script-sandbox";
+import { resolveFilesystemPath } from "../../core/paths";
 import { renderPlan } from "../../tasks/plan";
 import { CliError, EXIT } from "../args";
 import { loadCommandConfig, positional, printJson, stringOption, type Command } from "../command";
@@ -77,18 +79,60 @@ export interface ScriptStepReport {
   hostExecution: "explicit";
 }
 
+type PlanAction = ConveyorConfig["plans"][number]["stages"][number]["actions"][number];
+
+/** The effective native `script.run` steps: those of non-skipped, non-legacy stages. */
+function effectiveScriptActions(config: ConveyorConfig): Array<{ repository: string; stage: string; action: PlanAction }> {
+  return config.plans.flatMap((plan) =>
+    plan.stages
+      .filter((stage) => !stage.skipped && !stage.legacy)
+      .flatMap((stage) =>
+        stage.actions
+          .filter((action) => action.task === "script.run")
+          .map((action) => ({ repository: plan.repositoryId, stage: stage.id, action })),
+      ),
+  );
+}
+
 /** The effective native `script.run` steps that run on the host (`sandbox: false`); default steps are sandboxed and not listed. Skipped and legacy stages carry none. */
 function scriptSteps(config: ConveyorConfig): ScriptStepReport[] {
-  return config.plans
-    .flatMap((plan) =>
-      plan.stages
-        .filter((stage) => !stage.skipped && !stage.legacy)
-        .flatMap((stage) =>
-          stage.actions
-            .filter((action) => action.task === "script.run" && action.with.sandbox === false)
-            .map((action) => ({ repository: plan.repositoryId, stage: stage.id, step: action.id, hostExecution: "explicit" as const })),
-        ),
-    );
+  return effectiveScriptActions(config)
+    .filter(({ action }) => action.with.sandbox === false)
+    .map(({ repository, stage, action }) => ({ repository, stage, step: action.id, hostExecution: "explicit" as const }));
+}
+
+export interface SandboxSetupError {
+  repository: string;
+  stage: string;
+  step: string;
+  reason: string;
+}
+
+/**
+ * The sandboxed steps whose setup the launch would reject. No item or workspace exists at check time, so the
+ * repository folder stands in for the working folder and the working-folder checks are skipped.
+ */
+function sandboxSetupErrors(config: ConveyorConfig): SandboxSetupError[] {
+  // The packaged stages name placeholder deploy and verify scripts under the materialised defaults; a repository replaces them, so they are not checked.
+  const packaged = resolveFilesystemPath(path.join(path.dirname(config.settings.database), "builtin"));
+  return effectiveScriptActions(config)
+    .filter(({ action }) => action.with.sandbox !== false)
+    .flatMap(({ repository, stage, action }) => {
+      const folder = config.repositories[repository]?.folder;
+      if (folder === undefined) return [];
+      const script = resolveFilesystemPath(path.resolve(folder, action.with.script as string));
+      if (script === packaged || script.startsWith(`${packaged}/`)) return [];
+      const settings = action.with.settings as { environment?: Record<string, string | null> } | undefined;
+      const failure = checkSandboxedScriptSetup({
+        config, repositoryId: repository, repositoryFolder: folder, workspace: null, stageId: stage,
+        script: action.with.script as string,
+        interpreter: action.with.interpreter as string[] | undefined,
+        readableFiles: action.with.readableFiles as string[] | undefined,
+        step: settings as never,
+        skipWorkingFolderChecks: true,
+      });
+      return failure ? [{ repository, stage, step: action.id, reason: failure.message }] : [];
+    });
 }
 
 function scriptStepLines(steps: ScriptStepReport[], repositoryId: string): string[] {
@@ -138,11 +182,17 @@ export const configCheck: Command = {
   summary: "validate the configuration and print each repository's compiled plan",
   async run(context) {
     const config = await loadCommandConfig(context);
+    const errors = sandboxSetupErrors(config);
     if (context.json) {
-      printJson(context, { valid: true, hash: config.hash, mode: config.mode, warnings: config.warnings ?? [], plans: config.plans, scriptSteps: scriptSteps(config) });
-      return;
+      printJson(context, { valid: errors.length === 0, hash: config.hash, mode: config.mode, warnings: config.warnings ?? [], plans: config.plans, scriptSteps: scriptSteps(config), sandboxSetupErrors: errors });
+      return errors.length === 0 ? EXIT.ok : EXIT.config;
     }
-    context.out(checkReport(config));
+    if (errors.length === 0) {
+      context.out(checkReport(config));
+      return EXIT.ok;
+    }
+    context.err(errors.map((error) => `Error: repository ${error.repository}, stage ${error.stage}, step ${error.step}: ${error.reason}`).join("\n"));
+    return EXIT.config;
   },
 };
 
