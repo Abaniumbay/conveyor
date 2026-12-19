@@ -81,7 +81,7 @@ export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unkno
     await chmod(path.join(bin, engine), 0o755);
   }
   const original = process.env.PATH ?? "";
-  for (const tool of ["sh", "grep", "cat", "rm", "mkdir", "sleep", "env", "bash"]) {
+  for (const tool of ["sh", "grep", "cat", "rm", "mkdir", "sleep", "env", "bash", "git", "touch", "bun"]) {
     const found = Bun.which(tool, { PATH: original });
     if (found) await symlink(found, path.join(bin, tool));
   }

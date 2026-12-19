@@ -1,0 +1,220 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import type { ConveyorConfig } from "../../src/config/load";
+import { resolveFilesystemPath } from "../../src/core/paths";
+import { ConveyorStore } from "../../src/db/store";
+import type { Harness } from "../../src/harness/types";
+import { ContainerSetupError } from "../../src/isolation/agent-container";
+import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
+import { runClaudeCode } from "../../src/plugins/claude-code/claude-code";
+import { createTaskRegistry } from "../../src/tasks/catalogue";
+import { InfrastructureError, runTask } from "../../src/tasks/contract";
+import type { TaskContext } from "../../src/tasks/context";
+import type { TaskDeps } from "../../src/tasks/deps";
+import { fakeEngines, HOST, IMAGE, mountsOf, valueOf } from "../support/fake-container-engine";
+import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+
+setDefaultTimeout(30_000);
+const registry = createTaskRegistry();
+const cleanups: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+const image = (reference: string, extra: Record<string, unknown> = {}) => ({ reference, ...extra });
+interface Levels {
+  root?: Record<string, unknown>;
+  repo?: Record<string, unknown>;
+  other?: Record<string, unknown>;
+  /** `settings` of the stage the agent runs in, and of the one it does not run in. */
+  stage?: Record<string, unknown>;
+  elsewhere?: Record<string, unknown>;
+  mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
+  runtime?: boolean;
+}
+
+async function world(levels: Levels = {}) {
+  const fake = await fakeEngines(cleanups);
+  const base = await shortTemporaryDirectory("cv-agk-", { visibleInSandbox: true, socketPath: "artifacts/run-0000000000000000/net/relay.sock" });
+  cleanups.push(() => rm(base, { recursive: true, force: true }));
+  const dir = (name: string) => path.join(base, name);
+  await Promise.all(["db", "ws", "tools", "artifacts", "root"].map((name) => mkdir(dir(name), { recursive: true })));
+  const claude = dir("tools/claude");
+  const mcp = dir("tools/conveyor");
+  for (const file of [claude, mcp]) { await writeFile(file, `#!/bin/sh\ntouch "${base}/ran-on-host"\n`); await chmod(file, 0o755); }
+  const store = await ConveyorStore.open(dir("db/db.sqlite"));
+  cleanups.push(() => store.close?.());
+  store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "o/r", folder: "/f", configHash: "h" });
+  store.upsertIssue({ id: "i1", repositoryId: "repo", sourceNumber: 7, sourceUrl: "https://x/7", title: "Fix it", body: "Body", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+  const enrollment = store.activateEnrollment("i1");
+  store.recordWorkspace({ id: "w1", enrollmentId: enrollment.id, path: dir("ws"), branch: "conveyor/7", status: "active" });
+  const instructions = dir("root/kaveh.md");
+  await writeFile(instructions, "You are Kaveh.");
+  const config = {
+    hash: "cfg",
+    root: dir("root"),
+    settings: {
+      database: dir("state/db.sqlite"), logs: dir("state/logs"), workspaces: dir("state/workspaces"), artifacts: dir("artifacts"),
+      interruptGraceMs: 200, agentRunTokenWarning: 15_000_000,
+      ...(levels.runtime === false ? {} : { containerRuntime: { engine: "docker" } }),
+      ...levels.root,
+      ...(levels.mcpServers ? { mcpServers: levels.mcpServers } : {}),
+    },
+    repositories: {
+      repo: { folder: dir("repo-folder"), pipeline: "repo", ...(levels.repo ? { settings: levels.repo } : {}) },
+      other: { folder: dir("other-folder"), pipeline: "other", ...(levels.other ? { settings: levels.other } : {}) },
+    },
+    pipelines: {
+      repo: { stages: [{ id: "implementation", actions: [], settings: levels.stage ?? {} }, { id: "review", actions: [], settings: levels.elsewhere ?? {} }] },
+      other: { stages: [{ id: "implementation", actions: [], settings: {} }] },
+    },
+    web: { listen: "127.0.0.1:4310" },
+    agents: {
+      kaveh: { runner: "claude", instructions, tasks: [], name: "Kaveh", title: "Implementer", workspaceAccess: "write" },
+      shirin: { runner: "claude", instructions, tasks: [], name: "Shirin", title: "Reviewer", workspaceAccess: "write" },
+    },
+    runners: { claude: { type: "claude-code", command: claude, sandbox: "workspace-write", automaticApprovals: true } },
+  } as unknown as ConveyorConfig;
+  let started = 0;
+  const harness: Harness = {
+    id: "claude-code",
+    capabilities: { sessionResume: false },
+    profile: claudeCodeProfile,
+    run: (input) => { started += 1; return runClaudeCode({ ...input, env: { ...input.env, CLAUDE_CONFIG_DIR: dir("claude-config") } }); },
+  };
+  await mkdir(dir("claude-config"), { recursive: true });
+  const deps = {
+    store, config, items: {} as never, git: {} as never,
+    workspaces: { create: async () => ({ path: dir("ws"), branch: "conveyor/7" }), restore: async () => undefined, ensureScratch: async (workspacePath: string) => { await mkdir(`${workspacePath}.tmp`, { recursive: true }); }, remove: async () => undefined },
+    repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
+    issueId: "i1", sourceGuidance: "GUIDE", signal: new AbortController().signal,
+    harnesses: { "claude-code": harness },
+    delivery: async () => ({ pullRequest: null, checks: [] }),
+    mcp: { create: async () => ({ configuration: { command: mcp, args: ["__mcp"] }, close: () => undefined }) },
+  } as unknown as TaskDeps;
+  const context = { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement" } } as unknown as Partial<TaskContext>;
+  const run = (settings: { stage?: string; agents?: string[] } = {}, repository = "repo") =>
+    runTask(registry.require("agent.run"), {
+      context, deps: { ...deps, repository: { ...deps.repository, id: repository } } as never, config: settings.agents ? { agents: settings.agents } : { agent: "kaveh" },
+      instance: { id: "implement", stage: settings.stage ?? "implementation", idempotencyKey: "key-1", resumed: false },
+    });
+  return { fake, base, dir, claude, mcp, store, config, run, started: () => started };
+}
+
+const rejection = async (promise: Promise<unknown>) => promise.then(() => undefined, (error: Error) => error);
+const imageOfRun = async (w: Awaited<ReturnType<typeof world>>) => {
+  const [argv] = await w.fake.runs();
+  return argv![argv!.indexOf("--env-file") + 2];
+};
+
+describe("an agent run takes its image from the most specific level", () => {
+  test("AC-1.2: the root, repository or native stage image, as a whole object", async () => {
+    const root = await world({ root: { image: image("example.com/a:1") } });
+    expect((await root.run()).status).toBe("pass");
+    expect(await imageOfRun(root)).toBe("example.com/a:1");
+
+    const repository = await world({ root: { image: image("example.com/a:1") }, repo: { image: image("example.com/b:1") } });
+    await repository.run();
+    expect(await imageOfRun(repository)).toBe("example.com/b:1");
+
+    const stage = await world({ root: { image: image("example.com/a:1") }, repo: { image: image("example.com/b:1") }, stage: { image: image("example.com/c:1", { pull: "always", platform: HOST }) } });
+    await stage.run();
+    expect(await imageOfRun(stage)).toBe("example.com/c:1");
+    // The stage's own pull policy applies: the image is pulled although B's policy would have found it present.
+    expect((await stage.fake.calls()).some((call) => / pull --platform \S+ example.com\/c:1$/.test(call))).toBe(true);
+
+    const only = await world({ stage: { image: image("example.com/c:1") } });
+    await only.run();
+    expect(await imageOfRun(only)).toBe("example.com/c:1");
+  });
+
+  test("AC-1.3: Bubblewrap is not invoked, not even by the probe of the configured MCP servers", async () => {
+    const w = await world({ root: { image: image(IMAGE) } });
+    const server = w.dir("tools/docs-mcp");
+    await writeFile(server, "#!/bin/sh\n");
+    await chmod(server, 0o755);
+    w.config.settings.mcpServers = { docs: { command: server, args: [], env: {} } } as never;
+    expect((await w.run()).status).toBe("pass");
+    expect(await w.fake.bwrap()).toBe("");
+    expect((await w.fake.runs())).toHaveLength(1);
+    expect(mountsOf((await w.fake.runs())[0]!).some((mount) => mount.target === resolveFilesystemPath(server) && mount.readOnly)).toBe(true);
+    expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
+  });
+
+  test("AC-2.2: an image at another repository or stage does not containerize the run", async () => {
+    const other = await world({ other: { image: image(IMAGE) } });
+    await rejection(other.run());
+    expect(await other.fake.bwrap()).not.toBe("");
+    expect(await other.fake.runs()).toHaveLength(0);
+    expect((await other.fake.calls()).some((call) => / run /.test(call))).toBe(false);
+
+    const elsewhere = await world({ elsewhere: { image: image(IMAGE) } });
+    await rejection(elsewhere.run());
+    expect(await elsewhere.fake.bwrap()).not.toBe("");
+    expect((await elsewhere.fake.calls()).some((call) => / run /.test(call))).toBe(false);
+  });
+
+  test("AC-4.4: an MCP server that cannot be made available fails as an infrastructure error before any container starts", async () => {
+    const missing = await world({ root: { image: image(IMAGE) }, mcpServers: { docs: { command: "/nonexistent/docs-mcp", args: [], env: {} } } });
+    const error = await rejection(missing.run());
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error!.message).toContain("docs");
+    expect(error!.message).toContain("does not exist");
+    expect(missing.fake.containers()).toEqual([]);
+    expect((await missing.fake.calls()).filter((call) => / run /.test(call))).toHaveLength(0);
+    expect(await missing.fake.bwrap()).toBe("");
+
+    const guarded = await world({ root: { image: image(IMAGE) } });
+    const inState = guarded.dir("artifacts/docs-mcp");
+    await writeFile(inState, "#!/bin/sh\n");
+    await chmod(inState, 0o755);
+    guarded.config.settings.mcpServers = { docs: { command: inState, args: [], env: {} } } as never;
+    const second = await rejection(guarded.run());
+    expect(second).toBeInstanceOf(InfrastructureError);
+    expect(second!.message).toContain("protected service location");
+    expect((await guarded.fake.calls()).filter((call) => / run /.test(call))).toHaveLength(0);
+  });
+
+  test("AC-6.1: a container that cannot start is an infrastructure error and no fallback agent runs", async () => {
+    const w = await world({ root: { image: image(IMAGE) } });
+    await w.fake.behave('echo "cannot start" >&2; status=125');
+    const error = await rejection(w.run({ agents: ["kaveh", "shirin"] }));
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error!.message).toContain("docker");
+    expect(error!.message).toContain("cannot start");
+    expect(w.started()).toBe(1);
+    expect(await w.fake.runs()).toHaveLength(1);
+    expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
+    expect(await w.fake.bwrap()).toBe("");
+  });
+
+  test("AC-6.2: the infrastructure error is what the executor retries, and the retried run starts a new container", async () => {
+    const w = await world({ root: { image: image(IMAGE) } });
+    await w.fake.flag("fail-run-once");
+    const first = await rejection(w.run());
+    expect(first).toBeInstanceOf(InfrastructureError);
+    expect(first).not.toBeInstanceOf(ContainerSetupError);
+    expect((await w.run()).status).toBe("pass");
+    expect(await w.fake.runs()).toHaveLength(2);
+    expect(await w.fake.bwrap()).toBe("");
+  });
+
+  test("AC-6.3: an image without a configured container runtime is an infrastructure error and nothing starts", async () => {
+    const w = await world({ root: { image: image(IMAGE) }, runtime: false });
+    const error = await rejection(w.run());
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error!.message).toContain("settings.containerRuntime");
+    expect((await w.fake.calls())).toEqual([]);
+    expect(await w.fake.bwrap()).toBe("");
+  });
+
+  test("AC-1.1: the run's container is the harness of an agent task, with the prompt on stdin", async () => {
+    const w = await world({ root: { image: image(IMAGE) } });
+    await w.run();
+    expect(await w.fake.stdin()).toContain("You are Kaveh.");
+    expect(valueOf((await w.fake.runs())[0]!, "--workdir")).toBe("/workspace");
+  });
+});
