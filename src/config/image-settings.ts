@@ -6,7 +6,7 @@ import { z } from "zod";
  */
 export const imageSettingsSchema = z
   .object({
-    reference: z.string().min(1),
+    reference: z.string(),
     pull: z.enum(["missing", "always"]).default("missing"),
     platform: z.enum(["linux/amd64", "linux/arm64"]).optional(),
   })
