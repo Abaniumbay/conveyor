@@ -318,6 +318,21 @@ describe("script filesystem: setup failures", () => {
     }
   });
 
+  test("Conveyor's own executable inside a protected location is mounted alone, read-only", async () => {
+    const f = await fixture();
+    // A standard install keeps the executable under ~/.local/share, which is protected.
+    const executable = real(process.execPath);
+    const folder = path.dirname(executable);
+    const protectedLocations = [...protectedFor(f), folder];
+    const plan = scriptFilesystemPlan(options(f, { protectedLocations }));
+    expect(hasMount(plan.mounts, "--ro-bind", executable)).toBe(true);
+    expect(hasMount(plan.mounts, "--bind", executable)).toBe(false);
+    expect(hasMount(plan.mounts, "--ro-bind", folder)).toBe(false);
+    for (const key of ["writable", "readable", "toolchain"] as const) {
+      expect(() => scriptFilesystemPlan(options(f, { protectedLocations, [key]: [folder] }))).toThrow(`protected service location ${folder}`);
+    }
+  });
+
   test("AC-13.1 a writable root that equals, contains or lies inside a protected location is refused", async () => {
     const f = await fixture();
     for (const [writable, clash] of [

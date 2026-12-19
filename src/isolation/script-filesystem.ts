@@ -173,7 +173,9 @@ function prepare(options: ScriptFilesystemOptions): { agent: AgentFilesystemOpti
     ...(options.runtime ? { runtime: options.runtime } : {}),
     script: {
       protectedLocations: [...locations, ...configuration],
-      trusted: [folder, artifacts, home, scratch, script, ...readableFiles, ...readable.filter((real) => !isDirectory(real))],
+      // Conveyor's own executable is mounted as one exact read-only file (it is the sandbox's network bridge), and a
+      // standard install keeps it under ~/.local/share, which is protected. The folder around it stays refused.
+      trusted: [folder, artifacts, home, scratch, script, resolveFilesystemPath(process.execPath), ...readableFiles, ...readable.filter((real) => !isDirectory(real))],
       readOnlyLast: [executable],
       environment,
     },
