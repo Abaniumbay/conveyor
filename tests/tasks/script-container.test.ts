@@ -820,7 +820,8 @@ describe("host grants of a containerized step (#854)", () => {
     const notes = path.join(root, "notes.txt");
     await writeFile(notes, "n");
     for (const [step, grants, pattern] of [
-      [{ settings: { writableRoots: [root] } }, { settings: { writableRoots: [root] } }, /script writable root ".*" would expose the configuration folder /],
+      // Under host /tmp (as on CI) the host /tmp guard, which both launches share, refuses the root first.
+      [{ settings: { writableRoots: [root] } }, { settings: { writableRoots: [root] } }, root.startsWith("/tmp/") ? /agent writable root must not be host \/tmp: / : /script writable root ".*" would expose the configuration folder /],
       [{ settings: { toolchainPaths: [inside] } }, { settings: { toolchainPaths: [inside] } }, /script toolchain path ".*" would expose the configuration folder /],
     ] as const) {
       const message = await refused(w, fake, step, pattern);
