@@ -2038,7 +2038,7 @@ describe("doctor container runtime and images", () => {
   });
 
   type Level = "root" | "repository" | "stage" | "step";
-  type Rootless = "rootless" | "rootful" | "broken";
+  type Rootless = "rootless" | "rootful" | "decoy" | "broken";
 
   /** A home with the given image YAML per level (`{ reference: ... }`) and the root containerRuntime (or none). */
   async function home(images: Partial<Record<Level, string>>, engine?: string, repositoryExtra = ""): Promise<string> {
@@ -2059,13 +2059,13 @@ describe("doctor container runtime and images", () => {
     await writeFile(path.join(dir, "state"), (options.present ?? []).map((line) => `${line}\n`).join(""));
     for (const [engine, mode] of Object.entries(options.engines ?? {})) {
       const info = engine === "docker"
-        ? mode === "rootless" ? "[name=seccomp,profile=builtin name=rootless]" : "[name=seccomp,profile=builtin]"
+        ? mode === "rootless" ? '["name=seccomp,profile=builtin","name=rootless"]' : mode === "decoy" ? '["name=seccomp,profile=/etc/docker/name=rootless.json"]' : '["name=seccomp,profile=builtin"]'
         : mode === "rootless" ? "true" : "false";
       const script = `#!/bin/sh
 echo "${engine} $*" >> "${dir}/calls.log"
 case "$1" in
   info)
-    ${mode === "broken" ? 'echo "Cannot connect to the Docker daemon" >&2; exit 1' : `case "$*" in *${engine === "docker" ? "SecurityOptions" : "Rootless"}*) echo "${info}"; exit 0 ;; esac; echo "unsupported info format" >&2; exit 1`} ;;
+    ${mode === "broken" ? 'echo "Cannot connect to the Docker daemon" >&2; exit 1' : `[ "$2 $3" = "--format ${engine === "docker" ? "{{json .SecurityOptions}}" : "{{.Host.Security.Rootless}}"}" ] && { echo '${info}'; exit 0; }; echo "unsupported info format" >&2; exit 1`} ;;
   image)
     line=$(grep "^$5 " "${dir}/state" | head -n 1)
     [ -z "$line" ] && { echo "no such image" >&2; exit 1; }
@@ -2131,8 +2131,9 @@ exit 2
     for (const engine of ["docker", "podman"]) {
       const root = await home({}, engine);
       await fakes({ engines: { [engine]: "rootful" } });
-      const [check] = await container(root, "container runtime");
-      expect(check!.status).toBe("fail");
+      const checks = await container(root, "container runtime");
+      expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+      const [check] = checks;
       expect(check!.detail).toContain("not running rootless");
       expect(check!.fix).toContain("rootless");
       expect(check!.fix).toContain(engine);
@@ -2140,12 +2141,36 @@ exit 2
     }
   }, 120_000);
 
+  test("a rootful Docker whose option value contains the rootless marker is not rootless", async () => {
+    const root = await home({}, "docker");
+    await fakes({ engines: { docker: "decoy" } });
+    const checks = await container(root, "container runtime");
+    expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+    expect(checks[0]!.detail).toContain("not running rootless");
+  }, 120_000);
+
+  test("an engine whose info hangs past the deadline with open output pipes fails within it", async () => {
+    const root = await home({}, "docker");
+    await fakes({});
+    const bin = process.env.PATH!;
+    await symlink(Bun.which("sleep", { PATH: originalPath ?? "" })!, path.join(bin, "sleep"));
+    await writeFile(path.join(bin, "docker"), "#!/bin/sh\nsleep 5 &\nsleep 5\n");
+    await chmod(path.join(bin, "docker"), 0o755);
+    const started = Date.now();
+    const checks = (await doctorChecks(root, path.join(root, "config/conveyor.yaml"), async () => false, undefined, undefined, { containerProbeTimeoutMs: 500 })).filter((check) => check.name.startsWith("container"));
+    expect(Date.now() - started).toBeLessThan(4_500);
+    expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+    expect(checks[0]!.detail).toContain("did not answer");
+    expect(checks[0]!.fix).toBeTruthy();
+  }, 120_000);
+
   test("AC-3.2: an engine whose info fails is never ok", async () => {
     for (const engine of ["docker", "podman"]) {
       const root = await home({}, engine);
       await fakes({ engines: { [engine]: "broken" } });
-      const [check] = await container(root, "container runtime");
-      expect(check!.status).toBe("fail");
+      const checks = await container(root, "container runtime");
+      expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+      const [check] = checks;
       expect(check!.fix).toBeTruthy();
       expect(check!.detail).toContain("Cannot connect to the Docker daemon");
     }
@@ -2159,7 +2184,9 @@ exit 2
       expect(checks).toHaveLength(1);
       expect(checks[0]).toMatchObject({ name: `container image ${REF}`, status: "ok" });
       expect(checks[0]!.fix).toBeUndefined();
-      expect((await log()).filter((line) => line.includes(" pull "))).toEqual([]);
+      const calls = await log();
+      expect(calls).toContain(`${engine} image inspect --format {{.Os}}/{{.Architecture}} ${REF}`);
+      expect(calls.filter((line) => line.includes(" pull "))).toEqual([]);
     }
   }, 120_000);
 
@@ -2182,7 +2209,7 @@ exit 2
     expect(checks.every((check) => check.status === "ok")).toBe(true);
     const again = await home({ root: REFERENCE, step: REFERENCE }, "docker");
     await fakes({ engines: { docker: "rootless" } });
-    expect(await container(again, "container image")).toHaveLength(1);
+    expect((await container(again, "container image")).map((check) => check.name)).toEqual([`container image ${REF}`]);
   }, 120_000);
 
   test("AC-5.1: an unresolvable reference fails naming the reference and the host platform", async () => {
@@ -2204,10 +2231,11 @@ exit 2
     expect(checks[0]).toMatchObject({ name: `container image ${REF}`, status: "fail" });
     for (const text of [OTHER, HOST, REF, "settings.containerRuntime"]) expect(checks[0]!.detail).toContain(text);
     expect(checks[0]!.fix).toContain("settings.containerRuntime");
-    const only = await home({ root: REFERENCE });
-    await fakes({ engines: { docker: "rootless" } });
-    expect((await container(only, "container image"))[0]).toMatchObject({ status: "fail" });
     expect(await log()).toEqual([]);
+    const only = await home({ root: REFERENCE });
+    const second = await fakes({ engines: { docker: "rootless" } });
+    expect((await container(only, "container image")).map((check) => [check.name, check.status])).toEqual([[`container image ${REF}`, "fail"]]);
+    expect(await second.log()).toEqual([]);
   }, 120_000);
 
   test("a configured engine missing from PATH fails the image check with the host platform and an install fix", async () => {
@@ -2253,6 +2281,12 @@ exit 2
       expect(check!.detail).toContain(`image ${REF} requires platform ${OTHER} but this host is ${HOST}`);
       expect((await log()).filter((line) => line.includes(REF))).toEqual([]);
     }
+    const missing = await home({ root: `{ reference: ${REF}, platform: ${OTHER} }` }, "docker");
+    await fakes({});
+    const [absent] = await container(missing, "container image");
+    expect(absent!.status).toBe("fail");
+    expect(absent!.detail).toContain(`requires platform ${OTHER} but this host is ${HOST}`);
+    expect(absent!.fix).not.toContain("install");
     const same = await home({ root: `{ reference: ${REF}, platform: ${HOST} }` }, "docker");
     await fakes({ engines: { docker: "rootless" } });
     expect((await container(same, "container image"))[0]!.status).toBe("ok");
@@ -2283,6 +2317,12 @@ exit 2
     expect((await container(root, "container image")).map((check) => check.name).sort()).toEqual(["container image example.com/effective:1", "container image example.com/hidden:1"]);
   }, 120_000);
 
+  test("an override that belongs to no script action configures no image check", async () => {
+    const root = await home({}, undefined, "overrides: { stages: { verify: { actions: { unrelated: { with: { settings: { image: { reference: example.com/unused:1 } } } } } } } }\n");
+    await fakes({});
+    expect(await container(root, "container")).toEqual([]);
+  }, 120_000);
+
   test("a configured secret never appears in the container checks", async () => {
     const secret = "secret-registry.example.com/private:1";
     const root = await home({ root: "{ reference: !secret image_ref }" }, "docker");
@@ -2292,6 +2332,37 @@ exit 2
     expect(checks).toHaveLength(1);
     expect(checks[0]!.status).toBe("fail");
     expect(JSON.stringify(checks)).not.toContain(secret);
+  }, 120_000);
+
+  test("a secret equal to a status or a fixed word leaves statuses and fixed names intact", async () => {
+    const root = await home({ root: "{ reference: !secret image_ref }" }, "docker");
+    await writeFile(path.join(root, "config/secrets.yaml"), `image_ref: "fail"\n`);
+    await fakes({ engines: { docker: "rootless" }, failPullFor: "*" });
+    const checks = await container(root, "container");
+    expect(checks.map((check) => check.status)).toEqual(["ok", "fail"]);
+    expect(checks[0]!.name).toBe("container runtime");
+    expect(checks[1]!.name).toBe("container image <redacted>");
+    expect(JSON.stringify(checks[1])).not.toContain("could not pull image fail");
+  }, 120_000);
+
+  test("an engine diagnostic with control characters cannot rewrite the text report, and stays intact in JSON", async () => {
+    const root = await home({ root: REFERENCE }, "docker");
+    await fakes({ engines: { docker: "rootless" } });
+    const bin = process.env.PATH!;
+    await writeFile(path.join(bin, "docker"), `#!/bin/sh
+case "$1" in
+  info) echo '["name=rootless"]'; exit 0 ;;
+  image) exit 1 ;;
+  pull) printf 'bad\\nok  forged: line\\033[2K' >&2; exit 1 ;;
+esac
+`);
+    await chmod(path.join(bin, "docker"), 0o755);
+    const text = (await cli("doctor", "--home", root)).out;
+    expect(text).not.toContain("\u001b");
+    expect(text).not.toContain("\nok  forged");
+    expect(text).toContain("bad\\nok  forged: line\\x1b[2K");
+    const json = JSON.parse((await cli("doctor", "--json", "--home", root)).out) as { checks: Array<{ name: string; detail: string }> };
+    expect(json.checks.find((check) => check.name === `container image ${REF}`)!.detail).toContain("bad\nok  forged: line\u001b[2K");
   }, 120_000);
 
   test("an engine that cannot start is a runtime failure and does not hide the image checks", async () => {
