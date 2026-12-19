@@ -1,3 +1,4 @@
+import { type ImageSettings } from "./image-settings";
 import { isHarnessRunner, isNativeStage, type ConveyorConfigData } from "./schema";
 
 /** The three lists of `settings` a level may carry; each is absent when the level lists nothing. */
@@ -7,14 +8,19 @@ interface AccessLists {
   httpsHosts?: readonly string[] | undefined;
 }
 
+/** A level of `settings` that may name a container image. */
+interface ImageLevel {
+  image?: ImageSettings | undefined;
+}
+
 /** What the resolver reads of a configuration: every level may be absent. */
 export interface RunAccessLevels {
-  settings?: AccessLists | undefined;
+  settings?: (AccessLists & ImageLevel) | undefined;
   repositories?: Record<
     string,
     {
       pipeline?: string | undefined;
-      settings?: AccessLists | undefined;
+      settings?: (AccessLists & ImageLevel) | undefined;
       /** Deprecated: `agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`. */
       agentToolchainPaths?: { paths?: readonly string[] | undefined } | undefined;
       /** Deprecated: `agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. */
@@ -36,19 +42,26 @@ export interface RunAccess {
 
 type At = { repositoryId?: string | undefined; stageId?: string | undefined; agentId: string };
 
+/** The repository and the native stage a run is placed at; either is absent when the id is absent or unknown. */
+function placeOf(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }) {
+  const repository = at.repositoryId === undefined ? undefined : config.repositories?.[at.repositoryId];
+  if (!repository) return {};
+  const stages = config.pipelines?.[repository.pipeline ?? ""]?.stages ?? [];
+  const stage = at.stageId === undefined ? undefined : stages.find((candidate) => candidate.id === at.stageId);
+  return { repository, stage: stage && isNativeStage(stage) ? stage : undefined };
+}
+
 /** The levels every script step and agent run shares, most general first: root, repository, native stage. */
 function placeLayers(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }): AccessLists[] {
   const layers: AccessLists[] = [config.settings ?? {}];
-  const repository = at.repositoryId === undefined ? undefined : config.repositories?.[at.repositoryId];
+  const { repository, stage } = placeOf(config, at);
   if (repository) {
     layers.push({
       writableRoots: repository.settings?.writableRoots,
       toolchainPaths: [...(repository.agentToolchainPaths?.paths ?? []), ...(repository.settings?.toolchainPaths ?? [])],
       httpsHosts: [...(repository.agentEgress?.httpsHosts ?? []), ...(repository.settings?.httpsHosts ?? [])],
     });
-    const stages = config.pipelines?.[repository.pipeline ?? ""]?.stages ?? [];
-    const stage = at.stageId === undefined ? undefined : stages.find((candidate) => candidate.id === at.stageId);
-    if (stage && isNativeStage(stage)) layers.push(stage.settings);
+    if (stage) layers.push(stage.settings);
   }
   return layers;
 }
@@ -88,4 +101,21 @@ export function resolveStepAccess(
   step: AccessLists | undefined,
 ): RunAccess {
   return unionOf([...placeLayers(config, at), step ?? {}]);
+}
+
+/**
+ * The container image of a native script step: the `settings.image` of the most specific level that
+ * sets one (step, effective native stage, repository, root), as a whole; levels are never merged.
+ * `undefined` when no level sets one or the step has `sandbox: false`.
+ */
+export function resolveStepImage(
+  config: RunAccessLevels,
+  at: { repositoryId?: string | undefined; stageId?: string | undefined },
+  step: { sandbox?: boolean | undefined; settings?: { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined } | undefined } | undefined,
+): ImageSettings | undefined {
+  if (step?.sandbox === false) return undefined;
+  const { repository, stage } = placeOf(config, at);
+  const image = step?.settings?.image ?? stage?.settings.image ?? repository?.settings?.image ?? config.settings?.image;
+  if (!image) return undefined;
+  return { reference: image.reference, pull: image.pull ?? "missing", ...(image.platform === undefined ? {} : { platform: image.platform }) };
 }

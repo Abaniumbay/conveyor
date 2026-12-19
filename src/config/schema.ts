@@ -12,6 +12,7 @@ import { AGENT_DENIED_TOOLS, canonicalToolName } from "../tasks/aliases";
 import type { Route } from "../tasks/contract";
 
 import { accessSettingsShape, homePathSchema } from "./access-settings";
+import { imageSettingsSchema } from "./image-settings";
 import { parseDuration } from "./duration";
 import { EVENT_CLASSES } from "../events/catalogue";
 
@@ -151,7 +152,7 @@ export type McpServers = z.infer<typeof mcpServersSchema>;
 
 /** A `settings` block below the root: repositories and native stages. */
 const levelSettingsSchema = z
-  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), ...accessSettingsShape })
+  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), image: imageSettingsSchema.optional(), ...accessSettingsShape })
   .strict()
   .prefault({});
 
@@ -161,6 +162,8 @@ const settingsSchema = z
     environment: environmentSettingsSchema.default(() => ({ ...DEFAULT_RUN_ENVIRONMENT })),
     /** The MCP servers every run starts; the repository, stage, harness and agent change or remove them. */
     mcpServers: mcpServersSchema.optional(),
+    /** The container image of sandboxed script steps; the repository, stage and step may name another. */
+    image: imageSettingsSchema.optional(),
     ...accessSettingsShape,
     runners: z.number().int().positive().default(1),
     database: absolutePathSchema,

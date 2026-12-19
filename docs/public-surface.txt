@@ -252,6 +252,10 @@ config repositories.<name>.refinement.require.type
 config repositories.<name>.settings
 config repositories.<name>.settings.environment
 config repositories.<name>.settings.httpsHosts
+config repositories.<name>.settings.image
+config repositories.<name>.settings.image.platform
+config repositories.<name>.settings.image.pull
+config repositories.<name>.settings.image.reference
 config repositories.<name>.settings.mcpServers
 config repositories.<name>.settings.mcpServers.<name>.args
 config repositories.<name>.settings.mcpServers.<name>.command
@@ -304,6 +308,10 @@ config settings.githubCache.runningChecks
 config settings.history
 config settings.history.contextSummaryBytes
 config settings.httpsHosts
+config settings.image
+config settings.image.platform
+config settings.image.pull
+config settings.image.reference
 config settings.interruptGrace
 config settings.labelPrefix
 config settings.logging
@@ -381,6 +389,10 @@ config stages[].retries
 config stages[].settings
 config stages[].settings.environment
 config stages[].settings.httpsHosts
+config stages[].settings.image
+config stages[].settings.image.platform
+config stages[].settings.image.pull
+config stages[].settings.image.reference
 config stages[].settings.mcpServers
 config stages[].settings.mcpServers.<name>.args
 config stages[].settings.mcpServers.<name>.command
@@ -770,6 +782,10 @@ task-config script.run script
 task-config script.run settings
 task-config script.run settings.environment
 task-config script.run settings.httpsHosts
+task-config script.run settings.image
+task-config script.run settings.image.platform
+task-config script.run settings.image.pull
+task-config script.run settings.image.reference
 task-config script.run settings.toolchainPaths
 task-config script.run settings.writableRoots
 task-config script.succeeded run
