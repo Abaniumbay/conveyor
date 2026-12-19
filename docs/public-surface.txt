@@ -281,6 +281,9 @@ config runners.<name>.type
 config settings
 config settings.agentRunTokenWarning
 config settings.artifacts
+config settings.containerRuntime
+config settings.containerRuntime.engine
+config settings.containerRuntime.ociRuntime
 config settings.database
 config settings.environment
 config settings.events

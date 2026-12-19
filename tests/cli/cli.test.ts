@@ -1972,10 +1972,72 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
   });
 });
 
+describe("config check container image needs a runtime", () => {
+  const IMAGE = "image: { reference: example.com/app:1 }";
+  const RUNTIME = "containerRuntime: { engine: docker }";
+  type Place = "root" | "repository" | "stage" | "step";
+  const PLACES: Place[] = ["root", "repository", "stage", "step"];
+
+  /** A home whose image is set at the given levels; `runtime` adds the root containerRuntime. */
+  async function imageHome(places: Place[], runtime?: string): Promise<string> {
+    const stageSettings = places.includes("stage") ? `, settings: { ${IMAGE} }` : "";
+    const stepSettings = places.includes("step") ? `, settings: { ${IMAGE} }` : "";
+    const stage = `{ id: verify, concurrency: 1${stageSettings}, actions: [{ id: verifyScript, task: script.run, with: { script: ./verifyScript.ts, interpreter: [${INTERPRETER}], recovery: replay-safe${stepSettings} } }], exit-gate: [{ task: item.criteriaDefined }] }`;
+    const root = await nativeHome([stage], { app: { folder: await temporary(), extra: places.includes("repository") ? `settings: { ${IMAGE} }\n` : "" } });
+    const entry = path.join(root, "config/conveyor.yaml");
+    const lines = [places.includes("root") ? IMAGE : "", runtime ?? ""].filter(Boolean);
+    if (lines.length > 0) await writeFile(entry, (await readFile(entry, "utf8")).replace("settings:\n", `settings:\n${lines.map((line) => `  ${line}\n`).join("")}`));
+    return root;
+  }
+  const both = async (root: string) => ({ text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) });
+
+  test("AC-8.1 AC-8.3: an image at any level without a root containerRuntime exits 3 naming both settings", async () => {
+    for (const places of [...PLACES.map((place) => [place]), PLACES]) {
+      const { text, json } = await both(await imageHome(places));
+      expect(text.code).toBe(EXIT.config);
+      expect(json.code).toBe(EXIT.config);
+      expect(text.err).toContain("settings.image");
+      expect(text.err).toContain("settings.containerRuntime");
+      expect(text.out).not.toContain("Configuration is valid");
+      expect(text.err).not.toContain("    at ");
+      expect(JSON.parse(json.out).valid).toBe(false);
+    }
+  }, 120_000);
+
+  test("AC-8.2 AC-8.3: with the root containerRuntime an image at any level passes; with neither it passes too", async () => {
+    for (const places of [...PLACES.map((place) => [place]), PLACES]) {
+      const { text, json } = await both(await imageHome(places, RUNTIME));
+      expect(text.code).toBe(EXIT.ok);
+      expect(text.out).toContain("Configuration is valid");
+      expect(json.code).toBe(EXIT.ok);
+      expect(JSON.parse(json.out)).toMatchObject({ valid: true, sandboxSetupErrors: [] });
+    }
+    const podman = await both(await imageHome(["step"], "containerRuntime: { engine: podman, ociRuntime: runsc }"));
+    expect(podman.text.code).toBe(EXIT.ok);
+    const neither = await both(await imageHome([]));
+    expect(neither.text.code).toBe(EXIT.ok);
+    expect(JSON.parse(neither.json.out).valid).toBe(true);
+  }, 120_000);
+
+  test("AC-7.1: an engine that is neither docker nor podman exits 3 without a valid report", async () => {
+    const root = await imageHome([], "containerRuntime: { engine: lxc }");
+    const result = await cli("config", "check", "--home", root);
+    expect(result.code).toBe(EXIT.config);
+    expect(result.err).toContain("settings.containerRuntime.engine");
+    expect(result.out).not.toContain("Configuration is valid");
+  }, 120_000);
+});
+
 describeSetup("config check step images", () => {
   const SHA = "a".repeat(64);
   const img = (reference: string) => `, settings: { image: { reference: "${reference}" } }`;
-  const both = async (root: string) => ({ text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) });
+  const both = async (root: string) => {
+    // An image needs the root containerRuntime (#852); these cases are about the image lists, so they set one.
+    const file = path.join(root, "config/conveyor.yaml");
+    const current = await readFile(file, "utf8");
+    if (!current.includes("containerRuntime:")) await writeFile(file, current.replace("settings:\n  runners: 1", "settings:\n  runners: 1\n  containerRuntime: { engine: docker }"));
+    return { text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) };
+  };
   const reportOf = (result: { out: string }) => JSON.parse(result.out) as { valid: boolean; images: Array<Record<string, string>>; imageWarnings: string[]; warnings: string[] };
   const imageLines = (out: string) => out.split("\n").filter((line) => line.startsWith("  Stage ") && line.includes(": image "));
   const warningLines = (out: string) => out.split("\n").filter((line) => line.startsWith("Warning: repository "));

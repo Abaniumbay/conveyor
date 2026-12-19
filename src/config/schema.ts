@@ -164,6 +164,8 @@ const settingsSchema = z
     mcpServers: mcpServersSchema.optional(),
     /** The container image of sandboxed script steps; the repository, stage and step may name another. */
     image: imageSettingsSchema.optional(),
+    /** The engine that runs container images; only the root names it, and it has no default. */
+    containerRuntime: z.object({ engine: z.enum(["docker", "podman"]), ociRuntime: z.string().optional() }).strict().optional(),
     ...accessSettingsShape,
     runners: z.number().int().positive().default(1),
     database: absolutePathSchema,
