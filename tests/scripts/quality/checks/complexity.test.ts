@@ -124,7 +124,9 @@ test("AC-1.5 the quality command reports one complexity entry and fails when it 
   expect(failing.code).not.toBe(0);
   expect(failing.report?.checks.filter((entry) => entry.id === "complexity").map((entry) => entry.status)).toEqual(["fail"]);
   expect(failing.report?.checks.some((entry) => entry.id === "architecture")).toBe(true);
-  const passing = await quality(await fixture({}, { "src/core/a.ts": `${A}export const b = 2;\n` }));
+  // The coverage gate (#870) also runs in the quality command, so the passing change ships an lcov covering its line.
+  const covered = "SF:src/core/a.ts\nDA:1,1\nDA:2,1\nend_of_record\n";
+  const passing = await quality(await fixture({}, { "src/core/a.ts": `${A}export const b = 2;\n`, "lcov.info": covered }));
   expect(passing.code).toBe(0);
   expect(passing.report?.checks.find((entry) => entry.id === "complexity")?.status).toBe("pass");
 });
