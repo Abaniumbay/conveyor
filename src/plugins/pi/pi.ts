@@ -18,7 +18,7 @@ import path from "node:path";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
 import { cleanupSanitizedHome, prepareAgentEnvironment } from "../../isolation/environment";
 import { defaultRunVariables } from "../../isolation/run-environment";
-import { assertContainerStarted, ContainerSetupError, removalFailure, spawnContainerClient } from "../../isolation/agent-container";
+import { assertContainerStarted, asContainerSetup, ContainerSetupError, removalFailure, spawnContainerClient } from "../../isolation/agent-container";
 import { agentFilesystemCommand, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
 import type { RunNetwork } from "../../isolation/run-network";
@@ -354,7 +354,10 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     environment.TMPDIR = scratch.path;
     const resolvedEnvironment = resolvePathEnvironment(environment);
     // The installer's Node is found in the service's data directory, which the run's environment no longer names.
-    const installation = piInstallation(input.command, resolvedEnvironment, { ...process.env, ...input.env });
+    // A pi that cannot be found or run is, in a container, an infrastructure error (the container never falls back to another launch).
+    const installation = input.container
+      ? asContainerSetup(() => piInstallation(input.command, resolvedEnvironment, { ...process.env, ...input.env }))
+      : piInstallation(input.command, resolvedEnvironment, { ...process.env, ...input.env });
     const launched = installation.interpreter
       ? [installation.interpreter.path, ...installation.interpreter.args, installation.executable]
       : [installation.executable];

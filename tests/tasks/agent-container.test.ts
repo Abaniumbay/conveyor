@@ -98,7 +98,13 @@ async function world(levels: Levels = {}) {
     issueId: "i1", sourceGuidance: "GUIDE", signal: new AbortController().signal,
     harnesses: { "claude-code": harness },
     delivery: async () => ({ pullRequest: null, checks: [] }),
-    mcp: { create: async () => ({ configuration: { command: mcp, args: ["__mcp"] }, close: () => undefined }) },
+    // The lease the service makes: a private context file of the run in the artifacts, named by `--context`.
+    mcp: { create: async ({ runId }: { runId: string }) => {
+      const context = path.join(dir("artifacts"), runId, "mcp-context.json");
+      await mkdir(path.dirname(context), { recursive: true });
+      await writeFile(context, "{}", { mode: 0o600 });
+      return { configuration: { command: mcp, args: ["__mcp", "--context", context] }, close: () => undefined };
+    } },
   } as unknown as TaskDeps;
   const context = { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement" } } as unknown as Partial<TaskContext>;
   const run = (settings: { stage?: string; agents?: string[] } = {}, repository = "repo") =>
@@ -311,5 +317,30 @@ describe("an agent run takes its image from the most specific level", () => {
       expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
       expect(recorded(w).status).toBe("failed");
     }
+  });
+
+  test("AC-4.1: the run's MCP lease is given to the container: its context file is mounted read-only and named by the server's arguments", async () => {
+    const w = await world({ root: { image: image(IMAGE) } });
+    await w.run();
+    const argv = (await w.fake.runs())[0]!;
+    const config = (await w.fake.mcpConfig())!;
+    const args = config.mcpServers.conveyor!.args;
+    expect(args.slice(0, 2)).toEqual(["__mcp", "--context"]);
+    const context = args[2]!;
+    expect(mountsOf(argv)).toContainEqual({ source: resolveFilesystemPath(context), target: resolveFilesystemPath(context), readOnly: true });
+    // Only that file of the artifacts root: its directory is not mounted, and the route to the service is the MCP port of the holder.
+    expect(mountsOf(argv).some((mount) => mount.source === path.dirname(resolveFilesystemPath(context)) || mount.source === resolveFilesystemPath(w.dir("artifacts")))).toBe(false);
+    const [holder] = await w.fake.holders();
+    expect(JSON.parse(holder!.at(-1)!).forwards.some((forward: { port: number }) => forward.port === 4310)).toBe(true);
+  });
+
+  test("AC-3.1: a server argument naming the working folder names /workspace in the harness's configuration", async () => {
+    const w = await world({ root: { image: image(IMAGE) } });
+    const server = w.dir("tools/docs-mcp");
+    await writeFile(server, "#!/bin/sh\n");
+    await chmod(server, 0o755);
+    w.config.settings.mcpServers = { docs: { command: server, args: ["{workspace}/docs"], env: {} } } as never;
+    await w.run();
+    expect((await w.fake.mcpConfig())!.mcpServers.docs!.args).toEqual(["/workspace/docs"]);
   });
 });

@@ -8,6 +8,7 @@ import { resolveFilesystemPath } from "../../../src/core/paths";
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { ClaudeCodeRunnerError, runClaudeCode, type ClaudeCodeRunInput } from "../../../src/plugins/claude-code/claude-code";
 import { ENGINES, fakeEngines, forwardsOf, HOST, IMAGE, mountsOf, valueOf, values, type Engine } from "../../support/fake-container-engine";
+import { git } from "../../support/delivery-world";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 
 setDefaultTimeout(30_000);
@@ -370,5 +371,30 @@ describe("a Claude Code run with an image starts in a container", () => {
     const finished = await world();
     expect((await finished.run()).stageResult.summary).toBe("in a container");
     expect((await finished.fake.calls()).some((call) => / rm --force conveyor-agent-/.test(call))).toBe(true);
+  });
+
+  test("AC-3.2: a linked worktree keeps its narrow Git access at the host paths the `.git` file names: writable for a writer, read-only for a reader", async () => {
+    for (const sandbox of ["workspace-write", "read-only"] as const) {
+      const w = await world({ sandbox });
+      const repository = path.join(w.base, "origin");
+      await mkdir(repository);
+      await git(repository, "init", "-q", "-b", "main");
+      await writeFile(path.join(repository, "file.txt"), "x");
+      await git(repository, "add", ".");
+      await git(repository, "commit", "-q", "-m", "first");
+      await rm(w.dirs.ws!, { recursive: true });
+      await git(repository, "worktree", "add", "-q", "-b", "feature", w.dirs.ws!);
+      await w.run();
+      const mounts = mountsOf((await w.fake.runs())[0]!);
+      const common = resolveFilesystemPath(path.join(repository, ".git"));
+      const own = (await readdir(path.join(common, "worktrees")))[0]!;
+      for (const directory of [path.join(common, "worktrees", own), path.join(common, "objects"), path.join(common, "refs"), path.join(common, "logs")]) {
+        if (!existsSync(directory)) continue;
+        expect(mounts).toContainEqual({ source: resolveFilesystemPath(directory), target: resolveFilesystemPath(directory), readOnly: sandbox === "read-only" });
+      }
+      // Configuration and packed refs resolve names and stay read-only; hooks, other worktrees and the rest of the repository are not mounted.
+      expect(mounts).toContainEqual({ source: path.join(common, "config"), target: path.join(common, "config"), readOnly: true });
+      expect(mounts.some((mount) => mount.target === common || mount.target === path.join(common, "hooks"))).toBe(false);
+    }
   });
 });

@@ -72,6 +72,15 @@ export function containerStartFailure(container: { engine: string }, exitCode: n
   return new ContainerSetupError(`the ${container.engine} container for the harness could not start (exit ${exitCode})${detail ? `: ${detail}` : ""}`);
 }
 
+/** Runs a step of a containerized run's setup; whatever it throws is an infrastructure error. */
+export function asContainerSetup<T>(step: () => T): T {
+  try {
+    return step();
+  } catch (error) {
+    throw setup(error);
+  }
+}
+
 /** Starts the container engine's client; a client that cannot be spawned (a missing or unusable engine) is an infrastructure error, not a harness failure. */
 export function spawnContainerClient<T>(container: unknown, spawn: () => T): T {
   try {
