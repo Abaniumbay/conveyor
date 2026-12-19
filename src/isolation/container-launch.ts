@@ -16,6 +16,14 @@ export interface ContainerMount {
   readOnly: boolean;
 }
 
+/** A named volume of the engine (not a host path), mounted writable. */
+export interface ContainerVolume {
+  /** The volume's name; the engine creates it on first use. */
+  volume: string;
+  /** Absolute container path. */
+  target: string;
+}
+
 /**
  * The container's network. `none` is the default; `container` joins the network namespace of another container of
  * the run (the run network's holder). A container never joins the host network.
@@ -33,7 +41,7 @@ export interface ContainerLaunchSpec {
   platform: string;
   /** The container working directory. */
   workdir: string;
-  mounts: readonly ContainerMount[];
+  mounts: readonly (ContainerMount | ContainerVolume)[];
   network: ContainerNetwork;
   /** Exactly the variables the process starts with. They reach the engine through `environmentFile`, never its arguments. */
   environment: Readonly<Record<string, string>>;
@@ -45,7 +53,13 @@ export interface ContainerLaunchSpec {
   command: readonly string[];
 }
 
-function mountArgument(mount: ContainerMount): string {
+function mountArgument(mount: ContainerMount | ContainerVolume): string {
+  if ("volume" in mount) {
+    for (const part of [mount.volume, mount.target]) {
+      if (part.includes(":") || part.includes(",") || part.includes("\n")) throw new Error(`container mount path cannot contain ':' or ',': ${part}`);
+    }
+    return `${mount.volume}:${mount.target}`;
+  }
   for (const part of [mount.source, mount.target]) {
     if (part.includes(":") || part.includes(",") || part.includes("\n")) throw new Error(`container mount path cannot contain ':' or ',': ${part}`);
   }
@@ -110,7 +124,7 @@ export function removeContainerArgv(name: string): string[] {
   return ["rm", "--force", name];
 }
 
-async function engine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+export async function runEngine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   const child = Bun.spawn([executable, ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const finished = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -129,7 +143,7 @@ async function engine(executable: string, args: string[], env: Record<string, st
  * Docker with user-namespace remapping map them elsewhere: the workspace would be unwritable or owned by another id.
  */
 export async function assertDockerIdentityMapped(executable: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
-  const info = await engine(executable, ["info", "--format", "{{json .SecurityOptions}}"], env, timeoutMs);
+  const info = await runEngine(executable, ["info", "--format", "{{json .SecurityOptions}}"], env, timeoutMs);
   if (info.code !== 0) throw new Error(`docker could not report its configuration${info.timedOut ? ` within ${timeoutMs}ms` : ""}${info.stderr.trim() ? `: ${info.stderr.trim()}` : ""}`);
   if (/name=(rootless|userns)/.test(info.stdout)) {
     throw new Error("docker runs rootless or with user-namespace remapping, which maps the service user to another host id: use a Docker daemon without remapping or rootless Podman");
@@ -143,7 +157,7 @@ export async function removeContainer(executable: string, name: string, env: Rec
   let last = "";
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await Bun.sleep(100);
-    const removed = await engine(executable, removeContainerArgv(name), env, timeoutMs);
+    const removed = await runEngine(executable, removeContainerArgv(name), env, timeoutMs);
     if (removed.code === 0 || (removed.code !== null && ABSENT.test(removed.stderr))) return;
     last = removed.timedOut ? `no answer within ${timeoutMs}ms` : removed.stderr.trim() || `exit ${removed.code}`;
   }

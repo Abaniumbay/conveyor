@@ -483,7 +483,8 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
   holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
   the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
   is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
-  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch.
+  nothing falls back to the host network, `--network none` or Bubblewrap.
+- A repository that sets `settings.packageCache` also gets its own named volume mounted read-write at the configured `target` (see [Package cache](#package-cache)); without it nothing named is mounted.
 - Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
   `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
   exact file (its folder is not mounted). So a migration from the Bubblewrap sandbox can be gradual. Nothing else of the host
@@ -599,7 +600,8 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
   holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
   the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
   is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
-  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch.
+  nothing falls back to the host network, `--network none` or Bubblewrap.
+- A repository that sets `settings.packageCache` also gets its own named volume mounted read-write at the configured `target` (see [Package cache](#package-cache)); without it nothing named is mounted.
 - Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
   `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
   exact file (its folder is not mounted). So a migration from the Bubblewrap sandbox can be gradual. Nothing else of the host
@@ -772,6 +774,20 @@ The same levels take `settings.mcpServers` (root, repository, stage, harness ent
 `settings.image` names the OCI image a sandboxed native `script.run` step is meant to run in: `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image and still runs directly on the host. A step with no image at any level has none either. A sandboxed step with an effective image runs in a container (see [Container launch](#container-launch)); a sandboxed step without one runs in Bubblewrap.
 
 `settings.containerRuntime` names the engine that will run container images: `{ engine: "docker" | "podman", ociRuntime?: string }`. It exists only in the root `settings`. `ociRuntime` (for example `runsc`) is passed to the engine as its OCI runtime (`--runtime`); no OCI runtime is a default. There is no default engine: `config check` reports an error when a level sets `settings.image` and the root sets no `settings.containerRuntime`. Before a container starts, the image is prepared for the host platform (`linux/amd64` on x64, `linux/arm64` on arm64): a required `platform` that differs from the host fails first, `pull: missing` pulls only when the image is not present for the host platform, `pull: always` always pulls, and a missing runtime executable or a failed pull is a setup failure. Nothing falls back to Bubblewrap or the host.
+
+### Package cache
+
+`repositories.<id>.settings.packageCache` is `{ target: <absolute container path> }` (strict: `target` is required, unknown keys are errors). Only a repository sets it; the root, a native stage and a `script.run` step reject it. With it, every containerized step of that repository mounts the repository's own named volume read-write at `target`, so a file one step writes under `target` is there in the next step even though each container is removed. The engine creates the volume on first use; its name is derived from the repository id alone, so each repository gets its own and none is shared between repositories. On Docker, where a fresh volume belongs to root, a short helper container first hands the `target` folder to the service user (the script itself never runs as root). Without `settings.packageCache` nothing is mounted and no volume is created. Bubblewrap and `sandbox: false` host steps ignore the setting. There is no eviction or size limit.
+
+Conveyor sets no package-manager variable itself: the repository points its tools at `target` through `settings.environment`, for example `npm_config_cache`, `NUGET_PACKAGES`, `PUB_CACHE` or `PIP_CACHE_DIR`.
+
+```yaml
+repositories:
+  my-app:
+    settings:
+      packageCache: { target: /cache }
+      environment: { npm_config_cache: /cache/npm, NUGET_PACKAGES: /cache/nuget, PUB_CACHE: /cache/pub, PIP_CACHE_DIR: /cache/pip }
+```
 
 ### Access lists
 
