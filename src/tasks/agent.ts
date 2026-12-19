@@ -14,13 +14,14 @@ import path from "node:path";
 
 import { z } from "zod";
 
-import { resolveRunAccess } from "../config/run-access";
+import { resolveRunAccess, resolveStepImage } from "../config/run-access";
 import { resolveMcpServers, type ResolvedMcpServer } from "../config/mcp-servers";
 import { agentRunVariables, commandVariables } from "../config/run-environment";
 import { isHarnessRunner } from "../config/schema";
 import type { ConversationStore, RunLogStore } from "../db/ports";
 import type { StoredQuestion } from "../db/store";
 import type { Harness, HarnessProfile, HarnessRunInput } from "../harness/types";
+import { checkContainerMcpServers, ContainerSetupError, serviceStateLocations, type AgentContainer } from "../isolation/agent-container";
 import { agentEgressFor } from "../isolation/agent-egress";
 import { probeAgentMcpServers, type AgentMcpProbeOptions, type McpServerSpec } from "../isolation/mcp-probe";
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
@@ -234,6 +235,8 @@ function canFallBack(error: unknown, deps: Deps): boolean {
 /** Failures that neither fall back nor are interruptions are retried by the executor as infrastructure errors. */
 function asInfrastructure(error: unknown): unknown {
   if (error instanceof InfrastructureError) return error;
+  // A container that could not be set up or started is retried, never run elsewhere.
+  if (error instanceof ContainerSetupError) return new InfrastructureError(error.message, { cause: error });
   const kind = errorKind(error);
   if (kind === "protocol" || kind === "invalid-result" || kind === "timeout" || kind === "sandbox") {
     return new InfrastructureError(error instanceof Error ? error.message : String(error), { cause: error });
@@ -286,6 +289,8 @@ async function runAgent(
   const mcpServers = resolveMcpServers(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   const access = resolveRunAccess(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   try {
+    // The run's effective image decides where its harness starts: in a container from it, else in Bubblewrap.
+    const container = containerFor(deps, stageId);
     const lease = await deps.mcp.create({
       runId,
       stageId,
@@ -300,7 +305,9 @@ async function runAgent(
     let result: RunEnvelope;
     try {
       const handover = await buildHandover(deps, { runId, stageId, agentId, kind: KIND, workspace: { path: workspace.path, branch: workspace.branch } });
-      await probeConfiguredMcpServers(store, {
+      // A containerized run never invokes Bubblewrap: its servers must be mountable, and the harness starts them in the container.
+      if (container) checkContainerMcpServers(mcpServers, container.stateLocations);
+      else await probeConfiguredMcpServers(store, {
         issueId: issue.id, stageId, runId, agentId, servers: mcpServers,
         sandbox: {
           workspace: workspace.path,
@@ -326,6 +333,7 @@ async function runAgent(
         temporaryDirectory: workspaceScratchPath(workspace.path),
         ...await agentExtensions(agent, mcpServers, workspace.path),
         ...toolchainFor(deps, access.toolchainPaths, mcpServers),
+        ...(container ? { container } : {}),
         mcp: lease.configuration,
         interruptGraceMs: deps.config.settings.interruptGraceMs,
         ...(deps.signal ? { signal: deps.signal } : {}),
@@ -530,6 +538,22 @@ async function agentExtensions(
           ])),
         }
       : {}),
+  };
+}
+
+/** The container the run's harness starts in, or undefined when no level sets an image for it. Throws when the runtime is not configured. */
+function containerFor(deps: Deps, stageId: string): AgentContainer | undefined {
+  const image = resolveStepImage(deps.config, { repositoryId: deps.repository.id, stageId }, undefined);
+  if (!image) return undefined;
+  const runtime = deps.config.settings.containerRuntime;
+  if (!runtime) throw new ContainerSetupError("settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings");
+  return {
+    engine: runtime.engine,
+    ociRuntime: runtime.ociRuntime,
+    image,
+    graceMs: deps.config.settings.interruptGraceMs ?? 10_000,
+    stateLocations: serviceStateLocations(deps.config),
+    signal: deps.signal,
   };
 }
 

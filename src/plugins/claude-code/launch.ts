@@ -1,6 +1,7 @@
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { containerHarnessCommand, type AgentContainer } from "../../isolation/agent-container";
 import { startRunNetwork, withBridgeSockets, type AgentNetworkPolicy, type CredentialRelayPolicy, type EgressInput, type RunNetwork } from "../../isolation/run-network";
 import { agentLaunchCommand, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
 import { LoginRefreshUnavailableError, LoginRenewalError, loginAccessToken, type RefreshOptions } from "./login-refresh";
@@ -108,15 +109,17 @@ export async function claudeLaunch(options: {
   /** What the prefix removes before each command (see claudeCommandUnset). */
   unset?: readonly string[];
   buildArguments: () => string[];
+  /** Set: the harness starts in this container, never in Bubblewrap. */
+  container?: AgentContainer | undefined;
 }): Promise<{ argv: string[]; env: Record<string, string>; network: RunNetwork }> {
   const policy: AgentNetworkPolicy = { ...options.egress, controlPlaneHosts: options.egress.controlPlaneHosts ?? CLAUDE_CONTROL_PLANE_HOSTS };
-  const network = await startRunNetwork({ directory: path.join(options.artifactsDirectory, "net"), policy });
+  const network = await startRunNetwork({ directory: path.join(options.artifactsDirectory, "net"), policy, container: options.container });
   try {
     const relay = network.relay;
     if (!relay) throw new Error("a Claude Code run requires the credential relay");
     // Only the placeholder: the real credential stays with the relay on the host.
     const harnessEnvironment = { ...options.environment, ANTHROPIC_BASE_URL: relay.url, CLAUDE_CODE_OAUTH_TOKEN: relay.placeholder };
-    const command = agentLaunchCommand(options.filesystem);
+    const command = options.container ? containerHarnessCommand(options.filesystem) : agentLaunchCommand(options.filesystem);
     const build = () => [command, ...options.buildArguments()];
     let dataEnv: Record<string, string> = {};
     // The wrapper is pure; the first pass only learns the command proxy environment the second needs.
@@ -130,8 +133,9 @@ export async function claudeLaunch(options: {
       build,
       filesystem,
     );
-    verifyAgentWrapper(sandboxed, command);
-    const owned: RunNetwork = { wrap: network.wrap, ...(network.relay ? { relay: network.relay } : {}), close: async () => { await network.close(); await rm(prefix, { force: true }); } };
+    // A container launch has no Bubblewrap to verify; its engine reports a container that cannot start.
+    if (!options.container) verifyAgentWrapper(sandboxed, command);
+    const owned: RunNetwork = { wrap: network.wrap, ...(network.container ? { container: network.container } : {}), ...(network.relay ? { relay: network.relay } : {}), close: async () => { await network.close(); await rm(prefix, { force: true }); } };
     return { argv: sandboxed.argv, env: sandboxed.env, network: owned };
   } catch (error) {
     await network.close();

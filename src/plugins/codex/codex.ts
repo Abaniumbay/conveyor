@@ -8,6 +8,7 @@ import { cleanupSanitizedHome } from "../../isolation/environment";
 import { serviceCodexHome, syncCodexHome } from "./home";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
 import type { EgressInput, RunNetwork } from "../../isolation/run-network";
+import { containerStartFailure, type AgentContainer } from "../../isolation/agent-container";
 import { CODEX_CONTROL_PLANE_HOSTS, codexLaunch } from "./launch";
 import { prepareCodexRun, type CodexRoutingSeams } from "./routing";
 import { log } from "../../log/logger";
@@ -50,6 +51,8 @@ export interface CodexRunInput {
    * allowlisted proxies. Absent means the legacy behaviour (sanitized environment only).
    */
   egress?: EgressInput;
+  /** Set: Codex starts in a container from the run's image, never in Bubblewrap. */
+  container?: AgentContainer;
   /** Live web search, plus network for the agent's commands under workspace-write. */
   network?: boolean;
   /** Directories outside the workspace that the agent's commands may write (workspace-write only). */
@@ -302,8 +305,11 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
     workspace,
     writableRoots: (input.writableRoots ?? []).filter(existsSync).map(resolveFilesystemPath),
   };
+  // The container sees none of the artifacts directory: the result is written to a directory of its own that is mounted.
+  const outputDirectory = input.container ? path.join(artifactsDirectory, "container-output") : artifactsDirectory;
+  if (input.container) await mkdir(outputDirectory, { recursive: true });
   const outputFile = path.join(
-    artifactsDirectory,
+    outputDirectory,
     `codex-result-${randomUUID()}.json`,
   );
   const schemaFile = await writeOutputSchema(artifactsDirectory, "producer");
@@ -328,7 +334,8 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
       programVariables: input.programVariables,
       route,
       egress: runInput.egress,
-      privateTmp: runInput.sandbox === "danger-full-access",
+      privateTmp: !input.container && runInput.sandbox === "danger-full-access",
+      container: input.container,
       filesystem: {
         command: input.command,
         env: resolvedEnvironment,
@@ -338,6 +345,8 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
         scratch: scratch.path,
         writableGit: runInput.sandbox !== "read-only",
         writable: runInput.sandbox !== "read-only" ? [workspace, ...runInput.writableRoots] : [],
+        // A container is given the schema it reads and the directory it writes its result to.
+        ...(input.container ? { readable: [schemaFile], resultDirectory: outputDirectory } : {}),
         runtime: [input.mcp.command, ...Object.values(input.mcpServers ?? {}).map((server) => server.command)],
         ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
       },
@@ -346,7 +355,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
     network = launch.network;
     child = spawnPiped(launch.argv, workspace, launch.env);
     // Release the per-run network whenever the process ends, even if later setup throws.
-    void child.exited.finally(() => network?.close());
+    void child.exited.finally(() => network?.close()).catch(() => undefined);
   } catch (error) {
     const cleanupError = await cleanupCodexRun({ artifactsDirectory, network, scratch, env: input.env, promoteAuth });
     throw withCleanupError(error, cleanupError);
@@ -421,6 +430,9 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
   const failureDetail = [stderr.trim(), ...messages].filter(Boolean).join("\n");
 
+  // A container that could not start is an infrastructure error, not a harness that ran and failed.
+  const notStarted = network?.container && !timedOut && !interrupted ? containerStartFailure(network.container, exitCode, raw, stderr) : undefined;
+  if (notStarted) throw withCleanupError(notStarted, cleanupError);
   if (timedOut) {
     throw withCleanupError(new CodexRunnerError(
       `Codex timed out after ${input.timeoutMs}ms${failureDetail ? `: ${failureDetail}` : ""}`,
