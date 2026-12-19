@@ -2031,7 +2031,13 @@ describe("config check container image needs a runtime", () => {
 describeSetup("config check step images", () => {
   const SHA = "a".repeat(64);
   const img = (reference: string) => `, settings: { image: { reference: "${reference}" } }`;
-  const both = async (root: string) => ({ text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) });
+  const both = async (root: string) => {
+    // An image needs the root containerRuntime (#852); these cases are about the image lists, so they set one.
+    const file = path.join(root, "config/conveyor.yaml");
+    const current = await readFile(file, "utf8");
+    if (!current.includes("containerRuntime:")) await writeFile(file, current.replace("settings:\n  runners: 1", "settings:\n  runners: 1\n  containerRuntime: { engine: docker }"));
+    return { text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) };
+  };
   const reportOf = (result: { out: string }) => JSON.parse(result.out) as { valid: boolean; images: Array<Record<string, string>>; imageWarnings: string[]; warnings: string[] };
   const imageLines = (out: string) => out.split("\n").filter((line) => line.startsWith("  Stage ") && line.includes(": image "));
   const warningLines = (out: string) => out.split("\n").filter((line) => line.startsWith("Warning: repository "));
