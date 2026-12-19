@@ -595,6 +595,10 @@ Every level of the configuration may hold a `settings` block with the same keys 
 
 The same levels take `settings.mcpServers` (root, repository, stage, harness entry and agent; not a script step), merged in that order: see [MCP servers](#mcp-servers). They also take the lists `settings.writableRoots`, `settings.toolchainPaths` and `settings.httpsHosts`: see [Access lists](#access-lists).
 
+### Container image
+
+`settings.image` names the OCI image a sandboxed native `script.run` step is meant to run in: `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image, and so does a step with no image at any level; it keeps its current sandbox. Nothing runs in a container yet: this only configures and resolves the image.
+
 ### Access lists
 
 `settings.writableRoots` (directories a workspace-write agent may write: absolute or `~/` paths), `settings.toolchainPaths` (read-only SDK and toolchain directories: absolute paths, outside Conveyor's own state) and `settings.httpsHosts` (hosts the run's commands may reach on 443 under a repository's `agentEgress`: fully qualified DNS names) are lists of strings at the root, in a repository, a native stage, a harness entry and an agent. A run gets the union of its levels in the order root, repository, stage, harness, agent, each entry once at its first position; a level never removes an entry. A native `script.run` step may carry the same three lists in its `with.settings`; its run gets the union of root, repository, stage and step (see [Operator scripts](#operator-scripts)). Each entry is checked like the deprecated name it replaces.

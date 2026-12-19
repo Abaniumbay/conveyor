@@ -1,3 +1,4 @@
+import { type ImageSettings } from "./image-settings";
 import { isHarnessRunner, isNativeStage, type ConveyorConfigData } from "./schema";
 
 /** The three lists of `settings` a level may carry; each is absent when the level lists nothing. */
@@ -7,14 +8,19 @@ interface AccessLists {
   httpsHosts?: readonly string[] | undefined;
 }
 
+/** A level of `settings` that may name a container image. */
+interface ImageLevel {
+  image?: ImageSettings | undefined;
+}
+
 /** What the resolver reads of a configuration: every level may be absent. */
 export interface RunAccessLevels {
-  settings?: AccessLists | undefined;
+  settings?: (AccessLists & ImageLevel) | undefined;
   repositories?: Record<
     string,
     {
       pipeline?: string | undefined;
-      settings?: AccessLists | undefined;
+      settings?: (AccessLists & ImageLevel) | undefined;
       /** Deprecated: `agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`. */
       agentToolchainPaths?: { paths?: readonly string[] | undefined } | undefined;
       /** Deprecated: `agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. */
@@ -88,4 +94,22 @@ export function resolveStepAccess(
   step: AccessLists | undefined,
 ): RunAccess {
   return unionOf([...placeLayers(config, at), step ?? {}]);
+}
+
+/**
+ * The container image of a native script step: the `settings.image` of the most specific level that
+ * sets one (step, effective native stage, repository, root), as a whole; levels are never merged.
+ * `undefined` when no level sets one or the step has `sandbox: false`.
+ */
+export function resolveStepImage(
+  config: RunAccessLevels,
+  at: { repositoryId?: string | undefined; stageId?: string | undefined },
+  step: { sandbox?: boolean | undefined; settings?: { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined } | undefined } | undefined,
+): ImageSettings | undefined {
+  if (step?.sandbox === false) return undefined;
+  const repository = at.repositoryId === undefined ? undefined : config.repositories?.[at.repositoryId];
+  const stages = config.pipelines?.[repository?.pipeline ?? ""]?.stages ?? [];
+  const stage = repository && at.stageId !== undefined ? stages.find((candidate) => candidate.id === at.stageId) : undefined;
+  const image = step?.settings?.image ?? (stage && isNativeStage(stage) ? stage.settings.image : undefined) ?? repository?.settings?.image ?? config.settings?.image;
+  return image && { ...image, pull: image.pull ?? "missing" };
 }

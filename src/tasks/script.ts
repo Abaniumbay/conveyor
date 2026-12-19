@@ -8,6 +8,7 @@ import { z } from "zod";
 import { RunnerProcessError, runProcess } from "../runner/json-process";
 import { resolveFilesystemPath } from "../core/paths";
 import { accessSettingsShape } from "../config/access-settings";
+import { imageSettingsSchema } from "../config/image-settings";
 import { scriptRunVariables } from "../config/run-environment";
 import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
@@ -38,7 +39,7 @@ const runConfig = z
     /** The argv prefix the script path is appended to; default `bun run`. `[]` executes the script itself. */
     interpreter: z.array(z.string().min(1)).optional(),
     /** The step's settings: `environment` and the access lists, added to the root's, the repository's and the stage's. */
-    settings: z.object({ environment: environmentSettingsSchema.default({}), ...accessSettingsShape }).strict().optional(),
+    settings: z.object({ environment: environmentSettingsSchema.default({}), image: imageSettingsSchema.optional(), ...accessSettingsShape }).strict().optional(),
     /** Auxiliary files the sandboxed script may read, absolute once loaded (relative ones resolve like `script`). */
     readableFiles: z.array(z.string().min(1)).optional(),
     /** `false` runs the step directly on the service host. Omitted: the script is confined (default). */
