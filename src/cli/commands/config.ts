@@ -1,4 +1,5 @@
 import path from "node:path";
+import { homedir } from "node:os";
 import { stringify } from "yaml";
 
 import { BUILTIN_FILES, builtinDigest } from "../../config/builtin";
@@ -116,7 +117,9 @@ export interface SandboxSetupError {
 function sandboxSetupErrors(config: ConveyorConfig, home: string): SandboxSetupError[] {
   // The packaged stages name two placeholder scripts under the materialised defaults; a repository replaces them, so they are not checked.
   const packagedRoot = path.join(home, "state/builtin", builtinDigest(), "stages");
-  const packaged = new Set(["deploy.ts", "verify.ts"].map((name) => resolveFilesystemPath(path.join(packagedRoot, name))));
+  const packaged = new Map(["deploy", "verify"].map((name) => [`${name}/${name}Script`, resolveFilesystemPath(path.join(packagedRoot, `${name}.ts`))]));
+  // The loader expands `~/` in values the diagnostics print, so a secret is also redacted in its expanded form.
+  const secrets = (config.secrets ?? []).flatMap((secret) => (secret === "~" || secret.startsWith("~/") ? [secret, path.join(homedir(), secret.slice(1))] : [secret]));
   const definition = createTaskRegistry().require("script.run");
   return effectiveScriptActions(config)
     .filter(({ action }) => action.with.sandbox !== false)
@@ -127,13 +130,13 @@ function sandboxSetupErrors(config: ConveyorConfig, home: string): SandboxSetupE
       const parsed = definition.config!.safeParse(action.with);
       if (!parsed.success) return [];
       const step = parsed.data as { script: string; interpreter?: string[]; readableFiles?: string[]; settings?: never };
-      if (packaged.has(resolveFilesystemPath(path.resolve(folder, step.script)))) return [];
+      if (packaged.get(`${stage}/${action.id}`) === resolveFilesystemPath(path.resolve(folder, step.script))) return [];
       const failure = checkSandboxedScriptSetup({
         config, repositoryId: repository, repositoryFolder: folder, workspace: null, stageId: stage,
         script: step.script, interpreter: step.interpreter, readableFiles: step.readableFiles, step: step.settings,
         skipWorkingFolderChecks: true,
       });
-      return failure ? [{ repository, stage, step: action.id, reason: redactSecrets(failure.message, config.secrets ?? []) }] : [];
+      return failure ? [{ repository, stage, step: action.id, reason: redactSecrets(failure.message, secrets) }] : [];
     });
 }
 
