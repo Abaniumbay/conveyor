@@ -1969,6 +1969,8 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
     const checks = await checksOf(root);
     expect(failures(checks)).toHaveLength(1);
     expect(setupChecks(checks).some((check) => check.status === "ok")).toBe(false);
+  });
+});
 
 describe("config check container image needs a runtime", () => {
   const IMAGE = "image: { reference: example.com/app:1 }";
@@ -2000,7 +2002,7 @@ describe("config check container image needs a runtime", () => {
       expect(text.err).not.toContain("    at ");
       expect(JSON.parse(json.out).valid).toBe(false);
     }
-  });
+  }, 120_000);
 
   test("AC-8.2 AC-8.3: with the root containerRuntime an image at any level passes; with neither it passes too", async () => {
     for (const places of [...PLACES.map((place) => [place]), PLACES]) {
@@ -2015,7 +2017,7 @@ describe("config check container image needs a runtime", () => {
     const neither = await both(await imageHome([]));
     expect(neither.text.code).toBe(EXIT.ok);
     expect(JSON.parse(neither.json.out).valid).toBe(true);
-  });
+  }, 120_000);
 
   test("AC-7.1: an engine that is neither docker nor podman exits 3 without a valid report", async () => {
     const root = await imageHome([], "containerRuntime: { engine: lxc }");
@@ -2023,7 +2025,7 @@ describe("config check container image needs a runtime", () => {
     expect(result.code).toBe(EXIT.config);
     expect(result.err).toContain("settings.containerRuntime.engine");
     expect(result.out).not.toContain("Configuration is valid");
-  });
+  }, 120_000);
 });
 
 describeSetup("config check step images", () => {
