@@ -2191,7 +2191,31 @@ exit 2
       expect(checks[0]).toMatchObject({ name: "container image example.com/missing:1", status: "fail" });
       expect(checks[0]!.detail).toContain("example.com/missing:1");
       expect(checks[0]!.detail).toContain(HOST);
+      expect(checks[0]!.detail).toContain("no matching manifest");
     }
+  }, 120_000);
+
+  test("an image without a root containerRuntime fails naming the reference, the host platform and the missing setting", async () => {
+    const root = await home({ root: REFERENCE, step: `{ reference: ${REF}, platform: ${OTHER} }` });
+    const { log } = await fakes({ engines: { docker: "rootless" } });
+    const checks = await container(root, "container image");
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({ name: `container image ${REF}`, status: "fail" });
+    for (const text of [OTHER, HOST, REF, "settings.containerRuntime"]) expect(checks[0]!.detail).toContain(text);
+    expect(checks[0]!.fix).toContain("settings.containerRuntime");
+    const only = await home({ root: REFERENCE });
+    await fakes({ engines: { docker: "rootless" } });
+    expect((await container(only, "container image"))[0]).toMatchObject({ status: "fail" });
+    expect(await log()).toEqual([]);
+  }, 120_000);
+
+  test("a configured engine missing from PATH fails the image check with the host platform and an install fix", async () => {
+    const root = await home({ root: REFERENCE }, "docker");
+    await fakes({});
+    const [check] = await container(root, "container image");
+    expect(check!.status).toBe("fail");
+    for (const text of [REF, HOST, "not installed"]) expect(check!.detail).toContain(text);
+    expect(check!.fix).toContain("install docker");
   }, 120_000);
 
   test("AC-5.2: an image present only for another platform fails", async () => {
@@ -2242,7 +2266,7 @@ exit 2
     const checks = await container(root, "container image");
     expect(checks).toHaveLength(1);
     expect(checks[0]!.status).toBe("fail");
-    for (const text of [OTHER, HOST, REF]) expect(checks[0]!.detail).toContain(text);
+    for (const text of [OTHER, HOST, REF, "no matching manifest", "requires platform"]) expect(checks[0]!.detail).toContain(text);
   }, 120_000);
 
   test("AC-7.1: neither containerRuntime nor image adds no container check and never asks an engine", async () => {

@@ -399,17 +399,37 @@ async function containerChecks(config: ConveyorConfig): Promise<DoctorCheck[]> {
   if (runtime) checks.push(await containerRuntimeCheck(runtime.engine));
   for (const [reference, variants] of images) {
     const name = `container image ${reference}`;
-    if (!runtime) continue;
+    const host = hostPlatform();
     const failures: string[] = [];
+    let fix = "check the image reference and its platform, or set another settings.image";
+    const note = (message: string) => {
+      if (!failures.includes(message)) failures.push(message);
+    };
     for (const image of variants) {
+      if (!runtime) {
+        // prepareImage rejects a platform mismatch before it looks for an engine, so no engine is contacted here.
+        if (image.platform !== undefined && image.platform !== host) {
+          try {
+            await prepareImage({ engine: "docker", ...image });
+          } catch (error) {
+            note(error instanceof Error ? error.message : String(error));
+          }
+        }
+        continue;
+      }
       try {
         await prepareImage({ engine: runtime.engine, ...image });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (!failures.includes(message)) failures.push(message);
+        if (message.includes("is not installed")) fix = `install ${runtime.engine} and make it available on PATH`;
+        note(message.includes(reference) && message.includes(host) ? message : `${message} (image ${reference}, host platform ${host})`);
       }
     }
-    const failure: DoctorCheck | undefined = failures.length === 0 ? undefined : { name, status: "fail", detail: failures.join("; "), fix: "check the image reference and its platform, or set another settings.image" };
+    if (!runtime) {
+      note(`image ${reference} for host platform ${host} cannot be prepared: settings.containerRuntime is not set at the root`);
+      fix = "set settings.containerRuntime at the root of the configuration";
+    }
+    const failure: DoctorCheck | undefined = failures.length === 0 ? undefined : { name, status: "fail", detail: failures.join("; "), fix };
     checks.push(failure ?? { name, status: "ok", detail: `${reference} is available for ${hostPlatform()}` });
   }
   return checks;
