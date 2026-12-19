@@ -83,3 +83,21 @@ describe("docs/configuration.md step images", () => {
     expect(paragraph).toContain("@sha256:");
   });
 });
+
+describe("docs/configuration.md container grants", () => {
+  test("AC-6.4: every Container launch section describes the granted mounts", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const sections = text.split("### Container launch").slice(1).map((part) => part.slice(0, part.indexOf("\n```")));
+    expect(sections.length).toBeGreaterThanOrEqual(2);
+    for (const section of sections) {
+      const flat = section.replace(/\s+/g, " ");
+      expect(flat).toMatch(/each `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that exact file \(its folder is not mounted\)/);
+      expect(flat).toContain("at the same path inside the container");
+      expect(flat).toContain("Nothing else of the host is mounted");
+      expect(flat).toMatch(/protected service location or the configuration folder.*fails setup with the same message as an infrastructure error/);
+      expect(flat).toMatch(/`HOME` and `TMPDIR` are fresh for every run/);
+      expect(flat).not.toContain("Mounts of `writableRoots`, `toolchainPaths` and `readableFiles`");
+      expect(flat).toMatch(/network policy and caches are not part of this launch/);
+    }
+  });
+});
