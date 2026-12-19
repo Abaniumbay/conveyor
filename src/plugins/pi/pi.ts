@@ -396,6 +396,8 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
       launch = agentFilesystemCommand(filesystemOptions, argv);
       verifyAgentWrapper(launch, launched[0]);
     }
+    // Interrupted while the network was being set up: the harness never starts.
+    if (input.signal?.aborted) throw new PiRunnerError("pi was interrupted before it started", "interrupted", null, "");
     const child = spawnContainerClient(input.container, () => Bun.spawn(launch.argv, { cwd: workspace, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
     // Release the per-run network whenever the process ends, even if later handling throws.
     void child.exited.finally(() => network?.close()).catch(() => undefined);

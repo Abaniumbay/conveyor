@@ -323,6 +323,8 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       container: input.container,
     });
     network = launch.network;
+    // Interrupted while the network was being set up: the harness never starts.
+    if (input.signal?.aborted) throw new ClaudeCodeRunnerError("Claude Code was interrupted before it started", "interrupted", null, "");
     const argv = launch.argv;
     const spawnEnvironment = launch.env;
     const child = spawnContainerClient(input.container, () => Bun.spawn(argv, { cwd: workspace, env: spawnEnvironment, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));

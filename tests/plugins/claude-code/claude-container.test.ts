@@ -353,7 +353,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     const controller = new AbortController();
     controller.abort();
     const interrupted = await rejection(early.run({ signal: controller.signal, interruptGraceMs: 100 }));
-    expect(interrupted).toBeDefined();
+    expect((interrupted as ClaudeCodeRunnerError).kind).toBe("interrupted");
     expect(await early.fake.runs()).toHaveLength(0);
     expect(existsSync(early.marker)).toBe(false);
 

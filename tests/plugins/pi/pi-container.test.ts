@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -10,7 +10,6 @@ import { fakeEngines, IMAGE, mountsOf, valueOf } from "../../support/fake-contai
 import { assistant, installFakePi, piEvents, VALID_RESULT } from "../../support/fake-pi";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 
-setDefaultTimeout(30_000);
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();

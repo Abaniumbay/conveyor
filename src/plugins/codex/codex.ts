@@ -365,6 +365,8 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
       buildArguments: (extra) => buildArguments(run, outputFile, schemaFile, extra),
     });
     network = launch.network;
+    // Interrupted while the network was being set up: the harness never starts.
+    if (input.signal?.aborted) throw new CodexRunnerError("Codex was interrupted before it started", "interrupted", null, "");
     child = spawnContainerClient(input.container, () => spawnPiped(launch.argv, workspace, launch.env));
     // Release the per-run network whenever the process ends, even if later setup throws.
     void child.exited.finally(() => network?.close()).catch(() => undefined);
