@@ -208,6 +208,16 @@ test("AC-4.5 the base function is matched by name, not by line", async () => {
   expect(renamed.violations.map((violation) => violation.message)).toEqual(["process(): cyclomatic complexity 17, limit 15"]);
 });
 
+test("AC-4.6 same-named functions are paired by occurrence, and not at all when their counts differ", async () => {
+  const callback = (lines: number, statement = "x += 1;") => `run(() => {\n${statements(lines - 2).replace("x += 1;", statement)}\n});\n`;
+  const small = callback(3);
+  const edited = await check({ "src/t.ts": `${small}${callback(85)}` }, { "src/t.ts": `${small}${callback(85, "x += 7;")}` });
+  expect(edited.status).toBe("pass");
+  expect(edited.violations).toEqual([]);
+  const added = await check({ "src/t.ts": small }, { "src/t.ts": `${small}${callback(85)}` });
+  expect(added.violations.map((violation) => violation.message)).toEqual(["(anonymous)(): lines of code 85, limit 80"]);
+});
+
 test("AC-5.1 a changed function over the limit with an unchanged value passes", async () => {
   const withLiteral = (literal: string) => branching("handle", 16).replace("let y = 0;", `let y = 0; const tag = '${literal}';`);
   const result = await check({ "src/core/h.ts": withLiteral("v1") }, { "src/core/h.ts": withLiteral("v2") });

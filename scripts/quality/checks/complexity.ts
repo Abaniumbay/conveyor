@@ -109,12 +109,26 @@ const check: QualityCheck = async (context) => {
 
     const violations: Violation[] = [];
     for (const file of present) {
-      const baseFunctions = new Map<string, Measured>();
-      for (const candidate of measured.get(`base/${file}`) ?? []) if (!baseFunctions.has(candidate.name)) baseFunctions.set(candidate.name, candidate);
+      // lizard names anonymous callbacks "(anonymous)" and methods without their class, so a name can repeat.
+      // Functions are paired by name and by occurrence order within it, and only when the file has as many
+      // of that name on both sides; otherwise the pairing is a guess and the function gets no base value.
+      const byName = (list: Measured[]): Map<string, Measured[]> => {
+        const groups = new Map<string, Measured[]>();
+        for (const item of list) groups.set(item.name, [...(groups.get(item.name) ?? []), item]);
+        return groups;
+      };
+      const currentFunctions = measured.get(`current/${file}`) ?? [];
+      const currentByName = byName(currentFunctions);
+      const baseByName = byName(measured.get(`base/${file}`) ?? []);
+      const baseOf = (fn: Measured): Measured | undefined => {
+        const now = currentByName.get(fn.name) ?? [];
+        const before = baseByName.get(fn.name) ?? [];
+        return now.length === before.length ? before[now.indexOf(fn)] : undefined;
+      };
       const changed = context.changedLines.filter((line) => line.file === file).map((line) => line.line);
-      for (const fn of measured.get(`current/${file}`) ?? []) {
+      for (const fn of currentFunctions) {
         if (!changed.some((line) => line >= fn.start && line <= fn.end)) continue;
-        const base = baseFunctions.get(fn.name);
+        const base = baseOf(fn);
         for (const metric of METRICS) {
           const value = metric.value(fn);
           const limit = metric.limit(context);
