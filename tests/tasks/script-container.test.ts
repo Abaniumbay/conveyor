@@ -729,10 +729,11 @@ describe("host grants of a containerized step (#854)", () => {
   test("AC-3.2: a declared file that is also the script gets one mount at its container path", async () => {
     const fake = await fakes();
     const w = await world();
-    await w.run({ readableFiles: [w.script] });
+    const inside = path.join(w.workspace, "job.ts");
+    await writeFile(inside, "x");
+    await w.run({ script: inside, readableFiles: [inside] });
     const mounts = mountsOf((await fake.runs())[0]!);
-    const target = `/workspace/${path.relative(resolveFilesystemPath(w.workspace), resolveFilesystemPath(w.script))}`;
-    if (resolveFilesystemPath(w.script).startsWith(`${resolveFilesystemPath(w.workspace)}/`)) expect(mounts.filter((mount) => mount.target === target)).toHaveLength(1);
+    expect(mounts.filter((mount) => mount.target === "/workspace/job.ts")).toHaveLength(1);
     expect(new Set(mounts.map((mount) => mount.target)).size).toBe(mounts.length);
   });
 
