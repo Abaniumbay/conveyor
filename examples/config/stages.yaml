@@ -75,6 +75,14 @@
       task: change.criterionTestsPassed
       when: ci.required
 
+- id: quality
+  description: "Checks the head's CI quality report after implementation's CI gate; a failed report returns to implementation."
+  icon: "📏"
+  concurrency: 2
+  actions: []
+  exit-gate:
+    - { id: quality, task: change.qualityPassed, onFail: { return: implementation } }
+
 - &review
   id: review
   description: "Reviews the change against its acceptance criteria and sends findings back to implementation."

@@ -34,7 +34,28 @@ describe("reference configuration", () => {
     const config = await loadReference();
     expect(config.plans.map((plan) => plan.repositoryId)).toEqual(["service"]);
     expect(config.plans[0]!.id).toBe("stages");
-    for (const plan of config.plans) expect(plan.stages.map((stage) => stage.id)).toEqual(["refinement", "refinement-review", "work-breakdown", "planning", "implementation", "review", "merge", "deploy", "verify", "cleanup"]);
+    for (const plan of config.plans) expect(plan.stages.map((stage) => stage.id)).toEqual(["refinement", "refinement-review", "work-breakdown", "planning", "implementation", "quality", "review", "merge", "deploy", "verify", "cleanup"]);
+  });
+
+  test("the packaged quality stage is check-only, returns to implementation, and leaves the CI gate and review stage as they are", async () => {
+    const config = await loadReference();
+    const stages = config.plans[0]!.stages;
+    const byId = (id: string) => stages.find((stage) => stage.id === id)!;
+    const quality = byId("quality");
+    expect(config.stages?.map((stage) => stage.id)).toEqual(stages.map((stage) => stage.id));
+    expect(quality.actions).toEqual([]);
+    expect(quality.exitGate).toHaveLength(1);
+    expect(quality.exitGate[0]).toMatchObject({ task: "change.qualityPassed", onFail: { return: "implementation" } });
+    expect((quality.exitGate[0] as { with?: unknown }).with ?? {}).toEqual({});
+
+    const implementation = byId("implementation");
+    expect(implementation.exitGate.map((task) => task.id)).toEqual(["pushed", "criteriaSynced", "criterionTests", "ciDefined", "ciGate", "criterionTestReports"]);
+    expect(implementation.exitGate.find((task) => task.id === "ciGate")).toMatchObject({ task: "ci.passed", wait: { timeoutMs: 3 * 3_600_000, pollMs: 60_000 } });
+    expect(implementation.exitGate.find((task) => task.id === "criterionTestReports")).toMatchObject({ task: "change.criterionTestsPassed" });
+    expect(byId("review").actions.map((task) => task.id)).toEqual(["ciSettled", "criterionTests", "review"]);
+
+    const users = stages.filter((stage) => [...stage.actions, ...stage.exitGate].some((task) => task.task === "change.qualityPassed"));
+    expect(users.map((stage) => stage.id)).toEqual(["quality"]);
   });
 
   test("the packaged merge action precedes its merged gate, which inherits the task wait default", async () => {

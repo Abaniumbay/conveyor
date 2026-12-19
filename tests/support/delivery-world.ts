@@ -56,6 +56,12 @@ export interface DeliveryWorld {
   ci: { runs: CiRun[]; starts: number; reruns: number; lists: number };
   /** Every agent invocation: the stage it ran for, in order. */
   agentRuns: string[];
+  /** Every prompt an agent was started with, in order, with the stage it ran for. */
+  prompts: Array<{ stage: string; prompt: string }>;
+  /** Every read of the quality report locator: the commit asked for, in order. */
+  qualityReads: string[];
+  /** Every distinct head the fake code host has had, in order. */
+  heads: string[];
   /** Every script invocation (`deploy` or `verify`), in order. */
   scriptRuns: string[];
   /** The label sets the engine wrote to the source, in order. */
@@ -77,6 +83,9 @@ export interface DeliveryWorld {
   close(): Promise<void>;
 }
 
+/** What a test hook is told, and the one thing it may do: push a real new commit, which becomes the head. */
+export interface HookEvent { stage: string; count: number; host: FakeHost; pushCommit(name: string): Promise<string> }
+
 export interface FakeHost extends CodeHost {
   headSha: string;
   merges: Array<{ id: string; expectedHeadSha?: string }>;
@@ -88,11 +97,13 @@ export interface FakeHost extends CodeHost {
   checklistUpdates: number;
 }
 
-function fakeHost(options: { afterChecklistUpdate?: () => void } = {}): FakeHost {
+function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: string) => void } = {}): FakeHost {
   const id = "github:owner/conveyor#pr-5";
   let body = "";
+  let headSha = "";
   const host: FakeHost = {
-    headSha: "",
+    get headSha() { return headSha; },
+    set headSha(value: string) { headSha = value; if (value) options.onHead?.(value); },
     merges: [],
     state: "open",
     descriptionUpdates: 0,
@@ -109,7 +120,11 @@ function fakeHost(options: { afterChecklistUpdate?: () => void } = {}): FakeHost
     async ensureChange() { host.ensures += 1; return change(); },
     async getChange() { return change(); },
     async readFileAtRevision() { return "feature\n"; },
-    async listChangedPaths() { return { available: true, paths: [] }; },
+    async listChangedPaths(input) {
+      // The authoritative head read: an expected head that is no longer the head has moved.
+      if (input.expectedHeadSha !== undefined && input.expectedHeadSha !== host.headSha) return { available: false, reason: "head-moved" };
+      return { available: true, paths: [] };
+    },
     sourceFileUrl(input) { return `https://example.com/${input.headSha}/${input.path}#L${input.line}`; },
     async mergeChange(input) {
       host.merges.push({ id: input.id, ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}) });
@@ -183,6 +198,20 @@ export async function deliveryWorld(options: {
   waitEvents?: WaitEventListenerFactory;
   /** Reads a commit's CI runs instead of the fake provider, as a test that goes through the GitHub client does. */
   ciList?: CiProvider["list"];
+  /** The repository's CI settings: its mode and the quality report locator. Default: required, JUnit only. */
+  ci?: { mode?: "required" | "advisory"; quality?: CiTestReportLocator };
+  /** The runs CI lists for a head, in place of `world.ci.runs`; `heads` is every head so far, oldest first. */
+  ciRunsFor?: (head: string, heads: readonly string[]) => CiRun[] | undefined;
+  /** The quality report the provider serves for a head (`null`: none; `heads` as above). */
+  qualityReport?: (head: string, heads: readonly string[]) => string | null;
+  /** The JUnit report the provider serves for a head, in place of the one with the linked test. */
+  junitReport?: (head: string) => string;
+  /** Implementation runs after the first push a new head, as a fix after a return does: all of them, or those the function accepts (by run number). */
+  pushOnReturn?: boolean | ((run: number) => boolean);
+  /** Called as an agent for `stage` starts, `count` being how many times that stage has run its agent. */
+  onAgent?: (event: HookEvent) => void | Promise<void>;
+  /** Called as the driver executes `stage`, `count` being how many times it has executed it. */
+  onExecute?: (event: HookEvent) => void | Promise<void>;
 } = {}): Promise<DeliveryWorld> {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-delivery-world-"));
   const directory = path.join(root, "config");
@@ -211,6 +240,7 @@ export async function deliveryWorld(options: {
   const scriptMode = options.sandboxedScripts ? {} : { sandbox: false };
   const example = parse(await readFile(path.join(EXAMPLES, "local/repositories.example.yaml"), "utf8")) as { repositories: Record<string, any> };
   const repository = { ...example.repositories.service, address: "owner/conveyor", folder };
+  if (options.ci) repository.ci = { ...repository.ci, ...(options.ci.mode ? { mode: options.ci.mode } : {}), ...(options.ci.quality ? { quality: options.ci.quality } : {}) };
   repository.overrides = {
     stages: {
       deploy: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe", ...scriptMode } } } },
@@ -235,8 +265,12 @@ export async function deliveryWorld(options: {
   const store = await ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
   store.upsertRepository({ id: "conveyor", configName: "conveyor", source: "github", address: "owner/conveyor", folder, configHash: config.hash });
 
+  const heads: string[] = [];
+  const qualityReads: string[] = [];
+  const prompts: Array<{ stage: string; prompt: string }> = [];
   let pauseBeforeCiStart = options.pauseBeforeCiStart ?? false;
   const host = fakeHost({
+    onHead: (sha) => { if (!heads.includes(sha)) heads.push(sha); },
     afterChecklistUpdate: () => {
       if (!pauseBeforeCiStart) return;
       pauseBeforeCiStart = false;
@@ -251,12 +285,17 @@ export async function deliveryWorld(options: {
   };
   const provider: CiProvider = {
     async start() { ci.starts += 1; return []; },
-    async list(change: CiChange, commit: string) { ci.lists += 1; return options.ciList ? options.ciList(change, commit) : ci.runs; },
+    async list(change: CiChange, commit: string) { ci.lists += 1; return options.ciList ? options.ciList(change, commit) : options.ciRunsFor?.(commit, heads) ?? ci.runs; },
     async rerun() { ci.reruns += 1; },
     async definitions() { return { defined: true, provable: true, summary: "Tests workflow" }; },
     async log() { return options.ciFailsFirstHead ?? ""; },
-    async reports(_change: CiChange, _commit: string, _runs: readonly CiRun[], locator: CiTestReportLocator) {
-      return [{ runId: "1", artifactId: "1", path: locator.path, content: '<testsuite><testcase name="feature"/></testsuite>' }];
+    async reports(_change: CiChange, commit: string, _runs: readonly CiRun[], locator: CiTestReportLocator) {
+      if (options.ci?.quality && locator.artifact === options.ci.quality.artifact) {
+        qualityReads.push(commit);
+        const content = options.qualityReport?.(commit, heads) ?? null;
+        return content === null ? [] : [{ runId: "1", artifactId: "2", path: "quality-report.json", content }];
+      }
+      return [{ runId: "1", artifactId: "1", path: locator.path, content: options.junitReport?.(commit) ?? '<testsuite><testcase name="feature"/></testsuite>' }];
     },
   };
   const agentRuns: string[] = [];
@@ -296,6 +335,16 @@ export async function deliveryWorld(options: {
     getIssueFieldValues: async () => store.getIssue("issue")?.metadata.fields ?? {},
   };
 
+  const pushCommit = async (name: string): Promise<string> => {
+    const workspace = store.getActiveWorkspace("issue");
+    if (!workspace) throw new Error("the item has no workspace to push from");
+    await writeFile(path.join(workspace.path, `${name}.txt`), `${name}\n`);
+    await git(workspace.path, "add", `${name}.txt`);
+    await git(workspace.path, "commit", "-m", `Push ${name}`);
+    await git(workspace.path, "push", "origin", workspace.branch);
+    host.headSha = await git(workspace.path, "rev-parse", "HEAD");
+    return host.headSha;
+  };
   const harness: Harness = {
     id: "fake",
     capabilities: { sessionResume: false },
@@ -303,6 +352,8 @@ export async function deliveryWorld(options: {
     async run(input: HarnessRunInput): Promise<RunEnvelope> {
       const stage = /"stageId": "([\w-]+)"/.exec(input.prompt)?.[1] ?? "unknown";
       agentRuns.push(stage);
+      prompts.push({ stage, prompt: input.prompt });
+      await options.onAgent?.({ stage, count: agentRuns.filter((entry) => entry === stage).length, host, pushCommit });
       if (options.agentFailure) throw options.agentFailure;
       if (stage === "refinement") {
         // darya: criteria, a system label, the type, Effort and the Refinement section, as the item.set* tools would write them.
@@ -359,15 +410,15 @@ export async function deliveryWorld(options: {
           await git(input.workspace, "push", "--set-upstream", "origin", branch);
           host.headSha = await git(input.workspace, "rev-parse", "HEAD");
           if (options.pauseBeforeChangeEnsure) store.pauseRepository("conveyor", "operator", "Pause before opening change");
-        } else if (options.ciFailsFirstHead !== undefined && implementationRuns === 2) {
+        } else if ((options.ciFailsFirstHead !== undefined || (typeof options.pushOnReturn === "function" ? options.pushOnReturn(implementationRuns) : options.pushOnReturn)) && implementationRuns >= 2) {
           // kaveh: fixes the failing check and pushes new work, which is a new head whose CI passes.
-          await writeFile(path.join(input.workspace, "fix.txt"), "fix\n");
-          await git(input.workspace, "add", "fix.txt");
+          await writeFile(path.join(input.workspace, `fix-${implementationRuns}.txt`), "fix\n");
+          await git(input.workspace, "add", `fix-${implementationRuns}.txt`);
           await git(input.workspace, "commit", "-m", "Fix the failing check");
           const branch = await git(input.workspace, "rev-parse", "--abbrev-ref", "HEAD");
           await git(input.workspace, "push", "origin", branch);
           host.headSha = await git(input.workspace, "rev-parse", "HEAD");
-          ci.runs = [{ id: "2", name: "Tests", url: "https://ci.test/2", state: "passed", canRerun: false, hasLog: true }];
+          if (options.ciFailsFirstHead !== undefined) ci.runs = [{ id: "2", name: "Tests", url: "https://ci.test/2", state: "passed", canRerun: false, hasLog: true }];
         } else if (options.requireDescription) {
           // kaveh: follows the criterion's request through the granted agent tool, not a human body edit.
           const run = store.listRunsForStage("issue", "implementation", "producer")[0];
@@ -455,7 +506,7 @@ export async function deliveryWorld(options: {
 
   const executed: string[] = [];
   const world: DeliveryWorld = {
-    root, config, store, service, host, ci, agentRuns, labelWrites, executed,
+    root, config, store, service, host, ci, agentRuns, prompts, qualityReads, heads, labelWrites, executed,
     get scriptRuns() {
       try { return readFileSync(scriptLog, "utf8").split("\n").filter(Boolean); } catch { return []; }
     },
@@ -488,6 +539,7 @@ export async function deliveryWorld(options: {
         // CI's settle window is wall-clock: age the first sighting instead of waiting for it.
         store.sqlite().query("UPDATE ci_marks SET created_at = ? WHERE kind = 'first-seen'").run("2000-01-01T00:00:00.000Z");
         executed.push(state.stageId);
+        await options.onExecute?.({ stage: state.stageId, count: executed.filter((entry) => entry === state.stageId).length, host, pushCommit });
         await (service as unknown as { execute(i: StoredIssue, s: AbortSignal): Promise<void> }).execute(store.getIssue("issue")!, controller.signal);
       }
       throw new Error(`the item did not finish in ${limit} steps; at ${JSON.stringify(store.getStageState("issue"))}`);

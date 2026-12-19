@@ -5,7 +5,9 @@ import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { createWebAuth, hashPassword } from "../../../src/web/auth";
 import { normalizeDashboard } from "../../../src/web/model";
 import { createWebHandler } from "../../../src/web/server";
-import type { DashboardViewModel, IssueCardViewModel } from "../../../src/web/types";
+import type { DashboardViewModel, IssueCardViewModel, IssueConversationViewModel } from "../../../src/web/types";
+import { dashboardViews } from "../../support/dashboard";
+import { deliveryWorld } from "../../support/delivery-world";
 import { fakeCommandBus } from "../../support/web-commands";
 
 const password = "correct horse";
@@ -69,7 +71,7 @@ const reportTotals = {
   avgQueuedMs: 0, avgReturnsPerItem: 0, avgStopsPerItem: 0, firstPassRate: 1,
 };
 
-function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel> } = {}) {
+function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel } = {}) {
   const role = options.role ?? "superuser";
   const state = { title: "Before" };
   const reclassified: unknown[][] = [];
@@ -132,7 +134,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     getSteeringEvents: () => [],
     getIssueActivity: () => null,
     getIssueRunEvents: () => null,
-    getIssueConversation: () => null,
+    getIssueConversation: (issueId) => options.conversation && issueId === "github:sample/repo#20" ? { ...options.conversation, issueId } : null,
     getIssueJourney: (issueId) => issueId === "github:sample/repo#20"
       ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], skippedReviews: [], findings: [{
         id: "finding-1", type: "test-not-discriminating", state: "open", author: "a-reviewer-with-a-rather-long-login", location: "src/web/app/a/very/long/path/to/a/file-with-a-long-name.tsx:120",
@@ -418,6 +420,45 @@ describe("dashboard application", () => {
       app.stop();
     }
   }, 30_000);
+
+  test("shows report-supplied markup in a quality gate diagnostic as literal text", async () => {
+    const title = "<img src=x onerror=alert(1)>";
+    const summary = "<script>alert(1)</script>";
+    const message = "[click](javascript:alert(1)) <b>bold</b>";
+    const failing = JSON.stringify({ version: 1, checks: [{ id: "markup", title, status: "fail", summary, violations: [{ file: "src/a.ts", line: 3, message }] }] });
+    const world = await deliveryWorld({ ci: { quality: { artifact: "quality-report", path: "quality-report.json" } }, qualityReport: () => failing });
+    try {
+      const stored = () => world.store.listStageTransitions("issue").some((transition) => transition.fromStage === "quality" && transition.kind === "correction");
+      for (let step = 0; step < 80 && !stored(); step++) {
+        try { await world.drive(1); } catch (error) { if (!/did not finish/.test(String(error))) throw error; }
+      }
+      expect(stored()).toBe(true);
+      const conversation = dashboardViews(world.service).issueConversation("issue")!;
+      expect(conversation.messages.filter((entry) => entry.stageId === "quality").map((entry) => entry.message).join("\n")).toContain(title);
+
+      const app = startApp({ conversation });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        const dialogs: string[] = [];
+        page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+        await signIn(page, app.url);
+        await page.locator(".issue-title", { hasText: "Before" }).click();
+        await page.locator("dialog[open] [data-detail-tab='conversation']").click();
+        const entry = page.locator("dialog[open] .conversation-message", { hasText: "quality failed" }).locator(".markdown");
+        await entry.waitFor();
+        const text = (await entry.textContent()) ?? "";
+        for (const literal of [title, summary, "<b>bold</b>"]) expect(text).toContain(literal);
+        for (const markup of ["img", "script", "b", "a[href^='javascript:']"]) expect(await entry.locator(markup).count()).toBe(0);
+        expect(await entry.locator("[onerror]").count()).toBe(0);
+        expect(dialogs).toEqual([]);
+      } finally {
+        app.stop();
+      }
+    } finally {
+      await world.close();
+    }
+  }, 60_000);
 
   test("sends a message from an open item's conversation", async () => {
     const app = startApp();

@@ -420,3 +420,7 @@ describe("change.qualityPassed", () => {
     await expect(run({ headResult: { available: false, reason: "failed" } })).rejects.toBeInstanceOf(InfrastructureError);
   });
 });
+
+test("the check records the head its gate passed for, which change.merge binds the merge to", () => {
+  expect(registry.require("change.qualityPassed").checkpoint).toEqual({ name: "qualityPassed", scope: "gate" });
+});

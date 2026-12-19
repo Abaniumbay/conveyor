@@ -128,6 +128,8 @@ const qualityPassed: TaskDefinition<unknown, unknown, ChangeQualityDeps> = {
   reads: ["change"],
   writes: [],
   invalidates: [],
+  // The head the quality gate passed for: `change.merge` refuses any other head, so a head that replaced it (advisory CI included) must pass quality again.
+  checkpoint: { name: "qualityPassed", scope: "gate" },
   defaultWait: { timeoutMs: 3 * 3_600_000, pollMs: 60_000 },
   async run({ context, deps }: TaskArgs<unknown, unknown, ChangeQualityDeps>) {
     const settings = deps.config.repositories[deps.repository.id]?.ci;
