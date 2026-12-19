@@ -11,7 +11,7 @@ test("a fresh item runs the whole reference delivery pipeline and ends done", as
   const w = world;
   await w.drive();
 
-  expect([...new Set(w.executed)]).toEqual(["refinement", "refinement-review", "work-breakdown", "planning", "implementation", "review", "merge", "deploy", "verify", "cleanup"]);
+  expect([...new Set(w.executed)]).toEqual(["refinement", "refinement-review", "work-breakdown", "planning", "implementation", "quality", "review", "merge", "deploy", "verify", "cleanup"]);
   expect(w.agentRuns).toEqual(["refinement", "refinement-review", "work-breakdown", "planning", "implementation", "review"]);
   expect(w.scriptRuns).toEqual(["deploy", "verify"]);
   expect(w.store.getStageState("issue")?.status).toBe("done");
