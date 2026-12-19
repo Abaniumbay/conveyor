@@ -102,7 +102,7 @@ describe("the holder mode: no command, only the forwards", () => {
       // The compiled holder runs `<executable> __bridge`, which a test process runs through the source entry point.
       const argv = compiled ? [process.execPath, cli, "__bridge", spec] : confinedBridgeCommand(spec);
       expect(confinedBridgeCommand(spec, "/x").slice(0, 2)).toEqual(compiled ? ["/x", "__bridge"] : ["/x", "-e"]);
-      const holder = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe" });
+      const holder = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
       try {
         const reader = holder.stdout.getReader();
         let seen = "";
@@ -119,6 +119,9 @@ describe("the holder mode: no command, only the forwards", () => {
         });
         expect(answer).toBe("echo:ping");
         expect(holder.exitCode).toBeNull();
+        // Closing the holder's stdin (the launcher's end, or its crash) ends the holder on its own.
+        holder.stdin.end();
+        expect(await holder.exited).toBe(0);
       } finally {
         holder.kill();
         await holder.exited;

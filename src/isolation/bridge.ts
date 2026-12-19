@@ -31,7 +31,12 @@ async function bridge(argument: string | undefined): Promise<number> {
   await Promise.all(spec.forwards.map((entry) => forward(entry.port, entry.socket)));
   if (spec.command.length === 0) {
     console.log(BRIDGE_READY);
-    return new Promise<number>(() => undefined);
+    // The holder ends with its stdin: the launcher closes it, and a crashed launcher's pipe closes too.
+    return new Promise<number>((done) => {
+      process.stdin.on("end", () => done(0));
+      process.stdin.on("close", () => done(0));
+      process.stdin.resume();
+    });
   }
   const child = Bun.spawn(spec.command, { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: process.env });
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
