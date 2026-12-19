@@ -113,6 +113,12 @@ function ignoreEntries(text: string | undefined): IgnoreEntry[] {
     const name = (pair[1] ?? "").replace(/^["']|["']$/g, "");
     const full = table === "" ? name : `${table}.${name}`;
     current = IGNORE_KEYS.has(full) ? full.slice("test.".length) : undefined;
+    if (full === "test" && /^\s*\{/.test(pair[2] ?? "")) {
+      for (const setting of (pair[2] ?? "").matchAll(/(coveragePathIgnorePatterns|coverageSkipTestFiles)["']?\s*=\s*(\[[^\]]*\]|[^,}]+)/g)) {
+        collect(setting[1], scanValue(setting[2] ?? ""), line);
+      }
+      return;
+    }
     const scanned = scanValue(pair[2] ?? "");
     collect(current, scanned, line);
     depth = Math.max(0, scanned.depth);

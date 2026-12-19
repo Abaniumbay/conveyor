@@ -227,6 +227,16 @@ test("AC-5.3 a pattern appended to an array and a new bunfig both fail", async (
   expect(created.violations[0]).toMatchObject({ file: "bunfig.toml", line: 2 });
 }, 60_000);
 
+test("AC-5.3 an inline test table with an ignore setting fails at its line", async () => {
+  const inline = await evaluate(await scenario(
+    { "bunfig.toml": 'logLevel = "warn"\n' },
+    { "bunfig.toml": 'logLevel = "warn"\ntest = { coveragePathIgnorePatterns = ["src/db/**"] }\n' },
+  ));
+  expect(inline.status).toBe("fail");
+  expect(inline.violations[0]).toMatchObject({ file: "bunfig.toml", line: 2 });
+  expect(inline.violations[0]?.message).toContain("coveragePathIgnorePatterns");
+}, 60_000);
+
 test("AC-5.4 unrelated bunfig edits, removed patterns and untouched ignores pass", async () => {
   const edited = await evaluate(await scenario({ "bunfig.toml": bunfig }, { "bunfig.toml": bunfig.replace("test-timeout", "other-timeout") }));
   const removed = await evaluate(await scenario(
