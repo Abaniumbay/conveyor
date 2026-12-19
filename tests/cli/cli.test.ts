@@ -2236,6 +2236,15 @@ exit 2
     for (const text of [OTHER, HOST, REF]) expect(checks[0]!.detail).toContain(text);
   }, 120_000);
 
+  test("a failing host pull does not hide the platform mismatch of a repeated reference", async () => {
+    const root = await home({ root: `{ reference: ${REF} }`, step: `{ reference: ${REF}, platform: ${OTHER} }` }, "docker");
+    await fakes({ engines: { docker: "rootless" }, failPullFor: "*" });
+    const checks = await container(root, "container image");
+    expect(checks).toHaveLength(1);
+    expect(checks[0]!.status).toBe("fail");
+    for (const text of [OTHER, HOST, REF]) expect(checks[0]!.detail).toContain(text);
+  }, 120_000);
+
   test("AC-7.1: neither containerRuntime nor image adds no container check and never asks an engine", async () => {
     const root = await home({});
     const { log } = await fakes({ engines: { docker: "rootless", podman: "rootless" } });

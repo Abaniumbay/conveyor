@@ -400,15 +400,16 @@ async function containerChecks(config: ConveyorConfig): Promise<DoctorCheck[]> {
   for (const [reference, variants] of images) {
     const name = `container image ${reference}`;
     if (!runtime) continue;
-    let failure: DoctorCheck | undefined;
+    const failures: string[] = [];
     for (const image of variants) {
       try {
         await prepareImage({ engine: runtime.engine, ...image });
       } catch (error) {
-        failure = { name, status: "fail", detail: error instanceof Error ? error.message : String(error), fix: "check the image reference and its platform, or set another settings.image" };
-        break;
+        const message = error instanceof Error ? error.message : String(error);
+        if (!failures.includes(message)) failures.push(message);
       }
     }
+    const failure: DoctorCheck | undefined = failures.length === 0 ? undefined : { name, status: "fail", detail: failures.join("; "), fix: "check the image reference and its platform, or set another settings.image" };
     checks.push(failure ?? { name, status: "ok", detail: `${reference} is available for ${hostPlatform()}` });
   }
   return checks;
