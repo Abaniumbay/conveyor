@@ -366,10 +366,14 @@ function scriptSetupChecks(config: ConveyorConfig, home: string): DoctorCheck[] 
 }
 
 /** Every distinct image setting configured at the root, a repository, a native stage or a script step, by reference. */
-function configuredImages(config: ConveyorConfig): Map<string, ImageSettings> {
-  const images = new Map<string, ImageSettings>();
+function configuredImages(config: ConveyorConfig): Map<string, ImageSettings[]> {
+  const images = new Map<string, ImageSettings[]>();
   const add = (image: ImageSettings | undefined) => {
-    if (image && !images.has(image.reference)) images.set(image.reference, { ...image, pull: image.pull ?? "missing" });
+    if (!image) return;
+    const variant = { ...image, pull: image.pull ?? "missing" };
+    const variants = images.get(image.reference) ?? [];
+    if (!variants.some((seen) => seen.platform === variant.platform && seen.pull === variant.pull)) variants.push(variant);
+    images.set(image.reference, variants);
   };
   add(config.settings.image);
   for (const repository of Object.values(config.repositories)) add(repository.settings?.image);
@@ -393,15 +397,19 @@ async function containerChecks(config: ConveyorConfig): Promise<DoctorCheck[]> {
   if (!runtime && images.size === 0) return [];
   const checks: DoctorCheck[] = [];
   if (runtime) checks.push(await containerRuntimeCheck(runtime.engine));
-  for (const image of images.values()) {
-    const name = `container image ${image.reference}`;
+  for (const [reference, variants] of images) {
+    const name = `container image ${reference}`;
     if (!runtime) continue;
-    try {
-      await prepareImage({ engine: runtime.engine, ...image });
-      checks.push({ name, status: "ok", detail: `${image.reference} is available for ${hostPlatform()}` });
-    } catch (error) {
-      checks.push({ name, status: "fail", detail: error instanceof Error ? error.message : String(error), fix: "check the image reference and its platform, or set another settings.image" });
+    let failure: DoctorCheck | undefined;
+    for (const image of variants) {
+      try {
+        await prepareImage({ engine: runtime.engine, ...image });
+      } catch (error) {
+        failure = { name, status: "fail", detail: error instanceof Error ? error.message : String(error), fix: "check the image reference and its platform, or set another settings.image" };
+        break;
+      }
     }
+    checks.push(failure ?? { name, status: "ok", detail: `${reference} is available for ${hostPlatform()}` });
   }
   return checks;
 }
