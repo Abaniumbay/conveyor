@@ -343,4 +343,23 @@ describe("an agent run takes its image from the most specific level", () => {
     await w.run();
     expect((await w.fake.mcpConfig())!.mcpServers.docs!.args).toEqual(["/workspace/docs"]);
   });
+
+  test("AC-6.4: a run network that cannot be set up is an infrastructure error with nothing left behind, and a later run starts normally", async () => {
+    const w = await world({ root: { image: image(IMAGE) } });
+    await w.fake.flag("fail-network");
+    const error = await rejection(w.run());
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error!.message).toContain("holder container");
+    expect(await w.fake.runs()).toHaveLength(0);
+    expect((await w.fake.calls()).some((call) => / rm --force conveyor-net-/.test(call))).toBe(true);
+    expect(w.fake.containers()).toEqual([]);
+    const sockets = await Array.fromAsync(new Bun.Glob("**/*.sock").scan({ cwd: w.dir("artifacts"), dot: true }));
+    expect(sockets.filter((socket) => !socket.endsWith("mcp.sock"))).toEqual([]);
+    expect(await w.fake.bwrap()).toBe("");
+    // The same artifacts directory serves a later run.
+    expect(recorded(w).status).toBe("failed");
+    await rm(path.join(w.fake.dir, "fail-network"));
+    expect((await w.run()).status).toBe("pass");
+    expect(await w.fake.runs()).toHaveLength(1);
+  });
 });
