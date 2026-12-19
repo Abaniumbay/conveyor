@@ -59,6 +59,12 @@ describe("docs/configuration.md upgrading note", () => {
     expect(paragraph).toContain("Scripts and declared paths");
     expect(paragraph).toMatch(/`conveyor config check`\s+and `conveyor doctor`\s+report/);
     expect(paragraph).toContain("conveyor config migrate --preserve-script-host --to <dir>");
+
+describe("docs/configuration.md container runtime", () => {
+  test("AC-8.4: documents settings.containerRuntime and the missing-runtime error", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    for (const part of ["`settings.containerRuntime`", "docker", "podman", "ociRuntime"]) expect(text).toContain(part);
+    expect(text).toContain("`config check` reports an error when a level sets `settings.image` and the root sets no `settings.containerRuntime`");
   });
 });
 

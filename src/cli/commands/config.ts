@@ -157,6 +157,9 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
   const errors = effectiveScriptActions(config)
     .filter(({ action }) => action.with.sandbox !== false)
     .flatMap(({ repository, stage, action }) => {
+      if (!config.settings.containerRuntime && resolveStepImage(config, { repositoryId: repository, stageId: stage }, action.with as Parameters<typeof resolveStepImage>[2])) {
+        return [{ repository, stage, step: action.id, reason: "settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings" }];
+      }
       const folder = config.repositories[repository]?.folder;
       if (folder === undefined) return [];
       // Launch validates the step with the task schema; so does the check, which expands home paths the plan keeps as written.
