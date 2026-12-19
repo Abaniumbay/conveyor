@@ -483,7 +483,7 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
   holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
   the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
   is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
-  nothing falls back to the host network, `--network none` or Bubblewrap.
+  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch, except the optional package cache below.
 - A repository that sets `settings.packageCache` also gets its own named volume mounted read-write at the configured `target` (see [Package cache](#package-cache)); without it nothing named is mounted.
 - Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
   `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
@@ -600,7 +600,7 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
   holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
   the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
   is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
-  nothing falls back to the host network, `--network none` or Bubblewrap.
+  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch, except the optional package cache below.
 - A repository that sets `settings.packageCache` also gets its own named volume mounted read-write at the configured `target` (see [Package cache](#package-cache)); without it nothing named is mounted.
 - Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
   `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
