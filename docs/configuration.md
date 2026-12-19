@@ -483,8 +483,14 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
   holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
   the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
   is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
-  nothing falls back to the host network, `--network none` or Bubblewrap. Mounts of `writableRoots`, `toolchainPaths` and
-  `readableFiles` and caches are not part of this launch.
+  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch.
+- Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
+  `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
+  exact file (its folder is not mounted). So a migration from the Bubblewrap sandbox can be gradual. Nothing else of the host
+  is mounted: only the working folder, the script, the private `HOME` and `TMPDIR` and these grants. A grant that exposes
+  a protected service location or the configuration folder, or that the Bubblewrap launch would refuse, fails setup with the
+  same message as an infrastructure error, before anything starts and with no fallback. `HOME` and `TMPDIR` are fresh for every
+  run and are not shared between runs.
 - A missing engine, an image that cannot be prepared and a container that cannot start (the engine exits 125, 126 or 127 without the
   script having written anything) are setup failures: an infrastructure error, retried under `settings.retries`. A script that exits
   with one of those statuses after producing output failed on its own. The script never runs on the host or in Bubblewrap,
@@ -593,8 +599,14 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
   holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
   the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
   is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
-  nothing falls back to the host network, `--network none` or Bubblewrap. Mounts of `writableRoots`, `toolchainPaths` and
-  `readableFiles` and caches are not part of this launch.
+  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch.
+- Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
+  `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
+  exact file (its folder is not mounted). So a migration from the Bubblewrap sandbox can be gradual. Nothing else of the host
+  is mounted: only the working folder, the script, the private `HOME` and `TMPDIR` and these grants. A grant that exposes
+  a protected service location or the configuration folder, or that the Bubblewrap launch would refuse, fails setup with the
+  same message as an infrastructure error, before anything starts and with no fallback. `HOME` and `TMPDIR` are fresh for every
+  run and are not shared between runs.
 - A missing engine, an image that cannot be prepared and a container that cannot start (the engine exits 125, 126 or 127) are
   setup failures: an infrastructure error, retried under `settings.retries`. The script never runs on the host or in Bubblewrap,
   and no result is recorded.

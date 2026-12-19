@@ -3,7 +3,7 @@
 // root, and a small image for the host platform already present locally under the tag below. Nothing here pulls:
 // to run it, load any small shell image (busybox) and tag it `conveyor-test-busybox:local` for the engine.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readlinkSync, statSync } from "node:fs";
+import { existsSync, readlinkSync, statSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -35,7 +35,8 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function runIn(engine: string, body: string, agentEgress?: Record<string, unknown>) {
+/** `grants` builds the step's extra configuration (access lists, declared files) from the run's base folder, where it may create its host paths. */
+async function runIn(engine: string, body: string, grants?: (base: string) => Promise<Record<string, unknown>>, agentEgress?: Record<string, unknown>) {
   const base = await shortTemporaryDirectory("cv-real-", { visibleInSandbox: true });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const [workspace, repository, scripts] = ["ws", "repo", "scripts"].map((name) => path.join(base, name)) as [string, string, string];
@@ -49,14 +50,15 @@ async function runIn(engine: string, body: string, agentEgress?: Record<string, 
     store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace }) },
     config, repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1",
   };
+  const extra = grants ? await grants(base) : {};
   const script = path.join(scripts, "job.sh");
   await writeFile(script, `cat > /dev/null\n${body}\n`);
   const result: TaskResult = await runTask(registry.require("script.run"), {
     context: { repository: { ...deps.repository, ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 1, taskInstanceId: "deploy", feedback: null } } as never,
-    deps: deps as never, config: { recovery: "replay-safe", script, interpreter: ["sh"] },
+    deps: deps as never, config: { recovery: "replay-safe", script, interpreter: ["sh"], ...extra },
     instance: { id: "deploy", stage: "implementation", idempotencyKey: "key-1", resumed: false },
   });
-  return { workspace, summary: ((result as Extract<TaskResult, { status: "pass" }>).output as ScriptContext["results"][string]).summary };
+  return { workspace, base, summary: ((result as Extract<TaskResult, { status: "pass" }>).output as ScriptContext["results"][string]).summary };
 }
 
 for (const engine of ENGINES) {
@@ -91,7 +93,7 @@ for (const engine of ENGINES) {
     test(`AC-4.3: a service declared in the repository's agentEgress is reachable at its endpoint and another port is not`, async () => {
       const service = await hostListener("127.0.0.1", "pong");
       const agentEgress = { httpsHosts: [], localServices: [{ name: "db", endpoint: "127.0.0.1:45611", tcp: `127.0.0.1:${service.port}`, environment: {} }] };
-      const { summary } = await runIn(engine, `answer=$(echo ping | nc -w 3 127.0.0.1 45611)\nnc -w 2 127.0.0.1 45612 < /dev/null; other=$?\nprintf '{"outcome":"success","summary":"%s|%s"}' "$answer" "$other"`, agentEgress);
+      const { summary } = await runIn(engine, `answer=$(echo ping | nc -w 3 127.0.0.1 45611)\nnc -w 2 127.0.0.1 45612 < /dev/null; other=$?\nprintf '{"outcome":"success","summary":"%s|%s"}' "$answer" "$other"`, undefined, agentEgress);
       const [answer, other] = summary.split("|");
       expect(answer).toContain("pong");
       expect(other).not.toBe("0");
@@ -102,6 +104,42 @@ for (const engine of ENGINES) {
       const [uid, gid] = summary.split("|").map(Number);
       expect([uid, gid]).toEqual([process.getuid!(), process.getgid!()]);
       expect(uid).not.toBe(0);
+    });
+
+    test(`AC-1.3: a script writes through a writable root and the file lands on the host`, async () => {
+      const { base } = await runIn(engine, `echo hi > "$OUT/made.txt"\nprintf '{"outcome":"success","summary":"done"}'`, async (base) => {
+        await mkdir(path.join(base, "out"), { recursive: true });
+        return { settings: { writableRoots: [path.join(base, "out")], environment: { OUT: path.join(base, "out") } } };
+      });
+      const made = path.join(base, "out", "made.txt");
+      expect(await readFile(made, "utf8")).toBe("hi\n");
+      expect(statSync(made).uid).toBe(process.getuid!());
+    });
+
+    test(`AC-2.3: a toolchain path can be read but not written`, async () => {
+      const { base, summary } = await runIn(engine, `read=$(cat "$SDK/tool.txt")\nif (echo x > "$SDK/new.txt") 2>/dev/null; then wrote=yes; else wrote=no; fi\nprintf '{"outcome":"success","summary":"%s|%s"}' "$read" "$wrote"`, async (base) => {
+        await mkdir(path.join(base, "sdk"), { recursive: true });
+        await writeFile(path.join(base, "sdk", "tool.txt"), "tool");
+        return { settings: { toolchainPaths: [path.join(base, "sdk")], environment: { SDK: path.join(base, "sdk") } } };
+      });
+      expect(summary).toBe("tool|no");
+      expect(existsSync(path.join(base, "sdk", "new.txt"))).toBe(false);
+    });
+
+    test(`AC-3.4: a declared file is read but its siblings and folder are not visible`, async () => {
+      const { summary } = await runIn(engine, `read=$(cat "$DOCS/notes.txt")\n(cat "$DOCS/other.txt") 2>/dev/null && other=yes || other=no\n(ls "$DOCS") >/dev/null 2>&1 && listed=yes || listed=no\n(echo x > "$DOCS/notes.txt") 2>/dev/null && wrote=yes || wrote=no\nprintf '{"outcome":"success","summary":"%s|%s|%s|%s"}' "$read" "$other" "$listed" "$wrote"`, async (base) => {
+        await mkdir(path.join(base, "docs"), { recursive: true });
+        await writeFile(path.join(base, "docs", "notes.txt"), "notes");
+        await writeFile(path.join(base, "docs", "other.txt"), "other");
+        return { readableFiles: [path.join(base, "docs", "notes.txt")], settings: { environment: { DOCS: path.join(base, "docs") } } };
+      });
+      expect(summary).toBe("notes|no|no|no");
+    });
+
+    test(`AC-5.3: two runs do not share HOME`, async () => {
+      const body = `[ -e "$HOME/marker" ] && state=present || state=absent\ntouch "$HOME/marker"\nprintf '{"outcome":"success","summary":"%s"}' "$state"`;
+      expect((await runIn(engine, body)).summary).toBe("absent");
+      expect((await runIn(engine, body)).summary).toBe("absent");
     });
   });
 }
