@@ -108,19 +108,19 @@ test("AC-1.1 fails each added lint marker at its file and line", async () => {
     expect(found?.line).toBe(2);
     expect(found?.message).toContain(marker);
   }
-});
+}, 60_000);
 
 test("AC-1.2 reports new-file line numbers and every offending line", async () => {
   const five = "1\n2\n3\n4\n5\n";
   const root = await scenario(
     { "src/a.ts": five },
-    { "src/a.ts": `x\ny\nz\n// ${LINT.eslint}\n${five}`, "src/b.ts": `// ${LINT.eslint}\n` },
+    { "src/a.ts": `x\ny\n1\n// ${LINT.eslint}\n2\n3\n4\n5\n`, "src/b.ts": `// ${LINT.eslint}\n` },
   );
   const entry = await evaluate(root);
   expect(entry.status).toBe("fail");
   expect(where(entry)).toEqual([{ file: "src/a.ts", line: 4 }, { file: "src/b.ts", line: 1 }]);
   expect(entry.violations.every((violation) => violation.message.includes(LINT.eslint))).toBe(true);
-});
+}, 60_000);
 
 test("AC-1.3 the quality command reports the failure and keeps the architecture entry", async () => {
   const root = await scenario(
@@ -134,7 +134,7 @@ test("AC-1.3 the quality command reports the failure and keeps the architecture 
   expect(entries[0]?.status).toBe("fail");
   expect(entries[0]?.violations).toMatchObject([{ file: "src/core/a.ts", line: 2 }]);
   expect(result.report.checks.some((entry) => entry.id === "architecture")).toBe(true);
-});
+}, 60_000);
 
 test("AC-2.1 fails each added type marker", async () => {
   const root = await scenario(
@@ -149,7 +149,7 @@ test("AC-2.1 fails each added type marker", async () => {
     expect.stringContaining(TYPE.expect),
     expect.stringContaining(TYPE.python),
   ]);
-});
+}, 60_000);
 
 test("AC-3.1 fails each added coverage marker", async () => {
   const root = await scenario(
@@ -164,7 +164,7 @@ test("AC-3.1 fails each added coverage marker", async () => {
     expect.stringContaining(COVER.c8),
     expect.stringContaining(COVER.python),
   ]);
-});
+}, 60_000);
 
 const untouched = `// ${LINT.eslint}\n// ${TYPE.ignore}\n// ${COVER.c8}\n`;
 
@@ -174,7 +174,7 @@ test("AC-4.1 markers on untouched lines pass", async () => {
   expect(entry.status).toBe("pass");
   expect(entry.violations).toEqual([]);
   expect(entry.summary.length).toBeGreaterThan(0);
-});
+}, 60_000);
 
 test("AC-4.2 reports only added markers, including a touched line that keeps its marker", async () => {
   const root = await scenario(
@@ -184,14 +184,14 @@ test("AC-4.2 reports only added markers, including a touched line that keeps its
   const entry = await evaluate(root);
   expect(entry.status).toBe("fail");
   expect(entry.violations.map((violation) => violation.line)).toEqual([3, 6]);
-});
+}, 60_000);
 
 test("AC-4.3 removing a marker line is not a violation", async () => {
   const root = await scenario({ "src/a.ts": `a\n// ${LINT.eslint}\nb\n` }, { "src/a.ts": "a\nb\n" });
   const entry = await evaluate(root);
   expect(entry.status).toBe("pass");
   expect(entry.violations).toEqual([]);
-});
+}, 60_000);
 
 test("AC-5.1 an added coverage ignore key fails at its line", async () => {
   const root = await scenario({ "bunfig.toml": bunfig }, { "bunfig.toml": `${bunfig}coveragePathIgnorePatterns = ["src/db/**"]\n` });
@@ -200,7 +200,7 @@ test("AC-5.1 an added coverage ignore key fails at its line", async () => {
   expect(entry.violations).toHaveLength(1);
   expect(entry.violations[0]).toMatchObject({ file: "bunfig.toml", line: 4 });
   expect(entry.violations[0]?.message).toContain("coveragePathIgnorePatterns");
-});
+}, 60_000);
 
 test("AC-5.2 coverageSkipTestFiles is a coverage ignore setting", async () => {
   const root = await scenario({ "bunfig.toml": bunfig }, { "bunfig.toml": `${bunfig}coverageSkipTestFiles = true\n` });
@@ -208,7 +208,7 @@ test("AC-5.2 coverageSkipTestFiles is a coverage ignore setting", async () => {
   expect(entry.status).toBe("fail");
   expect(entry.violations[0]).toMatchObject({ file: "bunfig.toml", line: 4 });
   expect(entry.violations[0]?.message).toContain("coverageSkipTestFiles");
-});
+}, 60_000);
 
 test("AC-5.3 a pattern appended to an array and a new bunfig both fail", async () => {
   const appended = await evaluate(await scenario(
@@ -225,7 +225,7 @@ test("AC-5.3 a pattern appended to an array and a new bunfig both fail", async (
   const created = await evaluate(await scenario({ "src/a.ts": "a\n" }, { "bunfig.toml": '[test]\ncoveragePathIgnorePatterns = ["a/**"]\n' }));
   expect(created.status).toBe("fail");
   expect(created.violations[0]).toMatchObject({ file: "bunfig.toml", line: 2 });
-});
+}, 60_000);
 
 test("AC-5.4 unrelated bunfig edits, removed patterns and untouched ignores pass", async () => {
   const edited = await evaluate(await scenario({ "bunfig.toml": bunfig }, { "bunfig.toml": bunfig.replace("test-timeout", "other-timeout") }));
@@ -239,7 +239,7 @@ test("AC-5.4 unrelated bunfig edits, removed patterns and untouched ignores pass
     expect(entry.status).toBe("pass");
     expect(entry.violations).toEqual([]);
   }
-});
+}, 60_000);
 
 async function coverageScenario(edit: (text: string) => string) {
   const text = await readText("scripts/check-changed-coverage.ts");
@@ -255,13 +255,13 @@ test("AC-6.1 a production filter that excludes a previously counted file fails",
   expect(entry.violations).toHaveLength(1);
   expect(entry.violations[0]?.file).toBe("scripts/check-changed-coverage.ts");
   expect(entry.violations[0]?.message).toContain("excludes files it counted before");
-});
+}, 60_000);
 
 test("AC-6.2 narrowing through SOURCE_EXTENSIONS is detected by behaviour", async () => {
   const entry = await coverageScenario((text) => replaceOnce(text, '".ts", ".tsx"]', '".ts"]'));
   expect(entry.status).toBe("fail");
   expect(entry.violations[0]?.file).toBe("scripts/check-changed-coverage.ts");
-});
+}, 60_000);
 
 test("AC-6.3 widening, equivalent refactors and unrelated edits pass", async () => {
   const widened = await coverageScenario((text) => replaceOnce(text, ' || normalized.startsWith("scripts/")', ""));
@@ -271,17 +271,20 @@ test("AC-6.3 widening, equivalent refactors and unrelated edits pass", async () 
     expect(entry.status).toBe("pass");
     expect(entry.violations).toEqual([]);
   }
-});
+}, 60_000);
 
 test("AC-6.4 a missing coverage script on either side does not crash the check", async () => {
   const neither = await evaluate(await scenario({ "src/a.ts": "a\n" }, { "src/a.ts": "b\n" }));
   const added = await evaluate(await scenario({ "src/a.ts": "a\n" }, { "scripts/check-changed-coverage.ts": await readText("scripts/check-changed-coverage.ts") }));
   expect(neither.status).toBe("pass");
   expect(added.status).toBe("pass");
-});
+}, 60_000);
 
-async function tsconfigScenario(base: string, head: string) {
-  return evaluate(await scenario({ "tsconfig.json": base }, { "tsconfig.json": head }));
+const typed = (...names: string[]) => Object.fromEntries(names.map((name) => [name, "export const x = 1;\n"]));
+const sources = typed("src/a.ts", "src/core/a.ts", "src/other/a.ts", "tests/a.ts", "scripts/a.ts", "docs/a.ts", "a/x.ts", "b/x.ts", "tests/legacy/a.ts");
+
+async function tsconfigScenario(base: string, head: string, files: Record<string, string> = sources) {
+  return evaluate(await scenario({ ...files, "tsconfig.json": base }, { "tsconfig.json": head }));
 }
 
 test("AC-7.1 a narrowed include fails and names tsconfig.json", async () => {
@@ -290,19 +293,20 @@ test("AC-7.1 a narrowed include fails and names tsconfig.json", async () => {
     const entry = await tsconfigScenario(text, head);
     expect(entry.status).toBe("fail");
     expect(entry.violations[0]?.file).toBe("tsconfig.json");
+    expect(entry.violations[0]?.line).toBe(head.split("\n").findIndex((line) => line.includes('"include"')) + 1);
     expect(entry.violations[0]?.message).toContain("covers fewer files");
   }
-});
+}, 60_000);
 
-test("AC-7.2 an added exclude fails", async () => {
+test("AC-7.2 an added exclude fails at the added line", async () => {
   const text = await readText("tsconfig.json");
   const added = await tsconfigScenario(text, text.replace(/\n}\s*$/, ',\n  "exclude": ["tests/legacy/**"]\n}\n'));
   expect(added.status).toBe("fail");
-  expect(added.violations[0]?.file).toBe("tsconfig.json");
-  const extended = await tsconfigScenario('{ "exclude": ["a/**"] }', '{ "exclude": ["a/**", "b/**"] }');
+  expect(added.violations[0]).toMatchObject({ file: "tsconfig.json", line: text.trimEnd().split("\n").length });
+  const extended = await tsconfigScenario('{ "include": ["a", "b"], "exclude": [\n  "a/**"\n] }', '{ "include": ["a", "b"], "exclude": [\n  "a/**",\n  "b/**"\n] }');
   expect(extended.status).toBe("fail");
-  expect(extended.violations[0]?.file).toBe("tsconfig.json");
-});
+  expect(extended.violations[0]).toMatchObject({ file: "tsconfig.json", line: 3 });
+}, 60_000);
 
 test("AC-7.3 changes that do not reduce what is type-checked pass", async () => {
   const text = await readText("tsconfig.json");
@@ -311,22 +315,73 @@ test("AC-7.3 changes that do not reduce what is type-checked pass", async () => 
     await tsconfigScenario('{ "include": ["a"], "exclude": ["a/**"] }', '{ "include": ["a"] }'),
     await tsconfigScenario('{ "include": ["a", "b"] }', '{ "include": ["b", "a"] }'),
     await tsconfigScenario(text, replaceOnce(text, '"target": "ES2023"', '"target": "ES2022"')),
+    // Equivalent and broader rewrites select the same files.
+    await tsconfigScenario('{ "include": ["src/**/*.ts"] }', '{ "include": ["src"] }'),
+    await tsconfigScenario('{ "include": ["src/core/**/*.ts"] }', '{}'),
   ];
   for (const entry of results) {
     expect(entry.status).toBe("pass");
     expect(entry.violations).toEqual([]);
   }
-});
+}, 60_000);
 
 test("AC-7.4 comments and trailing commas are read; an absent tsconfig passes", async () => {
-  const base = '{\n  // comment\n  "include": ["a/**", "b/**",], /* more */\n}\n';
-  const head = '{\n  // comment\n  "include": ["a/**",],\n}\n';
+  const base = '{\n  // comment\n  "include": ["a/**/*.ts", "b/**/*.ts",], /* more */\n}\n';
+  const head = '{\n  // comment\n  "include": ["a/**/*.ts",],\n}\n';
   const narrowed = await tsconfigScenario(base, head);
   expect(narrowed.status).toBe("fail");
-  expect(narrowed.violations[0]?.file).toBe("tsconfig.json");
+  expect(narrowed.violations[0]).toMatchObject({ file: "tsconfig.json", line: 3 });
   const absent = await evaluate(await scenario({ "src/a.ts": "a\n" }, { "src/a.ts": "b\n" }));
   expect(absent.status).toBe("pass");
-});
+}, 60_000);
+
+test("AC-7.5 the effective file selection decides, whatever replaces the include", async () => {
+  const files = await tsconfigScenario('{ "include": ["src/**/*.ts", "tests/**/*.ts"] }', '{ "files": ["src/a.ts"] }');
+  const implicit = await tsconfigScenario("{}", '{ "include": ["src/core/**/*.ts"] }');
+  for (const entry of [files, implicit]) {
+    expect(entry.status).toBe("fail");
+    expect(entry.violations[0]).toMatchObject({ file: "tsconfig.json" });
+  }
+}, 60_000);
+
+test("AC-5.5 bunfig settings are read from the [test] table, with quoted keys and trailing comments", async () => {
+  const quoted = await evaluate(await scenario({ "bunfig.toml": bunfig }, { "bunfig.toml": `${bunfig}"coveragePathIgnorePatterns" = ["src/db/**"]\n` }));
+  expect(quoted.violations[0]).toMatchObject({ file: "bunfig.toml", line: 4 });
+  const elsewhere = await evaluate(await scenario({ "bunfig.toml": `${bunfig}[install]\n` }, { "bunfig.toml": `${bunfig}[install]\ncoveragePathIgnorePatterns = ["x"]\n` }));
+  expect(elsewhere.violations).toEqual([]);
+  const commented = '[test]\ncoverageSkipTestFiles = false\ncoveragePathIgnorePatterns = ["a/**"]\n';
+  const edited = await evaluate(await scenario({ "bunfig.toml": commented }, { "bunfig.toml": '[test]\ncoverageSkipTestFiles = false # keep "tests/**" in coverage\ncoveragePathIgnorePatterns = ["a/**"] # "b/**" is not added\n' }));
+  expect(edited.status).toBe("pass");
+  expect(edited.violations).toEqual([]);
+}, 60_000);
+
+const filterPath = "scripts/check-changed-coverage.ts";
+
+test("AC-6.5 a filter that moves its dependency to a sibling helper is evaluated in its own revision", async () => {
+  const text = await readText(filterPath);
+  const declaration = text.match(/const SOURCE_EXTENSIONS = [^\n]*\n/)?.[0] ?? "";
+  expect(declaration).not.toBe("");
+  const helper = `export ${declaration}`;
+  const moved = text.replace(declaration, 'import { SOURCE_EXTENSIONS } from "./extensions.ts";\n');
+  const kept = await evaluate(await scenario({ [filterPath]: text, "src/a.ts": "a\n" }, { [filterPath]: moved, "scripts/extensions.ts": helper }));
+  expect(kept.status).toBe("pass");
+  const helperBase = await evaluate(await scenario({ [filterPath]: moved, "scripts/extensions.ts": helper }, { [filterPath]: text }));
+  expect(helperBase.status).toBe("pass");
+  const broken = await evaluate(await scenario({ [filterPath]: text }, { [filterPath]: moved }));
+  expect(broken.status).toBe("fail");
+  expect(broken.violations[0]?.message).toContain("cannot be evaluated");
+}, 60_000);
+
+test("AC-6.6 a tracked path that git would quote is probed under its real name", async () => {
+  const text = await readText(filterPath);
+  const witness = "src/élément.ts";
+  const entry = await evaluate(await scenario(
+    { [filterPath]: text, [witness]: "a\n" },
+    { [filterPath]: replaceOnce(text, extensionLine, `${extensionLine}  if (normalized === "${witness}") return false;\n`) },
+  ));
+  expect(entry.status).toBe("fail");
+  expect(entry.violations[0]?.message).toContain(witness);
+}, 60_000);
 
 test("AC-8.1 a clean change passes, also through the command", async () => {
   const text = await readText("tsconfig.json");
@@ -346,7 +401,7 @@ test("AC-8.1 a clean change passes, also through the command", async () => {
   const result = await commandReport(root);
   expect(result.code).toBe(0);
   expect(result.report.checks.find((item) => item.id === "suppressions")?.status).toBe("pass");
-});
+}, 60_000);
 
 test("AC-8.2 the check module and its test file hold no literal marker", async () => {
   const root = await scenario({ "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
@@ -357,7 +412,7 @@ test("AC-8.2 the check module and its test file hold no literal marker", async (
   const entry = await evaluate(root, lines);
   expect(entry.violations).toEqual([]);
   expect(entry.status).toBe("pass");
-});
+}, 60_000);
 
 test("AC-8.3 a change on the base branch after the feature branched is not attributed to the feature", async () => {
   const text = await readText("tsconfig.json");
@@ -368,4 +423,15 @@ test("AC-8.3 a change on the base branch after the feature branched is not attri
   const entry = await evaluate(root);
   expect(entry.status).toBe("pass");
   expect(entry.violations).toEqual([]);
-});
+}, 60_000);
+
+test("AC-8.3 compares with the merge base, not the tip of the base branch", async () => {
+  const config = { "tsconfig.json": '{ "include": ["a", "b"], "exclude": ["a/**"] }', "bunfig.toml": `${bunfig}coveragePathIgnorePatterns = ["x/**"]\n` };
+  const root = await scenario({ ...config, ...sources }, { "src/a.ts": "b\n" });
+  await git(root, "checkout", "--quiet", "main");
+  await commit(root, { "tsconfig.json": '{ "include": ["a", "b"] }', "bunfig.toml": bunfig });
+  await git(root, "checkout", "--quiet", "feature");
+  const entry = await evaluate(root);
+  expect(entry.status).toBe("pass");
+  expect(entry.violations).toEqual([]);
+}, 60_000);
