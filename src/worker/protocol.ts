@@ -10,6 +10,17 @@ export const WORKER_PROTOCOL_VERSION = 1;
 /** The only path the worker endpoint serves. */
 export const WORKER_PATH = "/worker";
 
+/** Either side gives a connection up after this many silent heartbeats. */
+export const MISSED_HEARTBEATS = 3;
+
+/** The address to dial. Anything but this machine itself must be encrypted: jobs carry code and prompts. */
+export function coordinatorUrl(value: string): string {
+  const url = new URL(value);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "wss:" && !(url.protocol === "ws:" && local)) throw new Error("the coordinator's address must start with wss://");
+  return url.href;
+}
+
 /** A control message longer than this is a protocol violation. */
 export const MAX_CONTROL_BYTES = 64 * 1024;
 
@@ -18,6 +29,7 @@ const text = (max: number) => z.string().min(1).max(max);
 /** An Ed25519 public key or signature, base64url. */
 const encoded = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 
+/** The name an operator gives a worker when enrolling it. */
 export const WORKER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** What a worker says about itself in each handshake. */
@@ -36,7 +48,7 @@ export type WorkerFacts = z.output<typeof workerFactsSchema>;
 
 export const workerMessageSchema = z.discriminatedUnion("type", [
   /** Uses an enrollment token, once, to register the worker's own key. */
-  z.object({ type: z.literal("join"), token: text(200), name: z.string().regex(WORKER_NAME), publicKey: encoded, signature: encoded }).strict(),
+  z.object({ type: z.literal("join"), token: text(200), publicKey: encoded, signature: encoded }).strict(),
   /** Proves the registered key; `leases` are the jobs still running here. */
   z.object({ type: z.literal("hello"), workerId: id, signature: encoded, facts: workerFactsSchema, draining: z.boolean(), leases: z.array(id).max(64) }).strict(),
   z.object({ type: z.literal("heartbeat"), sequence: z.number().int().nonnegative(), draining: z.boolean() }).strict(),
@@ -45,7 +57,7 @@ export const workerMessageSchema = z.discriminatedUnion("type", [
 ]);
 export type WorkerMessage = z.output<typeof workerMessageSchema>;
 
-export const REFUSALS = ["token", "identity", "revoked", "protocol", "version", "name"] as const;
+export const REFUSALS = ["token", "identity", "revoked", "protocol"] as const;
 
 export const coordinatorMessageSchema = z.discriminatedUnion("type", [
   /** The first message of every connection: what the worker has to sign. */

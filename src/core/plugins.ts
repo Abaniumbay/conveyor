@@ -111,6 +111,8 @@ export interface CiPlugin {
 export interface HarnessPlugin {
   readonly role: "harness";
   readonly type: string;
+  /** The usual name of its command; a worker looks for it on its PATH to report what it can run. */
+  readonly executable?: string;
   /** Validates and completes a configured runner of this type (`harnesses.<name>`). */
   readonly configSchema: z.ZodType<HarnessRunnerConfig>;
   /** How the core prepares this harness's runs, and which agents it can run (checked when the configuration loads). */

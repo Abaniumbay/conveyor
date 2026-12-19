@@ -140,6 +140,12 @@ Each event has:
 | `service.reconciled` | fact | A pass over every repository finished; `failed` repositories could not be read. | `failed`: integer |
 | `session.signedIn` | fact | A dashboard account signed in. | `accountId`: string \| null |
 | `session.signedOut` | fact | A dashboard account signed out. | `accountId`: string \| null |
+| `worker.enrollmentCreated` | fact | An operator created a single-use token for a new worker. | `name`: string<br>`expiresAt`: string |
+| `worker.joined` | fact | A worker used its enrollment token and registered its key. | `workerId`: string<br>`name`: string |
+| `worker.leaseEnded` | fact | A worker's job ended, or was lost with the worker. | `workerId`: string<br>`leaseId`: string<br>`jobId`: string<br>`outcome`: `"released"` \| `"lost"` |
+| `worker.leaseGranted` | fact | A worker was given a job; no other worker may run it until the lease ends. | `workerId`: string<br>`leaseId`: string<br>`jobId`: string |
+| `worker.presenceChanged` | fact | A worker connected, started draining or was lost. | `workerId`: string<br>`presence`: `"connected"` \| `"draining"` \| `"lost"` |
+| `worker.revoked` | fact | An operator revoked a worker; it can no longer connect. | `workerId`: string |
 
 ### Traces
 

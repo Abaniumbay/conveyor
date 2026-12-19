@@ -73,6 +73,9 @@ export type AccountStore = Pick<ConveyorStore,
   | "createOperatorMcpToken" | "listOperatorMcpTokens" | "revokeOperatorMcpToken" | "operatorMcpTokenIsActive"
 >;
 
+/** The workers of this installation and the jobs they hold. */
+export type WorkerStore = Pick<ConveyorStore, "workers">;
+
 /** The read-only report queries. */
 export type ReportStore = Pick<ConveyorStore, "reports">;
 

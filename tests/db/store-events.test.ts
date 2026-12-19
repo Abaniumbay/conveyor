@@ -285,6 +285,26 @@ describe("system events", () => {
     expect(types(() => store.revokeOperatorMcpToken(id))).toEqual([]);
     expect(types(() => store.revokeOperatorMcpToken("missing"))).toEqual([]);
   });
+  test("workers record enrollment, joining, presence, leases and revocation, each only when it changes", async () => {
+    const { store, types } = await world();
+    const workers = store.workers();
+    const later = new Date(Date.now() + 60_000).toISOString();
+    let id = "";
+    let lease = "";
+    expect(types(() => workers.createEnrollment("pi", "hash-1", later))).toEqual(["worker.enrollmentCreated"]);
+    expect(types(() => { id = workers.join("hash-1", "key-1")!.id; })).toEqual(["worker.joined"]);
+    expect(types(() => workers.join("hash-1", "key-2"))).toEqual([]);
+    expect(types(() => workers.createEnrollment("pi", "hash-2", later))).toEqual([]);
+    expect(types(() => workers.setPresence(id, "connected"))).toEqual(["worker.presenceChanged"]);
+    expect(types(() => workers.setPresence(id, "connected"))).toEqual([]);
+    expect(types(() => { lease = workers.grantLease(id, "job-1")!.id; })).toEqual(["worker.leaseGranted"]);
+    expect(types(() => workers.grantLease(id, "job-1"))).toEqual([]);
+    expect(types(() => workers.endLease("another-worker", lease, "released"))).toEqual([]);
+    expect(types(() => workers.endLease(id, lease, "released"))).toEqual(["worker.leaseEnded"]);
+    expect(types(() => workers.endLease(id, lease, "lost"))).toEqual([]);
+    expect(types(() => workers.revoke(id))).toEqual(["worker.revoked"]);
+    expect(types(() => workers.revoke(id))).toEqual([]);
+  });
   test("push notification settings and subscriptions", async () => {
     const { store, types } = await world();
     const account = store.createDashboardUser("someone", "hash");

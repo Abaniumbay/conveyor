@@ -18,11 +18,11 @@ export function newWorkerKey(): WorkerKey {
 
 export const newNonce = (): string => randomBytes(32).toString("base64url");
 
-/** What is being proven: `join` covers the token's hash and the name, `hello` the worker's id. */
-export type ProofPurpose = { join: { token: string; name: string } } | { hello: { workerId: string } };
+/** What is being proven: `join` covers the token's hash, `hello` the worker's id. */
+export type ProofPurpose = { join: { token: string } } | { hello: { workerId: string } };
 
 function statement(coordinator: string, nonce: string, purpose: ProofPurpose): Buffer {
-  const subject = "join" in purpose ? ["join", hashEnrollmentToken(purpose.join.token), purpose.join.name] : ["hello", purpose.hello.workerId];
+  const subject = "join" in purpose ? ["join", hashEnrollmentToken(purpose.join.token)] : ["hello", purpose.hello.workerId];
   return Buffer.from(JSON.stringify(["conveyor-worker", new URL(coordinator).host, nonce, ...subject]));
 }
 

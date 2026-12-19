@@ -8,6 +8,7 @@ import { codexProfile } from "./profile";
 export const codexPlugin: HarnessPlugin = {
   role: "harness",
   type: "codex",
+  executable: "codex",
   configSchema: codexRunnerSchema,
   profile: codexProfile,
   agentSettingsSchema: codexAgentSettingsSchema,

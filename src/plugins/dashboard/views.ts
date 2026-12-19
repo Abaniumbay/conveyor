@@ -18,7 +18,7 @@ import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel } from "../../web/types";
+import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerViewModel } from "../../web/types";
 import { collectSystemStatus } from "./system-status";
 
 const DASHBOARD_PAGE_SIZE = 20;
@@ -87,6 +87,14 @@ export class DashboardViews {
     this.#sources = sources;
     this.#store = sources.store;
     this.#config = sources.config;
+  }
+
+  #workers(): WorkerViewModel[] {
+    const workers = this.#store.workers();
+    return workers.list().map((worker) => ({
+      id: worker.id, name: worker.name, presence: worker.presence, since: worker.presenceAt,
+      architecture: worker.facts?.architecture ?? null, jobs: workers.activeLeases(worker.id).length, slots: worker.facts?.slots ?? null,
+    }));
   }
 
   /** Matches the event stream revision to displayed repository facts, excluding volatile report timestamps. */
@@ -664,6 +672,7 @@ export class DashboardViews {
       project: `${Object.keys(this.#config.repositories).length} repositories${degradedRepositories > 0 ? ` · ${degradedRepositories} degraded` : ""}`,
       totalUsage: formatUsage(total) ?? "0 runs",
       harnessUsage,
+      ...(this.#config.workers ? { workers: this.#workers() } : {}),
       draining: drain
         ? {
           reason: drain.reason,

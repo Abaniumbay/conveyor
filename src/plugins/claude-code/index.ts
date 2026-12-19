@@ -8,6 +8,7 @@ import { claudeCodeProfile } from "./profile";
 export const claudeCodePlugin: HarnessPlugin = {
   role: "harness",
   type: "claude-code",
+  executable: "claude",
   configSchema: claudeCodeRunnerSchema,
   profile: claudeCodeProfile,
   doctor: installedCommandCheck,

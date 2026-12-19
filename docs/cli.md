@@ -365,3 +365,41 @@ List operator MCP tokens (never their values).
 ### `conveyor mcp token revoke <id>`
 
 Revoke an operator MCP token; its next request fails with 401.
+
+### `conveyor worker enroll <name>`
+
+Create a single-use token with which another machine joins as a worker.
+
+Runs on the coordinator. Only a hash of the token is stored: copy it now.
+
+| Option | Description |
+| --- | --- |
+| `--expires <duration>` | how long the token can be used (default: 15m, at most 7d) |
+
+### `conveyor worker list`
+
+List the machines that joined as workers.
+
+### `conveyor worker revoke <name>`
+
+Revoke a worker: its connection ends at once and it can never connect again.
+
+### `conveyor worker join <coordinator-url>`
+
+Register this machine as a worker of a coordinator, with a token from conveyor worker enroll.
+
+Creates this machine's own key and keeps it in &lt;home>/worker.json, readable only by this account. Then start the worker with conveyor worker.
+
+| Option | Description |
+| --- | --- |
+| `--token-file <file\|->` | read the token from a file (- for stdin) instead of a prompt |
+
+### `conveyor worker`
+
+Run this machine as a worker: stay connected to the coordinator it joined.
+
+Opens one outbound encrypted connection and listens on nothing. Runs until it is stopped or the coordinator revokes it.
+
+| Option | Description |
+| --- | --- |
+| `--slots <n>` | how many jobs this machine takes at once (default: 1) |

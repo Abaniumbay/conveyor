@@ -6,7 +6,7 @@
 import type { ConveyorConfig } from "../config/load";
 import type { StoredIssue } from "../db/store";
 import type { Harness } from "../harness/types";
-import type { AccountStore, ConversationStore, DatabaseStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
+import type { AccountStore, ConversationStore, DatabaseStore, EvidenceStore, ItemStore, JournalStore, RunLogStore, WorkerStore } from "../db/ports";
 import type { IssueCriterionViewModel, IssueJourneyViewModel, IssueWaitingViewModel, ManualGateViewModel } from "../web/types";
 import type { RepositorySummaries } from "./repository-summary";
 
@@ -22,6 +22,7 @@ export type DashboardStore =
     | "listRunEventsPage" | "listIssueRunsPage" | "listHarnessRunEvents">
   & Pick<ConversationStore, "listOpenQuestions" | "listConversationMessages" | "latestConversationMessageIds">
   & Pick<AccountStore, "dashboardAccountByUsername">
+  & WorkerStore
   & Pick<DatabaseStore, "dashboardRevision">;
 
 /** An item that is not running but waiting (on a check, a dependency, a GitHub outage) or queued for capacity. */

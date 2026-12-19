@@ -874,6 +874,7 @@ describe("renderDashboard", () => {
         { id: "unavailable", name: "Unavailable", windows: {} },
       ] });
       expect(html).toContain('class="harness-usage"');
+      expect(html).not.toContain("<h2>Workers</h2>");
       expect(html).toContain("Codex");
       expect(html).toContain("Claude Code");
       expect(html).toContain("Low capacity");
@@ -2217,5 +2218,16 @@ describe("parent details", () => {
     expect(html).toContain('class="relation-link--satisfied"');
     expect(html).not.toContain("child-done");
     expect(html).not.toContain("child-stage");
+  });
+
+  test("the System panel lists the workers, their presence and their jobs, with names as text", () => {
+    const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", jobs: 1, slots: 2 };
+    const html = renderDashboard({ ...dashboard, workers: [{ ...worker, name: "pi" }, { ...worker, id: "w2", name: "<b>x</b>", presence: "lost", architecture: null, slots: null }] });
+    expect(html).toContain("<h2>Workers</h2>");
+    expect(html).toContain("<strong>pi</strong>");
+    expect(html).toContain("1 of 2 jobs · arm64");
+    expect(html).toContain("Not connected since");
+    expect(html).not.toContain("<b>x</b>");
+    expect(renderDashboard({ ...dashboard, workers: [] })).toContain("No worker has joined.");
   });
 });

@@ -19,7 +19,7 @@ describe("a worker's proof of its key", () => {
     expect(verifyProof(key.publicKey, signature, COORDINATOR, newNonce(), hello)).toBe(false);
     expect(verifyProof(key.publicKey, signature, "wss://other.example.com/worker", nonce, hello)).toBe(false);
     expect(verifyProof(key.publicKey, signature, COORDINATOR, nonce, { hello: { workerId: "w2" } })).toBe(false);
-    expect(verifyProof(key.publicKey, signature, COORDINATOR, nonce, { join: { token: "t", name: "w1" } })).toBe(false);
+    expect(verifyProof(key.publicKey, signature, COORDINATOR, nonce, { join: { token: "w1" } })).toBe(false);
     expect(verifyProof(newWorkerKey().publicKey, signature, COORDINATOR, nonce, hello)).toBe(false);
   });
 
@@ -37,8 +37,8 @@ describe("control messages", () => {
   });
 
   test("an error never repeats what was received", () => {
-    const error = (() => { try { parseControl(workerMessageSchema, '{"type":"join","token":"cvwk_secret","name":"NOT VALID"}'); } catch (caught) { return String(caught); } return ""; })();
-    expect(error).toContain("name");
+    const error = (() => { try { parseControl(workerMessageSchema, '{"type":"join","token":"cvwk_secret","publicKey":"NOT VALID"}'); } catch (caught) { return String(caught); } return ""; })();
+    expect(error).toContain("publicKey");
     expect(error).not.toContain("secret");
   });
 
