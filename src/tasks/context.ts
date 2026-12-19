@@ -151,6 +151,8 @@ export interface Feedback {
 export interface GateCheckpoints {
   ciPassed: { sha: string; at: string; taskInstanceId: string } | null;
   reviewPassed: { sha: string; at: string; taskInstanceId: string } | null;
+  /** The head a passing quality gate was recorded for; absent in a context stored before the quality stage existed. */
+  qualityPassed?: { sha: string; at: string; taskInstanceId: string } | null;
 }
 
 export interface ChangeContext {

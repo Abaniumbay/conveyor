@@ -122,7 +122,7 @@ const ensure: TaskDefinition<z.output<typeof ensureConfig>, unknown, Deps> = {
 const merge: TaskDefinition<z.output<typeof mergeConfig>, unknown, Deps> = {
   name: "change.merge",
   kind: "act",
-  description: "Squash-merges only the reviewed (and, when required, CI-passed) head. A changed, conflicting, or outdated branch fails without a route, so the action's configured onFail sends it to the stage that repairs it; closed or policy-refused changes stop. An already merged change passes.",
+  description: "Squash-merges only the reviewed (and, when required, CI-passed; and, when the quality gate passed for a head and a quality report is configured, quality-passed) head. A changed, conflicting, or outdated branch fails without a route, so the action's configured onFail sends it to the stage that repairs it; closed or policy-refused changes stop. An already merged change passes.",
   reads: ["repository", "change", "checkpoints"],
   writes: [],
   invalidates: ["change"],
@@ -142,6 +142,11 @@ const merge: TaskDefinition<z.output<typeof mergeConfig>, unknown, Deps> = {
       return ciPassed
         ? recoverMerge(`CI passed at ${ciPassed.sha}, but the change head is ${change.headSha}.`)
         : blocked("CI has not passed for this change, so it will not be merged");
+    }
+    const { qualityPassed } = context.checkpoints!;
+    const qualityConfigured = deps.config.repositories[deps.repository.id]?.ci?.quality !== undefined && context.repository?.ciMode !== "disabled";
+    if (qualityConfigured && qualityPassed && qualityPassed.sha !== change.headSha) {
+      return recoverMerge(`Quality passed at ${qualityPassed.sha}, but the change head is ${change.headSha}.`);
     }
     const host = codeHostOf(deps);
     const address = deps.repository.address;

@@ -256,6 +256,41 @@ describe("change.merge", () => {
     expect(advisory.status).toBe("pass");
   });
 
+  test("merges a head quality passed for, and refuses any other head once a quality report is configured", async () => {
+    const w = await world({ change: request({ headSha: "head2" }) });
+    const quality = { artifact: "quality-report", path: "quality-report.json" };
+    const deps = { ...w.deps, config: { repositories: { repo: { ci: { mode: "advisory", quality } } } } as never };
+    const onHead2 = (qualityPassed: ReturnType<typeof cp> | null | undefined) => ctx({
+      ...repository("advisory"), change: change({ headSha: "head2" }), checkpoints: { ciPassed: null, reviewPassed: cp("head2"), ...(qualityPassed === undefined ? {} : { qualityPassed }) },
+    });
+
+    const stale = await run("change.merge", { context: onHead2(cp("head1")), deps }) as Fail;
+    expect(stale.status).toBe("fail");
+    expect(stale.route).toBeUndefined();
+    expect(stale.message).toContain("Quality passed at head1");
+    expect(stale.message).toContain("head2");
+    expect(w.host.calls.some(([n]) => n === "merge")).toBe(false);
+
+    // No quality gate has passed in this pipeline (or the context predates it): nothing to bind to.
+    for (const none of [null, undefined]) expect((await run("change.merge", { context: onHead2(none), deps })).status).toBe("pass");
+  });
+
+  test("a head quality passed for merges, and a repository without a quality report ignores the checkpoint", async () => {
+    const quality = { artifact: "quality-report", path: "quality-report.json" };
+    const head2 = ctx({ ...repository("advisory"), change: change({ headSha: "head2" }), checkpoints: { ciPassed: null, reviewPassed: cp("head2"), qualityPassed: cp("head1") } });
+
+    const bound = await world({ change: request({ headSha: "head2" }) });
+    const current = await run("change.merge", {
+      context: ctx({ ...head2, checkpoints: { ciPassed: null, reviewPassed: cp("head2"), qualityPassed: cp("head2") } }),
+      deps: { ...bound.deps, config: { repositories: { repo: { ci: { mode: "advisory", quality } } } } as never },
+    });
+    expect(current.status).toBe("pass");
+
+    const unconfigured = await world({ change: request({ headSha: "head2" }) });
+    const ignored = await run("change.merge", { context: head2, deps: { ...unconfigured.deps, config: { repositories: { repo: { ci: { mode: "advisory" } } } } as never } });
+    expect(ignored.status).toBe("pass");
+  });
+
   test("an already merged change passes without merging, even without checkpoints", async () => {
     const w = await world();
     const result = await run("change.merge", {

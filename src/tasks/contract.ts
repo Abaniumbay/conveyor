@@ -110,7 +110,7 @@ export interface TaskDefinition<C = unknown, I = unknown, D = unknown> {
   /** Validates tool input (tools only). */
   input?: ZodType<I>;
   defaultWait?: { timeoutMs: number | null; pollMs: number };
-  checkpoint?: { name: "ciPassed" | "reviewPassed"; scope: "task" | "gate" };
+  checkpoint?: { name: "ciPassed" | "reviewPassed" | "qualityPassed"; scope: "task" | "gate" };
   /** Checks only: a failure here is repaired by the stage's own non-agent actions on the next round, so it is not the agent's to fix. */
   repairedByActions?: boolean;
   /** Checks only: permits an idempotent refresh of a derived external projection after verification. */

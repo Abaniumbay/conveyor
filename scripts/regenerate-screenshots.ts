@@ -956,7 +956,7 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
         await expectLastChildReachable(page, ".details-tabs", "[role=tab]", "Issue detail tabs");
     }
   }
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1440, height: 960 });
 }
 
 async function capture(
@@ -1051,7 +1051,7 @@ async function main(): Promise<void> {
       ],
     });
     const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
+      viewport: { width: 1440, height: 960 },
       deviceScaleFactor: 1,
       colorScheme: "light",
       reducedMotion: "reduce",
