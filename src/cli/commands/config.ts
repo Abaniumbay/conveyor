@@ -9,7 +9,7 @@ import { ConfigError, loadConfig, type ConveyorConfig } from "../../config/load"
 import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
 import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
-import { resolveRunAccess } from "../../config/run-access";
+import { resolveRunAccess, resolveStepImage } from "../../config/run-access";
 import { comparePlans } from "../../tasks/compare-plans";
 import type { TaskRegistry } from "../../tasks/contract";
 import { createTaskRegistry } from "../../tasks/catalogue";
@@ -29,6 +29,7 @@ export async function checkConfig(configPath: string, registry?: TaskRegistry, h
 function checkReport(config: ConveyorConfig): string {
   const warnings = (config.warnings ?? []).map((warning) => `Warning: ${warning}`);
   const steps = scriptSteps(config);
+  const images = stepImages(config);
   const junit = Object.entries(config.repositories)
     .map(([id, repository]) => {
       const locator = repository.ci.junit;
@@ -43,12 +44,13 @@ function checkReport(config: ConveyorConfig): string {
     ...(junit.length === 0 ? [] : [`JUnit report locators:\n${junit.join("\n")}`]),
     ...(quality.length === 0 ? [] : [`Quality report locators:\n${quality.join("\n")}`]),
     ...warnings,
-    ...(config.stages ? [stagesReport(config, steps)] : [...config.plans.map(renderPlan), legacyAccessReport(config, steps)]),
+    ...imageWarnings(images).map((warning) => `Warning: ${warning}`),
+    ...(config.stages ? [stagesReport(config, steps, images)] : [...config.plans.map(renderPlan), legacyAccessReport(config, steps)]),
   ].join("\n\n");
 }
 
 /** The one installation-wide stage list, then per repository only its overrides and skipped stages. */
-function stagesReport(config: ConveyorConfig, steps: ScriptStepReport[]): string {
+function stagesReport(config: ConveyorConfig, steps: ScriptStepReport[], images: StepImageReport[]): string {
   const stages = (config.stages ?? []).map((stage, index) => {
     const tasks = isNativeStage(stage)
       ? ` (actions: ${stage.actions.map((action) => action.id ?? action.task).join(", ") || "none"}; exit-gate: ${stage.exitGate.map((gate) => gate.id ?? gate.task).join(", ")})`
@@ -68,6 +70,7 @@ function stagesReport(config: ConveyorConfig, steps: ScriptStepReport[]): string
       `  overrides: ${changed.length > 0 ? changed.join(", ") : "none"}`,
       `  skipped stages: ${skipped.length > 0 ? skipped.join(", ") : "none"}`,
       ...scriptStepLines(steps, id),
+      ...images.filter((entry) => entry.repository === id).map((entry) => `  Stage ${entry.stage}, step ${entry.step}: image ${entry.image}`),
       ...accessLines(config, id),
     ].join("\n");
   });
@@ -101,6 +104,30 @@ function scriptSteps(config: ConveyorConfig): ScriptStepReport[] {
   return effectiveScriptActions(config)
     .filter(({ action }) => action.with.sandbox === false)
     .map(({ repository, stage, action }) => ({ repository, stage, step: action.id, hostExecution: "explicit" as const }));
+}
+
+export interface StepImageReport {
+  repository: string;
+  stage: string;
+  step: string;
+  image: string;
+}
+
+/** The effective image reference of each sandboxed native `script.run` step that has one. */
+function stepImages(config: ConveyorConfig): StepImageReport[] {
+  return effectiveScriptActions(config).flatMap(({ repository, stage, action }) => {
+    const image = resolveStepImage(config, { repositoryId: repository, stageId: stage }, action.with as Parameters<typeof resolveStepImage>[2]);
+    return image ? [{ repository, stage, step: action.id, image: image.reference }] : [];
+  });
+}
+
+/** A reference is pinned by a trailing `@<algorithm>:<hex digest>`; a registry port colon is not a digest. */
+const DIGEST = /@[A-Za-z][A-Za-z0-9]*(?:[+._-][A-Za-z][A-Za-z0-9]*)*:[0-9A-Fa-f]{32,}$/;
+
+function imageWarnings(images: StepImageReport[]): string[] {
+  return images
+    .filter((entry) => !DIGEST.test(entry.image))
+    .map((entry) => `repository ${entry.repository}, stage ${entry.stage}, step ${entry.step}: image ${entry.image} has no digest, so the tag can change; pin it with @sha256:<digest>`);
 }
 
 export interface SandboxSetupError {
@@ -197,7 +224,8 @@ export const configCheck: Command = {
     const config = await loadCommandConfig(context);
     const errors = sandboxSetupErrors(config, context.paths.home);
     if (context.json) {
-      printJson(context, { valid: errors.length === 0, hash: config.hash, mode: config.mode, warnings: config.warnings ?? [], plans: config.plans, scriptSteps: scriptSteps(config), sandboxSetupErrors: errors });
+      const images = stepImages(config);
+      printJson(context, { valid: errors.length === 0, hash: config.hash, mode: config.mode, warnings: config.warnings ?? [], plans: config.plans, scriptSteps: scriptSteps(config), sandboxSetupErrors: errors, images, imageWarnings: imageWarnings(images) });
       return errors.length === 0 ? EXIT.ok : EXIT.config;
     }
     if (errors.length === 0) {

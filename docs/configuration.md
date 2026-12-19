@@ -441,6 +441,14 @@ working-folder checks are skipped. `--json` lists the failing steps as `sandboxS
 code 3 in text and JSON mode. Configured secrets are redacted from the reason, and a text line escapes
 line breaks in it; the host-step lines are still printed. Steps with `sandbox: false` and the packaged placeholder scripts are
 not checked.
+`conveyor config check` also lists each effective sandboxed native script step that has an effective
+image (resolved from the step, the native stage, the repository and the root, most specific first)
+with its repository, stage, step and image reference, one line per step; `--json` adds the list as
+`images` (`repository`, `stage`, `step`, `image`). Steps without an image and `sandbox: false` steps
+are not listed. A reference without a digest can change under the same tag, so `config check` warns
+for each such step, naming repository, stage, step and reference, and `--json` lists the warnings as
+`imageWarnings`. The warning does not change validity or the exit code. Pin images with a digest
+(`@sha256:<digest>`).
 
 ```yaml
 - { id: deployScript, task: script.run, with: { script: ./stages/deploy.ts, recovery: replay-safe, sandbox: false } }
