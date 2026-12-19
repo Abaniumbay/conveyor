@@ -14,27 +14,23 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveFilesystemPath } from "../core/paths";
-import { BUILD } from "../version";
-import { INTERNAL } from "../self";
 import { BRIDGE_READY } from "./bridge";
 import { removeContainer, renderContainerArgv, type ContainerNetwork } from "./container-launch";
 import type { ContainerEngine } from "./image-preparation";
 import type { EgressInput } from "./run-network";
-import { dataProxyEndpoint } from "./sandbox";
+import { confinedBridgeCommand, dataProxyEndpoint } from "./sandbox";
 import { startRunForwards } from "./script-network";
 
 /** Where the holder sees Conveyor's executable. */
 const HOLDER_EXECUTABLE = "/conveyor-bridge";
-
-// From a source checkout the holder runs this inline program instead of the checkout: it listens on every
-// forwarded loopback port, says when it is ready, and then stays.
-const HOLDER_PROGRAM = `const net=require("node:net");const spec=JSON.parse(process.argv[1]);const forward=(e)=>new Promise((ok,no)=>{const s=net.createServer(c=>{const u=net.connect(e.socket);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy());c.pipe(u);u.pipe(c);c.on("close",()=>u.destroy());u.on("close",()=>c.destroy())});s.once("error",no);s.listen(e.port,"127.0.0.1",ok)});Promise.all(spec.forwards.map(forward)).then(()=>{console.log(${JSON.stringify(BRIDGE_READY)});setInterval(()=>{},1<<30)}).catch(e=>{console.error("run network holder failed: "+e.message);process.exit(125)})`;
 
 export interface ContainerNetworkOptions {
   /** The run's private network directory; one live network owns it at a time. */
   directory: string;
   /** The caller's resolved network policy; absent when the repository declares no `agentEgress`. */
   egress: EgressInput | undefined;
+  /** Ends the wait for the holder when the run is interrupted. */
+  signal?: AbortSignal | undefined;
   engine: {
     engine: ContainerEngine;
     ociRuntime?: string | undefined;
@@ -62,11 +58,18 @@ export interface ContainerRunNetwork {
 }
 
 /** Reads the holder's output until it says it is ready; rejects when it exits or stays silent for `timeoutMs`. */
-async function awaitReady(child: Bun.Subprocess<"pipe", "pipe", "pipe">, timeoutMs: number): Promise<void> {
+async function awaitReady(child: Bun.Subprocess<"pipe", "pipe", "pipe">, timeoutMs: number, signal: AbortSignal | undefined): Promise<void> {
   const failure = new Response(child.stderr).text();
   const reader = child.stdout.getReader();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`did not start listening within ${timeoutMs}ms`)), timeoutMs); });
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    if (!signal) return;
+    onAbort = () => reject(new Error("was interrupted before it was ready"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
   const ready = (async () => {
     const decoder = new TextDecoder();
     let seen = "";
@@ -81,9 +84,10 @@ async function awaitReady(child: Bun.Subprocess<"pipe", "pipe", "pipe">, timeout
     }
   })();
   try {
-    await Promise.race([ready, timeout]);
+    await Promise.race([ready, timeout, aborted]);
   } finally {
     clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
 }
@@ -129,11 +133,11 @@ export async function startContainerNetwork(options: ContainerNetworkOptions): P
       environment: {},
       environmentFile,
       user: engine.user,
-      command: BUILD.compiled ? [HOLDER_EXECUTABLE, INTERNAL.bridge, spec] : [HOLDER_EXECUTABLE, "-e", HOLDER_PROGRAM, spec],
+      command: confinedBridgeCommand(spec, HOLDER_EXECUTABLE),
     })];
     holder = Bun.spawn(argv, { env: engine.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     try {
-      await awaitReady(holder, engine.readyTimeoutMs);
+      await awaitReady(holder, engine.readyTimeoutMs, options.signal);
     } catch (error) {
       throw new Error(`the run network of the container could not be set up: the holder container ${name} ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }

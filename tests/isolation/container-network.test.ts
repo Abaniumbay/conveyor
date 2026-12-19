@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { removeContainer, renderContainerArgv, withoutInheritedProxies } from "../../src/isolation/container-launch";
+import { bwrapUnavailableReason } from "../support/bwrap";
 import { startContainerNetwork, type ContainerNetworkOptions, type ContainerRunNetwork } from "../../src/isolation/container-network";
 import { hostPlatform } from "../../src/isolation/image-preparation";
 import type { EgressInput } from "../../src/isolation/run-network";
@@ -109,12 +110,7 @@ esac
     expect(started.network.mode).toBe("container");
   });
 
-  test("AC-5.1: the variables equal the ones a Bubblewrap launch of the same policy gives", async () => {
-    const reason = Bun.spawnSync(["bwrap", "--unshare-net", "--dev-bind", "/", "/", "true"], { stdout: "ignore", stderr: "pipe" });
-    if (reason.exitCode !== 0) {
-      console.warn(`SKIPPED the Bubblewrap parity of the container network: ${reason.stderr.toString().trim() || "bwrap is unavailable"}`);
-      return;
-    }
+  (bwrapUnavailableReason() ? test.skip : test)("AC-5.1: the variables equal the ones a Bubblewrap launch of the same policy gives", async () => {
     for (const ports of [[], [3128, 3130]]) {
       const services = ports.map((port) => ({ port, tcp: { host: "127.0.0.1", port: 59990 + port } }));
       const { egress } = await policy(["api.example.com"], services.length ? { localServices: services } : {});

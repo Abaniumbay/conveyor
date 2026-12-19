@@ -61,6 +61,7 @@ case "$1" in
       echo "$holder" >> "${dir}/holders.log"
       [ -f "${dir}/fail-network" ] && { echo "network setup refused" >&2; exit 1; }
       mkdir -p "${dir}/containers"; : > "${dir}/containers/$holder"
+      [ -f "${dir}/slow-network" ] && sleep 5
       echo conveyor-bridge-ready
       cat > /dev/null
       rm -f "${dir}/containers/$holder"; exit 0
@@ -772,6 +773,24 @@ describe("the run network of a container", () => {
       expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
       await rm(path.join(fake.dir, "fail-network"));
       expect(output(await w.run()).passed).toBe(true);
+    }
+  });
+
+  test("AC-6.2: a run interrupted while the holder starts never starts its script and leaves nothing behind", async () => {
+    for (const engine of ENGINES) {
+      const fake = await fakes();
+      await fake.flag("slow-network");
+      const w = await world({ engine, agentEgress: POLICY });
+      const controller = new AbortController();
+      const pending = w.run({}, { signal: controller.signal });
+      const settled = rejection(pending);
+      setTimeout(() => controller.abort(), 400);
+      const error = await settled;
+      expect(error).toBeInstanceOf(InfrastructureError);
+      expect(await fake.runs()).toEqual([]);
+      expect(existsSync(path.join(w.workspace, "ran"))).toBe(false);
+      expect(fake.containers()).toEqual([]);
+      expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
     }
   });
 

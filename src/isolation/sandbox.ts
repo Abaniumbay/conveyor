@@ -4,6 +4,7 @@ import path from "node:path";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { INTERNAL, selfCommand, sourceCheckoutRuntime } from "../self";
 import { BUILD } from "../version";
+import { BRIDGE_READY } from "./bridge";
 import { overlaps } from "./toolchain-paths";
 
 export const PROXY_VARIABLES = [
@@ -574,11 +575,11 @@ export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
  * `__bridge` (the executable is mounted read-only; no source checkout exists). From a source checkout
  * the inline program keeps the checkout unmounted and hidden from the agent.
  */
-function confinedBridgeCommand(spec: string): string[] {
-  return BUILD.compiled ? [process.execPath, INTERNAL.bridge, spec] : [process.execPath, "-e", BRIDGE_PROGRAM, spec];
+export function confinedBridgeCommand(spec: string, executable: string = process.execPath): string[] {
+  return BUILD.compiled ? [executable, INTERNAL.bridge, spec] : [executable, "-e", BRIDGE_PROGRAM, spec];
 }
 
 // The egress bridge must run inside the network namespace, but mounting Conveyor's source tree to
 // start it would reveal the service checkout to the agent.  Keep this tiny dependency-free bridge
 // inline instead.
-const BRIDGE_PROGRAM = `const net=require("node:net");const spec=JSON.parse(process.argv[1]);const forward=(e)=>new Promise((ok,no)=>{const s=net.createServer(c=>{const u=net.connect(e.socket);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy());c.pipe(u);u.pipe(c);c.on("close",()=>u.destroy())});s.once("error",no);s.listen(e.port,"127.0.0.1",ok)});Promise.all(spec.forwards.map(forward)).then(()=>{const c=Bun.spawn(spec.command,{stdin:"inherit",stdout:"inherit",stderr:"inherit",env:process.env});for(const s of ["SIGTERM","SIGINT","SIGHUP"])process.on(s,()=>c.kill(s));return c.exited.then(x=>process.exit(c.signalCode?128+({SIGTERM:15,SIGINT:2,SIGHUP:1,SIGKILL:9}[c.signalCode]??1):x))}).catch(e=>{console.error("sandbox bridge failed: "+e.message);process.exit(125)})`;
+const BRIDGE_PROGRAM = `const net=require("node:net");const spec=JSON.parse(process.argv[1]);const forward=(e)=>new Promise((ok,no)=>{const s=net.createServer(c=>{const u=net.connect(e.socket);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy());c.pipe(u);u.pipe(c);c.on("close",()=>u.destroy());u.on("close",()=>c.destroy())});s.once("error",no);s.listen(e.port,"127.0.0.1",ok)});Promise.all(spec.forwards.map(forward)).then(()=>{if(spec.command.length===0){console.log(${JSON.stringify(BRIDGE_READY)});return new Promise(()=>{})}const c=Bun.spawn(spec.command,{stdin:"inherit",stdout:"inherit",stderr:"inherit",env:process.env});for(const s of ["SIGTERM","SIGINT","SIGHUP"])process.on(s,()=>c.kill(s));return c.exited.then(x=>process.exit(c.signalCode?128+({SIGTERM:15,SIGINT:2,SIGHUP:1,SIGKILL:9}[c.signalCode]??1):x))}).catch(e=>{console.error("sandbox bridge failed: "+e.message);process.exit(125)})`;

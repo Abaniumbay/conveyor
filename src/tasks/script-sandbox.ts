@@ -265,9 +265,11 @@ async function startContainer(
   const runNetwork = await startContainerNetwork({
     directory: run.network,
     egress,
+    signal: options.signal,
     engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs, readyTimeoutMs: NETWORK_READY_MS },
   });
   try {
+    if (options.signal?.aborted) throw new Error("the run was interrupted before the container started");
     const environment = withoutInheritedProxies(runtime.engine, {
       ...Object.fromEntries(Object.entries(configured).map(([name, value]) => [name, inContainer(value)])),
       ...(explicit.PATH !== undefined ? { PATH: inContainer(explicit.PATH) } : {}),
