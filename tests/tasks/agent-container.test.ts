@@ -3,7 +3,6 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { ConveyorConfig } from "../../src/config/load";
 import { resolveFilesystemPath } from "../../src/core/paths";
 import { ConveyorStore } from "../../src/db/store";
 import type { Harness } from "../../src/harness/types";
@@ -14,6 +13,9 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
 import type { TaskContext } from "../../src/tasks/context";
 import type { TaskDeps } from "../../src/tasks/deps";
+import type { ItemTracker } from "../../src/source/types";
+import type { GitOps } from "../../src/workspace/git";
+import { load } from "../config/run-access-fixture";
 import { fakeEngines, HOST, IMAGE, mountsOf, valueOf } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
@@ -57,32 +59,25 @@ async function world(levels: Levels = {}) {
   const enrollment = store.activateEnrollment("i1");
   store.recordWorkspace({ id: "w1", enrollmentId: enrollment.id, path: dir("ws"), branch: "conveyor/7", status: "active" });
   const instructions = dir("root/kaveh.md");
+  await mkdir(dir("root"), { recursive: true });
   await writeFile(instructions, "You are Kaveh.");
-  const config = {
-    hash: "cfg",
-    root: dir("root"),
-    settings: {
-      database: dir("state/db.sqlite"), logs: dir("state/logs"), workspaces: dir("state/workspaces"), artifacts: dir("artifacts"),
-      interruptGraceMs: 200, agentRunTokenWarning: 15_000_000,
+  // The real configuration, loaded and validated like the service does; only the paths of this world and the runner's executable are set.
+  const config = await load({
+    root: {
+      database: dir("db/db.sqlite"), logs: dir("state/logs"), workspaces: dir("state/workspaces"), artifacts: dir("artifacts"),
+      interruptGrace: "200ms",
       ...(levels.runtime === false ? {} : { containerRuntime: { engine: "docker" } }),
       ...levels.root,
       ...(levels.mcpServers ? { mcpServers: levels.mcpServers } : {}),
     },
-    repositories: {
-      repo: { folder: dir("repo-folder"), pipeline: "repo", ...(levels.repo ? { settings: levels.repo } : {}) },
-      other: { folder: dir("other-folder"), pipeline: "other", ...(levels.other ? { settings: levels.other } : {}) },
-    },
-    pipelines: {
-      repo: { stages: [{ id: "implementation", actions: [], settings: levels.stage ?? {} }, { id: "review", actions: [], settings: levels.elsewhere ?? {} }] },
-      other: { stages: [{ id: "implementation", actions: [], settings: {} }] },
-    },
-    web: { listen: "127.0.0.1:4310" },
+    repositories: { repo: levels.repo ? { settings: levels.repo } : {}, other: levels.other ? { settings: levels.other } : {} },
+    stagesOf: { repo: { implementation: levels.stage ?? {}, review: levels.elsewhere ?? {} } },
     agents: {
-      kaveh: { runner: "claude", instructions, tasks: [], name: "Kaveh", title: "Implementer", workspaceAccess: "write" },
-      shirin: { runner: "claude", instructions, tasks: [], name: "Shirin", title: "Reviewer", workspaceAccess: "write" },
+      kaveh: { extra: { instructions, name: "Kaveh", title: "Implementer" } },
+      shirin: { extra: { instructions, name: "Shirin", title: "Reviewer" } },
     },
-    runners: { claude: { type: "claude-code", command: claude, sandbox: "workspace-write", automaticApprovals: true } },
-  } as unknown as ConveyorConfig;
+  });
+  Object.assign(config.runners.claude!, { command: claude, sandbox: "workspace-write", automaticApprovals: true });
   let started = 0;
   const harness: Harness = {
     id: "claude-code",
@@ -91,9 +86,9 @@ async function world(levels: Levels = {}) {
     run: (input) => { started += 1; return runClaudeCode({ ...input, env: { ...input.env, CLAUDE_CONFIG_DIR: dir("claude-config") } }); },
   };
   await mkdir(dir("claude-config"), { recursive: true });
-  const deps = {
-    store, config, items: {} as never, git: {} as never,
-    workspaces: { create: async () => ({ path: dir("ws"), branch: "conveyor/7" }), restore: async () => undefined, ensureScratch: async (workspacePath: string) => { await mkdir(`${workspacePath}.tmp`, { recursive: true }); }, remove: async () => undefined },
+  const deps: TaskDeps = {
+    store, config, items: {} as ItemTracker, git: {} as GitOps,
+    workspaces: { create: async () => ({ path: dir("ws"), branch: "conveyor/7", baseRevision: "0".repeat(40) }), restore: async () => undefined, ensureScratch: async (workspacePath: string) => { await mkdir(`${workspacePath}.tmp`, { recursive: true }); }, remove: async () => undefined },
     repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
     issueId: "i1", sourceGuidance: "GUIDE", signal: new AbortController().signal,
     harnesses: { "claude-code": harness },
@@ -105,11 +100,11 @@ async function world(levels: Levels = {}) {
       await writeFile(context, "{}", { mode: 0o600 });
       return { configuration: { command: mcp, args: ["__mcp", "--context", context] }, close: () => undefined };
     } },
-  } as unknown as TaskDeps;
-  const context = { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement" } } as unknown as Partial<TaskContext>;
+  };
+  const context: Partial<TaskContext> = { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement", stageEpoch: 1, maxAttempts: 3, enteredAt: "2026-01-01T00:00:00Z" } };
   const run = (settings: { stage?: string; agents?: string[] } = {}, repository = "repo") =>
     runTask(registry.require("agent.run"), {
-      context, deps: { ...deps, repository: { ...deps.repository, id: repository } } as never, config: settings.agents ? { agents: settings.agents } : { agent: "kaveh" },
+      context, deps: { ...deps, repository: { ...deps.repository, id: repository } }, config: settings.agents ? { agents: settings.agents } : { agent: "kaveh" },
       instance: { id: "implement", stage: settings.stage ?? "implementation", idempotencyKey: "key-1", resumed: false },
     });
   return { fake, base, dir, claude, mcp, store, config, run, started: () => started };
@@ -331,7 +326,7 @@ describe("an agent run takes its image from the most specific level", () => {
     // Only that file of the artifacts root: its directory is not mounted, and the route to the service is the MCP port of the holder.
     expect(mountsOf(argv).some((mount) => mount.source === path.dirname(resolveFilesystemPath(context)) || mount.source === resolveFilesystemPath(w.dir("artifacts")))).toBe(false);
     const [holder] = await w.fake.holders();
-    expect(JSON.parse(holder!.at(-1)!).forwards.some((forward: { port: number }) => forward.port === 4310)).toBe(true);
+    expect(JSON.parse(holder!.at(-1)!).forwards.some((forward: { port: number }) => forward.port === Number(w.config.web.listen.split(":").pop()))).toBe(true);
   });
 
   test("AC-3.1: a server argument naming the working folder names /workspace in the harness's configuration", async () => {
