@@ -251,7 +251,8 @@ describe("change.qualityPassed", () => {
 
   test("AC-8.3 an unusable report with a very long path stays bounded", async () => {
     const text = await failed({ reports: () => [entry("not json", `${"p".repeat(100_000)}/gate-result.json`)] });
-    for (const part of ["unusable", "not valid JSON"]) expect(text).toContain(part);
+    for (const part of ["unusable", "quality-evidence", "p".repeat(50), "not valid JSON"]) expect(text).toContain(part);
+    expect(text).not.toContain("p".repeat(1_000));
     expect(text.length).toBeLessThan(2_000);
   });
 
