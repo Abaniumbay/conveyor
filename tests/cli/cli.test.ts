@@ -1923,6 +1923,19 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
     expect(setupChecks(await checksOf(skipped))).toEqual([]);
     const defaults = await initialisedHome();
     expect(failures(await checksOf(defaults))).toEqual([]);
+    await writeFile(path.join(defaults, "config/repositories/app.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: ${await temporary()}\n`);
+    expect(setupChecks(await checksOf(defaults))).toEqual([]);
+  });
+
+  test("AC-1.5: a configured secret stays redacted in the detail, which equals config check's reason", async () => {
+    const secret = "secret-interpreter-849";
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, "", "!secret badcmd")])], { app: { folder: await temporary() } });
+    await writeFile(path.join(root, "config/secrets.yaml"), `badcmd: ${secret}\n`);
+    const failing = failures(await checksOf(root));
+    const reasons = (JSON.parse((await cli("config", "check", "--json", "--home", root)).out) as { sandboxSetupErrors: Array<{ reason: string }> }).sandboxSetupErrors.map((error) => error.reason);
+    expect(failing).toHaveLength(1);
+    expect(failing[0]!.detail).not.toContain(secret);
+    expect(failing[0]!.detail).toBe(reasons[0]);
   });
 
   test("AC-1.5: a repository folder that does not exist does not fail doctor", async () => {

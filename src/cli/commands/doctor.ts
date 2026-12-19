@@ -21,7 +21,7 @@ import { agentEgressFor } from "../../isolation/agent-egress";
 import { protectedServiceLocations, resolveToolchainPaths } from "../../isolation/toolchain-paths";
 import { resolveFilesystemPath } from "../../core/paths";
 import { printJson, type Command } from "../command";
-import { hasSandboxedScriptSteps, sandboxSetupErrors } from "./config";
+import { inspectSandboxedScriptSteps } from "./config";
 import { control, serviceRunning } from "../control-client";
 import { autoUpgradeSummary } from "./service";
 import { filesystemPressure, filesystemPressureDetail, type FilesystemMeasure, type FilesystemPressure } from "../filesystem-pressure";
@@ -348,9 +348,9 @@ export async function doctorReport(
 
 /** One failing check per sandboxed script step that cannot be set up; one ok check when every such step can. */
 function scriptSetupChecks(config: ConveyorConfig, home: string): DoctorCheck[] {
-  const errors = sandboxSetupErrors(config, home);
+  const { checked, errors } = inspectSandboxedScriptSteps(config, home);
   if (errors.length === 0) {
-    return hasSandboxedScriptSteps(config)
+    return checked > 0
       ? [{ name: "script setup", status: "ok", detail: "every sandboxed script step can be set up" }]
       : [];
   }
