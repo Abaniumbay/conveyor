@@ -3,6 +3,7 @@
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
 import type { ContainerEngine } from "./image-preparation";
+import { PROXY_VARIABLES } from "./sandbox";
 
 /** The fixed container path of the working folder; it is also the working directory. */
 export const CONTAINER_WORKSPACE = "/workspace";
@@ -25,12 +26,16 @@ export interface ContainerLaunchSpec {
   /** The container's name: how it is stopped and removed. */
   name: string;
   image: string;
+  /** The platform of the prepared image: the engine never selects or pulls another variant at launch. */
+  platform: string;
   /** The container working directory. */
   workdir: string;
   mounts: readonly ContainerMount[];
   network: ContainerNetwork;
-  /** Exactly the variables the process starts with. */
+  /** Exactly the variables the process starts with. They reach the engine through `environmentFile`, never its arguments. */
   environment: Readonly<Record<string, string>>;
+  /** The private host file holding `renderEnvironmentFile(environment)`. */
+  environmentFile: string;
   /** The service user: the process never runs as root. */
   user: { uid: number; gid: number };
   /** The interpreter and its arguments, then the script's container path; resolved inside the image. */
@@ -48,21 +53,50 @@ function networkArguments(network: ContainerNetwork): string[] {
   return ["--network", network.mode === "none" ? "none" : network.name];
 }
 
+/** Refuses a service that runs as root: the container would run as root or own the working folder as root. */
+export function assertServiceUser(user: { uid: number; gid: number }): void {
+  if (user.uid === 0) throw new Error("the service runs as root: a container step needs a non-root service user so that the script never runs as root");
+}
+
+/**
+ * The environment as an engine `--env-file`: one `NAME=value` per line. Values stay out of the engine's
+ * arguments, which any user of the host can read. A name or value the file cannot carry is refused.
+ */
+export function renderEnvironmentFile(environment: Readonly<Record<string, string>>): string {
+  return Object.entries(environment).map(([name, value]) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`environment variable name cannot be passed to a container: ${name}`);
+    if (/[\n\r\0]/.test(value)) throw new Error(`environment variable ${name} contains a line break or NUL and cannot be passed to a container`);
+    return `${name}=${value}\n`;
+  }).join("");
+}
+
+/** Docker's client injects the proxy variables of its own configuration unless the variable is set; set the unconfigured ones empty. */
+export function withoutInheritedProxies(engine: ContainerEngine, environment: Readonly<Record<string, string>>): Record<string, string> {
+  if (engine !== "docker") return { ...environment };
+  return { ...Object.fromEntries(PROXY_VARIABLES.map((name) => [name, ""])), ...environment };
+}
+
 /** The engine's arguments (without the executable) that start the container, stdin attached, removed on exit. */
 export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
+  assertServiceUser(spec.user);
   const global = spec.engine === "podman" && spec.ociRuntime ? ["--runtime", spec.ociRuntime] : [];
   const runtime = spec.engine === "docker" && spec.ociRuntime ? ["--runtime", spec.ociRuntime] : [];
   // Rootless Podman maps the service uid to root in the container unless told to keep it; Docker takes the uid as given.
-  const userns = spec.engine === "podman" ? ["--userns=keep-id"] : [];
+  const userns = spec.engine === "podman" ? ["--userns=keep-id", "--http-proxy=false"] : [];
   return [
     ...global,
     "run", "--rm", "--interactive", "--name", spec.name,
     ...runtime,
     ...userns, "--user", `${spec.user.uid}:${spec.user.gid}`,
+    "--security-opt", "no-new-privileges",
+    // Preparation is the only pull: the launch needs the host-platform image to be local already.
+    "--platform", spec.platform, "--pull", "never",
+    // The image's entrypoint would receive the command as arguments; the command is what runs.
+    "--entrypoint", "",
     ...networkArguments(spec.network),
     "--workdir", spec.workdir,
     ...spec.mounts.flatMap((mount) => ["--volume", mountArgument(mount)]),
-    ...Object.entries(spec.environment).flatMap(([name, value]) => ["--env", `${name}=${value}`]),
+    "--env-file", spec.environmentFile,
     spec.image,
     ...spec.command,
   ];
@@ -71,4 +105,44 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
 /** The engine's arguments that force-remove a container by name, whether it still runs or not. */
 export function removeContainerArgv(name: string): string[] {
   return ["rm", "--force", name];
+}
+
+async function engine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  const child = Bun.spawn([executable, ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finished = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  // A hung client may leave grandchildren holding its pipes: the bound must not wait for them.
+  const hung = new Promise<null>((resolve) => { timer = setTimeout(() => { child.kill("SIGKILL"); resolve(null); }, timeoutMs); });
+  try {
+    const result = await Promise.race([finished, hung]);
+    return result === null ? { code: null, stdout: "", stderr: "", timedOut: true } : { code: result[2], stdout: result[0], stderr: result[1], timedOut: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Docker maps `--user <uid>:<gid>` to the same host ids only on an identity-mapped daemon. Rootless Docker and
+ * Docker with user-namespace remapping map them elsewhere: the workspace would be unwritable or owned by another id.
+ */
+export async function assertDockerIdentityMapped(executable: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
+  const info = await engine(executable, ["info", "--format", "{{json .SecurityOptions}}"], env, timeoutMs);
+  if (info.code !== 0) throw new Error(`docker could not report its configuration${info.timedOut ? ` within ${timeoutMs}ms` : ""}${info.stderr.trim() ? `: ${info.stderr.trim()}` : ""}`);
+  if (/name=(rootless|userns)/.test(info.stdout)) {
+    throw new Error("docker runs rootless or with user-namespace remapping, which maps the service user to another host id: use a Docker daemon without remapping or rootless Podman");
+  }
+}
+
+const ABSENT = /no such (container|object)|no container with (name or )?id/i;
+
+/** Removes the container by name and confirms it: an already removed container is fine, a failed or hung removal throws. */
+export async function removeContainer(executable: string, name: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
+  let last = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await Bun.sleep(100);
+    const removed = await engine(executable, removeContainerArgv(name), env, timeoutMs);
+    if (removed.code === 0 || (removed.code !== null && ABSENT.test(removed.stderr))) return;
+    last = removed.timedOut ? `no answer within ${timeoutMs}ms` : removed.stderr.trim() || `exit ${removed.code}`;
+  }
+  throw new Error(`container ${name} could not be removed: ${last}`);
 }

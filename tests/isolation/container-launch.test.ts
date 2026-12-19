@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import { CONTAINER_WORKSPACE, removeContainerArgv, renderContainerArgv, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
 
 const base = (engine: "docker" | "podman"): ContainerLaunchSpec => ({
-  engine, name: "c1", image: "example.com/app:1", workdir: CONTAINER_WORKSPACE,
+  engine, name: "c1", image: "example.com/app:1", platform: "linux/amd64", environmentFile: "/host/env", workdir: CONTAINER_WORKSPACE,
   mounts: [{ source: "/host/ws", target: CONTAINER_WORKSPACE, readOnly: false }, { source: "/host/job.ts", target: "/conveyor/script/job.ts", readOnly: true }],
   network: { mode: "none" }, environment: { A: "1" }, user: { uid: 1000, gid: 1001 },
   command: ["bun", "run", "/conveyor/script/job.ts"],
@@ -26,10 +26,10 @@ describe("renderContainerArgv", () => {
         network: { mode: "named", name: "run-net" },
       });
       expect(extended).toContain("/host/cache:/cache");
-      expect(extended).toContain("EXTRA=2");
+      expect(renderEnvironmentFile({ ...spec.environment, EXTRA: "2" })).toBe("A=1\nEXTRA=2\n");
       expect(extended.join(" ")).toContain("--network run-net");
       expect(plain.join(" ")).toContain("--network none");
-      for (const entry of ["/host/ws:/workspace", "/host/job.ts:/conveyor/script/job.ts:ro", "A=1", "--user", "1000:1001"]) {
+      for (const entry of ["/host/ws:/workspace", "/host/job.ts:/conveyor/script/job.ts:ro", "--env-file", "/host/env", "--user", "1000:1001"]) {
         expect(plain).toContain(entry);
         expect(extended).toContain(entry);
       }
@@ -47,6 +47,38 @@ describe("renderContainerArgv", () => {
 
   test("a mount path the engine would split is refused", () => {
     expect(() => renderContainerArgv({ ...base("docker"), mounts: [{ source: "/host/a:b", target: "/x", readOnly: false }] })).toThrow(/cannot contain/);
+  });
+
+  test("the launch needs the local host-platform image, clears the entrypoint and forbids new privileges", () => {
+    for (const engine of ["docker", "podman"] as const) {
+      const argv = renderContainerArgv(base(engine));
+      expect(argv.join(" ")).toContain("--platform linux/amd64 --pull never");
+      expect(argv.join(" ")).toContain("--security-opt no-new-privileges");
+      expect(argv[argv.indexOf("--entrypoint") + 1]).toBe("");
+      expect(argv.indexOf("--entrypoint")).toBeLessThan(argv.indexOf("example.com/app:1"));
+    }
+  });
+
+  test("environment values are in the environment file, never in the arguments", () => {
+    const argv = renderContainerArgv({ ...base("docker"), environment: { TOKEN: "s3cret-value" } });
+    expect(argv.join(" ")).not.toContain("s3cret-value");
+    expect(argv.some((argument) => argument === "--env" || argument.startsWith("--env="))).toBe(false);
+    expect(renderEnvironmentFile({ TOKEN: "s3cret-value" })).toBe("TOKEN=s3cret-value\n");
+    expect(() => renderEnvironmentFile({ TOKEN: "a\nb" })).toThrow(/line break/);
+    expect(() => renderEnvironmentFile({ "BAD-NAME": "x" })).toThrow(/name/);
+  });
+
+  test("engine-injected proxies are suppressed: podman by flag, docker by empty values that configured ones override", () => {
+    expect(renderContainerArgv(base("podman"))).toContain("--http-proxy=false");
+    expect(renderContainerArgv(base("docker"))).not.toContain("--http-proxy=false");
+    expect(withoutInheritedProxies("docker", { HTTPS_PROXY: "http://proxy.example:1" })).toMatchObject({ HTTPS_PROXY: "http://proxy.example:1", HTTP_PROXY: "", no_proxy: "" });
+    expect(withoutInheritedProxies("podman", { A: "1" })).toEqual({ A: "1" });
+  });
+
+  test("a root service user is refused", () => {
+    expect(() => assertServiceUser({ uid: 0, gid: 0 })).toThrow(/non-root/);
+    expect(() => renderContainerArgv({ ...base("docker"), user: { uid: 0, gid: 0 } })).toThrow(/non-root/);
+    expect(() => assertServiceUser({ uid: 1000, gid: 0 })).not.toThrow();
   });
 
   test("removal names the container", () => {

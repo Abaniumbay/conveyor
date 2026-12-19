@@ -13,6 +13,7 @@ import { scriptRunVariables } from "../config/run-environment";
 import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
+import { log } from "../log/logger";
 import { startSandboxedScript } from "./script-sandbox";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
 import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
@@ -170,32 +171,43 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
             config: deps.config, repositoryId: deps.repository.id, repositoryFolder: repository.folder, workspace,
             stageId: instance.stage, instanceKey: `${instance.id}\0${instance.idempotencyKey}`,
             script: config.script, interpreter: config.interpreter, readableFiles: config.readableFiles, step: config.settings,
-            env: variables,
+            env: variables, signal: deps.signal,
           });
         } catch (error) {
           // A setup failure is infrastructure: it never runs the script on the host and records no result.
           throw new InfrastructureError(`script.run ${phase}: cannot start ${config.script} in the sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         }
       }
+      let failed = false;
       try {
         return await runProcess({
           ...common,
-          ...(sandboxed?.container ? { input: inContainer(input, workspace !== null) } : {}),
+          ...(sandboxed?.container ? { input: inContainer(input, workspace !== null), canonicalizeInput: false } : {}),
           command: sandboxed ? sandboxed.argv : scriptCommand(config.script, config.interpreter),
           env: sandboxed ? sandboxed.env : variables,
         });
       } catch (error) {
+        failed = true;
         if (error instanceof RunnerProcessError && error.exitCode === EX_TEMPFAIL) {
           throw new TransientScriptError(`script.run ${phase}: ${config.script} exited ${EX_TEMPFAIL} (temporary failure)${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
         }
-        // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not start.
-        if (sandboxed?.container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode)) {
+        // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
+        // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
+        if (sandboxed?.container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
           throw new InfrastructureError(`script.run ${phase}: the ${sandboxed.container.engine} container for ${config.script} could not start (exit ${error.exitCode})${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
         }
         if (error instanceof RunnerProcessError) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
+        // The engine client could not even be spawned.
+        if (sandboxed?.container) throw new InfrastructureError(`script.run ${phase}: the ${sandboxed.container.engine} container for ${config.script} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         throw error;
       } finally {
-        await sandboxed?.close().catch(() => undefined);
+        try {
+          await sandboxed?.close();
+        } catch (error) {
+          // A container that may still run must not be reported as a finished step; an earlier failure keeps its own error.
+          if (sandboxed?.container && !failed) throw new InfrastructureError(`script.run ${phase}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+          if (sandboxed?.container) log.warn("Container cleanup failed after a failed script step", { script: config.script }, error);
+        }
       }
     };
     const apply = async () => {
