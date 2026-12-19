@@ -75,9 +75,10 @@ function resolveInterpreter(command: string, searchPath: string | undefined): st
   return undefined;
 }
 
-function prepare(options: ScriptFilesystemOptions): { agent: AgentFilesystemOptions; argv: string[] } {
-  const locations = [...new Set((options.protectedLocations ?? []).map((location) => resolveFilesystemPath(location)))];
-  const configuration = [...new Set((options.configurationFolders ?? []).map((location) => resolveFilesystemPath(location)))];
+/** The guards every access grant of a script passes, shared by the Bubblewrap launch and the container launch so that both refuse the same grants with the same messages. */
+export function scriptGrantGuards(input: { protectedLocations?: readonly string[] | undefined; configurationFolders?: readonly string[] | undefined }) {
+  const locations = [...new Set((input.protectedLocations ?? []).map((location) => resolveFilesystemPath(location)))];
+  const configuration = [...new Set((input.configurationFolders ?? []).map((location) => resolveFilesystemPath(location)))];
   const isDirectory = (real: string) => existsSync(real) && statSync(real).isDirectory();
   const via = (real: string, declared: string) => (real === path.resolve(declared) ? "" : ` (resolves to ${real})`);
 
@@ -101,6 +102,19 @@ function prepare(options: ScriptFilesystemOptions): { agent: AgentFilesystemOpti
     return real;
   };
 
+  const file = (label: string, declared: string): string => {
+    if (!path.isAbsolute(declared)) throw new Error(`script ${label} must be an absolute path resolved by the caller: ${declared}`);
+    const real = guard(label, declared);
+    if (!existsSync(real)) throw new Error(`script ${label} does not exist: ${declared}`);
+    if (!statSync(real).isFile()) throw new Error(`script ${label} is not a regular file: ${declared}`);
+    return real;
+  };
+  return { locations, configuration, isDirectory, reserve, guard, directory, file };
+}
+
+function prepare(options: ScriptFilesystemOptions): { agent: AgentFilesystemOptions; argv: string[] } {
+  const { locations, configuration, isDirectory, reserve, directory, file } = scriptGrantGuards(options);
+
   const declaredFolder = options.workspace || options.repository;
   if (!declaredFolder) throw new Error("script filesystem confinement requires a workspace or repository folder as the working folder");
   const folder = resolveFilesystemPath(declaredFolder);
@@ -118,13 +132,6 @@ function prepare(options: ScriptFilesystemOptions): { agent: AgentFilesystemOpti
     hidden.push(location);
   }
 
-  const file = (label: string, declared: string): string => {
-    if (!path.isAbsolute(declared)) throw new Error(`script ${label} must be an absolute path resolved by the caller: ${declared}`);
-    const real = guard(label, declared);
-    if (!existsSync(real)) throw new Error(`script ${label} does not exist: ${declared}`);
-    if (!statSync(real).isFile()) throw new Error(`script ${label} is not a regular file: ${declared}`);
-    return real;
-  };
   const script = file("file", options.script);
   const readableFiles = (options.readableFiles ?? []).map((declared) => file("declared file", declared));
   const writable = (options.writable ?? []).map((declared) => (resolveFilesystemPath(declared) === folder ? folder : directory("writable root", declared, true)));

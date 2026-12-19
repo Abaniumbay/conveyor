@@ -92,6 +92,20 @@ export interface AgentFilesystemPlan {
   bubblewrap?: string;
 }
 
+/** The canonical path of a toolchain path that can be mounted read-only beside the run's own material; throws the launch's refusal otherwise. */
+export function checkToolchainPath(declared: string, runMaterial: readonly string[]): string {
+  const source = resolveFilesystemPath(declared);
+  if (!path.isAbsolute(declared) || !existsSync(source) || !statSync(source).isDirectory()) {
+    throw new Error(`agent toolchain path cannot be mounted: ${declared}`);
+  }
+  if (source === "/" || source === "/usr" || source.startsWith("/usr/")) {
+    throw new Error(`agent toolchain path cannot be mounted: ${declared}`);
+  }
+  const overlap = runMaterial.find((run) => run === source || run.startsWith(`${source}/`) || source.startsWith(`${run}/`));
+  if (overlap) throw new Error(`agent toolchain path ${declared} overlaps run path ${overlap}`);
+  return source;
+}
+
 /**
  * Builds the empty-root filesystem shared by every agent harness.  In particular this never
  * starts from a read-only host root: doing so makes hiding a few known secret directories a
@@ -217,15 +231,7 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   for (const exact of rules?.readOnlyLast ?? []) addPath(exact, false);
   const runMaterial = [workspace, artifacts, home, scratch, ...git.directories, ...writable];
   for (const declared of options.toolchain ?? []) {
-    const source = resolveFilesystemPath(declared);
-    if (!path.isAbsolute(declared) || !existsSync(source) || !statSync(source).isDirectory()) {
-      throw new Error(`agent toolchain path cannot be mounted: ${declared}`);
-    }
-    if (source === "/" || source === "/usr" || source.startsWith("/usr/")) {
-      throw new Error(`agent toolchain path cannot be mounted: ${declared}`);
-    }
-    const overlap = runMaterial.find((run) => run === source || run.startsWith(`${source}/`) || source.startsWith(`${run}/`));
-    if (overlap) throw new Error(`agent toolchain path ${declared} overlaps run path ${overlap}`);
+    const source = checkToolchainPath(declared, runMaterial);
     // Read-only, and added after the run's mounts only because it is proven not to overlap them.
     addPath(source, false, true);
   }

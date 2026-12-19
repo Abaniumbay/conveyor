@@ -13,6 +13,7 @@ import { resolveStepAccess, resolveStepImage } from "../config/run-access";
 import { scriptRunVariables } from "../config/run-environment";
 import { resolveFilesystemPath } from "../core/paths";
 import { agentEgressFor } from "../isolation/agent-egress";
+import { containerGrantMounts } from "../isolation/container-grants";
 import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount } from "../isolation/container-launch";
 import { hostPlatform, prepareImage } from "../isolation/image-preparation";
 import { PROXY_VARIABLES } from "../isolation/sandbox";
@@ -91,7 +92,7 @@ function validateSetup(
   const planEnv = egress
     ? Object.fromEntries(Object.entries(options.env).filter(([name]) => !(PROXY_VARIABLES as readonly string[]).includes(name)))
     : options.env;
-  if (mode.container) return { plan: undefined, planEnv, egress, interpreter, container: containerSetup(options, { folder, script, protectedLocations, ancestors, enclosing, root }) };
+  if (mode.container) return { plan: undefined, planEnv, egress, interpreter, container: containerSetup(options, { folder, script, protectedLocations, ancestors, enclosing, root, access }) };
   const plan = scriptFilesystemPlan({
     // `[]` executes the script itself: the plan wants a command, so it gets the script and the duplicate argument is dropped.
     interpreter: interpreter.length === 0 ? [script] : interpreter,
@@ -118,7 +119,7 @@ function validateSetup(
 /** The working-folder and script checks of a container launch: the same refusals as the plan's, without Bubblewrap or a host interpreter. */
 function containerSetup(
   options: SetupOptions,
-  at: { folder: string; script: string; protectedLocations: readonly string[]; ancestors: readonly string[]; enclosing: readonly string[]; root: string },
+  at: { folder: string; script: string; protectedLocations: readonly string[]; ancestors: readonly string[]; enclosing: readonly string[]; root: string; access: { writableRoots: readonly string[]; toolchainPaths: readonly string[] } },
 ) {
   const { folder } = at;
   const script = resolveFilesystemPath(at.script);
@@ -140,7 +141,16 @@ function containerSetup(
   const clash = locations.find((location) => overlaps(script, location));
   if (clash) throw new Error(`script file "${options.script}" would expose the protected service location ${clash}`);
   if (!existsSync(script) || !statSync(script).isFile()) throw new Error(`script file does not exist or is not a regular file: ${options.script}`);
-  return { hidden, script };
+  // The declared grants: mounted at their own paths under the guards of the Bubblewrap launch.
+  const grants = containerGrantMounts({
+    folder,
+    writableRoots: at.access.writableRoots,
+    toolchainPaths: at.access.toolchainPaths,
+    readableFiles: (options.readableFiles ?? []).map((declared) => path.resolve(folder, declared)),
+    protectedLocations: locations,
+    configurationFolders: [at.root],
+  });
+  return { hidden, script, grants };
 }
 
 /**
@@ -238,6 +248,7 @@ async function startContainer(
     { source: container!.script, target: scriptTarget, readOnly: true },
     { source: run.home, target: CONTAINER_HOME, readOnly: false },
     { source: run.scratch, target: CONTAINER_SCRATCH, readOnly: false },
+    ...container!.grants.filter((grant) => grant.target !== scriptTarget),
     ...container!.hidden.map((location) => ({ source: "/dev/null", target: path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, location)), readOnly: true })),
   ];
   // The host's PATH names host directories: only an explicitly configured PATH is passed, else the image's own applies.
