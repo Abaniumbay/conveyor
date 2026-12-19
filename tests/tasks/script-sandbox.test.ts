@@ -722,3 +722,35 @@ describeSetup("sandboxed script setup check", () => {
     expect(failure?.message).toBe((await launch(w, c))?.message);
   });
 });
+
+describeSandbox("script.run without an effective image keeps its launch", () => {
+  /** A fake docker in front of the real PATH: it logs every call, and nothing is expected to reach it. */
+  async function fakeEngine(w: World): Promise<string> {
+    const bin = path.join(w.base, "fake-bin");
+    const log = path.join(w.base, "engine.log");
+    await mkdir(bin, { recursive: true });
+    await writeFile(path.join(bin, "docker"), `#!/bin/sh\necho "$*" >> "${log}"\nexit 1\n`);
+    await chmod(path.join(bin, "docker"), 0o755);
+    const original = process.env.PATH;
+    process.env.PATH = `${bin}:${original}`;
+    cleanups.push(() => { process.env.PATH = original; });
+    return log;
+  }
+  const containerRuntime = { engine: "docker" };
+
+  test("AC-1.3: a step with no image runs in Bubblewrap and a step with sandbox: false stays on the host; neither touches the engine", async () => {
+    const none = await world({ root: { containerRuntime } });
+    const log = await fakeEngine(none);
+    const confined = summaryOf(await none.run({ script: await none.script("probe.ts", PROBE) }));
+    expect(confined.parents).toContain("bwrap");
+    expect(confined.pidns).not.toBe(readlinkSync("/proc/self/ns/pid"));
+    expect(existsSync(log)).toBe(false);
+
+    const imaged = await world({ root: { containerRuntime, image: { reference: "example.com/app:1" } } });
+    const imagedLog = await fakeEngine(imaged);
+    const host = summaryOf(await imaged.run({ script: await imaged.script("probe.ts", PROBE), sandbox: false }));
+    expect(host.pidns).toBe(readlinkSync("/proc/self/ns/pid"));
+    expect(host.parents).not.toContain("bwrap");
+    expect(existsSync(imagedLog)).toBe(false);
+  });
+});
