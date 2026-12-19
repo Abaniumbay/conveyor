@@ -9,6 +9,8 @@ import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { packageCacheVolumeName } from "../../src/isolation/package-cache";
+import { hostPlatform } from "../../src/isolation/image-preparation";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { runTask, type TaskResult } from "../../src/tasks/contract";
@@ -36,19 +38,19 @@ afterEach(async () => {
 });
 
 /** `grants` builds the step's extra configuration (access lists, declared files) from the run's base folder, where it may create its host paths. */
-async function runIn(engine: string, body: string, grants?: (base: string) => Promise<Record<string, unknown>>, agentEgress?: Record<string, unknown>) {
+async function runIn(engine: string, body: string, grants?: (base: string) => Promise<Record<string, unknown>>, agentEgress?: Record<string, unknown>, repositoryId = "repo", repositories?: Record<string, Record<string, unknown>>) {
   const base = await shortTemporaryDirectory("cv-real-", { visibleInSandbox: true });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const [workspace, repository, scripts] = ["ws", "repo", "scripts"].map((name) => path.join(base, name)) as [string, string, string];
   await Promise.all([workspace, repository, scripts].map((directory) => mkdir(directory, { recursive: true })));
   await writeFile(path.join(workspace, "seen.txt"), "seen");
   const config = await load({
-    ...(agentEgress ? { repositories: { repo: { extra: { agentEgress } } } } : {}),
+    ...(agentEgress || repositories ? { repositories: { ...Object.fromEntries(Object.entries(repositories ?? {}).map(([id, settings]) => [id, { settings }])), ...(agentEgress ? { repo: { ...(repositories?.repo ? { settings: repositories.repo } : {}), extra: { agentEgress } } } : {}) } } : {}),
     root: { artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`, image: { reference: IMAGE }, containerRuntime: { engine } },
   });
   const deps = {
     store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace }) },
-    config, repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1",
+    config, repository: { id: repositoryId, address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1",
   };
   const extra = grants ? await grants(base) : {};
   const script = path.join(scripts, "job.sh");
@@ -65,6 +67,19 @@ for (const engine of ENGINES) {
   const reason = unusableReason(engine);
   if (reason) console.warn(`SKIPPED real-runtime container tests for ${engine}: ${reason}`);
   (reason ? describe.skip : describe)(`script.run in a real ${engine} container`, () => {
+    test(`AC-2.2 (cache): a named volume is created on first use, writable by the service user, and persists across containers`, async () => {
+      const id = `volume-${process.pid}-${Date.now()}`;
+      const name = packageCacheVolumeName(id);
+      cleanups.push(async () => { Bun.spawnSync([engine, "volume", "rm", "--force", name], { stdout: "ignore", stderr: "ignore" }); });
+      expect(Bun.spawnSync([engine, "volume", "inspect", name], { stdout: "ignore", stderr: "ignore" }).exitCode).not.toBe(0);
+      const repositories = { [id]: { packageCache: { target: "/cache/x" } } };
+      const ok = `printf '{"outcome":"success","summary":"%s"}'`;
+      await runIn(engine, `mkdir -p /cache/x/sub && echo warm > /cache/x/sub/f\n${ok} done`, undefined, undefined, id, repositories);
+      expect(Bun.spawnSync([engine, "volume", "inspect", name], { stdout: "ignore", stderr: "ignore" }).exitCode).toBe(0);
+      const second = await runIn(engine, `${ok} "$(cat /cache/x/sub/f)"`, undefined, undefined, id, repositories);
+      expect(second.summary).toBe("warm");
+    });
+
     test(`AC-2.2: the working directory is /workspace and it is the bind-mounted working folder`, async () => {
       const { summary } = await runIn(engine, `printf '{"outcome":"success","summary":"%s|%s"}' "$(pwd)" "$(ls /workspace | tr '\\n' ' ')"`);
       const [cwd, listing] = summary.split("|");

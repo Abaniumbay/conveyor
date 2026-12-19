@@ -13,6 +13,7 @@ import type { Route } from "../tasks/contract";
 
 import { accessSettingsShape, homePathSchema } from "./access-settings";
 import { imageSettingsSchema } from "./image-settings";
+import { packageCacheSettingsSchema } from "./package-cache-settings";
 import { parseDuration } from "./duration";
 import { EVENT_CLASSES } from "../events/catalogue";
 
@@ -153,6 +154,12 @@ export type McpServers = z.infer<typeof mcpServersSchema>;
 /** A `settings` block below the root: repositories and native stages. */
 const levelSettingsSchema = z
   .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), image: imageSettingsSchema.optional(), ...accessSettingsShape })
+  .strict()
+  .prefault({});
+
+/** A repository's `settings`: the level settings and its own package cache. */
+const repositorySettingsSchema = z
+  .object({ ...levelSettingsSchema.unwrap().shape, packageCache: packageCacheSettingsSchema.optional() })
   .strict()
   .prefault({});
 
@@ -793,7 +800,7 @@ const repositorySchema = z
     agentEgress: agentEgressSchema.optional(),
     agentToolchainPaths: agentToolchainPathsSchema.optional(),
     /** Settings for the repository's runs: `environment`, added to the root's. */
-    settings: levelSettingsSchema,
+    settings: repositorySettingsSchema,
     concurrency: z.number().int().positive().default(1),
     inFlight: z
       .object({
