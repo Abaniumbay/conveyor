@@ -56,6 +56,20 @@ describe("architecture boundaries", () => {
     expect(keys("src/core/scheduler.ts", 'import type { Harness } from "../harness/types";')).toEqual([]);
   });
 
+  test("a task, a runner or a harness plugin that starts a process is a violation", () => {
+    const source = 'const child = Bun.spawn(["claude"]);';
+    for (const file of ["src/tasks/script.ts", "src/runner/json-process.ts", "src/plugins/claude-code/claude-code.ts"]) {
+      expect(keys(file, source)).toEqual([`process-start ${file} -> Bun.spawn`]);
+    }
+    expect(keys("src/plugins/codex/harness.ts", 'import { spawn } from "node:child_process";')).toEqual(["process-start src/plugins/codex/harness.ts -> node:child_process"]);
+  });
+
+  test("the execution backend and a code host's own commands may start processes", () => {
+    const source = 'const child = Bun.spawn(["git"]);';
+    expect(keys("src/execution/local.ts", source)).toEqual([]);
+    expect(keys("src/plugins/github/shared/adapter.ts", source)).toEqual([]);
+  });
+
   test("the composition root may import implementations", () => {
     expect(keys("src/cli/commands/serve.ts", 'import { GitHubAdapter } from "../../plugins/github/shared/adapter";')).toEqual([]);
   });

@@ -58,6 +58,8 @@ export interface RunNetwork {
   relay?: RunRelay;
   /** Present when the harness runs in a container: the engine whose start failures are infrastructure errors. */
   container?: { engine: string };
+  /** The data-plane proxy variables for the commands the harness runs. */
+  commandEnvironment: Record<string, string>;
   /** Wraps the harness command; `build` receives the data-plane proxy environment for its commands. */
   wrap(env: Record<string, string>, build: (dataEnv: Record<string, string>) => string[], filesystem?: AgentFilesystemOptions): SandboxedCommand;
   close(): Promise<void>;
@@ -160,6 +162,7 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   return {
     ...(relay ? { relay } : {}),
     ...(container ? { container: { engine: container.engine } } : {}),
+    commandEnvironment: runPortPlan(portOptions).dataEnv,
     wrap(env, build, filesystem) {
       if (launch) {
         if (!filesystem) throw new Error("a containerized run needs the filesystem of its harness");

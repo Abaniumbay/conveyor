@@ -16,6 +16,7 @@ import type { ItemTracker } from "../source/types";
 import type { GitOps } from "../workspace/git";
 import type { WorkspaceLifecycleManager } from "../workspace/lifecycle";
 import type { RuntimeDeliveryState, ScopedMcpFactory } from "../app/runtime";
+import type { ExecutionBackend } from "../execution/types";
 import type { Harness } from "../harness/types";
 import type { CiProvider } from "../app/ci-provider";
 import type { AgentActor } from "./agent-support";
@@ -46,6 +47,8 @@ export interface TaskDeps {
   clock?: () => Date;
   /** Interrupts a running script (the script group passes it to the process). */
   signal?: AbortSignal;
+  /** Where script steps and agent runs start their processes; absent: on this host. */
+  execution?: ExecutionBackend;
   /** Leases the run-scoped MCP endpoint an agent talks to (the agent group). */
   mcp?: ScopedMcpFactory;
   /** Agent harnesses by runner type (the agent group). */

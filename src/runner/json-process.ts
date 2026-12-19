@@ -1,5 +1,8 @@
 import { producerResultSchema, EMPTY_USAGE, UNAVAILABLE_COST, type RunEnvelope } from "./result";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
+import { localBackend } from "../execution/local";
+import { superviseProcess, type SupervisionLimits } from "../execution/supervise";
+import type { ExecutionBackend, ExecutionProcess } from "../execution/types";
 
 export interface JsonProcessInput {
   command: string[];
@@ -10,8 +13,8 @@ export interface JsonProcessInput {
   timeoutMs?: number;
   interruptGraceMs?: number;
   signal?: AbortSignal;
-  /** `false` hands the input's working-folder paths over as given, for a process that sees them at other paths. */
-  canonicalizeInput?: boolean;
+  /** Where the process runs; absent: on this host. */
+  execution?: ExecutionBackend;
 }
 
 export class RunnerProcessError extends Error {
@@ -48,12 +51,8 @@ export interface ProcessOutput {
   durationMs: number;
 }
 
-function isErrno(error: unknown, code: string): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === code;
-}
-
 /** Canonicalize the filesystem references in the standard script-run context. */
-function resolveProcessInput(input: unknown): unknown {
+export function resolveProcessInput(input: unknown): unknown {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input;
   const resolved = { ...(input as Record<string, unknown>) };
   if (typeof resolved.workspace === "string") {
@@ -71,109 +70,35 @@ function resolveProcessInput(input: unknown): unknown {
   return resolved;
 }
 
-/** Runs a command with the JSON input on stdin; a timeout, interrupt or non-zero exit throws RunnerProcessError. */
-export async function runProcess(input: JsonProcessInput): Promise<ProcessOutput> {
-  if (input.command.length === 0) throw new Error("runner command cannot be empty");
-  const cwd = resolveFilesystemPath(input.cwd);
-  const environment = resolvePathEnvironment(input.env);
+/** Collects a started process's output; a timeout, interrupt or non-zero exit throws RunnerProcessError. */
+export async function collectProcess(started: ExecutionProcess, limits: SupervisionLimits): Promise<ProcessOutput> {
   const startedAt = performance.now();
-  const child = Bun.spawn(input.command, {
-    cwd,
-    env: environment,
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-    detached: true,
-  });
-
-  try {
-    child.stdin.write(JSON.stringify(input.canonicalizeInput === false ? input.input : resolveProcessInput(input.input)));
-    child.stdin.end();
-  } catch (error) {
-    // A command that exits without reading input has already completed its own work.
-    if (!isErrno(error, "EPIPE")) throw error;
-  }
-
-  const stdoutPromise = new Response(child.stdout).text();
-  const stderrPromise = new Response(child.stderr).text();
-  let timedOut = false;
-  let aborted = false;
-  let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const signalProcessTree = (signal: NodeJS.Signals): void => {
-    try {
-      process.kill(-child.pid, signal);
-      return;
-    } catch (error) {
-      if (!isErrno(error, "ESRCH")) throw error;
-    }
-    if (child.exitCode === null) {
-      try {
-        child.kill(signal);
-      } catch (error) {
-        if (!isErrno(error, "ESRCH")) throw error;
-      }
-    }
-  };
-
-  const stop = (): void => {
-    signalProcessTree("SIGTERM");
-    forceKillTimer ??= setTimeout(() => signalProcessTree("SIGKILL"), input.interruptGraceMs ?? 10_000);
-  };
-
-  const timeoutTimer = input.timeoutMs
-    ? setTimeout(() => {
-        timedOut = true;
-        stop();
-      }, input.timeoutMs)
-    : undefined;
-  const onAbort = (): void => {
-    aborted = true;
-    stop();
-  };
-  input.signal?.addEventListener("abort", onAbort, { once: true });
-
-  let exitCode: number;
-  let stdout: string;
-  let stderr: string;
-  try {
-    exitCode = await child.exited;
-    [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
-  } finally {
-    if (timeoutTimer) clearTimeout(timeoutTimer);
-    if (forceKillTimer) clearTimeout(forceKillTimer);
-    input.signal?.removeEventListener("abort", onAbort);
-  }
-
+  const output = Promise.all([new Response(started.stdout).text(), new Response(started.stderr).text()]);
+  // A descendant can hold the pipes open after the process ended, so the output decides when the process is done.
+  const { exitCode, timedOut, interrupted } = await superviseProcess(started, limits, output);
+  const [stdout, stderr] = await output;
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
 
-  if (timedOut) {
-    throw new RunnerProcessError(
-      processErrorMessage(
-        `process timed out after ${input.timeoutMs}ms`,
-        stderr,
-      ),
-      exitCode,
-      stderr,
-    );
-  }
-  if (aborted) {
-    throw new RunnerProcessError(
-      processErrorMessage("process was interrupted", stderr),
-      exitCode,
-      stderr,
-    );
-  }
-  if (exitCode !== 0) {
-    throw new RunnerProcessError(
-      processErrorMessage(`process exited with code ${exitCode}`, stderr),
-      exitCode,
-      stderr,
-      stdout,
-    );
-  }
-
+  if (timedOut) throw new RunnerProcessError(processErrorMessage(`process timed out after ${limits.timeoutMs}ms`, stderr), exitCode, stderr);
+  if (interrupted) throw new RunnerProcessError(processErrorMessage("process was interrupted", stderr), exitCode, stderr);
+  if (exitCode !== 0) throw new RunnerProcessError(processErrorMessage(`process exited with code ${exitCode}`, stderr), exitCode, stderr, stdout);
   return { stdout, stderr, exitCode, durationMs };
+}
+
+/** Runs a command, unconfined, with the JSON input on stdin; a timeout, interrupt or non-zero exit throws RunnerProcessError. */
+export async function runProcess(input: JsonProcessInput): Promise<ProcessOutput> {
+  if (input.command.length === 0) throw new Error("runner command cannot be empty");
+  const prepared = await (input.execution ?? localBackend).script({
+    confinement: "host",
+    command: input.command,
+    workingDirectory: resolveFilesystemPath(input.cwd),
+    environment: resolvePathEnvironment(input.env),
+  });
+  try {
+    return await collectProcess(prepared.start(JSON.stringify(resolveProcessInput(input.input))), input);
+  } finally {
+    await prepared.close();
+  }
 }
 
 export async function runJsonProcess(input: JsonProcessInput): Promise<RunEnvelope> {

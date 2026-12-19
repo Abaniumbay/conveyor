@@ -7,6 +7,7 @@ import type { HarnessRunnerConfig } from "../config/schema";
 import type { CheckResult } from "../core/pipeline";
 import type { HarnessCapabilities, HarnessResumeInput } from "../tasks/context";
 import type { RunEnvelope } from "../runner/result";
+import type { ExecutionBackend } from "../execution/types";
 import type { AgentContainer } from "../isolation/agent-container";
 import type { EgressInput } from "../isolation/run-network";
 import type { ToolNameGuidance } from "../mcp/guidance";
@@ -40,6 +41,8 @@ export interface HarnessRunInput {
   timeoutMs?: number;
   interruptGraceMs?: number;
   signal?: AbortSignal;
+  /** Where the harness's process starts; absent: on this host. */
+  execution?: ExecutionBackend;
   onEvent?: (event: unknown) => void;
   /** Network isolation policy for the run; absent keeps the legacy (environment-only) behaviour. */
   egress?: EgressInput;
@@ -84,6 +87,8 @@ export interface CheckRunInput {
   timeoutMs?: number;
   interruptGraceMs?: number;
   signal?: AbortSignal;
+  /** Where the harness's process starts; absent: on this host. */
+  execution?: ExecutionBackend;
   onEvent?: (event: unknown) => void;
   /** Network isolation policy; absent keeps the legacy (environment-only) behaviour. */
   egress?: EgressInput;
@@ -120,6 +125,8 @@ export interface SteeringRunInput {
   timeoutMs?: number;
   interruptGraceMs?: number;
   signal?: AbortSignal;
+  /** Where the harness's process starts; absent: on this host. */
+  execution?: ExecutionBackend;
   onEvent?: (event: unknown) => void;
   egress?: EgressInput;
   writableRoots?: string[];

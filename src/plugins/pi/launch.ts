@@ -13,14 +13,16 @@
 // removes what the pi process holds for itself and sets the data-plane proxy environment.
 
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { chmod, rm, writeFile } from "node:fs/promises";
+import { chmod, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveFilesystemPath } from "../../core/paths";
 import type { Environment } from "../../isolation/environment";
 import type { AgentContainer } from "../../isolation/agent-container";
-import { startRunNetwork, withBridgeSockets, type AgentNetworkPolicy, type EgressInput, type RunNetwork } from "../../isolation/run-network";
-import { agentLaunchCommand, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
+import { prepareAgentLaunch } from "../../execution/local";
+import type { AgentJob } from "../../execution/types";
+import type { EgressInput, RunNetwork } from "../../isolation/run-network";
+import { agentLaunchCommand, type AgentFilesystemOptions } from "../../isolation/sandbox";
 
 /** The npm package pi is published as. */
 export const PI_PACKAGE = "@earendil-works/pi-coding-agent";
@@ -218,16 +220,11 @@ export async function writePiCommandEnvironment(file: string, options: { unset: 
   return file;
 }
 
-/**
- * The argv/env to spawn pi inside the run's network namespace. The process reaches its model API
- * through the token-protected control-plane proxy (pi's HTTP clients follow `HTTPS_PROXY`); the
- * command environment file it was configured to source is written here with the data-plane proxy
- * environment and bound read-only, so no command can rewrite it. The caller closes `network`.
- */
-export async function piLaunch(options: {
+export interface PiLaunchOptions {
   environment: Record<string, string>;
   artifactsDirectory: string;
-  egress: EgressInput;
+  /** Absent: the run keeps the host's network. */
+  egress: EgressInput | undefined;
   controlPlaneHosts: readonly string[];
   filesystem: AgentFilesystemOptions;
   /** pi's launch: its resolved interpreter or executable first, then its arguments. */
@@ -236,25 +233,31 @@ export async function piLaunch(options: {
   unset: readonly string[];
   /** Set: pi starts in this container, never in Bubblewrap. */
   container?: AgentContainer | undefined;
-}): Promise<{ argv: string[]; env: Record<string, string>; network: RunNetwork }> {
-  const policy: AgentNetworkPolicy = { ...options.egress, controlPlaneHosts: options.controlPlaneHosts };
+}
+
+/**
+ * The job of a pi run. With a network policy the process reaches its model API through the token-protected
+ * control-plane proxy (pi's HTTP clients follow `HTTPS_PROXY`); the command environment file it was configured
+ * to source is written here with the data-plane proxy environment, so its commands get only that one.
+ */
+export function piJob(options: PiLaunchOptions): AgentJob {
   const file = piCommandEnvironmentFile(options.artifactsDirectory);
-  const network = await startRunNetwork({ directory: path.dirname(file), policy, container: options.container, filesystem: options.filesystem });
-  try {
-    const build = () => [...options.argv];
-    let dataEnv: Record<string, string> = {};
-    // The wrapper is pure; the first pass only learns the command proxy environment the file needs.
-    network.wrap(options.environment, (env) => { dataEnv = env; return build(); }, withBridgeSockets(options.filesystem, policy));
-    await writePiCommandEnvironment(file, { unset: options.unset, dataEnv });
-    // Bound read-only over the writable artifacts mount, so the agent cannot rewrite its commands' environment.
-    const filesystem = withBridgeSockets({ ...options.filesystem, readable: [...(options.filesystem.readable ?? []), file] }, policy);
-    const sandboxed = network.wrap(options.environment, build, filesystem);
-    if (!options.container) verifyAgentWrapper(sandboxed, options.argv[0]);
-    const owned: RunNetwork = { wrap: network.wrap, ...(network.container ? { container: network.container } : {}), close: async () => { await network.close(); await rm(file, { force: true }); } };
-    return { argv: sandboxed.argv, env: sandboxed.env, network: owned };
-  } catch (error) {
-    await network.close();
-    await rm(file, { force: true });
-    throw error;
-  }
+  const launch = { argv: [...options.argv], environment: options.environment };
+  const base = { filesystem: options.filesystem, directory: path.dirname(file) };
+  if (!options.egress) return { ...base, launch: () => launch };
+  return {
+    ...base,
+    network: { ...options.egress, controlPlaneHosts: options.controlPlaneHosts },
+    container: options.container,
+    async launch({ commandEnvironment }) {
+      await writePiCommandEnvironment(file, { unset: options.unset, dataEnv: commandEnvironment });
+      return { ...launch, files: [file] };
+    },
+  };
+}
+
+/** The local launch of a pi run with a network policy, not started; its `network` must be closed when the run ends. */
+export async function piLaunch(options: PiLaunchOptions & { egress: EgressInput }): Promise<{ argv: string[]; env: Record<string, string>; network: RunNetwork }> {
+  const { network, ...launch } = await prepareAgentLaunch(piJob(options));
+  return { ...launch, network: network! };
 }

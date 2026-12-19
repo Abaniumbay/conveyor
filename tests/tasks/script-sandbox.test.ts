@@ -516,6 +516,17 @@ describeSetup("sandboxed script setup check", () => {
   const valid = (w: World) => w.script("ok.ts", `done("ok");`);
   const LOCATION = /would expose the protected service location/;
 
+  test("a refused step removes the private directories a crashed attempt left behind", async () => {
+    const w = await world();
+    const left = () => readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"));
+    const env = scriptRunVariables(w.config, { runId: "run", repositoryId: "repo", itemId: "i1", stageId: "implementation" });
+    // Never closed, as when the service dies during the step.
+    await startSandboxedScript({ ...options(w, { script: await valid(w) }), instanceKey: "k", env });
+    expect(left()).not.toEqual([]);
+    expect((await launch(w, { script: await valid(w), step: { writableRoots: ["/tmp"] } }))?.message).toContain("/tmp");
+    expect(left()).toEqual([]);
+  });
+
   test("AC-1.1: a script in the logs directory fails", async () => {
     const w = await world();
     const script = await file(path.join(w.config.settings.logs, "job.ts"));

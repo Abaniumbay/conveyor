@@ -49,7 +49,7 @@ import { normalizedQuestionOptions, questionConfigurationError } from "../questi
  * reads, the harnesses and the run-scoped MCP endpoint. It never gets git, the CI watch or the operator facade.
  */
 export type AgentTaskDeps = HandoverDeps
-  & Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "workspaces" | "mcp" | "harnesses" | "delivery" | "run" | "signal">
+  & Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "workspaces" | "mcp" | "harnesses" | "delivery" | "run" | "signal" | "execution">
   & {
     store: ItemStore & RunLogStore & ConversationStore;
     codeHost?: Pick<CodeHost, "findOpenChange" | "getChangeDelivery"> | null;
@@ -340,6 +340,7 @@ async function runAgent(
         mcp: container ? { ...lease.configuration, command: resolveContainerCommand(lease.configuration.command, "the Conveyor MCP command", []) } : lease.configuration,
         interruptGraceMs: deps.config.settings.interruptGraceMs,
         ...(deps.signal ? { signal: deps.signal } : {}),
+        ...(deps.execution ? { execution: deps.execution } : {}),
         onEvent: (event: unknown) => { store.appendRunEvent(runId, "harness", event); },
       };
       if (correction) {
