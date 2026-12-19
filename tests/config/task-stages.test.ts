@@ -818,7 +818,7 @@ pipelines:
     expect(names.indexOf("change.qualityPassed")).toBeGreaterThan(names.indexOf("change.protectedPathsApproved"));
   });
 
-  test("a with block is ignored, as for any task without a configuration schema", async () => {
+  test("a with block is ignored, as for any task without a configuration schema (AC-1.2 unknown-key variant)", async () => {
     const outcome = await compile(pipeline("{ id: quality, task: change.qualityPassed, with: { extra: 1 } }") + quality).then(() => "accepted", () => "rejected");
     expect(outcome).toBe("accepted");
   });
