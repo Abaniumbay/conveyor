@@ -85,7 +85,8 @@ test("AC-1.1 the check delegates to checkChangedCoverage and computes nothing it
   expect(source).toContain('import { checkChangedCoverage } from "../../check-changed-coverage"');
   expect(source).toMatch(/await checkChangedCoverage\(/);
   expect(source).not.toMatch(/DA:|SF:|diff|Bun\.spawn/);
-  expect(source).not.toMatch(/\/\s*result\.total\)\s*\*\s*100\s*>=/);
+  expect(source).not.toMatch(/\)\s*\*\s*100/);
+  expect(source).not.toMatch(/\/\s*result\.total/);
 });
 
 test("AC-1.2 verdict and violated lines equal the script's result", async () => {

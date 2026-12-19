@@ -9,14 +9,13 @@ const FALLBACK_FILE = "coverage/lcov.info";
 const check: QualityCheck = async ({ root, base, limits, lcov, baselineLcov }) => {
   const limit = limits.changedLineCoverage;
   const result = await checkChangedCoverage({ cwd: root, base, lcov, threshold: limit, ...(baselineLcov === undefined ? {} : { baselineLcov }) });
-  const percentage = result.total === 0 ? 100 : (result.covered / result.total) * 100;
   const violations: Violation[] = [];
   if (!result.changedLinePassed) {
     for (const line of result.uncovered) {
       violations.push({
         file: line.file,
         line: line.line,
-        message: `Uncovered changed line: ${result.covered}/${result.total} changed executable lines covered (${percentage.toFixed(1)}%), limit ${limit}%.`,
+        message: `Uncovered changed line: ${result.covered}/${result.total} changed executable lines covered (${result.percentage.toFixed(1)}%), limit ${limit}%.`,
       });
     }
   }
@@ -28,7 +27,7 @@ const check: QualityCheck = async ({ root, base, limits, lcov, baselineLcov }) =
       message: `Total line coverage ${result.baseline.current.percentage.toFixed(1)}% is ${result.baseline.drop.toFixed(1)} percentage points below main's ${result.baseline.baseline.percentage.toFixed(1)}% (maximum drop 0.1).`,
     });
   }
-  const verdict = `Changed-line coverage ${result.covered}/${result.total} (${percentage.toFixed(1)}%), limit ${limit}%.`;
+  const verdict = `Changed-line coverage ${result.covered}/${result.total} (${result.percentage.toFixed(1)}%), limit ${limit}%.`;
   const total = result.baseline
     ? `Total ${result.baseline.current.percentage.toFixed(1)}% against main's ${result.baseline.baseline.percentage.toFixed(1)}%.`
     : "No main baseline was available; only changed lines were checked.";
