@@ -18,6 +18,7 @@ import path from "node:path";
 
 import { resolveFilesystemPath } from "../../core/paths";
 import type { Environment } from "../../isolation/environment";
+import type { AgentContainer } from "../../isolation/agent-container";
 import { startRunNetwork, withBridgeSockets, type AgentNetworkPolicy, type EgressInput, type RunNetwork } from "../../isolation/run-network";
 import { agentLaunchCommand, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
 
@@ -233,10 +234,12 @@ export async function piLaunch(options: {
   argv: readonly string[];
   /** The variables the pi process holds for itself, which its commands lose. */
   unset: readonly string[];
+  /** Set: pi starts in this container, never in Bubblewrap. */
+  container?: AgentContainer | undefined;
 }): Promise<{ argv: string[]; env: Record<string, string>; network: RunNetwork }> {
   const policy: AgentNetworkPolicy = { ...options.egress, controlPlaneHosts: options.controlPlaneHosts };
   const file = piCommandEnvironmentFile(options.artifactsDirectory);
-  const network = await startRunNetwork({ directory: path.dirname(file), policy });
+  const network = await startRunNetwork({ directory: path.dirname(file), policy, container: options.container, filesystem: options.filesystem });
   try {
     const build = () => [...options.argv];
     let dataEnv: Record<string, string> = {};
@@ -246,8 +249,8 @@ export async function piLaunch(options: {
     // Bound read-only over the writable artifacts mount, so the agent cannot rewrite its commands' environment.
     const filesystem = withBridgeSockets({ ...options.filesystem, readable: [...(options.filesystem.readable ?? []), file] }, policy);
     const sandboxed = network.wrap(options.environment, build, filesystem);
-    verifyAgentWrapper(sandboxed, options.argv[0]);
-    const owned: RunNetwork = { wrap: network.wrap, close: async () => { await network.close(); await rm(file, { force: true }); } };
+    if (!options.container) verifyAgentWrapper(sandboxed, options.argv[0]);
+    const owned: RunNetwork = { wrap: network.wrap, ...(network.container ? { container: network.container } : {}), close: async () => { await network.close(); await rm(file, { force: true }); } };
     return { argv: sandboxed.argv, env: sandboxed.env, network: owned };
   } catch (error) {
     await network.close();

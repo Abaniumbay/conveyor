@@ -7,10 +7,11 @@
 // workspace-write agent also gets Edit and Write in acceptEdits mode.
 
 import { existsSync } from "node:fs";
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
+import { assertContainerStarted, spawnContainerClient } from "../../isolation/agent-container";
 import { prepareAgentEnvironment } from "../../isolation/environment";
 import type { RunNetwork } from "../../isolation/run-network";
 import { CLAUDE_CREDENTIAL_FILE, claudeCommandUnset, claudeCredentials, claudeLaunch } from "./launch";
@@ -138,11 +139,8 @@ export function claudeSchema(raw: string): string {
   return JSON.stringify(schema);
 }
 
-/** The `claude` arguments for one run. */
-export function claudeArguments(input: ClaudeCodeRunInput, schema: string): string[] {
-  const writes = input.sandbox === "workspace-write";
-  const web = input.network ? WEB_TOOLS : [];
-  const fileTools = input.shell === false ? READ_ONLY_TOOLS.filter((tool) => tool !== "Bash") : READ_ONLY_TOOLS;
+/** The MCP servers of one run (the Conveyor server and the configured ones) and the tool names that allow them. */
+function mcpServersOf(input: ClaudeCodeRunInput): { servers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>; serverTools: string[] } {
   const servers: Record<string, { command: string; args: string[]; env?: Record<string, string> }> = {
     conveyor: { command: input.mcp.command, args: input.mcp.args },
   };
@@ -151,12 +149,42 @@ export function claudeArguments(input: ClaudeCodeRunInput, schema: string): stri
     servers[name] = { command: server.command, args: server.args, ...(Object.keys(server.env).length > 0 ? { env: resolvePathEnvironment(server.env) } : {}) };
     serverTools.push(...(server.enabledTools ? server.enabledTools.map((tool) => `mcp__${name}__${tool}`) : [`mcp__${name}`]));
   }
+  return { servers, serverTools };
+}
+
+/** The `--mcp-config` document of one run, which carries the servers' environment values. */
+export function claudeMcpConfiguration(input: ClaudeCodeRunInput): string {
+  return JSON.stringify({ mcpServers: mcpServersOf(input).servers });
+}
+
+/**
+ * The private Claude Code configuration of a container run, inside its private home: the service's session records
+ * (`projects`, linked to the service's own directory, which is mounted alone) and the MCP configuration, a private
+ * file because its server environment values must not appear in the engine's arguments.
+ */
+async function privateContainerConfig(home: string, serviceConfigDir: string, input: ClaudeCodeRunInput): Promise<{ directory: string; sessions: string; mcpConfiguration: string }> {
+  const directory = path.join(home, ".claude-run");
+  const sessions = path.join(serviceConfigDir, "projects");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await mkdir(sessions, { recursive: true, mode: 0o700 });
+  await symlink(sessions, path.join(directory, "projects"));
+  const mcpConfiguration = path.join(directory, "mcp-config.json");
+  await writeFile(mcpConfiguration, claudeMcpConfiguration(input), { mode: 0o600 });
+  return { directory, sessions: resolveFilesystemPath(sessions), mcpConfiguration };
+}
+
+/** The `claude` arguments for one run; `mcpConfigFile` names a file holding the `--mcp-config` document instead of passing it inline. */
+export function claudeArguments(input: ClaudeCodeRunInput, schema: string, mcpConfigFile?: string): string[] {
+  const writes = input.sandbox === "workspace-write";
+  const web = input.network ? WEB_TOOLS : [];
+  const fileTools = input.shell === false ? READ_ONLY_TOOLS.filter((tool) => tool !== "Bash") : READ_ONLY_TOOLS;
+  const { servers, serverTools } = mcpServersOf(input);
   const args = [
     "-p", "--output-format", "stream-json", "--verbose",
     // No user, project or local settings: no personal hooks, plugins or permission rules leak in.
     "--setting-sources", "",
     "--strict-mcp-config",
-    "--mcp-config", JSON.stringify({ mcpServers: servers }),
+    "--mcp-config", mcpConfigFile ?? JSON.stringify({ mcpServers: servers }),
     "--tools", [...fileTools, ...(writes ? EDIT_TOOLS : []), ...web].join(","),
     "--allowedTools", [...fileTools, ...web, "mcp__conveyor", ...serverTools].join(","),
     // acceptEdits accepts edits inside the working directory only; anything else would need a prompt, so it is refused.
@@ -261,7 +289,9 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     environment.TMPDIR = scratch.path;
     // The real credential stays on the host with the relay; the sandbox gets only a placeholder.
     const credentials = claudeCredentials(resolvePathEnvironment(environment), resolvedConfigDir, input.egress?.relay, input.loginRefresh);
-    const resolvedEnvironment = credentials.environment;
+    // A container never sees the service's config directory (it holds the login): it gets a private one and only the session records.
+    const containerConfig = input.container ? await privateContainerConfig(preparedHome, resolvedConfigDir, input) : undefined;
+    const resolvedEnvironment = containerConfig ? { ...credentials.environment, CLAUDE_CONFIG_DIR: containerConfig.directory } : credentials.environment;
     const schema = claudeSchema(OUTPUT_SCHEMAS.producer);
     const filesystemOptions: AgentFilesystemOptions = {
       command: input.command,
@@ -272,11 +302,12 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       scratch: scratch.path,
       writableGit: input.sandbox === "workspace-write",
       writable: [
-        resolvedEnvironment.CLAUDE_CONFIG_DIR!,
+        ...(containerConfig ? [] : [resolvedEnvironment.CLAUDE_CONFIG_DIR!]),
         ...(input.sandbox === "workspace-write" ? [workspace, ...writableRoots] : []),
       ],
+      ...(containerConfig ? { sessionDirectories: [containerConfig.sessions] } : {}),
       // Session data stays; the login file never reaches the sandbox.
-      hidden: [path.join(resolvedConfigDir, CLAUDE_CREDENTIAL_FILE)],
+      hidden: containerConfig ? [] : [path.join(resolvedConfigDir, CLAUDE_CREDENTIAL_FILE)],
       runtime: [input.mcp.command, ...Object.values(input.mcpServers ?? {}).map((server) => server.command)],
       ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
     };
@@ -288,14 +319,18 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       egress: { httpsHosts: [], ...input.egress, relay: credentials.relay },
       unset: claudeCommandUnset(input.programVariables),
       filesystem: filesystemOptions,
-      buildArguments: () => claudeArguments(input, schema),
+      buildArguments: () => claudeArguments(input, schema, containerConfig?.mcpConfiguration),
+      container: input.container,
     });
     network = launch.network;
+    // Interrupted while the network was being set up: the harness never starts.
+    if (input.signal?.aborted) throw new ClaudeCodeRunnerError("Claude Code was interrupted before it started", "interrupted", null, "");
     const argv = launch.argv;
     const spawnEnvironment = launch.env;
-    const child = Bun.spawn(argv, { cwd: workspace, env: spawnEnvironment, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    const child = spawnContainerClient(input.container, () => Bun.spawn(argv, { cwd: workspace, env: spawnEnvironment, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
     // Release the per-run network whenever the process ends, even if later setup throws.
-    void child.exited.finally(() => network?.close());
+    // A failed removal of the container is reported where the run awaits it below.
+    void child.exited.finally(() => network?.close()).catch(() => undefined);
     child.stdin.write(input.prompt);
     child.stdin.end();
 
@@ -322,22 +357,28 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     const timeoutTimer = input.timeoutMs ? setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs) : undefined;
     const onAbort = (): void => { interrupted = true; stop(); };
     input.signal?.addEventListener("abort", onAbort, { once: true });
+    if (input.signal?.aborted) onAbort();
 
     let exitCode: number;
     try {
       exitCode = await child.exited;
     } finally {
-      await network?.close();
-      await scratch.cleanup();
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (forceKillTimer) clearTimeout(forceKillTimer);
       input.signal?.removeEventListener("abort", onAbort);
+      try {
+        await network?.close();
+      } finally {
+        await scratch.cleanup();
+      }
     }
     const [{ raw, invalidLine }, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
     const final = result as ClaudeEvent | null;
     const detail = [stderr.trim(), final?.is_error ? final.result ?? "" : ""].filter(Boolean).join("\n");
 
+    // A container that could not start is an infrastructure error, not a harness that ran and failed.
+    assertContainerStarted(network?.container, { exitCode, timedOut, interrupted, output: raw.trim(), stderr }, (error) => error);
     if (timedOut) throw new ClaudeCodeRunnerError(`Claude Code timed out after ${input.timeoutMs}ms${detail ? `: ${detail}` : ""}`, "timeout", exitCode, stderr);
     if (interrupted) throw new ClaudeCodeRunnerError(`Claude Code was interrupted${detail ? `: ${detail}` : ""}`, "interrupted", exitCode, stderr);
     if (sandboxError) throw new ClaudeCodeRunnerError(`Claude Code sandbox could not start commands: ${sandboxError}`, "sandbox", exitCode, stderr);
@@ -380,7 +421,8 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       ...(cleanupError ? { cleanupError } : {}),
     };
   } catch (error) {
-    await network?.close();
+    // A failed removal of the container was already thrown; it must not hide the error that ended the run.
+    await network?.close().catch(() => undefined);
     await scratch.cleanup();
     const cleanupError = await clearPrivateHome();
     throw withCleanupError(error, cleanupError);

@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { containerHarnessCommand, type AgentContainer } from "../../isolation/agent-container";
 import { startRunNetwork, withBridgeSockets, type AgentNetworkPolicy, type EgressInput, type RunNetwork } from "../../isolation/run-network";
 import type { CodexRoute } from "./routing";
 import { agentFilesystemCommand, agentLaunchCommand, privateTmpCommand, PROXY_VARIABLES, verifyAgentWrapper, type AgentFilesystemOptions } from "../../isolation/sandbox";
@@ -69,9 +70,13 @@ export async function codexLaunch(options: {
   /** How the run authenticates; a routed one is pointed at the credential relay and holds a placeholder. */
   route?: CodexRoute | undefined;
   buildArguments: (extra: string[]) => string[];
+  /** Set: Codex starts in this container, never in Bubblewrap; the run always has a network. */
+  container?: AgentContainer | undefined;
 }): Promise<{ argv: string[]; env: Record<string, string>; network: RunNetwork | null }> {
   const confined: AgentFilesystemOptions = { ...options.filesystem, releaseManifest: CODEX_RELEASE_MANIFEST };
-  if (!options.egress) {
+  // A container's network is the run network's holder: without a policy it only has empty allowlists.
+  const requested = options.egress ?? (options.container ? { httpsHosts: [] } : undefined);
+  if (!requested) {
     const exclusion = shellExclusionArguments(["CODEX_HOME", ...(options.programVariables ?? [])]);
     const plain = { argv: [options.command, ...options.buildArguments(exclusion)], env: options.environment };
     const launch = options.privateTmp ? privateTmpCommand(plain) : agentFilesystemCommand(confined, plain.argv);
@@ -79,19 +84,19 @@ export async function codexLaunch(options: {
     return { argv: launch.argv, env: launch.env, network: null };
   }
   const route = options.route?.routed ? options.route : undefined;
-  const { relay: _callerRelay, ...egress } = options.egress;
+  const { relay: _callerRelay, ...egress } = requested;
   const policy: AgentNetworkPolicy = {
     ...egress,
-    controlPlaneHosts: options.egress.controlPlaneHosts ?? CODEX_CONTROL_PLANE_HOSTS,
+    controlPlaneHosts: requested.controlPlaneHosts ?? CODEX_CONTROL_PLANE_HOSTS,
     ...(route ? { relay: route.policy } : {}),
   };
-  const network = await startRunNetwork({ directory: path.join(options.artifactsDirectory, "net"), policy });
+  const network = await startRunNetwork({ directory: path.join(options.artifactsDirectory, "net"), policy, container: options.container, filesystem: confined });
   const filesystem = withBridgeSockets(confined, policy);
   let command: string;
   try {
-    command = agentLaunchCommand(confined);
+    command = options.container ? containerHarnessCommand(confined) : agentLaunchCommand(confined);
   } catch (error) {
-    await network.close();
+    await network.close().catch(() => undefined);
     throw error;
   }
   let environment = options.environment;
@@ -106,15 +111,16 @@ export async function codexLaunch(options: {
       hidden = [...hidden, ...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"];
     }
   } catch (error) {
-    await network.close();
+    await network.close().catch(() => undefined);
     throw error;
   }
-  const sandboxed = network.wrap(environment, (dataEnv) => [command, ...options.buildArguments([...shellPolicyArguments(dataEnv, hidden), ...routing])], filesystem);
   try {
-    verifyAgentWrapper(sandboxed, command);
+    // Planning the mounts and writing the environment can fail (a harness in protected state): the network is closed then too.
+    const sandboxed = network.wrap(environment, (dataEnv) => [command, ...options.buildArguments([...shellPolicyArguments(dataEnv, hidden), ...routing])], filesystem);
+    if (!options.container) verifyAgentWrapper(sandboxed, command);
+    return { argv: sandboxed.argv, env: sandboxed.env, network };
   } catch (error) {
-    await network.close();
+    await network.close().catch(() => undefined);
     throw error;
   }
-  return { argv: sandboxed.argv, env: sandboxed.env, network };
 }

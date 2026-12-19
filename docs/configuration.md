@@ -499,6 +499,55 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
 - When the step ends, or is interrupted, the container is force-removed and the removal is confirmed within the
   interrupt grace; a container that cannot be removed is an infrastructure error.
 
+#### Agent runs
+
+An agent run (`agent.run`) whose effective image is set starts its harness in a container from that image instead of in
+Bubblewrap, for Claude Code, Codex and pi alike. The effective image is the most specific `settings.image` of the root, the
+repository and the native stage the agent runs in, as a whole object, resolved as for a script step; an image set for another
+repository or stage does not apply. Without one the run keeps the Bubblewrap launch, even when `settings.containerRuntime` is
+configured. The run's `settings.retries` apply to every failure below.
+
+- **The harness binary comes from the host.** The image is not required to contain the harness. The harness executable (with
+  its standalone release directory when that layout applies, such as Codex's), the Conveyor MCP command and each configured MCP
+  server command are mounted read-only from the host at their resolved paths, as explicit grants. The image supplies the
+  libraries and interpreters they need (a glibc image for the packaged Bun, Node for a `#!/usr/bin/env node` harness): a
+  mismatch makes the harness exit as the engine does when a command cannot be run, which is an infrastructure error. A command
+  that does not exist, or that lies in Conveyor's own state (the database, logs, artifacts and workspaces directories, the
+  configuration folder, the Conveyor home), fails the run before any container starts, naming the server or the command. Conveyor's
+  own state is never mounted to make a harness available, nor is the engine's socket.
+- **Mounts.** The working folder is bind-mounted at `/workspace`, read-write for a `workspace-write` agent and read-only for a
+  `read-only` one, and is the working directory; every variable or argument that names it names `/workspace` (a server
+  argument `{workspace}` too), and a path the harness reports under `/workspace` is recorded as the working folder's. The run's
+  private home and scratch are mounted at their own paths, as is the one directory of the harness's own session records
+  (Claude Code's `projects`); the service's own harness directory, with the login, is never mounted: Claude Code gets a private
+  configuration directory inside the run's home. `writableRoots` (workspace-write only) are mounted read-write and
+  `toolchainPaths` read-only at their own paths, under the guards of the Bubblewrap launch and the protected service
+  locations (state, the Conveyor home, credential and runner directories). The run's MCP context file (its scoped lease, which
+  the Conveyor MCP server reads) is mounted read-only alone, never its directory. A linked worktree keeps the narrow Git access
+  Bubblewrap gives, at the host paths its `.git` file names: its own metadata, objects, refs and logs (read-write for a
+  `workspace-write` agent, read-only otherwise) and the configuration and packed refs, read-only. Codex also gets its result
+  directory. Nothing else of the host is mounted.
+- **Network.** The container joins a run network holder (the same holder as for script steps), never the host network and never a
+  published port. The holder forwards the same loopback ports as the Bubblewrap launch: the data-plane proxy, the control-plane
+  proxy of the harness's own endpoint, the credential relay, the MCP route and the repository's `localServices`. The harness
+  authenticates through the relay with a per-run placeholder; the real credential, tokens and other secrets never enter the
+  engine's arguments or a mount. A run in a container always has this network, with or without an `agentEgress` block (without
+  one, the allowlists are empty); the MCP route follows the same rule as for Bubblewrap (`allowLoopbackMcp` when `agentEgress` is
+  declared). A login that cannot be routed through the relay (a Codex login of an unsupported shape, pi's `credentialVariables`
+  or `auth.json`, since pi has no relay) fails the setup as an infrastructure error instead of being copied into the container:
+  run such an agent without an image. A configured MCP server's environment reaches the container only through the private
+  home, never the engine's arguments.
+- **Environment.** The run's environment (including `PATH`) is passed through a private file, so the image should provide the
+  tools the host `PATH` names (`bash` for Claude Code).
+- **Existing installations.** Setting `settings.image` at the root, a repository or a stage now also applies to agent runs, which used
+  to ignore it. Scope the image to the script steps that need it (a native stage), or use an image with the libraries the host
+  harness needs (glibc, Bash, Node for pi), before upgrading.
+- **Failures.** An image that cannot be prepared, a missing `settings.containerRuntime`, a root service, a run network that cannot
+  be set up, a harness that cannot be made available and a container that cannot start (exit 125, 126 or 127 with no output) are
+  infrastructure errors retried under `settings.retries`. The run never falls back to Bubblewrap, the host or another agent. The
+  pre-run probe of MCP servers is not run through Bubblewrap for such a run. When the run ends or is interrupted the container is
+  force-removed by name; a removal that fails is reported.
+
 ```yaml
 - { id: deployScript, task: script.run, with: { script: ./stages/deploy.py, interpreter: [python3], recovery: reconcile } }
 - { id: verifyScript, task: script.run, with: { script: ./stages/verify, interpreter: [], recovery: replay-safe } }   # executed directly

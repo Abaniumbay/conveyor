@@ -70,6 +70,10 @@ export interface AgentFilesystemOptions {
   releaseManifest?: string;
   /** The directory the command starts in (one of the mounted paths); absent: the launching process's. */
   workingDirectory?: string;
+  /** Only a container launch mounts it, read-write: the directory in the run's artifacts where the harness writes its result. */
+  resultDirectory?: string;
+  /** Only a container launch mounts these, read-write: a harness's session directories inside service state, narrower than the state around them. */
+  sessionDirectories?: readonly string[];
   /** Rules only a native script launch sets. Absent for agents, whose plan is unchanged. */
   script?: ScriptMountRules;
 }
@@ -256,7 +260,7 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
  * manifest) keeps mounting only itself. Only this root is mounted, read-only: never the harness's
  * home, which holds credentials, nor other releases.
  */
-function standaloneRelease(executable: string, manifest: string): string | undefined {
+export function standaloneRelease(executable: string, manifest: string): string | undefined {
   const resolved = resolveFilesystemPath(executable);
   const binDirectory = path.dirname(resolved);
   if (path.basename(binDirectory) !== "bin") return undefined;
@@ -350,7 +354,7 @@ function maskableCommonDirectory(commonDir: string): boolean {
   }
 }
 
-function linkedGitPaths(workspace: string): { directories: string[]; files: string[]; commonDir?: string } {
+export function linkedGitPaths(workspace: string): { directories: string[]; files: string[]; commonDir?: string } {
   const dotGit = path.join(workspace, ".git");
   const none = { directories: [], files: [] };
   try {
@@ -524,11 +528,15 @@ export function dataProxyEndpoint(servicePorts: readonly number[]): { port: numb
 }
 
 /**
- * Wraps a command in `bwrap --unshare-net`: the namespace has only a loopback, so the only way out
- * is the bridge, which forwards loopback ports to the per-run proxy Unix sockets (and, optionally,
- * the one MCP port) and then runs the command with the proxy environment set.
+ * The loopback ports of a run's network namespace and the host sockets they reach, with the proxy variables
+ * for the harness's own process (`commandEnv`: the control-plane proxy when there is one) and for the commands it
+ * runs (`dataEnv`). Bubblewrap and container launches both route exactly these ports.
  */
-export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
+export function runPortPlan(options: Pick<SandboxOptions, "dataProxySocket" | "controlProxySocket" | "controlToken" | "mcp" | "localServices" | "relay">): {
+  forwards: { port: number; socket: string }[];
+  dataEnv: Record<string, string>;
+  commandEnv: Record<string, string>;
+} {
   const servicePorts = options.localServices?.map((service) => service.port) ?? [];
   const taken = new Set<number>([...servicePorts, ...(options.mcp ? [options.mcp.port] : []), ...(options.relay ? [options.relay.port] : [])]);
   const freePort = (preferred: number): number => nextFreePort(taken, preferred);
@@ -551,6 +559,16 @@ export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
   if (options.mcp) forwards.push({ port: options.mcp.port, socket: options.mcp.socket });
   if (options.localServices) forwards.push(...options.localServices);
   if (options.relay) forwards.push(options.relay);
+  return { forwards, dataEnv, commandEnv };
+}
+
+/**
+ * Wraps a command in `bwrap --unshare-net`: the namespace has only a loopback, so the only way out
+ * is the bridge, which forwards loopback ports to the per-run proxy Unix sockets (and, optionally,
+ * the one MCP port) and then runs the command with the proxy environment set.
+ */
+export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
+  const { forwards, dataEnv, commandEnv } = runPortPlan(options);
   const spec = JSON.stringify({ forwards, command: options.argv });
   const allowedSockets = forwards.map((forward) => forward.socket);
   const filesystem = options.filesystem;

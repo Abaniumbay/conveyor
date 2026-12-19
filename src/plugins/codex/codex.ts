@@ -1,4 +1,4 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -8,6 +8,7 @@ import { cleanupSanitizedHome } from "../../isolation/environment";
 import { serviceCodexHome, syncCodexHome } from "./home";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
 import type { EgressInput, RunNetwork } from "../../isolation/run-network";
+import { assertContainerStarted, removalFailure, spawnContainerClient, type AgentContainer } from "../../isolation/agent-container";
 import { CODEX_CONTROL_PLANE_HOSTS, codexLaunch } from "./launch";
 import { prepareCodexRun, type CodexRoutingSeams } from "./routing";
 import { log } from "../../log/logger";
@@ -50,6 +51,8 @@ export interface CodexRunInput {
    * allowlisted proxies. Absent means the legacy behaviour (sanitized environment only).
    */
   egress?: EgressInput;
+  /** Set: Codex starts in a container from the run's image, never in Bubblewrap. */
+  container?: AgentContainer;
   /** Live web search, plus network for the agent's commands under workspace-write. */
   network?: boolean;
   /** Directories outside the workspace that the agent's commands may write (workspace-write only). */
@@ -234,6 +237,14 @@ function configArguments(input: CodexRunInput): string[] {
   return Object.entries(input.config ?? {}).flatMap(([key, value]) => ["-c", `${key}=${tomlValue(value)}`]);
 }
 
+/** Writes the configured servers' environment into the private Codex home's `config.toml`, which a container reads in place of `-c` arguments. */
+async function writeServerEnvironment(codexHome: string, servers: CodexRunInput["mcpServers"]): Promise<void> {
+  const lines = Object.entries(servers ?? {})
+    .filter(([, server]) => Object.keys(server.env).length > 0)
+    .map(([name, server]) => `mcp_servers.${name}.env = ${tomlInlineTable(resolvePathEnvironment(server.env))}\n`);
+  if (lines.length > 0) await writeFile(path.join(codexHome, "config.toml"), lines.join(""), { mode: 0o600 });
+}
+
 function mcpArguments(input: CodexRunInput): string[] {
   const args = [
     "-c",
@@ -248,7 +259,7 @@ function mcpArguments(input: CodexRunInput): string[] {
   for (const [name, server] of Object.entries(input.mcpServers ?? {})) {
     const key = `mcp_servers.${name}`;
     args.push("-c", `${key}.command=${tomlString(server.command)}`, "-c", `${key}.args=${tomlArray(server.args)}`);
-    if (Object.keys(server.env).length > 0) args.push("-c", `${key}.env=${tomlInlineTable(resolvePathEnvironment(server.env))}`);
+    if (Object.keys(server.env).length > 0 && !input.container) args.push("-c", `${key}.env=${tomlInlineTable(resolvePathEnvironment(server.env))}`);
     if (server.startupTimeoutSec !== undefined) args.push("-c", `${key}.startup_timeout_sec=${server.startupTimeoutSec}`);
     if (server.enabledTools) args.push("-c", `${key}.enabled_tools=${tomlArray(server.enabledTools)}`);
     args.push("-c", `${key}.default_tools_approval_mode="approve"`);
@@ -302,8 +313,11 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
     workspace,
     writableRoots: (input.writableRoots ?? []).filter(existsSync).map(resolveFilesystemPath),
   };
+  // The container sees none of the artifacts directory: the result is written to a directory of its own that is mounted.
+  const outputDirectory = input.container ? path.join(artifactsDirectory, "container-output") : artifactsDirectory;
+  if (input.container) await mkdir(outputDirectory, { recursive: true });
   const outputFile = path.join(
-    artifactsDirectory,
+    outputDirectory,
     `codex-result-${randomUUID()}.json`,
   );
   const schemaFile = await writeOutputSchema(artifactsDirectory, "producer");
@@ -313,7 +327,11 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
   let promoteAuth = true;
   const scratch = await acquireScratch(input.temporaryDirectory);
   try {
-    const { route, environment, promoteAuth: promote } = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress: runInput.egress, seams: input.routing, resumeSessionId: input.resumeSessionId });
+    // A container's network is the run network's holder: without a policy it only has empty allowlists, and the relay still hosts the login.
+    const egress = runInput.egress ?? (input.container ? { httpsHosts: [] } : undefined);
+    const { route, environment, promoteAuth: promote } = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress, seams: input.routing, resumeSessionId: input.resumeSessionId, containerized: Boolean(input.container) });
+    // Server environment values reach the container through the private home's configuration, never the engine's arguments.
+    if (input.container) await writeServerEnvironment(environment.CODEX_HOME!, input.mcpServers);
     promoteAuth = promote;
     environment.TMPDIR = scratch.path;
     const resolvedEnvironment = resolvePathEnvironment(environment);
@@ -327,8 +345,9 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
       artifactsDirectory,
       programVariables: input.programVariables,
       route,
-      egress: runInput.egress,
-      privateTmp: runInput.sandbox === "danger-full-access",
+      egress,
+      privateTmp: !input.container && runInput.sandbox === "danger-full-access",
+      container: input.container,
       filesystem: {
         command: input.command,
         env: resolvedEnvironment,
@@ -338,15 +357,19 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
         scratch: scratch.path,
         writableGit: runInput.sandbox !== "read-only",
         writable: runInput.sandbox !== "read-only" ? [workspace, ...runInput.writableRoots] : [],
+        // A container is given the schema it reads and the directory it writes its result to.
+        ...(input.container ? { readable: [schemaFile], resultDirectory: outputDirectory } : {}),
         runtime: [input.mcp.command, ...Object.values(input.mcpServers ?? {}).map((server) => server.command)],
         ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
       },
       buildArguments: (extra) => buildArguments(run, outputFile, schemaFile, extra),
     });
     network = launch.network;
-    child = spawnPiped(launch.argv, workspace, launch.env);
+    // Interrupted while the network was being set up: the harness never starts.
+    if (input.signal?.aborted) throw new CodexRunnerError("Codex was interrupted before it started", "interrupted", null, "");
+    child = spawnContainerClient(input.container, () => spawnPiped(launch.argv, workspace, launch.env));
     // Release the per-run network whenever the process ends, even if later setup throws.
-    void child.exited.finally(() => network?.close());
+    void child.exited.finally(() => network?.close()).catch(() => undefined);
   } catch (error) {
     const cleanupError = await cleanupCodexRun({ artifactsDirectory, network, scratch, env: input.env, promoteAuth });
     throw withCleanupError(error, cleanupError);
@@ -403,17 +426,22 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
     stop();
   };
   input.signal?.addEventListener("abort", onAbort, { once: true });
+  if (input.signal?.aborted) onAbort();
 
   let exitCode: number;
   let cleanupError: string | undefined;
+  let removal: Error | undefined;
   try {
     exitCode = await child.exited;
   } finally {
     if (timeoutTimer) clearTimeout(timeoutTimer);
     if (forceKillTimer) clearTimeout(forceKillTimer);
     input.signal?.removeEventListener("abort", onAbort);
+    removal = await removalFailure(network);
     cleanupError = await cleanupCodexRun({ artifactsDirectory, network, scratch, env: input.env, promoteAuth });
   }
+  // A container that may still run must not look finished: its removal failure is the run's failure.
+  if (removal) throw withCleanupError(removal, cleanupError);
   const [{ raw, invalidLine }, stderr] = await Promise.all([
     stdoutPromise,
     stderrPromise,
@@ -421,6 +449,8 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
   const failureDetail = [stderr.trim(), ...messages].filter(Boolean).join("\n");
 
+  // A container that could not start is an infrastructure error, not a harness that ran and failed.
+  assertContainerStarted(network?.container, { exitCode, timedOut, interrupted, output: raw.trim(), stderr }, (error) => withCleanupError(error, cleanupError));
   if (timedOut) {
     throw withCleanupError(new CodexRunnerError(
       `Codex timed out after ${input.timeoutMs}ms${failureDetail ? `: ${failureDetail}` : ""}`,

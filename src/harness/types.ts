@@ -7,6 +7,7 @@ import type { HarnessRunnerConfig } from "../config/schema";
 import type { CheckResult } from "../core/pipeline";
 import type { HarnessCapabilities, HarnessResumeInput } from "../tasks/context";
 import type { RunEnvelope } from "../runner/result";
+import type { AgentContainer } from "../isolation/agent-container";
 import type { EgressInput } from "../isolation/run-network";
 import type { ToolNameGuidance } from "../mcp/guidance";
 import type { QuotaWindows } from "../usage/quota";
@@ -42,6 +43,8 @@ export interface HarnessRunInput {
   onEvent?: (event: unknown) => void;
   /** Network isolation policy for the run; absent keeps the legacy (environment-only) behaviour. */
   egress?: EgressInput;
+  /** Set when the run's effective image is: the harness starts in a container from it, never in Bubblewrap. */
+  container?: AgentContainer;
   /** `false` withholds the shell (only for a harness whose profile allows it); absent keeps it. */
   shell?: false;
   /** Live web search, plus network for the agent's commands under workspace-write. */
