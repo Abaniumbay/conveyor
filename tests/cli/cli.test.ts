@@ -1983,6 +1983,7 @@ describeSetup("config check step images", () => {
     const file = path.join(root, "config/conveyor.yaml");
     await writeFile(file, (await readFile(file, "utf8")).replace("settings:\n  runners: 1", `settings:\n  runners: 1\n  image: { reference: ${text} }`));
   };
+  const section = (out: string, repository: string) => out.split(/\n(?=Repository )/).find((part) => part.startsWith(`Repository ${repository}\n`)) ?? "";
   const stageWith = (id: string, actions: string[], settings: string) => STAGE(id, actions).replace(`{ id: ${id}, concurrency: 1,`, `{ id: ${id}, concurrency: 1, settings: { image: { reference: ${settings} } },`);
 
   test("AC-1.1 AC-6.1: a pinned step image is listed under its repository and raises no warning", async () => {
@@ -2025,6 +2026,28 @@ describeSetup("config check step images", () => {
     await addRoot(root, "root:1");
     const { json } = await both(root);
     expect(reportOf(json).images.map((entry) => `${entry.repository}/${entry.stage}/${entry.step}`)).toEqual(["app/verify/verifyScript", "web/deploy/deployScript", "web/verify/verifyScript"]);
+    const { text } = await both(root);
+    expect(text.code).toBe(EXIT.ok);
+    expect(section(text.out, "app")).toContain("Stage verify, step verifyScript: image root:1");
+    expect(section(text.out, "app")).not.toContain("Stage deploy, step deployScript: image");
+    expect(section(text.out, "web")).toContain("Stage deploy, step deployScript: image root:1");
+    expect(section(text.out, "web")).toContain("Stage verify, step verifyScript: image root:1");
+  });
+
+  test("AC-1.3: a legacy pipelines configuration lists no image even with a root image", async () => {
+    const copy = path.join(await temporary(), "legacy");
+    await cp(LEGACY, copy, { recursive: true });
+    const file = path.join(copy, "00-core.yaml");
+    await writeFile(file, (await readFile(file, "utf8")).replace("settings:\n", "settings:\n  image: { reference: root:1 }\n"));
+    const home = await temporary();
+    const text = await cli("config", "check", "--config", copy, "--home", home);
+    const json = await cli("config", "check", "--json", "--config", copy, "--home", home);
+    expect(text.code).toBe(EXIT.ok);
+    expect(text.out).not.toContain(": image ");
+    expect(json.code).toBe(EXIT.ok);
+    const report = reportOf(json);
+    expect(report.images).toEqual([]);
+    expect(report.imageWarnings).toEqual([]);
   });
 
   test("AC-2.2 AC-3.1: without any image the lists are empty and the existing keys keep their shape", async () => {
