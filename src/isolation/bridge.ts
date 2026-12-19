@@ -7,6 +7,9 @@ interface Spec {
   command: string[];
 }
 
+/** Printed once every forward listens, when the bridge has no command to run and only holds the forwards. */
+export const BRIDGE_READY = "conveyor-bridge-ready";
+
 function forward(port: number, socketPath: string): Promise<net.Server> {
   const server = net.createServer((client) => {
     const upstream = net.connect(socketPath);
@@ -26,6 +29,10 @@ function forward(port: number, socketPath: string): Promise<net.Server> {
 async function bridge(argument: string | undefined): Promise<number> {
   const spec = JSON.parse(argument ?? "") as Spec;
   await Promise.all(spec.forwards.map((entry) => forward(entry.port, entry.socket)));
+  if (spec.command.length === 0) {
+    console.log(BRIDGE_READY);
+    return new Promise<number>(() => undefined);
+  }
   const child = Bun.spawn(spec.command, { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: process.env });
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
   const code = await child.exited;

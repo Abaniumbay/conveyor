@@ -505,6 +505,23 @@ function isolationMounts(runTmp: string | undefined, allowedSockets?: readonly s
   return mounts;
 }
 
+/** The first free port from `preferred`, stepping by two, and reserves it in `taken`. */
+function nextFreePort(taken: Set<number>, preferred: number): number {
+  let port = preferred;
+  while (taken.has(port)) port += 2;
+  taken.add(port);
+  return port;
+}
+
+/**
+ * The data-plane proxy's loopback port in a run network with these other forwarded ports, and the proxy
+ * variables that name it: the values every launch of a script gives it, Bubblewrap or container.
+ */
+export function dataProxyEndpoint(servicePorts: readonly number[]): { port: number; env: Record<string, string> } {
+  const port = nextFreePort(new Set(servicePorts), 3128);
+  return { port, env: proxyEnvironment(`http://127.0.0.1:${port}`) };
+}
+
 /**
  * Wraps a command in `bwrap --unshare-net`: the namespace has only a loopback, so the only way out
  * is the bridge, which forwards loopback ports to the per-run proxy Unix sockets (and, optionally,
@@ -513,12 +530,7 @@ function isolationMounts(runTmp: string | undefined, allowedSockets?: readonly s
 export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
   const servicePorts = options.localServices?.map((service) => service.port) ?? [];
   const taken = new Set<number>([...servicePorts, ...(options.mcp ? [options.mcp.port] : []), ...(options.relay ? [options.relay.port] : [])]);
-  const freePort = (preferred: number): number => {
-    let port = preferred;
-    while (taken.has(port)) port += 2;
-    taken.add(port);
-    return port;
-  };
+  const freePort = (preferred: number): number => nextFreePort(taken, preferred);
   const dataPort = freePort(3128);
   const forwards = [{ port: dataPort, socket: options.dataProxySocket }];
   const dataEnv = proxyEnvironment(`http://127.0.0.1:${dataPort}`);
