@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { assertServiceUser, CONTAINER_WORKSPACE, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, dockerIdentityProblem, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
 import { packageCacheMount, packageCacheVolumeName } from "../../src/isolation/package-cache";
 
 const base = (engine: "docker" | "podman"): ContainerLaunchSpec => ({
@@ -8,6 +8,23 @@ const base = (engine: "docker" | "podman"): ContainerLaunchSpec => ({
   mounts: [{ source: "/host/ws", target: CONTAINER_WORKSPACE, readOnly: false }, { source: "/host/job.ts", target: "/conveyor/script/job.ts", readOnly: true }],
   network: { mode: "none" }, environment: { A: "1" }, user: { uid: 1000, gid: 1001 },
   command: ["bun", "run", "/conveyor/script/job.ts"],
+});
+
+describe("dockerIdentityProblem", () => {
+  test("accepts an identity-mapped daemon, also when another option's value names the marker", () => {
+    expect(dockerIdentityProblem('["name=seccomp,profile=builtin"]')).toBeNull();
+    expect(dockerIdentityProblem("[]")).toBeNull();
+    expect(dockerIdentityProblem('["name=seccomp,profile=/etc/docker/name=rootless.json"]')).toBeNull();
+  });
+
+  test("refuses a rootless daemon and one with user-namespace remapping", () => {
+    expect(dockerIdentityProblem('["name=seccomp,profile=builtin","name=rootless"]')).toContain("rootless or with user-namespace remapping");
+    expect(dockerIdentityProblem('["name=userns"]')).toContain("rootless or with user-namespace remapping");
+  });
+
+  test("refuses output it cannot read instead of assuming the mapping", () => {
+    for (const output of ["", "null", "not json"]) expect(dockerIdentityProblem(output)).toContain("unknown");
+  });
 });
 
 describe("renderContainerArgv", () => {

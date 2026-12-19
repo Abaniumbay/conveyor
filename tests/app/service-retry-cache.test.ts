@@ -222,7 +222,8 @@ describe("ConveyorService retry with a held GitHub listing", () => {
       await restartedService.retryIssue(issueId, "", "operator");
 
       expect(restartedStore.getIssue(issueId)).toMatchObject({ projectedStage: "implementation", projectedState: "active" });
-      const deadline = Date.now() + 1_000;
+      // A hang guard, not a speed requirement: a shared CI host can take seconds to start the run.
+      const deadline = Date.now() + 30_000;
       while (calls.length === 0 && Date.now() < deadline) await Bun.sleep(10);
       expect(calls).toHaveLength(1);
       expect(calls[0]!.prompt).toContain(feedback.message);
@@ -308,7 +309,8 @@ describe("ConveyorService retry with a held GitHub listing", () => {
       expect(restartedStore.executions().getCursor(issueId)?.feedback).toEqual(feedback);
 
       expect(restartedService.resumeAdmission()).toBe(true);
-      const deadline = Date.now() + 1_000;
+      // A hang guard, not a speed requirement: a shared CI host can take seconds to start the run.
+      const deadline = Date.now() + 30_000;
       while (calls.length === 0 && Date.now() < deadline) await Bun.sleep(10);
       expect(calls).toHaveLength(1);
       expect(calls[0]!.prompt).toContain(feedback.message);

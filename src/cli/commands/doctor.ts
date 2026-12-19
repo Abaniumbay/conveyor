@@ -26,6 +26,7 @@ import { inspectSandboxedScriptSteps } from "./config";
 import { control, serviceRunning } from "../control-client";
 import { autoUpgradeSummary } from "./service";
 import { filesystemPressure, filesystemPressureDetail, type FilesystemMeasure, type FilesystemPressure } from "../filesystem-pressure";
+import { DOCKER_IDENTITY_FIX, dockerIdentityProblem } from "../../isolation/container-launch";
 import { hostPlatform, prepareImage } from "../../isolation/image-preparation";
 import { redactSecrets } from "../../config/compose";
 import { doctorItemSource, PLUGINS, type DoctorItemSource, type DoctorTransport } from "../plugins";
@@ -461,7 +462,7 @@ async function containerRuntimeCheck(engine: "docker" | "podman", timeoutMs: num
     return { name, status: "fail", detail: `${engine} is not installed or not found on PATH`, fix: `install ${engine} and make it available on PATH` };
   }
   const format = engine === "docker" ? "{{json .SecurityOptions}}" : "{{.Host.Security.Rootless}}";
-  const startFix = `start ${engine} and set it up in rootless mode, so containers do not run as root`;
+  const startFix = engine === "docker" ? "start docker and let the service user reach its daemon" : "set podman up for the service user, in rootless mode";
   let stdout: string;
   let stderr: string;
   let code: number;
@@ -487,20 +488,16 @@ async function containerRuntimeCheck(engine: "docker" | "podman", timeoutMs: num
   if (code !== 0) {
     return { name, status: "fail", detail: `${engine} info failed: ${stderr.trim() || `exit ${code}`}`, fix: startFix };
   }
-  const rootless = engine === "docker" ? dockerRootless(stdout) : stdout.trim() === "true";
-  return rootless
-    ? { name, status: "ok", detail: `${engine} runs rootless` }
-    : { name, status: "fail", detail: `${engine} is not running rootless`, fix: engine === "docker" ? "set up rootless mode for docker: run the daemon as a non-root user with dockerd-rootless-setuptool.sh and point the docker CLI at its socket" : "run podman as a non-root user so it is rootless" };
-}
-
-/** Docker lists `name=rootless` as one entry of SecurityOptions; the name is the entry's first field, never text inside another option's value. */
-function dockerRootless(output: string): boolean {
-  try {
-    const options: unknown = JSON.parse(output);
-    return Array.isArray(options) && options.some((option) => typeof option === "string" && option.split(",")[0] === "name=rootless");
-  } catch {
-    return false;
+  if (engine === "docker") {
+    // The same question a run asks before it starts a container, so doctor and a run agree.
+    const problem = dockerIdentityProblem(stdout);
+    return problem === null
+      ? { name, status: "ok", detail: "docker runs containers as the service user" }
+      : { name, status: "fail", detail: problem, fix: DOCKER_IDENTITY_FIX };
   }
+  return stdout.trim() === "true"
+    ? { name, status: "ok", detail: "podman runs rootless" }
+    : { name, status: "fail", detail: "podman is not running rootless", fix: "run podman as a non-root user so it is rootless" };
 }
 
 /** Backwards-compatible checks-only API for callers that do not need structured capacity data. */

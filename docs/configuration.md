@@ -450,6 +450,36 @@ for each such step, naming repository, stage, step and reference, and `--json` l
 `imageWarnings`. The warning does not change validity or the exit code. Pin images with a digest
 (`@sha256:<digest>`).
 
+```yaml
+- { id: deployScript, task: script.run, with: { script: ./stages/deploy.ts, recovery: replay-safe, sandbox: false } }
+```
+
+**Upgrading.** The default changed from the host to the sandbox. To keep every native step on the
+host at first, run `conveyor config migrate --preserve-script-host --to <dir>`: it writes a separate
+configuration with `with: { sandbox: false }` on each native script step. Then remove the setting
+from one step at a time, grant what that script needs (`readableFiles`, `settings.writableRoots`,
+`settings.toolchainPaths`, `settings.httpsHosts`). Scripts and declared paths kept in
+protected service locations (for example under the service user's `~/.config` or `~/.local/share`)
+must be moved, granted differently, or marked as host steps with `sandbox: false`;
+`conveyor config check` and `conveyor doctor` report them.
+
+A script that runs on the host (`sandbox: false`, a legacy script stage or a check script) runs as the
+service, but with only the variables its configuration lists (see
+[Settings and run environments](#settings-and-run-environments)): the root's, the repository's, the
+stage's and the step's own `settings.environment`, plus the service's `HOME` and `TMPDIR` and the run's
+`CONVEYOR_*` context. A variable a script needs from the service, such as `SSH_AUTH_SOCK` or
+`XDG_RUNTIME_DIR`, is listed with an empty value:
+
+```yaml
+- id: deployScript
+  task: script.run
+  with:
+    script: ./stages/deploy.ts
+    recovery: reconcile
+    settings:
+      environment: { SSH_AUTH_SOCK: , DEPLOY_HOST: !secret deploy_host }
+```
+
 ### Container launch
 
 A sandboxed native `script.run` step with an effective image runs in a container started from that image by
@@ -547,151 +577,6 @@ configured. The run's `settings.retries` apply to every failure below.
   infrastructure errors retried under `settings.retries`. The run never falls back to Bubblewrap, the host or another agent. The
   pre-run probe of MCP servers is not run through Bubblewrap for such a run. When the run ends or is interrupted the container is
   force-removed by name; a removal that fails is reported.
-
-```yaml
-- { id: deployScript, task: script.run, with: { script: ./stages/deploy.py, interpreter: [python3], recovery: reconcile } }
-- { id: verifyScript, task: script.run, with: { script: ./stages/verify, interpreter: [], recovery: replay-safe } }   # executed directly
-```
-
-The script protocol (JSON request on stdin, JSON result on stdout, and `observe` for reconciling
-scripts) is the same for every interpreter; see [tasks.md](tasks.md#script-protocol).
-`conveyor doctor` checks that every interpreter the configuration uses is installed.
-
-A native `script.run` step runs confined in Bubblewrap by default, for both `apply` and `observe`.
-The script sees an empty filesystem holding only what it is granted, in its own process namespace:
-
-- the working folder (the item's workspace, or the repository folder when there is none), writable;
-- the script file and the files in `with.readableFiles`, each read-only and exact: only that file,
-  never its folder. A relative entry resolves like `with.script`, against the directory of the
-  configuration document that holds the step; a missing entry or a directory fails setup;
-- the interpreter, read-only, found on the script's `PATH`;
-- the union of the `settings.writableRoots` (writable) and `settings.toolchainPaths` (read-only)
-  of the root, the repository, the effective native stage and the step (`with.settings`), in that
-  order, each entry once. A grant that would expose Conveyor's own state is refused;
-- a private `HOME` and `TMPDIR`, removed when the run ends.
-
-The script's environment is unchanged: the `settings.environment` of the same four levels plus the
-`CONVEYOR_*` run context, with `HOME` and `TMPDIR` replaced by the private directories. The request on
-stdin, the JSON result on stdout, exit 75 and `transient: true`, and the idempotency key do not change.
-
-Network: a repository without `agentEgress` leaves the script on the host network. A repository with
-`agentEgress` gives the script its own network namespace. It reaches only the union of the
-`settings.httpsHosts` of the four levels (and the repository's `agentEgress.httpsHosts`) through a
-proxy, and the repository's `localServices`; `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and the service
-variables are set for it and replace the service's own. A script never receives a credential relay or
-an MCP route.
-
-If the sandbox cannot be set up (Bubblewrap missing, an interpreter that is not installed, a declared
-file that does not exist, a grant that exposes Conveyor's state), the step fails as an infrastructure
-error, which the stage retries with `settings.retries` like an agent run. The script never runs on the
-host as a fallback, and no result is recorded. Interrupting or pausing the item ends the script's
-whole process tree.
-
-```yaml
-- id: deployScript
-  task: script.run
-  with:
-    script: ./stages/deploy.ts
-    recovery: replay-safe
-    readableFiles: [./assets/manifest.json]
-    settings:
-      writableRoots: [/var/lib/deploy-cache]
-      toolchainPaths: [/opt/deploy-sdk]
-      httpsHosts: [deploy.example.com]
-```
-
-To run a step directly on the host, as before, state it with `with: { sandbox: false }`. It is the
-only opt-out. `sandbox` accepts only a boolean. `conveyor config check` lists each effective native
-script step that runs on the host by repository, stage and step as explicit host execution
-(`sandbox: false`); `--json` adds the same list as `scriptSteps`. Sandboxed steps are not listed.
-Legacy script stages and check scripts are not affected: they keep running on the host.
-`conveyor config check` also checks, without launching it, that each effective sandboxed step can be
-set up, and reports each step that cannot by repository, stage and step with the reason, for example
-a script under a protected service location or an interpreter that is not installed. No item or
-workspace exists at check time, so the repository folder stands in for the working folder and the
-working-folder checks are skipped. `--json` lists the failing steps as `sandboxSetupErrors`
-(`repository`, `stage`, `step`, `reason`) and sets `valid` to `false`. Any such error makes the exit
-code 3 in text and JSON mode. Configured secrets are redacted from the reason, and a text line escapes
-line breaks in it; the host-step lines are still printed. Steps with `sandbox: false` and the packaged placeholder scripts are
-not checked.
-`conveyor config check` also lists each effective sandboxed native script step that has an effective
-image (resolved from the step, the native stage, the repository and the root, most specific first)
-with its repository, stage, step and image reference, one line per step; `--json` adds the list as
-`images` (`repository`, `stage`, `step`, `image`). Steps without an image and `sandbox: false` steps
-are not listed. A reference without a digest can change under the same tag, so `config check` warns
-for each such step, naming repository, stage, step and reference, and `--json` lists the warnings as
-`imageWarnings`. The warning does not change validity or the exit code. Pin images with a digest
-(`@sha256:<digest>`).
-
-### Container launch
-
-A sandboxed native `script.run` step with an effective image runs in a container started from that image by
-`settings.containerRuntime` (`docker` or rootless `podman`) instead of in Bubblewrap, for both `apply` and `observe`.
-A step without an effective image keeps the Bubblewrap launch, and `sandbox: false` still runs on the host.
-
-- The image is prepared first (see `settings.containerRuntime` below), then the container starts with `--rm`.
-- The working folder (the item workspace, or the repository folder without one) is bind-mounted read-write at
-  `/workspace`, which is the working directory. The script is mounted read-only as an exact file. The interpreter
-  (default `bun run`, `[]` for the script itself) is resolved inside the image, not on the host.
-- The process runs as the service user: Docker gets `--user <uid>:<gid>`, rootless Podman `--userns=keep-id` and the same
-  `--user`. Files the script writes in `/workspace` keep the service user's ownership on the host.
-- The script protocol arrives on stdin as for any step. `workspace` (and `repository.folder` when there is no workspace)
-  is `/workspace`, the only place the working folder exists in the container. A repository folder next to a workspace is not mounted.
-- `HOME` and `TMPDIR` are private directories mounted read-write (`/conveyor/home`, `/conveyor/scratch`). Only the
-  configured environment is passed, except `PATH`: the host's `PATH` names host directories, so the image's own `PATH` applies.
-  An environment value that names a host path names it as written.
-- The container never joins the host network, publishes a port or gets extra privileges. Without `agentEgress` it has no network
-  (`--network none`). With `agentEgress` it has the same policy as a Bubblewrap script: its only routes are the run's egress proxy,
-  which lets port 443 reach exactly the resolved `httpsHosts`, and the repository's `localServices` at their endpoints, with the
-  same `HTTPS_PROXY`, `NO_PROXY` and service variables a Bubblewrap launch gives. It never gets a credential relay, a
-  control-plane proxy or an MCP route. A second, short-lived holder container of the same image has no network of its own and runs
-  Conveyor's executable, mounted read-only, to turn the run's host sockets into loopback ports; the script's container joins the
-  holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
-  the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
-  is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
-  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch, except the optional package cache below.
-- A repository that sets `settings.packageCache` also gets its own named volume mounted read-write at the configured `target` (see [Package cache](#package-cache)); without it nothing named is mounted.
-- Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
-  `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
-  exact file (its folder is not mounted). So a migration from the Bubblewrap sandbox can be gradual. Nothing else of the host
-  is mounted: only the working folder, the script, the private `HOME` and `TMPDIR` and these grants. A grant that exposes
-  a protected service location or the configuration folder, or that the Bubblewrap launch would refuse, fails setup with the
-  same message as an infrastructure error, before anything starts and with no fallback. `HOME` and `TMPDIR` are fresh for every
-  run and are not shared between runs.
-- A missing engine, an image that cannot be prepared and a container that cannot start (the engine exits 125, 126 or 127) are
-  setup failures: an infrastructure error, retried under `settings.retries`. The script never runs on the host or in Bubblewrap,
-  and no result is recorded.
-- When the step ends, or is interrupted, the container is force-removed.
-
-```yaml
-- { id: deployScript, task: script.run, with: { script: ./stages/deploy.ts, recovery: replay-safe, sandbox: false } }
-```
-
-**Upgrading.** The default changed from the host to the sandbox. To keep every native step on the
-host at first, run `conveyor config migrate --preserve-script-host --to <dir>`: it writes a separate
-configuration with `with: { sandbox: false }` on each native script step. Then remove the setting
-from one step at a time, grant what that script needs (`readableFiles`, `settings.writableRoots`,
-`settings.toolchainPaths`, `settings.httpsHosts`). Scripts and declared paths kept in
-protected service locations (for example under the service user's `~/.config` or `~/.local/share`)
-must be moved, granted differently, or marked as host steps with `sandbox: false`;
-`conveyor config check` and `conveyor doctor` report them.
-
-A script that runs on the host (`sandbox: false`, a legacy script stage or a check script) runs as the
-service, but with only the variables its configuration lists (see
-[Settings and run environments](#settings-and-run-environments)): the root's, the repository's, the
-stage's and the step's own `settings.environment`, plus the service's `HOME` and `TMPDIR` and the run's
-`CONVEYOR_*` context. A variable a script needs from the service, such as `SSH_AUTH_SOCK` or
-`XDG_RUNTIME_DIR`, is listed with an empty value:
-
-```yaml
-- id: deployScript
-  task: script.run
-  with:
-    script: ./stages/deploy.ts
-    recovery: reconcile
-    settings:
-      environment: { SSH_AUTH_SOCK: , DEPLOY_HOST: !secret deploy_host }
-```
 
 ## Refinement outputs (issue type, fields, Refinement section)
 
@@ -820,7 +705,7 @@ The same levels take `settings.mcpServers` (root, repository, stage, harness ent
 
 ### Container image
 
-`settings.image` names the OCI image a sandboxed native `script.run` step is meant to run in: `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image and still runs directly on the host. A step with no image at any level has none either. A sandboxed step with an effective image runs in a container (see [Container launch](#container-launch)); a sandboxed step without one runs in Bubblewrap.
+`settings.image` names the OCI image a sandboxed native `script.run` step or an agent run runs in (see [Agent runs](#agent-runs) for the latter): `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image and still runs directly on the host. A step with no image at any level has none either. A sandboxed step with an effective image runs in a container (see [Container launch](#container-launch)); a sandboxed step without one runs in Bubblewrap.
 
 `settings.containerRuntime` names the engine that will run container images: `{ engine: "docker" | "podman", ociRuntime?: string }`. It exists only in the root `settings`. `ociRuntime` (for example `runsc`) is passed to the engine as its OCI runtime (`--runtime`); no OCI runtime is a default. There is no default engine: `config check` reports an error when a level sets `settings.image` and the root sets no `settings.containerRuntime`. Before a container starts, the image is prepared for the host platform (`linux/amd64` on x64, `linux/arm64` on arm64): a required `platform` that differs from the host fails first, `pull: missing` pulls only when the image is not present for the host platform, `pull: always` always pulls, and a missing runtime executable or a failed pull is a setup failure. Nothing falls back to Bubblewrap or the host.
 
