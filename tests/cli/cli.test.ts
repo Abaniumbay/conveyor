@@ -2227,7 +2227,7 @@ exit 2
     expect((await container(same, "container image"))[0]!.status).toBe("ok");
   }, 120_000);
 
-  test("AC-6.1: a step repeating a root reference with another platform is still checked", async () => {
+  test("a step repeating a root reference with another platform is still checked", async () => {
     const root = await home({ root: `{ reference: ${REF} }`, step: `{ reference: ${REF}, platform: ${OTHER} }` }, "docker");
     await fakes({ engines: { docker: "rootless" }, present: [`${REF} ${HOST}`] });
     const checks = await container(root, "container image");
