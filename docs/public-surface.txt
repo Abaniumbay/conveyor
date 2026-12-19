@@ -265,6 +265,8 @@ config repositories.<name>.settings.mcpServers.<name>.gitExclude
 config repositories.<name>.settings.mcpServers.<name>.readOnlyTools
 config repositories.<name>.settings.mcpServers.<name>.startupTimeoutSec
 config repositories.<name>.settings.mcpServers.<name>.toolchainPaths
+config repositories.<name>.settings.packageCache
+config repositories.<name>.settings.packageCache.target
 config repositories.<name>.settings.toolchainPaths
 config repositories.<name>.settings.writableRoots
 config repositories.<name>.source
