@@ -45,8 +45,10 @@ export interface ContainerNetworkOptions {
     image: string;
     platform: string;
     user: { uid: number; gid: number };
-    /** Bounds the wait for the holder to listen and the removal of it. */
+    /** Bounds each engine call that removes the holder. */
     timeoutMs: number;
+    /** Bounds the wait for the holder to start and listen. */
+    readyTimeoutMs: number;
   };
 }
 
@@ -131,7 +133,7 @@ export async function startContainerNetwork(options: ContainerNetworkOptions): P
     })];
     holder = Bun.spawn(argv, { env: engine.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     try {
-      await awaitReady(holder, engine.timeoutMs);
+      await awaitReady(holder, engine.readyTimeoutMs);
     } catch (error) {
       throw new Error(`the run network of the container could not be set up: the holder container ${name} ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }

@@ -207,6 +207,9 @@ export async function startSandboxedScript(options: SandboxedScriptOptions): Pro
   }
 }
 
+/** How long the run network's holder container may take to start listening (the engine starts a container, which can be slow). */
+const NETWORK_READY_MS = 60_000;
+
 /** The container paths of the step's private home, scratch and script. */
 const CONTAINER_HOME = "/conveyor/home";
 const CONTAINER_SCRATCH = "/conveyor/scratch";
@@ -262,7 +265,7 @@ async function startContainer(
   const runNetwork = await startContainerNetwork({
     directory: run.network,
     egress,
-    engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs },
+    engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs, readyTimeoutMs: NETWORK_READY_MS },
   });
   try {
     const environment = withoutInheritedProxies(runtime.engine, {

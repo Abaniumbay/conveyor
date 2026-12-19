@@ -75,7 +75,7 @@ esac
   }
   const options = (executable: string, directoryPath: string, egress: EgressInput | undefined): ContainerNetworkOptions => ({
     directory: directoryPath, egress,
-    engine: { engine: "podman", executable, env: { PATH: process.env.PATH ?? "" }, image: "example.com/app:1", platform: hostPlatform(), user: USER, timeoutMs: 5000 },
+    engine: { engine: "podman", executable, env: { PATH: process.env.PATH ?? "" }, image: "example.com/app:1", platform: hostPlatform(), user: USER, timeoutMs: 5000, readyTimeoutMs: 5000 },
   });
   const net0 = async (egress: EgressInput | undefined, engine?: Awaited<ReturnType<typeof fakeEngine>>) => {
     const fake = engine ?? (await fakeEngine());
@@ -168,7 +168,7 @@ esac
     writeFileSync(executable, `#!/bin/sh\ncase "$1" in run) exec sleep 30 ;; esac\nexit 0\n`);
     chmodSync(executable, 0o755);
     const started = Date.now();
-    await expect(startContainerNetwork({ ...options(executable, path.join(await directory(), "net"), egress), engine: { ...options(executable, "", egress).engine, timeoutMs: 300 } })).rejects.toThrow(/did not start listening within 300ms/);
+    await expect(startContainerNetwork({ ...options(executable, path.join(await directory(), "net"), egress), engine: { ...options(executable, "", egress).engine, readyTimeoutMs: 300 } })).rejects.toThrow(/did not start listening within 300ms/);
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
@@ -203,7 +203,7 @@ for (const engine of REAL_ENGINES) {
       const base = await directory();
       const network = await startContainerNetwork({
         directory: path.join(base, "net"), egress,
-        engine: { engine, executable, env, image: TEST_IMAGE, platform: hostPlatform(), user: USER, timeoutMs: 30_000 },
+        engine: { engine, executable, env, image: TEST_IMAGE, platform: hostPlatform(), user: USER, timeoutMs: 30_000, readyTimeoutMs: 30_000 },
       });
       cleanups.push(() => network.close());
       const name = `conveyor-probe-${Math.random().toString(16).slice(2, 10)}`;
