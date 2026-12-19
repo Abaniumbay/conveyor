@@ -111,7 +111,9 @@ repositories:
       expect(text).toContain("ci.passed");
       expect(text).toContain("publishes its report when its analyzers find violations".replace("publishes", file === "SPEC.md" ? "publishes" : "publish"));
       expect(text).toContain("report-producing job");
+      expect(text).toContain("checkpoints.qualityPassed");
     }
+    expect(await read("docs/tasks.md")).not.toContain("Opt-in gate check for repositories with a `ci.quality`");
     expect(await read("docs/configuration.md")).not.toContain("the opt-in gate check that evaluates this report");
   });
 });
