@@ -1935,7 +1935,7 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
     const reasons = (JSON.parse((await cli("config", "check", "--json", "--home", root)).out) as { sandboxSetupErrors: Array<{ reason: string }> }).sandboxSetupErrors.map((error) => error.reason);
     expect(failing).toHaveLength(1);
     expect(failing[0]!.detail).not.toContain(secret);
-    expect(failing[0]!.detail).toBe(reasons[0]);
+    expect(failing[0]!.detail).toBe(reasons[0]!);
   });
 
   test("AC-1.5: a repository folder that does not exist does not fail doctor", async () => {
