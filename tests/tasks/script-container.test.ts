@@ -717,6 +717,25 @@ describe("host grants of a containerized step (#854)", () => {
     }
   });
 
+  test("AC-2.2: a toolchain path equal to or enclosing the working folder is refused with the Bubblewrap message", async () => {
+    const fake = await fakes();
+    const w = await world();
+    for (const declared of [w.workspace, path.dirname(w.workspace)]) {
+      const expected = oracle(w, { settings: { toolchainPaths: [declared] } });
+      expect(await refused(w, fake, { settings: { toolchainPaths: [declared] } }, expected)).toEndWith(expected);
+    }
+  });
+
+  test("AC-3.2: a declared file that is also the script gets one mount at its container path", async () => {
+    const fake = await fakes();
+    const w = await world();
+    await w.run({ readableFiles: [w.script] });
+    const mounts = mountsOf((await fake.runs())[0]!);
+    const target = `/workspace/${path.relative(resolveFilesystemPath(w.workspace), resolveFilesystemPath(w.script))}`;
+    if (resolveFilesystemPath(w.script).startsWith(`${resolveFilesystemPath(w.workspace)}/`)) expect(mounts.filter((mount) => mount.target === target)).toHaveLength(1);
+    expect(new Set(mounts.map((mount) => mount.target)).size).toBe(mounts.length);
+  });
+
   test("AC-3.1: a readableFiles entry is an exact read-only file mount and its folder is not mounted", async () => {
     for (const engine of ENGINES) {
       const fake = await fakes();

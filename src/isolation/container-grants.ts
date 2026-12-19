@@ -2,11 +2,12 @@
 // and `readableFiles` read-only, each at its own path inside the container. They pass the guards of the
 // Bubblewrap launch (`scriptGrantGuards`), so a grant it refuses is refused here with the same message.
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { resolveFilesystemPath } from "../core/paths";
 import { CONTAINER_WORKSPACE, type ContainerMount } from "./container-launch";
+import { checkToolchainPath } from "./sandbox";
 import { scriptGrantGuards } from "./script-filesystem";
 
 export interface ContainerGrants {
@@ -35,14 +36,10 @@ export function containerGrantMounts(grants: ContainerGrants): ContainerMount[] 
     .filter((declared) => existsSync(declared))
     .map((declared) => (resolveFilesystemPath(declared) === folder ? undefined : directory("writable root", declared, true)))
     .filter((real): real is string => real !== undefined);
+  // The run's own material: the working folder and the writable roots (home and scratch lie under protected state).
   const toolchain = grants.toolchainPaths.map((declared) => {
-    const real = directory("toolchain path", declared);
-    if (!path.isAbsolute(declared) || !existsSync(real) || !statSync(real).isDirectory() || real === "/usr" || real.startsWith("/usr/")) {
-      throw new Error(`agent toolchain path cannot be mounted: ${declared}`);
-    }
-    const overlap = writable.find((root) => root === real || root.startsWith(`${real}/`) || real.startsWith(`${root}/`));
-    if (overlap) throw new Error(`agent toolchain path ${declared} overlaps run path ${overlap}`);
-    return real;
+    directory("toolchain path", declared);
+    return checkToolchainPath(declared, [folder, ...writable]);
   });
 
   for (const real of writable) add(real, real, false);

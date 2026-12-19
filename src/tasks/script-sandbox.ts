@@ -248,7 +248,7 @@ async function startContainer(
     { source: container!.script, target: scriptTarget, readOnly: true },
     { source: run.home, target: CONTAINER_HOME, readOnly: false },
     { source: run.scratch, target: CONTAINER_SCRATCH, readOnly: false },
-    ...container!.grants,
+    ...container!.grants.filter((grant) => grant.target !== scriptTarget),
     ...container!.hidden.map((location) => ({ source: "/dev/null", target: path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, location)), readOnly: true })),
   ];
   // The host's PATH names host directories: only an explicitly configured PATH is passed, else the image's own applies.
