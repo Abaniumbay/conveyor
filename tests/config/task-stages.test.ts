@@ -810,6 +810,7 @@ pipelines:
     expect([task.id, task.task]).toEqual(["quality", "change.qualityPassed"]);
     const registry = createTaskRegistry();
     const definition = registry.require("change.qualityPassed");
+    expect(task.implicitLoads).toEqual(["change"]);
     expect(definition.kind).toBe("check");
     expect(definition.observesExternal).toBe(true);
     expect(definition.defaultWait).toEqual(registry.require("ci.passed").defaultWait);

@@ -249,6 +249,12 @@ describe("change.qualityPassed", () => {
     }
   });
 
+  test("AC-8.3 an unusable report with a very long path stays bounded", async () => {
+    const text = await failed({ reports: () => [entry("not json", `${"p".repeat(100_000)}/gate-result.json`)] });
+    for (const part of ["unusable", "not valid JSON"]) expect(text).toContain(part);
+    expect(text.length).toBeLessThan(2_000);
+  });
+
   test("AC-8.2 a provider-flagged error or oversize content is unusable", async () => {
     const flagged = await failed({ reports: () => [entry("", REPORT_PATH, "larger than the limit")] });
     for (const part of ["unusable", "quality-evidence", REPORT_PATH, "larger than the limit"]) expect(flagged).toContain(part);

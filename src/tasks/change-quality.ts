@@ -115,8 +115,8 @@ function ruleOf(reason: string): string {
 }
 
 function unusableMessage(reason: string): string {
-  const match = /^(Quality report in artifact ".*?" path ".*?" is unusable): (.*)$/s.exec(reason);
-  return match ? `${match[1]}: ${ruleOf(match[2]!)}` : cut(reason, MAX_REASON);
+  const match = /^Quality report in artifact "(.*?)" path "(.*)" is unusable: (.*)$/s.exec(reason);
+  return match ? `Quality report in artifact "${cut(match[1]!, MAX_PATH_SHOWN)}" path "${cut(match[2]!, MAX_PATH_SHOWN)}" is unusable: ${ruleOf(match[3]!)}` : cut(reason, MAX_REASON);
 }
 
 const qualityPassed: TaskDefinition<unknown, unknown, ChangeQualityDeps> = {
