@@ -438,7 +438,8 @@ a script under a protected service location or an interpreter that is not instal
 workspace exists at check time, so the repository folder stands in for the working folder and the
 working-folder checks are skipped. `--json` lists the failing steps as `sandboxSetupErrors`
 (`repository`, `stage`, `step`, `reason`) and sets `valid` to `false`. Any such error makes the exit
-code 3 in text and JSON mode. Steps with `sandbox: false` and the packaged placeholder scripts are
+code 3 in text and JSON mode. Configured secrets are redacted from the reason, and a text line escapes
+line breaks in it; the host-step lines are still printed. Steps with `sandbox: false` and the packaged placeholder scripts are
 not checked.
 
 ```yaml

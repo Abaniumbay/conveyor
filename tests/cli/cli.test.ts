@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { cp, mkdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { parse, stringify } from "yaml";
 
@@ -1429,30 +1429,36 @@ describe("conveyor status filesystem capacity", () => {
 });
 
 const describeSetup = Bun.which("bwrap") ? describe : describe.skip;
+const testSetup = Bun.which("bwrap") ? test : test.skip;
+
+/** A `script.run` step whose script `./<id>.ts` sits beside the configuration; `extra` adds `with` fields, `interpreter` replaces the installed one. */
+const ACTION = (id: string, sandbox?: boolean, extra = "", interpreter = process.execPath) =>
+  `{ id: ${id}, task: script.run, with: { script: ./${id}.ts, interpreter: [${interpreter}], recovery: replay-safe${sandbox === undefined ? "" : `, sandbox: ${sandbox}`}${extra} } }`;
+const STAGES = (stages: string[]) => `stages:\n${stages.map((stage) => `  - ${stage}`).join("\n")}`;
+const STAGE = (id: string, actions: string[]) =>
+  `{ id: ${id}, concurrency: 1, actions: [${actions.join(", ")}], exit-gate: [{ task: item.criteriaDefined }] }`;
+
+/** A home whose stages are `stages` and whose repositories carry `extra` YAML (and optionally a `folder`); the scripts the steps name exist and the interpreter is installed. */
+async function nativeHome(stages: string[], repositories: Record<string, string | { folder?: string; extra?: string }>, scripts: string[] = ["deployScript", "verifyScript", "only", "quiet"]): Promise<string> {
+  const root = await initialisedHome();
+  const entrypoint = path.join(root, "config/conveyor.yaml");
+  await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("stages: !include builtin:stages.yaml", STAGES(stages)));
+  for (const id of scripts) await writeFile(path.join(root, `config/${id}.ts`), "");
+  for (const [id, entry] of Object.entries(repositories)) {
+    const { folder = `/tmp/${id}`, extra = "" } = typeof entry === "string" ? { extra: entry } : entry;
+    await writeFile(path.join(root, `config/repositories/${id}.yaml`), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/${id}\nfolder: ${folder}\n${extra}`);
+  }
+  return root;
+}
 
 describe("config check native script steps", () => {
-  const ACTION = (id: string, sandbox?: boolean) =>
-    `{ id: ${id}, task: script.run, with: { script: ./${id}.ts, interpreter: [${process.execPath}], recovery: replay-safe${sandbox === undefined ? "" : `, sandbox: ${sandbox}`} } }`;
-  const STAGES = (stages: string[]) => `stages:\n${stages.map((stage) => `  - ${stage}`).join("\n")}`;
-  const STAGE = (id: string, actions: string[]) =>
-    `{ id: ${id}, concurrency: 1, actions: [${actions.join(", ")}], exit-gate: [{ task: item.criteriaDefined }] }`;
   const override = (stage: string, body: string) => `overrides: { stages: { ${stage}: ${body} } }\n`;
 
   function section(out: string, repository: string): string {
     return out.split(/\n(?=Repository )/).find((part) => part.startsWith(`Repository ${repository}\n`)) ?? "";
   }
 
-  async function home(stages: string[], repositories: Record<string, string>): Promise<string> {
-    const root = await initialisedHome();
-    const entrypoint = path.join(root, "config/conveyor.yaml");
-    await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("stages: !include builtin:stages.yaml", STAGES(stages)));
-    // The sandboxed steps are checked at config check: their scripts exist and run on an installed interpreter.
-    for (const id of ["deployScript", "verifyScript", "only", "quiet"]) await writeFile(path.join(root, `config/${id}.ts`), "");
-    for (const [id, extra] of Object.entries(repositories)) {
-      await writeFile(path.join(root, `config/repositories/${id}.yaml`), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/${id}\nfolder: /tmp/${id}\n${extra}`);
-    }
-    return root;
-  }
+  const home = nativeHome;
 
   const DEPLOY = STAGE("deploy", [ACTION("deployScript")]);
   const VERIFY = STAGE("verify", [ACTION("verifyScript", false)]);
@@ -1464,7 +1470,7 @@ describe("config check native script steps", () => {
     return { text: text.out, json: JSON.parse(json.out) };
   }
 
-  test("AC-3.1 AC-4.1: default (sandboxed) steps are not listed; a repository with only default steps prints nothing and has an empty json list", async () => {
+  testSetup("AC-3.1 AC-4.1: default (sandboxed) steps are not listed; a repository with only default steps prints nothing and has an empty json list", async () => {
     const root = await home([DEPLOY, STAGE("verify", [ACTION("verifyScript")])], { app: "", web: "" });
     const { text, json } = await report(root);
     expect(text).not.toMatch(/host execution/);
@@ -1473,7 +1479,7 @@ describe("config check native script steps", () => {
     expect(JSON.stringify(json.scriptSteps)).not.toContain("implicit");
   });
 
-  test("AC-3.2 AC-4.2: only explicit sandbox: false steps are listed per repository, in stage order, in text and json", async () => {
+  testSetup("AC-3.2 AC-4.2: only explicit sandbox: false steps are listed per repository, in stage order, in text and json", async () => {
     const root = await home([DEPLOY, VERIFY], { app: "", web: override("verify", "{ skip: true }") });
     const { text, json } = await report(root);
     expect(section(text, "app")).toContain("  Stage verify, step verifyScript: explicit host execution");
@@ -1485,7 +1491,7 @@ describe("config check native script steps", () => {
     expect(section(text, "web")).not.toContain("verifyScript");
   });
 
-  test("AC-8.3: text is deterministic and lists the same steps as json", async () => {
+  testSetup("AC-8.3: text is deterministic and lists the same steps as json", async () => {
     const root = await home([DEPLOY, VERIFY], { app: "", web: override("verify", "{ skip: true }") });
     const first = await report(root);
     expect((await report(root)).text).toBe(first.text);
@@ -1497,7 +1503,7 @@ describe("config check native script steps", () => {
     expect(fromText.sort()).toEqual(fromJson.sort());
   });
 
-  test("AC-3.2: the effective plan decides, per repository", async () => {
+  testSetup("AC-3.2: the effective plan decides, per repository", async () => {
     const flip = override("deploy", `{ actions: { deployScript: { with: { script: ./deployScript.ts, interpreter: [${process.execPath}], recovery: replay-safe, sandbox: false } } } }`);
     // An override's relative script resolves against the repository's own file, so the step names it by absolute path.
     const drop = override("verify", `{ actions: { verifyScript: { with: { script: ${path.join(await temporary(), "verifyScript.ts")}, interpreter: [${process.execPath}], recovery: replay-safe } } } }`);
@@ -1509,7 +1515,7 @@ describe("config check native script steps", () => {
     expect(section(text, "app")).toContain("Stage verify, step verifyScript: explicit host execution");
   });
 
-  test("AC-7.1: a repository that skips a stage loses its steps; one without a skip keeps both", async () => {
+  testSetup("AC-7.1: a repository that skips a stage loses its steps; one without a skip keeps both", async () => {
     const root = await home([DEPLOY, VERIFY], { app: override("deploy", "{ skip: true }"), web: "" });
     const { text, json } = await report(root);
     expect(section(text, "app")).toContain("Stage verify, step verifyScript: explicit host execution");
@@ -1548,7 +1554,7 @@ describe("config check native script steps", () => {
     expect(JSON.parse(json.out).scriptSteps).toEqual([]);
   });
 
-  test("AC-6.2 AC-8.2: other tasks produce no line, and the packaged defaults have no script steps", async () => {
+  testSetup("AC-6.2 AC-8.2: other tasks produce no line, and the packaged defaults have no script steps", async () => {
     const other = `{ id: build, concurrency: 1, actions: [{ id: write, task: item.criteriaDefined }, ${ACTION("only", false)}, ${ACTION("quiet")}], exit-gate: [{ id: ok, task: script.succeeded, with: { run: only } }] }`;
     const root = await home([other], { app: "" });
     const { text, json } = await report(root);
@@ -1565,21 +1571,14 @@ describe("config check native script steps", () => {
 
 describeSetup("config check sandboxed script setup", () => {
   const BAD = "no-such-interpreter-848";
-  const step = (id: string, extra = "") => `{ id: ${id}, task: script.run, with: { script: ./${id}.ts, interpreter: [${process.execPath}], recovery: replay-safe${extra} } }`;
-  const stage = (id: string, steps: string[]) => `{ id: ${id}, concurrency: 1, actions: [${steps.join(", ")}], exit-gate: [{ task: item.criteriaDefined }] }`;
+  const MISSING = "cannot confine a command that is not installed";
+  const PROTECTED = "would expose the protected service location";
+  const bad = (id: string) => ACTION(id, undefined, "", BAD);
+  const errorLines = (result: { out: string; err: string }) => `${result.out}\n${result.err}`.split("\n").filter((line) => line.startsWith("Error: repository "));
+  const both = async (root: string) => ({ text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) });
+  const jsonErrors = (result: { out: string }) => (JSON.parse(result.out) as { sandboxSetupErrors: unknown[] }).sandboxSetupErrors;
 
-  async function build(stages: string[], repositories: Record<string, { folder?: string; extra?: string }>, scripts: string[] = ["deployScript", "verifyScript"]): Promise<string> {
-    const root = await initialisedHome();
-    const entrypoint = path.join(root, "config/conveyor.yaml");
-    await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("stages: !include builtin:stages.yaml", `stages:\n${stages.map((item) => `  - ${item}`).join("\n")}`));
-    for (const id of scripts) await writeFile(path.join(root, `config/${id}.ts`), "");
-    for (const [id, { folder, extra = "" }] of Object.entries(repositories)) {
-      const directory = folder ?? await temporary();
-      await writeFile(path.join(root, `config/repositories/${id}.yaml`), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/${id}\nfolder: ${directory}\n${extra}`);
-    }
-    return root;
-  }
-
+  /** A script inside the home's logs directory, a protected service location. */
   async function logsScript(root: string): Promise<string> {
     const logs = homeLayout(root).logs;
     await mkdir(logs, { recursive: true });
@@ -1587,119 +1586,224 @@ describeSetup("config check sandboxed script setup", () => {
     await writeFile(script, "");
     return script;
   }
+  const withScript = (id: string, script: string, extra = "") => `{ id: ${id}, task: script.run, with: { script: ${script}, interpreter: [${process.execPath}], recovery: replay-safe${extra} } }`;
+  const replaceStep = (stage: string, id: string, body: string) => `overrides: { stages: { ${stage}: { actions: { ${id}: { with: ${body} } } } } }\n`;
+  async function edit(root: string, file: string, change: (text: string) => string): Promise<void> {
+    await writeFile(file, change(await readFile(file, "utf8")));
+  }
+  const entrypointOf = (root: string) => path.join(root, "config/conveyor.yaml");
+  const failing = (repository: string, stage: string, step: string, reason: string) => `Error: repository ${repository}, stage ${stage}, step ${step}: ${reason}`;
 
-  const lines = (result: { out: string; err: string }) => `${result.out}\n${result.err}`.split("\n").filter((line) => /error/i.test(line));
-  const both = async (root: string) => ({ text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) });
-  const badVerify = stage("verify", [step("verifyScript").replace(process.execPath, BAD)]);
+  const badVerify = STAGE("verify", [bad("verifyScript")]);
 
-  test("AC-1.1 AC-2.1 AC-4.1: an uninstalled interpreter is one error line and exits 3 in text and json", async () => {
-    const root = await build([badVerify], { app: {} });
+  test("AC-1.1 AC-2.1 AC-4.1: an uninstalled interpreter is one error line with the check's message and exits 3 in text and json", async () => {
+    const root = await nativeHome([badVerify], { app: { folder: await temporary() } });
     const { text, json } = await both(root);
-    const matching = lines(text).filter((line) => ["app", "verify", "verifyScript", BAD].every((part) => line.includes(part)));
-    expect(matching).toHaveLength(1);
+    const lines = errorLines(text);
+    expect(lines).toHaveLength(1);
+    for (const part of ["repository app", "stage verify", "step verifyScript", BAD, MISSING]) expect(lines[0]).toContain(part);
+    expect(text.out).not.toContain("Configuration is valid");
     expect(text.code).toBe(EXIT.config);
     expect(json.code).toBe(EXIT.config);
     expect(JSON.parse(json.out).valid).toBe(false);
   });
 
-  test("AC-1.2 AC-3.2: each failing step gets its own entry, in plan order, with the setup check's reason", async () => {
-    const deploy = stage("deploy", [`{ id: deployScript, task: script.run, with: { script: PLACEHOLDER, interpreter: [${process.execPath}], recovery: replay-safe } }`]);
-    const root = await build([deploy, stage("verify", [step("verifyScript")])], { app: {}, web: {} });
+  test("AC-1.2 AC-3.2: each failing step gets its own line and entry, in plan order, with the reason of its cause", async () => {
+    const root = await nativeHome([STAGE("deploy", [withScript("deployScript", "PLACEHOLDER")]), STAGE("verify", [ACTION("verifyScript")])], { app: { folder: await temporary() }, web: { folder: await temporary() } });
     const script = await logsScript(root);
-    const entrypoint = path.join(root, "config/conveyor.yaml");
-    await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("PLACEHOLDER", script));
-    // web replaces the deploy script by one that declares a file that does not exist
+    await edit(root, entrypointOf(root), (text) => text.replace("PLACEHOLDER", script));
     const webFile = path.join(root, "config/repositories/web.yaml");
-    await writeFile(webFile, `${await readFile(webFile, "utf8")}overrides: { stages: { deploy: { actions: { deployScript: { with: { script: ${path.join(root, "config/deployScript.ts")}, interpreter: [${process.execPath}], readableFiles: [./missing.txt], recovery: replay-safe } } } } } }\n`);
+    const ownDeploy = (extra = "") => replaceStep("deploy", "deployScript", `{ script: ${path.join(root, "config/deployScript.ts")}, interpreter: [${process.execPath}], recovery: replay-safe${extra} }`);
+    await edit(root, webFile, (text) => text + ownDeploy());
+    const good = await both(root);
+    expect(errorLines(good.text)).toHaveLength(1);
+    expect(errorLines(good.text)[0]).toContain(PROTECTED);
+    expect(good.text.out + good.text.err).not.toMatch(/web|verifyScript/);
+    // web replaces the deploy script by one that declares a file that does not exist
+    await edit(root, webFile, (text) => text.replace(ownDeploy(), ownDeploy(", readableFiles: [./missing.txt]")));
     const { text, json } = await both(root);
-    const errors = lines(text);
-    expect(errors.filter((line) => line.includes("app") && line.includes("deploy") && line.includes("deployScript") && line.includes("would expose the protected service location"))).toHaveLength(1);
-    expect(errors.some((line) => line.includes("verifyScript"))).toBe(false);
+    const lines = errorLines(text);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("repository app, stage deploy, step deployScript");
+    expect(lines[0]).toContain(PROTECTED);
+    expect(lines[1]).toContain("repository web, stage deploy, step deployScript");
+    expect(lines[1]).toMatch(/does not exist/);
+    expect(lines.join("\n")).not.toContain("verifyScript");
     const report = JSON.parse(json.out);
     expect(report.sandboxSetupErrors).toEqual([
-      { repository: "app", stage: "deploy", step: "deployScript", reason: expect.stringContaining("would expose the protected service location") },
+      { repository: "app", stage: "deploy", step: "deployScript", reason: expect.stringContaining(PROTECTED) },
       { repository: "web", stage: "deploy", step: "deployScript", reason: expect.stringMatching(/does not exist/) },
     ]);
-    expect(Object.keys(report.sandboxSetupErrors[0]).sort()).toEqual(["reason", "repository", "stage", "step"]);
+    expect(report.sandboxSetupErrors.map((error: object) => Object.keys(error).sort())).toEqual([["reason", "repository", "stage", "step"], ["reason", "repository", "stage", "step"]]);
+    expect(lines[0]).toBe(failing("app", "deploy", "deployScript", report.sandboxSetupErrors[0].reason));
   });
 
   test("AC-3.1: json keeps its keys and scriptSteps lists host steps only", async () => {
-    const root = await build([badVerify, stage("deploy", [step("deployScript", ", sandbox: false")])], { app: {} });
+    const root = await nativeHome([badVerify, STAGE("deploy", [ACTION("deployScript", false)])], { app: { folder: await temporary() } });
     const report = JSON.parse((await cli("config", "check", "--json", "--home", root)).out);
     expect(report.valid).toBe(false);
     expect(Object.keys(report)).toEqual(expect.arrayContaining(["hash", "mode", "warnings", "plans", "scriptSteps", "sandboxSetupErrors"]));
     expect(report.sandboxSetupErrors).toEqual([{ repository: "app", stage: "verify", step: "verifyScript", reason: expect.stringContaining(BAD) }]);
+    expect(Object.keys(report.sandboxSetupErrors[0]).sort()).toEqual(["reason", "repository", "stage", "step"]);
     expect(report.scriptSteps).toEqual([{ repository: "app", stage: "deploy", step: "deployScript", hostExecution: "explicit" }]);
   });
 
-  test("AC-5.1: a sandbox: false step in a protected location is not reported; the same sandboxed step is", async () => {
-    const root = await build([], { app: {} });
+  test("AC-5.1: a sandbox: false step in a protected location is not reported; the same sandboxed step is, beside the host-step line", async () => {
+    const root = await nativeHome([STAGE("verify", [withScript("verifyScript", "PLACEHOLDER", ", sandbox: false")])], { app: { folder: await temporary() } });
     const script = await logsScript(root);
-    const withScript = (sandbox: string) => stage("verify", [`{ id: verifyScript, task: script.run, with: { script: ${script}, interpreter: [${process.execPath}], recovery: replay-safe${sandbox} } }`]);
-    const entrypoint = path.join(root, "config/conveyor.yaml");
-    const original = await readFile(entrypoint, "utf8");
-    await writeFile(entrypoint, original.replace(/stages:\n/, `stages:\n  - ${withScript(", sandbox: false")}\n`));
+    await edit(root, entrypointOf(root), (text) => text.replace("PLACEHOLDER", script));
     const alone = await both(root);
     expect(alone.text.code).toBe(EXIT.ok);
     expect(alone.json.code).toBe(EXIT.ok);
-    expect(lines(alone.text)).toEqual([]);
-    const report = JSON.parse(alone.json.out);
-    expect(report).toMatchObject({ valid: true, sandboxSetupErrors: [], scriptSteps: [{ repository: "app", stage: "verify", step: "verifyScript", hostExecution: "explicit" }] });
-    await writeFile(path.join(root, "config/repositories/web.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/web\nfolder: ${await temporary()}\noverrides: { stages: { verify: { actions: { verifyScript: { with: { script: ${script}, interpreter: [${process.execPath}], recovery: replay-safe } } } } } }\n`);
+    expect(errorLines(alone.text)).toEqual([]);
+    expect(JSON.parse(alone.json.out)).toMatchObject({ valid: true, sandboxSetupErrors: [], scriptSteps: [{ repository: "app", stage: "verify", step: "verifyScript", hostExecution: "explicit" }] });
+    await writeFile(path.join(root, "config/repositories/web.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/web\nfolder: ${await temporary()}\n${replaceStep("verify", "verifyScript", `{ script: ${script}, interpreter: [${process.execPath}], recovery: replay-safe }`)}`);
     const control = await both(root);
     expect(control.text.code).toBe(EXIT.config);
     expect(control.json.code).toBe(EXIT.config);
-    expect(JSON.parse(control.json.out).sandboxSetupErrors.map((error: { repository: string }) => error.repository)).toEqual(["web"]);
-    expect(lines(control.text).some((line) => line.includes("app"))).toBe(false);
+    const lines = errorLines(control.text);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("repository web, stage verify, step verifyScript");
+    expect(lines[0]).toContain(PROTECTED);
+    expect(lines[0]).toBe(failing("web", "verify", "verifyScript", (jsonErrors(control.json)[0] as { reason: string }).reason));
+    expect(jsonErrors(control.json)).toEqual([{ repository: "web", stage: "verify", step: "verifyScript", reason: expect.stringContaining(PROTECTED) }]);
+    // The host-step line of app stays in the existing format beside the error.
+    expect(control.text.out).toContain("Repository app\n  Stage verify, step verifyScript: explicit host execution");
+    expect(`${control.text.out}\n${control.text.err}`).not.toContain("owner/app");
   });
 
   test("AC-6.1: a step in a stage the repository skips is not checked", async () => {
-    const failing = stage("deploy", [step("deployScript").replace(process.execPath, BAD)]);
+    const deploy = STAGE("deploy", [bad("deployScript")]);
     const skip = "overrides: { stages: { deploy: { skip: true } } }\n";
-    const root = await build([failing, stage("verify", [step("verifyScript")])], { app: { extra: skip }, web: {} });
+    const root = await nativeHome([deploy, STAGE("verify", [ACTION("verifyScript")])], { app: { folder: await temporary(), extra: skip }, web: { folder: await temporary() } });
     const { text, json } = await both(root);
-    expect(lines(text).filter((line) => line.includes("deployScript"))).toHaveLength(1);
-    expect(lines(text).some((line) => line.includes("app"))).toBe(false);
-    expect(JSON.parse(json.out).sandboxSetupErrors).toEqual([{ repository: "web", stage: "deploy", step: "deployScript", reason: expect.stringContaining(BAD) }]);
-    const only = await both(await build([failing], { app: { extra: skip } }));
+    const lines = errorLines(text);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("repository web, stage deploy, step deployScript");
+    expect(lines[0]).toContain(BAD);
+    expect(text.code).toBe(EXIT.config);
+    expect(json.code).toBe(EXIT.config);
+    expect(jsonErrors(json)).toEqual([{ repository: "web", stage: "deploy", step: "deployScript", reason: expect.stringContaining(BAD) }]);
+    const only = await both(await nativeHome([deploy, STAGE("verify", [ACTION("verifyScript")])], { app: { folder: await temporary(), extra: skip } }));
     expect(only.text.code).toBe(EXIT.ok);
-    expect(JSON.parse(only.json.out).sandboxSetupErrors).toEqual([]);
+    expect(only.json.code).toBe(EXIT.ok);
+    expect(errorLines(only.text)).toEqual([]);
+    expect(jsonErrors(only.json)).toEqual([]);
   });
 
-  test("AC-7.1: a readable file under the repository folder passes; a missing one is reported", async () => {
+  test("AC-7.1: a config-relative readable file inside the repository folder passes; a missing one is the only error", async () => {
     const folder = await temporary();
     await writeFile(path.join(folder, "notes.txt"), "notes");
-    const readable = (file: string) => `, readableFiles: [${file}]`;
-    const root = await build([stage("verify", [step("verifyScript", readable(path.join(folder, "notes.txt")))])], { app: { folder } });
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript")])], { app: { folder } });
+    // Relative entries resolve against the document that declares the step: this one lands on <folder>/notes.txt.
+    const relative = (file: string) => path.relative(path.join(root, "config"), path.join(folder, file));
+    const readable = (file: string) => `, readableFiles: [${relative(file)}]`;
+    await edit(root, entrypointOf(root), (text) => text.replace(ACTION("verifyScript"), ACTION("verifyScript", undefined, readable("notes.txt"))));
     const ok = await both(root);
     expect(ok.text.code).toBe(EXIT.ok);
     expect(ok.json.code).toBe(EXIT.ok);
-    expect(JSON.parse(ok.json.out).sandboxSetupErrors).toEqual([]);
-    const control = await both(await build([stage("verify", [step("verifyScript", readable(path.join(folder, "notes.txt"))), step("deployScript", readable(path.join(folder, "missing.txt")))])], { app: { folder } }));
-    expect(JSON.parse(control.json.out).sandboxSetupErrors).toEqual([{ repository: "app", stage: "verify", step: "deployScript", reason: expect.stringMatching(/does not exist/) }]);
+    expect(errorLines(ok.text)).toEqual([]);
+    expect(jsonErrors(ok.json)).toEqual([]);
+    await edit(root, entrypointOf(root), (text) => text.replace(STAGES([STAGE("verify", [ACTION("verifyScript", undefined, readable("notes.txt"))])]), STAGES([STAGE("verify", [ACTION("verifyScript", undefined, readable("notes.txt")), ACTION("deployScript", undefined, readable("missing.txt"))])])));
+    const control = await both(root);
+    expect(control.text.code).toBe(EXIT.config);
+    expect(control.json.code).toBe(EXIT.config);
+    const lines = errorLines(control.text);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("repository app, stage verify, step deployScript");
+    expect(lines[0]).toMatch(/does not exist/);
+    expect(jsonErrors(control.json)).toEqual([{ repository: "app", stage: "verify", step: "deployScript", reason: expect.stringMatching(/does not exist/) }]);
   });
 
   test("AC-8.1: valid steps report no error and exit 0 in both modes", async () => {
-    const root = await build([stage("deploy", [step("deployScript")]), stage("verify", [step("verifyScript")])], { app: {}, web: {} });
+    const root = await nativeHome([STAGE("deploy", [ACTION("deployScript")]), STAGE("verify", [ACTION("verifyScript")])], { app: { folder: await temporary() }, web: { folder: await temporary() } });
     const { text, json } = await both(root);
     expect(text.code).toBe(EXIT.ok);
     expect(text.out).toContain("Configuration is valid");
-    expect(lines(text)).toEqual([]);
+    expect(errorLines(text)).toEqual([]);
     expect(json.code).toBe(EXIT.ok);
     expect(JSON.parse(json.out)).toMatchObject({ valid: true, sandboxSetupErrors: [], scriptSteps: [] });
   });
 
   test("AC-8.2: a repository folder that does not exist yet, legacy stages and the packaged defaults are not errors", async () => {
-    const missing = await both(await build([stage("verify", [step("verifyScript")])], { app: { folder: "/tmp/does-not-exist-848" } }));
-    expect(missing.text.code).toBe(EXIT.ok);
-    expect(JSON.parse(missing.json.out).sandboxSetupErrors).toEqual([]);
+    const absent = path.join(await temporary(), "absent");
+    const defaultsRoot = await initialisedHome();
+    await writeFile(path.join(defaultsRoot, "config/repositories/app.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: ${await temporary()}\n`);
     const legacyHome = await temporary();
-    const legacy = await cli("config", "check", "--json", "--config", LEGACY, "--home", legacyHome);
-    expect(legacy.code).toBe(EXIT.ok);
-    expect(JSON.parse(legacy.out).sandboxSetupErrors).toEqual([]);
-    const defaults = await both(await initialisedHome());
-    expect(defaults.text.code).toBe(EXIT.ok);
-    expect(JSON.parse(defaults.json.out).sandboxSetupErrors).toEqual([]);
+    const legacyArguments = ["--config", LEGACY, "--home", legacyHome];
+    const results = [
+      await both(await nativeHome([STAGE("verify", [ACTION("verifyScript")])], { app: { folder: absent } })),
+      { text: await cli("config", "check", ...legacyArguments), json: await cli("config", "check", "--json", ...legacyArguments) },
+      await both(defaultsRoot),
+    ];
+    for (const { text, json } of results) {
+      expect(text.code).toBe(EXIT.ok);
+      expect(json.code).toBe(EXIT.ok);
+      expect(errorLines(text)).toEqual([]);
+      expect(jsonErrors(json)).toEqual([]);
+    }
+    // The enrolled repository really uses the packaged stages: they hold the two placeholder script steps.
+    expect(JSON.parse(results[2]!.json.out).plans.flatMap((plan: { stages: Array<{ id: string; actions: Array<{ task: string }> }> }) => plan.stages.flatMap((stage) => stage.actions.map((action) => action.task)))).toContain("script.run");
+  });
+
+  test("the packaged placeholders stay exempt when the database moves; a custom script under the builtin directory is checked", async () => {
+    const root = await initialisedHome();
+    await writeFile(path.join(root, "config/repositories/app.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: ${await temporary()}\n`);
+    const database = path.join(await temporary(), "elsewhere/db.sqlite");
+    await edit(root, entrypointOf(root), (text) => text.replace("settings:\n", `settings:\n  database: ${database}\n`));
+    const moved = await both(root);
+    expect(moved.text.code).toBe(EXIT.ok);
+    expect(moved.json.code).toBe(EXIT.ok);
+    expect(jsonErrors(moved.json)).toEqual([]);
+    const custom = await nativeHome([STAGE("verify", [])], { app: { folder: await temporary() } });
+    const missing = path.join(homeLayout(custom).database, "../builtin/custom.ts");
+    await edit(custom, entrypointOf(custom), (text) => text.replace(STAGES([STAGE("verify", [])]), STAGES([STAGE("verify", [withScript("verifyScript", missing)])])));
+    const result = await both(custom);
+    expect(result.text.code).toBe(EXIT.config);
+    expect(result.json.code).toBe(EXIT.config);
+    expect(errorLines(result.text)).toHaveLength(1);
+    expect(errorLines(result.text)[0]).toContain("repository app, stage verify, step verifyScript");
+  });
+
+  test("a home-relative writable root is checked as launch parses it", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, ", settings: { writableRoots: [~/.config] }")])], { app: { folder: await temporary() } });
+    // `~/.config` is a credentials directory of the service user; a root that does not exist is not mounted, so it has to exist.
+    const credentials = path.join(homedir(), ".config");
+    const created = await mkdir(credentials, { recursive: true });
+    try {
+      const { text, json } = await both(root);
+      expect(text.code).toBe(EXIT.config);
+      expect(json.code).toBe(EXIT.config);
+      expect(errorLines(text)).toHaveLength(1);
+      expect(errorLines(text)[0]).toContain(PROTECTED);
+      expect(jsonErrors(json)).toEqual([{ repository: "app", stage: "verify", step: "verifyScript", reason: expect.stringContaining(PROTECTED) }]);
+    } finally {
+      if (created !== undefined) await rm(created, { recursive: true, force: true });
+    }
+  });
+
+  test("a configured secret in the setup diagnosis is redacted in text and json while the diagnosis stays", async () => {
+    const marker = "secret-search-path-848";
+    const root = await nativeHome([badVerify], { app: { folder: await temporary() } });
+    await writeFile(path.join(root, "config/secrets.yaml"), `search_path: "/opt/${marker}"\n`);
+    await edit(root, entrypointOf(root), (text) => text.replace("settings:\n", "settings:\n  environment:\n    PATH: !secret search_path\n"));
+    const { text, json } = await both(root);
+    expect(text.code).toBe(EXIT.config);
+    expect(json.code).toBe(EXIT.config);
+    expect(`${text.out}\n${text.err}`).not.toContain(marker);
+    expect(json.out).not.toContain(marker);
+    expect(errorLines(text)[0]).toContain(MISSING);
+    expect(errorLines(text)[0]).toContain("<redacted>");
+    expect(jsonErrors(json)).toEqual([{ repository: "app", stage: "verify", step: "verifyScript", reason: expect.stringContaining(MISSING) }]);
+  });
+
+  test("a reason with line breaks stays on one text line and unchanged in json", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, "", '"no\\nsuch"')])], { app: { folder: await temporary() } });
+    const { text, json } = await both(root);
+    expect(errorLines(text)).toHaveLength(1);
+    expect(errorLines(text)[0]).toContain("no\\nsuch");
+    expect(`${text.out}\n${text.err}`.split("\n").filter((line) => line.includes("such"))).toHaveLength(1);
+    expect((jsonErrors(json)[0] as { reason: string }).reason).toContain("no\nsuch");
   });
 });
 

@@ -35,7 +35,9 @@ describe("docs/configuration.md sandboxed script setup check", () => {
     expect(end).toBeGreaterThan(start);
     const paragraph = text.slice(start, end);
     expect(paragraph).toContain("`sandboxSetupErrors`");
-    expect(paragraph).toMatch(/by repository, stage and step/);
+    const setup = paragraph.slice(paragraph.indexOf("also checks, without launching it"));
+    expect(setup).toMatch(/reports each step that cannot by repository, stage and step with the reason/);
+    expect(setup).toMatch(/redacted from the reason/);
     expect(paragraph).toMatch(/repository folder stands in for the working folder/);
     expect(paragraph).toMatch(/working-folder checks are skipped/);
     expect(paragraph).toMatch(/exit\s+code 3/);
