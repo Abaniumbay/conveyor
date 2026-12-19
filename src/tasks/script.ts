@@ -12,6 +12,8 @@ import { imageSettingsSchema } from "../config/image-settings";
 import { scriptRunVariables } from "../config/run-environment";
 import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
+import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
+import { log } from "../log/logger";
 import { startSandboxedScript } from "./script-sandbox";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
 import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
@@ -29,6 +31,20 @@ type Recovery = ScriptResult["recovery"];
 const OUTPUT_TAIL_BYTES = 4096;
 /** EX_TEMPFAIL: a script exits with it to say "temporary failure, try again later". */
 const EX_TEMPFAIL = 75;
+/** What `docker run` and `podman run` exit with when the container could not be created or its command invoked. */
+const ENGINE_FAILURES = [125, 126, 127];
+
+/** The request as a containerized script sees it: the working folder is `/workspace`, as that is the only place it exists there. */
+function inContainer(input: Record<string, unknown>, hasWorkspace: boolean): Record<string, unknown> {
+  const repository = (value: unknown) => (value && typeof value === "object" ? { ...value, folder: CONTAINER_WORKSPACE } : value);
+  return {
+    ...input,
+    ...(hasWorkspace ? { workspace: CONTAINER_WORKSPACE } : { repository: repository(input.repository) }),
+    ...(input.context && typeof input.context === "object"
+      ? { context: { ...input.context, ...(hasWorkspace ? {} : { repository: repository((input.context as { repository?: unknown }).repository) }) } }
+      : {}),
+  };
+}
 
 const runConfig = z
   .object({
@@ -118,7 +134,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "script.run",
   kind: "act",
   description:
-    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. The script runs confined in Bubblewrap by default (empty filesystem, private home and scratch, the repository's `agentEgress` network policy); `sandbox: false` runs it directly on the service host. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names the container image of a sandboxed step; the most specific level wins and nothing runs in a container yet.",
+    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. The script runs confined in Bubblewrap by default (empty filesystem, private home and scratch, the repository's `agentEgress` network policy); `sandbox: false` runs it directly on the service host. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names the container image of a sandboxed step; the most specific level wins. A step with an effective image runs in a container of that image, started by `settings.containerRuntime` (docker or rootless podman) instead of in Bubblewrap: the working folder is mounted read-write at `/workspace` (the working directory), the script is mounted read-only, the process runs as the service user, and the container uses no host network. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the host or in Bubblewrap.",
   reads: ["repository", "run"],
   writes: ["script"],
   invalidates: [],
@@ -155,27 +171,43 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
             config: deps.config, repositoryId: deps.repository.id, repositoryFolder: repository.folder, workspace,
             stageId: instance.stage, instanceKey: `${instance.id}\0${instance.idempotencyKey}`,
             script: config.script, interpreter: config.interpreter, readableFiles: config.readableFiles, step: config.settings,
-            env: variables,
+            env: variables, signal: deps.signal,
           });
         } catch (error) {
           // A setup failure is infrastructure: it never runs the script on the host and records no result.
           throw new InfrastructureError(`script.run ${phase}: cannot start ${config.script} in the sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         }
       }
+      let failed = false;
       try {
         return await runProcess({
           ...common,
+          ...(sandboxed?.container ? { input: inContainer(input, workspace !== null), canonicalizeInput: false } : {}),
           command: sandboxed ? sandboxed.argv : scriptCommand(config.script, config.interpreter),
           env: sandboxed ? sandboxed.env : variables,
         });
       } catch (error) {
+        failed = true;
         if (error instanceof RunnerProcessError && error.exitCode === EX_TEMPFAIL) {
           throw new TransientScriptError(`script.run ${phase}: ${config.script} exited ${EX_TEMPFAIL} (temporary failure)${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
         }
+        // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
+        // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
+        if (sandboxed?.container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
+          throw new InfrastructureError(`script.run ${phase}: the ${sandboxed.container.engine} container for ${config.script} could not start (exit ${error.exitCode})${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
+        }
         if (error instanceof RunnerProcessError) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
+        // The engine client could not even be spawned.
+        if (sandboxed?.container) throw new InfrastructureError(`script.run ${phase}: the ${sandboxed.container.engine} container for ${config.script} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         throw error;
       } finally {
-        await sandboxed?.close().catch(() => undefined);
+        try {
+          await sandboxed?.close();
+        } catch (error) {
+          // A container that may still run must not be reported as a finished step; an earlier failure keeps its own error.
+          if (sandboxed?.container && !failed) throw new InfrastructureError(`script.run ${phase}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+          if (sandboxed?.container) log.warn("Container cleanup failed after a failed script step", { script: config.script }, error);
+        }
       }
     };
     const apply = async () => {

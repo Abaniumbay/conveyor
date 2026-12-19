@@ -10,6 +10,8 @@ export interface JsonProcessInput {
   timeoutMs?: number;
   interruptGraceMs?: number;
   signal?: AbortSignal;
+  /** `false` hands the input's working-folder paths over as given, for a process that sees them at other paths. */
+  canonicalizeInput?: boolean;
 }
 
 export class RunnerProcessError extends Error {
@@ -19,6 +21,8 @@ export class RunnerProcessError extends Error {
     message: string,
     readonly exitCode: number | null,
     readonly stderr: string,
+    /** What the process wrote to stdout before it exited non-zero. */
+    readonly stdout: string = "",
   ) {
     super(message);
   }
@@ -83,7 +87,7 @@ export async function runProcess(input: JsonProcessInput): Promise<ProcessOutput
   });
 
   try {
-    child.stdin.write(JSON.stringify(resolveProcessInput(input.input)));
+    child.stdin.write(JSON.stringify(input.canonicalizeInput === false ? input.input : resolveProcessInput(input.input)));
     child.stdin.end();
   } catch (error) {
     // A command that exits without reading input has already completed its own work.
@@ -165,6 +169,7 @@ export async function runProcess(input: JsonProcessInput): Promise<ProcessOutput
       processErrorMessage(`process exited with code ${exitCode}`, stderr),
       exitCode,
       stderr,
+      stdout,
     );
   }
 
