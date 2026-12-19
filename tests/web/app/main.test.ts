@@ -163,7 +163,8 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
 }
 
 async function signIn(page: Page, url: string) {
-  await page.goto(`${url}/login?returnTo=${encodeURIComponent("/")}`);
+  const returnTo = encodeURIComponent("/");
+  await page.goto(`${url}/login?returnTo=${returnTo}`);
   await page.locator('input[name="username"]').fill("operator");
   await page.locator('input[name="password"]').fill(password);
   await Promise.all([page.waitForURL((url) => url.pathname === "/"), page.locator('button[type="submit"]').click()]);
