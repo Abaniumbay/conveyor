@@ -27,6 +27,7 @@ import { control, serviceRunning } from "../control-client";
 import { autoUpgradeSummary } from "./service";
 import { filesystemPressure, filesystemPressureDetail, type FilesystemMeasure, type FilesystemPressure } from "../filesystem-pressure";
 import { hostPlatform, prepareImage } from "../../isolation/image-preparation";
+import { redactSecrets } from "../../config/compose";
 import { doctorItemSource, PLUGINS, type DoctorItemSource, type DoctorTransport } from "../plugins";
 
 export interface DoctorCheck {
@@ -325,7 +326,7 @@ export async function doctorReport(
       checks.push(missing ?? { name: `script interpreter ${command}`, status: "ok", detail: find(command)! });
     }
     checks.push(...scriptSetupChecks(config, home));
-    checks.push(...await containerChecks(config));
+    checks.push(...redactSecrets(await containerChecks(config), config.secrets ?? []));
     for (const [id, repository] of Object.entries(config.repositories)) {
       const probe = await execute(["git", "-C", repository.folder, "rev-parse", "--is-inside-work-tree"]);
       checks.push(probe.code === 0
@@ -380,11 +381,23 @@ function configuredImages(config: ConveyorConfig): Map<string, ImageSettings[]> 
   for (const pipeline of Object.values(config.pipelines ?? {})) {
     for (const stage of pipeline.stages) add((stage as { settings?: { image?: ImageSettings } }).settings?.image);
   }
+  type Action = { task?: string; with?: unknown };
+  const addAction = (action: Action) => {
+    if (action.task === undefined || action.task === "script.run") add((action.with as { settings?: { image?: ImageSettings } } | undefined)?.settings?.image);
+  };
+  for (const pipeline of Object.values(config.pipelines ?? {})) {
+    for (const stage of pipeline.stages) {
+      for (const action of (stage as { actions?: Action[] }).actions ?? []) addAction(action);
+    }
+  }
+  for (const repository of Object.values(config.repositories)) {
+    for (const stage of Object.values(repository.overrides?.stages ?? {})) {
+      for (const action of Object.values(stage.actions ?? {})) addAction(action);
+    }
+  }
   for (const plan of config.plans) {
     for (const stage of plan.stages) {
-      for (const action of stage.actions) {
-        if (action.task === "script.run") add((action.with as { settings?: { image?: ImageSettings } }).settings?.image);
-      }
+      for (const action of stage.actions) addAction(action);
     }
   }
   return images;
@@ -421,7 +434,7 @@ async function containerChecks(config: ConveyorConfig): Promise<DoctorCheck[]> {
         await prepareImage({ engine: runtime.engine, ...image });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes("is not installed")) fix = `install ${runtime.engine} and make it available on PATH`;
+        if (Bun.which(runtime.engine, { PATH: process.env.PATH ?? "" }) === null) fix = `install ${runtime.engine} and make it available on PATH`;
         note(message.includes(reference) && message.includes(host) ? message : `${message} (image ${reference}, host platform ${host})`);
       }
     }
@@ -442,10 +455,18 @@ async function containerRuntimeCheck(engine: "docker" | "podman"): Promise<Docto
     return { name, status: "fail", detail: `${engine} is not installed or not found on PATH`, fix: `install ${engine} and make it available on PATH` };
   }
   const format = engine === "docker" ? "{{.SecurityOptions}}" : "{{.Host.Security.Rootless}}";
-  const child = Bun.spawn([executable, "info", "--format", format], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  const startFix = `start ${engine} and set it up in rootless mode, so containers do not run as root`;
+  let stdout: string;
+  let stderr: string;
+  let code: number;
+  try {
+    const child = Bun.spawn([executable, "info", "--format", format], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+    [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  } catch (error) {
+    return { name, status: "fail", detail: `${engine} info could not run: ${error instanceof Error ? error.message : String(error)}`, fix: startFix };
+  }
   if (code !== 0) {
-    return { name, status: "fail", detail: `${engine} info failed: ${stderr.trim() || `exit ${code}`}`, fix: `start ${engine} and set it up in rootless mode, so containers do not run as root` };
+    return { name, status: "fail", detail: `${engine} info failed: ${stderr.trim() || `exit ${code}`}`, fix: startFix };
   }
   const rootless = engine === "docker" ? stdout.includes("name=rootless") : stdout.trim() === "true";
   return rootless
