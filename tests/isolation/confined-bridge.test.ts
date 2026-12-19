@@ -4,7 +4,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { sandboxCommand } from "../../src/isolation/sandbox";
+import { BRIDGE_READY } from "../../src/isolation/bridge";
+import { confinedBridgeCommand, sandboxCommand } from "../../src/isolation/sandbox";
 import { BUILD } from "../../src/version";
 
 const cli = path.join(import.meta.dir, "../../src/cli.ts");
@@ -84,4 +85,48 @@ describe("the `__bridge` command", () => {
     expect((await bridge({ forwards: [], command: ["sh", "-c", "kill -TERM $$"] })).code).toBe(128 + 15);
     expect((await bridge({ forwards: [], command: ["sh", "-c", "kill -KILL $$"] })).code).toBe(128 + 9);
   });
+});
+
+describe("the holder mode: no command, only the forwards", () => {
+  for (const compiled of [true, false]) {
+    test(`${compiled ? "a compiled build" : "a source checkout"} prints the ready line, forwards a loopback port to a Unix socket and keeps running`, async () => {
+      BUILD.compiled = compiled;
+      const socket = path.join(root, "up.sock");
+      const upstream = net.createServer((client) => client.on("data", (data) => client.end(`echo:${data}`)));
+      await new Promise<void>((ok) => upstream.listen(socket, ok));
+      const probe = net.createServer();
+      await new Promise<void>((ok) => probe.listen(0, "127.0.0.1", ok));
+      const port = (probe.address() as net.AddressInfo).port;
+      await new Promise((ok) => probe.close(ok));
+      const spec = JSON.stringify({ forwards: [{ port, socket }], command: [] });
+      // The compiled holder runs `<executable> __bridge`, which a test process runs through the source entry point.
+      const argv = compiled ? [process.execPath, cli, "__bridge", spec] : confinedBridgeCommand(spec);
+      expect(confinedBridgeCommand(spec, "/x").slice(0, 2)).toEqual(compiled ? ["/x", "__bridge"] : ["/x", "-e"]);
+      const holder = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+      try {
+        const reader = holder.stdout.getReader();
+        let seen = "";
+        while (!seen.includes(BRIDGE_READY)) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error(`holder exited: ${await new Response(holder.stderr).text()}`);
+          seen += new TextDecoder().decode(chunk.value);
+        }
+        reader.releaseLock();
+        const answer = await new Promise<string>((ok, no) => {
+          const client = net.connect(port, "127.0.0.1", () => client.write("ping"));
+          client.on("data", (data) => ok(String(data)));
+          client.on("error", no);
+        });
+        expect(answer).toBe("echo:ping");
+        expect(holder.exitCode).toBeNull();
+        // Closing the holder's stdin (the launcher's end, or its crash) ends the holder on its own.
+        holder.stdin.end();
+        expect(await holder.exited).toBe(0);
+      } finally {
+        holder.kill();
+        await holder.exited;
+        upstream.close();
+      }
+    });
+  }
 });

@@ -474,7 +474,16 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
   configured environment is passed, through a private file and not the engine's arguments (a value cannot contain a line break);
   the engine's own proxy variables are not inherited. The host's `PATH` names host directories, so the image's own `PATH`
   applies unless `PATH` is set explicitly in `settings.environment`.
-- The container has no network (`--network none`); it never joins the host network. The network policy and caches are not part of this launch.
+- The container never joins the host network, publishes a port or gets extra privileges. Without `agentEgress` it has no network
+  (`--network none`). With `agentEgress` it has the same policy as a Bubblewrap script: its only routes are the run's egress proxy,
+  which lets port 443 reach exactly the resolved `httpsHosts`, and the repository's `localServices` at their endpoints, with the
+  same `HTTPS_PROXY`, `NO_PROXY` and service variables a Bubblewrap launch gives. It never gets a credential relay, a
+  control-plane proxy or an MCP route. A second, short-lived holder container of the same image has no network of its own and runs
+  Conveyor's executable, mounted read-only, to turn the run's host sockets into loopback ports; the script's container joins the
+  holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
+  the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
+  is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
+  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch.
 - Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
   `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
   exact file (its folder is not mounted). So a migration from the Bubblewrap sandbox can be gradual. Nothing else of the host
@@ -581,7 +590,16 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
 - `HOME` and `TMPDIR` are private directories mounted read-write (`/conveyor/home`, `/conveyor/scratch`). Only the
   configured environment is passed, except `PATH`: the host's `PATH` names host directories, so the image's own `PATH` applies.
   An environment value that names a host path names it as written.
-- The container has no network (`--network none`); it never joins the host network. The network policy and caches are not part of this launch.
+- The container never joins the host network, publishes a port or gets extra privileges. Without `agentEgress` it has no network
+  (`--network none`). With `agentEgress` it has the same policy as a Bubblewrap script: its only routes are the run's egress proxy,
+  which lets port 443 reach exactly the resolved `httpsHosts`, and the repository's `localServices` at their endpoints, with the
+  same `HTTPS_PROXY`, `NO_PROXY` and service variables a Bubblewrap launch gives. It never gets a credential relay, a
+  control-plane proxy or an MCP route. A second, short-lived holder container of the same image has no network of its own and runs
+  Conveyor's executable, mounted read-only, to turn the run's host sockets into loopback ports; the script's container joins the
+  holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
+  the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
+  is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
+  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch.
 - Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
   `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
   exact file (its folder is not mounted). So a migration from the Bubblewrap sandbox can be gradual. Nothing else of the host

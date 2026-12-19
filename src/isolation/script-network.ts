@@ -89,25 +89,22 @@ function exposeSockets(plan: AgentFilesystemPlan, sockets: readonly string[]): A
   return { mounts };
 }
 
+/** The run's host-side forwarding endpoints: the data-plane proxy socket and one relay socket per declared local service. */
+export interface RunForwards {
+  dataSocket: string;
+  /** Each declared service's loopback port and the relay socket that reaches its source. */
+  localServices: { port: number; socket: string }[];
+  /** Releases the endpoints and the directory; safe to call more than once. */
+  close(): Promise<void>;
+}
+
 /**
- * Launches a script in a prepared filesystem. With an egress policy the script gets its own network
- * namespace whose only routes are the data-plane proxy and the declared local services; without one
- * it keeps the host network. It never gets a credential relay, a control-plane proxy or an MCP route,
- * whatever the policy carries.
+ * Starts what a script's network namespace is routed to under `directory`: the data-plane proxy limited to the
+ * policy's `httpsHosts` and a relay for each declared local service. It never starts a credential relay, a
+ * control-plane proxy or an MCP route, whatever the policy carries. One live set owns a directory at a time.
  */
-export async function startScriptLaunch(options: ScriptLaunchOptions): Promise<ScriptLaunch> {
-  const { egress, filesystem } = options;
-  const bubblewrap = findBubblewrap(options.env.PATH);
-  const [command, ...rest] = options.argv;
-  const launched = command === undefined ? [] : [agentLaunchCommand({ command, env: options.env }), ...rest];
-  if (!egress) {
-    return {
-      argv: [bubblewrap, "--unshare-pid", "--die-with-parent", ...filesystem.mounts, "--", ...launched],
-      env: resolvePathEnvironment(options.env),
-      close: async () => undefined,
-    };
-  }
-  const directory = path.resolve(options.directory);
+export async function startRunForwards(directoryPath: string, egress: EgressInput): Promise<RunForwards> {
+  const directory = path.resolve(directoryPath);
   if (ownedDirectories.has(directory)) {
     throw new Error(`the run network directory ${directory} is already in use by a live script launch; give each run its own directory`);
   }
@@ -149,6 +146,35 @@ export async function startScriptLaunch(options: ScriptLaunchOptions): Promise<S
     }
     const seams = { ...(egress.resolve ? { resolve: egress.resolve } : {}), ...(egress.dial ? { dial: egress.dial } : {}) };
     proxies.push(await startEgressProxy({ socketPath: dataSocket, allowedHosts: egress.httpsHosts, ...seams }));
+    let closed: Promise<void> | undefined;
+    return { dataSocket, localServices, close: () => (closed ??= closeAll()) };
+  } catch (error) {
+    await closeAll();
+    throw error;
+  }
+}
+
+/**
+ * Launches a script in a prepared filesystem. With an egress policy the script gets its own network
+ * namespace whose only routes are the data-plane proxy and the declared local services; without one
+ * it keeps the host network. It never gets a credential relay, a control-plane proxy or an MCP route,
+ * whatever the policy carries.
+ */
+export async function startScriptLaunch(options: ScriptLaunchOptions): Promise<ScriptLaunch> {
+  const { egress, filesystem } = options;
+  const bubblewrap = findBubblewrap(options.env.PATH);
+  const [command, ...rest] = options.argv;
+  const launched = command === undefined ? [] : [agentLaunchCommand({ command, env: options.env }), ...rest];
+  if (!egress) {
+    return {
+      argv: [bubblewrap, "--unshare-pid", "--die-with-parent", ...filesystem.mounts, "--", ...launched],
+      env: resolvePathEnvironment(options.env),
+      close: async () => undefined,
+    };
+  }
+  const forwards = await startRunForwards(options.directory, egress);
+  try {
+    const { dataSocket, localServices } = forwards;
     const sandboxed = sandboxCommand({
       argv: launched,
       env: options.env,
@@ -162,10 +188,9 @@ export async function startScriptLaunch(options: ScriptLaunchOptions): Promise<S
     const argv = [bubblewrap, ...sandboxed.argv.slice(1, separator), ...serviceVariables, ...sandboxed.argv.slice(separator)];
     const wrapper = { argv, env: sandboxed.env };
     verifyAgentWrapper(wrapper);
-    let closed: Promise<void> | undefined;
-    return { ...wrapper, close: () => (closed ??= closeAll()) };
+    return { ...wrapper, close: forwards.close };
   } catch (error) {
-    await closeAll();
+    await forwards.close();
     throw error;
   }
 }

@@ -4,6 +4,7 @@ import path from "node:path";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { INTERNAL, selfCommand, sourceCheckoutRuntime } from "../self";
 import { BUILD } from "../version";
+import { BRIDGE_READY } from "./bridge";
 import { overlaps } from "./toolchain-paths";
 
 export const PROXY_VARIABLES = [
@@ -505,6 +506,23 @@ function isolationMounts(runTmp: string | undefined, allowedSockets?: readonly s
   return mounts;
 }
 
+/** The first free port from `preferred`, stepping by two, and reserves it in `taken`. */
+function nextFreePort(taken: Set<number>, preferred: number): number {
+  let port = preferred;
+  while (taken.has(port)) port += 2;
+  taken.add(port);
+  return port;
+}
+
+/**
+ * The data-plane proxy's loopback port in a run network with these other forwarded ports, and the proxy
+ * variables that name it: the values every launch of a script gives it, Bubblewrap or container.
+ */
+export function dataProxyEndpoint(servicePorts: readonly number[]): { port: number; env: Record<string, string> } {
+  const port = nextFreePort(new Set(servicePorts), 3128);
+  return { port, env: proxyEnvironment(`http://127.0.0.1:${port}`) };
+}
+
 /**
  * Wraps a command in `bwrap --unshare-net`: the namespace has only a loopback, so the only way out
  * is the bridge, which forwards loopback ports to the per-run proxy Unix sockets (and, optionally,
@@ -513,12 +531,7 @@ function isolationMounts(runTmp: string | undefined, allowedSockets?: readonly s
 export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
   const servicePorts = options.localServices?.map((service) => service.port) ?? [];
   const taken = new Set<number>([...servicePorts, ...(options.mcp ? [options.mcp.port] : []), ...(options.relay ? [options.relay.port] : [])]);
-  const freePort = (preferred: number): number => {
-    let port = preferred;
-    while (taken.has(port)) port += 2;
-    taken.add(port);
-    return port;
-  };
+  const freePort = (preferred: number): number => nextFreePort(taken, preferred);
   const dataPort = freePort(3128);
   const forwards = [{ port: dataPort, socket: options.dataProxySocket }];
   const dataEnv = proxyEnvironment(`http://127.0.0.1:${dataPort}`);
@@ -562,11 +575,11 @@ export function sandboxCommand(options: SandboxOptions): SandboxedCommand {
  * `__bridge` (the executable is mounted read-only; no source checkout exists). From a source checkout
  * the inline program keeps the checkout unmounted and hidden from the agent.
  */
-function confinedBridgeCommand(spec: string): string[] {
-  return BUILD.compiled ? [process.execPath, INTERNAL.bridge, spec] : [process.execPath, "-e", BRIDGE_PROGRAM, spec];
+export function confinedBridgeCommand(spec: string, executable: string = process.execPath): string[] {
+  return BUILD.compiled ? [executable, INTERNAL.bridge, spec] : [executable, "-e", BRIDGE_PROGRAM, spec];
 }
 
 // The egress bridge must run inside the network namespace, but mounting Conveyor's source tree to
 // start it would reveal the service checkout to the agent.  Keep this tiny dependency-free bridge
 // inline instead.
-const BRIDGE_PROGRAM = `const net=require("node:net");const spec=JSON.parse(process.argv[1]);const forward=(e)=>new Promise((ok,no)=>{const s=net.createServer(c=>{const u=net.connect(e.socket);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy());c.pipe(u);u.pipe(c);c.on("close",()=>u.destroy())});s.once("error",no);s.listen(e.port,"127.0.0.1",ok)});Promise.all(spec.forwards.map(forward)).then(()=>{const c=Bun.spawn(spec.command,{stdin:"inherit",stdout:"inherit",stderr:"inherit",env:process.env});for(const s of ["SIGTERM","SIGINT","SIGHUP"])process.on(s,()=>c.kill(s));return c.exited.then(x=>process.exit(c.signalCode?128+({SIGTERM:15,SIGINT:2,SIGHUP:1,SIGKILL:9}[c.signalCode]??1):x))}).catch(e=>{console.error("sandbox bridge failed: "+e.message);process.exit(125)})`;
+const BRIDGE_PROGRAM = `const net=require("node:net");const spec=JSON.parse(process.argv[1]);const forward=(e)=>new Promise((ok,no)=>{const s=net.createServer(c=>{const u=net.connect(e.socket);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy());c.pipe(u);u.pipe(c);c.on("close",()=>u.destroy());u.on("close",()=>c.destroy())});s.once("error",no);s.listen(e.port,"127.0.0.1",ok)});Promise.all(spec.forwards.map(forward)).then(()=>{if(spec.command.length===0){console.log(${JSON.stringify(BRIDGE_READY)});return new Promise(()=>{process.stdin.on("end",()=>process.exit(0));process.stdin.on("close",()=>process.exit(0));process.stdin.resume()})}const c=Bun.spawn(spec.command,{stdin:"inherit",stdout:"inherit",stderr:"inherit",env:process.env});for(const s of ["SIGTERM","SIGINT","SIGHUP"])process.on(s,()=>c.kill(s));return c.exited.then(x=>process.exit(c.signalCode?128+({SIGTERM:15,SIGINT:2,SIGHUP:1,SIGKILL:9}[c.signalCode]??1):x))}).catch(e=>{console.error("sandbox bridge failed: "+e.message);process.exit(125)})`;

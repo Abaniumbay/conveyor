@@ -16,8 +16,11 @@ export interface ContainerMount {
   readOnly: boolean;
 }
 
-/** The container's network. `none` is the default: a container never joins the host network. */
-export type ContainerNetwork = { mode: "none" } | { mode: "named"; name: string };
+/**
+ * The container's network. `none` is the default; `container` joins the network namespace of another container of
+ * the run (the run network's holder). A container never joins the host network.
+ */
+export type ContainerNetwork = { mode: "none" } | { mode: "named"; name: string } | { mode: "container"; name: string };
 
 export interface ContainerLaunchSpec {
   engine: ContainerEngine;
@@ -50,7 +53,7 @@ function mountArgument(mount: ContainerMount): string {
 }
 
 function networkArguments(network: ContainerNetwork): string[] {
-  return ["--network", network.mode === "none" ? "none" : network.name];
+  return ["--network", network.mode === "none" ? "none" : network.mode === "container" ? `container:${network.name}` : network.name];
 }
 
 /** Refuses a service that runs as root: the container would run as root or own the working folder as root. */

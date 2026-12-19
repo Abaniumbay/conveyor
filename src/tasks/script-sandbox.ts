@@ -15,6 +15,7 @@ import { resolveFilesystemPath } from "../core/paths";
 import { agentEgressFor } from "../isolation/agent-egress";
 import { containerGrantMounts } from "../isolation/container-grants";
 import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount } from "../isolation/container-launch";
+import { startContainerNetwork } from "../isolation/container-network";
 import { hostPlatform, prepareImage } from "../isolation/image-preparation";
 import { PROXY_VARIABLES } from "../isolation/sandbox";
 import { scriptFilesystemPlan } from "../isolation/script-filesystem";
@@ -188,7 +189,7 @@ export async function startSandboxedScript(options: SandboxedScriptOptions): Pro
   await release();
   try {
     await Promise.all([mkdir(home, { recursive: true }), mkdir(scratch, { recursive: true })]);
-    if (image) return await startContainer(options, image, { directory, home, scratch, key, release });
+    if (image) return await startContainer(options, image, { directory, network, home, scratch, key, release });
     const { plan, planEnv, egress, interpreter } = validateSetup(options, { directory, home, scratch }, { validateOnly: false, skipWorkingFolderChecks: false });
     if (!plan) throw new Error("script confinement plan was not built");
     const environment = { ...planEnv, HOME: home, TMPDIR: scratch };
@@ -206,6 +207,9 @@ export async function startSandboxedScript(options: SandboxedScriptOptions): Pro
   }
 }
 
+/** How long the run network's holder container may take to start listening (the engine starts a container, which can be slow). */
+const NETWORK_READY_MS = 60_000;
+
 /** The container paths of the step's private home, scratch and script. */
 const CONTAINER_HOME = "/conveyor/home";
 const CONTAINER_SCRATCH = "/conveyor/scratch";
@@ -219,14 +223,14 @@ const CONTAINER_SCRIPT_FOLDER = "/conveyor/script";
 async function startContainer(
   options: SandboxedScriptOptions,
   image: ImageSettings,
-  run: { directory: string; home: string; scratch: string; key: string; release: () => Promise<void> },
+  run: { directory: string; network: string; home: string; scratch: string; key: string; release: () => Promise<void> },
 ): Promise<SandboxedScript> {
   const { config } = options;
   const runtime = config.settings.containerRuntime;
   if (!runtime) throw new Error("settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings");
   const user = { uid: process.getuid!(), gid: process.getgid!() };
   assertServiceUser(user);
-  const { container, interpreter } = validateSetup(options, run, { validateOnly: false, skipWorkingFolderChecks: false, container: true });
+  const { container, interpreter, egress, planEnv } = validateSetup(options, run, { validateOnly: false, skipWorkingFolderChecks: false, container: true });
   const folder = resolveFilesystemPath(options.workspace ?? options.repositoryFolder);
   await prepareImage({ engine: runtime.engine, ...image });
   const executable = Bun.which(runtime.engine, { PATH: process.env.PATH ?? "" });
@@ -253,41 +257,60 @@ async function startContainer(
   ];
   // The host's PATH names host directories: only an explicitly configured PATH is passed, else the image's own applies.
   const explicit = scriptRunVariables(config, { repositoryId: options.repositoryId, itemId: "container", stageId: options.stageId, step: options.step?.environment }, {});
-  const { PATH: _hostPath, HOME: _home, TMPDIR: _tmp, ...configured } = options.env;
+  // Where the run network is managed it alone supplies the proxy variables (`planEnv` leaves the configured ones out).
+  const { PATH: _hostPath, HOME: _home, TMPDIR: _tmp, ...configured } = planEnv;
   // The working folder only exists at /workspace in the container.
   const inContainer = (value: string) => (value === folder ? CONTAINER_WORKSPACE : value.startsWith(`${folder}/`) ? path.posix.join(CONTAINER_WORKSPACE, value.slice(folder.length + 1)) : value);
-  const environment = withoutInheritedProxies(runtime.engine, {
-    ...Object.fromEntries(Object.entries(configured).map(([name, value]) => [name, inContainer(value)])),
-    ...(explicit.PATH !== undefined ? { PATH: inContainer(explicit.PATH) } : {}),
-    HOME: CONTAINER_HOME,
-    TMPDIR: CONTAINER_SCRATCH,
+  // Without a policy the container has no network; with one it joins the run network that routes to the proxy and the declared services.
+  const runNetwork = await startContainerNetwork({
+    directory: run.network,
+    egress,
+    signal: options.signal,
+    engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs, readyTimeoutMs: NETWORK_READY_MS },
   });
-  const environmentFile = path.join(run.directory, "environment");
-  await writeFile(environmentFile, renderEnvironmentFile(environment), { mode: 0o600 });
-  const name = `conveyor-script-${run.key}-${randomBytes(4).toString("hex")}`;
-  const argv = [executable, ...renderContainerArgv({
-    engine: runtime.engine,
-    ociRuntime: runtime.ociRuntime,
-    name,
-    image: image.reference,
-    platform: hostPlatform(),
-    workdir: CONTAINER_WORKSPACE,
-    mounts,
-    network: { mode: "none" },
-    environment,
-    environmentFile,
-    user,
-    command: interpreter.length === 0 ? [scriptTarget] : [...interpreter, scriptTarget],
-  })];
-  return {
-    argv, env, container: { engine: runtime.engine },
-    close: async () => {
-      try {
-        // Stopping the engine client does not always stop its container: remove it by name and confirm it.
-        await removeContainer(executable, name, env, graceMs);
-      } finally {
-        await run.release();
-      }
-    },
-  };
+  try {
+    if (options.signal?.aborted) throw new Error("the run was interrupted before the container started");
+    const environment = withoutInheritedProxies(runtime.engine, {
+      ...Object.fromEntries(Object.entries(configured).map(([name, value]) => [name, inContainer(value)])),
+      ...(explicit.PATH !== undefined ? { PATH: inContainer(explicit.PATH) } : {}),
+      ...runNetwork.environment,
+      HOME: CONTAINER_HOME,
+      TMPDIR: CONTAINER_SCRATCH,
+    });
+    const environmentFile = path.join(run.directory, "environment");
+    await writeFile(environmentFile, renderEnvironmentFile(environment), { mode: 0o600 });
+    const name = `conveyor-script-${run.key}-${randomBytes(4).toString("hex")}`;
+    const argv = [executable, ...renderContainerArgv({
+      engine: runtime.engine,
+      ociRuntime: runtime.ociRuntime,
+      name,
+      image: image.reference,
+      platform: hostPlatform(),
+      workdir: CONTAINER_WORKSPACE,
+      mounts,
+      network: runNetwork.network,
+      environment,
+      environmentFile,
+      user,
+      command: interpreter.length === 0 ? [scriptTarget] : [...interpreter, scriptTarget],
+    })];
+    return {
+      argv, env, container: { engine: runtime.engine },
+      close: async () => {
+        try {
+          // Stopping the engine client does not always stop its container: remove it by name and confirm it.
+          await removeContainer(executable, name, env, graceMs);
+        } finally {
+          try {
+            await runNetwork.close();
+          } finally {
+            await run.release();
+          }
+        }
+      },
+    };
+  } catch (error) {
+    await runNetwork.close().catch(() => undefined);
+    throw error;
+  }
 }

@@ -3,35 +3,30 @@
 // root, and a small image for the host platform already present locally under the tag below. Nothing here pulls:
 // to run it, load any small shell image (busybox) and tag it `conveyor-test-busybox:local` for the engine.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readlinkSync, statSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { hostPlatform } from "../../src/isolation/image-preparation";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { runTask, type TaskResult } from "../../src/tasks/contract";
 import { load } from "../config/run-access-fixture";
+import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 setDefaultTimeout(60_000);
-const IMAGE = "conveyor-test-busybox:local";
-const ENGINES = ["podman", "docker"] as const;
+const IMAGE = TEST_IMAGE;
+const ENGINES = REAL_ENGINES;
 
-/** Why this engine cannot run the real checks here, or null when it can. */
-function unusableReason(engine: (typeof ENGINES)[number]): string | null {
-  if (process.getuid?.() === 0) return "the service runs as root";
-  if (Bun.which(engine) === null) return `${engine} is not installed`;
-  const probe = (args: string[]) => Bun.spawnSync([engine, ...args], { stdout: "pipe", stderr: "ignore" });
-  const info = probe(["info", "--format", engine === "docker" ? "{{json .SecurityOptions}}" : "{{.Host.Security.Rootless}}"]);
-  if (info.exitCode !== 0) return `${engine} is not usable by this user (info failed)`;
-  const text = info.stdout.toString();
-  if (engine === "docker" && /name=(rootless|userns)/.test(text)) return "docker runs rootless or with user-namespace remapping, which a step refuses";
-  if (engine === "podman" && text.trim() !== "true") return "podman is not rootless here";
-  const image = probe(["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", IMAGE]);
-  if (image.exitCode !== 0) return `no local image ${IMAGE} (tag a small shell image with it)`;
-  if (image.stdout.toString().trim() !== hostPlatform()) return `the local image ${IMAGE} is not for ${hostPlatform()}`;
-  return null;
+/** A host listener that counts connections and answers each with `reply`. */
+async function hostListener(host: string, reply = "") {
+  let count = 0;
+  const server = net.createServer((connection) => { count += 1; connection.on("error", () => undefined); connection.end(reply); });
+  await new Promise<void>((resolve) => server.listen(0, host, () => resolve()));
+  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  return { port: (server.address() as net.AddressInfo).port, connections: () => count };
 }
 
 const registry = createTaskRegistry();
@@ -41,13 +36,14 @@ afterEach(async () => {
 });
 
 /** `grants` builds the step's extra configuration (access lists, declared files) from the run's base folder, where it may create its host paths. */
-async function runIn(engine: string, body: string, grants?: (base: string) => Promise<Record<string, unknown>>) {
+async function runIn(engine: string, body: string, grants?: (base: string) => Promise<Record<string, unknown>>, agentEgress?: Record<string, unknown>) {
   const base = await shortTemporaryDirectory("cv-real-", { visibleInSandbox: true });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const [workspace, repository, scripts] = ["ws", "repo", "scripts"].map((name) => path.join(base, name)) as [string, string, string];
   await Promise.all([workspace, repository, scripts].map((directory) => mkdir(directory, { recursive: true })));
   await writeFile(path.join(workspace, "seen.txt"), "seen");
   const config = await load({
+    ...(agentEgress ? { repositories: { repo: { extra: { agentEgress } } } } : {}),
     root: { artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`, image: { reference: IMAGE }, containerRuntime: { engine } },
   });
   const deps = {
@@ -81,6 +77,26 @@ for (const engine of ENGINES) {
       expect(await readFile(path.join(workspace, "made.txt"), "utf8")).toBe("hi\n");
       const stat = statSync(path.join(workspace, "made.txt"));
       expect([stat.uid, stat.gid]).toEqual([process.getuid!(), process.getgid!()]);
+    });
+
+    test(`AC-1.2: without agentEgress the step runs in another network namespace with only a loopback, and reaches no host listener`, async () => {
+      const listener = await hostListener("127.0.0.1");
+      const lan = Object.values(os.networkInterfaces()).flat().find((address) => address && !address.internal && address.family === "IPv4")?.address ?? "127.0.0.1";
+      const { summary } = await runIn(engine, `host='${readlinkSync("/proc/self/ns/net")}'\nmine=$(readlink /proc/self/ns/net)\nnic=$(ls /sys/class/net | tr '\\n' ' ')\nnc -w 2 127.0.0.1 ${listener.port} < /dev/null; a=$?\nnc -w 2 ${lan} ${listener.port} < /dev/null; b=$?\nprintf '{"outcome":"success","summary":"%s|%s|%s"}' "$([ "$host" = "$mine" ] && echo same || echo other)" "$nic" "$a$b"`);
+      const [namespace, interfaces, exits] = summary.split("|");
+      expect(namespace).toBe("other");
+      expect(interfaces!.trim()).toBe("lo");
+      expect(exits).not.toMatch(/0/);
+      expect(listener.connections()).toBe(0);
+    });
+
+    test(`AC-4.3: a service declared in the repository's agentEgress is reachable at its endpoint and another port is not`, async () => {
+      const service = await hostListener("127.0.0.1", "pong");
+      const agentEgress = { httpsHosts: [], localServices: [{ name: "db", endpoint: "127.0.0.1:45611", tcp: `127.0.0.1:${service.port}`, environment: {} }] };
+      const { summary } = await runIn(engine, `answer=$(echo ping | nc -w 3 127.0.0.1 45611)\nnc -w 2 127.0.0.1 45612 < /dev/null; other=$?\nprintf '{"outcome":"success","summary":"%s|%s"}' "$answer" "$other"`, undefined, agentEgress);
+      const [answer, other] = summary.split("|");
+      expect(answer).toContain("pong");
+      expect(other).not.toBe("0");
     });
 
     test(`AC-4.1: the process runs with the service user's ids, not root`, async () => {

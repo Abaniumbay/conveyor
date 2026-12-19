@@ -97,7 +97,7 @@ describe("docs/configuration.md container grants", () => {
       expect(flat).toMatch(/protected service location or the configuration folder.*fails setup with the same message as an infrastructure error/);
       expect(flat).toMatch(/`HOME` and `TMPDIR` are fresh for every run/);
       expect(flat).not.toContain("Mounts of `writableRoots`, `toolchainPaths` and `readableFiles`");
-      expect(flat).toMatch(/network policy and caches are not part of this launch/);
+      expect(flat).toMatch(/Caches are not part of this launch/);
     }
   });
 });

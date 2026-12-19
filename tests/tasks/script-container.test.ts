@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { resolveFilesystemPath } from "../../src/core/paths";
+import { dataProxyEndpoint, PROXY_VARIABLES } from "../../src/isolation/sandbox";
 import { checkSandboxedScriptSetup } from "../../src/tasks/script-sandbox";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
@@ -51,6 +52,22 @@ case "$1" in
     [ -e "${dir}/containers/$1" ] || { echo "Error: No such container: $1" >&2; exit 1; }
     rm -f "${dir}/containers/$1"; exit 0 ;;
   run)
+    previous=""; holder=""
+    for argument in "$@"; do
+      case "$previous$argument" in --nameconveyor-net-*) holder="$argument" ;; esac
+      previous="$argument"
+    done
+    if [ -n "$holder" ]; then
+      # The run network's holder: it lists its arguments apart from the script's runs, says when it is ready and stays until its stdin closes.
+      printf '%s\n' "$@" > "${dir}/holder-$holder"
+      echo "$holder" >> "${dir}/holders.log"
+      [ -f "${dir}/fail-network" ] && { echo "network setup refused" >&2; exit 1; }
+      mkdir -p "${dir}/containers"; : > "${dir}/containers/$holder"
+      [ -f "${dir}/slow-network" ] && sleep 5
+      echo conveyor-bridge-ready
+      cat > /dev/null
+      rm -f "${dir}/containers/$holder"; exit 0
+    fi
     echo RUN >> "${dir}/runs.log"
     interactive=""; name=""; remove=""; envfile=""
     for argument in "$@"; do
@@ -99,21 +116,24 @@ async function fakes(engines: readonly Engine[] = ENGINES, extra: readonly strin
     /** The environment file the engine was given, as it was during the run. */
     env: async (n = 1) => Object.fromEntries((await read(`env-${n}`)).split("\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)])),
     liveMounts: async () => (await read("live-mounts")).split("\n").filter(Boolean),
+    /** The arguments of each run network holder the engine was asked to start. */
+    holders: async () => Promise.all((await read("holders.log")).split("\n").filter(Boolean).map(async (name) => (await read(`holder-${name}`)).split("\n").slice(0, -1))),
     containers: () => (existsSync(path.join(dir, "containers")) ? readdirSync(path.join(dir, "containers")) : []),
     behave: (script: string) => writeFile(path.join(dir, "run.sh"), script),
     flag: (name: string) => writeFile(path.join(dir, name), ""),
   };
 }
 
-interface Options { engine?: Engine | null; ociRuntime?: string; image?: boolean; environment?: Record<string, string | null>; noWorkspace?: boolean; rootLists?: (base: string) => Record<string, unknown> }
+interface Options { engine?: Engine | null; ociRuntime?: string; image?: boolean; environment?: Record<string, string | null>; noWorkspace?: boolean; rootLists?: (base: string) => Record<string, unknown>; agentEgress?: Record<string, unknown> }
 
 async function world(options: Options = {}) {
-  const base = await shortTemporaryDirectory("cv-ctr-", { visibleInSandbox: true });
+  const base = await shortTemporaryDirectory("cv-ctr-", { visibleInSandbox: true, socketPath: "state/artifacts/script-net-000000000000/service-65535.sock" });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const [workspace, repository, scripts] = ["ws", "repo", "scripts"].map((name) => path.join(base, name)) as [string, string, string];
   await Promise.all([workspace, repository, scripts].map((directory) => mkdir(directory, { recursive: true })));
   const engine = options.engine === undefined ? "docker" : options.engine;
   const config = await load({
+    ...(options.agentEgress ? { repositories: { repo: { extra: { agentEgress: options.agentEgress } } } } : {}),
     root: {
       artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`,
       interruptGrace: "100ms",
@@ -937,5 +957,174 @@ touch "$home/marker"; echo '{"outcome":"success","summary":"ok"}'`;
     expect(mounts).toHaveLength(6);
     expect(mounts).toContainEqual({ source: "/dev/null", target: "/workspace/credentials.json", readOnly: true });
     expect(mounts).toContainEqual({ ...same(sdk), readOnly: true });
+  });
+});
+
+
+describe("the run network of a container", () => {
+  const POLICY = { httpsHosts: ["api.example.com"] };
+  const SERVICES = {
+    httpsHosts: ["api.example.com"],
+    localServices: [
+      { name: "db", endpoint: "127.0.0.1:3128", tcp: "127.0.0.1:59990", environment: { DB_URL: "tcp://127.0.0.1:3128" } },
+      { name: "cache", endpoint: "127.0.0.1:3130", tcp: "127.0.0.1:59991", environment: {} },
+    ],
+  };
+  const HOST_ROUTES = /--net(work)?[= ]host|--pid[= ]host|--privileged|--cap-add|--publish|--add-host|host-gateway|host\.docker\.internal|docker\.sock|(^| )-p /;
+
+  test("AC-1.1: without agentEgress the container has no network at all and no route to the host, and no holder starts", async () => {
+    for (const engine of ENGINES) {
+      const fake = await fakes();
+      expect(output(await (await world({ engine })).run()).passed).toBe(true);
+      const runs = await fake.runs();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]!.join(" ")).not.toMatch(HOST_ROUTES);
+      expect(valueOf(runs[0]!, "--network")).toBe("none");
+      expect(await fake.holders()).toEqual([]);
+    }
+  });
+
+  test("AC-1.3 and AC-2.2: with a policy the script joins its holder's namespace, and nothing the engine starts joins the host's", async () => {
+    for (const engine of ENGINES) {
+      const fake = await fakes();
+      expect(output(await (await world({ engine, agentEgress: POLICY })).run()).passed).toBe(true);
+      const [script] = await fake.runs();
+      const [holder] = await fake.holders();
+      expect(await fake.holders()).toHaveLength(1);
+      for (const argv of [script!, holder!]) expect(argv.join(" ")).not.toMatch(HOST_ROUTES);
+      expect(valueOf(holder!, "--network")).toBe("none");
+      expect(valueOf(script!, "--network")).toBe(`container:${valueOf(holder!, "--name")}`);
+      expect(valueOf(script!, "--network")).not.toMatch(/^(host|bridge)$/);
+      // The holder is gone when the step ends.
+      expect(fake.containers()).toEqual([]);
+      expect((await fake.calls()).some((call) => /rm --force conveyor-net-/.test(call))).toBe(true);
+    }
+  });
+
+  test("AC-6.5: the script's container mounts nothing of Conveyor; only the holder gets the executable, read-only", async () => {
+    const fake = await fakes();
+    const w = await world({ agentEgress: POLICY });
+    await w.run();
+    const [script] = await fake.runs();
+    const [holder] = await fake.holders();
+    const checkout = path.resolve(import.meta.dir, "../..");
+    const targets = mountsOf(script!).map((mount) => mount.target);
+    expect(mountsOf(script!).some((mount) => mount.source === resolveFilesystemPath(process.execPath) || mount.source.startsWith(`${checkout}/`))).toBe(false);
+    expect(targets.sort()).toEqual(["/conveyor/home", "/conveyor/scratch", "/conveyor/script/job.ts", "/workspace"]);
+    const held = mountsOf(holder!);
+    expect(held).toContainEqual({ source: resolveFilesystemPath(process.execPath), target: "/conveyor-bridge", readOnly: true });
+    expect(held.every((mount) => mount.readOnly)).toBe(true);
+    expect(held).toHaveLength(2);
+  });
+
+  test("AC-5.1: the script's proxy variables are the shared builder's, with and without declared services shifting the proxy port", async () => {
+    for (const engine of ENGINES) {
+      for (const [egress, ports] of [[POLICY, []], [SERVICES, [3128, 3130]]] as const) {
+        const fake = await fakes();
+        await (await world({ engine, agentEgress: egress })).run();
+        const env = await fake.env();
+        const expected = dataProxyEndpoint(ports).env;
+        for (const name of PROXY_VARIABLES) expect(env[name], `${engine} ${name}`).toBe(expected[name]!);
+        expect(env.HTTPS_PROXY).toBe(`http://127.0.0.1:${ports.length ? 3132 : 3128}`);
+        expect(JSON.stringify(env)).not.toContain("conveyor:");
+        if (ports.length) expect(env.DB_URL).toBe("tcp://127.0.0.1:3128");
+      }
+    }
+  });
+
+  test("AC-4.4: a policy asking for loopback MCP gives the script no MCP variable and no extra route", async () => {
+    const fake = await fakes();
+    await (await world({ agentEgress: { ...POLICY, allowLoopbackMcp: true } })).run();
+    const env = await fake.env();
+    expect(Object.keys(env).filter((name) => /mcp|relay|token/i.test(name))).toEqual([]);
+    const [holder] = await fake.holders();
+    expect(holder!.join(" ")).not.toMatch(/mcp|relay|control/i);
+  });
+
+  test("AC-5.3: without a policy no proxy variable has a value, and podman does not inject its own", async () => {
+    // The test host may itself sit behind a proxy that its environment names: that is configured input, not a network.
+    const inherited = Object.fromEntries(PROXY_VARIABLES.map((name) => [name, process.env[name]]));
+    for (const name of PROXY_VARIABLES) delete process.env[name];
+    cleanups.push(() => { for (const [name, value] of Object.entries(inherited)) if (value !== undefined) process.env[name] = value; });
+    for (const engine of ENGINES) {
+      const fake = await fakes();
+      await (await world({ engine })).run();
+      const env = await fake.env();
+      for (const name of PROXY_VARIABLES) expect(env[name] ?? "").toBe("");
+      expect((await fake.runs())[0]!.includes("--http-proxy=false")).toBe(engine === "podman");
+    }
+  });
+
+  test("AC-6.1: a declared service socket that is not a socket is an infrastructure error, and nothing runs", async () => {
+    for (const engine of ENGINES) {
+      const fake = await fakes();
+      const trace = path.join(fake.dir, "bwrap-ran");
+      await writeFile(path.join(fake.bin, "bwrap"), `#!/bin/sh\n: > "${trace}"\n`);
+      await chmod(path.join(fake.bin, "bwrap"), 0o755);
+      const w = await world({ engine });
+      const notSocket = path.join(w.base, "not-a-socket");
+      await writeFile(notSocket, "");
+      const failing = await world({ engine, agentEgress: { httpsHosts: [], localServices: [{ name: "db", endpoint: "127.0.0.1:5432", socket: notSocket, environment: {} }] } });
+      const error = await rejection(failing.run());
+      expect(error).toBeInstanceOf(InfrastructureError);
+      expect(error!.message).toContain(`local service socket ${notSocket} is not a Unix socket`);
+      expect(await fake.runs()).toEqual([]);
+      expect(await fake.holders()).toEqual([]);
+      expect(existsSync(path.join(failing.workspace, "ran"))).toBe(false);
+      expect(existsSync(trace)).toBe(false);
+      expect(readdirSync(failing.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
+    }
+  });
+
+  test("AC-6.2: a holder that cannot start is an infrastructure error with no fallback, and the next attempt passes", async () => {
+    for (const engine of ENGINES) {
+      const fake = await fakes();
+      await fake.flag("fail-network");
+      const trace = path.join(fake.dir, "bwrap-ran");
+      await writeFile(path.join(fake.bin, "bwrap"), `#!/bin/sh\n: > "${trace}"\n`);
+      await chmod(path.join(fake.bin, "bwrap"), 0o755);
+      const w = await world({ engine, agentEgress: POLICY });
+      const error = await rejection(w.run());
+      expect(error).toBeInstanceOf(InfrastructureError);
+      expect(error!.message).toContain("network setup refused");
+      expect(await fake.runs()).toEqual([]);
+      expect(existsSync(path.join(w.workspace, "ran"))).toBe(false);
+      expect(existsSync(trace)).toBe(false);
+      expect(fake.containers()).toEqual([]);
+      expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
+      await rm(path.join(fake.dir, "fail-network"));
+      expect(output(await w.run()).passed).toBe(true);
+    }
+  });
+
+  test("AC-6.2: a run interrupted while the holder starts never starts its script and leaves nothing behind", async () => {
+    for (const engine of ENGINES) {
+      const fake = await fakes();
+      await fake.flag("slow-network");
+      const w = await world({ engine, agentEgress: POLICY });
+      const controller = new AbortController();
+      const pending = w.run({}, { signal: controller.signal });
+      const settled = rejection(pending);
+      setTimeout(() => controller.abort(), 400);
+      const error = await settled;
+      expect(error).toBeInstanceOf(InfrastructureError);
+      expect(await fake.runs()).toEqual([]);
+      expect(existsSync(path.join(w.workspace, "ran"))).toBe(false);
+      expect(fake.containers()).toEqual([]);
+      expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
+    }
+  });
+
+  test("AC-6.4: a script container that cannot start releases the holder and the run network, and the error is an infrastructure error", async () => {
+    const fake = await fakes();
+    await fake.behave(`echo "cannot start container" >&2; status=125`);
+    const w = await world({ agentEgress: SERVICES });
+    const error = await rejection(w.run());
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error!.message).toMatch(/could not start/);
+    expect(fake.containers()).toEqual([]);
+    expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
+    await fake.behave(`echo '{"outcome":"success","summary":"ok"}'`);
+    expect(output(await w.run()).passed).toBe(true);
   });
 });
