@@ -114,14 +114,20 @@ export interface SandboxSetupError {
  * The sandboxed steps whose setup the launch would reject. No item or workspace exists at check time, so the
  * repository folder stands in for the working folder and the working-folder checks are skipped.
  */
-function sandboxSetupErrors(config: ConveyorConfig, home: string): SandboxSetupError[] {
+export function sandboxSetupErrors(config: ConveyorConfig, home: string): SandboxSetupError[] {
+  return inspectSandboxedScriptSteps(config, home).errors;
+}
+
+/** What the setup check inspects: the number of sandboxed steps it looked at (packaged placeholders and unparsable steps are not) and the ones it rejects. */
+export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string): { checked: number; errors: SandboxSetupError[] } {
   // The packaged stages name two placeholder scripts under the materialised defaults; a repository replaces them, so they are not checked.
   const packagedRoot = path.join(home, "state/builtin", builtinDigest(), "stages");
   const packaged = new Map(["deploy", "verify"].map((name) => [`${name}/${name}Script`, resolveFilesystemPath(path.join(packagedRoot, `${name}.ts`))]));
   // The loader expands `~/` in values the diagnostics print, so a secret is also redacted in its expanded form.
   const secrets = (config.secrets ?? []).flatMap((secret) => (secret === "~" || secret.startsWith("~/") ? [secret, path.join(homedir(), secret.slice(1))] : [secret]));
   const definition = createTaskRegistry().require("script.run");
-  return effectiveScriptActions(config)
+  let checked = 0;
+  const errors = effectiveScriptActions(config)
     .filter(({ action }) => action.with.sandbox !== false)
     .flatMap(({ repository, stage, action }) => {
       const folder = config.repositories[repository]?.folder;
@@ -131,6 +137,7 @@ function sandboxSetupErrors(config: ConveyorConfig, home: string): SandboxSetupE
       if (!parsed.success) return [];
       const step = parsed.data as { script: string; interpreter?: string[]; readableFiles?: string[]; settings?: never };
       if (packaged.get(`${stage}/${action.id}`) === resolveFilesystemPath(path.resolve(folder, step.script))) return [];
+      checked += 1;
       const failure = checkSandboxedScriptSetup({
         config, repositoryId: repository, repositoryFolder: folder, workspace: null, stageId: stage,
         script: step.script, interpreter: step.interpreter, readableFiles: step.readableFiles, step: step.settings,
@@ -138,6 +145,7 @@ function sandboxSetupErrors(config: ConveyorConfig, home: string): SandboxSetupE
       });
       return failure ? [{ repository, stage, step: action.id, reason: redactSecrets(failure.message, secrets) }] : [];
     });
+  return { checked, errors };
 }
 
 function scriptStepLines(steps: ScriptStepReport[], repositoryId: string): string[] {

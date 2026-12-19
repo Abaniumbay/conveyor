@@ -450,8 +450,10 @@ not checked.
 host at first, run `conveyor config migrate --preserve-script-host --to <dir>`: it writes a separate
 configuration with `with: { sandbox: false }` on each native script step. Then remove the setting
 from one step at a time, grant what that script needs (`readableFiles`, `settings.writableRoots`,
-`settings.toolchainPaths`, `settings.httpsHosts`), and check with `conveyor config check` and
-`conveyor doctor`.
+`settings.toolchainPaths`, `settings.httpsHosts`). Scripts and declared paths kept in
+protected service locations (for example under the service user's `~/.config` or `~/.local/share`)
+must be moved, granted differently, or marked as host steps with `sandbox: false`;
+`conveyor config check` and `conveyor doctor` report them.
 
 A script that runs on the host (`sandbox: false`, a legacy script stage or a check script) runs as the
 service, but with only the variables its configuration lists (see

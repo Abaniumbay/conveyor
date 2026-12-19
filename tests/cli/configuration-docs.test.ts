@@ -43,3 +43,21 @@ describe("docs/configuration.md sandboxed script setup check", () => {
     expect(paragraph).toMatch(/exit\s+code 3/);
   });
 });
+
+describe("docs/configuration.md upgrading note", () => {
+  test("AC-4.1: the Upgrading paragraph names protected locations, the remedies and the reporting commands", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const start = text.indexOf("**Upgrading.**");
+    expect(start).toBeGreaterThan(-1);
+    const paragraph = text.slice(start, text.indexOf("\n\n", start));
+    expect(paragraph).toMatch(/protected\s+service locations?/);
+    expect(paragraph).toContain("~/.config");
+    expect(paragraph).toContain("~/.local/share");
+    expect(paragraph).toContain("sandbox: false");
+    expect(paragraph).toMatch(/moved|move/);
+    expect(paragraph).toMatch(/granted|grant/);
+    expect(paragraph).toContain("Scripts and declared paths");
+    expect(paragraph).toMatch(/`conveyor config check`\s+and `conveyor doctor`\s+report/);
+    expect(paragraph).toContain("conveyor config migrate --preserve-script-host --to <dir>");
+  });
+});
