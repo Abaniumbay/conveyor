@@ -239,7 +239,7 @@ export async function piLaunch(options: {
 }): Promise<{ argv: string[]; env: Record<string, string>; network: RunNetwork }> {
   const policy: AgentNetworkPolicy = { ...options.egress, controlPlaneHosts: options.controlPlaneHosts };
   const file = piCommandEnvironmentFile(options.artifactsDirectory);
-  const network = await startRunNetwork({ directory: path.dirname(file), policy, container: options.container });
+  const network = await startRunNetwork({ directory: path.dirname(file), policy, container: options.container, filesystem: options.filesystem });
   try {
     const build = () => [...options.argv];
     let dataEnv: Record<string, string> = {};

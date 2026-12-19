@@ -5,7 +5,7 @@ import path from "node:path";
 import type net from "node:net";
 
 import { resolvePathEnvironment } from "../core/paths";
-import { agentContainerLaunch, ContainerSetupError, prepareAgentContainer, startAgentHolder, type AgentContainer } from "./agent-container";
+import { agentContainerLaunch, ContainerSetupError, prepareAgentContainer, startAgentHolder, validateAgentMounts, type AgentContainer } from "./agent-container";
 import { startCredentialRelay } from "./credential-relay";
 import { startTcpRelay } from "./tcp-relay";
 
@@ -71,7 +71,7 @@ const DEFAULT_RELAY_PORT = 3140;
  * Per-run network plumbing under `directory`: a data-plane proxy for commands, a token-protected
  * control-plane proxy for the harness's own endpoint, and the sandbox launcher that wires both.
  */
-export async function startRunNetwork(options: { directory: string; policy: AgentNetworkPolicy; container?: AgentContainer | undefined }): Promise<RunNetwork> {
+export async function startRunNetwork(options: { directory: string; policy: AgentNetworkPolicy; container?: AgentContainer | undefined; /** A container run's filesystem: checked before anything starts. */ filesystem?: AgentFilesystemOptions | undefined }): Promise<RunNetwork> {
   if (!options.container) return startNetwork(options);
   // In a container, whatever cannot be set up (a port collision, a socket path, a proxy or holder that does not start) is an infrastructure error.
   try {
@@ -81,7 +81,7 @@ export async function startRunNetwork(options: { directory: string; policy: Agen
   }
 }
 
-async function startNetwork(options: { directory: string; policy: AgentNetworkPolicy; container?: AgentContainer | undefined }): Promise<RunNetwork> {
+async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Promise<RunNetwork> {
   const { directory, policy, container } = options;
   const dataSocket = path.join(directory, "data.sock");
   const controlSocket = path.join(directory, "control.sock");
@@ -98,6 +98,7 @@ async function startNetwork(options: { directory: string; policy: AgentNetworkPo
   }
   // Whatever can fail before anything starts (service user, image, engine) fails first.
   const prepared = container ? await prepareAgentContainer(container) : undefined;
+  if (container && options.filesystem) validateAgentMounts(container, options.filesystem);
   await mkdir(directory, { recursive: true });
   const token = randomBytes(32).toString("base64url");
   const seams = { ...(policy.resolve ? { resolve: policy.resolve } : {}), ...(policy.dial ? { dial: policy.dial } : {}) };

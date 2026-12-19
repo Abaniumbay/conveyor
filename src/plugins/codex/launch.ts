@@ -90,7 +90,7 @@ export async function codexLaunch(options: {
     controlPlaneHosts: requested.controlPlaneHosts ?? CODEX_CONTROL_PLANE_HOSTS,
     ...(route ? { relay: route.policy } : {}),
   };
-  const network = await startRunNetwork({ directory: path.join(options.artifactsDirectory, "net"), policy, container: options.container });
+  const network = await startRunNetwork({ directory: path.join(options.artifactsDirectory, "net"), policy, container: options.container, filesystem: confined });
   const filesystem = withBridgeSockets(confined, policy);
   let command: string;
   try {

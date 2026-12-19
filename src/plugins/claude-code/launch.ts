@@ -113,7 +113,7 @@ export async function claudeLaunch(options: {
   container?: AgentContainer | undefined;
 }): Promise<{ argv: string[]; env: Record<string, string>; network: RunNetwork }> {
   const policy: AgentNetworkPolicy = { ...options.egress, controlPlaneHosts: options.egress.controlPlaneHosts ?? CLAUDE_CONTROL_PLANE_HOSTS };
-  const network = await startRunNetwork({ directory: path.join(options.artifactsDirectory, "net"), policy, container: options.container });
+  const network = await startRunNetwork({ directory: path.join(options.artifactsDirectory, "net"), policy, container: options.container, filesystem: options.filesystem });
   try {
     const relay = network.relay;
     if (!relay) throw new Error("a Claude Code run requires the credential relay");

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -34,10 +34,12 @@ interface Levels {
   elsewhere?: Record<string, unknown>;
   mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
   runtime?: boolean;
+  /** `false`: no Bubblewrap on PATH at all; default: one that logs its arguments and fails. */
+  bubblewrap?: boolean;
 }
 
 async function world(levels: Levels = {}) {
-  const fake = await fakeEngines(cleanups);
+  const fake = await fakeEngines(cleanups, { bubblewrap: levels.bubblewrap !== false });
   const base = await shortTemporaryDirectory("cv-agk-", { visibleInSandbox: true, socketPath: "artifacts/run-0000000000000000/net/relay.sock" });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const dir = (name: string) => path.join(base, name);
@@ -146,7 +148,7 @@ describe("an agent run takes its image from the most specific level", () => {
   });
 
   test("AC-1.3: Bubblewrap is not invoked, not even by the probe of the configured MCP servers", async () => {
-    const w = await world({ root: { image: image(IMAGE) } });
+    const w = await world({ root: { image: image(IMAGE) }, bubblewrap: false });
     const server = w.dir("tools/docs-mcp");
     await writeFile(server, "#!/bin/sh\n");
     await chmod(server, 0o755);
@@ -155,7 +157,7 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(await w.fake.bwrap()).toBe("");
     expect((await w.fake.runs())).toHaveLength(1);
     // Without any Bubblewrap on PATH the run still completes: the server is resolved, mounted and started in the container.
-    expect(existsSync(path.join(w.fake.bin, "bwrap"))).toBe(true);
+    expect(existsSync(path.join(w.fake.bin, "bwrap"))).toBe(false);
     expect(mountsOf((await w.fake.runs())[0]!).some((mount) => mount.target === resolveFilesystemPath(server) && mount.readOnly)).toBe(true);
     expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
   });
@@ -171,6 +173,16 @@ describe("an agent run takes its image from the most specific level", () => {
     await rejection(elsewhere.run());
     expect(await elsewhere.fake.bwrap()).not.toBe("");
     expect((await elsewhere.fake.calls()).some((call) => / run /.test(call))).toBe(false);
+  });
+
+  test("AC-2.1: without an image the run keeps the Bubblewrap launch although a container runtime is configured; no engine is called", async () => {
+    // The configured runtime is only used by an imaged run: this one goes to Bubblewrap (a logging one that fails), and no engine is ever called.
+    const w = await world();
+    await rejection(w.run());
+    expect(await w.fake.bwrap()).toContain("--unshare-pid");
+    expect(await w.fake.bwrap()).toContain("--die-with-parent");
+    expect(await w.fake.calls()).toEqual([]);
+    expect(w.config.settings.containerRuntime).toEqual({ engine: "docker" });
   });
 
   test("AC-4.4: an MCP server that cannot be made available fails as an infrastructure error before any container starts", async () => {
@@ -246,5 +258,58 @@ describe("an agent run takes its image from the most specific level", () => {
     await w.run();
     expect(await w.fake.stdin()).toContain("You are Kaveh.");
     expect(valueOf((await w.fake.runs())[0]!, "--workdir")).toBe("/workspace");
+  });
+
+  test("AC-6.3: an image that cannot be prepared, a missing engine or a rootless docker fail as infrastructure errors; nothing starts", async () => {
+    const failures: Array<[string, (w: Awaited<ReturnType<typeof world>>) => Promise<void>, string]> = [
+      ["pull", async (w) => { await w.fake.flag("fail-inspect"); await w.fake.flag("fail-pull"); }, "could not pull image"],
+      ["platform", async (w) => { w.config.settings.image = { reference: IMAGE, pull: "missing", platform: HOST === "linux/amd64" ? "linux/arm64" : "linux/amd64" } as never; }, "requires platform"],
+      ["engine", async (w) => { await rm(path.join(w.fake.bin, "docker")); }, "is not installed"],
+      ["rootless", async (w) => { await w.fake.flag("rootless-docker"); }, "runs rootless or with user-namespace remapping"],
+    ];
+    for (const [, prepare, message] of failures) {
+      const w = await world({ root: { image: image(IMAGE) } });
+      await prepare(w);
+      const error = await rejection(w.run());
+      expect(error).toBeInstanceOf(InfrastructureError);
+      expect(error!.message).toContain(message);
+      expect((await w.fake.calls()).some((call) => / run /.test(call))).toBe(false);
+      expect(w.fake.containers()).toEqual([]);
+      expect(await w.fake.bwrap()).toBe("");
+      expect(recorded(w).status).toBe("failed");
+    }
+  });
+
+  test("AC-6.6: a harness that is missing or in protected state, and a root service, fail as infrastructure errors; nothing runs on the host", async () => {
+    const missing = await world({ root: { image: image(IMAGE) } });
+    (missing.config.runners.claude as { command: string }).command = missing.dir("tools/absent");
+    const absent = await rejection(missing.run());
+    expect(absent).toBeInstanceOf(InfrastructureError);
+    expect(absent!.message).toContain("absent");
+
+    const protectedState = await world({ root: { image: image(IMAGE) } });
+    const inState = protectedState.dir("artifacts/claude");
+    await writeFile(inState, "#!/bin/sh\n");
+    await chmod(inState, 0o755);
+    (protectedState.config.runners.claude as { command: string }).command = inState;
+    const inside = await rejection(protectedState.run());
+    expect(inside).toBeInstanceOf(InfrastructureError);
+    expect(inside!.message).toContain("protected service location");
+
+    const root = await world({ root: { image: image(IMAGE) } });
+    const uid = spyOn(process, "getuid").mockReturnValue(0);
+    try {
+      const rooted = await rejection(root.run());
+      expect(rooted).toBeInstanceOf(InfrastructureError);
+      expect(rooted!.message).toContain("the service runs as root");
+    } finally {
+      uid.mockRestore();
+    }
+    for (const w of [missing, protectedState, root]) {
+      expect((await w.fake.calls()).some((call) => / run /.test(call))).toBe(false);
+      expect(await w.fake.bwrap()).toBe("");
+      expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
+      expect(recorded(w).status).toBe("failed");
+    }
   });
 });

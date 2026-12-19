@@ -57,7 +57,10 @@ describe("a Claude Code run with an image starts in a container", () => {
       const calls = await w.fake.calls();
       const runs = calls.filter((call) => / run /.test(call));
       expect(runs).toHaveLength(2); // the run network's holder and the harness
-      expect(calls.findIndex((call) => / image inspect /.test(call))).toBeLessThan(calls.findIndex((call) => / run /.test(call)));
+      // The image was really prepared (inspected) before the first run call.
+      const inspected = calls.findIndex((call) => / image inspect /.test(call));
+      expect(inspected).toBeGreaterThanOrEqual(0);
+      expect(inspected).toBeLessThan(calls.findIndex((call) => / run /.test(call)));
       const [full] = await w.fake.runs();
       const argv = full!.slice(full!.indexOf("--rm"));
       expect(argv.slice(0, 3)).toEqual(["--rm", "--interactive", "--name"]);
@@ -214,18 +217,31 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(collision?.message).toContain("collides");
   });
 
-  test("AC-5.3: the holder forwards the data, control, relay and MCP ports, and the roles of the proxies are kept", async () => {
+  test("AC-5.3: the holder forwards the data, control, relay, MCP and declared service ports, and the roles of the proxies are kept", async () => {
+    const service = path.join(await shortTemporaryDirectory("cv-svc-", { visibleInSandbox: true }), "db.sock");
+    const listener = Bun.listen({ unix: service, socket: { data() {}, open() {}, close() {} } });
+    cleanups.push(() => listener.stop(true), () => rm(path.dirname(service), { recursive: true, force: true }));
     const w = await world();
-    await w.run();
+    // The harness's command shell prefix is copied while the run lives: it is removed with the run.
+    await w.fake.behave(`p=$(grep '^CLAUDE_CODE_SHELL_PREFIX=' "$envfile"); p=\${p#*=}; cat "$p" > "${w.fake.dir}/prefix"; cat "${w.fake.dir}/result.json"`);
+    await w.run({ egress: { ...w.input().egress!, localServices: [{ port: 5432, socket: service }], localServiceEnvironment: { DB_URL: "postgres://127.0.0.1:5432/app" } } });
     const [holder] = await w.fake.holders();
     const ports = forwardsOf(holder!).map((forward) => forward.port);
-    expect(ports).toEqual([3128, 3129, 4310, 3140]);
+    expect(ports).toEqual([3128, 3129, 4310, 5432, 3140]);
     expect(new Set(ports).size).toBe(ports.length);
+    expect(forwardsOf(holder!).find((forward) => forward.port === 5432)?.socket).toBe(service);
     const env = await w.fake.env();
+    // The harness's own proxy is the control-plane one, with the token; the declared service is named for its commands.
     expect(env.HTTPS_PROXY).toMatch(/^http:\/\/conveyor:[^@]+@127\.0\.0\.1:3129$/);
+    expect(env.DB_URL).toBe("postgres://127.0.0.1:5432/app");
+    const prefix = await readFile(path.join(w.fake.dir, "prefix"), "utf8");
+    // Its commands get the data-plane proxy without the token, and lose the harness's own variables.
+    expect(prefix).toContain("export HTTPS_PROXY='http://127.0.0.1:3128'");
+    expect(prefix).not.toContain("3129");
+    expect(prefix).not.toContain("conveyor:");
+    expect(prefix).toContain("unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY");
     const [argv] = await w.fake.runs();
-    const prefix = env.CLAUDE_CODE_SHELL_PREFIX!;
-    expect(mountsOf(argv!).some((mount) => mount.target === prefix && mount.readOnly)).toBe(true);
+    expect(mountsOf(argv!).some((mount) => mount.target === env.CLAUDE_CODE_SHELL_PREFIX && mount.readOnly)).toBe(true);
   });
 
   test("AC-6.1: a container that cannot start is an infrastructure error; the harness never runs on the host or in Bubblewrap", async () => {
@@ -329,5 +345,30 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(failure).toBeInstanceOf(ContainerSetupError);
     expect(failure!.message).toContain("could not be removed");
     expect(await readdir(stuck.dirs["state/artifacts/run"]!).then(() => true)).toBe(true);
+  });
+
+  test("AC-6.7: an interruption during setup never starts the harness; a hung removal and an absent container are reported as they are", async () => {
+    const early = await world();
+    const controller = new AbortController();
+    controller.abort();
+    const interrupted = await rejection(early.run({ signal: controller.signal, interruptGraceMs: 100 }));
+    expect(interrupted).toBeDefined();
+    expect(await early.fake.runs()).toHaveLength(0);
+    expect(existsSync(early.marker)).toBe(false);
+
+    // A removal that hangs is cut off after the grace period and reported as the infrastructure failure it is.
+    const hung = await world();
+    await hung.fake.behave(`: > "${hung.fake.dir}/ready"; exec sleep 30`);
+    await hung.fake.flag("rm-hangs");
+    const abort = new AbortController();
+    const running = rejection(hung.run({ signal: abort.signal, interruptGraceMs: 100 }));
+    for (let attempt = 0; attempt < 100 && !existsSync(path.join(hung.fake.dir, "ready")); attempt++) await Bun.sleep(50);
+    abort.abort();
+    expect(await running).toBeInstanceOf(ContainerSetupError);
+
+    // A client that exits by itself leaves a container the engine already removed: "No such container" is not an error.
+    const finished = await world();
+    expect((await finished.run()).stageResult.summary).toBe("in a container");
+    expect((await finished.fake.calls()).some((call) => / rm --force conveyor-agent-/.test(call))).toBe(true);
   });
 });

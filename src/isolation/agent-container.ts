@@ -330,6 +330,15 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
   return { mounts: [...mounts.values()], executable };
 }
 
+/** Plans the run's mounts without starting anything, so a harness, command or grant that cannot be made available fails before the network does. */
+export function validateAgentMounts(container: AgentContainer, filesystem: AgentFilesystemOptions): void {
+  try {
+    agentMounts(container, filesystem, new Set());
+  } catch (error) {
+    throw setup(error);
+  }
+}
+
 export interface AgentContainerLaunch {
   /** The engine command that starts `argv` with `environment` in the harness's container. */
   command(options: { environment: Record<string, string>; argv: readonly string[]; filesystem: AgentFilesystemOptions }): SandboxedCommand;
