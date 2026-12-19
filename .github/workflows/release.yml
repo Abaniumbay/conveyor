@@ -37,6 +37,12 @@ jobs:
       # `bun run check` includes the dashboard's browser tests, as in check.yml.
       - name: Install Playwright Chromium
         run: bunx playwright install --with-deps chromium
+      # The quality tests measure with the pinned lizard, as in check.yml.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install pinned lizard
+        run: pip install -r quality/requirements.txt
       - name: Tag, package.json and CHANGELOG.md agree
         run: bun run scripts/release.ts check "$GITHUB_REF_NAME" --notes release-notes.md
       - run: bun run check
