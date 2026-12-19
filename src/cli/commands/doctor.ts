@@ -12,6 +12,7 @@ import { publicRepositoryTrustPolicy } from "../../source/trust";
 import { CALL_SOURCES } from "../../source/calls";
 import type { GitHubCallReport } from "../../app/control-sources";
 import { EXIT } from "../args";
+import type { ImageSettings } from "../../config/image-settings";
 import { isHarnessRunner, type McpServers, type RunnerConfig } from "../../config/schema";
 import type { HarnessPlugin } from "../../core/plugins";
 import { resolveMcpServers, stageAgents, type ResolvedMcpServer } from "../../config/mcp-servers";
@@ -25,6 +26,7 @@ import { inspectSandboxedScriptSteps } from "./config";
 import { control, serviceRunning } from "../control-client";
 import { autoUpgradeSummary } from "./service";
 import { filesystemPressure, filesystemPressureDetail, type FilesystemMeasure, type FilesystemPressure } from "../filesystem-pressure";
+import { hostPlatform, prepareImage } from "../../isolation/image-preparation";
 import { doctorItemSource, PLUGINS, type DoctorItemSource, type DoctorTransport } from "../plugins";
 
 export interface DoctorCheck {
@@ -323,6 +325,7 @@ export async function doctorReport(
       checks.push(missing ?? { name: `script interpreter ${command}`, status: "ok", detail: find(command)! });
     }
     checks.push(...scriptSetupChecks(config, home));
+    checks.push(...await containerChecks(config));
     for (const [id, repository] of Object.entries(config.repositories)) {
       const probe = await execute(["git", "-C", repository.folder, "rev-parse", "--is-inside-work-tree"]);
       checks.push(probe.code === 0
@@ -360,6 +363,65 @@ function scriptSetupChecks(config: ConveyorConfig, home: string): DoctorCheck[] 
     detail: error.reason,
     fix: "move the file into the configuration folder, grant a different path, or set `sandbox: false` on the step",
   }));
+}
+
+/** Every distinct image setting configured at the root, a repository, a native stage or a script step, by reference. */
+function configuredImages(config: ConveyorConfig): Map<string, ImageSettings> {
+  const images = new Map<string, ImageSettings>();
+  const add = (image: ImageSettings | undefined) => {
+    if (image && !images.has(image.reference)) images.set(image.reference, { ...image, pull: image.pull ?? "missing" });
+  };
+  add(config.settings.image);
+  for (const repository of Object.values(config.repositories)) add(repository.settings?.image);
+  for (const pipeline of Object.values(config.pipelines ?? {})) {
+    for (const stage of pipeline.stages) add((stage as { settings?: { image?: ImageSettings } }).settings?.image);
+  }
+  for (const plan of config.plans) {
+    for (const stage of plan.stages) {
+      for (const action of stage.actions) {
+        if (action.task === "script.run") add((action.with as { settings?: { image?: ImageSettings } }).settings?.image);
+      }
+    }
+  }
+  return images;
+}
+
+/** The container runtime and each configured image; nothing unless a root containerRuntime or some image is configured. */
+async function containerChecks(config: ConveyorConfig): Promise<DoctorCheck[]> {
+  const runtime = config.settings.containerRuntime;
+  const images = configuredImages(config);
+  if (!runtime && images.size === 0) return [];
+  const checks: DoctorCheck[] = [];
+  if (runtime) checks.push(await containerRuntimeCheck(runtime.engine));
+  for (const image of images.values()) {
+    const name = `container image ${image.reference}`;
+    if (!runtime) continue;
+    try {
+      await prepareImage({ engine: runtime.engine, ...image });
+      checks.push({ name, status: "ok", detail: `${image.reference} is available for ${hostPlatform()}` });
+    } catch (error) {
+      checks.push({ name, status: "fail", detail: error instanceof Error ? error.message : String(error), fix: "check the image reference and its platform, or set another settings.image" });
+    }
+  }
+  return checks;
+}
+
+async function containerRuntimeCheck(engine: "docker" | "podman"): Promise<DoctorCheck> {
+  const name = "container runtime";
+  const executable = Bun.which(engine, { PATH: process.env.PATH ?? "" });
+  if (executable === null) {
+    return { name, status: "fail", detail: `${engine} is not installed or not found on PATH`, fix: `install ${engine} and make it available on PATH` };
+  }
+  const format = engine === "docker" ? "{{.SecurityOptions}}" : "{{.Host.Security.Rootless}}";
+  const child = Bun.spawn([executable, "info", "--format", format], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  if (code !== 0) {
+    return { name, status: "fail", detail: `${engine} info failed: ${stderr.trim() || `exit ${code}`}`, fix: `start ${engine} and set it up in rootless mode, so containers do not run as root` };
+  }
+  const rootless = engine === "docker" ? stdout.includes("name=rootless") : stdout.trim() === "true";
+  return rootless
+    ? { name, status: "ok", detail: `${engine} runs rootless` }
+    : { name, status: "fail", detail: `${engine} is not running rootless`, fix: engine === "docker" ? "set up rootless mode for docker (https://docs.docker.com/engine/security/rootless/)" : "run podman as a non-root user so it is rootless" };
 }
 
 /** Backwards-compatible checks-only API for callers that do not need structured capacity data. */
