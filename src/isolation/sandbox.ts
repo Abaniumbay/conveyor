@@ -48,6 +48,8 @@ export interface AgentFilesystemOptions {
   artifacts: string;
   home: string;
   scratch: string;
+  /** Plan only to validate: the workspace and the private directories need not exist yet. */
+  unprepared?: boolean;
   /** Whether Git's worktree metadata and shared object paths need local write access. */
   writableGit?: boolean;
   writable?: readonly string[];
@@ -96,10 +98,11 @@ export interface AgentFilesystemPlan {
  * blacklist with inevitable holes.
  */
 export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFilesystemPlan {
-  const workspace = requireDirectory(options.workspace, "workspace");
-  const artifacts = requireDirectory(options.artifacts, "artifacts directory");
-  const home = requireDirectory(options.home, "private home");
-  const scratch = requireDirectory(options.scratch, "scratch directory");
+  const directory = (value: string, description: string) => (options.unprepared ? resolveFilesystemPath(value) : requireDirectory(value, description));
+  const workspace = directory(options.workspace, "workspace");
+  const artifacts = directory(options.artifacts, "artifacts directory");
+  const home = directory(options.home, "private home");
+  const scratch = directory(options.scratch, "scratch directory");
   const executable = resolveCommand(options.command, options.env);
   if (!executable) throw new Error(`cannot confine a command that is not installed: ${options.command} (searched PATH: ${options.env.PATH ?? "unset"})`);
 

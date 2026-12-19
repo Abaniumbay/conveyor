@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 
 import { resolveFilesystemPath } from "../../src/core/paths";
+import { scriptRunVariables } from "../../src/config/run-environment";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext, TaskContext } from "../../src/tasks/context";
 import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
+import { checkSandboxedScriptSetup, startSandboxedScript } from "../../src/tasks/script-sandbox";
 import { load, type Levels } from "../config/run-access-fixture";
 import { bwrapUnavailableReason } from "../support/bwrap";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
@@ -491,5 +493,232 @@ describeSetup("script.run sandbox setup failures", () => {
       expect([label, (error as Error).message]).toEqual([label, expect.stringMatching(message)]);
       expect([label, existsSync(ran)]).toEqual([label, false]);
     }
+  });
+});
+
+describeSetup("sandboxed script setup check", () => {
+  type Step = { writableRoots?: string[]; toolchainPaths?: string[]; environment?: Record<string, string | null> };
+  interface Case { script: string; interpreter?: string[]; readableFiles?: string[]; step?: Step; workspace?: string | null; skip?: boolean }
+  const options = (w: World, c: Case) => ({
+    config: w.config, repositoryId: "repo", repositoryFolder: w.repository, workspace: c.workspace === undefined ? w.workspace : c.workspace, stageId: "implementation",
+    script: c.script, interpreter: c.interpreter ?? [process.execPath], readableFiles: c.readableFiles, step: c.step,
+  });
+  const check = async (w: World, c: Case) => checkSandboxedScriptSetup({ ...options(w, c), ...(c.skip ? { skipWorkingFolderChecks: true } : {}) });
+  const launch = async (w: World, c: Case): Promise<Error | undefined> => {
+    const env = scriptRunVariables(w.config, { runId: "run", repositoryId: "repo", itemId: "i1", stageId: "implementation", step: c.step?.environment });
+    const started = await startSandboxedScript({ ...options(w, c), instanceKey: "k", env }).then(
+      async (script) => { await script.close(); return undefined; },
+      (error: unknown) => error as Error,
+    );
+    return started;
+  };
+  const file = async (target: string, content = "x") => { await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, content); return target; };
+  const valid = (w: World) => w.script("ok.ts", `done("ok");`);
+  const LOCATION = /would expose the protected service location/;
+
+  test("AC-1.1: a script in the logs directory fails", async () => {
+    const w = await world();
+    const script = await file(path.join(w.config.settings.logs, "job.ts"));
+    const failure = await check(w, { script });
+    expect(failure?.message).toMatch(/script file .*job\.ts.* would expose the protected service location/);
+  });
+
+  test("AC-1.2: a script in the configuration folder is no failure", async () => {
+    const w = await world();
+    const script = await file(path.join(w.config.root, "job.ts"));
+    expect(await check(w, { script })).toBeUndefined();
+  });
+
+  test("AC-1.3: a symlink into the logs directory fails", async () => {
+    const w = await world();
+    const real = await file(path.join(w.config.settings.logs, "real.ts"));
+    const link = path.join(w.base, "scripts", "link.ts");
+    await symlink(real, link);
+    const failure = await check(w, { script: link });
+    expect(failure?.message).toContain("would expose the protected service location");
+    expect(failure?.message).toContain(resolveFilesystemPath(w.config.settings.logs));
+  });
+
+  test("AC-2.1: a readable file in the logs directory fails", async () => {
+    const w = await world();
+    const notes = await file(path.join(w.config.settings.logs, "notes.txt"));
+    const failure = await check(w, { script: await valid(w), readableFiles: [notes] });
+    expect(failure?.message).toMatch(/script declared file .*notes\.txt.* would expose the protected service location/);
+  });
+
+  test("AC-2.2: a relative readable file resolves against the working folder", async () => {
+    const w = await world();
+    await file(path.join(w.config.settings.logs, "rel.txt"));
+    const failure = await check(w, { script: await valid(w), readableFiles: ["../state/logs/rel.txt"] });
+    // The plan names the grant by its resolved path, relative text already resolved against the working folder.
+    expect(failure?.message).toContain(path.join(w.config.settings.logs, "rel.txt"));
+    expect(failure?.message).toContain("would expose the protected service location");
+  });
+
+  test("AC-3.1: a step writable root in the database directory fails", async () => {
+    const w = await world();
+    const database = path.dirname(w.config.settings.database);
+    await mkdir(database, { recursive: true });
+    const failure = await check(w, { script: await valid(w), step: { writableRoots: [database] } });
+    expect(failure?.message).toMatch(/script writable root .* would expose the protected service location/);
+  });
+
+  test("AC-3.2: a root-level writable root fails too", async () => {
+    const w = await world((base) => ({ root: { writableRoots: [`${base}/state/logs`] } }));
+    await mkdir(w.config.settings.logs, { recursive: true });
+    const failure = await check(w, { script: await valid(w) });
+    expect(failure?.message).toMatch(/script writable root .* would expose the protected service location/);
+  });
+
+  test("AC-4.1: a toolchain path in the logs directory fails", async () => {
+    const w = await world();
+    await mkdir(w.config.settings.logs, { recursive: true });
+    const failure = await check(w, { script: await valid(w), step: { toolchainPaths: [w.config.settings.logs] } });
+    expect(failure?.message).toMatch(/script toolchain path .* would expose the protected service location/);
+  });
+
+  test("AC-5.1: an interpreter name not on PATH fails", async () => {
+    const w = await world();
+    const failure = await check(w, { script: await valid(w), interpreter: ["no-such-interpreter"] });
+    expect(failure?.message).toMatch(/cannot confine a command that is not installed: no-such-interpreter \(searched PATH:/);
+  });
+
+  test("AC-5.2: a missing or non-executable absolute interpreter fails", async () => {
+    const w = await world();
+    const script = await valid(w);
+    const missing = path.join(w.base, "missing-bin", "interp");
+    const plain = await file(path.join(w.base, "bin", "plain"));
+    await chmod(plain, 0o644);
+    for (const interpreter of [missing, plain]) {
+      const failure = await check(w, { script, interpreter: [interpreter] });
+      expect(failure?.message).toMatch(/not installed/);
+      expect(failure?.message).toContain(interpreter);
+    }
+  });
+
+  test("AC-6.1: the check's message equals the launch's for every failing configuration", async () => {
+    const rows: Array<[string, (w: World) => Promise<Case>]> = [
+      ["script in logs", async (w) => ({ script: await file(path.join(w.config.settings.logs, "job.ts")) })],
+      ["script symlink into logs", async (w) => {
+        const real = await file(path.join(w.config.settings.logs, "real.ts"));
+        const link = path.join(w.base, "scripts", "link.ts");
+        await symlink(real, link);
+        return { script: link };
+      }],
+      ["readable file in logs", async (w) => ({ script: await valid(w), readableFiles: [await file(path.join(w.config.settings.logs, "notes.txt"))] })],
+      ["writable root in database dir", async (w) => {
+        await mkdir(path.dirname(w.config.settings.database), { recursive: true });
+        return { script: await valid(w), step: { writableRoots: [path.dirname(w.config.settings.database)] } };
+      }],
+      ["toolchain in logs", async (w) => {
+        await mkdir(w.config.settings.logs, { recursive: true });
+        return { script: await valid(w), step: { toolchainPaths: [w.config.settings.logs] } };
+      }],
+      ["missing interpreter name", async (w) => ({ script: await valid(w), interpreter: ["no-such-interpreter"] })],
+      ["missing absolute interpreter", async (w) => ({ script: await valid(w), interpreter: [path.join(w.base, "missing-bin", "interp")] })],
+    ];
+    for (const [label, build] of rows) {
+      const w = await world();
+      const c = await build(w);
+      const failure = await check(w, c);
+      const error = await launch(w, c);
+      expect([label, failure === undefined, error === undefined]).toEqual([label, false, false]);
+      expect([label, failure!.message]).toEqual([label, error!.message]);
+      expect(failure!.message).not.toBe("");
+    }
+  });
+
+  test("AC-6.2: parity with the working folder under a protected ancestor", async () => {
+    const w = await world();
+    const workspace = path.join(w.config.settings.workspaces, "item-1");
+    await mkdir(workspace, { recursive: true });
+    const secret = await file(path.join(w.config.settings.artifacts, "secret.txt"));
+    const c = { script: await valid(w), readableFiles: [secret], workspace };
+    const failure = await check(w, c);
+    const error = await launch(w, c);
+    expect(failure?.message).toMatch(/script declared file .*secret\.txt.* would expose the protected service location/);
+    expect(failure?.message).toBe(error?.message);
+  });
+
+  test("AC-6.3: with two faults the first failure is the same", async () => {
+    const w = await world();
+    const c = { script: await file(path.join(w.config.settings.logs, "job.ts")), interpreter: ["no-such-interpreter"] };
+    const failure = await check(w, c);
+    const error = await launch(w, c);
+    expect(failure).toBeDefined();
+    expect(failure!.message).toBe(error!.message);
+  });
+
+  test("AC-6.4: Bubblewrap missing from the script's own PATH fails like the launch", async () => {
+    const w = await world();
+    const empty = await directory(w, "no-bwrap");
+    const c = { script: await valid(w), step: { environment: { PATH: empty } } };
+    const failure = await check(w, c);
+    const error = await launch(w, c);
+    expect(failure?.message).toMatch(/requires bubblewrap on PATH/);
+    expect(failure!.message).toBe(error!.message);
+  });
+
+  const validCase = async (w: World, extra: Partial<Case> = {}): Promise<Case> => ({
+    script: await valid(w),
+    readableFiles: [await file(path.join(await directory(w, "files"), "data.txt"))],
+    step: { writableRoots: [await directory(w, "w")], toolchainPaths: [await directory(w, "t")] },
+    ...extra,
+  });
+  const listing = (root: string): string[] =>
+    !existsSync(root) ? [] : readdirSync(root, { recursive: true, withFileTypes: true }).map((entry) => `${entry.parentPath ?? root}/${entry.name}:${entry.isDirectory() ? "d" : statSync(path.join(entry.parentPath ?? root, entry.name)).size}`).sort();
+
+  test("AC-7.1: a valid step has no failure and creates no artifacts directory", async () => {
+    const w = await world();
+    expect(await check(w, await validCase(w))).toBeUndefined();
+    expect(existsSync(w.config.settings.artifacts)).toBe(false);
+  });
+
+  test("AC-7.2: nothing under an existing artifacts directory changes", async () => {
+    const w = await world();
+    await file(path.join(w.config.settings.artifacts, "keep.txt"));
+    const before = listing(w.config.settings.artifacts);
+    const c = await validCase(w);
+    expect(await check(w, c)).toBeUndefined();
+    expect(await check(w, c)).toBeUndefined();
+    expect(listing(w.config.settings.artifacts)).toEqual(before);
+  });
+
+  test("AC-8.1: a missing working folder is no failure when its checks are skipped", async () => {
+    const w = await world();
+    expect(await check(w, await validCase(w, { workspace: path.join(w.base, "not-yet", "workspace"), skip: true }))).toBeUndefined();
+  });
+
+  test("AC-8.2: the same missing working folder fails without the skip, as the launch does", async () => {
+    const w = await world();
+    const c = await validCase(w, { workspace: path.join(w.base, "not-yet", "workspace") });
+    const failure = await check(w, c);
+    expect(failure?.message).toMatch(/script working folder does not exist: .*workspace/);
+    expect(failure?.message).toBe((await launch(w, c))?.message);
+  });
+
+  test("AC-8.3: without a workspace the repository folder resolves relative paths", async () => {
+    const w = await world();
+    await file(path.join(w.repository, "data.json"));
+    const script = await valid(w);
+    expect(await check(w, { script, workspace: null, readableFiles: ["data.json"], skip: true })).toBeUndefined();
+    const failure = await check(w, { script, workspace: null, readableFiles: ["absent.json"], skip: true });
+    expect(failure?.message).toMatch(/declared file does not exist/);
+    expect(failure?.message).toContain("absent.json");
+  });
+
+  test("AC-8.4: skipping keeps the protected-location checks", async () => {
+    const w = await world();
+    const script = await file(path.join(w.config.settings.logs, "job.ts"));
+    expect((await check(w, { script, workspace: path.join(w.base, "not-yet", "workspace"), skip: true }))?.message).toMatch(LOCATION);
+  });
+
+  test("AC-8.5: skipping covers the working folder's overlap with the configuration folder", async () => {
+    const w = await world();
+    const c = { script: await valid(w), workspace: w.config.root };
+    expect(await check(w, { ...c, skip: true })).toBeUndefined();
+    const failure = await check(w, c);
+    expect(failure?.message).toMatch(/would expose the configuration folder/);
+    expect(failure?.message).toBe((await launch(w, c))?.message);
   });
 });
