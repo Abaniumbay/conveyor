@@ -21,6 +21,7 @@ import { agentEgressFor } from "../../isolation/agent-egress";
 import { protectedServiceLocations, resolveToolchainPaths } from "../../isolation/toolchain-paths";
 import { resolveFilesystemPath } from "../../core/paths";
 import { printJson, type Command } from "../command";
+import { hasSandboxedScriptSteps, sandboxSetupErrors } from "./config";
 import { control, serviceRunning } from "../control-client";
 import { autoUpgradeSummary } from "./service";
 import { filesystemPressure, filesystemPressureDetail, type FilesystemMeasure, type FilesystemPressure } from "../filesystem-pressure";
@@ -321,6 +322,7 @@ export async function doctorReport(
         : `install ${command}, or change the scripts' interpreter`, find);
       checks.push(missing ?? { name: `script interpreter ${command}`, status: "ok", detail: find(command)! });
     }
+    checks.push(...scriptSetupChecks(config, home));
     for (const [id, repository] of Object.entries(config.repositories)) {
       const probe = await execute(["git", "-C", repository.folder, "rev-parse", "--is-inside-work-tree"]);
       checks.push(probe.code === 0
@@ -342,6 +344,22 @@ export async function doctorReport(
     else checks.push({ name: "listen", status: "fail", detail: `${config.web.listen} is in use by another process`, fix: "stop that process or change web.listen" });
   }
   return { checks, filesystems };
+}
+
+/** One failing check per sandboxed script step that cannot be set up; one ok check when every such step can. */
+function scriptSetupChecks(config: ConveyorConfig, home: string): DoctorCheck[] {
+  const errors = sandboxSetupErrors(config, home);
+  if (errors.length === 0) {
+    return hasSandboxedScriptSteps(config)
+      ? [{ name: "script setup", status: "ok", detail: "every sandboxed script step can be set up" }]
+      : [];
+  }
+  return errors.map((error) => ({
+    name: `script setup ${error.repository}/${error.stage}/${error.step}`,
+    status: "fail" as const,
+    detail: error.reason,
+    fix: "move the file into the configuration folder, grant a different path, or set `sandbox: false` on the step",
+  }));
 }
 
 /** Backwards-compatible checks-only API for callers that do not need structured capacity data. */

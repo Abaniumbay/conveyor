@@ -1859,3 +1859,102 @@ describe("config check rejects a string sandbox", () => {
     expect(result.err).toMatch(/invalid with for script\.run[\s\S]*sandbox/);
   });
 });
+
+describeSetup("conveyor doctor sandboxed script setup", () => {
+  const BAD = "no-such-interpreter-849";
+  const runtime = {
+    execute: async (argv: string[]) => ({ code: 0, output: argv.join(" ") }),
+    findTool: (command: string) => command === "gh" ? null : `/usr/bin/${command}`,
+  };
+  const checksOf = (root: string) => doctorChecks(root, path.join(root, "config/conveyor.yaml"), async () => false, undefined, undefined, runtime);
+  const setupChecks = (checks: Awaited<ReturnType<typeof doctorChecks>>) => checks.filter((check) => check.name.startsWith("script setup"));
+  const failures = (checks: Awaited<ReturnType<typeof doctorChecks>>) => setupChecks(checks).filter((check) => check.status === "fail");
+  const withScript = (id: string, script: string, extra = "") => `{ id: ${id}, task: script.run, with: { script: ${script}, interpreter: [${INTERPRETER}], recovery: replay-safe${extra} } }`;
+  const badVerify = STAGE("verify", [ACTION("verifyScript", undefined, "", BAD)]);
+  async function logsScript(root: string): Promise<string> {
+    const logs = homeLayout(root).logs;
+    await mkdir(logs, { recursive: true });
+    const script = path.join(logs, "protected.ts");
+    await writeFile(script, "");
+    return script;
+  }
+  async function edit(file: string, change: (text: string) => string): Promise<void> {
+    await writeFile(file, change(await readFile(file, "utf8")));
+  }
+
+  test("AC-1.1 AC-2.1 AC-3.3: an uninstalled interpreter is one failing check with the setup message and the three remedies", async () => {
+    const root = await nativeHome([badVerify], { app: { folder: await temporary() } });
+    const failing = failures(await checksOf(root));
+    expect(failing).toHaveLength(1);
+    for (const part of ["app", "verify", "verifyScript"]) expect(failing[0]!.name).toContain(part);
+    expect(failing[0]!.detail).toContain(BAD);
+    expect(failing[0]!.detail).toContain("cannot confine a command that is not installed");
+    expect(failing[0]!.fix).toMatch(/move the file into the configuration folder/i);
+    expect(failing[0]!.fix).toMatch(/grant a different path/i);
+    expect(failing[0]!.fix).toContain("`sandbox: false`");
+    const report = await doctorReport(root, path.join(root, "config/conveyor.yaml"), async () => false, undefined, undefined, runtime);
+    expect(report.checks.filter((check) => check.status === "fail" && check.name.startsWith("script setup"))).toHaveLength(1);
+  });
+
+  test("AC-1.2 AC-1.3 AC-2.2: each failing step has its own check; the detail equals config check's reason", async () => {
+    const root = await nativeHome([STAGE("deploy", [withScript("deployScript", "PLACEHOLDER")]), STAGE("verify", [ACTION("verifyScript")])], { app: { folder: await temporary() }, web: { folder: await temporary() } });
+    const script = await logsScript(root);
+    await edit(path.join(root, "config/conveyor.yaml"), (text) => text.replace("PLACEHOLDER", script));
+    await edit(path.join(root, "config/repositories/web.yaml"), (text) => `${text}overrides: { stages: { deploy: { actions: { deployScript: { with: { script: ${path.join(root, "config/deployScript.ts")}, interpreter: [${INTERPRETER}], recovery: replay-safe, readableFiles: [./missing.txt] } } } } } }\n`);
+    const checks = await checksOf(root);
+    const failing = failures(checks);
+    const reasons = (JSON.parse((await cli("config", "check", "--json", "--home", root)).out) as { sandboxSetupErrors: Array<{ reason: string }> }).sandboxSetupErrors.map((error) => error.reason);
+    expect(failing).toHaveLength(2);
+    expect(failing.map((check) => check.detail)).toEqual(reasons);
+    expect(failing[0]!.name).toContain("app/deploy/deployScript");
+    expect(failing[0]!.detail).toContain("would expose the protected service location");
+    expect(failing[1]!.name).toContain("web/deploy/deployScript");
+    expect(failing[1]!.detail).toContain("script declared file does not exist");
+    expect(failing[1]!.fix).toBe(failing[0]!.fix);
+    expect(failing[0]!.fix).toContain("sandbox: false");
+    expect(setupChecks(checks).some((check) => check.status === "ok")).toBe(false);
+  });
+
+  test("AC-1.4 AC-3.2: host steps, skipped stages and packaged defaults add no script setup check", async () => {
+    const host = await nativeHome([STAGE("verify", [withScript("verifyScript", "PLACEHOLDER", ", sandbox: false")])], { app: { folder: await temporary() } });
+    await edit(path.join(host, "config/conveyor.yaml"), (text) => text.replace("PLACEHOLDER", "/nonexistent/x.ts"));
+    expect(setupChecks(await checksOf(host))).toEqual([]);
+    const skipped = await nativeHome([STAGE("deploy", [ACTION("deployScript", undefined, "", BAD)])], { app: { folder: await temporary(), extra: "overrides: { stages: { deploy: { skip: true } } }\n" } });
+    expect(setupChecks(await checksOf(skipped))).toEqual([]);
+    const defaults = await initialisedHome();
+    expect(failures(await checksOf(defaults))).toEqual([]);
+  });
+
+  test("AC-1.5: a repository folder that does not exist does not fail doctor", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript")])], { app: { folder: path.join(await temporary(), "absent") } });
+    const checks = await checksOf(root);
+    expect(failures(checks)).toEqual([]);
+    expect(setupChecks(checks)).toHaveLength(1);
+  });
+
+  test("AC-1.6: a configuration that fails to load adds no script setup check", async () => {
+    const root = await initialisedHome();
+    await writeFile(path.join(root, "config/conveyor.yaml"), "stages: [\n");
+    const checks = await checksOf(root);
+    expect(checks.find((check) => check.name === "configuration")?.status).toBe("fail");
+    expect(setupChecks(checks)).toEqual([]);
+  });
+
+  test("AC-3.1 AC-3.3: every step set up gives exactly one ok check, no fix, and no failing report check", async () => {
+    const root = await nativeHome([STAGE("deploy", [ACTION("deployScript")]), STAGE("verify", [ACTION("verifyScript")])], { app: { folder: await temporary() }, web: { folder: await temporary() } });
+    const checks = await checksOf(root);
+    expect(failures(checks)).toEqual([]);
+    const ok = setupChecks(checks).filter((check) => check.status === "ok");
+    expect(ok).toHaveLength(1);
+    expect(ok[0]!.fix).toBeUndefined();
+    const report = await doctorReport(root, path.join(root, "config/conveyor.yaml"), async () => false, undefined, undefined, runtime);
+    expect(report.checks.filter((check) => check.status === "fail" && check.name.startsWith("script setup"))).toHaveLength(0);
+  });
+
+  test("AC-3.2: no ok check when a step fails beside a valid one", async () => {
+    const root = await nativeHome([badVerify, STAGE("deploy", [ACTION("deployScript")])], { app: { folder: await temporary() } });
+    const checks = await checksOf(root);
+    expect(failures(checks)).toHaveLength(1);
+    expect(setupChecks(checks).some((check) => check.status === "ok")).toBe(false);
+  });
+});

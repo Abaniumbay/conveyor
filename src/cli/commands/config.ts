@@ -114,7 +114,7 @@ export interface SandboxSetupError {
  * The sandboxed steps whose setup the launch would reject. No item or workspace exists at check time, so the
  * repository folder stands in for the working folder and the working-folder checks are skipped.
  */
-function sandboxSetupErrors(config: ConveyorConfig, home: string): SandboxSetupError[] {
+export function sandboxSetupErrors(config: ConveyorConfig, home: string): SandboxSetupError[] {
   // The packaged stages name two placeholder scripts under the materialised defaults; a repository replaces them, so they are not checked.
   const packagedRoot = path.join(home, "state/builtin", builtinDigest(), "stages");
   const packaged = new Map(["deploy", "verify"].map((name) => [`${name}/${name}Script`, resolveFilesystemPath(path.join(packagedRoot, `${name}.ts`))]));
@@ -138,6 +138,11 @@ function sandboxSetupErrors(config: ConveyorConfig, home: string): SandboxSetupE
       });
       return failure ? [{ repository, stage, step: action.id, reason: redactSecrets(failure.message, secrets) }] : [];
     });
+}
+
+/** Whether the configuration has any effective sandboxed native `script.run` step. */
+export function hasSandboxedScriptSteps(config: ConveyorConfig): boolean {
+  return effectiveScriptActions(config).some(({ action }) => action.with.sandbox !== false);
 }
 
 function scriptStepLines(steps: ScriptStepReport[], repositoryId: string): string[] {
