@@ -10,6 +10,8 @@ export interface ChangedLineCoverageOptions {
   base: string;
   lcov: string;
   baselineLcov?: string;
+  /** Minimum percentage of changed executable lines that must be covered; defaults to 80. */
+  threshold?: number;
 }
 
 export interface UncoveredChangedLine {
@@ -190,7 +192,7 @@ export async function checkChangedCoverage(options: ChangedLineCoverageOptions):
     uncovered.push(changed);
   }
 
-  const changedLinePassed = total === 0 || (covered / total) * 100 >= THRESHOLD;
+  const changedLinePassed = total === 0 || (covered / total) * 100 >= (options.threshold ?? THRESHOLD);
   let baseline: BaselineCoverageComparison | null = null;
   let currentUncovered: UncoveredChangedLine[] = [];
   if (options.baselineLcov !== undefined) {
