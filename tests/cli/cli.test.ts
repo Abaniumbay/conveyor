@@ -590,7 +590,7 @@ ${extra}`);
       const json = await cli("config", "check", "--json", "--home", home);
       expect(json.code).toBe(EXIT.ok);
       const report = JSON.parse(json.out) as Record<string, unknown>;
-      expect(Object.keys(report).sort()).toEqual(["hash", "mode", "plans", "sandboxSetupErrors", "scriptSteps", "valid", "warnings"]);
+      expect(Object.keys(report).sort()).toEqual(["hash", "imageWarnings", "images", "mode", "plans", "sandboxSetupErrors", "scriptSteps", "valid", "warnings"]);
       expect(report.valid).toBe(true);
     });
   });
@@ -1969,5 +1969,159 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
     const checks = await checksOf(root);
     expect(failures(checks)).toHaveLength(1);
     expect(setupChecks(checks).some((check) => check.status === "ok")).toBe(false);
+  });
+});
+
+describeSetup("config check step images", () => {
+  const SHA = "a".repeat(64);
+  const img = (reference: string) => `, settings: { image: { reference: "${reference}" } }`;
+  const both = async (root: string) => ({ text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) });
+  const reportOf = (result: { out: string }) => JSON.parse(result.out) as { valid: boolean; images: Array<Record<string, string>>; imageWarnings: string[]; warnings: string[] };
+  const imageLines = (out: string) => out.split("\n").filter((line) => line.startsWith("  Stage ") && line.includes(": image "));
+  const warningLines = (out: string) => out.split("\n").filter((line) => line.startsWith("Warning: repository "));
+  const addRoot = async (root: string, text: string) => {
+    const file = path.join(root, "config/conveyor.yaml");
+    await writeFile(file, (await readFile(file, "utf8")).replace("settings:\n  runners: 1", `settings:\n  runners: 1\n  image: { reference: ${text} }`));
+  };
+  const section = (out: string, repository: string) => out.split(/\n(?=Repository )/).find((part) => part.startsWith(`Repository ${repository}\n`)) ?? "";
+  const stageWith = (id: string, actions: string[], settings: string) => STAGE(id, actions).replace(`{ id: ${id}, concurrency: 1,`, `{ id: ${id}, concurrency: 1, settings: { image: { reference: ${settings} } },`);
+
+  test("AC-1.1 AC-6.1: a pinned step image is listed under its repository and raises no warning", async () => {
+    const pinned = `node:22@sha256:${SHA}`;
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, img(pinned)), ACTION("quiet", undefined, img(`node@sha256:${SHA}`))])], { app: {} });
+    const { text, json } = await both(root);
+    expect(text.code).toBe(EXIT.ok);
+    expect(imageLines(text.out)).toEqual([`  Stage verify, step verifyScript: image ${pinned}`, `  Stage verify, step quiet: image node@sha256:${SHA}`]);
+    expect(text.out.split("Repository app")[1]).toContain(`step verifyScript: image ${pinned}`);
+    expect(warningLines(text.out)).toEqual([]);
+    expect(json.code).toBe(EXIT.ok);
+    expect(reportOf(json).images.map((entry) => entry.image)).toEqual([pinned, `node@sha256:${SHA}`]);
+    expect(reportOf(json).imageWarnings).toEqual([]);
+  });
+
+  test("AC-1.2 AC-2.1: the most specific image wins per repository, in plan order, with exactly four keys", async () => {
+    const root = await nativeHome(
+      [stageWith("build", [ACTION("stepWithImage", undefined, img("step:1")), ACTION("otherStep")], "stage:1"), STAGE("deploy", [ACTION("deployScript")])],
+      { app: {}, web: "settings: { image: { reference: repo:1 } }\n" },
+      ["stepWithImage", "otherStep", "deployScript"],
+    );
+    await addRoot(root, "root:1");
+    const { text, json } = await both(root);
+    const expected = (repository: string, deploy: string) => [
+      { repository, stage: "build", step: "stepWithImage", image: "step:1" },
+      { repository, stage: "build", step: "otherStep", image: "stage:1" },
+      { repository, stage: "deploy", step: "deployScript", image: deploy },
+    ];
+    expect(text.code).toBe(EXIT.ok);
+    expect(imageLines(text.out)).toHaveLength(6);
+    expect(reportOf(json).images).toEqual([...expected("app", "root:1"), ...expected("web", "repo:1")]);
+    for (const entry of reportOf(json).images) expect(Object.keys(entry).sort()).toEqual(["image", "repository", "stage", "step"]);
+  });
+
+  test("AC-1.3: a stage skipped for one repository lists its steps only for the others", async () => {
+    const root = await nativeHome([STAGE("deploy", [ACTION("deployScript")]), STAGE("verify", [ACTION("verifyScript")])], {
+      app: "overrides: { stages: { deploy: { skip: true } } }\n",
+      web: {},
+    });
+    await addRoot(root, "root:1");
+    const { json } = await both(root);
+    expect(reportOf(json).images.map((entry) => `${entry.repository}/${entry.stage}/${entry.step}`)).toEqual(["app/verify/verifyScript", "web/deploy/deployScript", "web/verify/verifyScript"]);
+    const { text } = await both(root);
+    expect(text.code).toBe(EXIT.ok);
+    expect(section(text.out, "app")).toContain("Stage verify, step verifyScript: image root:1");
+    expect(section(text.out, "app")).not.toContain("Stage deploy, step deployScript: image");
+    expect(section(text.out, "web")).toContain("Stage deploy, step deployScript: image root:1");
+    expect(section(text.out, "web")).toContain("Stage verify, step verifyScript: image root:1");
+  });
+
+  test("AC-1.3: a legacy pipelines configuration lists no image even with a root image", async () => {
+    const copy = path.join(await temporary(), "legacy");
+    await cp(LEGACY, copy, { recursive: true });
+    const file = path.join(copy, "00-core.yaml");
+    await writeFile(file, (await readFile(file, "utf8")).replace("settings:\n", "settings:\n  image: { reference: root:1 }\n"));
+    const home = await temporary();
+    const text = await cli("config", "check", "--config", copy, "--home", home);
+    const json = await cli("config", "check", "--json", "--config", copy, "--home", home);
+    expect(text.code).toBe(EXIT.ok);
+    expect(text.out).not.toContain(": image ");
+    expect(json.code).toBe(EXIT.ok);
+    const report = reportOf(json);
+    expect(report.images).toEqual([]);
+    expect(report.imageWarnings).toEqual([]);
+  });
+
+  test("AC-2.2 AC-3.1: without any image the lists are empty and the existing keys keep their shape", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript"), ACTION("deployScript")])], { app: {} });
+    const { text, json } = await both(root);
+    expect(text.code).toBe(EXIT.ok);
+    expect(text.out).not.toContain(": image ");
+    expect(json.code).toBe(EXIT.ok);
+    const report = reportOf(json);
+    expect(report.images).toEqual([]);
+    expect(report.imageWarnings).toEqual([]);
+    expect(Object.keys(report).sort()).toEqual(["hash", "imageWarnings", "images", "mode", "plans", "sandboxSetupErrors", "scriptSteps", "valid", "warnings"]);
+  });
+
+  test("AC-3.1: only the step that has an image is listed in a mixed fixture", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript"), ACTION("deployScript", undefined, img("only:1"))])], { app: {} });
+    expect(reportOf((await both(root)).json).images).toEqual([{ repository: "app", stage: "verify", step: "deployScript", image: "only:1" }]);
+  });
+
+  test("AC-3.2: a sandbox: false step and a non-script task are never listed", async () => {
+    const root = await nativeHome([STAGE("build", [ACTION("only", false), ACTION("quiet"), "{ id: write, task: item.criteriaDefined }"])], { app: {} });
+    await addRoot(root, "root:1");
+    const { text, json } = await both(root);
+    expect(imageLines(text.out)).toEqual(["  Stage build, step quiet: image root:1"]);
+    expect(reportOf(json).images).toEqual([{ repository: "app", stage: "build", step: "quiet", image: "root:1" }]);
+    expect(reportOf(json).imageWarnings.join("\n")).not.toContain("only");
+    expect((JSON.parse(json.out) as { scriptSteps: Array<{ step: string }> }).scriptSteps.map((step) => step.step)).toEqual(["only"]);
+  });
+
+  test("AC-4.1 AC-5.1: a tag-only image warns in text and json and the configuration stays valid with exit 0", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, img("node:22"))])], { app: {} });
+    const { text, json } = await both(root);
+    const message = "repository app, stage verify, step verifyScript: image node:22 has no digest, so the tag can change; pin it with @sha256:<digest>";
+    expect(text.code).toBe(EXIT.ok);
+    expect(text.out.startsWith("Configuration is valid")).toBe(true);
+    expect(warningLines(text.out)).toEqual([`Warning: ${message}`]);
+    expect(json.code).toBe(EXIT.ok);
+    const report = reportOf(json);
+    expect(report.valid).toBe(true);
+    expect(report.imageWarnings).toEqual([message]);
+    expect(report.warnings).toEqual([]);
+    expect(report.images).toHaveLength(1);
+  });
+
+  test("AC-4.2: every digest-less form warns once per repository and step; a registry port is not a digest", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript"), ACTION("deployScript", undefined, img("registry.example.com:5000/team/app")), ACTION("quiet", undefined, img("app:1.0"))])], { app: {}, web: {} });
+    await addRoot(root, "node");
+    const warnings = reportOf((await both(root)).json).imageWarnings;
+    expect(warnings).toHaveLength(6);
+    expect(warnings.filter((warning) => warning.startsWith("repository app") && warning.includes("step verifyScript: image node "))).toHaveLength(1);
+    expect(warnings.filter((warning) => warning.startsWith("repository web") && warning.includes("step verifyScript: image node "))).toHaveLength(1);
+    expect(warnings.filter((warning) => warning.includes("image registry.example.com:5000/team/app "))).toHaveLength(2);
+  });
+
+  test("AC-4.3 AC-6.2: an inherited mutable image warns for its step only, not for the pinned one", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript"), ACTION("deployScript", undefined, img(`node:22@sha256:${SHA}`))])], { app: {} });
+    await addRoot(root, "\"node:22\"");
+    const { text, json } = await both(root);
+    expect(warningLines(text.out)).toHaveLength(1);
+    expect(warningLines(text.out)[0]).toContain("step verifyScript: image node:22 ");
+    expect(reportOf(json).images).toHaveLength(2);
+    expect(reportOf(json).imageWarnings).toHaveLength(1);
+    expect(reportOf(json).imageWarnings.join("")).not.toContain("deployScript");
+  });
+
+  test("AC-5.2: a mutable-tag warning does not hide a sandbox setup error: exit 3 and the image lists stay", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, img("node:22")), ACTION("quiet", undefined, "", "no-such-interpreter-848")])], { app: { folder: await temporary() } });
+    const { text, json } = await both(root);
+    expect(text.code).toBe(EXIT.config);
+    expect(json.code).toBe(EXIT.config);
+    const report = reportOf(json) as ReturnType<typeof reportOf> & { sandboxSetupErrors: Array<{ step: string }> };
+    expect(report.valid).toBe(false);
+    expect(report.sandboxSetupErrors.map((error) => error.step)).toEqual(["quiet"]);
+    expect(report.images.map((entry) => entry.step)).toEqual(["verifyScript"]);
+    expect(report.imageWarnings).toHaveLength(1);
   });
 });

@@ -61,3 +61,17 @@ describe("docs/configuration.md upgrading note", () => {
     expect(paragraph).toContain("conveyor config migrate --preserve-script-host --to <dir>");
   });
 });
+
+describe("docs/configuration.md step images", () => {
+  test("AC-7.1: the config check paragraph documents images, imageWarnings and digests", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const start = text.indexOf("conveyor config check` lists each effective native");
+    const paragraph = text.slice(start, text.indexOf("**Upgrading.**", start));
+    expect(paragraph).toContain("`images`");
+    for (const key of ["repository", "stage", "step", "image"]) expect(paragraph).toContain(`\`${key}\``);
+    expect(paragraph).toContain("`imageWarnings`");
+    expect(paragraph).toMatch(/does not change validity or the exit code/);
+    expect(paragraph).toMatch(/Steps without an image and `sandbox: false` steps\s+are not listed/);
+    expect(paragraph).toContain("@sha256:");
+  });
+});
