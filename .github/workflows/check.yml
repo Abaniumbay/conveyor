@@ -36,6 +36,11 @@ jobs:
       - uses: ./.github/actions/setup-bubblewrap
       - name: Install Playwright Chromium
         run: bunx playwright install --with-deps chromium
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install pinned lizard
+        run: pip install -r quality/requirements.txt
       - name: Check release-note fragments
         run: bun run changelog > /dev/null
       - name: Check removed public names are marked breaking
