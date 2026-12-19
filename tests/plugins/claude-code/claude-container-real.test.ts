@@ -77,7 +77,7 @@ for (const engine of REAL_ENGINES) {
       const addressListener = hostAddress ? Bun.listen({ hostname: hostAddress, port: 0, socket: { data() {}, open() {}, close() {} } }) : undefined;
       cleanups.push(() => addressListener?.stop(true));
       const w = await runIn(engine, `body='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"docs_search"}}'
-printf 'POST /internal/mcp HTTP/1.0\\r\\nContent-Type: application/json\\r\\nContent-Length: %s\\r\\n\\r\\n%s' "\${#body}" "$body" | nc 127.0.0.1 4310 > /workspace/mcp-answer
+printf 'POST /internal/mcp HTTP/1.0\\r\\nHost: 127.0.0.1:4310\\r\\nContent-Type: application/json\\r\\nContent-Length: %s\\r\\n\\r\\n%s' "\${#body}" "$body" | nc 127.0.0.1 4310 > /workspace/mcp-answer
 reach() { nc -w 2 "$1" "$2" < /dev/null > /dev/null 2>&1; echo $?; }
 { reach 127.0.0.1 4999; reach 127.0.0.1 ${hostLoopback.port}; ${hostAddress ? `reach ${hostAddress} ${addressListener!.port}` : "echo skipped"}; } > /workspace/others`, { mcp: true });
       expect(w.calls.join("")).toContain("docs_search");
@@ -116,11 +116,9 @@ connect 3128 api.example.com "" > /workspace/data-api`, {
       const certificate = await throwawayCertificate();
       const upstream = await startRelayUpstream(certificate);
       cleanups.push(() => upstream.close());
-      const w = await runIn(engine, `post() { printf 'POST /v1/messages HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n%sContent-Length: 2\\r\\n\\r\\n{}' "$1" | nc 127.0.0.1 3140 | head -1; }
-post "Authorization: Bearer $CLAUDE_CODE_OAUTH_TOKEN
-" > /workspace/good
-post "Authorization: Bearer wrong
-" > /workspace/wrong
+      const w = await runIn(engine, `post() { printf 'POST /v1/messages HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n%bContent-Length: 2\\r\\n\\r\\n{}' "$1" | nc 127.0.0.1 3140 | head -1; }
+post "Authorization: Bearer $CLAUDE_CODE_OAUTH_TOKEN\\r\\n" > /workspace/good
+post "Authorization: Bearer wrong\\r\\n" > /workspace/wrong
 post "" > /workspace/none
 scan() { found=$(grep -rl 'real-oauth-secre[t]' "$1" 2>/dev/null | wc -l); files=$(find "$1" -type f 2>/dev/null | wc -l); echo "$1 $files $found"; }
 environ=$(cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n')
@@ -129,7 +127,7 @@ environ=$(cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n')
   echo "proc $(printf %s "$environ" | wc -c) $(printf %s "$environ" | grep -c 'real-oauth-secre[t]')"
   echo "env $(env | wc -l) $(env | grep -c 'real-oauth-secre[t]')"
   if [ -e "$CONFIG/.credentials.json" ]; then echo "login reachable"; else echo "login hidden"; fi
-  if [ -e "$CONFIG" ]; then echo "config reachable"; else echo "config hidden"; fi
+  echo "config files $(find "$CONFIG" -type f 2>/dev/null | wc -l)"
 } > /workspace/scan`, { relay: { upstream: `https://localhost:${upstream.port}`, ca: certificate.cert } });
       expect(upstream.requests).toHaveLength(1);
       expect(upstream.requests[0]!.headers.authorization).toBe(`Bearer ${SECRET}`);
@@ -146,7 +144,8 @@ environ=$(cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n')
       expect(Number(scanned[4]![1])).toBeGreaterThan(0);
       expect(scanned.every(([, , found]) => found === "0")).toBe(true);
       expect(lines).toContain("login hidden");
-      expect(lines).toContain("config hidden");
+      // The launch mounts an empty directory at the config path: it exists but holds no file.
+      expect(lines).toContain("config files 0");
     });
   });
 }
