@@ -10,6 +10,23 @@ const base = (engine: "docker" | "podman"): ContainerLaunchSpec => ({
   command: ["bun", "run", "/conveyor/script/job.ts"],
 });
 
+describe("dockerIdentityProblem", () => {
+  test("accepts an identity-mapped daemon, also when another option's value names the marker", () => {
+    expect(dockerIdentityProblem('["name=seccomp,profile=builtin"]')).toBeNull();
+    expect(dockerIdentityProblem("[]")).toBeNull();
+    expect(dockerIdentityProblem('["name=seccomp,profile=/etc/docker/name=rootless.json"]')).toBeNull();
+  });
+
+  test("refuses a rootless daemon and one with user-namespace remapping", () => {
+    expect(dockerIdentityProblem('["name=seccomp,profile=builtin","name=rootless"]')).toContain("rootless or with user-namespace remapping");
+    expect(dockerIdentityProblem('["name=userns"]')).toContain("rootless or with user-namespace remapping");
+  });
+
+  test("refuses output it cannot read instead of assuming the mapping", () => {
+    for (const output of ["", "null", "not json"]) expect(dockerIdentityProblem(output)).toContain("unknown");
+  });
+});
+
 describe("renderContainerArgv", () => {
   for (const engine of ["docker", "podman"] as const) {
     test(`AC-1.6: ${engine}: the specification renders to argv and a sibling's additions to the specification alone appear in it`, () => {
@@ -105,22 +122,5 @@ describe("renderContainerArgv", () => {
 
   test("removal names the container", () => {
     expect(removeContainerArgv("c1")).toEqual(["rm", "--force", "c1"]);
-  });
-});
-
-describe("dockerIdentityProblem", () => {
-  test("accepts an identity-mapped daemon, also when another option's value names the marker", () => {
-    expect(dockerIdentityProblem('["name=seccomp,profile=builtin"]')).toBeNull();
-    expect(dockerIdentityProblem("[]")).toBeNull();
-    expect(dockerIdentityProblem('["name=seccomp,profile=/etc/docker/name=rootless.json"]')).toBeNull();
-  });
-
-  test("refuses a rootless daemon and one with user-namespace remapping", () => {
-    expect(dockerIdentityProblem('["name=seccomp,profile=builtin","name=rootless"]')).toContain("rootless or with user-namespace remapping");
-    expect(dockerIdentityProblem('["name=userns"]')).toContain("rootless or with user-namespace remapping");
-  });
-
-  test("refuses output it cannot read instead of assuming the mapping", () => {
-    for (const output of ["", "null", "not json"]) expect(dockerIdentityProblem(output)).toContain("unknown");
   });
 });
