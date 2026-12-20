@@ -1149,6 +1149,7 @@ export class ConveyorStore {
           .run(issueId);
         this.#database.query("DELETE FROM runs WHERE issue_id = ?").run(issueId);
         this.#database.query("DELETE FROM push_events WHERE target = ?").run(issueId);
+        this.#workers.forgetItem(issueId);
         // A later item of the same number must not inherit this one's recorded writes.
         this.#database.query("DELETE FROM source_mutations WHERE json_extract(request_json, '$.issueId') = ?").run(issueId);
         this.#database.query("DELETE FROM issues WHERE id = ?").run(issueId);

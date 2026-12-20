@@ -1243,4 +1243,16 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX worker_leases_active_worker ON worker_leases(worker_id) WHERE ended_at IS NULL;
     `,
   },
+  {
+    version: 54,
+    sql: `
+      -- What a worker's job was, so that people see where a step runs and a worker that has a repository's code is preferred.
+      ALTER TABLE worker_leases ADD COLUMN repository_id TEXT;
+      ALTER TABLE worker_leases ADD COLUMN item_id TEXT;
+      ALTER TABLE worker_leases ADD COLUMN stage_id TEXT;
+      ALTER TABLE worker_leases ADD COLUMN step_id TEXT;
+      CREATE INDEX worker_leases_repository ON worker_leases(repository_id, worker_id);
+      CREATE INDEX worker_leases_item ON worker_leases(item_id, granted_at);
+    `,
+  },
 ];

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemTabOf, viewDataUrl } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemTabOf, runningWorkerJobs, viewDataUrl } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 
 function item(number: number, overrides: Partial<DashboardItem> = {}): DashboardItem {
@@ -243,4 +243,16 @@ describe("account and admin views", () => {
     expect(of("/reports", null)).toBeUndefined();
     expect(of("/", "loading")).toBeUndefined();
   });
+});
+
+test("names the steps of one item that run on workers now", () => {
+  const job = { stageId: "verify", stepId: "check", since: "2026-10-20T00:00:00Z" };
+  const worker = { presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true };
+  const live = model([item(1)]);
+  expect(runningWorkerJobs(live, item(1))).toEqual([]);
+  live.system = { ...live.system, workers: [
+    { ...worker, id: "a", name: "a", jobs: [{ ...job, id: "mine", repository: "repo", issueNumber: 1 }, { ...job, id: "other-item", repository: "repo", issueNumber: 2 }] },
+    { ...worker, id: "b", name: "b", jobs: [{ ...job, id: "other-repository", repository: "else", issueNumber: 1 }, { ...job, id: "also-mine", repository: "repo", issueNumber: 1 }] },
+  ] };
+  expect(runningWorkerJobs(live, item(1))).toEqual(["mine", "also-mine"]);
 });

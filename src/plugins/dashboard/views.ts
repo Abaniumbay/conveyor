@@ -19,6 +19,7 @@ import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
 import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerViewModel } from "../../web/types";
+import { slotsOf } from "../../worker/selection";
 import { collectSystemStatus } from "./system-status";
 
 const DASHBOARD_PAGE_SIZE = 20;
@@ -91,10 +92,16 @@ export class DashboardViews {
 
   #workers(): WorkerViewModel[] {
     const workers = this.#store.workers();
-    return workers.list().map((worker) => ({
-      id: worker.id, name: worker.name, presence: worker.presence, since: worker.presenceAt,
-      architecture: worker.facts?.architecture ?? null, jobs: workers.activeLeases(worker.id).length, slots: worker.facts?.slots ?? null,
-    }));
+    const machines = this.#config.workers?.machines ?? {};
+    return workers.list().map(({ id, name, presence, presenceAt, facts }) => {
+      const machine = Object.hasOwn(machines, name) ? machines[name] : undefined;
+      return {
+        id, name, presence, since: presenceAt, architecture: facts?.architecture ?? null, slots: facts && slotsOf({ facts, machine }), accepts: (machine?.repositories.length ?? 0) > 0,
+        jobs: workers.activeLeases(id).flatMap(({ id: job, grantedAt, origin }) => (origin
+          ? [{ id: job, repository: origin.repositoryId, issueNumber: this.#store.getIssue(origin.itemId)?.sourceNumber ?? null, stageId: origin.stageId, stepId: origin.stepId, since: grantedAt }]
+          : [])),
+      };
+    });
   }
 
   /** Matches the event stream revision to displayed repository facts, excluding volatile report timestamps. */
@@ -1213,6 +1220,7 @@ export class DashboardViews {
       issueId,
       now,
       transitions,
+      workerJobs: this.#store.workers().itemJobs(issueId, 20),
       findings: this.#store.findings().listVisible(issueId).map((finding) => ({
         id: finding.id,
         type: finding.type,

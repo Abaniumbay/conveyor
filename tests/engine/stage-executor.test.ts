@@ -540,6 +540,17 @@ describe("crash injection", () => {
     expect(h.notes[0]).toContain("did not finish within 10m");
   });
 
+  test("an act that waits for something that is not its fault has no deadline, however long the stage allows", async () => {
+    const h = await harness();
+    h.activate();
+    const plan = simple(h, [], { actionExtra: { wait: { timeoutMs: 600_000, pollMs: 60_000 } } });
+    h.world.actResult = () => pending("no worker is free", { unlimited: true });
+    await h.run(plan, "implementation");
+    expect(h.journal.getCursor("issue-1")!.deadlineAt).toBeNull();
+    h.advance(24 * 60 * 60_000);
+    expect((await h.run(plan, "implementation")).kind).toBe("parked");
+  });
+
   test("a pending act that completes after wake-up proceeds without repeating earlier acts", async () => {
     const h = await harness();
     h.activate();

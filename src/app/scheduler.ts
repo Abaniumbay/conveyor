@@ -30,6 +30,8 @@ export interface RunningStage {
   lightweight: boolean;
   /** Holds a runner but no repository permit: only checks remain. */
   gateOnly: boolean;
+  /** Everything it still started when it was admitted runs on workers. */
+  remote?: boolean;
 }
 
 export interface SchedulerDeps {
@@ -49,6 +51,9 @@ export interface SchedulerDeps {
   isLightweightStage: (repositoryId: string, stageId: string) => boolean;
   isSkippedStage: (repositoryId: string, stageId: string) => boolean;
   isGateOnlyExecution: (issueId: string, repositoryId: string, stageId: string) => boolean;
+  isRemoteExecution: (issueId: string, repositoryId: string, stageId: string) => boolean;
+  /** The items with a job on a worker now. */
+  itemsOnWorkers: () => ReadonlySet<string>;
   /** Whether a parked agent question belongs to this item's current execution. */
   hasResumableQuestionExecution: (issueId: string) => boolean;
   /** Only an explicit retry may schedule a parent that already has children. */
@@ -92,7 +97,7 @@ export class Scheduler {
     for (const active of occupants) {
       stageUsage[active.stageId] = (stageUsage[active.stageId] ?? 0) + 1;
       if (active.lightweight) continue;
-      processUsage += 1;
+      if (!active.remote) processUsage += 1;
       if (active.gateOnly) continue;
       repositoryUsage[active.repositoryId] = (repositoryUsage[active.repositoryId] ?? 0) + 1;
     }
@@ -236,6 +241,7 @@ export class Scheduler {
         lightweight,
         skipped: this.#deps.isSkippedStage(issue.repositoryId, state.stageId),
         gateOnly: !lightweight && this.#deps.isGateOnlyExecution(issue.id, issue.repositoryId, state.stageId),
+        remote: !lightweight && this.#deps.isRemoteExecution(issue.id, issue.repositoryId, state.stageId),
       }];
     });
   }
@@ -307,6 +313,7 @@ export class Scheduler {
   /** What holds a permit now: recorded live runs and this process's running stages. */
   occupants(): SchedulerOccupant[] {
     const occupants = new Map<string, SchedulerOccupant>();
+    const onWorkers = this.#deps.itemsOnWorkers();
     for (const run of this.#deps.store.listActiveIssueRuns()) {
       if (this.#deps.isSkippedStage(run.repository, run.stageId)) continue;
       occupants.set(run.issueId, {
@@ -315,11 +322,12 @@ export class Scheduler {
         stageId: run.stageId,
         lightweight: this.#deps.isLightweightStage(run.repository, run.stageId),
         gateOnly: this.#deps.isGateOnlyExecution(run.issueId, run.repository, run.stageId),
+        remote: onWorkers.has(run.issueId),
       });
     }
     for (const [id, active] of this.#deps.running()) {
       if (this.#deps.isSkippedStage(active.repositoryId, active.stageId)) continue;
-      occupants.set(id, { id, repositoryId: active.repositoryId, stageId: active.stageId, lightweight: active.lightweight, gateOnly: active.gateOnly });
+      occupants.set(id, { id, repositoryId: active.repositoryId, stageId: active.stageId, lightweight: active.lightweight, gateOnly: active.gateOnly, remote: active.remote === true || onWorkers.has(id) });
     }
     return [...occupants.values()];
   }

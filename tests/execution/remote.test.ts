@@ -10,6 +10,7 @@ import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import { joinCoordinator, WorkerClient } from "../../src/worker/client";
 import type { WorkerCoordinatorOptions } from "../../src/worker/coordinator";
+import type { PlacementSetting } from "../../src/config/placement";
 import { scriptSpecSchema } from "../../src/worker/job-protocol";
 import { WorkerJobs } from "../../src/worker/jobs";
 import { WorkerRepositories } from "../../src/worker/repositories";
@@ -39,7 +40,7 @@ function git(cwd: string, ...args: string[]): string {
 interface Options {
   root?: Record<string, unknown>;
   agentEgress?: Record<string, unknown>;
-  connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs">>;
+  connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines">>;
   noWorkspace?: boolean;
   noWorker?: boolean;
   /** Makes the worker's folder as deep as a long home would. */
@@ -70,7 +71,7 @@ async function world(options: Options = {}) {
     },
   });
   const connection = await workerWorld(cleanups, options.connection);
-  config.workers = { listen: "127.0.0.1:0", url: connection.url, heartbeatMs: 25, leaseMs: 60_000 };
+  config.workers = { listen: "127.0.0.1:0", url: connection.url, heartbeatMs: 25, leaseMs: 60_000, machines: {} };
   const deep = 95 - path.join(base, "worker//runs/000000000000/net/data.sock").length;
   const work = path.join(base, "worker", options.deepWorker ? "d".repeat(deep) : "");
   /** A worker process, as `conveyor worker` sets it up. */
@@ -80,7 +81,7 @@ async function world(options: Options = {}) {
       root: path.join(work, "runs"), repositories, backend: localBackend, owner: identity.workerId, user: { uid: process.getuid!() || 1000, gid: process.getgid!() || 1000 },
       leases: { hold: (lease, stop) => client.hold(lease, stop) },
     });
-    const started = connection.start(identity, { facts: { ...WORKER_FACTS, architecture: process.arch === "arm64" ? "arm64" : "x64" }, onStream: (stream) => void jobs.serve(stream) });
+    const started = connection.start(identity, { facts: { ...WORKER_FACTS, architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onStream: (stream) => void jobs.serve(stream) });
     const client: WorkerClient = started.client;
     await started.connected();
     return started;
@@ -89,7 +90,7 @@ async function world(options: Options = {}) {
   const worker = identity ? await startWorker(identity) : null;
   let coordinator = connection.coordinator;
   const execution = placedBackend(localBackend, () => coordinator);
-  const run = (body: string | { path: string }, step: { placement?: "local" | "remote"; resumed?: boolean; recovery?: string; signal?: AbortSignal; step?: Record<string, unknown>; settings?: Record<string, unknown> } = {}) => (async () => {
+  const run = (body: string | { path: string }, step: { placement?: PlacementSetting; resumed?: boolean; recovery?: string; signal?: AbortSignal; step?: Record<string, unknown>; settings?: Record<string, unknown> } = {}) => (async () => {
     const script = typeof body === "string" ? path.join(scripts, "job.sh") : body.path;
     if (typeof body === "string") await writeFile(script, `${body}\n`);
     return runTask(registry.require("script.run"), {
@@ -108,6 +109,9 @@ async function world(options: Options = {}) {
     restartCoordinator: async () => { await coordinator.close(); coordinator = connection.coordinate(); },
     /** What the worker still has of any job. */
     leftovers: async () => ({ containers: await podman.containers(), folders: [...(await listing(path.join(work, "jobs"))), ...(await listing(path.join(work, "runs")))], leases: connection.store.workers().activeLeases().length }),
+    leases: async () => connection.store.workers().itemJobs("i1", 50),
+    /** The repositories whose commits the worker keeps. */
+    cached: () => listing(path.join(work, "repositories")),
     runs: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-"))),
   };
 }
@@ -257,13 +261,36 @@ describe("stopping", () => {
     // Interrupted while the worker is away: its container may still run, so nothing else starts.
     stop.abort();
     expect(await step).toBeInstanceOf(InfrastructureError);
-    expect((await failure(w.run(body, { recovery: "reconcile", resumed: true }))).message).toContain("an earlier attempt has not ended yet on worker pi");
+    expect(await w.run(body, { recovery: "reconcile", resumed: true })).toMatchObject({ status: "pending", message: "Waiting for a worker: an earlier attempt has not ended yet on worker pi" });
     w.restore();
     await until(() => w.store.workers().activeLeases().length === 0);
     await until(() => w.presence(w.identity.workerId) === "connected");
     expect(resultOf(await w.run(body, { recovery: "reconcile", resumed: true }))).toMatchObject({ summary: "was applied", externalOperationId: "op-1" });
     expect(await starts(w)).toBe(1);
     expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("a step that prefers a worker runs here when its working folder holds a protected file", async () => {
+    const w = await world();
+    const protectedFile = path.join(w.workspace, "service.log");
+    await writeFile(protectedFile, "state");
+    w.config.settings.logs = protectedFile;
+    expect((await failure(w.run(OK))).message).toContain("its working folder holds protected files");
+    expect(resultOf(await w.run(OK, { placement: "prefer-remote" })).passed).toBe(true);
+    expect(await w.leases()).toEqual([]);
+  });
+
+  test("a step that prefers a worker never starts here while an earlier attempt may still run there", async () => {
+    const w = await world();
+    const stop = new AbortController();
+    const step = failure(w.run(waiting(w), { placement: "prefer-remote", signal: stop.signal }));
+    await started(w);
+    w.cut();
+    await until(() => w.presence(w.identity.workerId) === "lost");
+    stop.abort();
+    await step;
+    expect(await w.run(OK, { placement: "prefer-remote", resumed: true })).toMatchObject({ status: "pending", message: "Waiting for a worker: an earlier attempt has not ended yet on worker pi" });
+    expect(await starts(w)).toBe(1);
   });
 
   test("a worker that crashed removes its container and folders when it starts again", async () => {
@@ -317,12 +344,45 @@ describe("refusing", () => {
     }
   });
 
-  test("without a worker the step fails and names what is missing", async () => {
+  test("without a worker the step waits without a deadline, names what is missing and looks again when a worker comes", async () => {
     const w = await world({ noWorker: true });
-    const error = await failure(w.run(OK));
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error.message).toContain("no worker is connected");
+    expect(await w.run(OK)).toEqual({ status: "pending", message: "Waiting for a worker: no worker is connected", unlimited: true, after: 60_000, waitFor: { topics: ["workers"], kind: "default" } });
     expect(await w.runs()).toEqual([]);
+  });
+
+  test("a step that prefers a worker runs there when one is free and here when none is", async () => {
+    const w = await world({ connection: { machines: { pi: { repositories: ["repo"], publicRepositories: false, labels: ["fast"] } } } });
+    expect(resultOf(await w.run(OK, { placement: "prefer-remote" })).passed).toBe(true);
+    expect(await w.leases()).toHaveLength(1);
+    expect(resultOf(await w.run(OK, { placement: { where: "prefer-remote", labels: ["big"] } })).passed).toBe(true);
+    expect(await w.leases()).toHaveLength(1);
+    expect(await w.run(OK, { placement: { where: "remote", labels: ["big"] } })).toMatchObject({ status: "pending", message: "Waiting for a worker: no worker with the label big" });
+    expect((await w.runs()).length).toBe(2);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("a step that prefers a worker but uses a path of this host runs here", async () => {
+    const w = await world();
+    const tools = path.join(w.base, "tools");
+    await mkdir(tools);
+    expect(resultOf(await w.run(OK, { placement: "prefer-remote", settings: { toolchainPaths: [tools] } })).passed).toBe(true);
+    expect(await w.leases()).toEqual([]);
+  });
+
+  test("a repository the worker does not accept never reaches it", async () => {
+    const w = await world({ connection: { machines: { pi: { repositories: ["other"], publicRepositories: false, labels: [] } } } });
+    expect(await w.run(OK)).toMatchObject({ status: "pending", message: "Waiting for a worker: no connected worker accepts the repository repo" });
+    expect(await w.cached()).toEqual([]);
+    expect(await w.leases()).toEqual([]);
+  });
+
+  test("the step's container gets the memory and CPUs it asks for, here and on a worker, and a worker that has less is not chosen", async () => {
+    const w = await world();
+    const settings = { resources: { memory: "2GiB", cpus: 1.5 } };
+    for (const placement of ["remote", "local"] as const) expect(resultOf(await w.run(OK, { placement, settings })).passed).toBe(true);
+    const limits = (await w.runs()).map((call) => ["--memory", "--memory-swap", "--cpus"].map((flag) => call[call.indexOf(flag) + 1]));
+    expect(limits).toEqual([["2147483648b", "2147483648b", "1.5"], ["2147483648b", "2147483648b", "1.5"]]);
+    expect(await w.run(OK, { settings: { resources: { memory: "9GiB" } } })).toMatchObject({ message: "Waiting for a worker: no worker gives a job 9216 MiB of memory" });
   });
 
   test("a file that is too large takes no place on the worker", async () => {
@@ -361,7 +421,7 @@ describe("refusing", () => {
   });
 
   test("a description with a path outside the working folder, or an option for an image, is not accepted", () => {
-    const spec = { job: "a", key: "a", image: { reference: "example.com/app:1", pull: "missing" }, interpreter: [], script: { inside: "check.sh" }, files: [], environment: {}, httpsHosts: null, cache: null, graceMs: 1 };
+    const spec = { job: "a", key: "a", image: { reference: "example.com/app:1", pull: "missing" }, interpreter: [], script: { inside: "check.sh" }, files: [], environment: {}, httpsHosts: null, cache: null, resources: {}, graceMs: 1 };
     expect(scriptSpecSchema.safeParse(spec).success).toBe(true);
     expect(scriptSpecSchema.safeParse({ ...spec, script: { name: "x", bytes: 1, executable: false }, files: [{ target: "/x", bytes: 1, executable: true }] }).success).toBe(true);
     for (const change of [

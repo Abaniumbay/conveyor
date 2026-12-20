@@ -143,6 +143,11 @@ export function filteredGraph(graph: GraphViewModel, repositoryIds: readonly str
   };
 }
 
+/** The item's steps that run on workers now: its Journey is read again when one starts or ends. */
+export function runningWorkerJobs(model: DashboardModel, { repository, number }: Pick<IssueCardViewModel, "repository" | "number">): string[] {
+  return (model.system.workers ?? []).flatMap(({ jobs }) => jobs.filter((job) => job.repository === repository && job.issueNumber === number).map(({ id }) => id));
+}
+
 /** The item the address opens, among the items the browser holds. */
 export function selectedItem(selection: BoardSelection, items: readonly DashboardItem[]): DashboardItem | null {
   const issue = selection.issue;

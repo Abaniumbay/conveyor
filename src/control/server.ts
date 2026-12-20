@@ -319,7 +319,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         throw new ControlError("no worker endpoint is configured: set workers.url (and workers.listen) in the configuration and restart Conveyor", 409);
       }
       if (route === "GET /v1/workers") {
-        return json(sources.store.workers().list().map(({ publicKey: _key, revokedAt: _revoked, ...worker }) => ({ ...worker, jobs: sources.store.workers().activeLeases(worker.id).length })));
+        return json(sources.store.workers().list().map(({ publicKey: _key, revokedAt: _revoked, ...worker }) => ({ ...worker, jobs: sources.store.workers().activeLeases(worker.id).map(({ origin, grantedAt }) => ({ ...origin, since: grantedAt })) })));
       }
       if (route === "POST /v1/workers") {
         const { name, tokenHash, ttlMs } = await body(request);

@@ -192,7 +192,10 @@ export const serve: Command = {
     };
     if (config.workers) {
       const { listen, ...endpoint } = config.workers;
-      workers = new WorkerCoordinator({ workers: control.store.workers(), ...endpoint });
+      workers = new WorkerCoordinator({
+        workers: control.store.workers(), ...endpoint,
+        visibility: (repositoryId) => control.store.repositoryTrustStatus(repositoryId)?.visibility ?? "unknown",
+      });
       try {
         workers.listen(listenAddress(listen));
       } catch (error) {

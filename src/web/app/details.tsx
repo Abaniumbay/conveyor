@@ -189,6 +189,7 @@ export function JourneyPanel({ issueId, active, revision, csrfToken, canReclassi
   const findings = data?.findings ?? [];
   const transitions = data?.transitions ?? [];
   const skipped = data?.skippedReviews ?? [];
+  const workerJobs = data?.workerJobs ?? [];
   const summary = status === "failed" && !data
     ? "Journey is temporarily unavailable. Retry by reopening this tab."
     : !data
@@ -203,6 +204,17 @@ export function JourneyPanel({ issueId, active, revision, csrfToken, canReclassi
       <section class="findings" data-findings>
         <h3>Review findings</h3>
         <ul class="finding-list">{findings.map((finding) => <FindingRow key={finding.id} issueId={issueId} finding={finding} csrfToken={csrfToken} canReclassify={canReclassify} onDismissed={() => setReloads((count) => count + 1)} />)}</ul>
+      </section>
+    )}
+    {workerJobs.length > 0 && (
+      <section class="findings" data-worker-jobs>
+        <h3>Steps on workers</h3>
+        <ul class="finding-list">{workerJobs.map((job) => (
+          <li key={job.id}>
+            <strong>{humanize(job.stageId)} · {job.stepId}</strong>
+            <p class="journey-meta">{job.worker} · <Time value={job.startedAt} />{job.finishedAt === null ? " · running" : job.lost ? " · lost with the worker" : <> – <Time value={job.finishedAt} /></>}</p>
+          </li>
+        ))}</ul>
       </section>
     )}
     <ol class="journey-list" data-journey-list>

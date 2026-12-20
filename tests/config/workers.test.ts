@@ -32,7 +32,18 @@ describe("the worker endpoint", () => {
   });
 
   test("needs only its address", async () => {
-    expect(await workers({ url })).toEqual({ listen: "127.0.0.1:7789", url, heartbeatMs: 15_000, leaseMs: 300_000 });
+    expect(await workers({ url })).toEqual({ listen: "127.0.0.1:7789", url, heartbeatMs: 15_000, leaseMs: 300_000, machines: {} });
+  });
+
+  test("a worker that is named accepts nothing until it is told to", async () => {
+    expect((await workers({ url, machines: { pi: {} } }))?.machines).toEqual({ pi: { repositories: [], publicRepositories: false, labels: [] } });
+    expect((await workers({ url, machines: { pi: { labels: ["arm"], slots: 1, memory: "1GiB", cpus: 2 } } }))?.machines.pi).toMatchObject({ labels: ["arm"], slots: 1, memory: 1024 ** 3, cpus: 2 });
+  });
+
+  test("an unknown repository, an unreadable amount of memory and an unknown key are refused", async () => {
+    await expect(workers({ url, machines: { pi: { repositories: ["missing"] } } })).rejects.toThrow('unknown repository "missing"');
+    await expect(workers({ url, machines: { pi: { memory: "4 gigabytes" } } })).rejects.toThrow("such as 512MiB or 4GiB");
+    await expect(workers({ url, machines: { pi: { repository: "app" } } })).rejects.toThrow();
   });
 
   test("an unencrypted address, another path, a short lease and an unknown key are refused", async () => {

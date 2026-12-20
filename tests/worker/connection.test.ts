@@ -6,7 +6,8 @@ import path from "node:path";
 import { joinCoordinator, WorkerRefusedError } from "../../src/worker/client";
 import { newEnrollmentToken, newWorkerKey } from "../../src/worker/identity";
 import { coordinatorUrl, WORKER_PATH, WORKER_PROTOCOL_VERSION } from "../../src/worker/protocol";
-import { until, WORKER_FACTS as FACTS, workerWorld } from "../support/worker-world";
+import type { MachineSettings } from "../../src/worker/selection";
+import { jobRequest, until, WORKER_FACTS as FACTS, workerWorld } from "../support/worker-world";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -206,15 +207,15 @@ describe("leases", () => {
     const next = w.coordinate();
     await until(() => w.stops.length === 1 && w.store.workers().activeLeases().length === 1);
     expect(w.store.workers().activeLeases()).toEqual([other]);
-    expect(() => next.take("job-2", {})).toThrow("an earlier attempt has not ended yet on worker pi");
+    expect(() => next.take(jobRequest("job-2"))).toThrow("an earlier attempt has not ended yet on worker pi");
     finish();
     await until(() => w.store.workers().activeLeases().length === 0);
-    expect(next.take("job-2", {}).worker).toBe("pi");
+    expect(next.take(jobRequest("job-2")).worker).toBe("pi");
   });
 
   test("a job that could not be stopped stays taken, and stopping it is tried again", async () => {
     const w = await working();
-    const job = w.coordinator.take("job-2", {});
+    const job = w.coordinator.take(jobRequest("job-2"));
     let attempts = 0;
     w.worker.client.hold(job.lease, () => { attempts += 1; if (attempts === 1) throw new Error("busy"); });
     job.stop();
@@ -231,30 +232,66 @@ describe("choosing a worker", () => {
     const identity = await joinCoordinator(w.url, w.enroll());
     const worker = w.start(identity, { facts: { ...FACTS, slots: 1 } });
     await worker.connected();
-    const job = w.coordinator.take("a", {});
+    const job = w.coordinator.take(jobRequest("a"));
     job.stop();
     expect(await job.ended).toBe("released");
     expect(w.store.workers().activeLeases(identity.workerId)).toEqual([]);
     expect(() => worker.client.hold(job.lease, async () => {})).toThrow("already stopped");
-    expect(w.coordinator.take("b", {}).worker).toBe("pi");
+    expect(w.coordinator.take(jobRequest("b")).worker).toBe("pi");
   });
 
-  test("a job goes to a worker that fits, the one with fewer jobs first, and says what is missing otherwise", async () => {
+  test("a change to what a worker accepts applies to the next job, and the worker stays connected", async () => {
+    const machines: Record<string, MachineSettings> = {};
+    const w = await world({ machines });
+    const identity = await joinCoordinator(w.url, w.enroll());
+    let opened = 0;
+    const worker = w.start(identity, { facts: { ...FACTS, slots: 3, memory: 4096, cpus: 4 }, onStream: () => { opened += 1; } });
+    await worker.connected();
+    expect(() => w.coordinator.take(jobRequest("a"))).toThrow("no connected worker accepts the repository repo");
+    machines.pi = { repositories: ["repo"], publicRepositories: false, labels: [], slots: 2, memory: 1024, cpus: 2 };
+    expect(() => w.coordinator.take(jobRequest("a", { labels: ["fast"] }))).toThrow("no worker with the label fast");
+    machines.pi = { ...machines.pi, labels: ["fast"] };
+    // Without a wish of its own a job may use what the operator gives each job.
+    expect(w.coordinator.take(jobRequest("a", { labels: ["fast"] })).limits).toEqual({ memory: 1024, cpus: 2 });
+    expect(w.coordinator.take(jobRequest("b", { memory: 512, cpus: 1 })).limits).toEqual({ memory: 512, cpus: 1 });
+    expect(() => w.coordinator.take(jobRequest("c"))).toThrow("every worker that fits is busy");
+    expect(w.presence(identity.workerId)).toBe("connected");
+    expect(opened).toBe(0);
+  });
+
+  test("a machine that cannot hold a container to a limit is not asked to", async () => {
+    const w = await world({ machines: { pi: { repositories: ["repo"], publicRepositories: false, labels: [], memory: 1024, cpus: 2 } } });
+    const worker = w.start(await joinCoordinator(w.url, w.enroll()), { facts: FACTS });
+    await worker.connected();
+    expect(w.coordinator.take(jobRequest("a")).limits).toEqual({ memory: undefined, cpus: undefined });
+  });
+
+  test("a public repository goes only to a worker that accepts public ones", async () => {
+    const machines: Record<string, MachineSettings> = { pi: { repositories: ["repo"], publicRepositories: false, labels: [] } };
+    const w = await world({ machines, visibility: () => "public" });
+    const worker = w.start(await joinCoordinator(w.url, w.enroll()));
+    await worker.connected();
+    expect(() => w.coordinator.take(jobRequest("a"))).toThrow("set publicRepositories");
+    machines.pi = { ...machines.pi!, publicRepositories: true };
+    expect(w.coordinator.take(jobRequest("a")).worker).toBe("pi");
+  });
+
+  test("a job goes to a worker that fits, the one that has the repository's code first, and says what is missing otherwise", async () => {
     const w = await world();
-    expect(() => w.coordinator.take("a", {})).toThrow("no worker is connected");
+    expect(() => w.coordinator.take(jobRequest("a"))).toThrow("no worker is connected");
     const connect = async (name: string, facts: Partial<typeof FACTS>) => {
       const identity = await joinCoordinator(w.url, w.enroll(name));
       w.start(identity, { facts: { ...FACTS, ...facts } });
       await until(() => w.presence(identity.workerId) === "connected");
     };
     await connect("no-engine", { engine: null });
-    expect(() => w.coordinator.take("a", {})).toThrow("no connected worker has Podman");
+    expect(() => w.coordinator.take(jobRequest("a"))).toThrow("no worker has Podman");
     await connect("arm", { slots: 2 });
-    expect(() => w.coordinator.take("a", { architecture: "x64" })).toThrow("no connected worker has Podman and the architecture x64");
+    expect(() => w.coordinator.take(jobRequest("a", { architecture: "x64" }))).toThrow("no worker for linux/amd64");
     await connect("intel", { architecture: "x64", slots: 1 });
-    expect(w.coordinator.take("a", { architecture: "arm64" }).worker).toBe("arm");
-    expect(w.coordinator.take("b", {}).worker).toBe("intel");
-    expect(w.coordinator.take("c", {}).worker).toBe("arm");
-    expect(() => w.coordinator.take("d", {})).toThrow("every worker that could run it is busy");
+    expect(w.coordinator.take(jobRequest("a", { architecture: "arm64" })).worker).toBe("arm");
+    expect(w.coordinator.take(jobRequest("b")).worker).toBe("arm");
+    expect(w.coordinator.take(jobRequest("c")).worker).toBe("intel");
+    expect(() => w.coordinator.take(jobRequest("d"))).toThrow("every worker that fits is busy");
   });
 });

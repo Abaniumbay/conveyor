@@ -276,6 +276,11 @@ config repositories.<name>.settings.mcpServers.<name>.toolchainPaths
 config repositories.<name>.settings.packageCache
 config repositories.<name>.settings.packageCache.target
 config repositories.<name>.settings.placement
+config repositories.<name>.settings.placement.labels
+config repositories.<name>.settings.placement.where
+config repositories.<name>.settings.resources
+config repositories.<name>.settings.resources.cpus
+config repositories.<name>.settings.resources.memory
 config repositories.<name>.settings.toolchainPaths
 config repositories.<name>.settings.writableRoots
 config repositories.<name>.source
@@ -345,7 +350,12 @@ config settings.mcpServers.<name>.readOnlyTools
 config settings.mcpServers.<name>.startupTimeoutSec
 config settings.mcpServers.<name>.toolchainPaths
 config settings.placement
+config settings.placement.labels
+config settings.placement.where
 config settings.reconcileInterval
+config settings.resources
+config settings.resources.cpus
+config settings.resources.memory
 config settings.retention
 config settings.retention.artifacts
 config settings.retention.runHistory
@@ -418,6 +428,11 @@ config stages[].settings.mcpServers.<name>.readOnlyTools
 config stages[].settings.mcpServers.<name>.startupTimeoutSec
 config stages[].settings.mcpServers.<name>.toolchainPaths
 config stages[].settings.placement
+config stages[].settings.placement.labels
+config stages[].settings.placement.where
+config stages[].settings.resources
+config stages[].settings.resources.cpus
+config stages[].settings.resources.memory
 config stages[].settings.toolchainPaths
 config stages[].settings.writableRoots
 config web
@@ -437,6 +452,13 @@ config workers
 config workers.heartbeat
 config workers.lease
 config workers.listen
+config workers.machines
+config workers.machines.<name>.cpus
+config workers.machines.<name>.labels
+config workers.machines.<name>.memory
+config workers.machines.<name>.publicRepositories
+config workers.machines.<name>.repositories
+config workers.machines.<name>.slots
 config workers.url
 event account.avatarChanged
 event account.created
@@ -828,6 +850,11 @@ task-config script.run settings.image.platform
 task-config script.run settings.image.pull
 task-config script.run settings.image.reference
 task-config script.run settings.placement
+task-config script.run settings.placement.labels
+task-config script.run settings.placement.where
+task-config script.run settings.resources
+task-config script.run settings.resources.cpus
+task-config script.run settings.resources.memory
 task-config script.run settings.toolchainPaths
 task-config script.run settings.writableRoots
 task-config script.succeeded run

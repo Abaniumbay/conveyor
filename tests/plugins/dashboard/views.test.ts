@@ -2848,6 +2848,38 @@ describe("ConveyorService dashboard", () => {
     store.close();
   });
 
+  test("shows the jobs of each worker on the item they run for and in the list of workers", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-workers-"));
+    temporaryDirectories.push(root);
+    const config = dashboardResumeConfig(root);
+    const store = await ConveyorStore.open(config.settings.database);
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: root, configHash: config.hash });
+    store.upsertIssue({
+      id: "github:owner/my-app#31", repositoryId: "repo", sourceNumber: 31, sourceUrl: "https://github.com/owner/my-app/issues/31",
+      title: "Runs on a worker", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-12-20T00:00:00Z",
+    });
+    store.setIssueProjection("github:owner/my-app#31", { stage: "refinement", state: "active", warning: null });
+    const service = new ConveyorService(config, store, {} as never);
+    const workers = store.workers();
+    for (const name of ["pi", "idle"]) {
+      workers.createEnrollment(name, `hash-${name}`, new Date(Date.now() + 60_000).toISOString());
+      workers.join(`hash-${name}`, `key-${name}`);
+    }
+    const pi = workers.list().find(({ name }) => name === "pi")!;
+    workers.setPresence(pi.id, "connected", { protocol: 2, version: "1.0.0", architecture: "arm64", slots: 4, engine: null, harnesses: {} });
+    const lease = workers.grantLease(pi.id, "job", { repositoryId: "repo", itemId: "github:owner/my-app#31", stageId: "verify", stepId: "check" })!;
+    expect(dashboardViews(service).issueJourney("github:owner/my-app#31")?.workerJobs).toEqual([
+      { id: lease.id, worker: "pi", stageId: "verify", stepId: "check", startedAt: lease.grantedAt, finishedAt: null, lost: false },
+    ]);
+    Object.assign(config, { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: { pi: { repositories: ["repo"], publicRepositories: false, labels: [], slots: 2 } } } });
+    const listed = dashboardViews(service).dashboard("csrf").workers!;
+    expect(listed.find(({ name }) => name === "pi")).toMatchObject({
+      accepts: true, slots: 2, architecture: "arm64", jobs: [{ id: lease.id, repository: "repo", issueNumber: 31, stageId: "verify", stepId: "check", since: lease.grantedAt }],
+    });
+    expect(listed.find(({ name }) => name === "idle")).toMatchObject({ accepts: false, slots: null, jobs: [] });
+    store.close();
+  });
+
   test("keeps every open card while filtering Done text and repositories before its limit", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-board-filters-"));
     temporaryDirectories.push(root);

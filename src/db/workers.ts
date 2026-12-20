@@ -21,24 +21,53 @@ export interface WorkerRecord {
   facts: WorkerFacts | null;
 }
 
+/** The step a job runs. */
+export interface JobOrigin {
+  repositoryId: string;
+  itemId: string;
+  stageId: string;
+  stepId: string;
+}
+
+/** A job of an item, also one that ended, with the name of the worker that had it. */
+export interface ItemJob {
+  id: string;
+  worker: string;
+  stageId: string;
+  stepId: string;
+  startedAt: string;
+  finishedAt: string | null;
+  /** The worker was lost with the job. */
+  lost: boolean;
+}
+
 export interface WorkerLease {
   id: string;
   workerId: string;
   jobId: string;
   grantedAt: string;
+  origin: JobOrigin | null;
 }
 
 interface WorkerRow {
   id: string; name: string; public_key: string; joined_at: string; revoked_at: string | null;
   presence: WorkerPresence; presence_at: string; facts_json: string | null;
 }
-interface LeaseRow { id: string; worker_id: string; job_id: string; granted_at: string }
+interface LeaseRow {
+  id: string; worker_id: string; job_id: string; granted_at: string;
+  repository_id: string | null; item_id: string | null; stage_id: string | null; step_id: string | null;
+}
 
 const workerOf = (row: WorkerRow): WorkerRecord => ({
   id: row.id, name: row.name, publicKey: row.public_key, joinedAt: row.joined_at, revokedAt: row.revoked_at,
   presence: row.presence, presenceAt: row.presence_at, facts: row.facts_json ? workerFactsSchema.parse(JSON.parse(row.facts_json)) : null,
 });
-const leaseOf = (row: LeaseRow): WorkerLease => ({ id: row.id, workerId: row.worker_id, jobId: row.job_id, grantedAt: row.granted_at });
+const leaseOf = (row: LeaseRow): WorkerLease => ({
+  id: row.id, workerId: row.worker_id, jobId: row.job_id, grantedAt: row.granted_at,
+  origin: row.repository_id === null || row.item_id === null || row.stage_id === null || row.step_id === null
+    ? null
+    : { repositoryId: row.repository_id, itemId: row.item_id, stageId: row.stage_id, stepId: row.step_id },
+});
 const now = () => new Date().toISOString();
 
 export class Workers {
@@ -102,14 +131,34 @@ export class Workers {
   }
 
   /** Gives a worker a job; null when another lease on the job is still active. */
-  grantLease(workerId: string, jobId: string): WorkerLease | null {
+  grantLease(workerId: string, jobId: string, origin: JobOrigin | null = null): WorkerLease | null {
     return this.#db.transaction(() => {
       if (this.#db.query("SELECT 1 FROM worker_leases WHERE job_id = ? AND ended_at IS NULL").get(jobId)) return null;
-      const lease: WorkerLease = { id: randomUUID(), workerId, jobId, grantedAt: now() };
-      this.#db.query("INSERT INTO worker_leases (id, worker_id, job_id, granted_at) VALUES (?, ?, ?, ?)").run(lease.id, workerId, jobId, lease.grantedAt);
+      const lease: WorkerLease = { id: randomUUID(), workerId, jobId, grantedAt: now(), origin };
+      this.#db.query("INSERT INTO worker_leases (id, worker_id, job_id, granted_at, repository_id, item_id, stage_id, step_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(lease.id, workerId, jobId, lease.grantedAt, origin?.repositoryId ?? null, origin?.itemId ?? null, origin?.stageId ?? null, origin?.stepId ?? null);
       eventLog(this.#db).append("worker.leaseGranted", { workerId, leaseId: lease.id, jobId });
       return lease;
     })();
+  }
+
+  /** Whether the worker ever had a job of the repository. */
+  hasRun(workerId: string, repositoryId: string): boolean {
+    return this.#db.query("SELECT 1 FROM worker_leases WHERE repository_id = ? AND worker_id = ? LIMIT 1").get(repositoryId, workerId) !== null;
+  }
+
+  /** The item's latest jobs on workers, the newest first. */
+  itemJobs(itemId: string, limit: number): ItemJob[] {
+    const rows = this.#db.query(`
+      SELECT lease.id, worker.name AS worker, lease.stage_id AS stageId, lease.step_id AS stepId, lease.granted_at AS startedAt, lease.ended_at AS finishedAt, lease.outcome
+      FROM worker_leases lease JOIN workers worker ON worker.id = lease.worker_id
+      WHERE lease.item_id = ? ORDER BY lease.granted_at DESC, lease.id LIMIT ?`).all(itemId, limit) as (Omit<ItemJob, "lost"> & { outcome: string | null })[];
+    return rows.map(({ outcome, ...job }) => ({ ...job, lost: outcome === "lost" }));
+  }
+
+  /** Drops what the item's jobs were. The leases stay: a worker may still hold one. */
+  forgetItem(itemId: string): void {
+    this.#db.query("UPDATE worker_leases SET repository_id = NULL, item_id = NULL, stage_id = NULL, step_id = NULL WHERE item_id = ?").run(itemId);
   }
 
   activeLeases(workerId?: string): WorkerLease[] {

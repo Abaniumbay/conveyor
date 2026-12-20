@@ -210,6 +210,25 @@ describe("gate-only executions", () => {
   });
 });
 
+describe("work on workers", () => {
+  const limits = { global: 1, stages: { verify: 3 }, repositories: { a: 1, b: 1 } };
+  const item = (id: string, repositoryId: string, remote: boolean) => ({ id, repositoryId, stageId: "verify", queueRank: 1, siblingOrder: null, eligible: true, dependenciesSatisfied: true, remote });
+  const occupant = (id: string, repositoryId: string, remote: boolean) => ({ id, repositoryId, stageId: "verify", lightweight: false, remote });
+
+  test("starts while this host's runners are taken, and takes none from a later item", () => {
+    expect(selectRunnableIssues([item("1", "a", true)], limits, { global: 1, stages: {}, repositories: {} }).map(({ id }) => id)).toEqual(["1"]);
+    expect(selectRunnableIssues([item("1", "a", true), item("2", "b", false)], limits, { global: 0, stages: {}, repositories: {} }).map(({ id }) => id)).toEqual(["1", "2"]);
+    expect(capacityBlockers(item("1", "a", true), limits, [occupant("2", "b", false)])).toEqual([]);
+    expect(capacityBlockers(item("1", "a", false), limits, [occupant("2", "b", true)])).toEqual([]);
+  });
+
+  test("still counts toward the stage and repository limits", () => {
+    expect(selectRunnableIssues([item("1", "a", true), item("2", "a", true)], limits, { global: 0, stages: {}, repositories: {} }).map(({ id }) => id)).toEqual(["1"]);
+    expect(selectRunnableIssues([item("1", "a", true)], limits, { global: 0, stages: { verify: 3 }, repositories: {} })).toEqual([]);
+    expect(capacityBlockers(item("1", "a", true), limits, [occupant("2", "a", true)])).toEqual([{ scope: "repository", used: 1, limit: 1, occupants: ["2"] }]);
+  });
+});
+
 describe("skipped stages", () => {
   const full = { global: 1, stages: { review: 1 }, repositories: { a: 1, b: 1 } };
   const busy = { global: 1, stages: { review: 1 }, repositories: { a: 1, b: 1 } };

@@ -24,7 +24,7 @@ async function setup() {
   const launched: string[] = [];
   const scheduler: Scheduler = new Scheduler({
     config: world.config, store: world.store, running: () => running, shuttingDown: () => false, draining: () => false,
-    repositoryReady: () => true, isLightweightStage: () => false, isSkippedStage: () => false, isGateOnlyExecution: () => false,
+    repositoryReady: () => true, isLightweightStage: () => false, isSkippedStage: () => false, isGateOnlyExecution: () => false, isRemoteExecution: () => false, itemsOnWorkers: () => new Set(),
     hasResumableQuestionExecution: () => false, childCreationRetryQueued: () => false,
     schedulePass: () => { scheduler.schedule(); },
     launch: (issue, candidate) => {

@@ -18,6 +18,8 @@ export interface SchedulerCandidate {
    * runner but no repository permit.
    */
   gateOnly?: boolean;
+  /** Everything it still starts runs on workers: it takes a repository permit but no runner of this host. */
+  remote?: boolean;
   /** The repository skips this stage: the item passes at once and takes no capacity. */
   skipped?: boolean;
 }
@@ -42,6 +44,8 @@ export interface SchedulerOccupant {
   lightweight: boolean;
   /** Holds a runner but no repository permit. */
   gateOnly?: boolean;
+  /** Works on a worker: it holds a repository permit but no runner of this host. */
+  remote?: boolean;
 }
 
 export interface CapacityBlocker {
@@ -57,7 +61,7 @@ export interface CapacityBlocker {
  * or repository slot.
  */
 export function capacityBlockers(
-  candidate: Pick<SchedulerCandidate, "repositoryId" | "stageId" | "lightweight" | "gateOnly" | "skipped">,
+  candidate: Pick<SchedulerCandidate, "repositoryId" | "stageId" | "lightweight" | "gateOnly" | "remote" | "skipped">,
   limits: ConcurrencyLimits,
   occupants: readonly SchedulerOccupant[],
 ): CapacityBlocker[] {
@@ -70,12 +74,13 @@ export function capacityBlockers(
   }
   if (candidate.lightweight) return blocks;
 
-  const runnerOccupants = occupants.filter((occupant) => !occupant.lightweight);
-  if (runnerOccupants.length >= limits.global) {
+  const working = occupants.filter((occupant) => !occupant.lightweight);
+  const runnerOccupants = working.filter((occupant) => !occupant.remote);
+  if (!candidate.remote && runnerOccupants.length >= limits.global) {
     blocks.unshift({ scope: "global", used: runnerOccupants.length, limit: limits.global, occupants: runnerOccupants.map((occupant) => occupant.id) });
   }
   if (candidate.gateOnly) return blocks;
-  const repositoryOccupants = runnerOccupants
+  const repositoryOccupants = working
     .filter((occupant) => !occupant.gateOnly && occupant.repositoryId === candidate.repositoryId);
   const repositoryLimit = limits.repositories[candidate.repositoryId] ?? 0;
   if (repositoryOccupants.length >= repositoryLimit) {
@@ -95,6 +100,16 @@ function compareCandidates(
   return left.id.localeCompare(right.id);
 }
 
+/** The permits an item takes while it works. */
+function permitsOf(work: Pick<SchedulerCandidate, "lightweight" | "gateOnly" | "remote" | "skipped">): { runner: boolean; stage: boolean; repository: boolean } {
+  const process = !work.skipped && !work.lightweight;
+  return { runner: process && !work.remote, stage: !work.skipped, repository: process && !work.gateOnly };
+}
+
+const isReady = (candidate: SchedulerCandidate): boolean => candidate.eligible && candidate.dependenciesSatisfied && !candidate.rollupOnly;
+const isFull = (id: string, usage: Readonly<Record<string, number>>, limits: Readonly<Record<string, number>>): boolean => (usage[id] ?? 0) >= (limits[id] ?? 0);
+const addOne = (id: string, usage: Record<string, number>): void => { usage[id] = (usage[id] ?? 0) + 1; };
+
 export function selectRunnableIssues(
   candidates: readonly SchedulerCandidate[],
   limits: ConcurrencyLimits,
@@ -105,41 +120,17 @@ export function selectRunnableIssues(
   const stageUsage = { ...current.stages };
   const repositoryUsage = { ...current.repositories };
 
-  for (const candidate of [...candidates].sort(compareCandidates)) {
-    if (
-      !candidate.eligible ||
-      !candidate.dependenciesSatisfied ||
-      candidate.rollupOnly
-    ) {
-      continue;
-    }
-
-    if (candidate.skipped) {
-      selected.push(candidate);
-      continue;
-    }
-    const stageLimit = limits.stages[candidate.stageId] ?? 0;
-    const repositoryLimit = limits.repositories[candidate.repositoryId] ?? 0;
-    const usedByStage = stageUsage[candidate.stageId] ?? 0;
-    const usedByRepository = repositoryUsage[candidate.repositoryId] ?? 0;
-    if (candidate.lightweight) {
-      if (usedByStage >= stageLimit) continue;
-      selected.push(candidate);
-      stageUsage[candidate.stageId] = usedByStage + 1;
-      continue;
-    }
-    if (
-      globalUsage >= limits.global ||
-      usedByStage >= stageLimit ||
-      (!candidate.gateOnly && usedByRepository >= repositoryLimit)
-    ) {
-      continue;
-    }
+  for (const candidate of candidates.filter(isReady).sort(compareCandidates)) {
+    const { stageId, repositoryId } = candidate;
+    const needs = permitsOf(candidate);
+    if (needs.runner && globalUsage >= limits.global) continue;
+    if (needs.stage && isFull(stageId, stageUsage, limits.stages)) continue;
+    if (needs.repository && isFull(repositoryId, repositoryUsage, limits.repositories)) continue;
 
     selected.push(candidate);
-    globalUsage += 1;
-    stageUsage[candidate.stageId] = usedByStage + 1;
-    if (!candidate.gateOnly) repositoryUsage[candidate.repositoryId] = usedByRepository + 1;
+    if (needs.runner) globalUsage += 1;
+    if (needs.stage) addOne(stageId, stageUsage);
+    if (needs.repository) addOne(repositoryId, repositoryUsage);
   }
 
   return selected;

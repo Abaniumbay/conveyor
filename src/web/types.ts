@@ -276,6 +276,8 @@ export interface IssueJourneyViewModel {
     since: string | null;
   };
   transitions: readonly IssueJourneyTransitionViewModel[];
+  /** The item's latest steps that ran on workers, the newest first. */
+  workerJobs: readonly { id: string; worker: string; stageId: string; stepId: string; startedAt: string; finishedAt: string | null; lost: boolean }[];
   skippedReviews: readonly SkippedReviewViewModel[];
   findings: readonly FindingViewModel[];
 }
@@ -555,8 +557,20 @@ export interface WorkerViewModel {
   /** When its presence last changed. */
   since: string;
   architecture: string | null;
-  jobs: number;
+  jobs: readonly WorkerJobViewModel[];
   slots: number | null;
+  /** The configuration lets it run the steps of at least one repository. */
+  accepts: boolean;
+}
+
+/** A step that runs on a worker now. */
+export interface WorkerJobViewModel {
+  id: string;
+  repository: string;
+  issueNumber: number | null;
+  stageId: string;
+  stepId: string;
+  since: string;
 }
 
 export interface HarnessQuotaViewModel {

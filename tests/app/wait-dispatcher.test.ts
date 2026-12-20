@@ -53,6 +53,14 @@ describe("WaitDispatcher topics", () => {
   test("an item reaching done concerns the issue", () => {
     expect(instance.topicsFor(event("item.stageChanged", { fromStage: "review", fromState: "active", toStage: "review", toState: "done" }, { issueId: "blocker" }))).toEqual(["issue:owner/app:7"]);
   });
+  test("a worker that connects or ends a job concerns every wait for a worker, one that is lost or drains concerns none", () => {
+    const presence = (value: string) => instance.topicsFor(event("worker.presenceChanged", { workerId: "w", presence: value }));
+    expect(presence("connected")).toEqual(["workers"]);
+    expect(presence("lost")).toEqual([]);
+    expect(presence("draining")).toEqual([]);
+    expect(instance.topicsFor(event("worker.leaseEnded", { workerId: "w", leaseId: "l", jobId: "j", outcome: "released" }))).toEqual(["workers"]);
+    expect(instance.topicsFor(event("worker.leaseGranted", { workerId: "w", leaseId: "l", jobId: "j" }))).toEqual([]);
+  });
   test("a raw issue delivery does not wake dependency waits before the projection has it", () => {
     expect(instance.topicsFor(event("itemSource.itemChanged", { repository: "owner/app", number: 7, action: "closed", pullRequest: false }))).toEqual([]);
   });

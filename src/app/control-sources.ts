@@ -36,7 +36,7 @@ export interface ActiveWork {
 export type ControlStore =
   & Pick<ItemStore,
     | "getIssue" | "getIssueByNumber" | "listIssues" | "listRepositories" | "listChildren" | "listDependencies"
-    | "getCurrentPullRequest">
+    | "getCurrentPullRequest" | "repositoryTrustStatus">
   & Pick<JournalStore, "listStageTransitions">
   & Pick<ConversationStore, "getQuestion" | "listOpenQuestions" | "listConversationMessages">
   & Pick<RunLogStore, "listIssueRuns" | "listIssueRunEventsAfter">

@@ -31,7 +31,7 @@ beforeAll(async () => {
     repositoryReady: () => true,
     isLightweightStage: () => false,
     isSkippedStage: () => false,
-    isGateOnlyExecution: () => false,
+    isGateOnlyExecution: () => false, isRemoteExecution: () => false, itemsOnWorkers: () => new Set(),
     hasResumableQuestionExecution: () => false,
     childCreationRetryQueued: () => false,
     schedulePass: () => {},

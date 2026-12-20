@@ -854,6 +854,72 @@ describe("in-progress waiters under changed stages", () => {
   });
 });
 
+describe("steps on workers", () => {
+  /** An item whose next step is the script, while another item holds the only runner of this host. */
+  async function scriptNext(placement: "local" | "remote" | "prefer-remote", cursor = "runScript") {
+    const { config, first } = await setup(false, false, "script");
+    Object.assign(config.settings, { runners: 1 });
+    config.repositories.repo!.concurrency = 2;
+    const script = config.plans!.find((plan) => plan.repositoryId === "repo")!.stages.find(({ id }) => id === "implementation")!.actions.find(({ id }) => id === "runScript")!;
+    Object.assign(script.with, { settings: { placement } });
+    addRunningHolder(first.store, config);
+    parkInExitGate(first.store, { list: "actions", taskInstanceId: cursor });
+    const workers = first.store.workers();
+    workers.createEnrollment("pi", "hash", new Date(Date.now() + 60_000).toISOString());
+    const worker = workers.join("hash", "key")!.id;
+    return { first, workers, worker };
+  }
+
+  test("an item that only starts steps on workers needs no runner of this host", async () => {
+    const { first } = await scriptNext("remote");
+    schedule(first.service);
+    expect(first.executed).toEqual(["issue"]);
+    await first.service.close();
+  });
+
+  test("an item that may still start something here waits for a runner", async () => {
+    for (const [placement, cursor] of [["local", "runScript"], ["prefer-remote", "runScript"], ["remote", "implement"]] as const) {
+      const { first } = await scriptNext(placement, cursor);
+      schedule(first.service);
+      expect(first.executed).toEqual([]);
+      await first.service.close();
+    }
+  });
+
+  test("an item gives its runner up while its step is on a worker, and the next item starts at once", async () => {
+    const { first, workers, worker } = await scriptNext("local");
+    workers.grantLease(worker, "other", { repositoryId: "repo", itemId: "another", stageId: "implementation", stepId: "runScript" });
+    await Bun.sleep(0);
+    expect(first.executed).toEqual([]);
+    workers.grantLease(worker, "job", { repositoryId: "repo", itemId: "holder", stageId: "implementation", stepId: "runScript" });
+    await Bun.sleep(0);
+    expect(first.executed).toEqual(["issue"]);
+    await first.service.close();
+  });
+
+  test("an item that waits for a worker is looked at again when one connects", async () => {
+    const { first } = await setup(false, false, "script");
+    const journal = first.store.executions();
+    const epoch = journal.stageEpoch("issue");
+    const later = new Date(Date.now() + 60 * 60_000).toISOString();
+    const { record } = journal.planExecution({ itemId: "issue", stage: "implementation", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "runScript" });
+    journal.markPending(record.id, { wakeAt: later, deadlineAt: null, message: "Waiting for a worker: no worker is connected", waitFor: { topics: ["workers"], kind: "default" } }, epoch);
+    journal.saveCursor({
+      issueId: "issue", stage: "implementation", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions",
+      taskInstanceId: "runScript", state: "pending", feedback: null, pendingSince: later, wakeAt: later, deadlineAt: null,
+    }, epoch);
+    schedule(first.service);
+    expect(first.executed).toEqual([]);
+    expect(dashboardViews(first.service).issueJourney("issue")?.now.reason).toBe("Waiting for a worker: no worker is connected");
+    const workers = first.store.workers();
+    workers.createEnrollment("pi", "hash", new Date(Date.now() + 60_000).toISOString());
+    workers.setPresence(workers.join("hash", "key")!.id, "connected");
+    await Bun.sleep(0);
+    expect(first.executed).toEqual(["issue"]);
+    await first.service.close();
+  });
+});
+
 describe("gate-only executions", () => {
   async function gateOnlySetup(gate: "ci" | "script", cursor: "exit-gate" | "none" | "script-pending") {
     const { config, first } = await setup(false, false, gate);

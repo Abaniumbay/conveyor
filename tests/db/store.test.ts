@@ -49,7 +49,7 @@ describe("ConveyorStore", () => {
 
     expect(store.pragma("journal_mode")).toEqual([{ journal_mode: "wal" }]);
     expect(store.pragma("foreign_keys")).toEqual([{ foreign_keys: 1 }]);
-    expect(store.schemaVersion()).toBe(53);
+    expect(store.schemaVersion()).toBe(54);
 
     store.close();
   });
@@ -1194,6 +1194,26 @@ describe("ConveyorStore", () => {
 
     store.upsertIssue(issue);
     expect(store.activateEnrollment("issue-1").generation).toBe(2);
+    store.close();
+  });
+
+  test("a purge drops what the item's jobs on workers were, and a job that still runs keeps its lease", async () => {
+    const store = await openStore();
+    store.upsertRepository({ id: "repo-1", configName: "sample", source: "github", address: "owner/sample", folder: "/srv/sample", configHash: "config-hash" });
+    for (const number of [1, 2]) store.upsertIssue({ id: `issue-${number}`, repositoryId: "repo-1", sourceNumber: number, sourceUrl: `https://example.test/${number}`, title: "Feature", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+    const workers = store.workers();
+    workers.createEnrollment("pi", "hash", new Date(Date.now() + 60_000).toISOString());
+    const { id } = workers.join("hash", "key")!;
+    const origin = { repositoryId: "repo-1", itemId: "issue-1", stageId: "verify", stepId: "check" };
+    const lease = workers.grantLease(id, "job-1", origin)!;
+    workers.grantLease(id, "job-2", { ...origin, itemId: "issue-2" });
+
+    store.beginPurge("issue-1");
+    store.finishPurge("issue-1");
+
+    expect(workers.itemJobs("issue-1", 20)).toEqual([]);
+    expect(workers.itemJobs("issue-2", 20)).toHaveLength(1);
+    expect(workers.activeLeases(id).find((active) => active.id === lease.id)).toMatchObject({ jobId: "job-1", origin: null });
     store.close();
   });
 

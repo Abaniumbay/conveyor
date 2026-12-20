@@ -16,6 +16,8 @@ const argv = process.argv.slice(2);
 appendFileSync(directory + "/calls.log", JSON.stringify(argv) + "\\n");
 const [command, ...rest] = argv;
 if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); }
+if (command === "--version") { console.log("podman version 5.0.0"); process.exit(0); }
+if (command === "info") { console.log(readFileSync(directory + "/info.json", "utf8")); process.exit(0); }
 if (command === "ps") {
   const owner = rest[rest.indexOf("--filter") + 1].split("=").at(-1);
   for (const name of readdirSync(containers)) if (JSON.parse(readFileSync(containers + name, "utf8")).owner === owner) console.log(name);

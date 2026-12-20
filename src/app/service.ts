@@ -5,6 +5,7 @@ import { log, type LogFields } from "../log/logger";
 import { applyRetention, type RetentionPolicy, type RetentionReport } from "./retention";
 import type { StageOutcome } from "../engine/stage-executor";
 import type { ConveyorConfig } from "../config/load";
+import { resolvePlacement, type PlacedStep } from "../config/run-access";
 import { isNativeStage } from "../config/schema";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { SchedulerCandidate } from "../core/scheduler";
@@ -43,7 +44,7 @@ import { removeWorkspace } from "../workspace/lifecycle";
 import { AdvisoryCiWatches, DEFAULT_POLL_MS as ADVISORY_POLL_MS } from "./advisory-ci";
 import { buildRepositorySummaries, type RepositorySummaries } from "./repository-summary";
 import { isLightweightRepositoryStage } from "./stage-capacity";
-import { remainingWorkStartsProcess } from "../engine/remaining-work";
+import { remainingWork, remainingWorkStartsProcess, startsProcess } from "../engine/remaining-work";
 import { CI_INDICATOR_ID, observeCi, observeCiError, startCiForHead } from "./indicators";
 import { createCiGateMemory, evaluateCiGate, parseCiGateOptions, type SourceActionOutcome } from "./ci-gate";
 import { conversationQuestionAnswer } from "../questions";
@@ -102,6 +103,8 @@ interface ActiveRun {
   lightweight: boolean;
   /** Holds a runner but no repository permit: only checks remain. */
   gateOnly: boolean;
+  /** Everything it still started when it was admitted runs on workers: no runner of this host. */
+  remote: boolean;
   interrupted: boolean;
   /** The executor returned: the agent process is gone, though the run may still be reconciling. */
   executorDone: boolean;
@@ -133,6 +136,8 @@ const SOURCE_GUIDANCE = `GitHub is the source of truth. Use only Conveyor MCP to
 // person's action makes that can let an item run.
 const SCHEDULING_EVENTS: readonly EventType[] = [
   "task.woken", "worker.released", "item.requeued", "gate.requirementChanged", "gate.boardApprovalChanged", "command.accepted",
+  // Its item holds no runner of this host while the job is on the worker.
+  "worker.leaseGranted",
 ];
 /** How often the GitHub request counts are logged, and the window they cover. */
 const GITHUB_CALL_SUMMARY_MS = 60 * 60_000;
@@ -380,6 +385,8 @@ export class ConveyorService {
       isLightweightStage: (repositoryId, stageId) => this.isLightweightStage(repositoryId, stageId),
       isSkippedStage: (repositoryId, stageId) => this.isSkippedStage(repositoryId, stageId),
       isGateOnlyExecution: (issueId, repositoryId, stageId) => this.isGateOnlyExecution(issueId, repositoryId, stageId),
+      isRemoteExecution: (issueId, repositoryId, stageId) => this.isRemoteExecution(issueId, repositoryId, stageId),
+      itemsOnWorkers: () => new Set(store.workers().activeLeases().flatMap(({ origin }) => (origin ? [origin.itemId] : []))),
       hasResumableQuestionExecution: (issueId) => this.hasResumableQuestionExecution(issueId),
       childCreationRetryQueued: (issue, stageId) => this.childCreationRetryQueued(issue, stageId),
       schedulePass: () => this.schedule(),
@@ -903,6 +910,7 @@ export class ConveyorService {
       controller: new AbortController(),
       lightweight: candidate.lightweight === true,
       gateOnly: candidate.gateOnly === true,
+      remote: candidate.remote === true,
       interrupted: false,
       executorDone: false,
     };
@@ -1092,7 +1100,7 @@ export class ConveyorService {
     for (const type of ["itemSource.itemChanged", "itemSource.relationsChanged", "code.changeUpdated", "ci.runUpdated"] as const) {
       this.events.subscribe(type, "source observation", (event) => this.#sync.reactToObservation(event));
     }
-    for (const type of ["ci.runUpdated", "code.changeUpdated", "item.updated", "item.stageChanged"] as const) {
+    for (const type of ["ci.runUpdated", "code.changeUpdated", "item.updated", "item.stageChanged", "worker.leaseEnded", "worker.presenceChanged"] as const) {
       this.events.subscribe(type, "wake waiting tasks", (event) => this.#waitDispatcher.handle(event));
     }
     // The waits that are pending decide which repositories are listened to.
@@ -1928,6 +1936,20 @@ export class ConveyorService {
     const cursor = journal.getCursor(issueId);
     if (!cursor || cursor.stage !== stageId || cursor.stageEpoch !== journal.stageEpoch(issueId)) return false;
     return !remainingWorkStartsProcess(stage, cursor);
+  }
+
+  /** Whether every process the stage still starts is a step that runs only on workers. */
+  private isRemoteExecution(issueId: string, repositoryId: string, stageId: string): boolean {
+    const stage = (this.config.plans ?? [])
+      .find((plan) => plan.repositoryId === repositoryId)
+      ?.stages.find((candidate) => candidate.id === stageId);
+    if (!stage || stage.legacy) return false;
+    const journal = this.store.executions();
+    const cursor = journal.getCursor(issueId);
+    const current = cursor?.stage === stageId && cursor.stageEpoch === journal.stageEpoch(issueId);
+    const processes = remainingWork(stage, current ? cursor : { list: "actions", taskInstanceId: null })?.filter(startsProcess) ?? [];
+    return processes.length > 0 && processes.every((task) =>
+      task.task === "script.run" && resolvePlacement(this.config, { repositoryId, stageId }, task.with as PlacedStep).where === "remote");
   }
 
   private isSkippedStage(repositoryId: string, stageId: string): boolean {

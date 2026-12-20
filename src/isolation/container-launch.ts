@@ -51,6 +51,8 @@ export interface ContainerLaunchSpec {
   environmentFile: string;
   /** The service user: the process never runs as root. */
   user: { uid: number; gid: number };
+  /** What the container gets at most: bytes of memory and CPUs. */
+  resources?: { memory?: number | undefined; cpus?: number | undefined } | undefined;
   /** The interpreter and its arguments, then the script's container path; resolved inside the image. */
   command: readonly string[];
 }
@@ -110,6 +112,9 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
     ...runtime,
     ...userns, "--user", `${spec.user.uid}:${spec.user.gid}`,
     "--security-opt", "no-new-privileges",
+    // Without a swap limit of its own the container gets as much swap again.
+    ...(spec.resources?.memory === undefined ? [] : ["--memory", `${spec.resources.memory}b`, "--memory-swap", `${spec.resources.memory}b`]),
+    ...(spec.resources?.cpus === undefined ? [] : ["--cpus", String(spec.resources.cpus)]),
     // Preparation is the only pull: the launch needs the host-platform image to be local already.
     "--platform", spec.platform, "--pull", "never",
     // The image's entrypoint would receive the command as arguments; the command is what runs.
