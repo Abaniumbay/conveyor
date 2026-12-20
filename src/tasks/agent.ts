@@ -326,7 +326,14 @@ async function runAgent(
           egress: egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways).egress,
         },
       });
-      const resume = answered !== null && harness.capabilities.sessionResume && answered.sessionId !== null;
+      const settings = runSettings(harness.profile, runner, agent, runVariables.env);
+      const wanted = correction?.sessionId ?? (harness.capabilities.sessionResume ? answered?.sessionId : null) ?? null;
+      const problem = wanted === null ? null : await harness.sessionProblem?.({ sessionId: wanted, env: settings.env }) ?? null;
+      if (problem !== null) {
+        store.appendRunEvent(runId, "session", { sessionId: wanted, resumed: false, reason: problem });
+        conveyorMessage(store, issue.id, stageId, runId, `The agent's earlier session cannot be resumed (${problem}). It starts a new one.`);
+      }
+      const resumed = problem === null ? wanted : null;
       const shared = {
         command: runner.command,
         runner,
@@ -334,7 +341,7 @@ async function runAgent(
         artifactsDirectory: path.join(deps.config.settings.artifacts, runId),
         ...(agent.model ? { model: agent.model } : {}),
         ...(agent.effort ? { effort: agent.effort } : {}),
-        ...runSettings(harness.profile, runner, agent, runVariables.env),
+        ...settings,
         programVariables: runVariables.programVariables,
         // A container's run network always has the MCP route its repository allows.
         ...egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways || container !== undefined),
@@ -350,7 +357,7 @@ async function runAgent(
         ...(deps.execution ? { execution: deps.execution } : {}),
         onEvent: (event: unknown) => { store.appendRunEvent(runId, "harness", event); },
       };
-      if (correction) {
+      if (correction && resumed !== null) {
         result = await harness.run({
           ...shared,
           prompt: prompt(
@@ -358,18 +365,18 @@ async function runAgent(
             `Your result was rejected: ${correction.message}\nReturn the required structured result again, corrected.`,
             { progressReporting: agent.tasks.includes("agent.reportProgress"), grantedTools: agent.tasks, toolNameGuidance: harness.profile.toolNameGuidance },
           ),
-          resumeSessionId: correction.sessionId,
+          resumeSessionId: resumed,
         });
-      } else if (resume) {
+      } else if (answered && resumed !== null) {
         result = await harness.run({
           ...shared,
           prompt: prompt(
-            { handover, answeredQuestion: { question: answered!.question, answer: answered!.answer } },
+            { handover, answeredQuestion: { question: answered.question, answer: answered.answer } },
             "Your question was answered. Continue the work using this run's refreshed tool grant and return the required structured result.",
             { progressReporting: agent.tasks.includes("agent.reportProgress"), grantedTools: agent.tasks, toolNameGuidance: harness.profile.toolNameGuidance },
           ),
-          resumeSessionId: answered!.sessionId!,
-          answeredQuestion: { question: answered!.question, answer: answered!.answer },
+          resumeSessionId: resumed,
+          answeredQuestion: { question: answered.question, answer: answered.answer },
         });
       } else {
         const instructions = await readFile(agent.instructions, "utf8");

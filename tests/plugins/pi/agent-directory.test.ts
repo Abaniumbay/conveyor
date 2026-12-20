@@ -19,7 +19,7 @@ async function fixture() {
   await mkdir(home, { recursive: true });
   await mkdir(service);
   const prepare = (resumeSessionId?: string) => preparePiAgentDirectory({ home, serviceDirectory: service, settings: { shellPath: "/bin/bash" }, mcp: { mcpServers: {} }, resumeSessionId });
-  const sync = () => syncPiAgentDirectory({ home, serviceDirectory: service });
+  const sync = (resumeSessionId?: string) => syncPiAgentDirectory({ home, serviceDirectory: service, resumeSessionId });
   const stored = path.join(service, "conveyor-sessions");
   return { root, home, service, stored, prepare, sync, privateDirectory: path.join(home, ".pi", "agent") };
 }
@@ -78,6 +78,18 @@ describe("syncPiAgentDirectory", () => {
     expect(await readdir(f.stored)).toEqual(["2026-01-01T00-00-00-000Z_new.jsonl"]);
     expect(await readFile(path.join(f.service, "auth.json"), "utf8")).toBe('{"token":"new"}');
     expect((await readdir(f.service)).sort()).toEqual(["auth.json", "conveyor-sessions"]);
+  });
+
+  test("replaces only the record of the session the run resumed", async () => {
+    const f = await fixture();
+    await f.prepare();
+    await mkdir(f.stored);
+    for (const [directory, text] of [[f.stored, "stored"], [path.join(f.privateDirectory, "sessions"), "changed"]] as const) {
+      for (const id of ["own", "other"]) await writeFile(path.join(directory, `2026_${id}.jsonl`), text);
+    }
+    await f.sync("own");
+    expect(await readFile(path.join(f.stored, "2026_own.jsonl"), "utf8")).toBe("changed");
+    expect(await readFile(path.join(f.stored, "2026_other.jsonl"), "utf8")).toBe("stored");
   });
 
   test("never follows a symbolic link the agent left in its agent directory", async () => {

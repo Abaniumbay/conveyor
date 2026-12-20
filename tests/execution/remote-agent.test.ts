@@ -7,7 +7,9 @@ import type { Harness } from "../../src/harness/types";
 import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { runClaudeCode } from "../../src/plugins/claude-code/claude-code";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
+import { claudeSessionProblem } from "../../src/plugins/claude-code/sessions";
 import { runCodex } from "../../src/plugins/codex/codex";
+import { codexSessionProblem } from "../../src/plugins/codex/home";
 import { codexProfile } from "../../src/plugins/codex/profile";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
@@ -86,8 +88,8 @@ async function world({ placement = "remote", mcpServers, ...options }: Options =
   cleanups.push(() => tools.stop(true));
 
   const harnesses: Record<string, Harness> = {
-    "claude-code": { id: "claude-code", capabilities: { sessionResume: true }, profile: claudeCodeProfile, run: (input) => runClaudeCode({ ...input, env: { ...input.env, CLAUDE_CONFIG_DIR: claudeConfig } }) },
-    codex: { id: "codex", capabilities: { sessionResume: true }, profile: codexProfile, run: (input) => runCodex({ ...input, env: { ...input.env, CODEX_HOME: codexHome } }) },
+    "claude-code": { id: "claude-code", capabilities: { sessionResume: true }, profile: claudeCodeProfile, sessionProblem: ({ sessionId }) => claudeSessionProblem({ sessionId, env: { CLAUDE_CONFIG_DIR: claudeConfig } }), run: (input) => runClaudeCode({ ...input, env: { ...input.env, CLAUDE_CONFIG_DIR: claudeConfig } }) },
+    codex: { id: "codex", capabilities: { sessionResume: true }, profile: codexProfile, sessionProblem: ({ sessionId }) => codexSessionProblem({ sessionId, env: { CODEX_HOME: codexHome } }), run: (input) => runCodex({ ...input, env: { ...input.env, CODEX_HOME: codexHome } }) },
   };
   const deps = {
     store, config: w.config, items: {}, git: cliGit, execution: w.execution, harnesses, issueId: "i1", sourceGuidance: "",
@@ -101,12 +103,12 @@ async function world({ placement = "remote", mcpServers, ...options }: Options =
       return { configuration: { command: conveyor, args: ["__mcp", "--context", context] }, close: () => undefined };
     } },
   } as unknown as TaskDeps;
-  const run = async (scenario: string, { agents = ["kaveh"], signal }: { agents?: string[]; signal?: AbortSignal } = {}) => {
+  const run = async (scenario: string, { agents = ["kaveh"], signal, resumed = false }: { agents?: string[]; signal?: AbortSignal; resumed?: boolean } = {}) => {
     await writeFile(dir("scenario.sh"), `${scenario}\n`);
     return runTask(registry.require("agent.run"), {
       context: { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement", stageEpoch: 1, maxAttempts: 3, enteredAt: "2026-01-01T00:00:00Z" } },
       deps: { ...deps, ...(signal ? { signal } : {}) }, config: { agents },
-      instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed: false },
+      instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed },
     });
   };
   const tool = (name: string, input: unknown) => runTask(registry.require(name), {
@@ -129,6 +131,9 @@ async function withOrigin(w: Awaited<ReturnType<typeof world>>) {
   git(w.repository, "fetch", "-q", "origin");
   return origin;
 }
+
+/** What the configuration allows on a worker. */
+const MACHINE = { repositories: ["repo"], publicRepositories: false, labels: [] };
 
 const failure = async (promise: Promise<unknown>) => promise.then(() => { throw new Error("it did not fail"); }, (error: Error) => error);
 
@@ -184,19 +189,19 @@ describe("an agent run on a worker", () => {
     const w = await world();
     const projects = path.join(w.claudeConfig, "projects/-workspace");
     await mkdir(projects, { recursive: true });
-    await writeFile(path.join(projects, "s1.jsonl"), "first\n");
+    await writeFile(path.join(projects, "s1.jsonl"), '{"turn":1}\n');
     await writeFile(path.join(projects, "other.jsonl"), "private\n");
     const record = '"$CLAUDE_CONFIG_DIR/projects/-workspace';
     // The first result is invalid, so the same session is asked to correct it.
     const outcome = await w.run([
       "cat > /dev/null", `if [ ! -e ${w.seen}/corrected ]; then touch ${w.seen}/corrected; ${print({ type: "result", session_id: "s1", structured_output: { bad: true }, usage: {} })}; exit 0; fi`,
       `ls ${record}" > ${w.seen}/sessions; echo "$@" > ${w.seen}/arguments`,
-      `echo second >> ${record}/s1.jsonl"; echo forged > ${record}/other.jsonl"`, claudeResult(),
+      `echo '{"turn":2}' >> ${record}/s1.jsonl"; echo forged > ${record}/other.jsonl"`, claudeResult(),
     ].join("\n"));
     expect(outcome.status).toBe("pass");
     expect(await w.note("sessions")).toBe("s1.jsonl\n");
     expect(await w.note("arguments")).toContain("--resume s1");
-    expect(await contents(projects)).toEqual({ "s1.jsonl": "first\nsecond\n", "other.jsonl": "private\n" });
+    expect(await contents(projects)).toEqual({ "s1.jsonl": '{"turn":1}\n{"turn":2}\n', "other.jsonl": "private\n" });
   });
 
   test("Codex finds its schema, writes its result and returns its session", async () => {
@@ -384,4 +389,75 @@ test("an agent that cannot leave this host says why and starts nowhere", async (
     expect(await w.starts()).toBe(0);
     expect(await w.leases()).toEqual([]);
   }
+});
+
+describe("a session that goes on elsewhere", () => {
+  const RECORDS = { kaveh: '"$CLAUDE_CONFIG_DIR/projects/-workspace', codex: '"$CODEX_HOME/sessions/2026' } as const;
+  const FILES = { kaveh: "s1.jsonl", codex: "rollout-s1.jsonl" } as const;
+  const codexEnd = (changes?: Record<string, unknown>) => `while [ "$1" != "-o" ]; do shift; done; printf '%s' '${result(changes)}' > "$2"; ${print({ type: "thread.started", thread_id: "s1" })}`;
+  const end = { kaveh: (changes?: Record<string, unknown>) => claudeResult("s1", changes), codex: codexEnd };
+  const stored = (w: Awaited<ReturnType<typeof world>>, agent: "kaveh" | "codex") => (agent === "kaveh" ? path.join(w.claudeConfig, "projects/-workspace") : path.join(w.codexHome, "sessions/2026"));
+
+  /** A run that leaves a commit and a loose file, asks a question and gets its answer. */
+  async function asked(w: Awaited<ReturnType<typeof world>>, agent: "kaveh" | "codex") {
+    const record = RECORDS[agent];
+    const running = w.run([
+      "cat > /dev/null", commit("done.txt", "half"), "echo loose > loose.txt", `mkdir -p ${record}"; echo '{"turn":1}' > ${record}/${FILES[agent]}"`,
+      `touch ${w.seen}/asking; ${w.wait("asked")}`, end[agent]({ outcome: "failure", status: "needs-input", summary: "Asked", reason: "Which?" }),
+    ].join("\n"), { agents: [agent] });
+    await w.noted("asking");
+    const question = w.store.openQuestion({ issueId: "i1", runId: w.runsOf().at(-1)!.id, prompt: "Which?", reason: "need it", options: [] });
+    await w.tell("asked");
+    expect((await running).status).toBe("pending");
+    w.store.answerQuestion(question.id, "web", { answer: "That one" });
+  }
+  /** The run after it: what it finds of the first one, and that it adds its own turn. */
+  const goesOn = (w: Awaited<ReturnType<typeof world>>, agent: "kaveh" | "codex") => [
+    `cat > ${w.seen}/prompt; echo "$@" > ${w.seen}/arguments; cat loose.txt done.txt ${RECORDS[agent]}/${FILES[agent]}" > ${w.seen}/found`,
+    `echo '{"turn":2}' >> ${RECORDS[agent]}/${FILES[agent]}"`, end[agent](),
+  ].join("\n");
+
+  for (const agent of ["kaveh", "codex"] as const) {
+    for (const place of ["another worker", "this host"] as const) {
+      test(`${agent === "kaveh" ? "Claude Code" : "Codex"}: a question asked on one worker is answered on ${place}, with the session and the uncommitted files`, async () => {
+        const w = await world({ connection: { machines: { pi: MACHINE, other: MACHINE } } });
+        await asked(w, agent);
+        await w.replaceWorker();
+        if (place === "this host") w.config.settings.placement = "local";
+        expect(await w.run(goesOn(w, agent), { agents: [agent], resumed: true })).toMatchObject({ status: "pass" });
+        expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
+        expect(await w.note("arguments")).toContain(agent === "kaveh" ? "--resume s1" : "resume");
+        expect(await w.note("arguments")).toContain("s1");
+        expect(await w.note("prompt")).toContain("That one");
+        expect(await contents(stored(w, agent))).toEqual({ [FILES[agent]]: '{"turn":1}\n{"turn":2}\n' });
+        expect((await w.leases()).map(({ worker }) => worker).sort()).toEqual(place === "another worker" ? ["other", "pi"] : ["pi"]);
+      });
+    }
+
+    test(`${agent === "kaveh" ? "Claude Code" : "Codex"}: a damaged session starts a new one with the answer, and the run says so`, async () => {
+      const w = await world();
+      await asked(w, agent);
+      await writeFile(path.join(stored(w, agent), FILES[agent]), '{"turn":');
+      expect((await w.run(`cat > ${w.seen}/prompt; echo "$@" > ${w.seen}/arguments; ${end[agent]()}`, { agents: [agent], resumed: true })).status).toBe("pass");
+      expect(await w.note("arguments")).not.toContain("resume");
+      expect(await w.note("prompt")).toContain("Do it.");
+      expect(await w.note("prompt")).toContain("That one");
+      expect(w.store.listRunEvents(w.runsOf()[0]!.id).filter(({ type }) => type === "session").map(({ payload }) => payload)).toEqual([{ sessionId: "s1", resumed: false, reason: "its record is damaged" }]);
+      expect(w.store.listConversationMessages("i1").some(({ message }) => message.includes("cannot be resumed (its record is damaged)"))).toBe(true);
+    });
+  }
+
+  test("a run whose code cannot come back leaves the stored session as it was, and the next one goes on from there", async () => {
+    const w = await world();
+    await asked(w, "kaveh");
+    const before = git(w.workspace, "rev-parse", "HEAD");
+    const record = RECORDS.kaveh;
+    // Its repository is broken when it ends, so there is no code to send.
+    const error = await failure(w.run(`cat > /dev/null; echo '{"turn":"lost"}' >> ${record}/s1.jsonl"; rm -rf .git/objects; ${claudeResult()}`, { resumed: true }));
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(before);
+    expect(await contents(stored(w, "kaveh"))).toEqual({ "s1.jsonl": '{"turn":1}\n' });
+    expect((await w.run(goesOn(w, "kaveh"), { resumed: true })).status).toBe("pass");
+    expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
+  });
 });

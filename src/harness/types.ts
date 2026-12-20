@@ -213,6 +213,8 @@ export interface Harness {
   /** The remaining usage of a runner of this harness, shown on the dashboard; absent when the harness reports none. */
   quota?(input: HarnessQuotaInput): QuotaWindows;
   run(input: HarnessRunInput & HarnessResumeInput): Promise<RunEnvelope>;
+  /** Why a run cannot resume a session (its stored record is missing, damaged or too large), or null: it then starts anew. `env` is the run's. Absent: the run finds out. */
+  sessionProblem?(input: { sessionId: string; env?: Record<string, string> | undefined }): Promise<string | null>;
   /** A legacy stage's producer turn, whose session is not kept; absent when the harness runs no legacy stages. */
   runEphemeral?(input: HarnessRunInput): Promise<RunEnvelope>;
   /** A legacy verifier check; absent when the harness runs no legacy checks. */

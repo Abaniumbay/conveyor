@@ -2,7 +2,7 @@
 // model credential and Conveyor's tools stay here, behind two routes that end with the run.
 
 import { statSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -17,7 +17,7 @@ import { receiveCode, RETURN_CODE, SEND_ORIGIN, sendOrigin, type CodeReceipt } f
 import type { JobRequest, WorkerJob } from "../worker/coordinator";
 import { MAX_AGENT_OUTPUT_BYTES, MAX_FILE_BYTES, PREPARE_AGENT, preparedSchema, RETURN_FILES, type AgentSpec } from "../worker/job-protocol";
 import { Incoming, say, sendFile } from "../worker/messages";
-import { isReturned, receivePrivateFiles, sendPrivateFiles, type PrivatePath, type PrivateRoots } from "../worker/private-files";
+import { isReturned, placePrivateFiles, receivePrivateFiles, sendPrivateFiles, type PrivatePath, type PrivateRoots } from "../worker/private-files";
 import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
 import { NoWorkerError, type AgentJob, type PreparedExecution, type WorkingCopy } from "./types";
 
@@ -123,15 +123,28 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
     }
     throw new Error(`${file} is in no private folder of the run`);
   });
-  /** What the run wrote, also when it failed or was stopped: the next attempt goes on from it, as it would here. */
+  /**
+   * What the run wrote, also when it failed or was stopped: the next attempt goes on from it, as it would here. Its
+   * private files take their place only once its code did, so a session is never stored without the work it describes.
+   */
   const bringBack = async () => {
+    const arrived = path.join(job.directory, "returned");
+    const received: PrivateRoots = { home: path.join(arrived, "home"), ...(roots.result === undefined ? {} : { result: path.join(arrived, "result") }) };
+    try {
+      await bringFiles(received);
+      if (writable) await bringCode(true);
+      await placePrivateFiles(received, roots);
+    } finally {
+      await rm(arrived, { recursive: true, force: true });
+    }
+  };
+  const bringFiles = async (received: PrivateRoots) => {
     await acrossConnections(worker, RETURN_FILES, async (stream) => {
       await say(stream, { job: remote.job, paths: returned });
       await stream.end();
-      const skipped = await receivePrivateFiles(new Incoming(stream), roots, isReturned(returned));
+      const skipped = await receivePrivateFiles(new Incoming(stream), received, isReturned(returned));
       if (skipped > 0) log.warn("Files of a run were left on its worker: they are too large or too many", { worker: worker.worker, item: remote.itemId, stage: remote.stageId, files: skipped });
     });
-    if (writable) await bringCode(true);
   };
 
   let process: RemoteProcess | null = null;

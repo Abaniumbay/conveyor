@@ -276,12 +276,13 @@ async function cleanupPiRun(options: {
   scratch: Pick<ScratchDirectory, "cleanup">;
   home: string | undefined;
   serviceDirectory: string | undefined;
+  resumeSessionId: string | undefined;
 }): Promise<string | undefined> {
   const failures: string[] = [];
   for (const [name, cleanup] of [
     ["scratch", () => options.scratch.cleanup()],
     ["pi agent directory", () => options.home && options.serviceDirectory
-      ? syncPiAgentDirectory({ home: options.home, serviceDirectory: options.serviceDirectory })
+      ? syncPiAgentDirectory({ home: options.home, serviceDirectory: options.serviceDirectory, resumeSessionId: options.resumeSessionId })
       : undefined],
     ["private home", () => cleanupSanitizedHome(options.artifactsDirectory)],
   ] as const) {
@@ -325,7 +326,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     cleaned = true;
     // The private home and scratch are cleared even when the network cannot be closed; the container's removal failure is then the run's.
     const removal = await removalFailure(prepared);
-    const cleanupError = await cleanupPiRun({ artifactsDirectory, scratch, home, serviceDirectory });
+    const cleanupError = await cleanupPiRun({ artifactsDirectory, scratch, home, serviceDirectory, resumeSessionId: input.resumeSessionId });
     if (removal) throw withCleanupError(removal, cleanupError);
     return cleanupError;
   };

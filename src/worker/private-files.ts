@@ -2,11 +2,12 @@
 // files travel, never a link, and each one lands at its own place below a folder the receiving side chose.
 
 import type { Dirent } from "node:fs";
-import { chmod, lstat, mkdir, readdir, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { z } from "zod";
 
+import { isPlainPath } from "../core/paths";
 import { inside, MAX_FILE_BYTES } from "./job-protocol";
 import { ExchangeError, say, sendFile, type Incoming } from "./messages";
 import type { MultiplexedStream } from "./multiplexer";
@@ -30,16 +31,6 @@ async function* regularFiles(root: string, relative: string): AsyncGenerator<str
   for (const entry of entries) yield* regularFiles(root, path.join(relative, entry.name));
 }
 
-/** Whether every folder on the way to a path is a real one: a run can put a link out of its home in place of any. */
-async function reachable(root: string, relative: string): Promise<boolean> {
-  let folder = root;
-  for (const part of path.dirname(relative).split(path.sep)) {
-    folder = path.join(folder, part);
-    if (!(await lstat(folder).catch(() => null))?.isDirectory()) return false;
-  }
-  return true;
-}
-
 /** Sends the files at or below `paths`, in this order, as far as they fit; says how many did not. Nothing may change them meanwhile. */
 export async function sendPrivateFiles(stream: MultiplexedStream, roots: PrivateRoots, paths: readonly PrivatePath[]): Promise<void> {
   const seen = new Set<string>();
@@ -47,7 +38,7 @@ export async function sendPrivateFiles(stream: MultiplexedStream, roots: Private
   let skipped = 0;
   for (const { root, path: start } of paths) {
     const directory = roots[root];
-    if (directory === undefined || !(await reachable(directory, start))) continue;
+    if (directory === undefined || !(await isPlainPath(directory, path.dirname(start)))) continue;
     for await (const relative of regularFiles(directory, start)) {
       const file = path.join(directory, relative);
       if (seen.has(file)) continue;
@@ -84,5 +75,17 @@ export async function receivePrivateFiles(incoming: Incoming, roots: PrivateRoot
     await rm(file, { force: true });
     if ((await incoming.file(entry.bytes, file)) === null) await Bun.write(file, "", { mode: 0o600 });
     if (entry.executable) await chmod(file, 0o700);
+  }
+}
+
+/** Puts received files in their place, replacing those that are there. Both roots lie on the same filesystem. */
+export async function placePrivateFiles(received: PrivateRoots, roots: PrivateRoots): Promise<void> {
+  for (const root of ["home", "result"] as const) {
+    const [from, to] = [received[root], roots[root]];
+    if (from === undefined || to === undefined) continue;
+    for await (const relative of regularFiles(from, ".")) {
+      await mkdir(path.dirname(path.join(to, relative)), { recursive: true, mode: 0o700 });
+      await rename(path.join(from, relative), path.join(to, relative));
+    }
   }
 }

@@ -130,6 +130,24 @@ describe("syncCodexHome", () => {
     expect(await readFile(path.join(serviceHome, "sessions", "2026", "rollout-abc.jsonl"), "utf8")).toBe("{}\n");
   });
 
+  test("replaces only the record of the session the run resumed, and follows no link in place of the folder", async () => {
+    const { root, privateHome, serviceHome } = await homes();
+    await mkdir(path.join(serviceHome, "sessions", "2026"), { recursive: true });
+    for (const [home, text] of [[serviceHome, "stored"], [privateHome, "changed"]] as const) {
+      for (const id of ["own", "other"]) await writeFile(path.join(home, "sessions", "2026", `rollout-${id}.jsonl`), text);
+    }
+    await syncCodexHome({ privateHome, serviceHome, resumeSessionId: "own" });
+    expect(await readFile(path.join(serviceHome, "sessions", "2026", "rollout-own.jsonl"), "utf8")).toBe("changed");
+    expect(await readFile(path.join(serviceHome, "sessions", "2026", "rollout-other.jsonl"), "utf8")).toBe("stored");
+
+    await mkdir(path.join(root, "outside"));
+    await writeFile(path.join(root, "outside", "rollout-secret.jsonl"), "secret");
+    await rm(path.join(privateHome, "sessions"), { recursive: true });
+    await symlink(path.join(root, "outside"), path.join(privateHome, "sessions"));
+    await syncCodexHome({ privateHome, serviceHome });
+    expect(existsSync(path.join(serviceHome, "sessions", "rollout-secret.jsonl"))).toBe(false);
+  });
+
   test("promotes a refreshed auth record and regular session files but not symlinked sessions", async () => {
     const { root, privateHome, serviceHome } = await homes();
     await writeFile(path.join(serviceHome, "auth.json"), '{"tokens":"old"}');

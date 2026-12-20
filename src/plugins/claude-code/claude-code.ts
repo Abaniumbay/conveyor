@@ -7,7 +7,7 @@
 // workspace-write agent also gets Edit and Write in acceptEdits mode.
 
 import { existsSync } from "node:fs";
-import { mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
@@ -26,7 +26,8 @@ import { sandboxSetupError } from "../../runner/sandbox-failure";
 import { OUTPUT_SCHEMAS } from "../../runner/output-schemas";
 import { claudeCodeProfile } from "./profile";
 import type { RefreshOptions } from "./login-refresh";
-import { lendSession, returnSessions } from "./sessions";
+import { lendSession, returnSessions } from "../../harness/sessions";
+import { claudeConfigDirectory, claudeSession } from "./sessions";
 
 export interface ClaudeCodeRunInput extends HarnessRunInput {
   /** Continue this session with `--resume` instead of starting a new one. */
@@ -161,22 +162,18 @@ export function claudeMcpConfiguration(input: ClaudeCodeRunInput): string {
 }
 
 /**
- * The private Claude Code configuration of a container run, inside its private home: the service's session records
- * (`projects`, linked to the service's own directory, which is mounted alone; a run on a worker gets a copy of the
- * session it resumes instead) and the MCP configuration, a private file because its server environment values must not
- * appear in the engine's arguments.
+ * The private Claude Code configuration of a container run, inside its private home: a copy of the records
+ * of the session it resumes, and of no other, and the MCP configuration, a private file because its server environment
+ * values must not appear in the engine's arguments.
  */
-async function privateContainerConfig(home: string, serviceConfigDir: string, input: ClaudeCodeRunInput): Promise<{ directory: string; sessions: string; own: string | undefined; mcpConfiguration: string }> {
+async function privateContainerConfig(home: string, serviceConfigDir: string, input: ClaudeCodeRunInput): Promise<{ directory: string; sessions: string; mcpConfiguration: string; returnSessions(): Promise<void> }> {
   const directory = path.join(home, ".claude-run");
-  const sessions = path.join(serviceConfigDir, "projects");
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await mkdir(sessions, { recursive: true, mode: 0o700 });
-  const own = path.join(directory, "projects");
-  if (input.container?.remote) await lendSession(sessions, own, input.resumeSessionId);
-  else await symlink(sessions, own);
+  const [stored, sessions] = [path.join(serviceConfigDir, "projects"), path.join(directory, "projects")];
+  const belongs = claudeSession(input.resumeSessionId);
+  await lendSession(stored, sessions, belongs);
   const mcpConfiguration = path.join(directory, "mcp-config.json");
   await writeFile(mcpConfiguration, claudeMcpConfiguration(input), { mode: 0o600 });
-  return { directory, sessions: resolveFilesystemPath(sessions), own: input.container?.remote ? own : undefined, mcpConfiguration };
+  return { directory, sessions, mcpConfiguration, returnSessions: () => returnSessions(home, path.relative(home, sessions), stored, belongs) };
 }
 
 /** The `claude` arguments for one run; `mcpConfigFile` names a file holding the `--mcp-config` document instead of passing it inline. */
@@ -286,8 +283,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     const preparedHome = resolveFilesystemPath(environment.HOME!);
     privateHome = preparedHome;
     const serviceHome = process.env.HOME ? resolveFilesystemPath(process.env.HOME) : undefined;
-    // The runner's configDir, else the service's own Claude Code directory.
-    const configDir = environment.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? (serviceHome ? path.join(serviceHome, ".claude") : undefined);
+    const configDir = claudeConfigDirectory(environment.CLAUDE_CONFIG_DIR === undefined ? undefined : { CLAUDE_CONFIG_DIR: environment.CLAUDE_CONFIG_DIR });
     if (!configDir) {
       throw new ClaudeCodeRunnerError("cannot locate the Claude Code config directory: set CLAUDE_CONFIG_DIR or HOME", "process", null, "");
     }
@@ -297,9 +293,9 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     environment.TMPDIR = scratch.path;
     // The real credential stays on the host with the relay; the sandbox gets only a placeholder.
     const credentials = claudeCredentials(resolvePathEnvironment(environment), resolvedConfigDir, input.egress?.relay, input.loginRefresh);
-    // A container never sees the service's config directory (it holds the login): it gets a private one and only the session records.
+    // A container never sees the service's config directory (it holds the login): it gets a private one with only the records of the session it resumes.
     const containerConfig = input.container ? await privateContainerConfig(preparedHome, resolvedConfigDir, input) : undefined;
-    if (containerConfig?.own) keepSessions = () => returnSessions(containerConfig.own!, containerConfig.sessions, input.resumeSessionId);
+    if (containerConfig) keepSessions = containerConfig.returnSessions;
     const resolvedEnvironment = containerConfig ? { ...credentials.environment, CLAUDE_CONFIG_DIR: containerConfig.directory } : credentials.environment;
     const schema = claudeSchema(OUTPUT_SCHEMAS.producer);
     const filesystemOptions: AgentFilesystemOptions = {
@@ -314,7 +310,6 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
         ...(containerConfig ? [] : [resolvedEnvironment.CLAUDE_CONFIG_DIR!]),
         ...(input.sandbox === "workspace-write" ? [workspace, ...writableRoots] : []),
       ],
-      ...(containerConfig && !containerConfig.own ? { sessionDirectories: [containerConfig.sessions] } : {}),
       // Session data stays; the login file never reaches the sandbox.
       hidden: containerConfig ? [] : [path.join(resolvedConfigDir, CLAUDE_CREDENTIAL_FILE)],
       runtime: [input.mcp.command, ...Object.values(input.mcpServers ?? {}).map((server) => server.command)],
@@ -330,7 +325,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       filesystem: filesystemOptions,
       buildArguments: () => claudeArguments(input, schema, containerConfig?.mcpConfiguration),
       container: input.container,
-      sessions: containerConfig?.own,
+      sessions: containerConfig?.sessions,
     }));
     // Interrupted while the network was being set up: the harness never starts.
     if (input.signal?.aborted) throw new ClaudeCodeRunnerError("Claude Code was interrupted before it started", "interrupted", null, "");

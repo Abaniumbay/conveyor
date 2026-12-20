@@ -1,10 +1,11 @@
 // Codex keeps its login and sessions in its home (`CODEX_HOME`). Each run gets a private copy of
 // what it needs, and what the run produced is synchronised back when it ends.
 
-import { chmod, copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { readRegularFile } from "../../core/paths";
+import { lendSession, returnSessions, sessionProblem, type SessionFilter } from "../../harness/sessions";
 import { prepareAgentEnvironment, type Environment } from "../../isolation/environment";
 
 /** The variable Codex finds its home in: Conveyor sets it to the run's private copy. */
@@ -35,11 +36,7 @@ export async function prepareCodexEnvironment(options: {
   const privateHome = path.join(env.HOME!, ".codex");
   await mkdir(privateHome, { recursive: true, mode: 0o700 });
   if (!routed) await copyIfPresent(path.join(serviceHome, "auth.json"), path.join(privateHome, "auth.json"));
-  if (resumeSessionId) {
-    for (const relative of await sessionRecords(serviceHome, resumeSessionId)) {
-      await copyIfPresent(path.join(serviceHome, relative), path.join(privateHome, relative));
-    }
-  }
+  if (resumeSessionId) await lendSession(path.join(serviceHome, "sessions"), path.join(privateHome, "sessions"), codexSession(resumeSessionId));
   return { ...env, CODEX_HOME: privateHome };
 }
 
@@ -52,17 +49,12 @@ export async function syncCodexHome(options: {
   serviceHome: string;
   /** False for a routed run: its private record is a placeholder and never replaces the host's login. */
   promoteAuth?: boolean;
+  /** The session the run resumed: the only one whose stored record it replaces. */
+  resumeSessionId?: string | undefined;
 }): Promise<void> {
   // The private home is writable by the agent, so nothing in it is trusted: only regular files are
   // read (never followed through a symlink) and only a well-formed authentication record is promoted.
-  const sessions = path.join(options.privateHome, "sessions");
-  for (const relative of await listFiles(sessions)) {
-    const content = await readRegularFile(path.join(sessions, relative));
-    if (!content) continue;
-    const target = path.join(options.serviceHome, "sessions", relative);
-    await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    await writeFile(target, content, { mode: 0o600 });
-  }
+  await returnSessions(path.dirname(options.privateHome), path.join(path.basename(options.privateHome), "sessions"), path.join(options.serviceHome, "sessions"), codexSession(options.resumeSessionId));
   if (options.promoteAuth === false) return;
   const updated = await readRegularFile(path.join(options.privateHome, "auth.json"));
   if (!updated || !isAuthenticationRecord(updated)) return;
@@ -72,6 +64,13 @@ export async function syncCodexHome(options: {
     await mkdir(options.serviceHome, { recursive: true, mode: 0o700 });
     await writeFile(service, updated, { mode: 0o600 });
   }
+}
+
+/** The records of one session: Codex names each file after it. */
+const codexSession = (sessionId: string | undefined): SessionFilter => (relative) => sessionId !== undefined && path.basename(relative).includes(sessionId);
+
+export async function codexSessionProblem({ sessionId, env }: { sessionId: string; env?: Record<string, string> | undefined }): Promise<string | null> {
+  return sessionProblem(path.join(serviceCodexHome(env), "sessions"), codexSession(sessionId));
 }
 
 /** The service's own Codex home: an explicit override, the inherited variable, or `~/.codex`. */
@@ -99,22 +98,4 @@ async function copyIfPresent(source: string, target: string): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-}
-
-async function listFiles(root: string, prefix = ""): Promise<string[]> {
-  const entries = await readdir(path.join(root, prefix), { withFileTypes: true }).catch(() => []);
-  const files: string[] = [];
-  for (const entry of entries) {
-    const relative = path.join(prefix, entry.name);
-    if (entry.isDirectory()) files.push(...await listFiles(root, relative));
-    else if (entry.isFile()) files.push(relative);
-  }
-  return files;
-}
-
-async function sessionRecords(codexHome: string, sessionId: string): Promise<string[]> {
-  const sessions = path.join(codexHome, "sessions");
-  return (await listFiles(sessions))
-    .filter((file) => path.basename(file).includes(sessionId))
-    .map((file) => path.join("sessions", file));
 }

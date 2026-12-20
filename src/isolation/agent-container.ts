@@ -288,10 +288,10 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
     if (target !== CONTAINER_WORKSPACE && FIXED_MOUNTS.includes(target)) throw new ContainerSetupError(`the mount ${source} would replace the fixed mount ${target} of the container`);
     if (!mounts.has(target)) mounts.set(target, { source, target, readOnly });
   };
-  // The run's own material (working folder, private home and scratch) lies in service state; everything else may not. `except` names the one enclosing location a narrower directory may lie in.
-  const guard = (label: string, real: string, own: readonly string[] = [folder, home, scratch], except?: string) => {
+  // The run's own material (working folder, private home and scratch) lies in service state; everything else may not.
+  const guard = (label: string, real: string, own: readonly string[] = [folder, home, scratch]) => {
     if (own.some((material) => inside(real, material))) return;
-    const clash = container.stateLocations.find((location) => location !== except && overlaps(real, location));
+    const clash = container.stateLocations.find((location) => overlaps(real, location));
     if (clash) throw new ContainerSetupError(`${label} ${real} would expose the protected service location ${clash}`);
   };
   assertNoStateInside(container, filesystem);
@@ -305,11 +305,6 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
     if (!statSync(root).isDirectory()) continue;
     guard("agent writable root", root);
     add(root, root, false);
-  }
-  for (const session of filesystem.sessionDirectories ?? []) {
-    const real = resolveFilesystemPath(session);
-    guard("the session directory", real, [folder, home, scratch], path.dirname(real));
-    add(real, real, false);
   }
 
   if (filesystem.resultDirectory) {
