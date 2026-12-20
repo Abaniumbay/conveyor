@@ -19,6 +19,7 @@ import type { IssueJourneyViewModel } from "../web/types";
 import type { LiveIssueStatus, SchedulerLookups } from "./dashboard-sources";
 import { CI_INDICATOR_ID, type StoredIndicator } from "./indicators";
 import { latestStopReason } from "./item-history";
+import { workerWaitMissing } from "../tasks/worker-wait";
 import { DEPENDENCIES_TASK, dependencyResolved } from "../core/dependency-rule";
 import { inheritedDependencies, type InheritanceReads } from "../core/inherited-dependencies";
 
@@ -390,7 +391,9 @@ export class Scheduler {
     const pending = cursor?.state === "pending" ? store.executions().pendingMessage(issue.id) : null;
     const wakeAt = cursor?.state === "pending" ? cursor.wakeAt : null;
     const wakeInFuture = wakeAt !== null && Date.parse(wakeAt) > Date.now();
-    if (cursor?.state === "pending" && wakeInFuture) {
+    // A wait for a worker is shown while its next look is due too: only a run ends it.
+    const waitsForWorker = pending !== null && workerWaitMissing(pending) !== null;
+    if (cursor?.state === "pending" && (wakeInFuture || waitsForWorker)) {
       return {
         kind: "waiting",
         reason: (cursor.taskInstanceId ? this.#ciWaitingReason(issue, cursor.taskInstanceId, pending) : null) ?? pending ?? issue.warning ?? "Waiting for the next check",

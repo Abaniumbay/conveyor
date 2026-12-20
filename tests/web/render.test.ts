@@ -2252,3 +2252,68 @@ describe("parent details", () => {
     expect(renderDashboard({ ...dashboard, workers: [] })).toContain("No worker has joined.");
   });
 });
+
+describe("the machine of a running step and a wait for a worker", () => {
+  const long = "w".repeat(60);
+  const article = (html: string, id: string) => {
+    const start = html.indexOf(`data-issue-id="${id}" data-dialog-open`);
+    return html.slice(start, html.indexOf("</article>", start));
+  };
+  const sections = (html: string) => [
+    html.slice(html.indexOf('class="runner-status"'), html.indexOf("</details>", html.indexOf('class="runner-status"'))),
+    html.slice(html.indexOf('class="mobile-active-work"')),
+  ];
+
+  test("AC-1.1 AC-1.3 a card names its machine, escaped, and a long name in full", () => {
+    const html = renderDashboard({ ...dashboard, backlog: [{ ...parent, id: "a", machine: "<b>x</b>" }, { ...parent, id: "b", machine: long }, { ...parent, id: "c" }] });
+    expect(article(html, "a")).toContain("&lt;b>x&lt;/b>");
+    expect(html).not.toContain("<b>x</b>");
+    expect(article(html, "b")).toContain(`<strong>${long}</strong>`);
+    expect(article(html, "c")).not.toContain('class="issue-machine"');
+  });
+
+  test("AC-2.1 a card that runs here says coordinator", () => {
+    expect(article(renderDashboard({ ...dashboard, backlog: [{ ...parent, id: "a", machine: "coordinator" }] }), "a")).toContain("<strong>coordinator</strong>");
+  });
+
+  test("AC-3.1 AC-3.2 AC-4.1 Active work entries name their own machine, escaped", () => {
+    const run = dashboard.activeWork.runs[0]!;
+    const html = renderDashboard({ ...dashboard, activeWork: { runnerCount: 3, runnerCapacity: 4, runs: [
+      { ...run, id: "r1", issueNumber: 1, machine: "pi" },
+      { ...run, id: "r2", issueNumber: 2 },
+      { ...run, id: "r3", issueNumber: 3, machine: "<b>x</b>" },
+      { ...run, id: "r4", issueNumber: 4, machine: "coordinator" },
+    ] } });
+    for (const section of sections(html)) {
+      const items = section.split("<li").slice(1);
+      expect(items[0]).toContain("<strong>pi</strong>");
+      expect(items[1]).not.toContain("active-work-machine");
+      expect(items[2]).toContain("&lt;b>x&lt;/b>");
+      expect(items[3]).toContain("<strong>coordinator</strong>");
+      expect(section).not.toContain("<b>x</b>");
+    }
+  });
+
+  test("AC-5.2 without a machine no machine markup exists", () => {
+    const html = renderDashboard({ ...dashboard, backlog: [parent] });
+    expect(html).not.toContain('class="issue-machine"');
+    expect(html).not.toContain('class="active-work-machine"');
+    expect(html).not.toContain("coordinator");
+  });
+
+  test("AC-7.3 a wait reason with markup or a long label is escaped inside the waiting line", () => {
+    const reason = `Waiting for a worker: no worker with the label <img src=x onerror=1> ${"l".repeat(300)}`;
+    const html = renderDashboard({ ...dashboard, backlog: [{ ...parent, id: "a", waiting: { kind: "waiting", reason, missing: reason.slice(24), since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null } }] });
+    const line = article(html, "a");
+    expect(line).not.toContain("<img");
+    expect(line).toContain(`<p class="issue-waiting"><span>Waiting for a worker: no worker with the label &lt;img src=x onerror=1> ${"l".repeat(300)}</span>`);
+  });
+
+  test("AC-8.1 the machine and the waiting line wrap inside a narrow screen with theme colours only", () => {
+    const rule = (selector: string) => dashboardCss.match(new RegExp(`${selector.replace(/[.]/g, "\\.")}[^{]*\\{[^}]*\\}`))![0];
+    for (const selector of [".issue-machine,.active-work-machine", ".issue-waiting,.waiting-detail{min-width"]) expect(dashboardCss).toContain(selector);
+    expect(rule(".issue-machine")).toContain("overflow-wrap:anywhere");
+    expect(rule(".issue-machine")).not.toMatch(/#[0-9a-f]{3,6}/i);
+    expect(rule(".issue-machine")).toContain("var(--steel)");
+  });
+});

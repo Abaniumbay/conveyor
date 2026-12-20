@@ -184,3 +184,41 @@ describe("dashboardSnapshotSchema", () => {
     expect(dashboardSnapshotSchema.parse(JSON.parse(JSON.stringify(snapshot))).seq).toBe(3);
   });
 });
+
+describe("the machine and the wait for a worker in live patches", () => {
+  const run = { id: "run", issueId: "github:owner/repo#41", repository: "repo", repositoryColor: 1, issueNumber: 41, issueTitle: "Item 41", stageId: "build", kind: "producer", startedAt: "2026-12-20T00:00:00Z" };
+  const id = "github:owner/repo#41";
+  const build = (overrides: Partial<IssueCardViewModel>, machine?: string) =>
+    normalizeDashboard(board({ backlog: [card(41, overrides)], activeWork: { runnerCount: 1, runnerCapacity: 2, runs: [{ ...run, ...(machine ? { machine } : {}) }] } }));
+
+  test("AC-1.6 the machine appears, and disappears, as one field", () => {
+    const first = build({});
+    const second = build({ machine: "pi" }, "pi");
+    const third = build({});
+    expect(second.items[id]?.machine).toBe("pi");
+    expect(second.system.activeWork.runs[0]?.machine).toBe("pi");
+    const appears = diffDashboard(first, second);
+    expect(appears.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: "pi" } });
+    const ends = diffDashboard(second, third);
+    expect(ends.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: null } });
+    const applied = structuredClone(first);
+    for (const change of appears) applyDashboardPatch(applied, change);
+    expect(applied.items[id]).toEqual(second.items[id]!);
+    expect(applied.system.activeWork.runs[0]?.machine).toBe("pi");
+  });
+
+  test("AC-7.4 a wait appears, changes its missing part and ends", () => {
+    const wait = (missing: string) => ({ kind: "waiting" as const, reason: `Waiting for a worker: ${missing}`, missing, since: "2026-12-20T02:00:00Z", nextCheckAt: null, deadline: null });
+    const steps = [build({}), build({ waiting: wait("no worker is connected") }), build({ waiting: wait("every worker that fits is busy") }), build({})];
+    const live = structuredClone(steps[0]!);
+    const patches = [];
+    for (let index = 1; index < steps.length; index += 1) {
+      const changes = diffDashboard(steps[index - 1]!, steps[index]!).filter((change) => change.entity === "item");
+      patches.push(...changes);
+      for (const change of changes) applyDashboardPatch(live, change);
+      expect(live.items[id]).toEqual(steps[index]!.items[id]!);
+    }
+    expect(patches.map((patch) => Object.keys(patch.data ?? {}))).toEqual([["waiting"], ["waiting"], ["waiting"]]);
+    expect(patches[2]?.data).toEqual({ waiting: null });
+  });
+});

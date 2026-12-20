@@ -18,6 +18,8 @@ export interface IssueWaitingViewModel {
   /** Waiting is a future gate poll; queued is runnable work held by capacity. */
   kind: "waiting" | "queued";
   reason: string;
+  /** For a wait for a worker: what is missing, without the "Waiting for a worker" lead. */
+  missing?: string;
   since: string;
   nextCheckAt: string | null;
   deadline: string | null;
@@ -119,6 +121,8 @@ export interface IssueCardViewModel {
   duration: string | null;
   stateChangedAt: string | null;
   waiting: IssueWaitingViewModel | null;
+  /** Where its running step runs: the worker's name or "coordinator"; only with workers configured. */
+  machine?: string;
   blocked: boolean;
   inconsistent: boolean;
   closable: boolean;
@@ -161,6 +165,8 @@ export interface ActiveRunViewModel {
   stageId: string;
   kind: string;
   startedAt: string;
+  /** The worker's name or "coordinator"; only with workers configured. */
+  machine?: string;
 }
 
 export interface IssueRunEventViewModel {
