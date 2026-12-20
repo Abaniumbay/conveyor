@@ -58,6 +58,9 @@ describe("WaitDispatcher topics", () => {
     expect(presence("connected")).toEqual(["workers"]);
     expect(presence("lost")).toEqual([]);
     expect(presence("draining")).toEqual([]);
+    const drained = (value: boolean) => instance.topicsFor(event("worker.drainChanged", { workerId: "w", drained: value }));
+    expect(drained(false)).toEqual(["workers"]);
+    expect(drained(true)).toEqual([]);
     expect(instance.topicsFor(event("worker.leaseEnded", { workerId: "w", leaseId: "l", jobId: "j", outcome: "released" }))).toEqual(["workers"]);
     expect(instance.topicsFor(event("worker.leaseGranted", { workerId: "w", leaseId: "l", jobId: "j" }))).toEqual([]);
   });

@@ -15,12 +15,29 @@ const containers = directory + "/containers/";
 const argv = process.argv.slice(2);
 appendFileSync(directory + "/calls.log", JSON.stringify(argv) + "\\n");
 const [command, ...rest] = argv;
+// What the engine keeps, by kind and name; without a list, every image exists.
+const kept = existsSync(directory + "/kept.json") ? JSON.parse(readFileSync(directory + "/kept.json", "utf8")) : null;
+if ((command === "image" || command === "volume") && kept) {
+  const name = rest.at(-1);
+  if (kept.broken) process.exit(125);
+  const found = kept[command].find((entry) => entry.Id === name || entry.name === name);
+  if (rest[0] === "exists") process.exit(found ? 0 : 1);
+  if (!found) { console.error("Error: no such " + command); process.exit(1); }
+  if (rest[0] === "rm") {
+    if (found.busy) { console.error("Error: in use"); process.exit(2); }
+    writeFileSync(directory + "/kept.json", JSON.stringify({ ...kept, [command]: kept[command].filter((entry) => entry !== found) }));
+    process.exit(0);
+  }
+  console.log(rest[rest.indexOf("--format") + 1].replace(/{{\\.(\\w+)}}/g, (_, field) => found[field]));
+  process.exit(0);
+}
 if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); }
 if (command === "--version") { console.log("podman version 5.0.0"); process.exit(0); }
 if (command === "info") { console.log(readFileSync(directory + "/info.json", "utf8")); process.exit(0); }
 if (command === "ps") {
   const owner = rest[rest.indexOf("--filter") + 1].split("=").at(-1);
-  for (const name of readdirSync(containers)) if (JSON.parse(readFileSync(containers + name, "utf8")).owner === owner) console.log(name);
+  // Oldest first: a container that holds a network comes before those that use it.
+  for (const name of readdirSync(containers).sort()) if (JSON.parse(readFileSync(containers + name, "utf8")).owner === owner) console.log(name);
   process.exit(0);
 }
 if (command === "rm") {
@@ -29,6 +46,8 @@ if (command === "rm") {
   // As the real one: without a time it waits ten seconds for a container that does not stop when asked.
   if (!rest.includes("--time")) await Bun.sleep(10_000);
   const { pid } = JSON.parse(readFileSync(file, "utf8"));
+  const uses = (name) => { try { return JSON.parse(readFileSync(containers + name, "utf8")).network === "container:" + rest.at(-1); } catch { return false; } };
+  if (readdirSync(containers).some(uses)) { console.error("Error: container " + rest.at(-1) + " has dependent containers which must be removed before it"); process.exit(2); }
   try { if (pid) process.kill(-pid, "SIGKILL"); } catch {}
   rmSync(file, { force: true });
   process.exit(0);
@@ -55,7 +74,8 @@ if (!flags["--name"]) {
 }
 const name = flags["--name"][0];
 const owner = flags["--label"]?.[0].split("=")[1] ?? null;
-const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
+const network = flags["--network"]?.[0] ?? null;
+const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, network, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
 if (name.startsWith("conveyor-net-")) {
   register(null);
   console.log(${JSON.stringify(BRIDGE_READY)});
@@ -68,7 +88,7 @@ const here = placed(mounts);
 const env = Object.fromEntries(readFileSync(flags["--env-file"][0], "utf8").split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), here(line.slice(line.indexOf("=") + 1))]));
 // Recorded before its command starts: a container that was removed meanwhile never runs it.
 register(null);
-const record = JSON.stringify({ pid: 0, owner, mounts }).replace("0", "%s");
+const record = JSON.stringify({ pid: 0, owner, network, mounts }).replace("0", "%s");
 const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
 const child = Bun.spawn(["/bin/sh", "-c", start, "sh", containers + name, record, ...rest.slice(at + 1).map(here)], { cwd: here(flags["--workdir"][0]), env: { PATH: process.env.PATH, ...env }, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 process.on("SIGTERM", () => child.kill("SIGTERM"));
@@ -89,7 +109,11 @@ export async function fakePodman(directory: string) {
   await writeFile(program, PROGRAM(directory));
   await chmod(program, 0o755);
   process.env.PATH = `${bin}:${process.env.PATH}`;
+  const keptFile = path.join(directory, "kept.json");
   return {
+    /** What the engine keeps from now on; `busy` is used by something else, and a broken engine answers nothing. */
+    keeps: (kept: { image: { name: string; Id: string; Size: number; busy?: boolean }[]; volume: { name: string; Mountpoint: string }[]; broken?: boolean }) => writeFile(keptFile, JSON.stringify(kept)),
+    kept: async () => { const { image, volume } = JSON.parse(await readFile(keptFile, "utf8")) as Record<"image" | "volume", { name: string }[]>; return [...image, ...volume].map(({ name }) => name); },
     /** The commands the image has, beside its shell. */
     imageHas: (...commands: string[]) => writeFile(path.join(directory, "image-commands"), commands.join("\n")),
     containers: () => readdir(path.join(directory, "containers")),

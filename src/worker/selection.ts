@@ -28,13 +28,15 @@ export interface WorkerNeeds {
   commands?: { image: string; names: readonly string[] } | undefined;
 }
 
-/** A connected worker that takes jobs, as the choice sees it. */
+/** A connected worker, as the choice sees it. */
 export interface Candidate {
   id: string;
   facts: WorkerFacts;
   /** Absent: the configuration does not name this worker, so it accepts nothing. */
   machine: MachineSettings | undefined;
   jobs: number;
+  /** It finishes its jobs and takes no new ones. */
+  draining: boolean;
   /** It ran a job of the repository before, so it has the code and the caches. */
   knowsRepository: boolean;
   /** The commands neither it nor this image had. */
@@ -75,6 +77,7 @@ export function selectWorkers(candidates: readonly Candidate[], needs: WorkerNee
       `no worker has the command${lacked.length > 1 ? "s" : ""} ${lacked.join(", ")}, and neither has the image ${commands?.image}`,
       ({ lacks }) => !commands?.names.some((name) => lacks(commands.image)?.has(name)),
     ],
+    ["every worker that fits is draining", ({ draining }) => !draining],
     ["every worker that fits is busy", (candidate) => candidate.jobs < slotsOf(candidate)],
   ];
   let workers = [...candidates];

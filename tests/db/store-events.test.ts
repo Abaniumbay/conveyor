@@ -302,6 +302,10 @@ describe("system events", () => {
     expect(types(() => workers.endLease("another-worker", lease, "released"))).toEqual([]);
     expect(types(() => workers.endLease(id, lease, "released"))).toEqual(["worker.leaseEnded"]);
     expect(types(() => workers.endLease(id, lease, "lost"))).toEqual([]);
+    expect(types(() => workers.setDrained(id, false))).toEqual([]);
+    expect(types(() => workers.setDrained(id, true))).toEqual(["worker.drainChanged"]);
+    expect(types(() => workers.setDrained(id, true))).toEqual([]);
+    expect(types(() => workers.setDrained(id, false))).toEqual(["worker.drainChanged"]);
     expect(types(() => workers.revoke(id))).toEqual(["worker.revoked"]);
     expect(types(() => workers.revoke(id))).toEqual([]);
   });

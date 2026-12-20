@@ -430,9 +430,14 @@ describe("what a worker keeps", () => {
   test("an offboarded repository's cache is removed once no job uses it", async () => {
     const w = await world();
     await w.send("job-1");
-    expect(await w.repositories.remove("app")).toBe(false);
+    await w.repositories.keepOnly(["app"]);
+    expect(await caches(w)).toHaveLength(1);
+    await w.repositories.keepOnly([]);
+    expect(await caches(w)).toHaveLength(1);
     await w.repositories.finish("job-1");
-    expect(await w.repositories.remove("app")).toBe(true);
+    await w.repositories.keepOnly(["app"]);
+    expect(await caches(w)).toHaveLength(1);
+    await w.repositories.keepOnly(["another"]);
     expect(await caches(w)).toEqual([]);
   });
 });

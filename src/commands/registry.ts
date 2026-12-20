@@ -63,6 +63,8 @@ export const COMMANDS = {
   "worker.enroll": define("superuser", "Create a single-use token with which another machine joins as a worker; only its hash is sent.", z.object({
     name: z.string().regex(WORKER_NAME, "a worker's name is 1-63 lowercase letters, digits and dashes"), tokenHash: z.string().regex(/^[0-9a-f]{64}$/), ttlMs: z.number().int().positive().max(7 * 24 * 60 * 60_000),
   }).strict()),
+  "worker.drain": define("superuser", "Let a worker finish its jobs and take no new ones, until it is resumed.", z.object({ name: z.string().min(1).max(100) }).strict()),
+  "worker.resume": define("superuser", "Let a drained worker take jobs again.", z.object({ name: z.string().min(1).max(100) }).strict()),
   "worker.revoke": define("superuser", "Revoke a worker; its connection ends at once and it can never connect again.", z.object({ name: z.string().min(1).max(100) }).strict()),
 
   // Service

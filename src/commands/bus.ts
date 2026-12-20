@@ -34,6 +34,9 @@ export interface CommandResults {
   "repository.pause": { pausedAt: string };
   "repository.resume": { resumedAt: string };
   "worker.enroll": { url: string; expiresAt: string };
+  /** The jobs it still runs. */
+  "worker.drain": { jobs: number };
+  "worker.resume": void;
   "worker.revoke": void;
   "admission.drain": { since: string; reason: string };
   "admission.resume": boolean;

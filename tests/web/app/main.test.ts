@@ -73,7 +73,8 @@ const reportTotals = {
 
 function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; workers?: boolean } = {}) {
   const role = options.role ?? "superuser";
-  const state = { title: "Before", workerJobRuns: true };
+  const state = { title: "Before", workerJobRuns: true, workerDrained: false };
+  const drains: string[] = [];
   const reclassified: unknown[][] = [];
   const dismissed: unknown[][] = [];
   const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn"].map((findingState) => ({
@@ -83,7 +84,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
   const passwordHash = hashPassword(password, { salt: "0123456789abcdef" });
   const account = { id: "operator", username: "operator", role, avatar: "🐼", sessionVersion: 1 };
   const workers = (): Pick<DashboardViewModel, "workers"> => ({ workers: [{
-    id: "w-1", name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true,
+    id: "w-1", name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: state.workerDrained,
     jobs: state.workerJobRuns ? [{ id: "job-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", since: "2026-10-20T12:00:00Z" }] : [],
   }] });
   const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, options.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, options.issue), ...(options.workers ? workers() : {}) }), settleMs: 5, maxWaitMs: 20 });
@@ -105,6 +106,8 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
       finding.state = "dismissed";
       finding.dismissal = { actor: `human:${String(args[3])}`, reason: String(args[2]) };
     },
+    drainWorker: (name: unknown) => { drains.push(`drain ${String(name)}`); state.workerDrained = true; feed.invalidate(); },
+    resumeWorker: (name: unknown) => { drains.push(`resume ${String(name)}`); state.workerDrained = false; feed.invalidate(); },
     reclassifyFinding: (...args: unknown[]) => { reclassified.push(args); return { changed: true }; },
   });
   const reportFindings = {
@@ -155,6 +158,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     url: `http://127.0.0.1:${server.port}`,
     reclassified,
     dismissed,
+    drains,
     rename(title: string) {
       state.title = title;
       feed.invalidate();
@@ -340,6 +344,32 @@ describe("dashboard application", () => {
       await button.click();
       await page.waitForFunction(() => document.querySelector("[data-finding-id='finding-1'] [data-finding-type]")?.textContent === "Security");
       expect(app.reclassified).toEqual([["github:sample/repo#20", "finding-1", "security", "operator"]]);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("a superuser drains a worker and resumes it at 360 px, and the list follows without a reload", async () => {
+    const app = startApp({ workers: true });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
+      await signIn(page, app.url);
+      await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
+      await page.locator("[data-server-status] > summary").click();
+
+      const worker = page.locator(".worker-list li", { hasText: "a-worker-with-a-rather-long-name" }).first();
+      await worker.getByRole("button", { name: "Drain a-worker-with-a-rather-long-name" }).click();
+      const resume = worker.getByRole("button", { name: "Resume a-worker-with-a-rather-long-name" });
+      await resume.waitFor();
+      expect(await worker.textContent()).toContain("takes no new jobs");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+      await resume.click();
+      await worker.getByRole("button", { name: "Drain a-worker-with-a-rather-long-name" }).waitFor();
+      expect(await worker.textContent()).not.toContain("takes no new jobs");
+      expect(app.drains).toEqual(["drain a-worker-with-a-rather-long-name", "resume a-worker-with-a-rather-long-name"]);
+      expect(await page.evaluate(() => document.documentElement.dataset.sameDocument)).toBe("yes");
     } finally {
       app.stop();
     }

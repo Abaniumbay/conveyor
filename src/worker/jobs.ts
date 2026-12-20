@@ -19,6 +19,7 @@ import type { MultiplexedStream } from "./multiplexer";
 import { receivePrivateFiles, sendPrivateFiles, type PrivateRoots } from "./private-files";
 import { ROUTE_REQUEST } from "./run-routes";
 import { removeTree, type OriginRef, type WorkerRepositories } from "./repositories";
+import type { WorkerStorage } from "./storage";
 import { transferGit } from "../workspace/transfer";
 
 /** Bounds each engine call that removes a leftover container. */
@@ -102,6 +103,7 @@ export interface WorkerJobsOptions {
   /** Holds the jobs' private folders. */
   root: string;
   repositories: WorkerRepositories;
+  storage: Pick<WorkerStorage, "use" | "done">;
   backend: Pick<ExecutionBackend, "script" | "agent">;
   leases: Pick<WorkerClient, "hold" | "open">;
   /** The executable of each harness type Conveyor knows. */
@@ -181,8 +183,11 @@ export class WorkerJobs {
     await mkdir(path.join(directory, "files"), { recursive: true, mode: 0o700 });
     const script = await this.#launch(spec, directory, incoming, job.stopped.signal);
     job.output = await Output.open(directory, MAX_OUTPUT_BYTES);
+    const uses = { image: spec.image.reference, volume: spec.cache?.volume };
+    await this.#options.storage.use(spec.job, uses);
     const prepared = await this.#options.backend.script(script);
     job.prepared = prepared;
+    await this.#options.storage.use(spec.job, uses);
     // Stopped meanwhile: the stop waits for this stream and then closes what was prepared.
     await say(stream, { engine: prepared.container?.engine ?? "podman" });
   }
@@ -191,7 +196,7 @@ export class WorkerJobs {
     const spec = await incoming.line(agentSpecSchema);
     const job = claim(spec.job);
     if (job.output) throw new Error("the job was already prepared");
-    const { repositories, backend, leases, harnesses, owner } = this.#options;
+    const { repositories, storage, backend, leases, harnesses, owner } = this.#options;
     await mkdir(path.join(this.#folder(spec.job), "files"), { recursive: true, mode: 0o700 });
     const directory = await realpath(this.#folder(spec.job));
     job.output = await Output.open(directory, MAX_AGENT_OUTPUT_BYTES);
@@ -201,12 +206,14 @@ export class WorkerJobs {
     for (const [index, file] of spec.files.entries()) files.push(await this.#receive(incoming, file, path.join(directory, "files", String(index)), "file"));
     await receivePrivateFiles(incoming, roots);
     const harness = Object.hasOwn(harnesses, spec.harness) ? harnesses[spec.harness] : undefined;
+    await storage.use(spec.job, { image: spec.image.reference });
     const prepared = await prepareAgentRun({
       spec, backend, owner, signal: job.stopped.signal,
       harness: harness && Bun.which(harness, { PATH: process.env.PATH ?? "" }) ? harness : undefined,
       open: (signal) => leases.open(ROUTE_REQUEST, signal),
       folders: { directory, workspace: await realpath(repositories.workspace(spec.job)), objects: await realpath(repositories.objects(spec.job)), roots, files },
     });
+    await storage.use(spec.job, { image: spec.image.reference });
     if ("missing" in prepared) return say(stream, prepared);
     job.agent = { roots, writable: spec.writable };
     job.prepared = prepared;
@@ -327,6 +334,7 @@ export class WorkerJobs {
     await job.prepared?.close();
     await removeTree(this.#folder(id));
     await this.#options.repositories.finish(id);
+    this.#options.storage.done(id);
     this.#jobs.delete(id);
     log.info("A job ended", { job: id });
   }

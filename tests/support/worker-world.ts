@@ -28,7 +28,7 @@ export async function until(condition: () => boolean): Promise<void> {
  * A coordinator behind a proxy that can be cut, as a reverse proxy or the network would. A cut is noticed at once; the
  * heartbeat is slow, so that a busy machine never looks like a lost one.
  */
-export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "visibility">> = {}) {
+export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "visibility" | "version">> = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-worker-"));
   const store = await ConveyorStore.open(path.join(directory, "db.sqlite"));
   let up = true;
@@ -46,7 +46,7 @@ export async function workerWorld(cleanups: (() => unknown)[], options: Partial<
   const url = `ws://127.0.0.1:${(proxy.address() as net.AddressInfo).port}${WORKER_PATH}`;
   let current: WorkerCoordinator;
   const coordinate = () => {
-    current = new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: MACHINES, visibility: () => "private", ...options });
+    current = new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: MACHINES, visibility: () => "private", version: WORKER_FACTS.version, ...options });
     target = Number(new URL(current.listen({ hostname: "127.0.0.1", port: 0 }).url).port);
     return current;
   };
@@ -66,7 +66,7 @@ export async function workerWorld(cleanups: (() => unknown)[], options: Partial<
   const start = (identity: WorkerIdentity, more: Partial<WorkerClientOptions> = {}) => {
     const stop = new AbortController();
     let welcomes = 0;
-    const client = new WorkerClient({ identity, facts: WORKER_FACTS, retryMs: [5], ...more, onConnected: () => { welcomes += 1; more.onConnected?.(); } });
+    const client = new WorkerClient({ identity, facts: WORKER_FACTS, retryMs: [5], ...more, onConnected: (welcome) => { welcomes += 1; more.onConnected?.(welcome); } });
     const ended = client.run(stop.signal);
     ended.catch(() => undefined);
     cleanups.push(async () => { stop.abort(); await ended.catch(() => undefined); });

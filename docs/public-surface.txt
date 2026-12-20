@@ -56,9 +56,13 @@ cli conveyor status
 cli conveyor upgrade
 cli conveyor version
 cli conveyor worker
+cli conveyor worker doctor
+cli conveyor worker drain
 cli conveyor worker enroll
+cli conveyor worker install
 cli conveyor worker join
 cli conveyor worker list
+cli conveyor worker resume
 cli conveyor worker revoke
 cli-option --config
 cli-option --help
@@ -132,6 +136,9 @@ cli-option conveyor upgrade --version
 cli-option conveyor upgrade --wait-timeout
 cli-option conveyor worker --slots
 cli-option conveyor worker enroll --expires
+cli-option conveyor worker install --account
+cli-option conveyor worker install --path
+cli-option conveyor worker install --slots
 cli-option conveyor worker join --token-file
 config agents
 config agents.<name>.codexConfig
@@ -536,6 +543,7 @@ event timer.fired
 event todo.changed
 event webhook.healthChanged
 event webhook.received
+event worker.drainChanged
 event worker.enrollmentCreated
 event worker.joined
 event worker.leaseEnded
@@ -700,6 +708,8 @@ event-field timer.fired timer
 event-field webhook.healthChanged healthy
 event-field webhook.received deliveryId
 event-field webhook.received eventType
+event-field worker.drainChanged drained
+event-field worker.drainChanged workerId
 event-field worker.enrollmentCreated expiresAt
 event-field worker.enrollmentCreated name
 event-field worker.joined name

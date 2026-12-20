@@ -10,7 +10,7 @@ const CONNECT_MS = 15_000;
 
 /** The coordinator will not have this worker; dialling again would not help. */
 export class WorkerRefusedError extends Error {
-  constructor(readonly code: Extract<CoordinatorMessage, { type: "refused" }>["code"], reason: string) {
+  constructor(readonly code: Extract<CoordinatorMessage, { type: "refused" }>["code"], reason: string, readonly version: string) {
     super(reason);
   }
 }
@@ -55,6 +55,12 @@ async function dial(address: string, on: { receive(message: CoordinatorMessage):
   }
 }
 
+/** Whether the coordinator answers as one: it opens a connection and closes it before the handshake. */
+export async function probeCoordinator(coordinator: string): Promise<void> {
+  const { socket } = await dial(coordinatorUrl(coordinator), { receive: () => undefined, binary: () => undefined, closed: () => undefined });
+  socket.close();
+}
+
 export interface WorkerIdentity extends WorkerKey {
   coordinator: string;
   workerId: string;
@@ -70,7 +76,7 @@ export async function joinCoordinator(coordinator: string, token: string): Promi
   const session = await dial(address, {
     receive: (message) => {
       if (message.type === "joined") resolve(message.workerId);
-      else if (message.type === "refused") reject(new WorkerRefusedError(message.code, message.reason));
+      else if (message.type === "refused") reject(new WorkerRefusedError(message.code, message.reason, message.version));
     },
     binary: () => undefined,
     closed: (reason) => reject(new Error(`the coordinator closed the connection: ${reason}`)),
@@ -83,12 +89,20 @@ export async function joinCoordinator(coordinator: string, token: string): Promi
   }
 }
 
+/** A warning or an error of this worker, for the coordinator's log. */
+export type WorkerLogLine = Omit<Extract<WorkerMessage, { type: "log" }>, "type">;
+
+/** What the coordinator says when it welcomes this worker. */
+export type Welcome = Pick<Extract<CoordinatorMessage, { type: "welcome" }>, "repositories">;
+
 export interface WorkerClientOptions {
   identity: WorkerIdentity;
   facts: WorkerFacts;
+  /** Told the coordinator's release at each connection. With it, another protocol version is waited out, not final. */
+  onVersion?: ((version: string) => void) | undefined;
   /** A stream the coordinator opened. */
   onStream?: (stream: MultiplexedStream) => void;
-  onConnected?: () => void;
+  onConnected?: (welcome: Welcome) => void;
   /** The pauses between attempts to reconnect, the last one repeated. */
   retryMs?: readonly number[];
 }
@@ -104,6 +118,9 @@ interface Held {
 /** A job that could not be stopped is tried again after this. */
 const STOP_RETRY_MS = 5_000;
 
+/** How many log lines wait for a connection; older ones are dropped. */
+const MAX_WAITING_LINES = 100;
+
 const RETRY_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
 
 export class WorkerClient {
@@ -118,6 +135,9 @@ export class WorkerClient {
   /** When the last renewal the coordinator confirmed was sent, on both clocks. */
   #renewed = { steady: performance.now(), wall: Date.now() };
   #draining = false;
+  /** Those who wait until this worker drained and has no job left. */
+  readonly #idle = new Set<() => void>();
+  readonly #lines: WorkerLogLine[] = [];
 
   constructor(options: WorkerClientOptions) {
     this.#options = options;
@@ -154,9 +174,37 @@ export class WorkerClient {
     return [...this.#held.keys()];
   }
 
-  /** Takes no new jobs; running ones finish. */
-  drain(): void {
-    this.#draining = true;
+  /** Takes no new jobs, or takes them again; running ones finish. */
+  drain(draining = true): void {
+    this.#draining = draining;
+  }
+
+  /** Resolves once this worker drained and the coordinator has no job left for it, also none under way to it. */
+  async idle(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const abort = () => reject(new Error("interrupted"));
+    this.#idle.add(resolve);
+    signal.addEventListener("abort", abort, { once: true });
+    await promise.finally(() => { this.#idle.delete(resolve); signal.removeEventListener("abort", abort); });
+  }
+
+  /** Sends a line for the coordinator's log, now or when it is connected again. */
+  report(line: WorkerLogLine): void {
+    const last = this.#lines.at(-1);
+    // While it waits, the same failure again and again says no more than once.
+    if (last && last.message === line.message && last.details === line.details) return;
+    this.#lines.push(line);
+    if (this.#lines.length > MAX_WAITING_LINES) this.#lines.shift();
+    this.#sendLines();
+  }
+
+  #sendLines(): void {
+    if (this.#current?.welcomed) for (const line of this.#lines.splice(0)) this.#current.session.send({ type: "log", ...line });
+  }
+
+  #nowIdle(): void {
+    if (this.#draining && this.#held.size === 0) for (const resolve of [...this.#idle]) resolve();
   }
 
   /** Stays connected until `signal` aborts; rejects with a `WorkerRefusedError` when the coordinator will not have this worker. */
@@ -165,8 +213,14 @@ export class WorkerClient {
     const deadline = setInterval(() => { this.#giveUpExpired(); this.#retryStops(); }, 100);
     try {
       for (let attempt = 0; !signal.aborted; attempt += 1) {
-        const welcomed = await this.#connect(signal).catch((error: unknown) => {
-          if (error instanceof WorkerRefusedError) throw error;
+        const welcomed = await this.#connect(signal).catch(async (error: unknown) => {
+          if (error instanceof WorkerRefusedError) {
+            if (error.code !== "protocol" || !this.#options.onVersion) throw error;
+            // The coordinator was replaced, so nobody waits for the jobs of this worker any more.
+            await Promise.all(this.leases().map((lease) => this.#stop(lease)));
+            this.#options.onVersion(error.version);
+            this.#nowIdle();
+          }
           if (!signal.aborted) log.warn("The connection to the coordinator failed", { reason: error instanceof Error ? error.message : String(error) });
           return false;
         });
@@ -190,7 +244,7 @@ export class WorkerClient {
     let silence: ReturnType<typeof setTimeout> | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let limitSilence = (): void => undefined;
-    const sent = new Map<number, { steady: number; wall: number }>();
+    const sent = new Map<number, { steady: number; wall: number; draining: boolean }>();
     const ended = Promise.withResolvers<void>();
     let multiplexer: Multiplexer | null = null;
     const session = await dial(identity.coordinator, {
@@ -198,7 +252,7 @@ export class WorkerClient {
       closed: () => ended.resolve(),
       receive: (message) => {
         if (message.type === "refused") {
-          refused = new WorkerRefusedError(message.code, message.reason);
+          refused = new WorkerRefusedError(message.code, message.reason, message.version);
           session.socket.close();
         } else if (message.type === "welcome") {
           welcomed = true;
@@ -212,7 +266,7 @@ export class WorkerClient {
             silence = setTimeout(() => { log.warn("The coordinator stopped answering"); ended.resolve(); session.socket.close(); }, message.heartbeatMs * MISSED_HEARTBEATS);
           };
           const beat = () => {
-            sent.set(sequence, clocks());
+            sent.set(sequence, { ...clocks(), draining: this.#draining });
             session.send({ type: "heartbeat", sequence, draining: this.#draining });
             sequence += 1;
           };
@@ -220,13 +274,20 @@ export class WorkerClient {
           heartbeat = setInterval(beat, message.heartbeatMs);
           if (this.#current) this.#current.welcomed = true;
           for (const wake of [...this.#waiting]) wake();
-          this.#options.onConnected?.();
+          this.#sendLines();
+          this.#options.onConnected?.({ repositories: message.repositories });
+          if (this.#options.onVersion) this.#options.onVersion(message.version);
+          else if (message.version !== facts.version) {
+            log.warn("The coordinator runs another release, and this worker cannot follow it by itself: upgrade it with conveyor upgrade", { coordinator: message.version, worker: facts.version });
+          }
         } else if (message.type === "renewed") {
           const at = sent.get(message.sequence);
           if (!at) throw new WorkerProtocolError("a renewal of a heartbeat that was not sent");
           this.#renewed = at;
           for (const key of sent.keys()) if (key <= message.sequence) sent.delete(key);
           limitSilence();
+          // Once the coordinator knows that this worker drains, it gives it nothing more.
+          if (at.draining && message.jobs === 0) this.#nowIdle();
         } else if (message.type === "stop") {
           if (this.#held.has(message.leaseId)) void this.#stop(message.leaseId);
           else {
@@ -244,7 +305,7 @@ export class WorkerClient {
     });
     this.#current = { session, multiplexer, welcomed: false };
     try {
-      sent.set(-1, clocks());
+      sent.set(-1, { ...clocks(), draining: this.#draining });
       session.send({
         type: "hello", workerId: identity.workerId, facts, draining: this.#draining, leases: this.leases(),
         signature: signProof(identity.privateKey, identity.coordinator, session.nonce, { hello: { workerId: identity.workerId } }),

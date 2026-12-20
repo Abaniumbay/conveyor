@@ -40,7 +40,8 @@ export class WaitDispatcher {
       const number = event.issueId ? this.dependencies.numberOf(event.issueId) : null;
       return address && number !== null ? [issueTopic(address, number)] : [];
     }
-    if (isEventOf(event, "worker.leaseEnded") || (isEventOf(event, "worker.presenceChanged") && event.payload.presence === "connected")) return [WORKERS_TOPIC];
+    if (isEventOf(event, "worker.leaseEnded") || (isEventOf(event, "worker.presenceChanged") && event.payload.presence === "connected")
+      || (isEventOf(event, "worker.drainChanged") && !event.payload.drained)) return [WORKERS_TOPIC];
     return [];
   }
 

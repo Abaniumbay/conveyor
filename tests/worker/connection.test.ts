@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { ConsoleSink, log, type LogRecord } from "../../src/log/logger";
 import { joinCoordinator, WorkerRefusedError } from "../../src/worker/client";
 import { newEnrollmentToken, newWorkerKey } from "../../src/worker/identity";
 import { coordinatorUrl, WORKER_PATH, WORKER_PROTOCOL_VERSION } from "../../src/worker/protocol";
@@ -65,6 +66,72 @@ describe("connecting", () => {
     await until(() => w.presence(identity.workerId) === "draining");
     expect(w.coordinator.accepts(identity.workerId)).toBe(false);
     expect(w.coordinator.grant(identity.workerId, "job-1")).toBeNull();
+  });
+
+  test("a drained worker is idle once its jobs ended, also the one that had not reached it yet", async () => {
+    const w = await world({ heartbeatMs: 100 });
+    const identity = await joinCoordinator(w.url, w.enroll());
+    const { client, connected, stop } = w.start(identity);
+    await connected();
+    const lease = w.coordinator.grant(identity.workerId, "job-1")!;
+    client.drain();
+    let idle = false;
+    const waiting = client.idle(stop.signal).then(() => { idle = true; });
+    await until(() => w.presence(identity.workerId) === "draining");
+    await Bun.sleep(300);
+    expect(idle).toBe(false);
+    client.hold(lease.id, () => undefined);
+    client.release(lease.id);
+    await waiting;
+    expect(w.store.workers().activeLeases()).toEqual([]);
+
+    const interrupted = new AbortController();
+    const given = client.idle(interrupted.signal);
+    interrupted.abort();
+    await expect(Promise.all([given, client.idle(interrupted.signal)])).rejects.toThrow();
+  });
+
+  test("at each connection a worker learns the coordinator's release and the repositories it may have", async () => {
+    const machines: Record<string, MachineSettings> = { pi: { repositories: ["repo", "other"], publicRepositories: false, labels: [] } };
+    const w = await world({ machines, version: "2.0.0" });
+    const identity = await joinCoordinator(w.url, w.enroll());
+    const told: unknown[] = [];
+    w.start(identity, { onVersion: (version) => told.push(version), onConnected: ({ repositories }) => told.push(repositories) });
+    await until(() => told.length === 2);
+    expect(told).toEqual([["repo", "other"], "2.0.0"]);
+    delete machines.pi;
+    w.cut();
+    await until(() => w.presence(identity.workerId) === "lost");
+    w.restore();
+    await until(() => told.length === 4);
+    expect(told.slice(2)).toEqual([[], "2.0.0"]);
+  });
+
+  test("a worker's warnings and errors are in the coordinator's log, also those from before it connected, but no flood of them", async () => {
+    const w = await world();
+    const records: LogRecord[] = [];
+    log.configure({ sinks: [{ write: (record) => records.push(record) }] });
+    cleanups.push(() => log.configure({ sinks: [new ConsoleSink()] }));
+    const identity = await joinCoordinator(w.url, w.enroll());
+    w.cut();
+    const { client, connected } = w.start(identity);
+    const line = { level: "error" as const, at: "2026-01-02T03:04:05.000Z", message: "The disk is full", details: '{"folder":"runs"}' };
+    client.report(line);
+    client.report(line);
+    w.restore();
+    await connected();
+    const lines = () => records.filter(({ worker, message }) => worker === "pi" && message.startsWith("On a worker: "));
+    await until(() => lines().length > 0);
+    expect(lines()).toEqual([expect.objectContaining({ level: "error", message: "On a worker: The disk is full", worker: "pi", at: line.at, details: line.details })]);
+    for (let index = 0; index < 100; index += 1) client.report({ ...line, details: String(index) });
+    await until(() => records.some(({ message }) => message.startsWith("A worker logs too much")));
+    const lease = w.coordinator.grant(identity.workerId, "job-1")!;
+    client.hold(lease.id, () => undefined);
+    client.release(lease.id);
+    // The release came after every line.
+    await until(() => w.store.workers().activeLeases().length === 0);
+    expect(lines()).toHaveLength(60);
+    expect(records.filter(({ message }) => message.startsWith("A worker logs too much"))).toHaveLength(1);
   });
 
   test("a worker with another key cannot connect", async () => {

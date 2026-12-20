@@ -31,6 +31,8 @@ export function fakeCommandBus(service: Record<string, unknown>): { commands: Co
   register("backlog.reorder", "reorderBacklog", (fn, input) => fn(input.issueId, input.direction));
   register("backlog.move", "moveBacklogIssue", (fn, input) => fn(input.issueId, input.beforeIssueId));
   register("repository.sync", "syncRepository", (fn, input) => fn(input.repositoryId));
+  register("worker.drain", "drainWorker", (fn, input) => fn(input.name));
+  register("worker.resume", "resumeWorker", (fn, input) => fn(input.name));
   register("repository.pause", "pauseRepository", (fn, input, actor) => fn(input.repositoryId, input.reason, actor.name));
   register("repository.resume", "resumeRepository", (fn, input) => fn(input.repositoryId));
   register("steering.start", "startSteering", (fn, input) => fn(input.prompt));

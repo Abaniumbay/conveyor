@@ -561,6 +561,8 @@ export interface WorkerViewModel {
   slots: number | null;
   /** The configuration lets it run the steps of at least one repository. */
   accepts: boolean;
+  /** An operator lets it take no new jobs. */
+  drained: boolean;
 }
 
 /** A step that runs on a worker now. */

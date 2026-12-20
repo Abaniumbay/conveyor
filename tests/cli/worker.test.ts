@@ -4,12 +4,17 @@ import path from "node:path";
 
 import type { ControlSources } from "../../src/app/control-sources";
 import { EXIT } from "../../src/cli/args";
+import { systemd } from "../../src/cli/commands/service";
 import { runCli } from "../../src/cli/main";
 import { CommandBus } from "../../src/commands/bus";
 import { createControlHandler, serveControlSocket, type ControlInfo } from "../../src/control/server";
 import { ConveyorStore } from "../../src/db/store";
+import { log, type LogRecord } from "../../src/log/logger";
+import { currentVersion, stageRelease } from "../../src/release/install";
+import { BUILD } from "../../src/version";
 import { WorkerCoordinator } from "../../src/worker/coordinator";
 import { fakePodman } from "../support/fake-podman";
+import { fakeRelease } from "../support/fake-release";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 const cleanups: (() => unknown)[] = [];
@@ -32,14 +37,14 @@ function freePort(): number {
   return port;
 }
 
-async function world(options: { endpoint?: boolean } = {}) {
+async function world(options: { endpoint?: boolean; version?: string } = {}) {
   const root = await shortTemporaryDirectory("conveyor-worker-", { socketPath: "main/run/control.sock" });
   const [home, machine] = [path.join(root, "main"), path.join(root, "pi")];
   await mkdir(path.join(home, "state"), { recursive: true });
   const store = await ConveyorStore.open(path.join(home, "state/conveyor.sqlite"));
   const port = freePort();
   const url = `ws://127.0.0.1:${port}/worker`;
-  const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: {}, visibility: () => "private" });
+  const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: {}, visibility: () => "private", version: options.version ?? BUILD.version });
   workers?.listen({ hostname: "127.0.0.1", port });
   const commands = new CommandBus(store.events());
   // The worker routes read only the store and the command bus.
@@ -58,7 +63,7 @@ async function world(options: { endpoint?: boolean } = {}) {
     await writeFile(tokenFile, `${enrollment.token}\n`);
     return enrollment;
   };
-  return { home, machine, store, url, tokenFile, enroll };
+  return { home, machine, store, workers, url, tokenFile, enroll };
 }
 
 describe("conveyor worker", () => {
@@ -111,6 +116,64 @@ describe("conveyor worker", () => {
     w.store.workers().grantLease(id, "job", { repositoryId: "app", itemId: "app:7", stageId: "verify", stepId: "check" });
     expect((await cli(w.home, "worker", "list")).out).toMatch(/1\/1 jobs.*\n {2}app:7 verify\.check since /);
     expect((await podman.calls()).filter(([command]) => command === "info")).toHaveLength(1);
+    await cli(w.home, "worker", "revoke", "pi");
+    await running;
+  });
+
+  test("a drained worker takes no job until it is resumed, also once its jobs ended", async () => {
+    const w = await world();
+    await w.enroll("pi");
+    await cli(w.machine, "worker", "join", w.url, "--token-file", w.tokenFile);
+    const running = cli(w.machine, "worker");
+    while (w.store.workers().list()[0]!.presence !== "connected") await Bun.sleep(5);
+    const { id } = w.store.workers().list()[0]!;
+    const lease = w.workers!.grant(id, "job-1")!;
+    expect(await cli(w.home, "worker", "drain", "pi")).toMatchObject({ code: EXIT.ok, out: "Worker pi takes no new jobs. It still runs 1; conveyor worker list shows when they ended." });
+    expect((await cli(w.home, "worker", "list")).out).toContain(", drained since ");
+    w.store.workers().endLease(id, lease.id, "released");
+    expect(w.workers!.accepts(id)).toBe(false);
+    expect(w.workers!.grant(id, "job-2")).toBeNull();
+    expect(JSON.parse((await cli(w.home, "worker", "drain", "pi", "--json")).out)).toEqual({ name: "pi", drained: true, jobs: 0 });
+    expect(await cli(w.home, "worker", "resume", "pi")).toMatchObject({ code: EXIT.ok, out: "Worker pi takes jobs again." });
+    expect(w.workers!.accepts(id)).toBe(true);
+    expect(await cli(w.home, "worker", "drain", "other")).toMatchObject({ code: EXIT.failure, err: expect.stringContaining("no worker is named other") });
+    await cli(w.home, "worker", "revoke", "pi");
+    await running;
+  });
+
+  test("a worker that runs as a service ends once the coordinator's release is in place, and its log reaches the coordinator", async () => {
+    const w = await world({ version: "99.0.0" });
+    await w.enroll("pi");
+    await cli(w.machine, "worker", "join", w.url, "--token-file", w.tokenFile);
+    const prefix = path.join(w.home, "prefix");
+    await stageRelease(await fakeRelease(w.home, "99.0.0"), prefix);
+    const before = { ...systemd };
+    const invocation = process.env.INVOCATION_ID;
+    cleanups.push(() => { Object.assign(systemd, before); if (invocation === undefined) delete process.env.INVOCATION_ID; else process.env.INVOCATION_ID = invocation; });
+    systemd.prefix = async () => prefix;
+    process.env.INVOCATION_ID = "test";
+    const records: LogRecord[] = [];
+    cleanups.push(log.attach({ write: (record) => records.push(record) }));
+    // It warns about this while it starts, before it is connected.
+    await mkdir(path.join(w.machine, "worker"), { recursive: true });
+    await writeFile(path.join(w.machine, "worker/storage.json"), "{");
+    expect((await cli(w.machine, "worker")).code).toBe(EXIT.ok);
+    expect(await currentVersion(prefix)).toBe("99.0.0");
+    expect(records).toContainEqual(expect.objectContaining({ level: "warn", message: "On a worker: The record of used images and caches could not be read", worker: "pi" }));
+  });
+
+  test("a worker started by hand does not change its release; it says how to", async () => {
+    const w = await world({ version: "99.0.0" });
+    await w.enroll("pi");
+    await cli(w.machine, "worker", "join", w.url, "--token-file", w.tokenFile);
+    const records: LogRecord[] = [];
+    cleanups.push(log.attach({ write: (record) => records.push(record) }));
+    const invocation = process.env.INVOCATION_ID;
+    cleanups.push(() => { if (invocation !== undefined) process.env.INVOCATION_ID = invocation; });
+    delete process.env.INVOCATION_ID;
+    const running = cli(w.machine, "worker");
+    while (!records.some(({ message }) => message.includes("upgrade it with conveyor upgrade"))) await Bun.sleep(5);
+    expect(w.store.workers().list()[0]!.presence).toBe("connected");
     await cli(w.home, "worker", "revoke", "pi");
     await running;
   });

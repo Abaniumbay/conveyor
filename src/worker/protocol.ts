@@ -4,8 +4,12 @@
 
 import { z } from "zod";
 
-/** Raised whenever an older peer could misread a message; the handshake refuses a different one. */
-export const WORKER_PROTOCOL_VERSION = 3;
+/**
+ * Raised whenever an older peer could misread a message; the handshake refuses a different one. The messages up to that
+ * refusal (`challenge`, `refused` and the `facts.protocol` of `hello`) never change: with them a worker of any version
+ * learns which release to install.
+ */
+export const WORKER_PROTOCOL_VERSION = 4;
 
 /** The only path the worker endpoint serves. */
 export const WORKER_PATH = "/worker";
@@ -49,6 +53,10 @@ export const workerFactsSchema = z.object({
 }).strict();
 export type WorkerFacts = z.output<typeof workerFactsSchema>;
 
+/** What one line of a worker's log may take. */
+export const MAX_LOG_MESSAGE = 500;
+export const MAX_LOG_DETAILS = 4_000;
+
 export const workerMessageSchema = z.discriminatedUnion("type", [
   /** Uses an enrollment token, once, to register the worker's own key. */
   z.object({ type: z.literal("join"), token: text(200), publicKey: encoded, signature: encoded }).strict(),
@@ -57,6 +65,8 @@ export const workerMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("heartbeat"), sequence: z.number().int().nonnegative(), draining: z.boolean() }).strict(),
   /** The job of this lease ended, or was stopped, and nothing of it runs here any more. */
   z.object({ type: z.literal("released"), leaseId: id }).strict(),
+  /** A warning or an error of the worker itself, for the coordinator's log; `at` is when it happened. */
+  z.object({ type: z.literal("log"), level: z.enum(["warn", "error"]), at: z.iso.datetime(), message: text(MAX_LOG_MESSAGE), details: z.string().max(MAX_LOG_DETAILS) }).strict(),
 ]);
 export type WorkerMessage = z.output<typeof workerMessageSchema>;
 
@@ -66,12 +76,21 @@ export const coordinatorMessageSchema = z.discriminatedUnion("type", [
   /** The first message of every connection: what the worker has to sign. */
   z.object({ type: z.literal("challenge"), nonce: encoded }).strict(),
   z.object({ type: z.literal("joined"), workerId: id }).strict(),
-  /** The handshake succeeded. Of the leases the worker reported, `keep` go on; it stops every other job. */
-  z.object({ type: z.literal("welcome"), heartbeatMs: z.number().int().positive(), leaseMs: z.number().int().positive(), keep: z.array(id).max(64) }).strict(),
-  /** The connection closes after this; `reason` says what to do about it. */
-  z.object({ type: z.literal("refused"), code: z.enum(REFUSALS), reason: text(1_000) }).strict(),
-  /** Answers a heartbeat: every lease the worker holds is renewed from the moment it sent that heartbeat. */
-  z.object({ type: z.literal("renewed"), sequence: z.number().int().nonnegative() }).strict(),
+  /**
+   * The handshake succeeded. Of the leases the worker reported, `keep` go on; it stops every other job. It keeps the
+   * code and caches of `repositories` only, and follows the coordinator's `version`.
+   */
+  z.object({
+    type: z.literal("welcome"), version: text(100), heartbeatMs: z.number().int().positive(), leaseMs: z.number().int().positive(),
+    keep: z.array(id).max(64), repositories: z.array(text(200)).max(200),
+  }).strict(),
+  /** The connection closes after this; `reason` says what to do about it, `version` is the coordinator's. */
+  z.object({ type: z.literal("refused"), code: z.enum(REFUSALS), reason: text(1_000), version: text(100) }).strict(),
+  /**
+   * Answers a heartbeat: every lease the worker holds is renewed from the moment it sent that heartbeat. `jobs` are the
+   * leases it has, also those whose job has not reached it yet.
+   */
+  z.object({ type: z.literal("renewed"), sequence: z.number().int().nonnegative(), jobs: z.number().int().nonnegative() }).strict(),
   /** Stop this job: its lease is no longer the worker's. */
   z.object({ type: z.literal("stop"), leaseId: id }).strict(),
 ]);

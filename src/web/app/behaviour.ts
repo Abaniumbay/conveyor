@@ -543,7 +543,7 @@ function formFields(form: HTMLFormElement, csrfToken: string): URLSearchParams {
 }
 
 /** The forms the application sends itself; any other form posts to the server as it always did. */
-const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-resume-form], [data-pause-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
+const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-resume-form], [data-pause-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-worker-drain], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
 
 /** Shows a form's outcome in its status line. */
 function formStatus(form: HTMLFormElement, message: string, error: boolean): void {
@@ -621,6 +621,21 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
       button.disabled = false;
       button.removeAttribute("aria-busy");
       button.textContent = "Sync now";
+    }
+    return true;
+  }
+  if (form.matches("[data-worker-drain]")) {
+    const button = form.querySelector("button[type='submit']");
+    if (!(button instanceof HTMLButtonElement) || button.disabled) return true;
+    button.disabled = true;
+    formStatus(form, "", false);
+    try {
+      // The list shows the change when the server's update arrives.
+      await post(form.action, new URLSearchParams({ csrf: csrfToken }));
+    } catch (error) {
+      formStatus(form, error instanceof Error ? error.message : "The change could not be saved.", true);
+    } finally {
+      button.disabled = false;
     }
     return true;
   }

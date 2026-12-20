@@ -12,7 +12,7 @@ import path from "node:path";
 
 import { resolveFilesystemPath } from "../core/paths";
 import { BRIDGE_READY } from "./bridge";
-import { removeContainer, renderContainerArgv, type ContainerMount } from "./container-launch";
+import { NETWORK_HOLDER_PREFIX, removeContainer, renderContainerArgv, type ContainerMount } from "./container-launch";
 import type { ContainerEngine } from "./image-preparation";
 import { confinedBridgeCommand } from "./sandbox";
 
@@ -94,7 +94,7 @@ async function awaitReady(child: Bun.Subprocess<"pipe", "pipe", "pipe">, timeout
  */
 export async function startHolder(options: HolderOptions): Promise<Holder> {
   const { engine } = options;
-  const name = `conveyor-net-${randomBytes(6).toString("hex")}`;
+  const name = `${NETWORK_HOLDER_PREFIX}${randomBytes(6).toString("hex")}`;
   let holder: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined;
   let closed: Promise<void> | undefined;
   const closeHolder = async () => {

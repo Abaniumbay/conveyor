@@ -205,9 +205,21 @@ function registerControlCommands(sources: ControlSources, info: ControlInfo, hoo
       if (!enrollment) throw new ControlError(`a worker is already named ${input.name}: revoke it first, or choose another name`, 409);
       return enrollment;
     });
-    commands.handle("worker.revoke", (input) => {
-      const worker = sources.store.workers().list().find((candidate) => candidate.name === input.name);
-      if (!worker || !workers.revoke(worker.id)) throw new ControlError(`no worker is named ${input.name}`, 404);
+    const named = (name: string) => {
+      const worker = sources.store.workers().list().find((candidate) => candidate.name === name);
+      if (!worker) throw new ControlError(`no worker is named ${name}`, 404);
+      return worker;
+    };
+    commands.handle("worker.drain", ({ name }) => {
+      const { id } = named(name);
+      sources.store.workers().setDrained(id, true);
+      return { jobs: sources.store.workers().activeLeases(id).length };
+    });
+    commands.handle("worker.resume", ({ name }) => {
+      sources.store.workers().setDrained(named(name).id, false);
+    });
+    commands.handle("worker.revoke", ({ name }) => {
+      if (!workers.revoke(named(name).id)) throw new ControlError(`no worker is named ${name}`, 404);
     });
   }
   const releases = hooks.releases;
@@ -315,7 +327,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
           dryRun: input.dryRun === true, runHistoryMs: age(input.runHistoryMs), artifactsMs: age(input.artifactsMs),
         }, cliActor(request))).result);
       }
-      if (url.pathname === "/v1/workers" && !hooks.workers) {
+      if (/^\/v1\/workers(\/|$)/.test(url.pathname) && !hooks.workers) {
         throw new ControlError("no worker endpoint is configured: set workers.url (and workers.listen) in the configuration and restart Conveyor", 409);
       }
       if (route === "GET /v1/workers") {
@@ -324,6 +336,15 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
       if (route === "POST /v1/workers") {
         const { name, tokenHash, ttlMs } = await body(request);
         return json((await sources.commands.dispatch("worker.enroll", { name, tokenHash, ttlMs } as CommandInput<"worker.enroll">, cliActor(request))).result, 201);
+      }
+      if (route === "POST /v1/workers/drain") {
+        const { name } = await body(request);
+        return json((await sources.commands.dispatch("worker.drain", { name } as CommandInput<"worker.drain">, cliActor(request))).result);
+      }
+      if (route === "DELETE /v1/workers/drain") {
+        const { name } = await body(request);
+        await sources.commands.dispatch("worker.resume", { name } as CommandInput<"worker.resume">, cliActor(request));
+        return json({ resumed: true });
       }
       if (route === "DELETE /v1/workers") {
         const { name } = await body(request);

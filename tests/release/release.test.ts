@@ -19,6 +19,7 @@ import { claimPidFile, runningServe } from "../../src/cli/process-lock";
 import { currentVersion, detectPrefix, stageRelease, switchCurrent } from "../../src/release/install";
 import { backupState, BACKUPS_KEPT, planRollback, readReleaseState, restoreAndSwitch, RollbackRefused, writeReleaseState, type PendingSwitch, type ReleaseState, type SwitchRecord } from "../../src/release/state";
 import { BUILD } from "../../src/version";
+import { fakeRelease } from "../support/fake-release";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 const directories: string[] = [];
@@ -31,22 +32,6 @@ async function temporary(): Promise<string> {
   const directory = await shortTemporaryDirectory("conveyor-release-", { socketPath: "run/control.sock" });
   directories.push(directory);
   return directory;
-}
-
-/** A release archive whose "executable" is a shell script reporting `version` and accepting config check. */
-async function fakeRelease(root: string, version: string, configCheckExit = 0): Promise<{ archive: string; checksums: string }> {
-  const name = `conveyor-v${version}-linux-x64`;
-  const directory = path.join(root, "build", name);
-  await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, "conveyor"), `#!/bin/sh\ncase "$1" in\n  --version) echo "conveyor ${version} (test)" ;;\n  config) echo "config check $*" >&2; exit ${configCheckExit} ;;\nesac\n`);
-  await chmod(path.join(directory, "conveyor"), 0o755);
-  await writeFile(path.join(directory, "LICENSE"), "MIT\n");
-  const archive = path.join(root, `${name}.tar.gz`);
-  Bun.spawnSync(["tar", "-C", path.join(root, "build"), "-czf", archive, name]);
-  const digest = createHash("sha256").update(await readFile(archive)).digest("hex");
-  const checksums = path.join(root, `checksums-${version}.txt`);
-  await writeFile(checksums, `${digest}  ${name}.tar.gz\n`);
-  return { archive, checksums };
 }
 
 /** A prefix with `versions` installed and current pointing at the first. */
