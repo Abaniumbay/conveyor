@@ -55,8 +55,12 @@ export async function sendPrivateFiles(stream: MultiplexedStream, roots: Private
   await say(stream, { end: true, skipped });
 }
 
-/** Takes the files of the other side into `roots`, replacing those that are there; returns how many did not fit. Nothing else may write there meanwhile. */
-export async function receivePrivateFiles(incoming: Incoming, roots: PrivateRoots): Promise<number> {
+/** Whether a file is one a worker returns for this request: at or below one of the paths, or a visible file of the home. */
+export const isReturned = (paths: readonly PrivatePath[]) => (file: PrivatePath): boolean =>
+  (file.root === "home" && !file.path.startsWith(".")) || paths.some(({ root, path: start }) => root === file.root && (start === "." || file.path === start || file.path.startsWith(`${start}/`)));
+
+/** Takes the files of the other side into `roots`, replacing those that are there, and fails on one that was not `expected`; returns how many did not fit. Nothing else may write there meanwhile. */
+export async function receivePrivateFiles(incoming: Incoming, roots: PrivateRoots, expected: (file: PrivatePath) => boolean = () => true): Promise<number> {
   let left = MAX_FILE_BYTES;
   for (let files = 0; ; files += 1) {
     const entry = await incoming.line(entrySchema);
@@ -64,6 +68,7 @@ export async function receivePrivateFiles(incoming: Incoming, roots: PrivateRoot
     left -= entry.bytes;
     const directory = roots[entry.root];
     if (left < 0 || files >= MAX_FILES || directory === undefined) throw new ExchangeError("the other side sent more private files than allowed");
+    if (!expected(entry)) throw new ExchangeError(`the other side sent a private file nobody asked for: ${entry.path}`);
     const file = path.join(directory, entry.path);
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await rm(file, { force: true });

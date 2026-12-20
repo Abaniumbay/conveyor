@@ -17,7 +17,7 @@ import { receiveCode, RETURN_CODE, SEND_ORIGIN, sendOrigin, type CodeReceipt } f
 import type { JobRequest, WorkerJob } from "../worker/coordinator";
 import { MAX_AGENT_OUTPUT_BYTES, MAX_FILE_BYTES, PREPARE_AGENT, preparedSchema, RETURN_FILES, type AgentSpec } from "../worker/job-protocol";
 import { Incoming, say, sendFile } from "../worker/messages";
-import { receivePrivateFiles, sendPrivateFiles, type PrivatePath, type PrivateRoots } from "../worker/private-files";
+import { isReturned, receivePrivateFiles, sendPrivateFiles, type PrivatePath, type PrivateRoots } from "../worker/private-files";
 import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
 import { NoWorkerError, type AgentJob, type PreparedExecution, type WorkingCopy } from "./types";
 
@@ -128,7 +128,7 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
     await acrossConnections(worker, RETURN_FILES, async (stream) => {
       await say(stream, { job: remote.job, paths: returned });
       await stream.end();
-      const skipped = await receivePrivateFiles(new Incoming(stream), roots);
+      const skipped = await receivePrivateFiles(new Incoming(stream), roots, isReturned(returned));
       if (skipped > 0) log.warn("Files of a run were left on its worker: they are too large or too many", { worker: worker.worker, item: remote.itemId, stage: remote.stageId, files: skipped });
     });
     if (writable) await bringCode(true);
