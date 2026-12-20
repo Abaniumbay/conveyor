@@ -109,6 +109,7 @@ describe("conveyor worker doctor", () => {
     cleanups.push(() => { Date.now = now; });
     Date.now = () => now() - 600_000;
     const { problems } = await w.problems();
-    expect(problems).toEqual([expect.stringMatching(/^warn Clock: (599|600|601) seconds away .* → sudo timedatectl set-ntp true$/)]);
+    // The coordinator's date has whole seconds and may lag a little.
+    expect(problems).toEqual([expect.stringMatching(/^warn Clock: (59|60)\d seconds away .* → sudo timedatectl set-ntp true$/)]);
   });
 });
