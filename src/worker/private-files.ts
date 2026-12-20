@@ -30,6 +30,16 @@ async function* regularFiles(root: string, relative: string): AsyncGenerator<str
   for (const entry of entries) yield* regularFiles(root, path.join(relative, entry.name));
 }
 
+/** Whether every folder on the way to a path is a real one: a run can put a link out of its home in place of any. */
+async function reachable(root: string, relative: string): Promise<boolean> {
+  let folder = root;
+  for (const part of path.dirname(relative).split(path.sep)) {
+    folder = path.join(folder, part);
+    if (!(await lstat(folder).catch(() => null))?.isDirectory()) return false;
+  }
+  return true;
+}
+
 /** Sends the files at or below `paths`, in this order, as far as they fit; says how many did not. Nothing may change them meanwhile. */
 export async function sendPrivateFiles(stream: MultiplexedStream, roots: PrivateRoots, paths: readonly PrivatePath[]): Promise<void> {
   const seen = new Set<string>();
@@ -37,7 +47,7 @@ export async function sendPrivateFiles(stream: MultiplexedStream, roots: Private
   let skipped = 0;
   for (const { root, path: start } of paths) {
     const directory = roots[root];
-    if (directory === undefined) continue;
+    if (directory === undefined || !(await reachable(directory, start))) continue;
     for await (const relative of regularFiles(directory, start)) {
       const file = path.join(directory, relative);
       if (seen.has(file)) continue;

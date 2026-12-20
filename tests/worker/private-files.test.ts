@@ -66,6 +66,16 @@ describe("a run's private files between two machines", () => {
     expect([existsSync(path.join(to.home, "file")), existsSync(path.join(to.home, "folder"))]).toEqual([false, false]);
   });
 
+  test("a link in place of a folder above what is asked for is not followed either", async () => {
+    const { root, from, to, travel } = await world();
+    await mkdir(path.join(root, "outside/a/projects"), { recursive: true });
+    await writeFile(path.join(root, "outside/a/projects/secret.jsonl"), "secret");
+    await symlink(path.join(root, "outside/a"), path.join(from.home, ".claude"));
+    await symlink(path.join(root, "outside"), path.join(from.home, ".codex"));
+    expect(await travel([{ root: "home", path: ".claude/projects" }, { root: "home", path: ".codex/a/projects" }, { root: "home", path: ".codex/a/projects/secret.jsonl" }])).toBe(0);
+    expect([existsSync(path.join(to.home, ".claude")), existsSync(path.join(to.home, ".codex"))]).toEqual([false, false]);
+  });
+
   test("what does not fit stays behind and is counted; what comes first goes first", async () => {
     const { from, to, travel } = await world();
     await writeFile(path.join(from.home, "big"), "");
