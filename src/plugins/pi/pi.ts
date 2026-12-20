@@ -33,7 +33,7 @@ import { PI_AGENT_DIRECTORY, preparePiAgentDirectory, servicePiAgentDirectory, s
 import { piRunnerSchema, type PiRunnerConfig } from "./config";
 import { PI_MCP_LAUNCH, piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piJob, piMountRoot, piShellCommandPrefix } from "./launch";
 import { piProfile } from "./profile";
-import { planPiRoute, type PiRoutingSeams } from "./routing";
+import { piRunNetwork, planPiRoute, routedProgramVariables, withoutWithheld, type PiRoutingSeams } from "./routing";
 
 export interface PiRunInput extends HarnessRunInput {
   /** Continue this session with `--session` instead of starting a new one. */
@@ -309,12 +309,9 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   const runner = runnerSettings(input);
   const variables = { ...(input.env ?? defaultRunVariables()), ...credentialValues(runner.credentialVariables) };
   const serviceDirectory = resolveFilesystemPath(servicePiAgentDirectory(input.env));
-  // A container or a worker never gets a relayed login in this version: a container's credentials still fail the setup.
-  const route = input.container || input.execution ? { routed: false as const } : await planPiRoute({ provider: runner.provider, serviceDirectory, variables, seams: input.routing });
-  // A routed run without agentEgress has the relay and nothing else: empty host allowlists, no control-plane hosts.
-  // A container's network is the run network's holder: without a policy it only has empty allowlists.
-  const egress = input.egress ?? (input.container || route.routed ? { httpsHosts: [] } : undefined);
-  const controlPlaneHosts = !egress ? [] : !input.egress && route.routed ? [] : egress.controlPlaneHosts ?? piControlPlaneHosts(runner);
+  // A container never gets a relayed login in this version: its credentials still fail the setup.
+  const route = input.container ? { routed: false as const } : await planPiRoute({ provider: runner.provider, serviceDirectory, variables, seams: input.routing });
+  const { egress, controlPlaneHosts } = piRunNetwork({ egress: input.egress, container: Boolean(input.container), route, defaultHosts: piControlPlaneHosts(runner) });
   if (egress && controlPlaneHosts.length === 0 && !(route.routed && !input.egress)) {
     // Configuration loading refuses this first; without hosts pi could never reach its model.
     throw new PiRunnerError(`the pi runner names no controlPlaneHosts and pi has no default hosts for its provider${runner.provider ? ` ${runner.provider}` : ""}, so its agent was not started under agentEgress`, "process", null, "");
@@ -340,7 +337,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   };
   try {
     // What the pi process holds for itself and its commands never get; a routed run adds the placeholder's variables and the relay's.
-    const programVariables = [...piProgramVariables(input, runner), ...(route.routed ? [...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"] : [])];
+    const programVariables = [...piProgramVariables(input, runner), ...routedProgramVariables(route)];
     // pi has no credential relay: a container is never given a real key, so a configured one fails the setup.
     if (input.container && Object.keys(credentialValues(runner.credentialVariables)).length > 0) {
       throw new ContainerSetupError(`pi's credentialVariables (${Object.keys(credentialValues(runner.credentialVariables)).join(", ")}) would put a real credential in the container: pi has no credential relay, so run pi without an image`);
@@ -348,7 +345,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     const environment = await prepareAgentEnvironment({
       artifactsDirectory, workspace,
       // A routed run's real key stays on the coordinator, wherever it came from.
-      variables: route.routed ? Object.fromEntries(Object.entries(variables).filter(([name]) => !route.withheldVariables.includes(name))) : variables,
+      variables: withoutWithheld(route, variables),
     });
     home = resolveFilesystemPath(environment.HOME!);
     const commandEnvironment = egress ? piCommandEnvironmentFile(artifactsDirectory) : undefined;

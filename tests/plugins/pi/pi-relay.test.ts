@@ -8,6 +8,8 @@ import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 
+import { localBackend } from "../../../src/execution/local";
+import type { ExecutionBackend } from "../../../src/execution/types";
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { PiRunnerError, runPi } from "../../../src/plugins/pi/pi";
 import { bwrapUnavailableReason } from "../../support/bwrap";
@@ -130,8 +132,7 @@ if (scenario.scan) {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const item of entries) {
       const file = dir === "/" ? "/" + item.name : dir + "/" + item.name;
-      if (file === "/proc" || file === "/dev" || file === "/sys") continue;
-      if (skipped.includes(file) || item.name === "node_modules") continue;
+      if (["/proc", "/dev", "/sys", ...skipped].includes(file) || item.name === "node_modules") continue;
       if (item.isDirectory()) { if (mustWalk.includes(file)) out.walked.push(file); walk(file); }
       else if (item.isFile()) {
         out.scanned += 1;
@@ -203,6 +204,7 @@ async function run(f: Fixture, options: {
   programVariables?: string[];
   credentialVariables?: string[];
   egress?: boolean;
+  execution?: ExecutionBackend;
 }) {
   const model = options.egress ? await listen() : undefined;
   const base = `https://localhost:${f.upstream.port}`;
@@ -226,6 +228,7 @@ async function run(f: Fixture, options: {
       }),
       ...options.env,
     },
+    ...(options.execution ? { execution: options.execution } : {}),
     routing: { upstreams: { openai: `${base}/v1`, anthropic: base }, ca: f.upstream.cert },
     ...(options.egress ? { egress: {
       httpsHosts: ["registry.fake.test"],
@@ -257,6 +260,15 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     expect(capture.held).toBeTruthy();
     expect(capture.held).not.toBe("sk-real-openai");
     expect(capture.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  });
+
+  test("AC-1.1: an explicitly supplied local backend, as the service always passes, still relays the key", async () => {
+    const f = await fixture();
+    await writeFile(path.join(f.service, "auth.json"), auth("openai", "sk-real-openai"));
+    const { envelope, capture } = await run(f, { provider: "openai", variable: "OPENAI_API_KEY", execution: localBackend, scenario: { requests: [{ path: "/responses" }] } });
+    expect(envelope).toMatchObject({ sessionId: "relay-1", stageResult: { status: "done" } });
+    expect(apiRequests(f)[0]).toMatchObject({ headers: { authorization: "Bearer sk-real-openai" } });
+    expect(capture.held).not.toBe("sk-real-openai");
   });
 
   test("AC-1.2: without agentEgress the sandbox reaches the upstream only through the relay", async () => {

@@ -6,7 +6,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { CredentialRelayPolicy } from "../../isolation/run-network";
+import type { CredentialRelayPolicy, EgressInput } from "../../isolation/run-network";
 
 /** How the relay serves one provider. */
 interface RelayProvider {
@@ -72,6 +72,42 @@ function parseObject(content: string | undefined): Record<string, unknown> | und
   }
 }
 
+/** The network a run gets: a routed run without agentEgress has the relay and nothing else. */
+export function piRunNetwork(options: {
+  egress: EgressInput | undefined;
+  container: boolean;
+  route: PiRoute;
+  defaultHosts: readonly string[];
+}): { egress: EgressInput | undefined; controlPlaneHosts: readonly string[] } {
+  const { route } = options;
+  // A container's network is the run network's holder: without a policy it only has empty allowlists.
+  const egress = options.egress ?? (options.container || route.routed ? { httpsHosts: [] } : undefined);
+  if (!egress || (!options.egress && route.routed)) return { egress, controlPlaneHosts: [] };
+  return { egress, controlPlaneHosts: egress.controlPlaneHosts ?? options.defaultHosts };
+}
+
+/** The variables a routed run adds to what the program holds for itself and never gives its commands. */
+export function routedProgramVariables(route: PiRoute): string[] {
+  return route.routed ? [...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"] : [];
+}
+
+/** A routed run's real key stays on the coordinator, wherever it came from. */
+export function withoutWithheld(route: PiRoute, variables: Readonly<Record<string, string>>): Record<string, string> {
+  if (!route.routed) return { ...variables };
+  return Object.fromEntries(Object.entries(variables).filter(([name]) => !route.withheldVariables.includes(name)));
+}
+
+/** The key pi would use for `provider`: an `auth.json` API key first, else the provider's variable. Undefined when it cannot be relayed. */
+function chooseKey(entry: unknown, served: RelayProvider, variables: Readonly<Record<string, string>>): { key: string; fromEnvironment: boolean } | undefined {
+  if (entry === undefined) {
+    const key = variables[served.keyVariable];
+    return key ? { key, fromEnvironment: true } : undefined;
+  }
+  const record = typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>) : {};
+  if (record.type !== "api_key" || typeof record.key !== "string" || !record.key || record.key.startsWith("!")) return undefined;
+  return { key: record.key, fromEnvironment: false };
+}
+
 /**
  * The route of a run with `provider`. pi uses a stored `auth.json` credential before the provider's
  * environment variable (its documentation: runtime `--api-key`, then `auth.json`, then a key in
@@ -89,28 +125,18 @@ export async function planPiRoute(options: {
   if (provider === undefined || !Object.hasOwn(RELAY_PROVIDERS, provider)) return { routed: false };
   const served = RELAY_PROVIDERS[provider]!;
   const entry = parseObject(await readServiceFile(path.join(options.serviceDirectory, "auth.json")))?.[provider];
-  let key: string | undefined;
-  let fromEnvironment = false;
-  if (entry !== undefined) {
-    const record = typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>) : {};
-    if (record.type !== "api_key" || typeof record.key !== "string" || !record.key || record.key.startsWith("!")) return { routed: false };
-    key = record.key;
-  } else if (options.variables[served.keyVariable]) {
-    key = options.variables[served.keyVariable];
-    fromEnvironment = true;
-  }
-  if (!key) return { routed: false };
-  const real = key;
+  const chosen = chooseKey(entry, served, options.variables);
+  if (!chosen) return { routed: false };
   const { seams } = options;
   return {
     routed: true,
     provider,
     authHeader: served.authHeader,
-    placeholderVariables: fromEnvironment ? [served.keyVariable] : [],
+    placeholderVariables: chosen.fromEnvironment ? [served.keyVariable] : [],
     withheldVariables: served.variables,
     policy: {
       upstream: seams?.upstreams?.[provider] ?? served.upstream,
-      credential: () => real,
+      credential: () => chosen.key,
       credentialHeader: served.credentialHeader,
       ...(seams?.ca ? { ca: seams.ca } : {}),
     },

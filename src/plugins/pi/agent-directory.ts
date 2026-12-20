@@ -134,6 +134,24 @@ function holdsCredential(name: string, content: Buffer): boolean {
   return name === "auth.json" ? content.toString("utf8").trim() !== "" && content.toString("utf8").trim() !== "{}" : /"(apiKey|api_key|token|secret)"/i.test(content.toString("utf8"));
 }
 
+/** Returns the run's session records to the service's; an existing record is replaced only for the session the run resumed. */
+async function syncSessions(directory: string, serviceDirectory: string, resumeSessionId: string | undefined): Promise<void> {
+  const sessions = path.join(directory, PRIVATE_SESSIONS);
+  if (!(await isRealDirectory(sessions))) return;
+  for (const entry of await readdir(sessions, { withFileTypes: true })) {
+    if (!entry.isFile() || !SESSION_FILE.test(entry.name)) continue;
+    const content = await readRegularFile(path.join(sessions, entry.name));
+    if (!content) continue;
+    const target = path.join(serviceDirectory, SERVICE_SESSIONS, entry.name);
+    await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    // The agent could write there: only the record of the session it resumed is replaced, never another one.
+    const own = resumeSessionId !== undefined && entry.name.endsWith(`_${resumeSessionId}.jsonl`);
+    await writeFile(target, content, { mode: 0o600, flag: own ? "w" : "wx" }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    });
+  }
+}
+
 /**
  * Returns what a run produced in its private agent directory to the service's: its session records
  * (so a later run can resume them) and a refreshed login. Nothing else comes back.
@@ -144,21 +162,7 @@ export async function syncPiAgentDirectory(options: { home: string; serviceDirec
   // (never through a final symlink), and only a well-formed login is promoted.
   const directory = privatePiAgentDirectory(options.home);
   for (const step of [options.home, path.join(options.home, ".pi"), directory]) if (!(await isRealDirectory(step))) return;
-  const sessions = path.join(directory, PRIVATE_SESSIONS);
-  if (await isRealDirectory(sessions)) {
-    for (const entry of await readdir(sessions, { withFileTypes: true })) {
-      if (!entry.isFile() || !SESSION_FILE.test(entry.name)) continue;
-      const content = await readRegularFile(path.join(sessions, entry.name));
-      if (!content) continue;
-      const target = path.join(options.serviceDirectory, SERVICE_SESSIONS, entry.name);
-      await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-      // The agent could write there: only the record of the session it resumed is replaced, never another one.
-      const own = options.resumeSessionId !== undefined && entry.name.endsWith(`_${options.resumeSessionId}.jsonl`);
-      await writeFile(target, content, { mode: 0o600, flag: own ? "w" : "wx" }).catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      });
-    }
-  }
+  await syncSessions(directory, options.serviceDirectory, options.resumeSessionId);
   if (options.routed) return;
   const updated = await readRegularFile(path.join(directory, "auth.json"));
   if (!updated || !isJsonObject(updated)) return;
