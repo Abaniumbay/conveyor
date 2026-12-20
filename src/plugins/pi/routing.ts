@@ -1,11 +1,13 @@
 // Decides how a pi run authenticates. An API key for a provider the credential relay can serve (the
-// built-in `openai` and `anthropic`) stays on the coordinator: the run's private agent directory
-// points that provider at the relay and holds only the run's placeholder. Any other login keeps
-// today's private copy of the service's login.
+// built-in `openai` and `anthropic`, and a `openai-codex` subscription login) stays on the coordinator:
+// the run's private agent directory points that provider at the relay and holds only the run's
+// placeholder, and the host refreshes an expired subscription token. Any other login keeps today's
+// private copy of the service's login.
 
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import { piCredentialSource, readOauthLogin } from "./credential-source";
 import type { CredentialRelayPolicy, EgressInput } from "../../isolation/run-network";
 
 /** How the relay serves one provider. */
@@ -22,6 +24,10 @@ interface RelayProvider {
   authHeader: boolean;
 }
 
+/** The provider whose subscription (OAuth) login is relayed: pi's built-in `openai-codex`, served from the ChatGPT backend. */
+const SUBSCRIPTION_PROVIDER = "openai-codex";
+const SUBSCRIPTION_UPSTREAM = "https://chatgpt.com/backend-api";
+
 const RELAY_PROVIDERS: Readonly<Record<string, RelayProvider>> = {
   openai: { upstream: "https://api.openai.com/v1", credentialHeader: "authorization", keyVariable: "OPENAI_API_KEY", variables: ["OPENAI_API_KEY"], authHeader: false },
   anthropic: {
@@ -37,6 +43,8 @@ const RELAY_PROVIDERS: Readonly<Record<string, RelayProvider>> = {
 export interface PiRoutingSeams {
   upstreams?: Partial<Record<string, string>>;
   ca?: string | Buffer;
+  /** Where the host refreshes a subscription token. */
+  refreshUrl?: string;
 }
 
 export type PiRoute =
@@ -44,6 +52,10 @@ export type PiRoute =
       routed: true;
       provider: string;
       policy: CredentialRelayPolicy;
+      /** The kind of login the run's placeholder stands in for. */
+      login: "api_key" | "oauth";
+      /** A subscription login's account id: a non-secret identity pi sends along with the token. */
+      accountId?: string;
       /** Whether pi's client needs the placeholder as a Bearer token too. */
       authHeader: boolean;
       /** Variables the run's environment holds the placeholder under (the key came from the environment). */
@@ -122,6 +134,7 @@ export async function planPiRoute(options: {
   seams?: PiRoutingSeams | undefined;
 }): Promise<PiRoute> {
   const { provider } = options;
+  if (provider === SUBSCRIPTION_PROVIDER) return planSubscriptionRoute(options.serviceDirectory, options.seams);
   if (provider === undefined || !Object.hasOwn(RELAY_PROVIDERS, provider)) return { routed: false };
   const served = RELAY_PROVIDERS[provider]!;
   const entry = parseObject(await readServiceFile(path.join(options.serviceDirectory, "auth.json")))?.[provider];
@@ -131,6 +144,7 @@ export async function planPiRoute(options: {
   return {
     routed: true,
     provider,
+    login: "api_key",
     authHeader: served.authHeader,
     placeholderVariables: chosen.fromEnvironment ? [served.keyVariable] : [],
     withheldVariables: served.variables,
@@ -138,6 +152,28 @@ export async function planPiRoute(options: {
       upstream: seams?.upstreams?.[provider] ?? served.upstream,
       credential: () => chosen.key,
       credentialHeader: served.credentialHeader,
+      ...(seams?.ca ? { ca: seams.ca } : {}),
+    },
+  };
+}
+
+/** The route of a run with a well-formed `openai-codex` OAuth login; the host refreshes it, the run never holds it. */
+async function planSubscriptionRoute(serviceDirectory: string, seams: PiRoutingSeams | undefined): Promise<PiRoute> {
+  const login = await readOauthLogin(serviceDirectory, SUBSCRIPTION_PROVIDER);
+  if (!login) return { routed: false };
+  const source = piCredentialSource({ serviceDirectory, provider: SUBSCRIPTION_PROVIDER, tokenUrl: seams?.refreshUrl, ca: seams?.ca });
+  return {
+    routed: true,
+    provider: SUBSCRIPTION_PROVIDER,
+    login: "oauth",
+    ...(login.accountId ? { accountId: login.accountId } : {}),
+    authHeader: false,
+    placeholderVariables: [],
+    withheldVariables: [],
+    policy: {
+      upstream: seams?.upstreams?.[SUBSCRIPTION_PROVIDER] ?? SUBSCRIPTION_UPSTREAM,
+      credential: source,
+      credentialHeader: "authorization",
       ...(seams?.ca ? { ca: seams.ca } : {}),
     },
   };

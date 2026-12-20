@@ -160,6 +160,20 @@ describe("a routed run's agent directory", () => {
     expect(await readFile(path.join(f.service, "models.json"), "utf8")).toBe(models);
   });
 
+  test("AC-7.3: a subscription's private login is a placeholder OAuth record pi accepts without refreshing, and models.json only repoints the provider", async () => {
+    const f = await fixture();
+    await writeFile(path.join(f.service, "auth.json"), JSON.stringify({ "openai-codex": { type: "oauth", access: "real-access", refresh: "real-refresh", expires: 1, accountId: "acct-1" }, openai: { type: "api_key", key: "sk-real" } }));
+    await writeFile(path.join(f.service, "models.json"), JSON.stringify({ providers: { "openai-codex": { apiKey: "models-secret", headers: { a: "b" } }, other: { baseUrl: "http://x" } } }));
+    await preparePiAgentDirectory({ home: f.home, serviceDirectory: f.service, settings: {}, mcp: {}, routed: true });
+    await writeRoutedPiLogin({ directory: f.privateDirectory, serviceDirectory: f.service, provider: "openai-codex", url: RELAY_URL, placeholder: "ph-1", authHeader: false, oauth: { accountId: "acct-1" } });
+    const auth = JSON.parse(await readFile(path.join(f.privateDirectory, "auth.json"), "utf8"));
+    expect(auth).toEqual({ "openai-codex": { type: "oauth", access: "ph-1", refresh: expect.any(String), expires: expect.any(Number), accountId: "acct-1" } });
+    expect(auth["openai-codex"].expires).toBeGreaterThan(Date.now() + 365 * 24 * 3600_000);
+    expect(JSON.stringify(auth)).not.toMatch(/real-|sk-real/);
+    const models = await readFile(path.join(f.privateDirectory, "models.json"), "utf8");
+    expect(JSON.parse(models)).toEqual({ providers: { "openai-codex": { baseUrl: RELAY_URL } } });
+  });
+
   test("AC-6.1: writes only an endpoint override, so pi keeps the provider's built-in models", async () => {
     for (const provider of ["openai", "anthropic"]) {
       const f = await fixture();

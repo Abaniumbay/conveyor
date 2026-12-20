@@ -2,10 +2,9 @@
 // here for every relayed request. An expired ChatGPT access token is refreshed on the host, one
 // refresh at a time, and the record is replaced atomically; the run never sees any of it.
 
-import { chmod, rename, rm, writeFile } from "node:fs/promises";
-import https from "node:https";
 import path from "node:path";
 
+import { postToken, replaceRecord, serialized } from "../../core/credential-refresh";
 import { readRegularFile } from "../../core/paths";
 
 /** Codex's public OAuth client and the endpoint it refreshes ChatGPT tokens against. */
@@ -16,8 +15,6 @@ export const CODEX_TOKEN_URL = "https://auth.openai.com/oauth/token";
 // JWT is refreshed when it expires (with a minute of slack for the request in flight).
 const STALE_AFTER_MS = 8 * 24 * 3600_000;
 const EXPIRY_SLACK_MS = 60_000;
-const REFRESH_TIMEOUT_MS = 30_000;
-const MAX_REFRESH_RESPONSE = 1_000_000;
 
 export type CodexLoginMode = "chatgpt" | "apikey";
 
@@ -71,63 +68,6 @@ function isStale(record: Json, accessToken: string, now: number): boolean {
   return !Number.isFinite(refreshed) || refreshed + STALE_AFTER_MS <= now;
 }
 
-function postJson(url: string, body: string, ca: string | Buffer | undefined): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const target = new URL(url);
-    if (target.protocol !== "https:") {
-      reject(new Error("the token endpoint must use https"));
-      return;
-    }
-    const request = https.request({
-      host: target.hostname,
-      port: target.port || 443,
-      path: `${target.pathname}${target.search}`,
-      method: "POST",
-      agent: false,
-      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
-      ...(ca ? { ca } : {}),
-    }, (response) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      response.on("data", (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > MAX_REFRESH_RESPONSE) request.destroy(new Error("token endpoint answer too large"));
-        else chunks.push(chunk);
-      });
-      response.once("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
-      response.once("error", reject);
-    });
-    request.setTimeout(REFRESH_TIMEOUT_MS, () => request.destroy(new Error("token refresh timed out")));
-    request.once("error", reject);
-    request.end(body);
-  });
-}
-
-/** Replaces the record atomically: a complete temporary file in the same directory, then a rename. */
-async function replaceRecord(file: string, record: Json): Promise<void> {
-  const temporary = path.join(path.dirname(file), `.auth.json.${process.pid}.${Date.now()}.tmp`);
-  try {
-    await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    await chmod(temporary, 0o600);
-    await rename(temporary, file);
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
-}
-
-/** Refreshes in flight or queued per record, shared by every source of the same login (concurrent runs). */
-const refreshQueues = new Map<string, Promise<unknown>>();
-
-/** Runs `task` after every earlier refresh of `file`; `task` re-reads the record, so it sees their result. */
-function serialized(file: string, task: () => Promise<string>): Promise<string> {
-  const run = (refreshQueues.get(file) ?? Promise.resolve()).catch(() => undefined).then(task);
-  const tail = run.catch(() => undefined);
-  refreshQueues.set(file, tail);
-  void tail.then(() => { if (refreshQueues.get(file) === tail) refreshQueues.delete(file); });
-  return run;
-}
-
 /**
  * Returns the function the credential relay calls for every request. It re-reads the record each
  * time (a login rotated on the host applies at once), refuses anything but a regular, well-formed
@@ -146,9 +86,10 @@ export function codexCredentialSource(options: CodexCredentialSourceOptions): ()
     const current = text(tokens?.access_token);
     if (record && current && !isStale(record, current, now())) return current;
     if (!record || !tokens || !refreshToken) throw new Error("the Codex login has no refresh token");
-    const answer = await postJson(
+    const answer = await postToken(
       options.tokenUrl ?? CODEX_TOKEN_URL,
       JSON.stringify({ client_id: CODEX_CLIENT_ID, grant_type: "refresh_token", refresh_token: refreshToken }),
+      "application/json",
       options.ca,
     );
     if (answer.status !== 200) throw new Error(`the Codex token refresh was refused (HTTP ${answer.status})`);

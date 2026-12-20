@@ -401,7 +401,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
         route: {
           policy: route.policy,
           placeholderVariables: route.placeholderVariables,
-          install: (relay) => writeRoutedPiLogin({ directory: agentDirectory.directory, serviceDirectory, provider: route.provider, url: relay.url, placeholder: relay.placeholder, authHeader: route.authHeader }),
+          install: (relay) => writeRoutedPiLogin({ directory: agentDirectory.directory, serviceDirectory, provider: route.provider, url: relay.url, placeholder: relay.placeholder, authHeader: route.authHeader, ...(route.login === "oauth" ? { oauth: { accountId: route.accountId } } : {}) }),
         },
       } : {}),
     }));

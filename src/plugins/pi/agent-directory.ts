@@ -95,6 +95,10 @@ function withoutSecrets(value: unknown): unknown {
 /** The provider keys of `models.json` a routed run keeps: its model definitions, never its endpoint or credentials. */
 const KEPT_PROVIDER_KEYS = ["name", "api", "compat", "models", "modelOverrides"] as const;
 
+/** A subscription placeholder login's refresh token (never a working one) and expiry (far enough that pi never refreshes). */
+const PLACEHOLDER_REFRESH = "conveyor-relay-no-refresh";
+const PLACEHOLDER_EXPIRES = 4102444800000;
+
 /**
  * Gives a routed run its login: `auth.json` holds only the run's placeholder for `provider` (none of the
  * service's other logins), and `models.json` points that provider at the relay at `url` without
@@ -109,6 +113,8 @@ export async function writeRoutedPiLogin(options: {
   placeholder: string;
   /** Also send the placeholder as a Bearer token (pi's client for the provider uses another header). */
   authHeader: boolean;
+  /** A subscription login: `auth.json` holds an OAuth record pi accepts without refreshing, never the real one. */
+  oauth?: { accountId?: string | undefined } | undefined;
 }): Promise<void> {
   const service = await readServiceFile(path.join(options.serviceDirectory, "models.json"));
   let providers: unknown;
@@ -121,7 +127,10 @@ export async function writeRoutedPiLogin(options: {
   const entry = typeof configured === "object" && configured !== null && !Array.isArray(configured) ? (configured as Record<string, unknown>) : {};
   const kept = Object.fromEntries(KEPT_PROVIDER_KEYS.filter((name) => entry[name] !== undefined).map((name) => [name, withoutSecrets(entry[name])]));
   const models = { providers: { [options.provider]: { ...kept, baseUrl: options.url, ...(options.authHeader ? { authHeader: true } : {}) } } };
-  await writeFile(path.join(options.directory, "auth.json"), `${JSON.stringify({ [options.provider]: { type: "api_key", key: options.placeholder } }, null, 2)}\n`, { mode: 0o600 });
+  const login = options.oauth
+    ? { type: "oauth", access: options.placeholder, refresh: PLACEHOLDER_REFRESH, expires: PLACEHOLDER_EXPIRES, ...(options.oauth.accountId ? { accountId: options.oauth.accountId } : {}) }
+    : { type: "api_key", key: options.placeholder };
+  await writeFile(path.join(options.directory, "auth.json"), `${JSON.stringify({ [options.provider]: login }, null, 2)}\n`, { mode: 0o600 });
   await writeFile(path.join(options.directory, "models.json"), `${JSON.stringify(models, null, 2)}\n`, { mode: 0o600 });
 }
 

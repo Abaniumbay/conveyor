@@ -42,9 +42,9 @@ describe("planPiRoute", () => {
     }
   });
 
-  test("AC-7: a provider the relay cannot serve, a subscription login, a key command or no key is not routed", async () => {
+  test("AC-7: a provider the relay cannot serve, another provider's subscription login, a key command or no key is not routed", async () => {
     expect(await plan("google", { google: { type: "api_key", key: "g" } }, { GEMINI_API_KEY: "g" })).toEqual({ routed: false });
-    expect(await plan("openai-codex", { "openai-codex": { type: "oauth", access: "a", refresh: "r" } })).toEqual({ routed: false });
+    expect(await plan("openai-codex", { "openai-codex": { type: "api_key", key: "k" } })).toEqual({ routed: false });
     expect(await plan("anthropic", { anthropic: { type: "oauth", access: "a", refresh: "r", expires: 4102444800000 } }, { ANTHROPIC_API_KEY: "k" })).toEqual({ routed: false });
     expect(await plan("openai", { openai: { type: "api_key", key: "!security find-generic-password" } })).toEqual({ routed: false });
     expect(await plan("openai")).toEqual({ routed: false });

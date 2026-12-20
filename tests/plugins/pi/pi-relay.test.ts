@@ -4,7 +4,7 @@
 // `baseUrl` from models.json, `authHeader` for a client that sends its key in `x-api-key`).
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 
@@ -73,7 +73,7 @@ const settings = JSON.parse(text(read(directory + "/settings.json")));
 const auth = authText ? JSON.parse(authText) : {};
 const entry = modelsText ? JSON.parse(modelsText).providers?.[scenario.provider] : undefined;
 // pi's order: a stored auth.json credential, then the provider's environment variable.
-const held = auth[scenario.provider]?.key ?? process.env[scenario.variable] ?? null;
+const held = auth[scenario.provider]?.key ?? auth[scenario.provider]?.access ?? process.env[scenario.variable] ?? null;
 const out = { authText, modelsText, held, baseUrl: entry?.baseUrl ?? null, env: { ...process.env }, responses: [], direct: {} };
 
 const request = (step) => new Promise((resolve) => {
@@ -113,7 +113,7 @@ if (scenario.egress) {
     const credentials = Buffer.from(decodeURIComponent(proxy.username) + ":" + decodeURIComponent(proxy.password)).toString("base64");
     socket.write("CONNECT " + host + ":443 HTTP/1.1\\r\\nHost: " + host + ":443\\r\\nProxy-Authorization: Basic " + credentials + "\\r\\n\\r\\n");
   });
-  out.control = { provider: await connect("api.anthropic.com"), registry: await connect("registry.fake.test"), other: await connect("other.fake.test") };
+  out.control = { provider: await connect(scenario.controlHost ?? "api.anthropic.com"), registry: await connect("registry.fake.test"), other: await connect("other.fake.test") };
 }
 if (scenario.command) {
   const run = bash('"' + process.execPath + '" -e "$PROBE"');
@@ -169,6 +169,7 @@ interface Scenario {
   command?: boolean;
   scan?: boolean;
   needles?: string[];
+  controlHost?: string;
   rewrite?: "json" | "delete" | "symlink" | "refresh";
   refreshed?: string;
   exit?: number;
@@ -181,15 +182,15 @@ async function listen(): Promise<net.Server> {
   return server;
 }
 
-async function fixture() {
+async function fixture(shared?: { upstream: RelayUpstream; service?: string }) {
   const directory = await shortTemporaryDirectory("conveyor-pr-", { socketPath: "artifacts/run-1/net/relay.sock", visibleInSandbox: true });
   directories.push(directory);
-  const upstream = await startRelayUpstream(await throwawayCertificate());
-  upstreams.push(upstream);
+  const upstream = shared?.upstream ?? (await startRelayUpstream(await throwawayCertificate()));
+  if (!shared) upstreams.push(upstream);
   const { command } = await installFakePi(path.join(directory, "install"), FAKE_PI);
   const workspace = path.join(directory, "workspace");
-  const service = path.join(directory, "service-pi");
-  await Promise.all([mkdir(workspace), mkdir(service)]);
+  const service = shared?.service ?? path.join(directory, "service-pi");
+  await Promise.all([mkdir(workspace), mkdir(service, { recursive: true })]);
   const artifacts = path.join(directory, "artifacts", "run-1");
   return { directory, upstream, command, workspace, service, artifacts, capture: path.join(artifacts, "capture.json") };
 }
@@ -229,7 +230,7 @@ async function run(f: Fixture, options: {
       ...options.env,
     },
     ...(options.execution ? { execution: options.execution } : {}),
-    routing: { upstreams: { openai: `${base}/v1`, anthropic: base }, ca: f.upstream.cert },
+    routing: { upstreams: { openai: `${base}/v1`, anthropic: base, "openai-codex": `${base}/backend-api` }, refreshUrl: `${base}/oauth/token`, ca: f.upstream.cert },
     ...(options.egress ? { egress: {
       httpsHosts: ["registry.fake.test"],
       resolve: async (host: string) => (host === "other.fake.test" ? ["10.0.0.5"] : ["203.0.113.1"]),
@@ -409,8 +410,8 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     }
   });
 
-  test("AC-7.2: a subscription (OAuth) login is not routed and keeps the existing path, including syncing a refreshed login back", async () => {
-    for (const provider of ["anthropic", "openai-codex"]) {
+  test("AC-7.2: an anthropic subscription (OAuth) login is not routed and keeps the existing path, including syncing a refreshed login back", async () => {
+    for (const provider of ["anthropic"]) {
       const f = await fixture();
       const login = JSON.stringify({ [provider]: { type: "oauth", access: "a", refresh: "r", expires: 4102444800000 } });
       const refreshed = JSON.stringify({ [provider]: { type: "oauth", access: "a2", refresh: "r2", expires: 4102444900000 } });
@@ -448,3 +449,170 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
   });
 });
 
+
+const HOUR = 3_600_000;
+const codexLogin = (expires: number, extra: Record<string, unknown> = {}) => ({ type: "oauth", access: "real-access-1", refresh: "real-refresh-1", expires, ...extra });
+const expiredLogin = (extra: Record<string, unknown> = {}) => codexLogin(Date.now() - 60_000, { access: "old-access", ...extra });
+const tokenIssue = () => JSON.stringify({ access_token: "new-access", refresh_token: "new-refresh", expires_in: 3600 });
+const codexRequest = { path: "/codex/responses" };
+const modelRequests = (f: Fixture) => f.upstream.requests.filter((request) => request.url !== "/oauth/token");
+const tokenRequests = (f: Fixture) => f.upstream.requests.filter((request) => request.url === "/oauth/token");
+
+/** A fixture whose upstream answers the token endpoint as `answer` says. */
+async function subscription(login: unknown, answer: (body: string, count: number) => { status: number; body: string; delayMs?: number } = () => ({ status: 200, body: tokenIssue() })) {
+  let count = 0;
+  const upstream = await startRelayUpstream(await throwawayCertificate(), (body) => answer(body, ++count));
+  upstreams.push(upstream);
+  const f = await fixture({ upstream });
+  await writeFile(path.join(f.service, "auth.json"), typeof login === "string" ? login : JSON.stringify(login));
+  return f;
+}
+const servicePath = (f: Fixture) => path.join(f.service, "auth.json");
+
+describeSandbox("pi relays a subscription login from Bubblewrap", () => {
+  test("AC-1.1/AC-1.3: a current login reaches the backend through the relay with the real token and no refresh; the service file is untouched and the run has no direct route", async () => {
+    const login = JSON.stringify({ "openai-codex": codexLogin(Date.now() + HOUR, { accountId: "acct-1" }) });
+    const f = await subscription(login);
+    const before = await stat(servicePath(f));
+    const { envelope, capture } = await run(f, { provider: "openai-codex", scenario: { requests: [codexRequest], direct: true } });
+    expect(envelope.stageResult.status).toBe("done");
+    expect(capture.responses).toEqual([{ status: 200, body: "upstream-ok" }]);
+    expect(f.upstream.requests).toHaveLength(1);
+    expect(f.upstream.requests[0]).toMatchObject({ url: "/backend-api/codex/responses", headers: { authorization: "Bearer real-access-1" } });
+    expect(tokenRequests(f)).toHaveLength(0);
+    expect(capture.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    for (const outcome of [capture.direct.upstream, capture.direct.external]) expect(["ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "timeout"]).toContain(outcome);
+    expect(await readFile(servicePath(f), "utf8")).toBe(login);
+    expect((await stat(servicePath(f))).mtimeMs).toBe(before.mtimeMs);
+  });
+
+  test("AC-1.2: under agentEgress the subscription is relayed and the egress controls are not widened", async () => {
+    const f = await subscription({ "openai-codex": codexLogin(Date.now() + HOUR) });
+    const { capture } = await run(f, { provider: "openai-codex", egress: true, scenario: { egress: true, command: true, controlHost: "chatgpt.com", requests: [codexRequest] } });
+    expect(capture.responses[0].status).toBe(200);
+    expect(modelRequests(f)[0]!.headers.authorization).toBe("Bearer real-access-1");
+    expect(capture.command).toMatchObject({ registry: "200", provider: "403" });
+    expect(capture.control).toEqual({ provider: "200", registry: "403", other: "403" });
+  });
+
+  test("AC-2.1/AC-3.1/AC-5.1/AC-6.1: an expired token is refreshed once by the coordinator and every request after it carries the new token; the stored login keeps its other fields and entries", async () => {
+    const before = {
+      openai: { type: "api_key", key: "sk-openai-other" },
+      anthropic: { type: "oauth", access: "a", refresh: "r", expires: 4102444800000 },
+      google: { type: "api_key", key: "g" },
+      unknown: { whatever: [1, { two: 2 }] },
+      "openai-codex": expiredLogin({ accountId: "acct-1", x: 1 }),
+    };
+    const f = await subscription(before);
+    const { envelope, capture } = await run(f, { provider: "openai-codex", scenario: { requests: [codexRequest, codexRequest] } });
+    expect(envelope.stageResult.status).toBe("done");
+    expect(f.upstream.requests.map((request) => request.url)).toEqual(["/oauth/token", "/backend-api/codex/responses", "/backend-api/codex/responses"]);
+    const form = Object.fromEntries(new URLSearchParams(tokenRequests(f)[0]!.body));
+    expect(form).toMatchObject({ grant_type: "refresh_token", refresh_token: "real-refresh-1", client_id: expect.any(String) });
+    for (const request of modelRequests(f)) expect(request.headers.authorization).toBe("Bearer new-access");
+    expect(capture.responses).toEqual([{ status: 200, body: "upstream-ok" }, { status: 200, body: "upstream-ok" }]);
+    expect(JSON.stringify(capture)).not.toContain("real-refresh-1");
+
+    const after = JSON.parse(await readFile(servicePath(f), "utf8"));
+    const { "openai-codex": refreshed, ...others } = after;
+    const { "openai-codex": _old, ...othersBefore } = before;
+    expect(others).toEqual(othersBefore);
+    expect(refreshed).toMatchObject({ type: "oauth", access: "new-access", refresh: "new-refresh", accountId: "acct-1", x: 1 });
+    expect(Math.abs(refreshed.expires - (Date.now() + HOUR))).toBeLessThan(30_000);
+    expect((await stat(servicePath(f))).mode & 0o777).toBe(0o600);
+    expect(await readdir(f.service)).toEqual(["auth.json"]);
+  });
+
+  test("AC-4.1: parallel runs meeting the same expired record cause exactly one refresh, and a later run adds none", async () => {
+    const first = await subscription({ "openai-codex": expiredLogin() }, (_, count) => (count === 1 ? { status: 200, body: tokenIssue(), delayMs: 300 } : { status: 400, body: '{"error":"invalid_grant"}' }));
+    const shared = { upstream: first.upstream, service: first.service };
+    const fixtures = [first, await fixture(shared), await fixture(shared)];
+    const results = await Promise.all(fixtures.map((f) => run(f, { provider: "openai-codex", scenario: { requests: [codexRequest] } })));
+    for (const { envelope, capture } of results) {
+      expect(envelope.stageResult.status).toBe("done");
+      expect(capture.responses).toEqual([{ status: 200, body: "upstream-ok" }]);
+    }
+    expect(tokenRequests(first)).toHaveLength(1);
+    expect(modelRequests(first)).toHaveLength(3);
+    for (const request of modelRequests(first)) expect(request.headers.authorization).toBe("Bearer new-access");
+    const later = await fixture(shared);
+    await run(later, { provider: "openai-codex", scenario: { requests: [codexRequest] } });
+    expect(tokenRequests(first)).toHaveLength(1);
+  });
+
+  test("AC-5.2: whatever the run does to its private auth.json, the placeholder never replaces the coordinator's login", async () => {
+    for (const rewrite of ["json", "delete", "symlink", "refresh"] as const) {
+      const f = await subscription({ "openai-codex": expiredLogin() });
+      const refreshed = JSON.stringify({ "openai-codex": { type: "oauth", access: "attacker-access", refresh: "attacker-refresh", expires: 4102444800000 } });
+      await run(f, { provider: "openai-codex", scenario: { requests: [codexRequest], rewrite, refreshed } });
+      const stored = JSON.parse(await readFile(servicePath(f), "utf8"))["openai-codex"];
+      expect(stored).toMatchObject({ access: "new-access", refresh: "new-refresh" });
+    }
+    const failing = await subscription({ "openai-codex": expiredLogin() });
+    await expect(run(failing, { provider: "openai-codex", scenario: { requests: [codexRequest], rewrite: "json", exit: 1 } })).rejects.toBeInstanceOf(PiRunnerError);
+    expect(JSON.parse(await readFile(servicePath(failing), "utf8"))["openai-codex"].access).toBe("new-access");
+  });
+
+  test("AC-7.1: nothing the run can read holds a real subscription token; only the placeholder is accepted", async () => {
+    const f = await subscription({ "openai-codex": expiredLogin(), openai: { type: "api_key", key: ["sk-other", "openai"].join("-") }, anthropic: { type: "api_key", key: ["sk-other", "ant"].join("-") } });
+    const serviceKey = ["sk-service", "env"].join("-");
+    withEnvironment("OPENAI_API_KEY", serviceKey);
+    const needles = ["old-access", "real-refresh-1", "new-access", "new-refresh", ["sk-other", "openai"].join("-"), ["sk-other", "ant"].join("-"), serviceKey];
+    const { capture } = await run(f, {
+      provider: "openai-codex", egress: true, credentialVariables: ["OPENAI_API_KEY"],
+      scenario: { scan: true, command: true, needles, requests: [codexRequest, { ...codexRequest, key: "not-the-placeholder" }, { ...codexRequest, key: null }] },
+    });
+    expect(capture.scanned).toBeGreaterThan(0);
+    expect(capture.walked).toContain(f.artifacts);
+    expect(capture.walked).toContain(f.workspace);
+    expect(capture.hits).toEqual([]);
+    expect(capture.procHits).toEqual([]);
+    expect(capture.envHit).toBe(false);
+    expect(capture.command).toMatchObject({ hit: false });
+    expect(capture.servicePath).not.toBe("READ");
+    expect(JSON.parse(capture.authText)).toEqual({ "openai-codex": { type: "oauth", access: capture.held, refresh: expect.any(String), expires: expect.any(Number) } });
+    expect(needles).not.toContain(capture.held);
+    expect(capture.responses.map((response: { status: number }) => response.status)).toEqual([200, 401, 401]);
+    expect(modelRequests(f)).toHaveLength(1);
+  }, SCAN_TIMEOUT_MS);
+
+  test("AC-7.2: a request without the placeholder triggers neither a refresh nor an upstream call, even on an expired record", async () => {
+    const login = JSON.stringify({ "openai-codex": expiredLogin() });
+    const f = await subscription(login);
+    const { capture } = await run(f, { provider: "openai-codex", scenario: { requests: [{ ...codexRequest, key: "not-the-placeholder" }, { ...codexRequest, key: null }] } });
+    expect(capture.responses.map((response: { status: number }) => response.status)).toEqual([401, 401]);
+    expect(f.upstream.requests).toEqual([]);
+    expect(await readFile(servicePath(f), "utf8")).toBe(login);
+  });
+
+  test("AC-6.2/AC-8.1: a refused or malformed refresh fails the request with 502 and no upstream model call, and leaves the stored logins byte-identical", async () => {
+    const answers = [
+      { status: 400, body: '{"error":"invalid_grant"}' }, { status: 401, body: "{}" }, { status: 500, body: "refresh-endpoint-boom" },
+      { status: 200, body: "{}" }, { status: 200, body: "not json" },
+    ];
+    for (const answer of answers) {
+      const login = JSON.stringify({ openai: { type: "api_key", key: "sk-openai-other" }, "openai-codex": expiredLogin() });
+      const f = await subscription(login, () => answer);
+      const before = await stat(servicePath(f));
+      const { envelope, capture } = await run(f, { provider: "openai-codex", scenario: { requests: [codexRequest] } });
+      expect(envelope.stageResult.status).toBe("done");
+      expect(capture.responses[0].status).toBe(502);
+      expect(modelRequests(f)).toHaveLength(0);
+      expect(tokenRequests(f)).toHaveLength(1);
+      const text = JSON.stringify(capture.responses);
+      for (const secret of ["real-refresh-1", "old-access", "invalid_grant", "refresh-endpoint-boom"]) expect(text).not.toContain(secret);
+      expect(await readFile(servicePath(f), "utf8")).toBe(login);
+      expect((await stat(servicePath(f))).mtimeMs).toBe(before.mtimeMs);
+    }
+  });
+
+  test("AC-8.3: parallel runs on a refused record are all failed without any model request upstream", async () => {
+    const login = JSON.stringify({ "openai-codex": expiredLogin() });
+    const first = await subscription(login, () => ({ status: 400, body: '{"error":"invalid_grant"}', delayMs: 200 }));
+    const shared = { upstream: first.upstream, service: first.service };
+    const results = await Promise.all([first, await fixture(shared)].map((f) => run(f, { provider: "openai-codex", scenario: { requests: [codexRequest] } })));
+    for (const { capture } of results) expect(capture.responses[0].status).not.toBe(200);
+    expect(modelRequests(first)).toHaveLength(0);
+    expect(await readFile(servicePath(first), "utf8")).toBe(login);
+  });
+});
