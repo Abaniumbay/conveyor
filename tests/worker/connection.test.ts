@@ -226,6 +226,19 @@ describe("leases", () => {
 });
 
 describe("choosing a worker", () => {
+  test("a job that never reached the worker is given back when it is stopped, and is not taken any more", async () => {
+    const w = await world();
+    const identity = await joinCoordinator(w.url, w.enroll());
+    const worker = w.start(identity, { facts: { ...FACTS, slots: 1 } });
+    await worker.connected();
+    const job = w.coordinator.take("a", {});
+    job.stop();
+    expect(await job.ended).toBe("released");
+    expect(w.store.workers().activeLeases(identity.workerId)).toEqual([]);
+    expect(() => worker.client.hold(job.lease, async () => {})).toThrow("already stopped");
+    expect(w.coordinator.take("b", {}).worker).toBe("pi");
+  });
+
   test("a job goes to a worker that fits, the one with fewer jobs first, and says what is missing otherwise", async () => {
     const w = await world();
     expect(() => w.coordinator.take("a", {})).toThrow("no worker is connected");

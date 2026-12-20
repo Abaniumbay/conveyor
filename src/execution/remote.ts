@@ -1,6 +1,7 @@
 // The remote execution backend: a containerized script step runs on a worker, over a copy of its working folder, and
 // what it changed comes back. Nothing here falls back to this host.
 
+import { statSync } from "node:fs";
 import path from "node:path";
 
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
@@ -43,13 +44,14 @@ function describe(script: RemoteScript): { spec: ScriptSpec; files: string[] } {
   const files: string[] = [];
   const content = (file: string) => {
     files.push(file);
-    return Bun.file(file).size;
+    const { size, mode } = statSync(file);
+    return { bytes: size, executable: (mode & 0o111) !== 0 };
   };
   const inside = (file: string) => (file.startsWith(`${folder}/`) ? { inside: path.relative(folder, file) } : null);
   const spec: ScriptSpec = {
     job: script.remote.job, key: script.key, image: script.image, interpreter: [...script.interpreter],
-    script: inside(script.script) ?? { name: path.basename(script.script), bytes: content(script.script) },
-    files: script.grants.map((grant) => (grant.target.startsWith(`${CONTAINER_WORKSPACE}/`) ? inside(grant.source) : null) ?? { target: grant.target, bytes: content(grant.source) }),
+    script: inside(script.script) ?? { name: path.basename(script.script), ...content(script.script) },
+    files: script.grants.map((grant) => (grant.target.startsWith(`${CONTAINER_WORKSPACE}/`) ? inside(grant.source) : null) ?? { target: grant.target, ...content(grant.source) }),
     environment: containerEnvironment(script),
     httpsHosts: script.egress ? [...script.egress.httpsHosts] : null,
     cache: script.cache ?? null, graceMs: script.graceMs,
@@ -72,9 +74,8 @@ async function finish(job: WorkerJob): Promise<void> {
   throw new Error(`worker ${job.worker} did not confirm that the job ended; it runs nowhere else until the worker does or its lease runs out`);
 }
 
-async function setUp(job: WorkerJob, script: RemoteScript): Promise<{ engine: string; receipt: CodeReceipt }> {
+async function setUp(job: WorkerJob, script: RemoteScript, { spec, files }: ReturnType<typeof describe>): Promise<{ engine: string; receipt: CodeReceipt }> {
   const { remote } = script;
-  const { spec, files } = describe(script);
   const opening = await job.open(OPEN_JOB);
   await say(opening, { job: remote.job, lease: job.lease });
   await opening.end();
@@ -183,13 +184,15 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
   const { signal, remote, image } = script;
   const interrupted = () => new Error("the run was interrupted before the container started");
   if (signal?.aborted) throw interrupted();
+  // Before a worker is taken: what cannot be sent needs none.
+  const described = describe(script);
   const job = workers.take(remote.job, { architecture: image.platform === undefined ? undefined : image.platform === "linux/arm64" ? "arm64" : "x64" });
   const { promise: aborted, reject } = Promise.withResolvers<never>();
   const abort = () => reject(interrupted());
   signal?.addEventListener("abort", abort, { once: true });
   let ready: Awaited<ReturnType<typeof setUp>>;
   try {
-    const setup = setUp(job, script);
+    const setup = setUp(job, script, described);
     setup.catch(() => undefined);
     ready = await Promise.race([setup, aborted]);
   } catch (error) {

@@ -3,7 +3,7 @@
 // container, network and folders are gone before its lease is released.
 
 import { createHash } from "node:crypto";
-import { mkdir, open, realpath, type FileHandle } from "node:fs/promises";
+import { chmod, mkdir, open, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
 import type { ExecutionBackend, ExecutionProcess, PreparedExecution } from "../execution/types";
@@ -12,7 +12,7 @@ import type { ContainerScriptJob } from "../isolation/script-launch";
 import { log } from "../log/logger";
 import type { WorkerClient } from "./client";
 import { serveCode } from "./code-exchange";
-import { MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_JOB, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec } from "./job-protocol";
+import { MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_JOB, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec, type SentFile } from "./job-protocol";
 import { answer, say, type Incoming } from "./messages";
 import type { MultiplexedStream } from "./multiplexer";
 import { removeTree, type WorkerRepositories } from "./repositories";
@@ -151,8 +151,8 @@ export class WorkerJobs {
     const { job: id, lease } = await incoming.line(openSchema);
     if (this.#jobs.has(id)) throw new Error(`job ${id} is already here`);
     const job: Job = { lease, stopped: new AbortController(), work: new Map(), workspace: null, prepared: null, output: null, process: null, run: null };
-    this.#jobs.set(id, job);
     this.#options.leases.hold(lease, () => this.#stop(id, job));
+    this.#jobs.set(id, job);
     log.info("A job started", { job: id });
     await say(stream, { ready: true });
   }
@@ -184,16 +184,16 @@ export class WorkerJobs {
       return file;
     };
     let received = 0;
-    const receive = (bytes: number, name: string) => {
+    const receive = (file: SentFile, name: string) => {
       received += 1;
-      return this.#receive(incoming, bytes, path.join(directory, "files", String(received)), name);
+      return this.#receive(incoming, file, path.join(directory, "files", String(received)), name);
     };
-    const script = "inside" in spec.script ? await inFolder(spec.script.inside) : await receive(spec.script.bytes, spec.script.name);
+    const script = "inside" in spec.script ? await inFolder(spec.script.inside) : await receive(spec.script, spec.script.name);
     const grants: ContainerMount[] = [];
     for (const file of spec.files) {
       grants.push("inside" in file
         ? { source: await inFolder(file.inside), target: path.posix.join(CONTAINER_WORKSPACE, file.inside), readOnly: true }
-        : { source: await receive(file.bytes, "file"), target: file.target, readOnly: true });
+        : { source: await receive(file, "file"), target: file.target, readOnly: true });
     }
     const scratch = path.join(directory, "run");
     return {
@@ -205,10 +205,11 @@ export class WorkerJobs {
     };
   }
 
-  async #receive(incoming: Incoming, bytes: number, directory: string, name: string): Promise<string> {
+  async #receive(incoming: Incoming, { bytes, executable }: SentFile, directory: string, name: string): Promise<string> {
     await mkdir(directory, { mode: 0o700 });
     const file = path.join(directory, name);
     if ((await incoming.file(bytes, file)) === null) await Bun.write(file, "");
+    if (executable) await chmod(file, 0o700);
     return file;
   }
 
