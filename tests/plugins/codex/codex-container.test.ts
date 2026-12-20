@@ -110,6 +110,50 @@ echo '{"type":"thread.started","thread_id":"t1"}'; grep -rlE "REAL-ACCESS|REAL-R
     expect(argv.some((argument) => argument.includes("mcp_servers.docs.env"))).toBe(false);
   });
 
+  /** Starts Codex from an installation below the protected Codex home; `manifest` is what makes it a release, `state` an extra protected location. */
+  async function releaseRun({ manifest, state }: { manifest: boolean; state?: string }) {
+    const fake = await fakeEngines(cleanups);
+    const base = await shortTemporaryDirectory("cv-cdr-", { visibleInSandbox: true, socketPath: "artifacts/run/net/relay.sock" });
+    cleanups.push(() => rm(base, { recursive: true, force: true }));
+    const [workspace, artifacts, tools, codexHome] = ["ws", "artifacts/run", "tools", "codex-home"].map((name) => path.join(base, name)) as [string, string, string, string];
+    const release = path.join(codexHome, "packages/standalone/releases/1.0.0");
+    await Promise.all([workspace, artifacts, tools, path.join(release, "bin")].map((directory) => mkdir(directory, { recursive: true })));
+    const [codex, mcp] = [path.join(release, "bin/codex"), path.join(tools, "mcp")];
+    await Promise.all([codex, mcp].map((file) => writeFile(file, "#!/bin/sh\n", { mode: 0o755 })));
+    if (manifest) await writeFile(path.join(release, "codex-package.json"), "{}");
+    await fake.behave(`out=""; previous=""
+for argument in "$@"; do [ "$previous" = "-o" ] && out="$argument"; previous="$argument"; done
+echo '{"version":1,"outcome":"success","status":"done","summary":"ok","reason":null,"metrics":{},"artifacts":[]}' > "$out"
+echo '{"type":"thread.started","thread_id":"t1"}'`);
+    const stateLocations = [codexHome, ...(state ? [path.join(release, state)] : [])].map(resolveFilesystemPath);
+    const container: AgentContainer = { engine: "podman", image: { reference: IMAGE, pull: "missing" }, graceMs: 200, readyTimeoutMs: 1_000, stateLocations };
+    const error = await runCodex({
+      command: codex, workspace, artifactsDirectory: artifacts, prompt: "go", sandbox: "workspace-write", automaticApprovals: true,
+      mcp: { command: mcp, args: ["mcp"] }, env: { ...defaultRunVariables(), CODEX_HOME: codexHome }, egress: { httpsHosts: [] }, container,
+    }).then(() => undefined, (failure: Error) => failure);
+    return { fake, error, release: resolveFilesystemPath(release), codexHome: resolveFilesystemPath(codexHome) };
+  }
+
+  test("a standalone release inside the protected Codex home is mounted read-only, and nothing else of that home", async () => {
+    const w = await releaseRun({ manifest: true });
+    expect(w.error).toBeUndefined();
+    const fromHome = mountsOf((await w.fake.runs())[0]!).filter((mount) => mount.source === w.codexHome || mount.source.startsWith(`${w.codexHome}/`) || w.codexHome.startsWith(`${mount.source}/`));
+    expect(fromHome.map((mount) => [mount.source, mount.target, mount.readOnly]).sort()).toEqual([
+      [w.release, w.release, true],
+      [path.join(w.release, "bin/codex"), path.join(w.release, "bin/codex"), true],
+    ]);
+  });
+
+  test("a Codex inside the protected home that is no release, or a release that holds protected state, is refused before anything starts", async () => {
+    const plain = await releaseRun({ manifest: false });
+    const holding = await releaseRun({ manifest: true, state: "state" });
+    expect(plain.error).toBeInstanceOf(ContainerSetupError);
+    expect(plain.error!.message).toContain(`would expose the protected service location ${plain.codexHome}`);
+    expect(holding.error).toBeInstanceOf(ContainerSetupError);
+    expect(holding.error!.message).toContain(`would expose the protected service location ${path.join(holding.release, "state")}`);
+    for (const refused of [plain, holding]) expect(await refused.fake.runs()).toHaveLength(0);
+  });
+
   test("AC-3.1: Codex's own working directory argument is /workspace", async () => {
     const w = await credentialRun({});
     const argv = (await w.fake.runs())[0]!;

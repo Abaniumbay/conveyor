@@ -544,7 +544,9 @@ configured. The run's `settings.retries` apply to every failure below.
   libraries and interpreters they need (a glibc image for the packaged Bun, Node for a `#!/usr/bin/env node` harness): a
   mismatch makes the harness exit as the engine does when a command cannot be run, which is an infrastructure error. A command
   that does not exist, or that lies in Conveyor's own state (the database, logs, artifacts and workspaces directories, the
-  configuration folder, the Conveyor home), fails the run before any container starts, naming the server or the command. Conveyor's
+  configuration folder, the Conveyor home), fails the run before any container starts, naming the server or the command. The one
+  exception is a standalone release that the harness's installer keeps in the harness's own home, such as Codex's in
+  `~/.codex/packages`: only that release is mounted, never the login, the sessions or another release. Conveyor's
   own state is never mounted to make a harness available, nor is the engine's socket.
 - **Mounts.** The working folder is bind-mounted at `/workspace`, read-write for a `workspace-write` agent and read-only for a
   `read-only` one, and is the working directory; every variable or argument that names it names `/workspace` (a server
