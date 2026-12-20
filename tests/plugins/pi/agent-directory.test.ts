@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory } from "../../../src/plugins/pi/agent-directory";
+import { preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory, writeRoutedPiLogin } from "../../../src/plugins/pi/agent-directory";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -127,5 +127,90 @@ describe("syncPiAgentDirectory", () => {
     await writeFile(path.join(secret, "agent", "auth.json"), '{"secret":true}');
     await f.sync();
     expect(existsSync(path.join(f.service, "auth.json"))).toBe(false);
+  });
+});
+
+const RELAY_URL = "http://127.0.0.1:3140";
+
+describe("a routed run's agent directory", () => {
+  async function routed(f: Awaited<ReturnType<typeof fixture>>, provider: string, authHeader = false) {
+    await preparePiAgentDirectory({ home: f.home, serviceDirectory: f.service, settings: {}, mcp: {}, routed: true });
+    await writeRoutedPiLogin({ directory: f.privateDirectory, serviceDirectory: f.service, provider, url: RELAY_URL, placeholder: "ph", authHeader });
+    const read = async (name: string) => readFile(path.join(f.privateDirectory, name), "utf8");
+    return { auth: await read("auth.json"), models: await read("models.json") };
+  }
+
+  test("AC-5.2: carries no secret from the service's logins or model configuration", async () => {
+    const f = await fixture();
+    const auth = JSON.stringify({ openai: { type: "api_key", key: "sk-real" }, anthropic: { type: "api_key", key: "sk-other" }, "openai-codex": { type: "oauth", access: "oauth-secret", refresh: "refresh-secret" } });
+    const models = JSON.stringify({ providers: {
+      openai: { baseUrl: "https://proxy.example.com/v1", apiKey: "models-json-secret", headers: { "x-key": "hdr-secret" } },
+      local: { baseUrl: "http://localhost:1234/v1", apiKey: "local-secret", models: [{ id: "m" }] },
+    } });
+    await writeFile(path.join(f.service, "auth.json"), auth);
+    await writeFile(path.join(f.service, "models.json"), models);
+    const { auth: privateAuth, models: privateModels } = await routed(f, "openai");
+    for (const text of [privateAuth, privateModels]) {
+      for (const secret of ["models-json-secret", "hdr-secret", "local-secret", "sk-real", "sk-other", "oauth-secret", "refresh-secret"]) expect(text).not.toContain(secret);
+    }
+    expect(JSON.parse(privateAuth)).toEqual({ openai: { type: "api_key", key: "ph" } });
+    expect(JSON.parse(privateModels).providers.openai.baseUrl).toBe(RELAY_URL);
+    expect(Object.keys(JSON.parse(privateModels).providers)).toEqual(["openai"]);
+    expect(await readFile(path.join(f.service, "auth.json"), "utf8")).toBe(auth);
+    expect(await readFile(path.join(f.service, "models.json"), "utf8")).toBe(models);
+  });
+
+  test("AC-6.1: writes only an endpoint override, so pi keeps the provider's built-in models", async () => {
+    for (const provider of ["openai", "anthropic"]) {
+      const f = await fixture();
+      const { models } = await routed(f, provider);
+      expect(JSON.parse(models)).toEqual({ providers: { [provider]: { baseUrl: RELAY_URL } } });
+    }
+  });
+
+  test("AC-2.1: a provider whose client uses another header also gets the Bearer the relay checks", async () => {
+    const f = await fixture();
+    const { models } = await routed(f, "anthropic", true);
+    expect(JSON.parse(models).providers.anthropic).toEqual({ baseUrl: RELAY_URL, authHeader: true });
+  });
+
+  test("AC-6.2: keeps the model definitions the operator configured, with only the endpoint changed", async () => {
+    const f = await fixture();
+    const configured = { models: [{ id: "custom-gpt", name: "Custom" }], modelOverrides: { "gpt-x": { name: "X" } } };
+    const models = JSON.stringify({ providers: { openai: { baseUrl: "https://old.example.com/v1", ...configured } } });
+    await writeFile(path.join(f.service, "models.json"), models);
+    const result = JSON.parse((await routed(f, "openai")).models).providers.openai;
+    expect(result.models).toEqual(configured.models);
+    expect(result.modelOverrides).toEqual(configured.modelOverrides);
+    expect(result.baseUrl).toBe(RELAY_URL);
+    expect(await readFile(path.join(f.service, "models.json"), "utf8")).toBe(models);
+  });
+
+  test("AC-8.1: a routed run's login never comes back, whatever it left in its private directory; its sessions still do", async () => {
+    for (const rewrite of ["json", "delete", "symlink"] as const) {
+      const f = await fixture();
+      const auth = JSON.stringify({ openai: { type: "api_key", key: "sk-real" } });
+      await writeFile(path.join(f.service, "auth.json"), auth);
+      await routed(f, "openai");
+      const privateAuth = path.join(f.privateDirectory, "auth.json");
+      await rm(privateAuth);
+      if (rewrite === "json") await writeFile(privateAuth, JSON.stringify({ openai: { type: "api_key", key: "ph" } }));
+      if (rewrite === "symlink") await symlink(path.join(f.service, "auth.json"), privateAuth);
+      await writeFile(path.join(f.privateDirectory, "sessions", "2026-01-01T00-00-00-000Z_s1.jsonl"), "record\n");
+      await syncPiAgentDirectory({ home: f.home, serviceDirectory: f.service, routed: true });
+      expect(await readFile(path.join(f.service, "auth.json"), "utf8")).toBe(auth);
+      expect(await readFile(path.join(f.stored, "2026-01-01T00-00-00-000Z_s1.jsonl"), "utf8")).toBe("record\n");
+    }
+  });
+
+  test("AC-7.1: an unrouted run keeps the byte-identical private copy of the service's login", async () => {
+    const f = await fixture();
+    const auth = '{"google":{"type":"api_key","key":"google-key"}}';
+    const models = '{"providers":{"local":{"apiKey":"local-secret"}}}';
+    await writeFile(path.join(f.service, "auth.json"), auth);
+    await writeFile(path.join(f.service, "models.json"), models);
+    await f.prepare();
+    expect(await readFile(path.join(f.privateDirectory, "auth.json"), "utf8")).toBe(auth);
+    expect(await readFile(path.join(f.privateDirectory, "models.json"), "utf8")).toBe(models);
   });
 });

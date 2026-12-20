@@ -51,7 +51,7 @@ describe("a pi run with an image starts in a container", () => {
     expect(await fake.bwrap()).toBe("");
   });
 
-  async function piWorld(options: { credentialVariables?: string[]; login?: string; command?: string } = {}) {
+  async function piWorld(options: { credentialVariables?: string[]; login?: string; command?: string; provider?: string; env?: Record<string, string> } = {}) {
     const fake = await fakeEngines(cleanups);
     const base = await shortTemporaryDirectory("cv-pic-", { visibleInSandbox: true, socketPath: "artifacts/run/net/relay.sock" });
     cleanups.push(() => rm(base, { recursive: true, force: true }));
@@ -65,8 +65,8 @@ describe("a pi run with an image starts in a container", () => {
     const command = options.command ?? pi.command;
     const error = await runPi({
       command, workspace, artifactsDirectory: artifacts, prompt: "go", sandbox: "workspace-write", automaticApprovals: false,
-      mcp: { command, args: ["mcp"] }, runner: { type: "pi", command, credentialVariables: options.credentialVariables ?? [] } as never,
-      env: { ...defaultRunVariables(), PI_CODING_AGENT_DIR: service },
+      mcp: { command, args: ["mcp"] }, runner: { type: "pi", command, credentialVariables: options.credentialVariables ?? [], ...(options.provider ? { provider: options.provider } : {}) } as never,
+      env: { ...defaultRunVariables(), PI_CODING_AGENT_DIR: service, ...options.env },
       egress: { httpsHosts: [], controlPlaneHosts: ["model.example.com"] }, container,
     }).then(() => undefined, (failure: Error) => failure);
     return { fake, base, error };
@@ -86,6 +86,21 @@ describe("a pi run with an image starts in a container", () => {
     for (const w of [variable, login]) {
       expect(JSON.stringify([await w.fake.calls(), await w.fake.holders()])).not.toContain("REAL-PI");
       expect(await w.fake.bwrap()).toBe("");
+    }
+  });
+
+  test("AC-7.3: an openai API key does not get relayed in a container: the setup still fails and the engine never runs", async () => {
+    process.env.OPENAI_API_KEY = "REAL-PI-OPENAI";
+    cleanups.push(() => { delete process.env.OPENAI_API_KEY; });
+    const login = await piWorld({ provider: "openai", login: '{"openai":{"type":"api_key","key":"REAL-PI-LOGIN"}}' });
+    expect(login.error).toBeInstanceOf(ContainerSetupError);
+    expect(login.error!.message).toContain("no credential relay");
+    const variable = await piWorld({ provider: "openai", credentialVariables: ["OPENAI_API_KEY"] });
+    expect(variable.error).toBeInstanceOf(ContainerSetupError);
+    expect(variable.error!.message).toContain("no credential relay");
+    for (const w of [login, variable]) {
+      expect(await w.fake.runs()).toHaveLength(0);
+      expect(JSON.stringify([await w.fake.calls(), await w.fake.holders()])).not.toContain("REAL-PI");
     }
   });
 
