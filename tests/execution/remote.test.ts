@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { localBackend } from "../../src/execution/local";
@@ -325,6 +325,25 @@ describe("refusing", () => {
     expect(await w.runs()).toEqual([]);
   });
 
+  test("a file that is too large takes no place on the worker", async () => {
+    const w = await world();
+    const large = path.join(w.scripts, "large.bin");
+    await writeFile(large, "");
+    await truncate(large, 64 * 1024 * 1024 + 1);
+    expect((await failure(w.run(OK, { step: { readableFiles: [large] } }))).message).toContain("large.bin is larger than");
+    expect(await w.leftovers()).toEqual(NOTHING);
+    expect(resultOf(await w.run(OK))).toMatchObject({ passed: true });
+  });
+
+  test("a script without an interpreter and a declared program stay executable, and another file does not become it", async () => {
+    const w = await world();
+    const [script, program, data] = ["run.sh", "program.sh", "data.txt"].map((name) => path.join(w.scripts, name)) as [string, string, string];
+    await writeFile(script, `#!/bin/sh\ncat > /dev/null; test -x ${program} && ! test -x ${data} && ${OK}\n`);
+    await Promise.all([writeFile(program, "#!/bin/sh\n"), writeFile(data, "data\n")]);
+    await Promise.all([chmod(script, 0o755), chmod(program, 0o755)]);
+    expect(resultOf(await w.run({ path: script }, { step: { interpreter: [], readableFiles: [program, data] } }))).toMatchObject({ passed: true, summary: "ok" });
+  });
+
   test("a script Git ignores is named, as it never leaves this host", async () => {
     const w = await world();
     await writeFile(path.join(w.workspace, "ignored.sh"), OK);
@@ -344,9 +363,10 @@ describe("refusing", () => {
   test("a description with a path outside the working folder, or an option for an image, is not accepted", () => {
     const spec = { job: "a", key: "a", image: { reference: "example.com/app:1", pull: "missing" }, interpreter: [], script: { inside: "check.sh" }, files: [], environment: {}, httpsHosts: null, cache: null, graceMs: 1 };
     expect(scriptSpecSchema.safeParse(spec).success).toBe(true);
+    expect(scriptSpecSchema.safeParse({ ...spec, script: { name: "x", bytes: 1, executable: false }, files: [{ target: "/x", bytes: 1, executable: true }] }).success).toBe(true);
     for (const change of [
-      { script: { inside: "../secret" } }, { script: { inside: "/etc/passwd" } }, { script: { inside: "a/../../b" } }, { script: { name: "../x", bytes: 1 } }, { script: { name: "..", bytes: 1 } },
-      { image: { reference: "--privileged", pull: "missing" } }, { files: [{ target: "relative", bytes: 1 }] }, { cache: { volume: "/etc", target: "/cache" } }, { key: "a b" }, { mounts: ["/etc"] },
+      { script: { inside: "../secret" } }, { script: { inside: "/etc/passwd" } }, { script: { inside: "a/../../b" } }, { script: { name: "../x", bytes: 1, executable: false } }, { script: { name: "..", bytes: 1, executable: false } },
+      { image: { reference: "--privileged", pull: "missing" } }, { files: [{ target: "relative", bytes: 1, executable: false }] }, { cache: { volume: "/etc", target: "/cache" } }, { key: "a b" }, { mounts: ["/etc"] },
     ]) expect(scriptSpecSchema.safeParse({ ...spec, ...change }).success).toBe(false);
   });
 });

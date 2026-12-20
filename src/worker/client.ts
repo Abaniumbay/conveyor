@@ -111,6 +111,8 @@ export class WorkerClient {
   readonly #held = new Map<string, Held>();
   #current: { session: Session; multiplexer: Multiplexer } | null = null;
   #leaseMs = 0;
+  /** Leases stopped before their job arrived: the coordinator counts them as ended, so a job that still comes is refused. */
+  readonly #ended = new Set<string>();
   /** When the last renewal the coordinator confirmed was sent, on both clocks. */
   #renewed = { steady: performance.now(), wall: Date.now() };
   #draining = false;
@@ -121,6 +123,7 @@ export class WorkerClient {
 
   /** Takes a job under its lease. `stop` ends it, and resolves when nothing of it runs any more. */
   hold(leaseId: string, stop: Held["stop"]): void {
+    if (this.#ended.has(leaseId)) throw new Error("the job was already stopped");
     this.#held.set(leaseId, { stop, stopping: null, retryAt: null });
   }
 
@@ -204,7 +207,14 @@ export class WorkerClient {
           this.#renewed = at;
           for (const key of sent.keys()) if (key <= message.sequence) sent.delete(key);
           limitSilence();
-        } else if (message.type === "stop") void this.#stop(message.leaseId);
+        } else if (message.type === "stop") {
+          if (this.#held.has(message.leaseId)) void this.#stop(message.leaseId);
+          else {
+            // Without an answer the coordinator would keep this worker's slot taken for a job that never came.
+            this.#ended.add(message.leaseId);
+            session.send({ type: "released", leaseId: message.leaseId });
+          }
+        }
       },
     }, signal);
     multiplexer = new Multiplexer({

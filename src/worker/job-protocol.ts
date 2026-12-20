@@ -26,7 +26,9 @@ const job = z.string().regex(TRANSFER_ID);
 const inside = z.string().min(1).max(4_096).refine((value) => !path.isAbsolute(value) && path.normalize(value) === value && value.split("/")[0] !== "..", "must lie in the working folder");
 /** A path in the container. */
 const target = z.string().max(4_096).refine((value) => path.isAbsolute(value) && path.normalize(value) === value, "must be an absolute path");
-const bytes = count.max(MAX_FILE_BYTES);
+/** A file sent beside the code: its size, and whether it may be run as a program. */
+const sent = { bytes: count.max(MAX_FILE_BYTES), executable: z.boolean() };
+export type SentFile = { bytes: number; executable: boolean };
 
 export const openSchema = z.object({ job, lease: z.string().min(1).max(100) }).strict();
 export const readySchema = z.object({ ready: z.literal(true) }).strict();
@@ -37,9 +39,9 @@ export const scriptSpecSchema = z.object({
   key: z.string().regex(/^[a-z0-9]{1,64}$/),
   image: imageSettingsSchema.extend({ reference: z.string().max(1_000).regex(/^[A-Za-z0-9][^\s]*$/) }),
   interpreter: z.array(z.string().min(1)).max(100),
-  script: z.union([z.object({ inside }).strict(), z.object({ name: z.string().min(1).max(255).refine((value) => path.basename(value) === value && value !== ".." && value !== "."), bytes }).strict()]),
+  script: z.union([z.object({ inside }).strict(), z.object({ name: z.string().min(1).max(255).refine((value) => path.basename(value) === value && value !== ".." && value !== "."), ...sent }).strict()]),
   /** The declared files, read-only. The bytes of the script and of these follow in this order. */
-  files: z.array(z.union([z.object({ inside }).strict(), z.object({ target, bytes }).strict()])).max(1_000),
+  files: z.array(z.union([z.object({ inside }).strict(), z.object({ target, ...sent }).strict()])).max(1_000),
   environment: z.record(z.string(), z.string()),
   /** The only hosts the script reaches; null: it has no network. */
   httpsHosts: z.array(z.string().min(1).max(255)).max(1_000).nullable(),
