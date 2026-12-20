@@ -81,7 +81,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     }
   });
 
-  test("AC-1.5: the mounts are exactly the working folder, private run directories, the harness and the commands, the grants and the sessions", async () => {
+  test("AC-1.5: the mounts are exactly the working folder, private run directories, the harness and the commands, and the grants", async () => {
     const real = (value: string) => resolveFilesystemPath(value);
     const checkout = real(path.resolve(import.meta.dir, "../../.."));
     // A source checkout also gives the Conveyor MCP server its sources (a compiled build adds nothing).
@@ -97,8 +97,6 @@ describe("a Claude Code run with an image starts in a container", () => {
         { source: real(w.dirs.ws!), target: "/workspace", readOnly: sandbox === "read-only" },
         { source: home, target: home, readOnly: false },
         { source: scratch, target: scratch, readOnly: false },
-        // Only the session records of the service's Claude Code directory, never the directory with the login.
-        { source: real(path.join(w.dirs["claude-config"]!, "projects")), target: real(path.join(w.dirs["claude-config"]!, "projects")), readOnly: false },
         { source: real(w.claude), target: real(w.claude), readOnly: true },
         { source: real(w.mcp), target: real(w.mcp), readOnly: true },
         { source: real(w.dirs.toolchain!), target: real(w.dirs.toolchain!), readOnly: true },
@@ -108,7 +106,7 @@ describe("a Claude Code run with an image starts in a container", () => {
       ];
       const sort = (list: typeof expected) => [...list].sort((left, right) => left.target.localeCompare(right.target));
       expect(sort(mounts)).toEqual(sort(expected));
-      // The login file and the directory that holds it are not reachable, nor the mcp socket and the engine socket.
+      // The service's Claude Code directory, with the login and every session, is not reachable, nor the mcp socket and the engine socket.
       for (const mount of mounts) {
         expect(path.join(real(w.dirs["claude-config"]!), ".credentials.json").startsWith(`${mount.source}/`)).toBe(false);
         expect(mount.source === w.mcpSocket || /docker\.sock|podman\.sock/.test(mount.source)).toBe(false);

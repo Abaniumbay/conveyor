@@ -67,9 +67,9 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   const connection = await workerWorld(cleanups, options.connection);
   config.workers = { listen: "127.0.0.1:0", url: connection.url, heartbeatMs: 25, leaseMs: 60_000, machines: {} };
   const deep = 95 - path.join(base, "worker//runs/000000000000/net/data.sock").length;
-  const work = path.join(base, "worker", options.deepWorker ? "d".repeat(deep) : "");
+  const folder = path.join(base, "worker", options.deepWorker ? "d".repeat(deep) : "");
   /** A worker process, as `conveyor worker` sets it up. */
-  const startWorker = async (identity: Awaited<ReturnType<typeof joinCoordinator>>) => {
+  const startWorker = async (identity: Awaited<ReturnType<typeof joinCoordinator>>, work = folder) => {
     const repositories = await WorkerRepositories.open(work);
     const jobs = await WorkerJobs.open({
       root: path.join(work, "runs"), repositories, backend: localBackend, owner: identity.workerId, user: { uid: process.getuid!() || 1000, gid: process.getgid!() || 1000 },
@@ -100,12 +100,21 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   const listing = async (directory: string) => (existsSync(directory) ? await readdir(directory) : []);
   return {
     ...connection, base, seen, repository, workspace, scripts, podman, config, run, startWorker, execution, identity: identity!, worker: worker!,
+    /** Another machine in place of the first one, which goes away: nothing on the first can help a later run. */
+    replaceWorker: async () => {
+      worker!.stop.abort();
+      await worker!.ended.catch(() => undefined);
+      await rm(folder, { recursive: true, force: true });
+      const other = await joinCoordinator(connection.url, connection.enroll("other"));
+      await startWorker(other, path.join(base, "second"));
+      return other;
+    },
     restartCoordinator: async () => { await coordinator.close(); coordinator = connection.coordinate(); },
     /** What the worker still has of any job. */
-    leftovers: async () => ({ containers: await podman.containers(), folders: [...(await listing(path.join(work, "jobs"))), ...(await listing(path.join(work, "runs")))], leases: connection.store.workers().activeLeases().length }),
+    leftovers: async () => ({ containers: await podman.containers(), folders: [...(await listing(path.join(folder, "jobs"))), ...(await listing(path.join(folder, "runs")))], leases: connection.store.workers().activeLeases().length }),
     leases: async () => connection.store.workers().itemJobs("i1", 50),
     /** The repositories whose commits the worker keeps. */
-    cached: () => listing(path.join(work, "repositories")),
+    cached: () => listing(path.join(folder, "repositories")),
     runs: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-"))),
   };
 }

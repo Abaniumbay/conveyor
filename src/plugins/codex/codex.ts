@@ -122,6 +122,8 @@ export async function cleanupCodexRun(options: {
   env?: Record<string, string> | undefined;
   /** False for a routed run, whose private login record is a placeholder that must not replace the host's. */
   promoteAuth?: boolean;
+  /** The session the run resumed. */
+  resumeSessionId?: string | undefined;
 }): Promise<string | undefined> {
   const failures: string[] = [];
   for (const [name, cleanup] of [
@@ -131,6 +133,7 @@ export async function cleanupCodexRun(options: {
       privateHome: path.join(path.resolve(options.artifactsDirectory), "home", ".codex"),
       serviceHome: serviceCodexHome(options.env),
       promoteAuth: options.promoteAuth ?? true,
+      resumeSessionId: options.resumeSessionId,
     })],
     ["private home", () => cleanupSanitizedHome(options.artifactsDirectory)],
   ] as const) {
@@ -369,7 +372,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
     if (input.signal?.aborted) throw new CodexRunnerError("Codex was interrupted before it started", "interrupted", null, "");
     child = prepared.start(input.prompt);
   } catch (error) {
-    const cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth });
+    const cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth, resumeSessionId: input.resumeSessionId });
     throw withCleanupError(error, cleanupError);
   }
   let sessionId: string | null = null;
@@ -401,7 +404,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
     exit = await superviseProcess(child, input);
   } finally {
     removal = await removalFailure(prepared);
-    cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth });
+    cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth, resumeSessionId: input.resumeSessionId });
   }
   const { exitCode, timedOut, interrupted } = exit;
   // A container that may still run must not look finished: its removal failure is the run's failure.

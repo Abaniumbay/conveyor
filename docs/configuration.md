@@ -549,9 +549,9 @@ configured. The run's `settings.retries` apply to every failure below.
 - **Mounts.** The working folder is bind-mounted at `/workspace`, read-write for a `workspace-write` agent and read-only for a
   `read-only` one, and is the working directory; every variable or argument that names it names `/workspace` (a server
   argument `{workspace}` too), and a path the harness reports under `/workspace` is recorded as the working folder's. The run's
-  private home and scratch are mounted at their own paths, as is the one directory of the harness's own session records
-  (Claude Code's `projects`); the service's own harness directory, with the login, is never mounted: Claude Code gets a private
-  configuration directory inside the run's home. `writableRoots` (workspace-write only) are mounted read-write and
+  private home and scratch are mounted at their own paths. The service's own harness directory, with the login and every
+  session, is never mounted: the run's home holds a private one, with only the records of the session it resumes, and the
+  session comes back when the run ends. `writableRoots` (workspace-write only) are mounted read-write and
   `toolchainPaths` read-only at their own paths, under the guards of the Bubblewrap launch and the protected service
   locations (state, the Conveyor home, credential and runner directories). The run's MCP context file (its scoped lease, which
   the Conveyor MCP server reads) is mounted read-only alone, never its directory. A linked worktree keeps the narrow Git access

@@ -7,6 +7,7 @@ import { lstat, mkdir, open, readFile, readdir, writeFile } from "node:fs/promis
 import path from "node:path";
 
 import { ContainerSetupError } from "../../isolation/agent-container";
+import { sessionProblem } from "../../harness/sessions";
 import type { Environment } from "../../isolation/environment";
 
 /** The variable that points pi at its agent directory. */
@@ -80,6 +81,10 @@ export async function preparePiAgentDirectory(options: {
   return { directory, sessions, resumeFile };
 }
 
+export async function piSessionProblem({ sessionId, env }: { sessionId: string; env?: Record<string, string> | undefined }): Promise<string | null> {
+  return sessionProblem(path.join(servicePiAgentDirectory(env), SERVICE_SESSIONS), (relative) => relative.endsWith(`_${sessionId}.jsonl`));
+}
+
 /** Whether a login file carries a credential: any `auth.json` content, or a custom provider's key in `models.json`. */
 function holdsCredential(name: string, content: Buffer): boolean {
   return name === "auth.json" ? content.toString("utf8").trim() !== "" && content.toString("utf8").trim() !== "{}" : /"(apiKey|api_key|token|secret)"/i.test(content.toString("utf8"));
@@ -89,7 +94,7 @@ function holdsCredential(name: string, content: Buffer): boolean {
  * Returns what a run produced in its private agent directory to the service's: its session records
  * (so a later run can resume them) and a refreshed login. Nothing else comes back.
  */
-export async function syncPiAgentDirectory(options: { home: string; serviceDirectory: string }): Promise<void> {
+export async function syncPiAgentDirectory(options: { home: string; serviceDirectory: string; resumeSessionId?: string | undefined }): Promise<void> {
   // The private directory is writable by the agent, so nothing in it is trusted: each directory on
   // the way must be a real directory (never a symlink to elsewhere), only regular files are read
   // (never through a final symlink), and only a well-formed login is promoted.
@@ -103,7 +108,11 @@ export async function syncPiAgentDirectory(options: { home: string; serviceDirec
       if (!content) continue;
       const target = path.join(options.serviceDirectory, SERVICE_SESSIONS, entry.name);
       await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-      await writeFile(target, content, { mode: 0o600 });
+      // The agent could write there: only the record of the session it resumed is replaced, never another one.
+      const own = options.resumeSessionId !== undefined && entry.name.endsWith(`_${options.resumeSessionId}.jsonl`);
+      await writeFile(target, content, { mode: 0o600, flag: own ? "w" : "wx" }).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      });
     }
   }
   const updated = await readRegularFile(path.join(directory, "auth.json"));

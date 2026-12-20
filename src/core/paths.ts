@@ -1,5 +1,5 @@
 import { constants, existsSync, realpathSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -45,4 +45,14 @@ export async function readRegularFile(file: string): Promise<Buffer | undefined>
   } finally {
     await handle?.close();
   }
+}
+
+/** Whether a path and every folder on the way to it below `root` are real folders: whoever can write there could have put a link in place of any. */
+export async function isPlainPath(root: string, relative: string): Promise<boolean> {
+  let folder = root;
+  for (const part of path.normalize(relative).split(path.sep)) {
+    folder = path.join(folder, part);
+    if (!(await lstat(folder).catch(() => null))?.isDirectory()) return false;
+  }
+  return true;
 }

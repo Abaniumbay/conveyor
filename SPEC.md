@@ -668,7 +668,7 @@ Stage execution posts conversation messages only for failures, routing and stops
 `agent.run` runs a configured agent through its harness in the item's workspace and captures `{ agentId, status, summary, reason, sessionId, runId }`. Its outcome never opens a gate by itself:
 
 - `done` passes the action; the exit gate decides whether the work is complete.
-- `needs-input` parks the action until the question is answered, then continues the agent's session when the harness advertises `sessionResume` and otherwise starts a fresh attempt that carries the original question and answer. Both paths end in the same captured result; correctness never depends on session resume.
+- `needs-input` parks the action until the question is answered, then continues the agent's session when the harness advertises `sessionResume` and otherwise starts a fresh attempt that carries the original question and answer. Both paths end in the same captured result; correctness never depends on session resume. A session whose stored record is missing, damaged or larger than 32 MiB is not resumed: the run starts a new one with the question and answer, and records why.
 - `blocked` and `rejected` stop with the agent's reason.
 - `changes-requested` passes only when the run recorded at least one review finding with `change.comment`; without a finding the result is invalid and stops as an error.
 - An invalid structured result is returned once to the same agent, in the same session, with the validation message. A second invalid result ends the attempt as an infrastructure error, retried with the executor's backoff. Any other unexpected result stops as an error with an actionable reason.
@@ -972,7 +972,7 @@ Every run has a durable ID, attempt number, lease, heartbeat, process metadata, 
 - A sandbox setup failure inside a run is an infrastructure failure: when a Codex command event, a Claude Code Bash tool result or a pi bash tool result shows a failed command with a bubblewrap setup error (`bwrap: No permissions to create a new namespace`, `bwrap: Can't mount …`, `error building bubblewrap command`), the runner ends the run with an infrastructure error naming it and the agent's result, written without a working shell, is never recorded. The executor retries it with the bounded infrastructure backoff and, once exhausted, stops the item with that reason. An ordinary failing command is unaffected.
 - An intentional Conveyor/VPS shutdown interrupts and later resumes the attempt without consuming an infrastructure retry.
 - Existing worktree changes are preserved.
-- A harness session may be resumed after a question when it advertises `sessionResume`, but correctness never depends on conversational session recovery.
+- A harness session may be resumed after a question when it advertises `sessionResume`, but correctness never depends on conversational session recovery. The service's copy of a session is the only authoritative one. A container run, here or on a worker, gets a copy of the one session it resumes and can replace no other; what it wrote is stored after the run's code, so a run lost before that leaves the last stored state for the next attempt.
 - Usage-limit detection records a waiting state and next retry time, then automatically retries the same configured runner with backoff and jitter. Its retry count is unlimited by default and never falls back to another runner.
 - There is no fallback harness in v0.1.
 - Source mutations use idempotency records so replay cannot duplicate children, comments, labels, or PRs.
