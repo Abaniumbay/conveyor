@@ -357,7 +357,7 @@ export class StageExecutor {
     const fallback = result.waitFor ? this.#o.fallbackMs?.(result.waitFor.kind) ?? null : null;
     const delay = fallback !== null ? Math.min(after ?? Number.POSITIVE_INFINITY, fallback) : (after ?? task.wait.pollMs);
     const wakeAt = new Date(now + delay).toISOString();
-    const deadlineAt = task.wait.timeoutMs === null ? null : new Date(now + task.wait.timeoutMs).toISOString();
+    const deadlineAt = task.wait.timeoutMs === null || result.unlimited ? null : new Date(now + task.wait.timeoutMs).toISOString();
     const pendingRecord = journal.markPending(record.id, { wakeAt, deadlineAt, message: result.message, waitFor: result.waitFor ?? null }, run.epoch);
     await this.#save(run, {
       state: "pending", pendingSince: pendingRecord.pendingSince, wakeAt, deadlineAt: pendingRecord.deadlineAt,

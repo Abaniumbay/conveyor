@@ -13,7 +13,7 @@ afterEach(async () => {
   opened = null;
 });
 
-async function setup(options: { runners?: number; extra?: (root: string) => Record<string, unknown> } = {}) {
+async function setup(options: { runners?: number; onWorkers?: ReadonlySet<string>; extra?: (root: string) => Record<string, unknown> } = {}) {
   const world = await itemWorld(options.extra);
   if (options.runners !== undefined) {
     world.config.settings.runners = options.runners;
@@ -32,7 +32,7 @@ async function setup(options: { runners?: number; extra?: (root: string) => Reco
     repositoryReady: (repositoryId) => !state.unready.has(repositoryId),
     isLightweightStage: () => false,
     isSkippedStage: () => false,
-    isGateOnlyExecution: () => false,
+    isGateOnlyExecution: () => false, isRemoteExecution: () => false, itemsOnWorkers: () => options.onWorkers ?? new Set(),
     hasResumableQuestionExecution: () => false,
     childCreationRetryQueued: () => false,
     schedulePass: () => { calls.passes += 1; scheduler.schedule(); },
@@ -73,6 +73,21 @@ describe("a scheduling pass", () => {
     expect(calls.launched).toEqual([first]);
     expect(calls.refreshed).toEqual([[first, second]]);
     expect(world.store.events().read({ type: "scheduler.decided" }).map((event) => event.payload)).toEqual([{ started: 1, waiting: 1, running: 0 }]);
+  });
+
+  test("a run whose step is on a worker takes none of this host's runners", async () => {
+    for (const [onWorkers, launched] of [[new Set(["holder"]), 1], [new Set<string>(), 0]] as const) {
+      const { world, scheduler, running, calls, ready } = await setup({ runners: 1, onWorkers });
+      for (const repository of Object.values(world.config.repositories)) repository.concurrency = 2;
+      for (const pipeline of Object.values(world.config.pipelines)) for (const stage of pipeline.stages) stage.concurrency = 2;
+      running.set("holder", { repositoryId: Object.keys(world.config.repositories)[0]!, stageId: "implementation", lightweight: false, gateOnly: false });
+      ready(1);
+      scheduler.schedule();
+      expect(calls.launched).toHaveLength(launched);
+      scheduler.close();
+      await world.close();
+      opened = null;
+    }
   });
 
   test("records a decision only when it changed", async () => {

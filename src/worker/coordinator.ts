@@ -3,11 +3,13 @@
 
 import type { Server, ServerWebSocket } from "bun";
 
-import type { WorkerLease, WorkerPresence, Workers } from "../db/workers";
+import type { JobOrigin, WorkerLease, WorkerPresence, Workers } from "../db/workers";
+import { NoWorkerError } from "../execution/types";
 import { log } from "../log/logger";
 import { hashEnrollmentToken, newNonce, verifyProof } from "./identity";
 import { ConnectionLostError, Multiplexer, type MultiplexedStream } from "./multiplexer";
-import { MISSED_HEARTBEATS, parseControl, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema, type CoordinatorMessage, type WorkerFacts, type WorkerMessage } from "./protocol";
+import { MISSED_HEARTBEATS, parseControl, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema, type CoordinatorMessage, type WorkerMessage } from "./protocol";
+import { selectWorkers, slotsOf, type Candidate, type MachineSettings, type WorkerNeeds } from "./selection";
 
 /** A connection that has not proven a key within this time is closed. */
 const HANDSHAKE_MS = 10_000;
@@ -24,6 +26,9 @@ export interface WorkerCoordinatorOptions {
   heartbeatMs: number;
   /** How long a silent worker keeps its jobs. */
   leaseMs: number;
+  /** What each worker accepts, by name; one that is not named accepts nothing. */
+  machines: Readonly<Record<string, MachineSettings>>;
+  visibility: (repositoryId: string) => WorkerNeeds["repository"]["visibility"];
   /** A stream a worker opened. */
   onStream?: (workerId: string, stream: MultiplexedStream) => void;
 }
@@ -37,9 +42,9 @@ interface Connection {
 
 type Socket = ServerWebSocket<Connection>;
 
-/** What a job asks of the machine it runs on. */
-export interface WorkerNeeds {
-  architecture?: WorkerFacts["architecture"] | undefined;
+export interface JobRequest extends Omit<WorkerNeeds, "repository"> {
+  id: string;
+  origin: JobOrigin;
 }
 
 /** A job a worker holds, from its grant until nothing of it runs there any more. */
@@ -47,6 +52,8 @@ export interface WorkerJob {
   /** The worker's name. */
   readonly worker: string;
   readonly lease: string;
+  /** What its container gets at most: what the job asked for, else what the operator allows a job there. */
+  readonly limits: { memory?: number | undefined; cpus?: number | undefined };
   connected(): boolean;
   /** Opens a stream to the worker, waiting for a lost connection to return; rejects once the job ended there. */
   open(label: string): Promise<MultiplexedStream>;
@@ -111,38 +118,51 @@ export class WorkerCoordinator {
   /** Whether the worker can be given a job now. */
   accepts(workerId: string): boolean {
     const worker = this.#connected.has(workerId) ? this.#options.workers.get(workerId) : null;
-    return worker?.presence === "connected" && this.#options.workers.activeLeases(workerId).length < (worker.facts?.slots ?? 0);
+    if (worker?.presence !== "connected" || !worker.facts) return false;
+    return this.#options.workers.activeLeases(workerId).length < slotsOf({ facts: worker.facts, machine: this.#machine(worker.name) });
   }
 
   /** Records that the worker runs the job, before it is told to; null when it cannot take it or the job is active elsewhere. */
-  grant(workerId: string, jobId: string): WorkerLease | null {
-    const lease = this.accepts(workerId) ? this.#options.workers.grantLease(workerId, jobId) : null;
+  grant(workerId: string, jobId: string, origin: JobOrigin | null = null): WorkerLease | null {
+    const lease = this.accepts(workerId) ? this.#options.workers.grantLease(workerId, jobId, origin) : null;
     if (lease) this.#running.set(lease.id, { workerId, ended: Promise.withResolvers(), over: false, wanted: true, changed: new Set() });
     return lease;
   }
 
-  /** Gives a job to a worker that fits; throws with what is missing when none does. */
-  take(jobId: string, needs: WorkerNeeds): WorkerJob {
-    const { workers } = this.#options;
-    const holder = workers.activeLeases().find((lease) => lease.jobId === jobId);
-    if (holder) throw new Error(`an earlier attempt has not ended yet on worker ${workers.get(holder.workerId)?.name ?? holder.workerId}`);
-    const connected = workers.list().filter((worker) => this.#connected.has(worker.id) && worker.presence === "connected");
-    if (connected.length === 0) throw new Error("no worker is connected");
-    const able = connected.filter(({ facts }) => facts?.engine?.name === "podman" && (!needs.architecture || facts.architecture === needs.architecture));
-    if (able.length === 0) throw new Error(`no connected worker has Podman${needs.architecture ? ` and the architecture ${needs.architecture}` : ""}`);
-    const jobs = new Map(able.map(({ id }) => [id, workers.activeLeases(id).length]));
-    for (const worker of able.sort((left, right) => jobs.get(left.id)! - jobs.get(right.id)!)) {
-      const lease = this.grant(worker.id, jobId);
-      if (lease) return this.#job(lease, worker.name);
-    }
-    throw new Error("every worker that could run it is busy");
+  #machine(name: string): MachineSettings | undefined {
+    return Object.hasOwn(this.#options.machines, name) ? this.#options.machines[name] : undefined;
   }
 
-  #job(lease: WorkerLease, worker: string): WorkerJob {
+  /** Gives a job to the best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
+  take({ id, origin, ...needs }: JobRequest): WorkerJob {
+    const { workers, visibility } = this.#options;
+    const { repositoryId } = origin;
+    const holder = workers.activeLeases().find((lease) => lease.jobId === id);
+    if (holder) throw new NoWorkerError(`an earlier attempt has not ended yet on worker ${workers.get(holder.workerId)?.name ?? holder.workerId}`, true);
+    const names = new Map<string, string>();
+    const candidates = workers.list().flatMap(({ id: workerId, name, presence, facts }): Candidate[] => {
+      if (!facts || presence !== "connected" || !this.#connected.has(workerId)) return [];
+      names.set(workerId, name);
+      return [{ id: workerId, facts, machine: this.#machine(name), jobs: workers.activeLeases(workerId).length, knowsRepository: workers.hasRun(workerId, repositoryId) }];
+    });
+    const selection = selectWorkers(candidates, { ...needs, repository: { id: repositoryId, visibility: visibility(repositoryId) } });
+    if ("reason" in selection) throw new NoWorkerError(selection.reason);
+    const [{ id: workerId, facts, machine }] = selection.workers as [Candidate];
+    const lease = this.grant(workerId, id, origin);
+    if (!lease) throw new NoWorkerError("every worker that fits is busy");
+    return this.#job(lease, names.get(workerId)!, {
+      // A machine that does not report an amount cannot hold a container to it.
+      memory: needs.memory ?? (facts.memory === undefined ? undefined : machine?.memory),
+      cpus: needs.cpus ?? (facts.cpus === undefined ? undefined : machine?.cpus),
+    });
+  }
+
+  #job(lease: WorkerLease, worker: string, limits: WorkerJob["limits"]): WorkerJob {
     const running = this.#running.get(lease.id)!;
     return {
       worker,
       lease: lease.id,
+      limits,
       ended: running.ended.promise,
       connected: () => this.#connected.has(lease.workerId),
       open: async (label) => {

@@ -6,21 +6,23 @@
 import { z } from "zod";
 
 import { localBackend } from "../execution/local";
-import { ExecutionLostError, type PreparedExecution } from "../execution/types";
+import { ExecutionLostError, NoWorkerError, type PreparedExecution } from "../execution/types";
 import { collectProcess, resolveProcessInput, RunnerProcessError } from "../runner/json-process";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { accessSettingsShape } from "../config/access-settings";
 import { imageSettingsSchema } from "../config/image-settings";
 import { placementSchema } from "../config/placement";
+import { resourcesSchema } from "../config/resources";
 import { resolvePlacement } from "../config/run-access";
 import { scriptRunVariables } from "../config/run-environment";
 import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
+import { WORKERS_TOPIC } from "../events/topics";
 import { log } from "../log/logger";
 import { confinedScriptJob } from "./script-sandbox";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
-import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
+import { defineGroup, fail, InfrastructureError, pass, pending, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 
 /** What the script group uses: the stored item and workspace, the repository folder and the interrupt signal. */
@@ -33,6 +35,8 @@ type ScriptResult = ScriptContext["results"][string];
 type Recovery = ScriptResult["recovery"];
 
 const OUTPUT_TAIL_BYTES = 4096;
+/** Looks again this often for a worker, beside the events that say when to. */
+const WORKER_POLL_MS = 60_000;
 /** EX_TEMPFAIL: a script exits with it to say "temporary failure, try again later". */
 const EX_TEMPFAIL = 75;
 /** What `docker run` and `podman run` exit with when the container could not be created or its command invoked. */
@@ -59,7 +63,7 @@ const runConfig = z
     /** The argv prefix the script path is appended to; default `bun run`. `[]` executes the script itself. */
     interpreter: z.array(z.string().min(1)).optional(),
     /** The step's settings: `environment` and the access lists, added to the root's, the repository's and the stage's. */
-    settings: z.object({ environment: environmentSettingsSchema.default({}), image: imageSettingsSchema.optional(), placement: placementSchema.optional(), ...accessSettingsShape }).strict().optional(),
+    settings: z.object({ environment: environmentSettingsSchema.default({}), image: imageSettingsSchema.optional(), placement: placementSchema.optional(), resources: resourcesSchema.optional(), ...accessSettingsShape }).strict().optional(),
     /** Auxiliary files the sandboxed script may read, absolute once loaded (relative ones resolve like `script`). */
     readableFiles: z.array(z.string().min(1)).optional(),
     /** `false` runs the step directly on the service host. Omitted: the script is confined (default). */
@@ -167,21 +171,28 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       const placement = resolvePlacement(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, config);
       let prepared: PreparedExecution;
       if (config.sandbox === false) {
-        if (placement === "remote") throw new InfrastructureError(`script.run ${phase}: the step cannot run on a worker: sandbox: false runs it directly on this host`);
+        if (placement.where === "remote") throw new InfrastructureError(`script.run ${phase}: the step cannot run on a worker: sandbox: false runs it directly on this host`);
         prepared = await execution.script({
           confinement: "host", command: scriptCommand(config.script, config.interpreter),
           workingDirectory: resolveFilesystemPath(folder), environment: resolvePathEnvironment(variables),
         });
       } else {
         try {
-          prepared = await execution.script(await confinedScriptJob({
+          const confined = (here: boolean) => confinedScriptJob({
             config: deps.config, repositoryId: deps.repository.id, repositoryFolder: repository.folder, workspace,
             stageId: instance.stage, instanceKey: `${instance.id}\0${instance.idempotencyKey}`,
             script: config.script, interpreter: config.interpreter, readableFiles: config.readableFiles, step: config.settings,
             env: variables, signal: deps.signal,
             item: { id: String(issue.id), stepId: instance.id, branch: activeWorkspace?.branch ?? null, baseBranch: deps.repository.baseBranch },
-          }));
+            here,
+          });
+          prepared = await execution.script(await confined(false)).catch(async (error: unknown) => {
+            // A worker that still holds an earlier attempt keeps the step: it must not run twice at once.
+            if (!(error instanceof NoWorkerError) || error.earlierAttempt || placement.where !== "prefer-remote") throw error;
+            return execution.script(await confined(true));
+          });
         } catch (error) {
+          if (error instanceof NoWorkerError) throw error;
           // A setup failure is infrastructure: it never runs the script on the host and records no result.
           throw new InfrastructureError(`script.run ${phase}: cannot start ${config.script} in the sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         }
@@ -224,16 +235,25 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       return pass(toResult(config.recovery, parseOutput("script.run", "apply", applyOutput, stdout), null, tail(stdout)));
     };
 
-    if (config.recovery === "replay-safe" || !instance.resumed) return apply();
+    const go = async () => {
+      if (config.recovery === "replay-safe" || !instance.resumed) return apply();
 
-    const { stdout } = await call("observe");
-    const observation = parseOutput("script.run", "observe", observeOutput, stdout);
-    if (observation.state === "not-applied") return apply();
-    if (observation.state === "indeterminate") {
-      return fail(observation.reason, { route: { stop: "needs-intervention" } });
+      const { stdout } = await call("observe");
+      const observation = parseOutput("script.run", "observe", observeOutput, stdout);
+      if (observation.state === "not-applied") return apply();
+      if (observation.state === "indeterminate") {
+        return fail(observation.reason, { route: { stop: "needs-intervention" } });
+      }
+      const applied = applyOutput.parse(observation.result);
+      return pass(toResult("reconcile", applied, observation.operationId, tail(stdout)));
+    };
+    try {
+      return await go();
+    } catch (error) {
+      if (!(error instanceof NoWorkerError)) throw error;
+      // Nothing was started: the item gives its place up and looks again when a worker connects or finishes a job.
+      return pending(`Waiting for a worker: ${error.message}`, { unlimited: true, after: WORKER_POLL_MS, waitFor: { topics: [WORKERS_TOPIC], kind: "default" } });
     }
-    const applied = applyOutput.parse(observation.result);
-    return pass(toResult("reconcile", applied, observation.operationId, tail(stdout)));
   },
 };
 

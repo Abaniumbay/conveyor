@@ -12,6 +12,16 @@ export class ExecutionLostError extends Error {
   override readonly name = "ExecutionLostError";
 }
 
+/** No worker can take the job now; the message says what is missing. Nothing of it was started. */
+export class NoWorkerError extends Error {
+  override readonly name = "NoWorkerError";
+
+  /** `earlierAttempt`: a worker still holds an attempt at the same step, so it must not run anywhere else either. */
+  constructor(message: string, readonly earlierAttempt = false) {
+    super(message);
+  }
+}
+
 /** A started process: its output as it is written, its end, and the two ways to stop it. */
 export interface ExecutionProcess {
   readonly stdout: ReadableStream<Uint8Array>;

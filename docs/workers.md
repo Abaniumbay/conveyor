@@ -23,12 +23,35 @@ The endpoint is a listener of its own. It serves the worker protocol and answers
 1. On the coordinator, name the new worker: `conveyor worker enroll pi`. It prints a token that works once, for 15 minutes (`--expires` changes that).
 2. On the new machine, run `conveyor worker join wss://workers.example.com/worker` and enter the token. The machine creates its own key and keeps it in `<home>/worker.json`, readable only by its account.
 3. Start it: `conveyor worker --slots 2`.
+4. On the coordinator, say what it may run, and restart Conveyor. Until then it gets no jobs.
 
-`conveyor worker list` and the dashboard's **System** panel show each worker as connected, draining or lost. `conveyor worker revoke pi` ends its connection at once; it can never connect again with that key. To bring the machine back, delete its `worker.json` and enroll it again.
+   ```yaml
+   workers:
+     machines:
+       pi:                          # the name it joined with
+         repositories: [my-app]     # the repositories it accepts; none by default
+         publicRepositories: false  # true: also those of them that are public
+         labels: [fast]             # what a step can ask for
+         slots: 2                   # jobs at once, at most what the worker offers
+         memory: 4GiB               # what one job may use
+         cpus: 2
+   ```
+
+A public repository's changes can come from anyone, so it needs `publicRepositories: true` beside its name. A repository whose visibility Conveyor does not know yet counts as public. Changes here apply to the next job; the worker itself keeps running.
+
+`conveyor worker list` and the dashboard's **System** panel show each worker as connected, draining or lost, how many of its slots are taken, and the steps it runs now. An item's **Journey** shows which worker ran each of its steps. `conveyor worker revoke pi` ends its connection at once; it can never connect again with that key. To bring the machine back, delete its `worker.json` and enroll it again.
 
 ## Run a step on a worker
 
-Set `settings.placement: remote` at the root, a repository, a native stage or a step. The most specific level wins, and the default is `local`.
+Set `settings.placement` at the root, a repository, a native stage or a step. The most specific level wins.
+
+| `placement` | Where the step runs |
+| --- | --- |
+| `local` (default) | on the coordinator |
+| `remote` | only on a worker; it waits until one is free |
+| `prefer-remote` | on a worker when one is free, otherwise at once on the coordinator |
+
+`{ where: remote, labels: [fast] }` also asks for a worker with all of these labels.
 
 ```yaml
 settings:
@@ -52,7 +75,17 @@ The worker needs rootless Podman 4 or later and must not run as root. `settings.
 - a step with `writableRoots` or `toolchainPaths`, because these are paths of the coordinator. Paths set for a whole repository (also with the older `agentToolchainPaths`) count for each of its steps: if only agents need them, move them to those agents' or stages' `settings`;
 - a step of a repository with `agentEgress.localServices`, because only the coordinator reaches them.
 
-A step also fails, before anything starts, when its item has no worktree or the worktree holds protected files. A step placed on a worker never runs on the coordinator instead: without a free, connected worker that fits, it fails as an infrastructure error and is retried under `settings.retries`.
+A step also fails, before anything starts, when its item has no worktree or the worktree holds protected files. A `prefer-remote` step that cannot run on a worker runs on the coordinator.
+
+## Which worker runs it
+
+A worker must accept the repository, have rootless Podman, the architecture of `settings.image.platform` (if set), every label, the memory and CPUs the step asks for, and a free slot. Of those that fit, one that ran the repository before comes first, because it already has the code; then the one with the most free slots.
+
+`settings.resources: { memory: 2GiB, cpus: 1.5 }` says what a containerized step needs. It is also the most its container gets, on the coordinator too. A step without it gets the `memory` and `cpus` of `workers.machines.<name>`, if set. A machine whose kernel cannot limit a container's memory reports none, so a step that asks for memory never goes there.
+
+**Waiting.** While no worker fits, a `remote` step waits without a time limit. The item shows what is missing, for example `Waiting for a worker: no worker with the label fast`, and gives up its other slots. It is looked at again when a worker connects or finishes a job, and every minute. Only an earlier attempt that may still run on a lost worker makes a `prefer-remote` step wait too.
+
+**Slots.** A step on a worker takes a slot of that worker and none of `settings.runners`. The `concurrency` of its repository and stage still counts. When the step ends, the item goes on at once, so the coordinator can briefly run more than `settings.runners`, by at most the number of steps that were on workers.
 
 **What differs from the coordinator:**
 
@@ -89,4 +122,4 @@ What a worker proves and what is stored:
 
 **What a compromised worker could do:** read and keep all of that, return false results and changes for its steps, and report false facts about itself. The returned changes land only in the item's worktree and pass the same review as any other change. It cannot reach another part of the service, act as another worker, or push to a repository. Revoke it to end its access, and replace the secrets its steps used.
 
-Every connected worker may be given any step placed on `remote`. Enroll only machines you trust with all of them.
+A worker is given only steps of the repositories it accepts, and no code of any other.

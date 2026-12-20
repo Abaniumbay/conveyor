@@ -5,11 +5,16 @@ import path from "node:path";
 
 import { ConveyorStore } from "../../src/db/store";
 import { WorkerClient, type WorkerClientOptions, type WorkerIdentity } from "../../src/worker/client";
-import { WorkerCoordinator, type WorkerCoordinatorOptions } from "../../src/worker/coordinator";
+import { WorkerCoordinator, type JobRequest, type WorkerCoordinatorOptions } from "../../src/worker/coordinator";
 import { hashEnrollmentToken, newEnrollmentToken } from "../../src/worker/identity";
 import { WORKER_PATH, WORKER_PROTOCOL_VERSION, type WorkerFacts } from "../../src/worker/protocol";
 
 export const WORKER_FACTS: WorkerFacts = { protocol: WORKER_PROTOCOL_VERSION, version: "1.0.0", architecture: "arm64", slots: 2, engine: { name: "podman", version: "4.9.3" }, harnesses: { "claude-code": "2.1.0" } };
+
+/** Every worker of a test accepts the repository `repo`. */
+const MACHINES = Object.fromEntries(["pi", "arm", "intel", "no-engine"].map((name) => [name, { repositories: ["repo"], publicRepositories: false, labels: [] }]));
+/** A job of that repository. */
+export const jobRequest = (id: string, needs: Partial<JobRequest> = {}): JobRequest => ({ id, origin: { repositoryId: "repo", itemId: "repo:1", stageId: "verify", stepId: "check" }, labels: [], ...needs });
 
 /** Waits for a condition; the limit only guards against a hang. */
 export async function until(condition: () => boolean): Promise<void> {
@@ -23,7 +28,7 @@ export async function until(condition: () => boolean): Promise<void> {
  * A coordinator behind a proxy that can be cut, as a reverse proxy or the network would. A cut is noticed at once; the
  * heartbeat is slow, so that a busy machine never looks like a lost one.
  */
-export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "onStream">> = {}) {
+export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "onStream" | "machines" | "visibility">> = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-worker-"));
   const store = await ConveyorStore.open(path.join(directory, "db.sqlite"));
   let up = true;
@@ -41,7 +46,7 @@ export async function workerWorld(cleanups: (() => unknown)[], options: Partial<
   const url = `ws://127.0.0.1:${(proxy.address() as net.AddressInfo).port}${WORKER_PATH}`;
   let current: WorkerCoordinator;
   const coordinate = () => {
-    current = new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, ...options });
+    current = new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: MACHINES, visibility: () => "private", ...options });
     target = Number(new URL(current.listen({ hostname: "127.0.0.1", port: 0 }).url).port);
     return current;
   };

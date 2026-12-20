@@ -10,6 +10,8 @@ export interface WaitFor {
   kind: WaitKind;
 }
 
+/** A worker connected, or one finished a job. */
+export const WORKERS_TOPIC = "workers";
 export const ciTopic = (repository: string, sha: string): string => `ci:${repository.toLowerCase()}:${sha}`;
 export const changeTopic = (repository: string, number: number): string => `change:${repository.toLowerCase()}:${number}`;
 export const issueTopic = (repository: string, number: number): string => `issue:${repository.toLowerCase()}:${number}`;

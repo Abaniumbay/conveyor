@@ -13,7 +13,8 @@ import type { Route } from "../tasks/contract";
 
 import { accessSettingsShape, homePathSchema } from "./access-settings";
 import { imageSettingsSchema } from "./image-settings";
-import { placementSchema } from "./placement";
+import { placementSchema, workerLabelsSchema } from "./placement";
+import { cpusSchema, memorySchema, resourcesSchema } from "./resources";
 import { packageCacheSettingsSchema } from "./package-cache-settings";
 import { parseDuration } from "./duration";
 import { EVENT_CLASSES } from "../events/catalogue";
@@ -155,7 +156,7 @@ export type McpServers = z.infer<typeof mcpServersSchema>;
 
 /** A `settings` block below the root: repositories and native stages. */
 const levelSettingsSchema = z
-  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), image: imageSettingsSchema.optional(), placement: placementSchema.optional(), ...accessSettingsShape })
+  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), image: imageSettingsSchema.optional(), placement: placementSchema.optional(), resources: resourcesSchema.optional(), ...accessSettingsShape })
   .strict()
   .prefault({});
 
@@ -175,6 +176,8 @@ const settingsSchema = z
     image: imageSettingsSchema.optional(),
     /** Where script steps run; the repository, stage and step may say otherwise. */
     placement: placementSchema.optional(),
+    /** The memory and CPUs of a containerized script step; the repository, stage and step may say otherwise. */
+    resources: resourcesSchema.optional(),
     /** The engine that runs container images; only the root names it, and it has no default. */
     containerRuntime: z.object({ engine: z.enum(["docker", "podman"]), ociRuntime: z.string().optional() }).strict().optional(),
     ...accessSettingsShape,
@@ -326,6 +329,21 @@ const webSchema = z
   .strict()
   .prefault({});
 
+/** What one worker accepts. Without an entry of its name it accepts nothing. */
+const machineSchema = z
+  .object({
+    repositories: z.array(identifierSchema).default([]),
+    /** Also the listed repositories that are public: their changes can come from anyone. */
+    publicRepositories: z.boolean().default(false),
+    labels: workerLabelsSchema.default([]),
+    /** Jobs at once, when fewer than the worker offers. */
+    slots: z.number().int().min(1).max(64).optional(),
+    /** What one job may ask for. */
+    memory: memorySchema.optional(),
+    cpus: cpusSchema.optional(),
+  })
+  .strict();
+
 /** The endpoint other machines connect to as workers; without it there is none. */
 const workersSchema = z
   .object({
@@ -344,10 +362,12 @@ const workersSchema = z
     heartbeat: durationSchema.prefault("15s"),
     /** How long a worker that cannot be reached keeps its jobs. */
     lease: durationSchema.prefault("5m"),
+    /** What each worker accepts, by the name it joined with. */
+    machines: z.record(z.string().min(1).max(100), machineSchema).default({}),
   })
   .strict()
   .refine(({ heartbeat, lease }) => lease >= heartbeat * 2 * MISSED_HEARTBEATS, { path: ["lease"], message: `must be at least ${2 * MISSED_HEARTBEATS} heartbeats` })
-  .transform(({ listen, url, heartbeat, lease }) => ({ listen, url, heartbeatMs: heartbeat, leaseMs: lease }));
+  .transform(({ listen, url, heartbeat, lease, machines }) => ({ listen, url, heartbeatMs: heartbeat, leaseMs: lease, machines }));
 
 /**
  * An item source, code host or CI provider as the core sees it: its `type` picks the plugin, and the
@@ -897,6 +917,11 @@ const baseConfigSchema = z
   })
   .strict()
   .superRefine((config, context) => {
+    for (const [name, machine] of Object.entries(config.workers?.machines ?? {})) {
+      for (const [index, id] of machine.repositories.entries()) {
+        if (!Object.hasOwn(config.repositories, id)) context.addIssue({ code: "custom", path: ["workers", "machines", name, "repositories", index], message: `unknown repository "${id}"` });
+      }
+    }
     if (config.stages === undefined) return;
     if (Object.keys(config.pipelines).length > 0) {
       context.addIssue({

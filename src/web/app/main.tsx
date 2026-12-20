@@ -7,7 +7,7 @@ import { DashboardBody, LiveDetailsContext, prepareDashboardRender, viewTitle, t
 import { olderDoneSchema, type DashboardItem } from "../model";
 import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel } from "../types";
 import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
-import { boardSelectionFromUrl, boardViewModel, itemTabOf, selectedItem, viewDataUrl, type BoardSelection, type ViewData } from "./derive";
+import { boardSelectionFromUrl, boardViewModel, itemTabOf, runningWorkerJobs, selectedItem, viewDataUrl, type BoardSelection, type ViewData } from "./derive";
 import { ActivityPanel, ConversationPanel, JourneyPanel } from "./details";
 import { LiveStore } from "./store";
 
@@ -28,7 +28,7 @@ function liveDetails(issue: IssueCardViewModel): LiveDetails {
   return {
     tab: view.tab,
     conversation: <ConversationPanel issueId={issue.id} active={view.tab === "conversation"} revision={item?.conversation ?? null} />,
-    journey: <JourneyPanel issueId={issue.id} active={view.tab === "journey"} revision={[issue.stage, issue.state, issue.stateChangedAt]} csrfToken={store.state?.csrfToken ?? ""} canReclassify={store.state?.account.role === "superuser"} />,
+    journey: <JourneyPanel issueId={issue.id} active={view.tab === "journey"} revision={[issue.stage, issue.state, issue.stateChangedAt, store.state ? runningWorkerJobs(store.state.model, issue) : []]} csrfToken={store.state?.csrfToken ?? ""} canReclassify={store.state?.account.role === "superuser"} />,
     activity: <ActivityPanel issueId={issue.id} active={view.tab === "activity"} revision={[issue.activity, issue.working, issue.stateChangedAt]} />,
   };
 }

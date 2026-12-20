@@ -1683,7 +1683,10 @@ function Workers({ model }: { model: DashboardViewModel }) {
       {model.workers.length === 0 ? <p>No worker has joined.</p> : <ul>{model.workers.map((worker) => (
         <li key={worker.id}>
           <strong>{worker.name}</strong>{" "}
-          <span>{presence[worker.presence]} since <LocalTime value={worker.since} />{worker.slots === null ? "" : ` · ${worker.jobs} of ${worker.slots} jobs · ${worker.architecture}`}</span>
+          <span>{presence[worker.presence]} since <LocalTime value={worker.since} />{worker.slots === null ? "" : ` · ${worker.jobs.length} of ${worker.slots} jobs · ${worker.architecture}`}{worker.accepts ? "" : " · accepts no repository yet"}</span>
+          {worker.jobs.length > 0 && <ul>{worker.jobs.map((job) => (
+            <li key={job.id}>{job.repository}{job.issueNumber === null ? "" : ` #${job.issueNumber}`} · {job.stageId} · {job.stepId} since <LocalTime value={job.since} /></li>
+          ))}</ul>}
         </li>
       ))}</ul>}
     </section>

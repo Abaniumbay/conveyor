@@ -17,7 +17,7 @@ export type Route = { retry: true } | { return: string } | { stop: string };
 
 export type TaskResult =
   | { status: "pass"; output?: unknown }
-  | { status: "pending"; message: string; after?: number; waitFor?: WaitFor; approval?: { headSha: string } }
+  | { status: "pending"; message: string; after?: number; waitFor?: WaitFor; approval?: { headSha: string }; unlimited?: true }
   | { status: "fail"; message: string; details?: unknown; route?: Route };
 
 export function pass(output?: unknown): TaskResult {
@@ -28,12 +28,14 @@ export function pass(output?: unknown): TaskResult {
  * Not yet. `after` is when to look again; `waitFor` names the events that should make the task look
  * sooner (a commit's CI, a pull request, an issue), with a fallback deadline from configuration.
  * `approval` makes a gate wait for a person's receipt for that change head instead of polling.
+ * `unlimited` waits for something that is not the work's fault, such as a free machine: `wait.timeout` does not end it.
  */
-export function pending(message: string, options: { after?: number; waitFor?: WaitFor; approval?: { headSha: string } } = {}): TaskResult {
+export function pending(message: string, options: { after?: number; waitFor?: WaitFor; approval?: { headSha: string }; unlimited?: true } = {}): TaskResult {
   return {
     status: "pending",
     message,
     ...(options.approval !== undefined ? { approval: options.approval } : {}),
+    ...(options.unlimited ? { unlimited: true } : {}),
     ...(options.after !== undefined ? { after: options.after } : {}),
     ...(options.waitFor !== undefined && options.waitFor.topics.length > 0 ? { waitFor: options.waitFor } : {}),
   };

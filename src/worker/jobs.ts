@@ -201,7 +201,7 @@ export class WorkerJobs {
       directories: { directory: scratch, network: path.join(directory, "net"), home: path.join(scratch, "home"), scratch: path.join(scratch, "scratch") },
       egress: spec.httpsHosts ? { httpsHosts: spec.httpsHosts } : undefined,
       runtime: { engine: "podman", owner }, image: spec.image, environment: spec.environment,
-      cache: spec.cache ?? undefined, graceMs: spec.graceMs,
+      cache: spec.cache ?? undefined, resources: spec.resources, graceMs: spec.graceMs,
     };
   }
 

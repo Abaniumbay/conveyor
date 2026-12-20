@@ -1572,7 +1572,7 @@ describe("config check native script steps", () => {
 });
 
 describe("config check for steps placed on a worker", () => {
-  const WORKERS = "workers: { url: wss://workers.example.com/worker }\n";
+  const WORKERS = "workers: { url: wss://workers.example.com/worker, machines: { pi: { repositories: [app], labels: [fast] } } }\n";
   async function report(step: string, options: { workers?: string; interpreter?: string } = {}) {
     const root = await nativeHome([STAGE("verify", [`{ id: check, task: script.run, with: { script: check.sh, interpreter: [${options.interpreter ?? "sh"}], recovery: replay-safe${step} } }`])], { app: { folder: await temporary() } });
     await writeFile(path.join(root, "config/check.sh"), "");
@@ -1598,6 +1598,8 @@ describe("config check for steps placed on a worker", () => {
       [`, settings: { placement: remote, ${image}, toolchainPaths: [/opt/tool] }`, {}, "settings.toolchainPaths names paths of this host (/opt/tool)"],
       [`, settings: { placement: remote, ${image}, writableRoots: [/opt/data] }`, {}, "settings.writableRoots names paths of this host (/opt/data)"],
       [`, settings: { placement: remote, ${image} }`, { workers: "" }, "no worker can connect"],
+      [`, settings: { placement: remote, ${image} }`, { workers: "workers: { url: wss://workers.example.com/worker, machines: { pi: { labels: [fast] } } }\n" }, "it would wait for ever: no worker under workers.machines accepts the repository app"],
+      [`, settings: { placement: { where: remote, labels: [fast, big] }, ${image} }`, {}, "accepts the repository app and has the labels fast, big"],
     ] as const) {
       const { code, errors } = await report(step, options);
       expect(code).toBe(EXIT.config);

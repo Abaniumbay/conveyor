@@ -9,6 +9,7 @@ import { CommandBus } from "../../src/commands/bus";
 import { createControlHandler, serveControlSocket, type ControlInfo } from "../../src/control/server";
 import { ConveyorStore } from "../../src/db/store";
 import { WorkerCoordinator } from "../../src/worker/coordinator";
+import { fakePodman } from "../support/fake-podman";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 const cleanups: (() => unknown)[] = [];
@@ -38,7 +39,7 @@ async function world(options: { endpoint?: boolean } = {}) {
   const store = await ConveyorStore.open(path.join(home, "state/conveyor.sqlite"));
   const port = freePort();
   const url = `ws://127.0.0.1:${port}/worker`;
-  const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000 });
+  const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: {}, visibility: () => "private" });
   workers?.listen({ hostname: "127.0.0.1", port });
   const commands = new CommandBus(store.events());
   // The worker routes read only the store and the command bus.
@@ -74,7 +75,7 @@ describe("conveyor worker", () => {
     while (w.store.workers().list()[0]!.presence !== "connected") await Bun.sleep(5);
     expect((await cli(w.home, "worker", "list")).out).toMatch(/^pi {2}connected since .* 0\/3 jobs, (arm64|x64), Conveyor /);
     const listed = (await cli(w.home, "worker", "list", "--json")).out;
-    expect(JSON.parse(listed)).toEqual([expect.objectContaining({ name: "pi", presence: "connected", jobs: 0 })]);
+    expect(JSON.parse(listed)).toEqual([expect.objectContaining({ name: "pi", presence: "connected", jobs: [] })]);
     expect(listed).not.toContain((JSON.parse(await readFile(identity, "utf8")) as { publicKey: string }).publicKey);
 
     expect(await cli(w.home, "worker", "revoke", "pi")).toMatchObject({ code: EXIT.ok, out: "Revoked worker pi." });
@@ -86,6 +87,32 @@ describe("conveyor worker", () => {
     // Enrolling and revoking are commands, and the token is in no event.
     expect(w.store.events().read({ limit: 100 }).filter((event) => event.type === "command.accepted")).toHaveLength(2);
     expect(JSON.stringify(w.store.events().read({ limit: 100 }))).not.toContain("cvwk_");
+  });
+
+  test("a worker reports the memory and CPUs it can hold a container to, and the list names the steps it runs", async () => {
+    const w = await world();
+    const before = process.env.PATH;
+    cleanups.push(() => { process.env.PATH = before; });
+    const podman = await fakePodman(path.join(w.home, "podman"));
+    const info = (controllers: string[]) => writeFile(path.join(w.home, "podman/info.json"), JSON.stringify({ host: { cgroupControllers: controllers, memTotal: 4096, cpus: 4 } }));
+    const facts = async () => {
+      const running = cli(w.machine, "worker");
+      while (w.store.workers().list()[0]!.presence !== "connected") await Bun.sleep(5);
+      return { running, facts: w.store.workers().list()[0]!.facts! };
+    };
+    await info(["cpu", "pids"]);
+    await w.enroll("pi");
+    await cli(w.machine, "worker", "join", w.url, "--token-file", w.tokenFile);
+    const { running, facts: reported } = await facts();
+    // Its kernel has no memory controller, so it promises no memory.
+    expect(reported).toMatchObject({ cpus: 4 });
+    expect(reported.memory).toBeUndefined();
+    const { id } = w.store.workers().list()[0]!;
+    w.store.workers().grantLease(id, "job", { repositoryId: "app", itemId: "app:7", stageId: "verify", stepId: "check" });
+    expect((await cli(w.home, "worker", "list")).out).toMatch(/1\/1 jobs.*\n {2}app:7 verify\.check since /);
+    expect((await podman.calls()).filter(([command]) => command === "info")).toHaveLength(1);
+    await cli(w.home, "worker", "revoke", "pi");
+    await running;
   });
 
   test("a used token and a machine that already joined are refused", async () => {

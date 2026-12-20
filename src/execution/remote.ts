@@ -39,7 +39,7 @@ async function acrossConnections<T>(job: WorkerJob, label: string, exchange: (st
 }
 
 /** What to run, with every path of this host replaced by its content or by its place in the working folder. */
-function describe(script: RemoteScript): { spec: ScriptSpec; files: string[] } {
+function describe(script: RemoteScript): { spec: Omit<ScriptSpec, "resources">; files: string[] } {
   const { folder } = script;
   const files: string[] = [];
   const content = (file: string) => {
@@ -48,7 +48,7 @@ function describe(script: RemoteScript): { spec: ScriptSpec; files: string[] } {
     return { bytes: size, executable: (mode & 0o111) !== 0 };
   };
   const inside = (file: string) => (file.startsWith(`${folder}/`) ? { inside: path.relative(folder, file) } : null);
-  const spec: ScriptSpec = {
+  const spec = {
     job: script.remote.job, key: script.key, image: script.image, interpreter: [...script.interpreter],
     script: inside(script.script) ?? { name: path.basename(script.script), ...content(script.script) },
     files: script.grants.map((grant) => (grant.target.startsWith(`${CONTAINER_WORKSPACE}/`) ? inside(grant.source) : null) ?? { target: grant.target, ...content(grant.source) }),
@@ -82,7 +82,7 @@ async function setUp(job: WorkerJob, script: RemoteScript, { spec, files }: Retu
   await new Incoming(opening).line(readySchema);
   const receipt = await sendCode(await job.open(SEND_CODE), { job: remote.job, repository: remote.repositoryId, workspace: script.folder, branch: remote.branch, baseBranch: remote.baseBranch });
   const preparing = await job.open(PREPARE_JOB);
-  await say(preparing, spec);
+  await say(preparing, { ...spec, resources: job.limits } satisfies ScriptSpec);
   for (const file of files) await sendFile(preparing, file);
   await preparing.end();
   const { engine } = await new Incoming(preparing).line(preparedSchema);
@@ -186,7 +186,11 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
   if (signal?.aborted) throw interrupted();
   // Before a worker is taken: what cannot be sent needs none.
   const described = describe(script);
-  const job = workers.take(remote.job, { architecture: image.platform === undefined ? undefined : image.platform === "linux/arm64" ? "arm64" : "x64" });
+  const job = workers.take({
+    id: remote.job, origin: { repositoryId: remote.repositoryId, itemId: remote.itemId, stageId: remote.stageId, stepId: remote.stepId },
+    labels: remote.labels, ...script.resources,
+    architecture: image.platform === undefined ? undefined : image.platform === "linux/arm64" ? "arm64" : "x64",
+  });
   const { promise: aborted, reject } = Promise.withResolvers<never>();
   const abort = () => reject(interrupted());
   signal?.addEventListener("abort", abort, { once: true });

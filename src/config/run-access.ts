@@ -1,5 +1,6 @@
 import { type ImageSettings } from "./image-settings";
-import type { Placement } from "./placement";
+import { memorySchema, type Resources, type ResourceSettings } from "./resources";
+import { placementOf, type Placement, type PlacementSetting } from "./placement";
 import { isHarnessRunner, isNativeStage, type ConveyorConfigData } from "./schema";
 
 /** The three lists of `settings` a level may carry; each is absent when the level lists nothing. */
@@ -12,7 +13,8 @@ interface AccessLists {
 /** A level of `settings` that may name a container image and where script steps run. */
 interface ImageLevel {
   image?: ImageSettings | undefined;
-  placement?: Placement | undefined;
+  placement?: PlacementSetting | undefined;
+  resources?: ResourceSettings | undefined;
 }
 
 /** What the resolver reads of a configuration: every level may be absent. */
@@ -126,13 +128,20 @@ export function resolveStepImage(
 /** A script step as configured: what decides where it can run. */
 export interface PlacedStep {
   sandbox?: boolean | undefined;
-  settings?: (AccessLists & { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; placement?: Placement | undefined }) | undefined;
+  settings?: (AccessLists & { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; placement?: PlacementSetting | undefined; resources?: ResourceSettings | undefined }) | undefined;
 }
 
 /** Where a native script step runs: the `settings.placement` of the most specific level that sets one, else `local`. */
 export function resolvePlacement(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }, step: PlacedStep | undefined): Placement {
   const { repository, stage } = placeOf(config, at);
-  return step?.settings?.placement ?? stage?.settings.placement ?? repository?.settings?.placement ?? config.settings?.placement ?? "local";
+  return placementOf(step?.settings?.placement ?? stage?.settings.placement ?? repository?.settings?.placement ?? config.settings?.placement);
+}
+
+/** The memory and CPUs of a containerized script step: the `settings.resources` of the most specific level that sets them. */
+export function resolveResources(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }, step: PlacedStep | undefined): Resources {
+  const { repository, stage } = placeOf(config, at);
+  const { memory, cpus } = step?.settings?.resources ?? stage?.settings.resources ?? repository?.settings?.resources ?? config.settings?.resources ?? {};
+  return { memory: memory === undefined ? undefined : memorySchema.parse(memory), cpus };
 }
 
 /** Everything that keeps a script step from running on a worker; empty when it can. */

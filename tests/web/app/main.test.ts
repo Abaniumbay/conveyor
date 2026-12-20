@@ -71,9 +71,9 @@ const reportTotals = {
   avgQueuedMs: 0, avgReturnsPerItem: 0, avgStopsPerItem: 0, firstPassRate: 1,
 };
 
-function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel } = {}) {
+function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; workers?: boolean } = {}) {
   const role = options.role ?? "superuser";
-  const state = { title: "Before" };
+  const state = { title: "Before", workerJobRuns: true };
   const reclassified: unknown[][] = [];
   const dismissed: unknown[][] = [];
   const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn"].map((findingState) => ({
@@ -82,7 +82,11 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
   }));
   const passwordHash = hashPassword(password, { salt: "0123456789abcdef" });
   const account = { id: "operator", username: "operator", role, avatar: "🐼", sessionVersion: 1 };
-  const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, options.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : board(state.title, options.issue)), settleMs: 5, maxWaitMs: 20 });
+  const workers = (): Pick<DashboardViewModel, "workers"> => ({ workers: [{
+    id: "w-1", name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true,
+    jobs: state.workerJobRuns ? [{ id: "job-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", since: "2026-10-20T12:00:00Z" }] : [],
+  }] });
+  const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, options.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, options.issue), ...(options.workers ? workers() : {}) }), settleMs: 5, maxWaitMs: 20 });
   const auth = createWebAuth({
     passwordHash: role === "superuser" ? passwordHash : undefined,
     sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes",
@@ -136,7 +140,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     getIssueRunEvents: () => null,
     getIssueConversation: (issueId) => options.conversation && issueId === "github:sample/repo#20" ? { ...options.conversation, issueId } : null,
     getIssueJourney: (issueId) => issueId === "github:sample/repo#20"
-      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], skippedReviews: [], findings: [{
+      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: state.workerJobRuns ? null : "2026-10-20T12:04:00Z", lost: false }, { id: "job-2", worker: "pi", stageId: "verify", stepId: "check", startedAt: "2026-10-20T11:00:00Z", finishedAt: "2026-10-20T11:05:00Z", lost: true }], skippedReviews: [], findings: [{
         id: "finding-1", type: "test-not-discriminating", state: "open", author: "a-reviewer-with-a-rather-long-login", location: "src/web/app/a/very/long/path/to/a/file-with-a-long-name.tsx:120",
         url: "https://example.com/reviews/1", summary: "A_very_long_unbroken_review_summary_that_must_wrap_instead_of_widening_the_page_".repeat(3),
       }, ...findings] }
@@ -153,6 +157,10 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     dismissed,
     rename(title: string) {
       state.title = title;
+      feed.invalidate();
+    },
+    endWorkerJob() {
+      state.workerJobRuns = false;
       feed.invalidate();
     },
     stop() {
@@ -301,7 +309,7 @@ describe("dashboard application", () => {
   }, 30_000);
 
   test("shows a finding's type and lets a superuser change it at 360 px without sideways scrolling", async () => {
-    const app = startApp();
+    const app = startApp({ workers: true });
     try {
       browser = await chromium.launch();
       const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
@@ -312,6 +320,12 @@ describe("dashboard application", () => {
       const finding = page.locator("dialog[open] [data-finding-id='finding-1']");
       await finding.waitFor();
       expect(await finding.locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
+      const jobs = await page.locator("dialog[open] [data-worker-jobs] li").allTextContents();
+      expect(jobs[0]).toMatch(/^Verify · checka-worker-with-a-rather-long-name · .* · running$/);
+      expect(jobs[1]).toMatch(/^Verify · checkpi · .* · lost with the worker$/);
+      // The item stays in its stage and state; only its step on the worker ended.
+      app.endWorkerJob();
+      await page.waitForFunction(() => /^Verify · check.* – /.test(document.querySelector("dialog[open] [data-worker-jobs] li")?.textContent ?? ""));
       const select = finding.locator("select[name='type']");
       const button = finding.getByRole("button", { name: "Change type" });
       expect(await select.isVisible() && await button.isVisible()).toBe(true);

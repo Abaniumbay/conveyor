@@ -66,6 +66,8 @@ export interface ContainerScriptJob extends ConfinementBase {
   environment: Readonly<Record<string, string>>;
   /** The repository's package cache. */
   cache: ContainerVolume | undefined;
+  /** What the container gets at most: bytes of memory and CPUs. */
+  resources?: { memory?: number | undefined; cpus?: number | undefined } | undefined;
   /** Bounds each engine call that stops or removes a container. */
   graceMs: number;
   /** Ends the preparation when the run is interrupted: a container is never started for an interrupted run. */
@@ -79,6 +81,11 @@ export interface RemotePlacement {
   /** The same for every attempt at one step of an item: a worker never runs two of them at once. */
   job: string;
   repositoryId: string;
+  itemId: string;
+  stageId: string;
+  stepId: string;
+  /** The labels the worker must have. */
+  labels: readonly string[];
   branch: string;
   baseBranch: string;
 }
@@ -191,6 +198,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
       environment,
       environmentFile,
       user,
+      resources: job.resources,
       command: [...job.interpreter, scriptTarget],
     })];
     return {

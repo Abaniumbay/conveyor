@@ -2221,12 +2221,15 @@ describe("parent details", () => {
   });
 
   test("the System panel lists the workers, their presence and their jobs, with names as text", () => {
-    const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", jobs: 1, slots: 2 };
-    const html = renderDashboard({ ...dashboard, workers: [{ ...worker, name: "pi" }, { ...worker, id: "w2", name: "<b>x</b>", presence: "lost", architecture: null, slots: null }] });
+    const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true,
+      jobs: [{ id: "j1", repository: "app", issueNumber: 7, stageId: "verify", stepId: "<i>check</i>", since: "2026-12-20T10:05:00Z" }] };
+    const html = renderDashboard({ ...dashboard, workers: [{ ...worker, name: "pi" }, { ...worker, id: "w2", name: "<b>x</b>", presence: "lost", architecture: null, slots: null, accepts: false, jobs: [] }] });
     expect(html).toContain("<h2>Workers</h2>");
     expect(html).toContain("<strong>pi</strong>");
     expect(html).toContain("1 of 2 jobs · arm64");
+    expect(html).toContain("app #7 · verify · &lt;i>check&lt;/i> since");
     expect(html).toContain("Not connected since");
+    expect(html.split("accepts no repository yet")).toHaveLength(2);
     expect(html).not.toContain("<b>x</b>");
     expect(renderDashboard({ ...dashboard, workers: [] })).toContain("No worker has joined.");
   });

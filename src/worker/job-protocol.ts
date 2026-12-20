@@ -46,6 +46,8 @@ export const scriptSpecSchema = z.object({
   /** The only hosts the script reaches; null: it has no network. */
   httpsHosts: z.array(z.string().min(1).max(255)).max(1_000).nullable(),
   cache: z.object({ volume: z.string().regex(/^conveyor-cache-[0-9a-f]{64}$/), target }).strict().nullable(),
+  /** What the container gets at most: bytes of memory and CPUs. */
+  resources: z.object({ memory: count.positive().optional(), cpus: z.number().positive().optional() }).strict(),
   graceMs: count.max(10 * 60_000),
 }).strict();
 export type ScriptSpec = z.output<typeof scriptSpecSchema>;

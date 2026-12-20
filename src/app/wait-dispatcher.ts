@@ -2,7 +2,7 @@
 // runs again, reads GitHub once and either passes or waits again with a fresh fallback.
 
 import { isEventOf, type StoredEvent } from "../events/catalogue";
-import { changeTopic, ciTopic, issueTopic } from "../events/topics";
+import { changeTopic, ciTopic, issueTopic, WORKERS_TOPIC } from "../events/topics";
 import type { ExecutionStore } from "../db/journal";
 
 /** Pull request actions that change what a wait on the pull request decides. */
@@ -40,6 +40,7 @@ export class WaitDispatcher {
       const number = event.issueId ? this.dependencies.numberOf(event.issueId) : null;
       return address && number !== null ? [issueTopic(address, number)] : [];
     }
+    if (isEventOf(event, "worker.leaseEnded") || (isEventOf(event, "worker.presenceChanged") && event.payload.presence === "connected")) return [WORKERS_TOPIC];
     return [];
   }
 

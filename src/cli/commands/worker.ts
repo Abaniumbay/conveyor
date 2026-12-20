@@ -3,8 +3,9 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import type { JobOrigin } from "../../db/workers";
 import { localBackend } from "../../execution/local";
-import { assertServiceUser } from "../../isolation/container-launch";
+import { assertServiceUser, runEngine } from "../../isolation/container-launch";
 import { log } from "../../log/logger";
 import { BUILD } from "../../version";
 import { joinCoordinator, WorkerClient, WorkerRefusedError, type WorkerIdentity } from "../../worker/client";
@@ -19,7 +20,7 @@ import { PLUGINS } from "../plugins";
 import { claimPidFile } from "../process-lock";
 import { prompt, readSecretFile } from "../secret-input";
 
-interface ListedWorker { id: string; name: string; presence: string; presenceAt: string; facts: WorkerFacts | null; jobs: number }
+interface ListedWorker { id: string; name: string; presence: string; presenceAt: string; facts: WorkerFacts | null; jobs: ({ since: string } & Partial<JobOrigin>)[] }
 
 const identityFile = (context: CommandContext) => path.join(context.paths.home, "worker.json");
 const identitySchema = z.object({ coordinator: z.string(), workerId: z.string(), publicKey: z.string(), privateKey: z.string() }).strict();
@@ -49,10 +50,11 @@ export const workerList: Command = {
     if (workers.length === 0) return context.out("No worker has joined.");
     for (const { name, presence, presenceAt, facts, jobs } of workers) {
       const about = facts
-        ? [`${jobs}/${facts.slots} jobs`, facts.architecture, `Conveyor ${facts.version}`, facts.engine ? `${facts.engine.name} ${facts.engine.version}` : "no container engine",
+        ? [`${jobs.length}/${facts.slots} jobs`, facts.architecture, `Conveyor ${facts.version}`, facts.engine ? `${facts.engine.name} ${facts.engine.version}` : "no container engine",
             ...Object.entries(facts.harnesses).map(([harness, version]) => `${harness} ${version}`)].join(", ")
         : "never connected";
       context.out(`${name}  ${presence} since ${presenceAt}  ${about}`);
+      for (const { itemId, stageId, stepId, since } of jobs) if (itemId) context.out(`  ${itemId} ${stageId}.${stepId} since ${since}`);
     }
   },
 };
@@ -99,11 +101,28 @@ export const workerJoin: Command = {
 
 /** The version a program prints, or null when it is not installed or does not answer. */
 async function versionOf(command: string): Promise<string | null> {
-  const executable = Bun.which(command);
+  const executable = Bun.which(command, { PATH: process.env.PATH ?? "" });
   if (!executable) return null;
   const child = Bun.spawn([executable, "--version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 10_000 });
   const [output, exitCode] = await Promise.all([new Response(child.stdout).text(), child.exited]);
   return exitCode === 0 ? /\d+(?:\.\d+)+\S*/.exec(output)?.[0].slice(0, 100) ?? null : null;
+}
+
+const podmanInfoSchema = z.object({ host: z.object({ cgroupControllers: z.array(z.string()).nullable(), memTotal: z.number().int().positive(), cpus: z.number().int().positive() }) });
+
+/** The memory and CPUs a container can be held to: without the cgroup controller Podman refuses or ignores the limit. */
+async function enforceable(): Promise<Pick<WorkerFacts, "memory" | "cpus">> {
+  const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  try {
+    const { code, stdout } = await runEngine("podman", ["info", "--format", "json"], environment, 30_000);
+    if (code !== 0) return {};
+    const { host } = podmanInfoSchema.parse(JSON.parse(stdout));
+    const controllers = host.cgroupControllers ?? [];
+    return { ...(controllers.includes("memory") ? { memory: host.memTotal } : {}), ...(controllers.includes("cpu") ? { cpus: host.cpus } : {}) };
+  } catch (error) {
+    log.warn("Podman did not say which limits it can enforce", {}, error);
+    return {};
+  }
 }
 
 async function describeMachine(slots: number): Promise<WorkerFacts> {
@@ -116,6 +135,7 @@ async function describeMachine(slots: number): Promise<WorkerFacts> {
     architecture: process.arch,
     slots,
     engine: podman ? { name: "podman", version: podman } : null,
+    ...(podman ? await enforceable() : {}),
     harnesses: Object.fromEntries(plugins.flatMap((plugin, index) => (versions[index] ? [[plugin.type, versions[index]]] : []))),
   };
 }

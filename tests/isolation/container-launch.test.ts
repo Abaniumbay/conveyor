@@ -54,6 +54,15 @@ describe("renderContainerArgv", () => {
     });
   }
 
+  test("a container gets the memory and CPUs it may use at most, and no extra swap; without limits it has none", () => {
+    for (const engine of ["docker", "podman"] as const) {
+      const limited = renderContainerArgv({ ...base(engine), resources: { memory: 1024 ** 3, cpus: 1.5 } }).join(" ");
+      expect(limited).toContain("--memory 1073741824b --memory-swap 1073741824b");
+      expect(limited).toContain("--cpus 1.5");
+      expect(renderContainerArgv({ ...base(engine), resources: {} })).toEqual(renderContainerArgv(base(engine)));
+    }
+  });
+
   test("AC-7.1: an OCI runtime is podman's global flag and docker's run flag, never a default", () => {
     const podman = renderContainerArgv({ ...base("podman"), ociRuntime: "runsc" });
     expect(podman.slice(0, 3)).toEqual(["--runtime", "runsc", "run"]);

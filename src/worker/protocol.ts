@@ -5,7 +5,7 @@
 import { z } from "zod";
 
 /** Raised whenever an older peer could misread a message; the handshake refuses a different one. */
-export const WORKER_PROTOCOL_VERSION = 1;
+export const WORKER_PROTOCOL_VERSION = 2;
 
 /** The only path the worker endpoint serves. */
 export const WORKER_PATH = "/worker";
@@ -39,6 +39,9 @@ export const workerFactsSchema = z.object({
   architecture: z.enum(["arm64", "x64"]),
   /** How many jobs it takes at once. */
   slots: z.number().int().min(1).max(64),
+  /** What one job can have at most: bytes of memory and CPUs; absent when the machine cannot limit a container to it. */
+  memory: z.number().int().positive().optional(),
+  cpus: z.number().positive().optional(),
   /** The container engine and its version; null when none works. */
   engine: z.object({ name: text(40), version: text(100) }).strict().nullable(),
   /** The installed harnesses and their versions, by harness type. */
