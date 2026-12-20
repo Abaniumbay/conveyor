@@ -29,14 +29,17 @@ import type { HarnessRunInput } from "../../harness/types";
 import { OUTPUT_SCHEMAS } from "../../runner/output-schemas";
 import { EMPTY_USAGE, UNAVAILABLE_COST, producerResultSchema, type RunEnvelope } from "../../runner/result";
 import { sandboxSetupError } from "../../runner/sandbox-failure";
-import { PI_AGENT_DIRECTORY, preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory } from "./agent-directory";
+import { PI_AGENT_DIRECTORY, preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory, writeRoutedPiLogin } from "./agent-directory";
 import { piRunnerSchema, type PiRunnerConfig } from "./config";
 import { PI_MCP_LAUNCH, piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piJob, piMountRoot, piShellCommandPrefix } from "./launch";
 import { piProfile } from "./profile";
+import { planPiRoute, type PiRoutingSeams } from "./routing";
 
 export interface PiRunInput extends HarnessRunInput {
   /** Continue this session with `--session` instead of starting a new one. */
   resumeSessionId?: string;
+  /** Test seam: where the credential relay forwards each provider to, and the trust anchor for it. */
+  routing?: PiRoutingSeams;
 }
 
 export type PiErrorKind = "usage-limit" | "sandbox" | "process" | "protocol" | "invalid-result" | "timeout" | "interrupted";
@@ -277,12 +280,13 @@ async function cleanupPiRun(options: {
   home: string | undefined;
   serviceDirectory: string | undefined;
   resumeSessionId: string | undefined;
+  routed: boolean;
 }): Promise<string | undefined> {
   const failures: string[] = [];
   for (const [name, cleanup] of [
     ["scratch", () => options.scratch.cleanup()],
     ["pi agent directory", () => options.home && options.serviceDirectory
-      ? syncPiAgentDirectory({ home: options.home, serviceDirectory: options.serviceDirectory, resumeSessionId: options.resumeSessionId })
+      ? syncPiAgentDirectory({ home: options.home, serviceDirectory: options.serviceDirectory, resumeSessionId: options.resumeSessionId, routed: options.routed })
       : undefined],
     ["private home", () => cleanupSanitizedHome(options.artifactsDirectory)],
   ] as const) {
@@ -303,10 +307,15 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     throw new PiRunnerError("pi agents run read-only or workspace-write, never with full access", "process", null, "");
   }
   const runner = runnerSettings(input);
+  const variables = { ...(input.env ?? defaultRunVariables()), ...credentialValues(runner.credentialVariables) };
+  const serviceDirectory = resolveFilesystemPath(servicePiAgentDirectory(input.env));
+  // A container or a worker never gets a relayed login in this version: a container's credentials still fail the setup.
+  const route = input.container || input.execution ? { routed: false as const } : await planPiRoute({ provider: runner.provider, serviceDirectory, variables, seams: input.routing });
+  // A routed run without agentEgress has the relay and nothing else: empty host allowlists, no control-plane hosts.
   // A container's network is the run network's holder: without a policy it only has empty allowlists.
-  const egress = input.egress ?? (input.container ? { httpsHosts: [] } : undefined);
-  const controlPlaneHosts = egress ? egress.controlPlaneHosts ?? piControlPlaneHosts(runner) : [];
-  if (egress && controlPlaneHosts.length === 0) {
+  const egress = input.egress ?? (input.container || route.routed ? { httpsHosts: [] } : undefined);
+  const controlPlaneHosts = !egress ? [] : !input.egress && route.routed ? [] : egress.controlPlaneHosts ?? piControlPlaneHosts(runner);
+  if (egress && controlPlaneHosts.length === 0 && !(route.routed && !input.egress)) {
     // Configuration loading refuses this first; without hosts pi could never reach its model.
     throw new PiRunnerError(`the pi runner names no controlPlaneHosts and pi has no default hosts for its provider${runner.provider ? ` ${runner.provider}` : ""}, so its agent was not started under agentEgress`, "process", null, "");
   }
@@ -318,7 +327,6 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   const scratch = await acquireScratch(input.temporaryDirectory);
   const startedAt = performance.now();
   let home: string | undefined;
-  let serviceDirectory: string | undefined;
   let prepared: PreparedExecution | null = null;
   let cleaned = false;
   const cleanup = async (): Promise<string | undefined> => {
@@ -326,22 +334,23 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     cleaned = true;
     // The private home and scratch are cleared even when the network cannot be closed; the container's removal failure is then the run's.
     const removal = await removalFailure(prepared);
-    const cleanupError = await cleanupPiRun({ artifactsDirectory, scratch, home, serviceDirectory, resumeSessionId: input.resumeSessionId });
+    const cleanupError = await cleanupPiRun({ artifactsDirectory, scratch, home, serviceDirectory, resumeSessionId: input.resumeSessionId, routed: route.routed });
     if (removal) throw withCleanupError(removal, cleanupError);
     return cleanupError;
   };
   try {
-    const programVariables = piProgramVariables(input, runner);
+    // What the pi process holds for itself and its commands never get; a routed run adds the placeholder's variables and the relay's.
+    const programVariables = [...piProgramVariables(input, runner), ...(route.routed ? [...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"] : [])];
     // pi has no credential relay: a container is never given a real key, so a configured one fails the setup.
     if (input.container && Object.keys(credentialValues(runner.credentialVariables)).length > 0) {
       throw new ContainerSetupError(`pi's credentialVariables (${Object.keys(credentialValues(runner.credentialVariables)).join(", ")}) would put a real credential in the container: pi has no credential relay, so run pi without an image`);
     }
     const environment = await prepareAgentEnvironment({
       artifactsDirectory, workspace,
-      variables: { ...(input.env ?? defaultRunVariables()), ...credentialValues(runner.credentialVariables) },
+      // A routed run's real key stays on the coordinator, wherever it came from.
+      variables: route.routed ? Object.fromEntries(Object.entries(variables).filter(([name]) => !route.withheldVariables.includes(name))) : variables,
     });
     home = resolveFilesystemPath(environment.HOME!);
-    serviceDirectory = resolveFilesystemPath(servicePiAgentDirectory(input.env));
     const commandEnvironment = egress ? piCommandEnvironmentFile(artifactsDirectory) : undefined;
     // The service's agent directory is never mounted: the run gets a private copy inside its home.
     const agentDirectory = await preparePiAgentDirectory({
@@ -351,6 +360,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
       mcp: piMcpConfiguration(input, commandEnvironment ? { shell: environment.SHELL!, commandEnvironment } : undefined),
       resumeSessionId: input.resumeSessionId,
       withoutCredentials: Boolean(input.container),
+      routed: route.routed,
     });
     environment[PI_AGENT_DIRECTORY] = agentDirectory.directory;
     environment.PI_SKIP_VERSION_CHECK = "1";
@@ -390,6 +400,13 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     prepared = await (input.execution ?? localBackend).agent(piJob({
       environment: resolvedEnvironment, artifactsDirectory, egress, controlPlaneHosts,
       filesystem: filesystemOptions, argv, unset: piProcessVariables(programVariables), container: input.container,
+      ...(route.routed ? {
+        route: {
+          policy: route.policy,
+          placeholderVariables: route.placeholderVariables,
+          install: (relay) => writeRoutedPiLogin({ directory: agentDirectory.directory, serviceDirectory, provider: route.provider, url: relay.url, placeholder: relay.placeholder, authHeader: route.authHeader }),
+        },
+      } : {}),
     }));
     // Interrupted while the network was being set up: the harness never starts.
     if (input.signal?.aborted) throw new PiRunnerError("pi was interrupted before it started", "interrupted", null, "");

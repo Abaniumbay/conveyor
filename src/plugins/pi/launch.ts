@@ -21,7 +21,7 @@ import type { Environment } from "../../isolation/environment";
 import type { AgentContainer } from "../../isolation/agent-container";
 import { prepareAgentLaunch } from "../../execution/local";
 import type { AgentJob } from "../../execution/types";
-import type { EgressInput, RunNetwork } from "../../isolation/run-network";
+import type { CredentialRelayPolicy, EgressInput, RunNetwork, RunRelay } from "../../isolation/run-network";
 import { agentLaunchCommand, type AgentFilesystemOptions } from "../../isolation/sandbox";
 
 /** The npm package pi is published as. */
@@ -233,6 +233,14 @@ export interface PiLaunchOptions {
   unset: readonly string[];
   /** Set: pi starts in this container, never in Bubblewrap. */
   container?: AgentContainer | undefined;
+  /** A routed run: its model traffic goes through the credential relay of the run's network (which then exists even without `egress`). */
+  route?: {
+    policy: CredentialRelayPolicy;
+    /** Variables the process holds the placeholder under. */
+    placeholderVariables: readonly string[];
+    /** Gives the run's agent directory its placeholder login, once the relay's endpoint and placeholder are known. */
+    install(relay: RunRelay): Promise<void>;
+  } | undefined;
 }
 
 /**
@@ -244,14 +252,21 @@ export function piJob(options: PiLaunchOptions): AgentJob {
   const file = piCommandEnvironmentFile(options.artifactsDirectory);
   const launch = { argv: [...options.argv], environment: options.environment };
   const base = { filesystem: options.filesystem, directory: path.dirname(file) };
-  if (!options.egress) return { ...base, launch: () => launch };
+  const { route } = options;
+  const egress = options.egress ?? (route ? { httpsHosts: [] } : undefined);
+  if (!egress) return { ...base, launch: () => launch };
   return {
     ...base,
-    network: { ...options.egress, controlPlaneHosts: options.controlPlaneHosts },
+    network: { ...egress, controlPlaneHosts: options.controlPlaneHosts, ...(route ? { relay: route.policy } : {}) },
     container: options.container,
-    async launch({ commandEnvironment }) {
+    async launch({ commandEnvironment, relay }) {
       await writePiCommandEnvironment(file, { unset: options.unset, dataEnv: commandEnvironment });
-      return { ...launch, files: [file] };
+      if (!route) return { ...launch, files: [file] };
+      if (!relay) throw new Error("a routed pi run requires the credential relay");
+      await route.install(relay);
+      // Only the placeholder: the real credential stays with the relay on the host.
+      const environment = { ...launch.environment, ...Object.fromEntries(route.placeholderVariables.map((name) => [name, relay.placeholder])) };
+      return { ...launch, environment, files: [file] };
     },
   };
 }
