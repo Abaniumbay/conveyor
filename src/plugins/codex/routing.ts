@@ -12,7 +12,8 @@ import { ContainerSetupError } from "../../isolation/agent-container";
 import type { CredentialRelayPolicy, EgressInput } from "../../isolation/run-network";
 import { codexCredentialSource, jwtClaims, parseRecord, type CodexLoginMode } from "./credential-source";
 import { log } from "../../log/logger";
-import { prepareCodexEnvironment, readRegularFile, serviceCodexHome } from "./home";
+import { prepareCodexEnvironment, serviceCodexHome } from "./home";
+import { readRegularFile } from "../../core/paths";
 
 export const CHATGPT_UPSTREAM = "https://chatgpt.com/backend-api/codex";
 export const API_UPSTREAM = "https://api.openai.com/v1";

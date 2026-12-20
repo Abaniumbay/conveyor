@@ -1,10 +1,10 @@
 // Codex keeps its login and sessions in its home (`CODEX_HOME`). Each run gets a private copy of
 // what it needs, and what the run produced is synchronised back when it ends.
 
-import { constants } from "node:fs";
-import { chmod, copyFile, mkdir, open, readdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { readRegularFile } from "../../core/paths";
 import { prepareAgentEnvironment, type Environment } from "../../isolation/environment";
 
 /** The variable Codex finds its home in: Conveyor sets it to the run's private copy. */
@@ -80,22 +80,6 @@ export function serviceCodexHome(overrides?: Record<string, string>, parent: Env
   if (configured) return configured;
   if (!parent.HOME) throw new Error("cannot locate ~/.codex: neither CODEX_HOME nor HOME is set");
   return path.join(parent.HOME, ".codex");
-}
-
-/** Reads a regular file without following a final symlink; anything else yields undefined. */
-export async function readRegularFile(file: string): Promise<Buffer | undefined> {
-  let handle;
-  try {
-    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-    if (!(await handle.stat()).isFile()) return undefined;
-    return await handle.readFile();
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ELOOP" || code === "ENOTDIR") return undefined;
-    throw error;
-  } finally {
-    await handle?.close();
-  }
 }
 
 function isAuthenticationRecord(content: Buffer): boolean {

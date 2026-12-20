@@ -22,6 +22,10 @@ export interface WorkerNeeds {
   architecture?: WorkerFacts["architecture"] | undefined;
   memory?: number | undefined;
   cpus?: number | undefined;
+  /** The type of the harness an agent run starts. */
+  harness?: string | undefined;
+  /** Commands that the worker or the image must have. */
+  commands?: { image: string; names: readonly string[] } | undefined;
 }
 
 /** A connected worker that takes jobs, as the choice sees it. */
@@ -33,6 +37,8 @@ export interface Candidate {
   jobs: number;
   /** It ran a job of the repository before, so it has the code and the caches. */
   knowsRepository: boolean;
+  /** The commands neither it nor this image had. */
+  lacks: (image: string) => ReadonlySet<string> | undefined;
 }
 
 const PLATFORM = { arm64: "linux/arm64", x64: "linux/amd64" } as const;
@@ -42,7 +48,8 @@ export const slotsOf = ({ facts, machine }: Pick<Candidate, "facts" | "machine">
 
 /** The workers that may run the job now, the best one first, or why there is none. */
 export function selectWorkers(candidates: readonly Candidate[], needs: WorkerNeeds): { workers: Candidate[] } | { reason: string } {
-  const { repository, labels, architecture, memory, cpus } = needs;
+  const { repository, labels, architecture, memory, cpus, harness, commands } = needs;
+  const lacked = commands?.names.filter((name) => candidates.some((candidate) => candidate.lacks(commands.image)?.has(name))) ?? [];
   const absent = labels.filter((label) => !candidates.some(({ machine }) => machine?.labels.includes(label)));
   const wanted = absent.length > 0 ? absent : labels;
   const rules: [reason: string, fits: (candidate: Candidate) => boolean][] = [
@@ -63,6 +70,11 @@ export function selectWorkers(candidates: readonly Candidate[], needs: WorkerNee
       ({ facts, machine }) => memory === undefined || (facts.memory !== undefined && memory <= Math.min(facts.memory, machine!.memory ?? Infinity)),
     ],
     [`no worker gives a job ${cpus} CPUs`, ({ facts, machine }) => cpus === undefined || (facts.cpus !== undefined && cpus <= Math.min(facts.cpus, machine!.cpus ?? Infinity))],
+    [`no worker has the harness ${harness}`, ({ facts }) => harness === undefined || facts.harnesses[harness] !== undefined],
+    [
+      `no worker has the command${lacked.length > 1 ? "s" : ""} ${lacked.join(", ")}, and neither has the image ${commands?.image}`,
+      ({ lacks }) => !commands?.names.some((name) => lacks(commands.image)?.has(name)),
+    ],
     ["every worker that fits is busy", (candidate) => candidate.jobs < slotsOf(candidate)],
   ];
   let workers = [...candidates];

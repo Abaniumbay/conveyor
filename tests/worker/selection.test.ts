@@ -5,7 +5,7 @@ import { selectWorkers, type Candidate, type MachineSettings, type WorkerNeeds }
 const GIB = 1024 ** 3;
 const machine = (settings: Partial<MachineSettings> = {}): MachineSettings => ({ repositories: ["app"], publicRepositories: false, labels: [], ...settings });
 const candidate = (id: string, settings: Partial<Omit<Candidate, "facts">> & { facts?: Partial<Candidate["facts"]> } = {}): Candidate => ({
-  id, machine: machine(), jobs: 0, knowsRepository: false, ...settings,
+  id, machine: machine(), jobs: 0, knowsRepository: false, lacks: () => undefined, ...settings,
   facts: { protocol: 1, version: "1.0.0", architecture: "arm64", slots: 2, engine: { name: "podman", version: "5.0.0" }, harnesses: {}, memory: 4 * GIB, cpus: 4, ...settings.facts },
 });
 const needs = (settings: Partial<WorkerNeeds> = {}): WorkerNeeds => ({ repository: { id: "app", visibility: "private" }, labels: [], ...settings });
@@ -37,6 +37,20 @@ describe("what a worker accepts", () => {
 
 describe("what a job needs", () => {
   test("no worker at all", () => expect(chosen([])).toBe("no worker is connected"));
+  test("the harness an agent run starts", () => {
+    const job = needs({ harness: "codex" });
+    expect(chosen([candidate("a", { facts: { harnesses: { "claude-code": "2.1.0" } } })], job)).toBe("no worker has the harness codex");
+    expect(chosen([candidate("a"), candidate("b", { facts: { harnesses: { codex: "0.50.0" } } })], job)).toEqual(["b"]);
+  });
+  test("the commands of its MCP servers, on the worker or in the image", () => {
+    const job = needs({ commands: { image: "app:1", names: ["docs", "other"] } });
+    const without = (image: string) => candidate("a", { lacks: (asked) => (asked === image ? new Set(["docs"]) : undefined) });
+    expect(chosen([without("app:1")], job)).toBe("no worker has the command docs, and neither has the image app:1");
+    expect(chosen([without("app:1"), candidate("b")], job)).toEqual(["b"]);
+    // Another image may have it, and a run without the command does not need it.
+    expect(chosen([without("app:2")], job)).toEqual(["a"]);
+    expect(chosen([without("app:1")], needs({ commands: { image: "app:1", names: ["other"] } }))).toEqual(["a"]);
+  });
   test("Podman", () => expect(chosen([candidate("a", { facts: { engine: null } })])).toBe("no worker has Podman"));
   test("the architecture of the image", () => {
     expect(chosen([candidate("a")], needs({ architecture: "x64" }))).toBe("no worker for linux/amd64");

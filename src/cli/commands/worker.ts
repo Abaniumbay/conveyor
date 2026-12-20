@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { z } from "zod";
@@ -6,11 +6,12 @@ import { z } from "zod";
 import type { JobOrigin } from "../../db/workers";
 import { localBackend } from "../../execution/local";
 import { assertServiceUser, runEngine } from "../../isolation/container-launch";
+import { MAX_SOCKET_PATH } from "../../isolation/run-network";
 import { log } from "../../log/logger";
 import { BUILD } from "../../version";
 import { joinCoordinator, WorkerClient, WorkerRefusedError, type WorkerIdentity } from "../../worker/client";
 import { hashEnrollmentToken, newEnrollmentToken } from "../../worker/identity";
-import { WorkerJobs } from "../../worker/jobs";
+import { jobSocketPath, WorkerJobs } from "../../worker/jobs";
 import { WorkerRepositories } from "../../worker/repositories";
 import { coordinatorUrl, WORKER_PROTOCOL_VERSION, type WorkerFacts } from "../../worker/protocol";
 import { CliError, EXIT, parseDuration } from "../args";
@@ -166,18 +167,22 @@ export const worker: Command = {
     } catch (error) {
       throw new CliError(`a worker cannot run as root: ${error instanceof Error ? error.message : String(error)}`, EXIT.config);
     }
+    const folder = path.join(await realpath(context.paths.home), "worker");
+    const runs = path.join(folder, "runs");
+    const excess = Buffer.byteLength(jobSocketPath(runs)) - MAX_SOCKET_PATH;
+    if (excess > 0) throw new CliError(`no job could run below ${runs}: the path of its Unix sockets would be ${excess} bytes too long; move ${context.paths.home} to a shorter path and name it with --home`, EXIT.config);
     const stop = new AbortController();
     const onSignal = () => stop.abort();
     process.once("SIGINT", onSignal).once("SIGTERM", onSignal);
     await claimPidFile(context.paths.run, "worker").catch((error: unknown) => {
       throw new CliError(error instanceof Error ? error.message : String(error), EXIT.failure);
     });
-    const folder = path.join(context.paths.home, "worker");
     const repositories = await WorkerRepositories.open(folder);
     const prune = () => repositories.prune(CACHE_LIMITS).catch((error: unknown) => log.warn("The repository caches could not be pruned", {}, error));
     const jobs = await WorkerJobs.open({
-      root: path.join(folder, "runs"), repositories, backend: localBackend, owner: identity.workerId, user,
-      leases: { hold: (lease, stopJob) => client.hold(lease, async () => { await stopJob(); void prune(); }) },
+      root: runs, repositories, backend: localBackend, owner: identity.workerId, user,
+      leases: { hold: (lease, stopJob) => client.hold(lease, async () => { await stopJob(); void prune(); }), open: (label, signal) => client.open(label, signal) },
+      harnesses: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))),
     });
     const client: WorkerClient = new WorkerClient({
       identity, facts: await describeMachine(slots),

@@ -96,6 +96,7 @@ async function prepareAgent(job: AgentJob): Promise<PreparedExecution> {
   const close = async () => { await network?.close(); };
   return {
     container: network?.container,
+    ...(network?.execute ? { execute: network.execute } : {}),
     close,
     start(input) {
       const started = spawnContainerClient(job.container, () => startProcess(launch, job.filesystem.workspace, input, job.stopDescendants === true));

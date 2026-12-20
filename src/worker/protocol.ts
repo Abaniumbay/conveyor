@@ -5,7 +5,7 @@
 import { z } from "zod";
 
 /** Raised whenever an older peer could misread a message; the handshake refuses a different one. */
-export const WORKER_PROTOCOL_VERSION = 2;
+export const WORKER_PROTOCOL_VERSION = 3;
 
 /** The only path the worker endpoint serves. */
 export const WORKER_PATH = "/worker";

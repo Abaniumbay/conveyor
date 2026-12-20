@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import { remoteObstacles, resolvePlacement, resolveResources } from "../../src/config/run-access";
+import { remoteAgentObstacles, remoteObstacles, resolvePlacement, resolveResources } from "../../src/config/run-access";
+import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
+import { codexProfile } from "../../src/plugins/codex/profile";
+import { piProfile } from "../../src/plugins/pi/profile";
 import { load, rejection } from "./run-access-fixture";
 
 const AT = { repositoryId: "repo", stageId: "implementation" };
@@ -37,6 +40,29 @@ describe("settings.placement", () => {
     });
     config.workers = { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 1, leaseMs: 6, machines: {} };
     expect(remoteObstacles(config, AT, {})).toEqual(["agentEgress.localServices are reachable only from this host (database)"]);
+  });
+});
+
+describe("an agent run on a worker", () => {
+  const WORKERS = { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 1, leaseMs: 6, machines: {} };
+  const agent = { ...AT, agentId: "worker" };
+
+  test("is possible for a harness that can leave this host, also when its agent has cache folders here", async () => {
+    const config = await load({ root: { image: { reference: "example.com/app:1" }, writableRoots: ["/var/cache/npm"] } });
+    config.workers = WORKERS;
+    expect(remoteAgentObstacles(config, agent, claudeCodeProfile, {})).toEqual([]);
+    expect(remoteAgentObstacles(config, agent, codexProfile, {})).toEqual([]);
+    expect(remoteAgentObstacles(config, agent, piProfile, {})).toEqual([`${piProfile.name} runs only on this host`]);
+  });
+
+  test("is not possible with anything that exists only here, and every reason is named", async () => {
+    const config = await load({ root: { toolchainPaths: ["/opt/sdk"] } });
+    expect(remoteAgentObstacles(config, agent, claudeCodeProfile, { docs: { toolchainPaths: ["/opt/docs"] }, other: {} })).toEqual([
+      "no worker can connect: set workers in the root configuration",
+      "it has no settings.image, and a worker runs everything in containers",
+      "settings.toolchainPaths names paths of this host (/opt/sdk)",
+      "the toolchainPaths of the MCP server docs name paths of this host (/opt/docs)",
+    ]);
   });
 });
 

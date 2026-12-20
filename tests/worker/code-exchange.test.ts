@@ -3,7 +3,7 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, sy
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { receiveCode, RETURN_CODE, SEND_CODE, sendCode, serveCode, type CodeReceipt } from "../../src/worker/code-exchange";
+import { receiveCode, RETURN_CODE, SEND_CODE, SEND_ORIGIN, sendCode, sendOrigin, serveCode, type CodeReceipt } from "../../src/worker/code-exchange";
 import { Multiplexer, type FrameTransport, type MultiplexedStream } from "../../src/worker/multiplexer";
 import { WorkerRepositories } from "../../src/worker/repositories";
 import { cliGit } from "../../src/workspace/git";
@@ -66,12 +66,16 @@ async function world() {
   };
   const worker = (opened: MultiplexedStream) => serveCode(opened, repositories);
   const send = (job: string, at = workspace, branch = BRANCH) => sendCode(stream(SEND_CODE, worker), { job, repository: "app", workspace: at, branch, baseBranch: "main" });
-  const receive = (receipt: CodeReceipt, options: { maxBytes?: number; serve?: (stream: MultiplexedStream) => unknown } = {}) =>
-    receiveCode(stream(RETURN_CODE, options.serve ?? worker), receipt, { maxBytes: options.maxBytes ?? 100 * MEGABYTE });
+  const receive = (receipt: CodeReceipt, options: { maxBytes?: number; files?: boolean; rewrites?: boolean; serve?: (stream: MultiplexedStream) => unknown } = {}) =>
+    receiveCode(stream(RETURN_CODE, options.serve ?? worker), receipt, { ...options, maxBytes: options.maxBytes ?? 100 * MEGABYTE });
   const jobFolder = (job: string) => path.join(root, "worker/jobs", job, "workspace");
+  /** Tells a running job what the worktree knows of origin; the job's own git sets the refs, as in its container. */
+  const origins = (job: string) => sendOrigin(stream(SEND_ORIGIN, (opened) => serveCode(opened, repositories, undefined, async (id, refs) => {
+    for (const { ref, commit } of refs) git(jobFolder(id), "update-ref", ref, commit);
+  })), { job, workspace, branch: BRANCH, baseBranch: "main" });
   /** Everything of the worktree a refusal must leave alone. */
   const state = async () => ({ files: await files(workspace), head: git(workspace, "rev-parse", "HEAD"), branch: git(workspace, "symbolic-ref", "HEAD"), status: git(workspace, "status", "--porcelain"), refs: git(workspace, "for-each-ref") });
-  return { root, origin, main, workspace, repositories, send, receive, jobFolder, state, seen };
+  return { root, origin, main, workspace, repositories, send, receive, origins, jobFolder, state, seen };
 }
 
 type World = Awaited<ReturnType<typeof world>>;
@@ -181,6 +185,64 @@ describe("code for a job on a worker", () => {
     const commit = await commitIn(w.jobFolder("job-1"), "draft.txt", "finished\n");
     await w.receive(receipt);
     expect(git(w.workspace, "rev-parse", "HEAD")).toBe(commit);
+    expect(git(w.workspace, "status", "--porcelain")).toBe("");
+  });
+});
+
+describe("a job whose code travels while it runs", () => {
+  test("its commits come back for a push, and what it leaves uncommitted only at the end", async () => {
+    const w = await world();
+    await writeFile(path.join(w.workspace, "draft.txt"), "draft\n");
+    let receipt: CodeReceipt = await w.send("job-1");
+    const folder = w.jobFolder("job-1");
+    const first = await commitIn(folder, "first.txt", "first\n");
+    await writeFile(path.join(folder, "open.txt"), "not finished\n");
+    receipt = await w.receive(receipt, { files: false });
+    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(first);
+    expect(git(w.workspace, "status", "--porcelain")).toBe("");
+    await cliGit.push(w.workspace, BRANCH, { forceWithLease: false });
+    // The same commit again: nothing new is no reason to refuse.
+    receipt = await w.receive(receipt, { files: false });
+    const second = await commitIn(folder, "second.txt", "second\n");
+    await writeFile(path.join(folder, "open.txt"), "still not finished\n");
+    await w.receive(receipt);
+    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(second);
+    expect(git(w.workspace, "status", "--porcelain")).toBe("M open.txt");
+    expect(await files(w.workspace)).toEqual(await files(folder));
+  });
+
+  test("it sees what was pushed and fetched meanwhile, and may come back rebased", async () => {
+    const w = await world();
+    let receipt: CodeReceipt = await w.send("job-1");
+    const folder = w.jobFolder("job-1");
+    const own = await commitIn(folder, "own.txt", "own\n");
+    receipt = await w.receive(receipt, { files: false, rewrites: true });
+    await cliGit.push(w.workspace, BRANCH, { forceWithLease: false });
+    const base = await commitIn(w.main, "base.txt", "someone else's\n");
+    git(w.main, "push", "-q", "origin", "main");
+    await cliGit.fetch(w.workspace, "origin", "main");
+    await w.origins("job-1");
+    expect(git(folder, "rev-parse", `origin/${BRANCH}`)).toBe(own);
+    expect(git(folder, "rev-parse", "origin/main")).toBe(base);
+    git(folder, "rebase", "-q", "origin/main");
+    const rebased = git(folder, "rev-parse", "HEAD");
+    await w.receive(receipt, { rewrites: true });
+    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(rebased);
+    expect(git(w.workspace, "status", "--porcelain")).toBe("");
+    expect(await files(w.workspace)).toEqual(await files(folder));
+  });
+
+  test("a branch that was published before starts with its state on origin, also when it goes back to it", async () => {
+    const w = await world();
+    const published = await commitIn(w.workspace, "published.txt", "published\n");
+    await cliGit.push(w.workspace, BRANCH, { forceWithLease: false });
+    await commitIn(w.workspace, "wrong.txt", "wrong\n");
+    const receipt = await w.send("job-1");
+    const folder = w.jobFolder("job-1");
+    expect(git(folder, "rev-parse", `origin/${BRANCH}`)).toBe(published);
+    git(folder, "reset", "-q", "--hard", `origin/${BRANCH}`);
+    await w.receive(receipt, { rewrites: true });
+    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(published);
     expect(git(w.workspace, "status", "--porcelain")).toBe("");
   });
 });
@@ -334,7 +396,7 @@ describe("what a worker keeps", () => {
 
   test("a job that cannot start leaves no folder", async () => {
     const w = await world();
-    const code = { branch: BRANCH, head: "1".repeat(40), base: { branch: "main", commit: "1".repeat(40) }, snapshot: null, excludes: "" };
+    const code = { branch: BRANCH, head: "1".repeat(40), base: { branch: "main", commit: "1".repeat(40) }, published: null, snapshot: null, excludes: "" };
     await expect(w.repositories.start("job-1", "app", code, null)).rejects.toThrow();
     expect(await jobs(w)).toEqual([]);
   });
@@ -346,7 +408,7 @@ describe("what a worker keeps", () => {
       const bundle = path.join(w.root, `${job}.bundle`);
       git(w.workspace, "update-ref", `refs/conveyor/transfer/${job}/head`, head);
       git(w.workspace, "bundle", "create", "-q", bundle, `refs/conveyor/transfer/${job}/head`);
-      await w.repositories.start(job, repository, { branch: BRANCH, head, base: { branch: "main", commit: head }, snapshot: null, excludes: "" }, bundle);
+      await w.repositories.start(job, repository, { branch: BRANCH, head, base: { branch: "main", commit: head }, published: null, snapshot: null, excludes: "" }, bundle);
     };
     const known = async (repository: string) => (await w.repositories.have(repository)).length > 0;
     await start("job-1", "old");

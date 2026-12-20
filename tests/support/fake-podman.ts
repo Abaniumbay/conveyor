@@ -33,15 +33,29 @@ if (command === "rm") {
   rmSync(file, { force: true });
   process.exit(0);
 }
+const placed = (mounts) => (value) => { const mount = mounts.find(([, target]) => value === target || value.startsWith(target + "/")); return mount ? mount[0] + value.slice(mount[1].length) : value; };
+if (command === "exec") {
+  const [, workdir, container, ...argv] = rest;
+  const { mounts } = JSON.parse(readFileSync(containers + container, "utf8"));
+  const result = Bun.spawnSync(argv, { cwd: placed(mounts)(workdir) });
+  console.error(result.stderr.toString());
+  process.exit(result.exitCode);
+}
 if (command !== "run") process.exit(2);
 const flags = {}; let at = 0;
 for (; rest[at].startsWith("-"); at += 1) {
   if (["--rm", "--interactive"].includes(rest[at]) || rest[at].includes("=")) continue;
   (flags[rest[at]] ??= []).push(rest[at + 1]); at += 1;
 }
+if (!flags["--name"]) {
+  // A command that only looks into the image, which has nothing but what "image-commands" lists.
+  const has = existsSync(directory + "/image-commands") ? readFileSync(directory + "/image-commands", "utf8").split("\\n") : [];
+  for (const wanted of rest.slice(rest.indexOf("sh", at + 4) + 1)) if (!has.includes(wanted)) console.log(wanted);
+  process.exit(0);
+}
 const name = flags["--name"][0];
 const owner = flags["--label"]?.[0].split("=")[1] ?? null;
-const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner }));
+const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
 if (name.startsWith("conveyor-net-")) {
   register(null);
   console.log(${JSON.stringify(BRIDGE_READY)});
@@ -50,11 +64,11 @@ if (name.startsWith("conveyor-net-")) {
   process.exit(0);
 }
 const mounts = flags["--volume"].map((value) => value.split(":")).sort((a, b) => b[1].length - a[1].length);
-const here = (value) => { const mount = mounts.find(([, target]) => value === target || value.startsWith(target + "/")); return mount ? mount[0] + value.slice(mount[1].length) : value; };
+const here = placed(mounts);
 const env = Object.fromEntries(readFileSync(flags["--env-file"][0], "utf8").split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), here(line.slice(line.indexOf("=") + 1))]));
 // Recorded before its command starts: a container that was removed meanwhile never runs it.
 register(null);
-const record = JSON.stringify({ pid: 0, owner }).replace("0", "%s");
+const record = JSON.stringify({ pid: 0, owner, mounts }).replace("0", "%s");
 const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
 const child = Bun.spawn(["/bin/sh", "-c", start, "sh", containers + name, record, ...rest.slice(at + 1).map(here)], { cwd: here(flags["--workdir"][0]), env: { PATH: process.env.PATH, ...env }, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 process.on("SIGTERM", () => child.kill("SIGTERM"));
@@ -76,6 +90,8 @@ export async function fakePodman(directory: string) {
   await chmod(program, 0o755);
   process.env.PATH = `${bin}:${process.env.PATH}`;
   return {
+    /** The commands the image has, beside its shell. */
+    imageHas: (...commands: string[]) => writeFile(path.join(directory, "image-commands"), commands.join("\n")),
     containers: () => readdir(path.join(directory, "containers")),
     calls: async () => (await readFile(path.join(directory, "calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]),
   };

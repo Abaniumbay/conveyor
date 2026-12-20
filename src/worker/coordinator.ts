@@ -8,6 +8,7 @@ import { NoWorkerError } from "../execution/types";
 import { log } from "../log/logger";
 import { hashEnrollmentToken, newNonce, verifyProof } from "./identity";
 import { ConnectionLostError, Multiplexer, type MultiplexedStream } from "./multiplexer";
+import { RunRoutes, type Route } from "./run-routes";
 import { MISSED_HEARTBEATS, parseControl, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema, type CoordinatorMessage, type WorkerMessage } from "./protocol";
 import { selectWorkers, slotsOf, type Candidate, type MachineSettings, type WorkerNeeds } from "./selection";
 
@@ -29,8 +30,6 @@ export interface WorkerCoordinatorOptions {
   /** What each worker accepts, by name; one that is not named accepts nothing. */
   machines: Readonly<Record<string, MachineSettings>>;
   visibility: (repositoryId: string) => WorkerNeeds["repository"]["visibility"];
-  /** A stream a worker opened. */
-  onStream?: (workerId: string, stream: MultiplexedStream) => void;
 }
 
 interface Connection {
@@ -59,6 +58,10 @@ export interface WorkerJob {
   open(label: string): Promise<MultiplexedStream>;
   /** How it ended: the worker said so, or it was silent for the whole lease. */
   readonly ended: Promise<"released" | "lost">;
+  /** Remembers, until the worker connects again, that neither it nor the image has these commands. */
+  lacks(image: string, commands: readonly string[]): void;
+  /** Lets the job reach these endpoints of its run from its worker; they close with the job at the latest. */
+  routes(sockets: Partial<Record<Route, string>>): () => void;
   /** Tells the worker to end it, at once or when it connects again. */
   stop(): void;
 }
@@ -77,6 +80,9 @@ export class WorkerCoordinator {
   readonly #connected = new Map<string, Socket>();
   /** The jobs this process gave out, by lease. */
   readonly #running = new Map<string, Running>();
+  readonly #routes = new RunRoutes();
+  /** The commands a connected worker said that neither it nor an image has. */
+  readonly #lacks = new Map<string, Map<string, ReadonlySet<string>>>();
   /** When each worker was last heard, on a clock that never jumps. One that was not heard yet counts from the start of the service. */
   readonly #heard = new Map<string, number>();
   readonly #started = performance.now();
@@ -133,8 +139,13 @@ export class WorkerCoordinator {
     return Object.hasOwn(this.#options.machines, name) ? this.#options.machines[name] : undefined;
   }
 
-  /** Gives a job to the best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
-  take({ id, origin, ...needs }: JobRequest): WorkerJob {
+  /** Throws the `NoWorkerError` that `take` would. */
+  check(request: JobRequest): void {
+    this.#choose(request);
+  }
+
+  /** The best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
+  #choose({ id, origin, ...needs }: JobRequest): { worker: Candidate; name: string } {
     const { workers, visibility } = this.#options;
     const { repositoryId } = origin;
     const holder = workers.activeLeases().find((lease) => lease.jobId === id);
@@ -143,14 +154,21 @@ export class WorkerCoordinator {
     const candidates = workers.list().flatMap(({ id: workerId, name, presence, facts }): Candidate[] => {
       if (!facts || presence !== "connected" || !this.#connected.has(workerId)) return [];
       names.set(workerId, name);
-      return [{ id: workerId, facts, machine: this.#machine(name), jobs: workers.activeLeases(workerId).length, knowsRepository: workers.hasRun(workerId, repositoryId) }];
+      return [{ id: workerId, facts, machine: this.#machine(name), jobs: workers.activeLeases(workerId).length, knowsRepository: workers.hasRun(workerId, repositoryId), lacks: (image) => this.#lacks.get(workerId)?.get(image) }];
     });
     const selection = selectWorkers(candidates, { ...needs, repository: { id: repositoryId, visibility: visibility(repositoryId) } });
     if ("reason" in selection) throw new NoWorkerError(selection.reason);
-    const [{ id: workerId, facts, machine }] = selection.workers as [Candidate];
+    const [worker] = selection.workers as [Candidate];
+    return { worker, name: names.get(worker.id)! };
+  }
+
+  /** Gives a job to the best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
+  take(request: JobRequest): WorkerJob {
+    const { id, origin, ...needs } = request;
+    const { worker: { id: workerId, facts, machine }, name } = this.#choose(request);
     const lease = this.grant(workerId, id, origin);
     if (!lease) throw new NoWorkerError("every worker that fits is busy");
-    return this.#job(lease, names.get(workerId)!, {
+    return this.#job(lease, name, {
       // A machine that does not report an amount cannot hold a container to it.
       memory: needs.memory ?? (facts.memory === undefined ? undefined : machine?.memory),
       cpus: needs.cpus ?? (facts.cpus === undefined ? undefined : machine?.cpus),
@@ -165,6 +183,16 @@ export class WorkerCoordinator {
       limits,
       ended: running.ended.promise,
       connected: () => this.#connected.has(lease.workerId),
+      lacks: (image, commands) => {
+        const images = this.#lacks.get(lease.workerId) ?? new Map<string, ReadonlySet<string>>();
+        this.#lacks.set(lease.workerId, images.set(image, new Set([...images.get(image) ?? [], ...commands])));
+      },
+      routes: (sockets) => {
+        if (running.over) throw new Error(`worker ${worker} no longer runs the job`);
+        const close = this.#routes.open(lease.jobId, lease.workerId, sockets);
+        void running.ended.promise.then(close);
+        return close;
+      },
       open: async (label) => {
         for (;;) {
           if (running.over) throw new Error(`worker ${worker} no longer runs the job`);
@@ -224,7 +252,7 @@ export class WorkerCoordinator {
       transport: { send: (frame) => { socket.send(frame); }, buffered: () => socket.getBufferedAmount() },
       onStream: (stream) => {
         const worker = socket.data.worker;
-        if (worker && this.#options.onStream) this.#options.onStream(worker.id, stream);
+        if (worker) void this.#routes.serve(worker.id, stream);
         else stream.reset();
       },
     });
@@ -302,6 +330,7 @@ export class WorkerCoordinator {
     socket.data.worker = { id: worker.id, name: worker.name };
     this.#unproven -= 1;
     this.#connected.set(worker.id, socket);
+    this.#lacks.delete(worker.id);
     previous?.close(1008, "the worker connected again");
     const active = new Set(workers.activeLeases(worker.id).map((lease) => lease.id));
     // A job of the coordinator's last process has nobody waiting for it: the worker ends it and says so.

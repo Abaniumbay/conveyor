@@ -108,6 +108,8 @@ export interface ClaudeLaunchOptions {
   buildArguments: () => string[];
   /** Set: the harness starts in this container, never in Bubblewrap. */
   container?: AgentContainer | undefined;
+  /** The run's own copy of its session records, when it cannot see the service's. */
+  sessions?: string | undefined;
 }
 
 /**
@@ -122,6 +124,7 @@ export function claudeJob(options: ClaudeLaunchOptions): AgentJob {
     directory,
     network: { ...options.egress, controlPlaneHosts: options.egress.controlPlaneHosts ?? CLAUDE_CONTROL_PLANE_HOSTS },
     container: options.container,
+    returns: options.sessions ? [options.sessions] : [],
     async launch({ command, commandEnvironment, relay }) {
       if (!relay) throw new Error("a Claude Code run requires the credential relay");
       const prefix = await writeClaudeShellPrefix(path.join(directory, "shell-prefix"), commandEnvironment, options.unset);

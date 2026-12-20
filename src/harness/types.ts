@@ -189,6 +189,8 @@ export interface HarnessProfile {
    * harness that cannot is refused for such a repository when the configuration loads.
    */
   readonly agentEgress: boolean;
+  /** Whether its runs can be placed on a worker: their credential stays with a relay on this host and what they need travels with them. */
+  readonly remote?: boolean;
   /** Whether every run is sandboxed through the credential relay even when the repository declares no `agentEgress`. */
   readonly relayAlways?: boolean;
   /**

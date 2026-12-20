@@ -118,7 +118,7 @@ describe("connecting", () => {
   });
 
   test("streams carry bytes both ways", async () => {
-    const w = await world({ onStream: (workerId, stream) => void stream.write(new TextEncoder().encode(`hello ${workerId}`)).then(() => stream.end()) });
+    const w = await world();
     const identity = await joinCoordinator(w.url, w.enroll());
     const answers: string[] = [];
     w.start(identity, { onStream: (stream) => void new Response(stream.readable).text().then((text) => stream.write(new TextEncoder().encode(text.toUpperCase()))).then(() => stream.end()) });

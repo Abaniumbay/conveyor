@@ -1,9 +1,9 @@
-// The jobs on a worker. Each is a script in a container over the job's own copy of the code, started through the same
-// launch as on the coordinator's host. Whatever ends a job (the coordinator, the lease, the worker's own stop), its
+// The jobs on a worker. Each is a script or an agent run in a container over the job's own copy of the code, started
+// through the same launch as on the coordinator's host. Whatever ends a job (the coordinator, the lease, the worker's own stop), its
 // container, network and folders are gone before its lease is released.
 
 import { createHash } from "node:crypto";
-import { chmod, mkdir, open, realpath, type FileHandle } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
 import type { ExecutionBackend, ExecutionProcess, PreparedExecution } from "../execution/types";
@@ -12,10 +12,14 @@ import type { ContainerScriptJob } from "../isolation/script-launch";
 import { log } from "../log/logger";
 import type { WorkerClient } from "./client";
 import { serveCode } from "./code-exchange";
-import { MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_JOB, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec, type SentFile } from "./job-protocol";
+import { prepareAgentRun } from "./agent-launch";
+import { agentSpecSchema, MAX_AGENT_OUTPUT_BYTES, MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_AGENT, PREPARE_JOB, RETURN_FILES, returnFilesSchema, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec, type SentFile } from "./job-protocol";
 import { answer, say, type Incoming } from "./messages";
 import type { MultiplexedStream } from "./multiplexer";
-import { removeTree, type WorkerRepositories } from "./repositories";
+import { receivePrivateFiles, sendPrivateFiles, type PrivateRoots } from "./private-files";
+import { ROUTE_REQUEST } from "./run-routes";
+import { removeTree, type OriginRef, type WorkerRepositories } from "./repositories";
+import { transferGit } from "../workspace/transfer";
 
 /** Bounds each engine call that removes a leftover container. */
 const REMOVE_MS = 30_000;
@@ -28,15 +32,15 @@ class Output {
   end: { exit: number } | { error: string } | null = null;
   #changed = Promise.withResolvers<void>();
 
-  private constructor(private readonly files: Record<StreamName, FileHandle>) {}
+  private constructor(private readonly files: Record<StreamName, FileHandle>, private readonly limit: number) {}
 
-  static async open(directory: string): Promise<Output> {
+  static async open(directory: string, limit: number): Promise<Output> {
     const [stdout, stderr] = await Promise.all([open(path.join(directory, "stdout"), "wx+", 0o600), open(path.join(directory, "stderr"), "wx+", 0o600)]);
-    return new Output({ stdout, stderr });
+    return new Output({ stdout, stderr }, limit);
   }
 
   async append(name: StreamName, bytes: Uint8Array): Promise<void> {
-    if (this.written.stdout + this.written.stderr + bytes.byteLength > MAX_OUTPUT_BYTES) throw new Error(`the script wrote more than ${MAX_OUTPUT_BYTES} bytes of output`);
+    if (this.written.stdout + this.written.stderr + bytes.byteLength > this.limit) throw new Error(`it wrote more than ${this.limit} bytes of output`);
     await this.files[name].write(bytes, 0, bytes.byteLength, this.written[name]);
     this.written[name] += bytes.byteLength;
     this.#notify();
@@ -86,6 +90,8 @@ interface Job {
   work: Map<MultiplexedStream, Promise<void>>;
   workspace: string | null;
   prepared: PreparedExecution | null;
+  /** The private folders of an agent run, and whether it may change its working folder. */
+  agent: { roots: PrivateRoots; writable: boolean } | null;
   output: Output | null;
   process: ExecutionProcess | null;
   /** The run from its start until its container is gone. */
@@ -96,12 +102,20 @@ export interface WorkerJobsOptions {
   /** Holds the jobs' private folders. */
   root: string;
   repositories: WorkerRepositories;
-  backend: Pick<ExecutionBackend, "script">;
-  leases: Pick<WorkerClient, "hold">;
+  backend: Pick<ExecutionBackend, "script" | "agent">;
+  leases: Pick<WorkerClient, "hold" | "open">;
+  /** The executable of each harness type Conveyor knows. */
+  harnesses: Readonly<Record<string, string>>;
   /** Marks this worker's containers. */
   owner: string;
   user: { uid: number; gid: number };
 }
+
+/** A job's folder has a short name: the run network puts sockets in it, and their paths are limited to about a hundred bytes. */
+const folderName = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 12);
+
+/** The longest path of a socket that a job below `root` needs. */
+export const jobSocketPath = (root: string) => path.join(root, folderName(""), "net", "control.sock");
 
 export class WorkerJobs {
   readonly #options: WorkerJobsOptions;
@@ -135,12 +149,14 @@ export class WorkerJobs {
     const steps: Record<string, (incoming: Incoming) => Promise<void>> = {
       [OPEN_JOB]: (incoming) => this.#open(stream, incoming),
       [PREPARE_JOB]: (incoming) => this.#prepare(stream, incoming, claim),
+      [PREPARE_AGENT]: (incoming) => this.#prepareAgent(stream, incoming, claim),
       [RUN_JOB]: (incoming) => this.#run(stream, incoming, claim),
+      [RETURN_FILES]: (incoming) => this.#returnFiles(stream, incoming, claim),
     };
     try {
       const step = steps[stream.label];
       if (step) await answer(stream, step);
-      else if (!(await serveCode(stream, this.#options.repositories, claim))) stream.reset();
+      else if (!(await serveCode(stream, this.#options.repositories, claim, (id, refs) => this.#setOrigin(claim(id), id, refs)))) stream.reset();
     } finally {
       mine?.work.delete(stream);
       done.resolve();
@@ -150,7 +166,7 @@ export class WorkerJobs {
   async #open(stream: MultiplexedStream, incoming: Incoming): Promise<void> {
     const { job: id, lease } = await incoming.line(openSchema);
     if (this.#jobs.has(id)) throw new Error(`job ${id} is already here`);
-    const job: Job = { lease, stopped: new AbortController(), work: new Map(), workspace: null, prepared: null, output: null, process: null, run: null };
+    const job: Job = { lease, stopped: new AbortController(), work: new Map(), workspace: null, prepared: null, agent: null, output: null, process: null, run: null };
     this.#options.leases.hold(lease, () => this.#stop(id, job));
     this.#jobs.set(id, job);
     log.info("A job started", { job: id });
@@ -164,11 +180,56 @@ export class WorkerJobs {
     const directory = this.#folder(spec.job);
     await mkdir(path.join(directory, "files"), { recursive: true, mode: 0o700 });
     const script = await this.#launch(spec, directory, incoming, job.stopped.signal);
-    job.output = await Output.open(directory);
+    job.output = await Output.open(directory, MAX_OUTPUT_BYTES);
     const prepared = await this.#options.backend.script(script);
     job.prepared = prepared;
     // Stopped meanwhile: the stop waits for this stream and then closes what was prepared.
     await say(stream, { engine: prepared.container?.engine ?? "podman" });
+  }
+
+  async #prepareAgent(stream: MultiplexedStream, incoming: Incoming, claim: (id: string) => Job): Promise<void> {
+    const spec = await incoming.line(agentSpecSchema);
+    const job = claim(spec.job);
+    if (job.output) throw new Error("the job was already prepared");
+    const { repositories, backend, leases, harnesses, owner } = this.#options;
+    await mkdir(path.join(this.#folder(spec.job), "files"), { recursive: true, mode: 0o700 });
+    const directory = await realpath(this.#folder(spec.job));
+    job.output = await Output.open(directory, MAX_AGENT_OUTPUT_BYTES);
+    const roots: PrivateRoots = { home: path.join(directory, "home"), ...(spec.result ? { result: path.join(directory, "result") } : {}) };
+    for (const root of Object.values(roots)) if (root) await mkdir(root, { mode: 0o700 });
+    const files: string[] = [];
+    for (const [index, file] of spec.files.entries()) files.push(await this.#receive(incoming, file, path.join(directory, "files", String(index)), "file"));
+    await receivePrivateFiles(incoming, roots);
+    const harness = Object.hasOwn(harnesses, spec.harness) ? harnesses[spec.harness] : undefined;
+    const prepared = await prepareAgentRun({
+      spec, backend, owner, signal: job.stopped.signal,
+      harness: harness && Bun.which(harness, { PATH: process.env.PATH ?? "" }) ? harness : undefined,
+      open: (signal) => leases.open(ROUTE_REQUEST, signal),
+      folders: { directory, workspace: await realpath(repositories.workspace(spec.job)), objects: await realpath(repositories.objects(spec.job)), roots, files },
+    });
+    if ("missing" in prepared) return say(stream, prepared);
+    job.agent = { roots, writable: spec.writable };
+    job.prepared = prepared;
+    await say(stream, { engine: prepared.container?.engine ?? "podman" });
+  }
+
+  async #returnFiles(stream: MultiplexedStream, incoming: Incoming, claim: (id: string) => Job): Promise<void> {
+    const request = await incoming.line(returnFilesSchema);
+    const { agent, output } = claim(request.job);
+    // While it runs, what is read here could be replaced by a link out of its folders.
+    if (!agent || !output?.end) throw new Error("the run has not ended");
+    const visible = (await readdir(agent.roots.home)).filter((name) => !name.startsWith("."));
+    await sendPrivateFiles(stream, agent.roots, [...request.paths, ...visible.map((name) => ({ root: "home" as const, path: name }))]);
+  }
+
+  /** Moves origin's refs in a job's repository. Git runs where the job does, since the job may have changed the repository's configuration. */
+  async #setOrigin(job: Job, id: string, refs: readonly OriginRef[]): Promise<void> {
+    if (!job.agent) throw new Error("only an agent run can be told what changed on origin");
+    const git = job.agent.writable ? null : await transferGit(this.#options.repositories.workspace(id));
+    for (const { ref, commit } of refs) {
+      if (git) await git(["update-ref", ref, commit]);
+      else await job.prepared!.execute!(["git", "update-ref", ref, commit]);
+    }
   }
 
   /** The launch of a spec on this machine: every path in it is one of this worker's own. */
@@ -195,6 +256,9 @@ export class WorkerJobs {
         ? { source: await inFolder(file.inside), target: path.posix.join(CONTAINER_WORKSPACE, file.inside), readOnly: true }
         : { source: await receive(file, "file"), target: file.target, readOnly: true });
     }
+    // The job's repository borrows its commits; without them Git works on nothing there.
+    const objects = await realpath(repositories.objects(spec.job));
+    grants.push({ source: objects, target: objects, readOnly: true });
     const scratch = path.join(directory, "run");
     return {
       confinement: "container", key: spec.key, folder, script, interpreter: spec.interpreter, grants, hidden: [], user, signal,
@@ -267,8 +331,7 @@ export class WorkerJobs {
     log.info("A job ended", { job: id });
   }
 
-  /** A short name: the run network puts sockets in it, and their paths are limited to about a hundred bytes. */
   #folder(id: string): string {
-    return path.join(this.#options.root, createHash("sha256").update(id).digest("hex").slice(0, 12));
+    return path.join(this.#options.root, folderName(id));
   }
 }

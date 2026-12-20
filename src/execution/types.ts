@@ -38,6 +38,8 @@ export interface ExecutionProcess {
 export interface PreparedExecution {
   /** Present when the process starts in a container: the engine whose start failures are infrastructure errors. */
   readonly container?: { engine: string } | undefined;
+  /** Runs another command in the running container of an agent run; absent without one. */
+  execute?(command: readonly string[]): Promise<void>;
   /** Starts the process with `input` on its stdin, closed after it. Called at most once. */
   start(input: string): ExecutionProcess;
   /** Releases the job's network, container and launch files; safe to call more than once. */
@@ -74,6 +76,8 @@ export interface AgentJob {
   container?: AgentContainer | undefined;
   /** Without a network policy, only give the run a private /tmp (a full-access Codex run). */
   privateTmpOnly?: boolean | undefined;
+  /** Paths in the private home, or the result directory, that the caller reads after the run: a run elsewhere brings them back. */
+  returns?: readonly string[] | undefined;
   /** Whether stopping the job also signals what the harness started. */
   stopDescendants?: boolean | undefined;
   /** Writes the launch files and builds the command line, once the network is known. */
@@ -85,11 +89,23 @@ export type ScriptJob =
   | { confinement: "host"; command: readonly string[]; workingDirectory: string; environment: Record<string, string> }
   | ScriptConfinement;
 
+/** The working folder of a running agent on another machine. */
+export interface WorkingCopy {
+  /** Brings the commits the run made so far into the folder here. */
+  collect(): Promise<void>;
+  /** Gives the run what the folder here now knows of origin, after a fetch or a push. */
+  publish(): Promise<void>;
+}
+
 export interface ExecutionBackend {
   /** Sets up an agent run. Throws when it cannot be confined; nothing is then left running. */
   agent(job: AgentJob): Promise<PreparedExecution>;
   /** Sets up a script. Throws when it cannot be confined; it never falls back to a less confined launch. */
   script(job: ScriptJob): Promise<PreparedExecution>;
+  /** Throws a `NoWorkerError` when no worker can take a run placed on one; a run placed here always can start. */
+  assertWorker?(container: Pick<AgentContainer, "remote" | "image" | "resources">): void;
+  /** The run that works on a copy of this folder on another machine; undefined when there is none. */
+  copyOf?(folder: string): WorkingCopy | undefined;
   /** Releases what the backend itself holds, once no job runs any more. */
   close?(): Promise<void>;
 }

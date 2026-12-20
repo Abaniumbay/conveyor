@@ -57,7 +57,7 @@ export interface ContainerLaunchSpec {
   command: readonly string[];
 }
 
-const OWNER_LABEL = "conveyor.owner";
+export const OWNER_LABEL = "conveyor.owner";
 
 function mountArgument(mount: ContainerMount | ContainerVolume): string {
   if ("volume" in mount) {

@@ -16,5 +16,6 @@ export const claudeCodeProfile: HarnessProfile = {
   confinedAccess: false,
   workspaceWriteNeedsNetwork: true,
   agentEgress: true,
+  remote: true,
   relayAlways: true,
 };

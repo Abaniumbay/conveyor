@@ -18,7 +18,7 @@ import { GitPushRejectedError } from "../workspace/git";
 import { ensureWorkspace, removeWorkspace } from "../workspace/lifecycle";
 
 /** What the workspace group uses: the stored workspace, git, the worktree manager and branch cleanup on the code host. */
-export interface WorkspaceTaskDeps extends Pick<TaskDeps, "repository" | "issueId" | "git" | "workspaces" | "delivery" | "forgetChange"> {
+export interface WorkspaceTaskDeps extends Pick<TaskDeps, "repository" | "issueId" | "git" | "workspaces" | "delivery" | "forgetChange" | "execution"> {
   store: ItemStore;
   codeHost?: Pick<CodeHost, "findOpenChange" | "deleteBranch"> | null;
 }
@@ -176,6 +176,7 @@ const fetch = unjournaled(tool("workspace.fetch", "Fetch the repository base bra
         throw new ToolRequestError(`The base branch ${deps.repository.baseBranch} does not exist on origin.`);
       }
       const branchOnRemote = await deps.git.fetch(workspace.path, "origin", workspace.branch);
+      await deps.execution?.copyOf?.(workspace.path)?.publish();
       return { accepted: true, branchOnRemote };
     } catch (error) {
       // The agent needs git's reason to recover; an unexplained failure reads as a broken workspace.
@@ -186,8 +187,12 @@ const fetch = unjournaled(tool("workspace.fetch", "Fetch the repository base bra
 
 const push = unjournaled(tool("workspace.push", "Push the workspace branch to origin. For a lease push with a change request, read change.get and use its headSha. Before a change request exists, fetch the base and feature branch, read refs/remotes/origin/<branch>, rebase onto origin/<baseBranch> while retaining every published change, then use that fetched feature SHA as headSha. If the lease is stale, fetch, rebase, and retry; if retained changes are missing, reconcile or reapply them before retrying (a published commit that the rebase rewrote, for example to resolve a conflict, counts as retained); if the branch does not exist, push without forceWithLease to create it.", pushInput, true,
   async ({ deps, input }, workspace) => {
+    // An agent on a worker commits to its copy of the workspace: its commits come here first, and what origin then has goes back.
+    const copy = deps.execution?.copyOf?.(workspace.path);
+    await copy?.collect();
     if (input!.forceWithLease !== true) {
       await deps.git.push(workspace.path, workspace.branch, { forceWithLease: false });
+      await copy?.publish();
       deps.forgetChange?.();
       return { accepted: true };
     }
@@ -217,6 +222,7 @@ const push = unjournaled(tool("workspace.push", "Push the workspace branch to or
       if (error instanceof GitPushRejectedError) throw new ToolRequestError(error.message);
       throw error;
     }
+    await copy?.publish();
     deps.forgetChange?.();
     return { accepted: true };
   }, ["workspace"]));
