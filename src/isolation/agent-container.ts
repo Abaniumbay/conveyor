@@ -329,9 +329,15 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
     guard(label, real);
     add(real, real, true);
   };
-  program(`the harness command ${filesystem.command}`, executable);
   const release = filesystem.releaseManifest ? standaloneRelease(executable, filesystem.releaseManifest) : undefined;
-  if (release) program(`the release directory of the harness command ${filesystem.command}`, release);
+  if (release) {
+    // An installer may keep its releases inside the harness's own home (Codex: ~/.codex/packages). As for Bubblewrap,
+    // that one release is mounted and the home around it stays out; a release that holds service state is refused.
+    const held = container.stateLocations.find((location) => inside(location, release));
+    if (held) throw new ContainerSetupError(`the release directory of the harness command ${filesystem.command} ${release} would expose the protected service location ${held}`);
+    add(executable, executable, true);
+    add(release, release, true);
+  } else program(`the harness command ${filesystem.command}`, executable);
   for (const runtime of filesystem.runtime ?? []) {
     // A bare command name is found by the image's own PATH.
     if (!path.isAbsolute(runtime)) continue;
