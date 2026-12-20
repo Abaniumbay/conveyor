@@ -1573,8 +1573,8 @@ describe("config check native script steps", () => {
 
 describe("config check for steps placed on a worker", () => {
   const WORKERS = "workers: { url: wss://workers.example.com/worker }\n";
-  async function report(step: string, options: { workers?: string } = {}) {
-    const root = await nativeHome([STAGE("verify", [`{ id: check, task: script.run, with: { script: check.sh, interpreter: [sh], recovery: replay-safe${step} } }`])], { app: { folder: await temporary() } });
+  async function report(step: string, options: { workers?: string; interpreter?: string } = {}) {
+    const root = await nativeHome([STAGE("verify", [`{ id: check, task: script.run, with: { script: check.sh, interpreter: [${options.interpreter ?? "sh"}], recovery: replay-safe${step} } }`])], { app: { folder: await temporary() } });
     await writeFile(path.join(root, "config/check.sh"), "");
     const file = path.join(root, "config/conveyor.yaml");
     await writeFile(file, `${options.workers ?? WORKERS}${await readFile(file, "utf8")}`);
@@ -1585,6 +1585,10 @@ describe("config check for steps placed on a worker", () => {
 
   test("an eligible step passes without a containerRuntime on this machine", async () => {
     expect(await report(`, settings: { placement: remote, ${image} }`)).toEqual({ code: EXIT.ok, errors: [] });
+  });
+
+  test("what only the image has is not looked for on this machine", async () => {
+    expect(await report(`, settings: { placement: remote, ${image}, environment: { PATH: /only/in/the/image } }`, { interpreter: "no-such-interpreter-892" })).toEqual({ code: EXIT.ok, errors: [] });
   });
 
   test("each step that cannot run there is an error that names the step and the reason", async () => {

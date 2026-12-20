@@ -112,16 +112,14 @@ function sandboxFilesystem(options: SetupOptions, setup: ResolvedSetup, director
   };
 }
 
-/** The working-folder and script checks of a container launch: the same refusals as the plan's, without Bubblewrap or a host interpreter. */
-function containerSetup(options: SetupOptions, at: ResolvedSetup) {
+/** The protected files inside the working folder of a container launch. Throws when the folder itself would expose the service's state. */
+function hiddenInWorkingFolder(options: SetupOptions, at: ResolvedSetup, locations: readonly string[]): string[] {
   const { folder } = at;
-  const script = resolveFilesystemPath(at.script);
   // A working folder strictly inside service state (a workspace) and the step's own repository folder are allowed; the state's own directories are not.
   const exact = at.protectedLocations.find((location) => location === folder && folder !== resolveFilesystemPath(options.repositoryFolder));
   if (exact) throw new Error(`script working folder "${options.workspace ?? options.repositoryFolder}" would expose the protected service location ${exact}`);
   if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new Error(`script working folder does not exist: ${options.workspace ?? options.repositoryFolder}`);
   if (overlaps(folder, at.root)) throw new Error(`script working folder "${options.workspace ?? options.repositoryFolder}" would expose the configuration folder ${at.root}`);
-  const locations = at.protectedLocations.filter((location) => !at.ancestors.includes(location) && !at.enclosing.includes(location));
   // Protected files inside the working folder are masked by an empty read-only file; anything else that overlaps it is refused.
   const hidden: string[] = [];
   for (const location of locations) {
@@ -131,6 +129,15 @@ function containerSetup(options: SetupOptions, at: ResolvedSetup) {
     }
     hidden.push(location);
   }
+  return hidden;
+}
+
+/** The working-folder and script checks of a container launch: the same refusals as the plan's, without Bubblewrap or a host interpreter. */
+function containerSetup(options: SetupOptions, at: ResolvedSetup, skipWorkingFolderChecks = false) {
+  const { folder } = at;
+  const script = resolveFilesystemPath(at.script);
+  const locations = at.protectedLocations.filter((location) => !at.ancestors.includes(location) && !at.enclosing.includes(location));
+  const hidden = skipWorkingFolderChecks ? [] : hiddenInWorkingFolder(options, at, locations);
   const clash = locations.find((location) => overlaps(script, location));
   if (clash) throw new Error(`script file "${options.script}" would expose the protected service location ${clash}`);
   if (!existsSync(script) || !statSync(script).isFile()) throw new Error(`script file does not exist or is not a regular file: ${options.script}`);
@@ -154,8 +161,13 @@ function containerSetup(options: SetupOptions, at: ResolvedSetup) {
 export function checkSandboxedScriptSetup(options: SetupOptions & { skipWorkingFolderChecks?: boolean }): Error | undefined {
   try {
     const env = scriptRunVariables(options.config, { repositoryId: options.repositoryId, itemId: "setup-check", stageId: options.stageId, step: options.step?.environment });
-    const directory = path.join(options.config.settings.artifacts, "script-check");
     const setup = resolveSetup({ ...options, env });
+    // A step with an image needs neither Bubblewrap nor its interpreter on this host.
+    if (resolveStepImage(options.config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step })) {
+      containerSetup(options, setup, options.skipWorkingFolderChecks);
+      return undefined;
+    }
+    const directory = path.join(options.config.settings.artifacts, "script-check");
     const filesystem = sandboxFilesystem(options, setup, { directory, home: path.join(directory, "home"), scratch: path.join(directory, "scratch") });
     scriptFilesystemPlan({ ...filesystem, validateOnly: true, ...(options.skipWorkingFolderChecks === true ? { skipWorkingFolderChecks: true } : {}) });
     // The launch looks for Bubblewrap on the script's own PATH; the check must reject what it would reject.
