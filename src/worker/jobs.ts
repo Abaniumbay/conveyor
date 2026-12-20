@@ -111,6 +111,12 @@ export interface WorkerJobsOptions {
   user: { uid: number; gid: number };
 }
 
+/** A job's folder has a short name: the run network puts sockets in it, and their paths are limited to about a hundred bytes. */
+const folderName = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 12);
+
+/** The longest path of a socket that a job below `root` needs. */
+export const jobSocketPath = (root: string) => path.join(root, folderName(""), "net", "control.sock");
+
 export class WorkerJobs {
   readonly #options: WorkerJobsOptions;
   readonly #jobs = new Map<string, Job>();
@@ -325,8 +331,7 @@ export class WorkerJobs {
     log.info("A job ended", { job: id });
   }
 
-  /** A short name: the run network puts sockets in it, and their paths are limited to about a hundred bytes. */
   #folder(id: string): string {
-    return path.join(this.#options.root, createHash("sha256").update(id).digest("hex").slice(0, 12));
+    return path.join(this.#options.root, folderName(id));
   }
 }

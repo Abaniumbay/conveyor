@@ -144,4 +144,13 @@ describe("conveyor worker", () => {
     const w = await world();
     expect(await cli(w.machine, "worker")).toMatchObject({ code: EXIT.config, err: expect.stringContaining("conveyor worker join") });
   });
+
+  test("a home whose path is too long for a job's sockets is refused before the worker connects", async () => {
+    const w = await world();
+    const home = path.join(w.machine, "h".repeat(80));
+    const { url } = await w.enroll("pi");
+    expect((await cli(home, "worker", "join", url, "--token-file", w.tokenFile)).code).toBe(EXIT.ok);
+    expect(await cli(home, "worker")).toMatchObject({ code: EXIT.config, err: expect.stringContaining("shorter path") });
+    expect(w.store.workers().list()).toEqual([expect.objectContaining({ name: "pi", facts: null })]);
+  });
 });
