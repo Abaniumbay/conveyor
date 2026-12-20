@@ -37,7 +37,7 @@ You need a 64-bit Linux machine (x64 or arm64) with systemd, and an ordinary acc
    sh install.sh
    ```
 
-4. If agents should run here, install `claude` or `codex` in a folder on the account's `PATH`. **Do not log in.**
+4. If agents should run here, install `claude` or `codex` in a folder on the account's `PATH`. **Do not log in.** Use their own installers: Codex needs the helper programs of its package, not only the `codex` file.
 5. On the coordinator, name the new worker: `conveyor worker enroll pi`. It prints a token that works once, for 15 minutes (`--expires` changes that).
 6. On the new machine, run `conveyor worker join wss://workers.example.com/worker` and enter the token. The machine creates its own key and keeps it in `<home>/worker.json`, readable only by its account.
 7. Run `conveyor worker doctor`. It names everything that is missing, each with its fix.
