@@ -33,6 +33,14 @@ Every job a worker holds has a **lease**. The coordinator records it before the 
 - **Back within the lease** (`workers.lease`, 5 minutes by default): both sides compare the jobs they know, and those still running go on.
 - **Past the lease:** the worker stops the job by itself once four fifths of the lease have passed without an answer. The coordinator counts the job as lost only after the whole lease. A coordinator that restarts gives every worker a full lease to return.
 
+## How code travels
+
+This part is built and tested, but no job uses it yet.
+
+- **Out:** the coordinator sends the job's commits as a Git bundle, without the history the worker already has. Uncommitted and untracked files travel beside them as a snapshot that never enters a branch. Ignored files stay where they are. Files under a Git filter such as LFS travel as Git stores them.
+- **On the worker:** each job gets its own folder and its own repository, with no remote and no credentials. The folder goes when the job ends; the commits stay in a cache for the next job.
+- **Back:** the coordinator checks the returned bundle before it touches its worktree. It refuses one that is too large, holds any other ref, or does not continue from the commit it sent. No hook or filter runs during this. Only the coordinator pushes.
+
 ## Trust
 
 What a worker proves and what is stored:
