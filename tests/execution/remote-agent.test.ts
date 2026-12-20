@@ -191,12 +191,13 @@ describe("an agent run on a worker", () => {
     await mkdir(projects, { recursive: true });
     await writeFile(path.join(projects, "s1.jsonl"), '{"turn":1}\n');
     await writeFile(path.join(projects, "other.jsonl"), "private\n");
-    const record = '"$CLAUDE_CONFIG_DIR/projects/-workspace';
+    const records = "$CLAUDE_CONFIG_DIR/projects/-workspace";
     // The first result is invalid, so the same session is asked to correct it.
+    const invalid = print({ type: "result", session_id: "s1", structured_output: { bad: true }, usage: {} });
     const outcome = await w.run([
-      "cat > /dev/null", `if [ ! -e ${w.seen}/corrected ]; then touch ${w.seen}/corrected; ${print({ type: "result", session_id: "s1", structured_output: { bad: true }, usage: {} })}; exit 0; fi`,
-      `ls ${record}" > ${w.seen}/sessions; echo "$@" > ${w.seen}/arguments`,
-      `echo '{"turn":2}' >> ${record}/s1.jsonl"; echo forged > ${record}/other.jsonl"`, claudeResult(),
+      "cat > /dev/null", `if [ ! -e ${w.seen}/corrected ]; then touch ${w.seen}/corrected; ${invalid}; exit 0; fi`,
+      `ls ${records} > ${w.seen}/sessions; echo "$@" > ${w.seen}/arguments`,
+      `echo '{"turn":2}' >> ${records}/s1.jsonl; echo forged > ${records}/other.jsonl`, claudeResult(),
     ].join("\n"));
     expect(outcome.status).toBe("pass");
     expect(await w.note("sessions")).toBe("s1.jsonl\n");
