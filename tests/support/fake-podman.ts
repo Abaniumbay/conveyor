@@ -24,6 +24,8 @@ if (command === "ps") {
 if (command === "rm") {
   const file = containers + rest.at(-1);
   if (!existsSync(file)) { console.error("Error: no such container " + rest.at(-1)); process.exit(1); }
+  // As the real one: without a time it waits ten seconds for a container that does not stop when asked.
+  if (!rest.includes("--time")) await Bun.sleep(10_000);
   const { pid } = JSON.parse(readFileSync(file, "utf8"));
   try { if (pid) process.kill(-pid, "SIGKILL"); } catch {}
   rmSync(file, { force: true });

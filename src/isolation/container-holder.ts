@@ -100,7 +100,7 @@ export async function startHolder(options: HolderOptions): Promise<Holder> {
   const closeHolder = async () => {
     try {
       holder?.stdin.end();
-      if (holder) await removeContainer(engine.executable, name, engine.env, engine.timeoutMs);
+      if (holder) await removeContainer(engine.engine, engine.executable, name, engine.env, engine.timeoutMs);
     } finally {
       holder?.kill();
     }

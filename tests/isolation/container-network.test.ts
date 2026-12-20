@@ -181,7 +181,7 @@ esac
     await first.close();
     await ended;
     expect(existsSync(path.join(base, "data.sock"))).toBe(false);
-    expect((await fake.calls()).filter((call) => call.startsWith("rm --force conveyor-net-"))).toHaveLength(1);
+    expect((await fake.calls()).filter((call) => /^rm --force (--time 0 )?conveyor-net-/.test(call))).toHaveLength(1);
     const second = await startContainerNetwork(options(fake.executable, base, egress));
     await second.close();
   });
@@ -203,7 +203,7 @@ for (const engine of REAL_ENGINES) {
       });
       cleanups.push(() => network.close());
       const name = `conveyor-probe-${Math.random().toString(16).slice(2, 10)}`;
-      cleanups.push(() => removeContainer(executable, name, env, 10_000));
+      cleanups.push(() => removeContainer(engine, executable, name, env, 10_000));
       const environmentFile = path.join(base, "environment");
       const environment = withoutInheritedProxies(engine, { ...network.environment, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" });
       await writeFile(environmentFile, Object.entries(environment).map(([key, value]) => `${key}=${value}\n`).join(""));

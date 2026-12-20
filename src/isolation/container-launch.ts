@@ -124,8 +124,9 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
 }
 
 /** The engine's arguments that force-remove a container by name, whether it still runs or not. */
-export function removeContainerArgv(name: string): string[] {
-  return ["rm", "--force", name];
+export function removeContainerArgv(engine: ContainerEngine, name: string): string[] {
+  // Podman first asks the container to stop and waits ten seconds. Its command already had its grace period, so it is killed at once, as Docker does.
+  return ["rm", "--force", ...(engine === "podman" ? ["--time", "0"] : []), name];
 }
 
 export async function runEngine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
@@ -175,20 +176,20 @@ export async function assertDockerIdentityMapped(executable: string, env: Record
 const ABSENT = /no such (container|object)|no container with (name or )?id/i;
 
 /** Removes the container by name and confirms it: an already removed container is fine, a failed or hung removal throws. */
-export async function removeContainer(executable: string, name: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
+export async function removeContainer(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
   let last = "";
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await Bun.sleep(100);
-    const removed = await runEngine(executable, removeContainerArgv(name), env, timeoutMs);
+    const removed = await runEngine(executable, removeContainerArgv(engine, name), env, timeoutMs);
     if (removed.code === 0 || (removed.code !== null && ABSENT.test(removed.stderr))) return;
     last = removed.timedOut ? `no answer within ${timeoutMs}ms` : removed.stderr.trim() || `exit ${removed.code}`;
   }
   throw new Error(`container ${name} could not be removed: ${last}`);
 }
 
-/** Removes every container of an owner, running or not: what a process that died left behind. */
+/** Removes every Podman container of an owner, running or not: what a process that died left behind. */
 export async function removeOwnedContainers(executable: string, owner: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
   const listed = await runEngine(executable, ["ps", "--all", "--filter", `label=${OWNER_LABEL}=${owner}`, "--format", "{{.Names}}"], env, timeoutMs);
   if (listed.code !== 0) throw new Error(`the containers of an earlier process could not be listed${listed.timedOut ? ` within ${timeoutMs}ms` : ""}: ${listed.stderr.trim() || `exit ${listed.code}`}`);
-  for (const name of listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean)) await removeContainer(executable, name, env, timeoutMs);
+  for (const name of listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean)) await removeContainer("podman", executable, name, env, timeoutMs);
 }

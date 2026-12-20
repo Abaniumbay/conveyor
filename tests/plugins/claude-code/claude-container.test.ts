@@ -179,7 +179,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(config.mcpServers.conveyor!.command).toBe(resolveFilesystemPath(w.mcp));
     expect(mountsOf(argv!).some((mount) => mount.source === resolveFilesystemPath(w.mcp) && mount.readOnly)).toBe(true);
     // The holder is removed when the run ends.
-    expect((await w.fake.calls()).some((call) => / rm --force conveyor-net-/.test(call))).toBe(true);
+    expect((await w.fake.calls()).some((call) => / rm --force (--time 0 )?conveyor-net-/.test(call))).toBe(true);
     expect(w.fake.containers()).toEqual([]);
   });
 
@@ -283,7 +283,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(error).toBeInstanceOf(ContainerSetupError);
     expect(error!.message).toContain("holder container");
     expect(await failing.fake.runs()).toHaveLength(0);
-    expect((await failing.fake.calls()).some((call) => / rm --force conveyor-net-/.test(call))).toBe(true);
+    expect((await failing.fake.calls()).some((call) => / rm --force (--time 0 )?conveyor-net-/.test(call))).toBe(true);
     expect(existsSync(path.join(failing.dirs["state/artifacts/run"]!, "net", "relay.sock"))).toBe(false);
     const slow = await world({ container: { readyTimeoutMs: 100 } });
     await slow.fake.flag("slow-network");
@@ -332,7 +332,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     controller.abort();
     const error = (await running) as ClaudeCodeRunnerError;
     expect(error.kind).toBe("interrupted");
-    expect((await w.fake.calls()).some((call) => / rm --force conveyor-agent-/.test(call))).toBe(true);
+    expect((await w.fake.calls()).some((call) => / rm --force (--time 0 )?conveyor-agent-/.test(call))).toBe(true);
     expect(w.fake.containers()).toEqual([]);
 
     const stuck = await world();
@@ -370,7 +370,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     // A client that exits by itself leaves a container the engine already removed: "No such container" is not an error.
     const finished = await world();
     expect((await finished.run()).stageResult.summary).toBe("in a container");
-    expect((await finished.fake.calls()).some((call) => / rm --force conveyor-agent-/.test(call))).toBe(true);
+    expect((await finished.fake.calls()).some((call) => / rm --force (--time 0 )?conveyor-agent-/.test(call))).toBe(true);
   });
 
   test("AC-3.2: a linked worktree keeps its narrow Git access at the host paths the `.git` file names: writable for a writer, read-only for a reader", async () => {

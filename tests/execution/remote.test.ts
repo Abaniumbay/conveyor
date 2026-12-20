@@ -42,11 +42,13 @@ interface Options {
   connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs">>;
   noWorkspace?: boolean;
   noWorker?: boolean;
+  /** Makes the worker's folder as deep as a long home would. */
+  deepWorker?: boolean;
 }
 
 /** An item's worktree, the service's side of a script step, and a worker over a connection that can be cut. */
 async function world(options: Options = {}) {
-  const base = await shortTemporaryDirectory("cv-rem-", { visibleInSandbox: true, socketPath: "worker/runs/00000000000000000000000000000000/net/service-65535.sock" });
+  const base = await shortTemporaryDirectory("cv-rem-", { visibleInSandbox: true, socketPath: "worker/runs/000000000000/net/service-65535.sock" });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const podman = await fakePodman(path.join(base, "podman"));
   const [repository, workspace, scripts, seen] = ["repo", "ws", "scripts", "seen"].map((name) => path.join(base, name)) as [string, string, string, string];
@@ -69,7 +71,8 @@ async function world(options: Options = {}) {
   });
   const connection = await workerWorld(cleanups, options.connection);
   config.workers = { listen: "127.0.0.1:0", url: connection.url, heartbeatMs: 25, leaseMs: 60_000 };
-  const work = path.join(base, "worker");
+  const deep = 95 - path.join(base, "worker//runs/000000000000/net/data.sock").length;
+  const work = path.join(base, "worker", options.deepWorker ? "d".repeat(deep) : "");
   /** A worker process, as `conveyor worker` sets it up. */
   const startWorker = async (identity: Awaited<ReturnType<typeof joinCoordinator>>) => {
     const repositories = await WorkerRepositories.open(work);
@@ -168,7 +171,7 @@ describe("the same step here and on a worker", () => {
       return { network: argv![argv!.indexOf("--network") + 1], holders: holders.length, proxy: (await readFile(path.join(w.workspace, "proxy.txt"), "utf8")).trim() };
     };
     expect(await networkOf({})).toEqual({ network: "none", holders: 0, proxy: "none" });
-    expect(await networkOf({ agentEgress: { httpsHosts: ["registry.example.com"] } })).toEqual({ network: expect.stringMatching(/^container:conveyor-net-/), holders: 1, proxy: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/) });
+    expect(await networkOf({ deepWorker: true, agentEgress: { httpsHosts: ["registry.example.com"] } })).toEqual({ network: expect.stringMatching(/^container:conveyor-net-/), holders: 1, proxy: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/) });
   });
 
   test("a step that is not placed on a worker never reaches one", async () => {

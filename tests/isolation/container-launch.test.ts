@@ -121,6 +121,7 @@ describe("renderContainerArgv", () => {
   });
 
   test("removal names the container", () => {
-    expect(removeContainerArgv("c1")).toEqual(["rm", "--force", "c1"]);
+    expect(removeContainerArgv("docker", "c1")).toEqual(["rm", "--force", "c1"]);
+    expect(removeContainerArgv("podman", "c1")).toEqual(["rm", "--force", "--time", "0", "c1"]);
   });
 });

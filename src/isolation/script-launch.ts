@@ -198,7 +198,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
       close: async () => {
         try {
           // Stopping the engine client does not always stop its container: remove it by name and confirm it.
-          await removeContainer(executable, name, env, graceMs);
+          await removeContainer(runtime.engine, executable, name, env, graceMs);
         } finally {
           try {
             await runNetwork.close();

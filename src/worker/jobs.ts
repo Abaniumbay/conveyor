@@ -2,6 +2,7 @@
 // launch as on the coordinator's host. Whatever ends a job (the coordinator, the lease, the worker's own stop), its
 // container, network and folders are gone before its lease is released.
 
+import { createHash } from "node:crypto";
 import { mkdir, open, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
@@ -265,7 +266,8 @@ export class WorkerJobs {
     log.info("A job ended", { job: id });
   }
 
+  /** A short name: the run network puts sockets in it, and their paths are limited to about a hundred bytes. */
   #folder(id: string): string {
-    return path.join(this.#options.root, id);
+    return path.join(this.#options.root, createHash("sha256").update(id).digest("hex").slice(0, 12));
   }
 }
