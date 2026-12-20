@@ -109,7 +109,9 @@ const RETRY_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
 export class WorkerClient {
   readonly #options: WorkerClientOptions;
   readonly #held = new Map<string, Held>();
-  #current: { session: Session; multiplexer: Multiplexer } | null = null;
+  #current: { session: Session; multiplexer: Multiplexer; welcomed: boolean } | null = null;
+  /** Those who wait for a connection. */
+  readonly #waiting = new Set<() => void>();
   #leaseMs = 0;
   /** Leases stopped before their job arrived: the coordinator counts them as ended, so a job that still comes is refused. */
   readonly #ended = new Set<string>();
@@ -130,6 +132,22 @@ export class WorkerClient {
   /** The job ended by itself. */
   release(leaseId: string): void {
     if (this.#held.delete(leaseId)) this.#current?.session.send({ type: "released", leaseId });
+  }
+
+  /** Opens a stream to the coordinator, waiting for a lost connection to return; rejects when `signal` aborts. */
+  async open(label: string, signal: AbortSignal): Promise<MultiplexedStream> {
+    for (;;) {
+      signal.throwIfAborted();
+      const connection = this.#current;
+      if (connection?.welcomed) return connection.multiplexer.open(label);
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const wake = () => resolve();
+      this.#waiting.add(wake);
+      signal.addEventListener("abort", wake, { once: true });
+      await promise;
+      this.#waiting.delete(wake);
+      signal.removeEventListener("abort", wake);
+    }
   }
 
   leases(): string[] {
@@ -200,6 +218,8 @@ export class WorkerClient {
           };
           limitSilence();
           heartbeat = setInterval(beat, message.heartbeatMs);
+          if (this.#current) this.#current.welcomed = true;
+          for (const wake of [...this.#waiting]) wake();
           this.#options.onConnected?.();
         } else if (message.type === "renewed") {
           const at = sent.get(message.sequence);
@@ -222,7 +242,7 @@ export class WorkerClient {
       transport: { send: (frame) => session.socket.send(frame), buffered: () => session.socket.bufferedAmount },
       onStream: (stream) => (this.#options.onStream ? this.#options.onStream(stream) : stream.reset()),
     });
-    this.#current = { session, multiplexer };
+    this.#current = { session, multiplexer, welcomed: false };
     try {
       sent.set(-1, clocks());
       session.send({

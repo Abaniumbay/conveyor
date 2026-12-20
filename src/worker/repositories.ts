@@ -6,7 +6,7 @@ import { lstat, mkdir, readdir, rm, stat, utimes } from "node:fs/promises";
 import path from "node:path";
 
 import { restoreDirectoryAccess } from "../core/directory-access";
-import { CodeTransferError, createJobRepository, packResult, transferGit, TRANSFER_ID, type ReturnedCode, type SentCode } from "../workspace/transfer";
+import { CodeTransferError, createJobRepository, packResult, transferGit, TRANSFER_ID, type OriginRefs, type ReturnedCode, type SentCode } from "../workspace/transfer";
 
 /** How many commits a worker names when it says what it has; the newest are the likely bases of the next job. */
 const MAX_HAVE = 100;
@@ -52,6 +52,10 @@ export class WorkerRepositories {
     return (await git(["for-each-ref", "--sort=-creatordate", `--count=${MAX_HAVE}`, "--format=%(objectname)", "refs/conveyor/kept"])).split("\n").filter(Boolean);
   }
 
+  haveFor(id: string): Promise<string[]> {
+    return this.have(this.#job(id).repository);
+  }
+
   /** Makes a job's folder from the cache and the bundle that completes it; returns the folder. */
   async start(id: string, repository: string, code: SentCode, bundle: string | null): Promise<string> {
     if (!TRANSFER_ID.test(id) || this.#active.has(id)) throw new CodeTransferError(`job ${id} cannot start here`);
@@ -66,7 +70,7 @@ export class WorkerRepositories {
         await git(["init", "--quiet", "--bare", "--template="]);
         if (bundle) await git(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundle, `+refs/conveyor/transfer/${id}/*:refs/conveyor/transfer/${id}/*`]);
         // Kept for the next job; the snapshot is only this job's.
-        for (const commit of [code.head, code.base.commit]) await git(["update-ref", `refs/conveyor/kept/${commit}`, commit]);
+        for (const commit of [code.head, code.base.commit, code.published]) if (commit) await git(["update-ref", `refs/conveyor/kept/${commit}`, commit]);
         await utimes(cache, new Date(), new Date());
       });
       await mkdir(job.directory);
@@ -80,18 +84,36 @@ export class WorkerRepositories {
 
   /** The working folder of a job whose code arrived. */
   workspace(id: string): string {
-    const job = this.#active.get(id);
-    if (!job) throw new CodeTransferError(`the code of job ${id} is not here`);
-    return path.join(job.directory, "workspace");
+    return path.join(this.#job(id).directory, "workspace");
   }
 
-  /** Packs the commits and the uncommitted files a job left behind. */
-  async pack(id: string, scratch: string): Promise<{ code: ReturnedCode; bundle: string | null }> {
+  #job(id: string): Job {
     const job = this.#active.get(id);
-    if (!job) throw new CodeTransferError(`job ${id} is not here`);
+    if (!job) throw new CodeTransferError(`the code of job ${id} is not here`);
+    return job;
+  }
+
+  /** Adds commits of origin for a job that already runs; its own repository sees them, since it borrows the cache's objects. */
+  async addOrigin(id: string, origin: OriginRefs, bundle: string | null): Promise<void> {
+    const job = this.#job(id);
+    await this.#exclusive(job.repository, async () => {
+      const git = await transferGit(this.#cache(job.repository));
+      if (bundle) await git(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundle, `+refs/conveyor/transfer/${id}/*:refs/conveyor/transfer/${id}/*`]);
+      for (const commit of [origin.base.commit, origin.published]) if (commit) await git(["update-ref", `refs/conveyor/kept/${commit}`, commit]);
+    });
+  }
+
+  /** The commits a job's repository borrows; they must stay readable where the job runs. */
+  objects(id: string): string {
+    return path.join(this.#cache(this.#job(id).repository), "objects");
+  }
+
+  /** Packs the commits a job made, without those of `have`, and with `files` also what it left uncommitted. */
+  async pack(id: string, { have, files, scratch }: { have: readonly string[]; files: boolean; scratch: string }): Promise<{ code: ReturnedCode; bundle: string | null }> {
+    const job = this.#job(id);
     return this.#exclusive(job.repository, () => packResult({
       id, workspace: path.join(job.directory, "workspace"), gitDir: this.#cache(job.repository), branch: job.code.branch,
-      sent: { head: job.code.head, base: job.code.base.commit }, scratch,
+      have: [job.code.head, job.code.base.commit, ...have], files, scratch,
     }));
   }
 

@@ -8,6 +8,7 @@ import { NoWorkerError } from "../execution/types";
 import { log } from "../log/logger";
 import { hashEnrollmentToken, newNonce, verifyProof } from "./identity";
 import { ConnectionLostError, Multiplexer, type MultiplexedStream } from "./multiplexer";
+import { RunRoutes, type Route } from "./run-routes";
 import { MISSED_HEARTBEATS, parseControl, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema, type CoordinatorMessage, type WorkerMessage } from "./protocol";
 import { selectWorkers, slotsOf, type Candidate, type MachineSettings, type WorkerNeeds } from "./selection";
 
@@ -29,8 +30,6 @@ export interface WorkerCoordinatorOptions {
   /** What each worker accepts, by name; one that is not named accepts nothing. */
   machines: Readonly<Record<string, MachineSettings>>;
   visibility: (repositoryId: string) => WorkerNeeds["repository"]["visibility"];
-  /** A stream a worker opened. */
-  onStream?: (workerId: string, stream: MultiplexedStream) => void;
 }
 
 interface Connection {
@@ -59,6 +58,8 @@ export interface WorkerJob {
   open(label: string): Promise<MultiplexedStream>;
   /** How it ended: the worker said so, or it was silent for the whole lease. */
   readonly ended: Promise<"released" | "lost">;
+  /** Lets the job reach these endpoints of its run from its worker; they close with the job at the latest. */
+  routes(sockets: Partial<Record<Route, string>>): () => void;
   /** Tells the worker to end it, at once or when it connects again. */
   stop(): void;
 }
@@ -77,6 +78,7 @@ export class WorkerCoordinator {
   readonly #connected = new Map<string, Socket>();
   /** The jobs this process gave out, by lease. */
   readonly #running = new Map<string, Running>();
+  readonly #routes = new RunRoutes();
   /** When each worker was last heard, on a clock that never jumps. One that was not heard yet counts from the start of the service. */
   readonly #heard = new Map<string, number>();
   readonly #started = performance.now();
@@ -165,6 +167,12 @@ export class WorkerCoordinator {
       limits,
       ended: running.ended.promise,
       connected: () => this.#connected.has(lease.workerId),
+      routes: (sockets) => {
+        if (running.over) throw new Error(`worker ${worker} no longer runs the job`);
+        const close = this.#routes.open(lease.jobId, lease.workerId, sockets);
+        void running.ended.promise.then(close);
+        return close;
+      },
       open: async (label) => {
         for (;;) {
           if (running.over) throw new Error(`worker ${worker} no longer runs the job`);
@@ -224,7 +232,7 @@ export class WorkerCoordinator {
       transport: { send: (frame) => { socket.send(frame); }, buffered: () => socket.getBufferedAmount() },
       onStream: (stream) => {
         const worker = socket.data.worker;
-        if (worker && this.#options.onStream) this.#options.onStream(worker.id, stream);
+        if (worker) void this.#routes.serve(worker.id, stream);
         else stream.reset();
       },
     });
