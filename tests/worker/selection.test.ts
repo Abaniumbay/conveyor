@@ -5,7 +5,7 @@ import { selectWorkers, type Candidate, type MachineSettings, type WorkerNeeds }
 const GIB = 1024 ** 3;
 const machine = (settings: Partial<MachineSettings> = {}): MachineSettings => ({ repositories: ["app"], publicRepositories: false, labels: [], ...settings });
 const candidate = (id: string, settings: Partial<Omit<Candidate, "facts">> & { facts?: Partial<Candidate["facts"]> } = {}): Candidate => ({
-  id, machine: machine(), jobs: 0, knowsRepository: false, lacks: () => undefined, ...settings,
+  id, machine: machine(), jobs: 0, draining: false, knowsRepository: false, lacks: () => undefined, ...settings,
   facts: { protocol: 1, version: "1.0.0", architecture: "arm64", slots: 2, engine: { name: "podman", version: "5.0.0" }, harnesses: {}, memory: 4 * GIB, cpus: 4, ...settings.facts },
 });
 const needs = (settings: Partial<WorkerNeeds> = {}): WorkerNeeds => ({ repository: { id: "app", visibility: "private" }, labels: [], ...settings });
@@ -85,6 +85,10 @@ describe("which of them", () => {
     expect(chosen([candidate("a", { jobs: 2 }), candidate("b", { jobs: 1 })])).toEqual(["b"]);
     expect(chosen([candidate("a", { jobs: 1, machine: machine({ slots: 1 }) })])).toBe("every worker that fits is busy");
     expect(chosen([candidate("a", { jobs: 2, machine: machine({ slots: 8 }) })])).toBe("every worker that fits is busy");
+  });
+  test("not one that drains, also when it has the code", () => {
+    expect(chosen([candidate("a", { draining: true, knowsRepository: true }), candidate("b")])).toEqual(["b"]);
+    expect(chosen([candidate("a", { draining: true })])).toBe("every worker that fits is draining");
   });
   test("one that has the repository's code comes first, then the one with the most room", () => {
     expect(chosen([candidate("a", { jobs: 1 }), candidate("b"), candidate("c", { jobs: 1, knowsRepository: true })])).toEqual(["c", "b", "a"]);

@@ -1538,6 +1538,26 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       }
     }
 
+    const workerDrainPath = /^\/workers\/([a-z0-9-]{1,63})\/(drain|resume)$/.exec(path);
+    if (workerDrainPath) {
+      const methodError = requireMethod(request, "POST");
+      if (methodError) return methodError;
+      const currentSession = session(request);
+      if (!currentSession) return json({ error: "unauthorized" }, 401);
+      if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
+      const form = await readForm(request, maxBodyBytes);
+      if (form instanceof Response) return form;
+      if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+      const action = workerDrainPath[2] as "drain" | "resume";
+      try {
+        const { correlationId } = await dependencies.dispatch(`worker.${action}`, { name: workerDrainPath[1]! }, actorOf(currentSession));
+        if (wantsJson(request)) return json({ ok: true, correlationId });
+        return redirect("/board");
+      } catch (error) {
+        return commandError(error) ?? text(`Unable to ${action} the worker`, 409);
+      }
+    }
+
     if (path === "/backlog/reorder") {
       const methodError = requireMethod(request, "POST");
       if (methodError) return methodError;

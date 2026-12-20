@@ -247,7 +247,7 @@ describe("account and admin views", () => {
 
 test("names the steps of one item that run on workers now", () => {
   const job = { stageId: "verify", stepId: "check", since: "2026-10-20T00:00:00Z" };
-  const worker = { presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true };
+  const worker = { presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false };
   const live = model([item(1)]);
   expect(runningWorkerJobs(live, item(1))).toEqual([]);
   live.system = { ...live.system, workers: [

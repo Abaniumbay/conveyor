@@ -1100,7 +1100,7 @@ export class ConveyorService {
     for (const type of ["itemSource.itemChanged", "itemSource.relationsChanged", "code.changeUpdated", "ci.runUpdated"] as const) {
       this.events.subscribe(type, "source observation", (event) => this.#sync.reactToObservation(event));
     }
-    for (const type of ["ci.runUpdated", "code.changeUpdated", "item.updated", "item.stageChanged", "worker.leaseEnded", "worker.presenceChanged"] as const) {
+    for (const type of ["ci.runUpdated", "code.changeUpdated", "item.updated", "item.stageChanged", "worker.leaseEnded", "worker.presenceChanged", "worker.drainChanged"] as const) {
       this.events.subscribe(type, "wake waiting tasks", (event) => this.#waitDispatcher.handle(event));
     }
     // The waits that are pending decide which repositories are listened to.

@@ -2876,7 +2876,9 @@ describe("ConveyorService dashboard", () => {
     expect(listed.find(({ name }) => name === "pi")).toMatchObject({
       accepts: true, slots: 2, architecture: "arm64", jobs: [{ id: lease.id, repository: "repo", issueNumber: 31, stageId: "verify", stepId: "check", since: lease.grantedAt }],
     });
-    expect(listed.find(({ name }) => name === "idle")).toMatchObject({ accepts: false, slots: null, jobs: [] });
+    expect(listed.find(({ name }) => name === "idle")).toMatchObject({ accepts: false, slots: null, jobs: [], drained: false });
+    workers.setDrained(pi.id, true);
+    expect(dashboardViews(service).dashboard("csrf").workers!.find(({ name }) => name === "pi")).toMatchObject({ presence: "connected", drained: true });
     store.close();
   });
 

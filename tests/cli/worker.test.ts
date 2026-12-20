@@ -58,7 +58,7 @@ async function world(options: { endpoint?: boolean } = {}) {
     await writeFile(tokenFile, `${enrollment.token}\n`);
     return enrollment;
   };
-  return { home, machine, store, url, tokenFile, enroll };
+  return { home, machine, store, workers, url, tokenFile, enroll };
 }
 
 describe("conveyor worker", () => {
@@ -111,6 +111,27 @@ describe("conveyor worker", () => {
     w.store.workers().grantLease(id, "job", { repositoryId: "app", itemId: "app:7", stageId: "verify", stepId: "check" });
     expect((await cli(w.home, "worker", "list")).out).toMatch(/1\/1 jobs.*\n {2}app:7 verify\.check since /);
     expect((await podman.calls()).filter(([command]) => command === "info")).toHaveLength(1);
+    await cli(w.home, "worker", "revoke", "pi");
+    await running;
+  });
+
+  test("a drained worker takes no job until it is resumed, also once its jobs ended", async () => {
+    const w = await world();
+    await w.enroll("pi");
+    await cli(w.machine, "worker", "join", w.url, "--token-file", w.tokenFile);
+    const running = cli(w.machine, "worker");
+    while (w.store.workers().list()[0]!.presence !== "connected") await Bun.sleep(5);
+    const { id } = w.store.workers().list()[0]!;
+    const lease = w.workers!.grant(id, "job-1")!;
+    expect(await cli(w.home, "worker", "drain", "pi")).toMatchObject({ code: EXIT.ok, out: "Worker pi takes no new jobs. It still runs 1; conveyor worker list shows when they ended." });
+    expect((await cli(w.home, "worker", "list")).out).toContain(", drained since ");
+    w.store.workers().endLease(id, lease.id, "released");
+    expect(w.workers!.accepts(id)).toBe(false);
+    expect(w.workers!.grant(id, "job-2")).toBeNull();
+    expect(JSON.parse((await cli(w.home, "worker", "drain", "pi", "--json")).out)).toEqual({ name: "pi", drained: true, jobs: 0 });
+    expect(await cli(w.home, "worker", "resume", "pi")).toMatchObject({ code: EXIT.ok, out: "Worker pi takes jobs again." });
+    expect(w.workers!.accepts(id)).toBe(true);
+    expect(await cli(w.home, "worker", "drain", "other")).toMatchObject({ code: EXIT.failure, err: expect.stringContaining("no worker is named other") });
     await cli(w.home, "worker", "revoke", "pi");
     await running;
   });

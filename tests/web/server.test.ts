@@ -1438,6 +1438,8 @@ describe("dashboard commands", () => {
       syncRepository: () => ({ issues: 3, failed: false }),
       pauseRepository: () => ({ pausedAt: "2026-10-18T12:00:00.000Z" }),
       resumeRepository: () => ({ resumedAt: "2026-10-18T12:00:00.000Z" }),
+      drainWorker: () => ({ jobs: 0 }),
+      resumeWorker: () => {},
     });
     const { cookie } = await login(handler);
     const csrf = auth.getSession(cookie)!.csrfToken;
@@ -1457,6 +1459,8 @@ describe("dashboard commands", () => {
       ["repository.sync", () => form("/repositories/app/sync", {})],
       ["repository.pause", () => form("/repositories/app/pause", { reason: "CI budget" })],
       ["repository.resume", () => form("/repositories/app/resume", {})],
+      ["worker.drain", () => form("/workers/pi/drain", {})],
+      ["worker.resume", () => form("/workers/pi/resume", {})],
       ["item.postMessage", () => form(`/api/issues/${ISSUE}/conversation`, { message: "Please continue" })],
       ["item.retry", () => form(`/api/issues/${ISSUE}/retry`, { note: "" })],
       ["item.pause", () => form(`/api/issues/${ISSUE}/pause`, {})],
@@ -1564,6 +1568,25 @@ describe("repository pause", () => {
       method: "POST", headers: { cookie: readerSession.cookie.split(";", 1)[0]!, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: readerSession.csrfToken }),
     }))).status).toBe(403);
     expect(paused).toEqual([]);
+  });
+});
+
+describe("worker drain", () => {
+  test("rejects unsigned, forged and non-superuser requests and another method", async () => {
+    const drained: string[] = [];
+    const { handler, auth } = setup({ drainWorker: (name: string) => { drained.push(name); return { jobs: 0 }; } });
+    const send = (headers: Record<string, string>, fields: Record<string, string> = {}) => handler(new Request("http://localhost/workers/pi/drain", {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(fields),
+    }));
+    expect((await send({})).status).toBe(401);
+    const { cookie } = await login(handler);
+    expect((await send({ cookie })).status).toBe(403);
+    const reader = auth.createSession({ id: "reader-id", username: "reader", role: "user" as const, avatar: "🦊", sessionVersion: 1 })!;
+    expect((await send({ cookie: reader.cookie.split(";", 1)[0]! }, { csrf: reader.csrfToken })).status).toBe(403);
+    expect((await handler(new Request("http://localhost/workers/pi/drain", { headers: { cookie } }))).status).toBe(405);
+    expect(drained).toEqual([]);
+    expect((await send({ cookie }, { csrf: auth.getSession(cookie)!.csrfToken })).headers.get("location")).toBe("/board");
+    expect(drained).toEqual(["pi"]);
   });
 });
 

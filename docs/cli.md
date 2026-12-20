@@ -380,6 +380,16 @@ Runs on the coordinator. Only a hash of the token is stored: copy it now.
 
 List the machines that joined as workers.
 
+### `conveyor worker drain <name>`
+
+Let a worker finish its jobs and take no new ones, for example before maintenance.
+
+Runs on the coordinator. It lasts until conveyor worker resume, also across restarts.
+
+### `conveyor worker resume <name>`
+
+Let a drained worker take jobs again.
+
 ### `conveyor worker revoke <name>`
 
 Revoke a worker: its connection ends at once and it can never connect again.

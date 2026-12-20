@@ -124,7 +124,7 @@ export class WorkerCoordinator {
   /** Whether the worker can be given a job now. */
   accepts(workerId: string): boolean {
     const worker = this.#connected.has(workerId) ? this.#options.workers.get(workerId) : null;
-    if (worker?.presence !== "connected" || !worker.facts) return false;
+    if (worker?.presence !== "connected" || worker.drainedAt || !worker.facts) return false;
     return this.#options.workers.activeLeases(workerId).length < slotsOf({ facts: worker.facts, machine: this.#machine(worker.name) });
   }
 
@@ -151,10 +151,10 @@ export class WorkerCoordinator {
     const holder = workers.activeLeases().find((lease) => lease.jobId === id);
     if (holder) throw new NoWorkerError(`an earlier attempt has not ended yet on worker ${workers.get(holder.workerId)?.name ?? holder.workerId}`, true);
     const names = new Map<string, string>();
-    const candidates = workers.list().flatMap(({ id: workerId, name, presence, facts }): Candidate[] => {
-      if (!facts || presence !== "connected" || !this.#connected.has(workerId)) return [];
+    const candidates = workers.list().flatMap(({ id: workerId, name, presence, drainedAt, facts }): Candidate[] => {
+      if (!facts || !this.#connected.has(workerId)) return [];
       names.set(workerId, name);
-      return [{ id: workerId, facts, machine: this.#machine(name), jobs: workers.activeLeases(workerId).length, knowsRepository: workers.hasRun(workerId, repositoryId), lacks: (image) => this.#lacks.get(workerId)?.get(image) }];
+      return [{ id: workerId, facts, machine: this.#machine(name), jobs: workers.activeLeases(workerId).length, draining: presence === "draining" || drainedAt !== null, knowsRepository: workers.hasRun(workerId, repositoryId), lacks: (image) => this.#lacks.get(workerId)?.get(image) }];
     });
     const selection = selectWorkers(candidates, { ...needs, repository: { id: repositoryId, visibility: visibility(repositoryId) } });
     if ("reason" in selection) throw new NoWorkerError(selection.reason);

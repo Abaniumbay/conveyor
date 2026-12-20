@@ -1255,4 +1255,11 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX worker_leases_item ON worker_leases(item_id, granted_at);
     `,
   },
+  {
+    version: 55,
+    sql: `
+      -- Since when an operator lets a worker take no new jobs; it outlives restarts of both sides.
+      ALTER TABLE workers ADD COLUMN drained_at TEXT;
+    `,
+  },
 ];

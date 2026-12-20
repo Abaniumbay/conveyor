@@ -17,6 +17,8 @@ export interface WorkerRecord {
   revokedAt: string | null;
   presence: WorkerPresence;
   presenceAt: string;
+  /** Since when an operator lets it take no new jobs; null when it may. */
+  drainedAt: string | null;
   /** What it said at its last handshake; null before the first. */
   facts: WorkerFacts | null;
 }
@@ -51,7 +53,7 @@ export interface WorkerLease {
 
 interface WorkerRow {
   id: string; name: string; public_key: string; joined_at: string; revoked_at: string | null;
-  presence: WorkerPresence; presence_at: string; facts_json: string | null;
+  presence: WorkerPresence; presence_at: string; drained_at: string | null; facts_json: string | null;
 }
 interface LeaseRow {
   id: string; worker_id: string; job_id: string; granted_at: string;
@@ -60,7 +62,7 @@ interface LeaseRow {
 
 const workerOf = (row: WorkerRow): WorkerRecord => ({
   id: row.id, name: row.name, publicKey: row.public_key, joinedAt: row.joined_at, revokedAt: row.revoked_at,
-  presence: row.presence, presenceAt: row.presence_at, facts: row.facts_json ? workerFactsSchema.parse(JSON.parse(row.facts_json)) : null,
+  presence: row.presence, presenceAt: row.presence_at, drainedAt: row.drained_at, facts: row.facts_json ? workerFactsSchema.parse(JSON.parse(row.facts_json)) : null,
 });
 const leaseOf = (row: LeaseRow): WorkerLease => ({
   id: row.id, workerId: row.worker_id, jobId: row.job_id, grantedAt: row.granted_at,
@@ -118,6 +120,18 @@ export class Workers {
     return this.#db.transaction(() => {
       if (this.#db.query("UPDATE workers SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(now(), id).changes === 0) return false;
       eventLog(this.#db).append("worker.revoked", { workerId: id });
+      return true;
+    })();
+  }
+
+  /** Lets a worker finish its jobs and take no new ones, or take them again; false when nothing changed. */
+  setDrained(id: string, drained: boolean): boolean {
+    return this.#db.transaction(() => {
+      const changed = drained
+        ? this.#db.query("UPDATE workers SET drained_at = ? WHERE id = ? AND revoked_at IS NULL AND drained_at IS NULL").run(now(), id)
+        : this.#db.query("UPDATE workers SET drained_at = NULL WHERE id = ? AND revoked_at IS NULL AND drained_at IS NOT NULL").run(id);
+      if (changed.changes === 0) return false;
+      eventLog(this.#db).append("worker.drainChanged", { workerId: id, drained });
       return true;
     })();
   }
