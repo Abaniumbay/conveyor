@@ -10,7 +10,8 @@ import path from "node:path";
 
 import type { ConveyorConfig } from "../config/load";
 import type { ImageSettings } from "../config/image-settings";
-import { resolveStepAccess, resolveStepImage } from "../config/run-access";
+import { remoteObstacles, resolvePlacement, resolveStepAccess, resolveStepImage } from "../config/run-access";
+import type { Placement } from "../config/placement";
 import { scriptRunVariables } from "../config/run-environment";
 import { resolveFilesystemPath } from "../core/paths";
 import { agentEgressFor } from "../isolation/agent-egress";
@@ -19,7 +20,7 @@ import { assertServiceUser } from "../isolation/container-launch";
 import { packageCacheMount } from "../isolation/package-cache";
 import { PROXY_VARIABLES } from "../isolation/sandbox";
 import { scriptFilesystemPlan, type ScriptFilesystemOptions } from "../isolation/script-filesystem";
-import { removeScriptDirectories, startScriptConfinement, type ConfinedScript, type ScriptConfinement, type ScriptDirectories } from "../isolation/script-launch";
+import { removeScriptDirectories, startScriptConfinement, type ConfinedScript, type ScriptConfinement, type ScriptDirectories, type RemotePlacement } from "../isolation/script-launch";
 import { findBubblewrap } from "../isolation/script-network";
 import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
 import { overlaps, protectedServiceLocations } from "../isolation/toolchain-paths";
@@ -37,14 +38,16 @@ export interface SandboxedScriptOptions {
   /** The argv prefix the script path is appended to; `[]` executes the script itself. */
   interpreter: readonly string[] | undefined;
   readableFiles: readonly string[] | undefined;
-  step: { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; environment?: Readonly<Record<string, string | null>> | undefined; writableRoots?: readonly string[] | undefined; toolchainPaths?: readonly string[] | undefined; httpsHosts?: readonly string[] | undefined } | undefined;
+  step: { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; environment?: Readonly<Record<string, string | null>> | undefined; writableRoots?: readonly string[] | undefined; toolchainPaths?: readonly string[] | undefined; httpsHosts?: readonly string[] | undefined; placement?: Placement | undefined } | undefined;
+  /** The item, and the branch of its worktree; a step placed on a worker needs both. */
+  item?: { id: string; stepId: string; branch: string | null; baseBranch: string } | undefined;
   /** The script's configured environment; `HOME` and `TMPDIR` are replaced by private directories. */
   env: Record<string, string>;
   /** The run's interrupt signal: a container is never started for a run interrupted while its image was prepared. */
   signal?: AbortSignal | undefined;
 }
 
-type SetupOptions = Omit<SandboxedScriptOptions, "instanceKey" | "env" | "step"> & {
+type SetupOptions = Omit<SandboxedScriptOptions, "instanceKey" | "env" | "step" | "item"> & {
   step: (NonNullable<SandboxedScriptOptions["step"]> & { environment?: Readonly<Record<string, string | null>> | undefined }) | undefined;
 };
 
@@ -163,6 +166,18 @@ export function checkSandboxedScriptSetup(options: SetupOptions & { skipWorkingF
   }
 }
 
+/** Where a worker gets the step's code, or nothing for a step that runs on this host. Throws when the step is placed on a worker and cannot run there. */
+function remotePlacement(options: SandboxedScriptOptions): RemotePlacement | undefined {
+  const { config, repositoryId, stageId, item } = options;
+  const step = { settings: options.step };
+  if (resolvePlacement(config, { repositoryId, stageId }, step) !== "remote") return undefined;
+  const obstacles = remoteObstacles(config, { repositoryId, stageId }, step);
+  if (!item?.branch) obstacles.push("the item has no worktree, and the repository folder never leaves this host");
+  if (obstacles.length > 0 || !item?.branch) throw new Error(`the step cannot run on a worker: ${obstacles.join("; ")}`);
+  const job = createHash("sha256").update([repositoryId, item.id, stageId, item.stepId].join("\0")).digest("hex").slice(0, 32);
+  return { job, repositoryId, branch: item.branch, baseBranch: item.baseBranch };
+}
+
 /**
  * The job of a confined step. Throws when the configuration does not allow it: a grant that exposes the
  * service's own state, an image without a container runtime. A refused step leaves no private directory, not even
@@ -176,6 +191,7 @@ export async function confinedScriptJob(options: SandboxedScriptOptions): Promis
   const directories: ScriptDirectories = {
     directory, network: path.join(config.settings.artifacts, `script-net-${key}`), home: path.join(directory, "home"), scratch: path.join(directory, "scratch"),
   };
+  const remote = remotePlacement(options);
   await removeScriptDirectories(directories);
   await mkdir(config.settings.artifacts, { recursive: true });
   if (!image) {
@@ -185,7 +201,8 @@ export async function confinedScriptJob(options: SandboxedScriptOptions): Promis
       filesystem: sandboxFilesystem(options, setup, directories), runsScriptItself: setup.interpreter.length === 0,
     };
   }
-  const runtime = config.settings.containerRuntime;
+  // Workers have their own engine.
+  const runtime = remote ? { engine: "podman" as const } : config.settings.containerRuntime;
   if (!runtime) throw new Error("settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings");
   const user = { uid: process.getuid!(), gid: process.getgid!() };
   assertServiceUser(user);
@@ -195,9 +212,11 @@ export async function confinedScriptJob(options: SandboxedScriptOptions): Promis
   const explicit = scriptRunVariables(config, { repositoryId: options.repositoryId, itemId: "container", stageId: options.stageId, step: options.step?.environment }, {});
   // Where the run network is managed it alone supplies the proxy variables (`planEnv` leaves the configured ones out).
   const { PATH: _hostPath, HOME: _home, TMPDIR: _tmp, ...configured } = setup.planEnv;
+  const container = containerSetup(options, setup);
+  if (remote && container.hidden.length > 0) throw new Error(`the step cannot run on a worker: its working folder holds protected files (${container.hidden.join(", ")})`);
   return {
-    confinement: "container", folder: setup.folder, directories, egress: setup.egress,
-    ...containerSetup(options, setup),
+    confinement: "container", folder: setup.folder, directories, egress: setup.egress, remote,
+    ...container,
     key, runtime, image, user,
     interpreter: setup.interpreter,
     environment: { ...configured, ...(explicit.PATH !== undefined ? { PATH: explicit.PATH } : {}) },

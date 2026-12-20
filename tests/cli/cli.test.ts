@@ -1571,6 +1571,37 @@ describe("config check native script steps", () => {
   });
 });
 
+describe("config check for steps placed on a worker", () => {
+  const WORKERS = "workers: { url: wss://workers.example.com/worker }\n";
+  async function report(step: string, options: { workers?: string } = {}) {
+    const root = await nativeHome([STAGE("verify", [`{ id: check, task: script.run, with: { script: check.sh, interpreter: [sh], recovery: replay-safe${step} } }`])], { app: { folder: await temporary() } });
+    await writeFile(path.join(root, "config/check.sh"), "");
+    const file = path.join(root, "config/conveyor.yaml");
+    await writeFile(file, `${options.workers ?? WORKERS}${await readFile(file, "utf8")}`);
+    const json = await cli("config", "check", "--json", "--home", root);
+    return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: { step: string; reason: string }[] }).sandboxSetupErrors };
+  }
+  const image = "image: { reference: example.com/app:1 }";
+
+  test("an eligible step passes without a containerRuntime on this machine", async () => {
+    expect(await report(`, settings: { placement: remote, ${image} }`)).toEqual({ code: EXIT.ok, errors: [] });
+  });
+
+  test("each step that cannot run there is an error that names the step and the reason", async () => {
+    for (const [step, options, reason] of [
+      [", settings: { placement: remote }", {}, "it has no settings.image"],
+      [`, sandbox: false, settings: { placement: remote, ${image} }`, {}, "sandbox: false runs it directly on this host"],
+      [`, settings: { placement: remote, ${image}, toolchainPaths: [/opt/tool] }`, {}, "settings.toolchainPaths names paths of this host (/opt/tool)"],
+      [`, settings: { placement: remote, ${image}, writableRoots: [/opt/data] }`, {}, "settings.writableRoots names paths of this host (/opt/data)"],
+      [`, settings: { placement: remote, ${image} }`, { workers: "" }, "no worker can connect"],
+    ] as const) {
+      const { code, errors } = await report(step, options);
+      expect(code).toBe(EXIT.config);
+      expect(errors).toEqual([expect.objectContaining({ step: "check", reason: expect.stringContaining(reason) })]);
+    }
+  });
+});
+
 describeSetup("config check sandboxed script setup", () => {
   const BAD = "no-such-interpreter-848";
   const MISSING = "cannot confine a command that is not installed";

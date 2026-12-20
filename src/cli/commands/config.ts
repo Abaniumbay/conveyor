@@ -9,7 +9,7 @@ import { ConfigError, loadConfig, type ConveyorConfig } from "../../config/load"
 import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
 import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
-import { resolveRunAccess, resolveStepImage } from "../../config/run-access";
+import { remoteObstacles, resolvePlacement, resolveRunAccess, resolveStepImage, type PlacedStep } from "../../config/run-access";
 import { comparePlans } from "../../tasks/compare-plans";
 import type { TaskRegistry } from "../../tasks/contract";
 import { createTaskRegistry } from "../../tasks/catalogue";
@@ -154,10 +154,15 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
   const secrets = (config.secrets ?? []).flatMap((secret) => (secret === "~" || secret.startsWith("~/") ? [secret, path.join(homedir(), secret.slice(1))] : [secret]));
   const definition = createTaskRegistry().require("script.run");
   let checked = 0;
+  const placedRemotely = ({ repository, stage, action }: ReturnType<typeof effectiveScriptActions>[number]) => resolvePlacement(config, { repositoryId: repository, stageId: stage }, action.with as PlacedStep) === "remote";
   const errors = effectiveScriptActions(config)
-    .filter(({ action }) => action.with.sandbox !== false)
-    .flatMap(({ repository, stage, action }) => {
-      if (!config.settings.containerRuntime && resolveStepImage(config, { repositoryId: repository, stageId: stage }, action.with as Parameters<typeof resolveStepImage>[2])) {
+    .filter((step) => step.action.with.sandbox !== false || placedRemotely(step))
+    .flatMap((entry) => {
+      const { repository, stage, action } = entry;
+      const remote = placedRemotely(entry);
+      const obstacles = remote ? remoteObstacles(config, { repositoryId: repository, stageId: stage }, action.with as PlacedStep) : [];
+      if (obstacles.length > 0) return [{ repository, stage, step: action.id, reason: `it cannot run on a worker: ${obstacles.join("; ")}` }];
+      if (!remote && !config.settings.containerRuntime && resolveStepImage(config, { repositoryId: repository, stageId: stage }, action.with as Parameters<typeof resolveStepImage>[2])) {
         return [{ repository, stage, step: action.id, reason: "settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings" }];
       }
       const folder = config.repositories[repository]?.folder;

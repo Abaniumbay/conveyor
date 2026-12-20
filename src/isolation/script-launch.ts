@@ -50,7 +50,8 @@ export interface ContainerScriptJob extends ConfinementBase {
   confinement: "container";
   /** Names the step's container; a random part is added for each launch. */
   key: string;
-  runtime: { engine: ContainerEngine; ociRuntime?: string | undefined };
+  /** `owner` marks the step's containers, so they can be found after a crash. */
+  runtime: { engine: ContainerEngine; ociRuntime?: string | undefined; owner?: string | undefined };
   image: ImageSettings;
   user: { uid: number; gid: number };
   /** The script file, canonical. */
@@ -69,6 +70,17 @@ export interface ContainerScriptJob extends ConfinementBase {
   graceMs: number;
   /** Ends the preparation when the run is interrupted: a container is never started for an interrupted run. */
   signal?: AbortSignal | undefined;
+  /** Set: the step runs on a worker, which gets the code of the working folder. */
+  remote?: RemotePlacement | undefined;
+}
+
+/** What a worker's copy of the working folder is made from. */
+export interface RemotePlacement {
+  /** The same for every attempt at one step of an item: a worker never runs two of them at once. */
+  job: string;
+  repositoryId: string;
+  branch: string;
+  baseBranch: string;
 }
 
 export type ScriptConfinement = SandboxScriptJob | ContainerScriptJob;
@@ -111,6 +123,12 @@ const CONTAINER_HOME = "/conveyor/home";
 const CONTAINER_SCRATCH = "/conveyor/scratch";
 const CONTAINER_SCRIPT_FOLDER = "/conveyor/script";
 
+/** The script's configured variables as the container sees them: the working folder only exists at /workspace there. */
+export function containerEnvironment({ folder, environment }: Pick<ContainerScriptJob, "folder" | "environment">): Record<string, string> {
+  const inContainer = (value: string) => (value === folder ? CONTAINER_WORKSPACE : value.startsWith(`${folder}/`) ? path.posix.join(CONTAINER_WORKSPACE, value.slice(folder.length + 1)) : value);
+  return Object.fromEntries(Object.entries(environment).map(([name, value]) => [name, inContainer(value)]));
+}
+
 /**
  * The container launch: the image is prepared first, then the engine starts it with the working folder at
  * /workspace, the script as an exact read-only file and private home and scratch. Nothing here falls back
@@ -142,19 +160,17 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     ...(cache ? [cache] : []),
     ...job.hidden.map((location) => ({ source: "/dev/null", target: path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, location)), readOnly: true })),
   ];
-  // The working folder only exists at /workspace in the container.
-  const inContainer = (value: string) => (value === folder ? CONTAINER_WORKSPACE : value.startsWith(`${folder}/`) ? path.posix.join(CONTAINER_WORKSPACE, value.slice(folder.length + 1)) : value);
   // Without a policy the container has no network; with one it joins the run network that routes to the proxy and the declared services.
   const runNetwork = await startContainerNetwork({
     directory: job.directories.network,
     egress: job.egress,
     signal,
-    engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs, readyTimeoutMs: NETWORK_READY_MS },
+    engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, owner: runtime.owner, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs, readyTimeoutMs: NETWORK_READY_MS },
   });
   try {
     if (signal?.aborted) throw new Error("the run was interrupted before the container started");
     const environment = withoutInheritedProxies(runtime.engine, {
-      ...Object.fromEntries(Object.entries(job.environment).map(([name, value]) => [name, inContainer(value)])),
+      ...containerEnvironment(job),
       ...runNetwork.environment,
       HOME: CONTAINER_HOME,
       TMPDIR: CONTAINER_SCRATCH,
@@ -165,6 +181,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     const argv = [executable, ...renderContainerArgv({
       engine: runtime.engine,
       ociRuntime: runtime.ociRuntime,
+      owner: runtime.owner,
       name,
       image: image.reference,
       platform: hostPlatform(),

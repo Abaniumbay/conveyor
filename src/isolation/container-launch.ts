@@ -36,6 +36,8 @@ export interface ContainerLaunchSpec {
   ociRuntime?: string | undefined;
   /** The container's name: how it is stopped and removed. */
   name: string;
+  /** Who started it: a worker finds the containers its last process left behind by this. */
+  owner?: string | undefined;
   image: string;
   /** The platform of the prepared image: the engine never selects or pulls another variant at launch. */
   platform: string;
@@ -52,6 +54,8 @@ export interface ContainerLaunchSpec {
   /** The interpreter and its arguments, then the script's container path; resolved inside the image. */
   command: readonly string[];
 }
+
+const OWNER_LABEL = "conveyor.owner";
 
 function mountArgument(mount: ContainerMount | ContainerVolume): string {
   if ("volume" in mount) {
@@ -102,7 +106,7 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   const userns = spec.engine === "podman" ? ["--userns=keep-id", "--http-proxy=false"] : [];
   return [
     ...global,
-    "run", "--rm", "--interactive", "--name", spec.name,
+    "run", "--rm", "--interactive", "--name", spec.name, ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
     ...runtime,
     ...userns, "--user", `${spec.user.uid}:${spec.user.gid}`,
     "--security-opt", "no-new-privileges",
@@ -180,4 +184,11 @@ export async function removeContainer(executable: string, name: string, env: Rec
     last = removed.timedOut ? `no answer within ${timeoutMs}ms` : removed.stderr.trim() || `exit ${removed.code}`;
   }
   throw new Error(`container ${name} could not be removed: ${last}`);
+}
+
+/** Removes every container of an owner, running or not: what a process that died left behind. */
+export async function removeOwnedContainers(executable: string, owner: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
+  const listed = await runEngine(executable, ["ps", "--all", "--filter", `label=${OWNER_LABEL}=${owner}`, "--format", "{{.Names}}"], env, timeoutMs);
+  if (listed.code !== 0) throw new Error(`the containers of an earlier process could not be listed${listed.timedOut ? ` within ${timeoutMs}ms` : ""}: ${listed.stderr.trim() || `exit ${listed.code}`}`);
+  for (const name of listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean)) await removeContainer(executable, name, env, timeoutMs);
 }

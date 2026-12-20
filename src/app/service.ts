@@ -448,7 +448,7 @@ export class ConveyorService {
   static async create(
     config: ConveyorConfig,
     itemSource: ItemSourceClient,
-    implementations: Pick<ServiceImplementations, "plugins" | "codeHosts" | "githubCalls" | "waitEvents"> = {},
+    implementations: Pick<ServiceImplementations, "plugins" | "codeHosts" | "githubCalls" | "waitEvents" | "execution"> = {},
   ): Promise<ConveyorService> {
     await ensureRuntimeDirectories(config);
     const store = await ConveyorStore.open(config.settings.database, {
@@ -673,6 +673,8 @@ export class ConveyorService {
     while (this.busyConditions().length > 0) {
       await Bun.sleep(25);
     }
+    // A backend with workers records what becomes of them, so it ends before the store.
+    await this.#execution.close?.();
     this.store.close();
   }
 

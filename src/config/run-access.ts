@@ -1,4 +1,5 @@
 import { type ImageSettings } from "./image-settings";
+import type { Placement } from "./placement";
 import { isHarnessRunner, isNativeStage, type ConveyorConfigData } from "./schema";
 
 /** The three lists of `settings` a level may carry; each is absent when the level lists nothing. */
@@ -8,13 +9,15 @@ interface AccessLists {
   httpsHosts?: readonly string[] | undefined;
 }
 
-/** A level of `settings` that may name a container image. */
+/** A level of `settings` that may name a container image and where script steps run. */
 interface ImageLevel {
   image?: ImageSettings | undefined;
+  placement?: Placement | undefined;
 }
 
 /** What the resolver reads of a configuration: every level may be absent. */
 export interface RunAccessLevels {
+  workers?: object | undefined;
   settings?: (AccessLists & ImageLevel) | undefined;
   repositories?: Record<
     string,
@@ -24,7 +27,7 @@ export interface RunAccessLevels {
       /** Deprecated: `agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`. */
       agentToolchainPaths?: { paths?: readonly string[] | undefined } | undefined;
       /** Deprecated: `agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. */
-      agentEgress?: { httpsHosts?: readonly string[] | undefined } | undefined;
+      agentEgress?: { httpsHosts?: readonly string[] | undefined; localServices?: readonly { name: string }[] | undefined } | undefined;
     }
   > | undefined;
   pipelines?: Record<string, { stages?: ConveyorConfigData["pipelines"][string]["stages"] | undefined }> | undefined;
@@ -118,4 +121,29 @@ export function resolveStepImage(
   const image = step?.settings?.image ?? stage?.settings.image ?? repository?.settings?.image ?? config.settings?.image;
   if (!image) return undefined;
   return { reference: image.reference, pull: image.pull ?? "missing", ...(image.platform === undefined ? {} : { platform: image.platform }) };
+}
+
+/** A script step as configured: what decides where it can run. */
+export interface PlacedStep {
+  sandbox?: boolean | undefined;
+  settings?: (AccessLists & { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; placement?: Placement | undefined }) | undefined;
+}
+
+/** Where a native script step runs: the `settings.placement` of the most specific level that sets one, else `local`. */
+export function resolvePlacement(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }, step: PlacedStep | undefined): Placement {
+  const { repository, stage } = placeOf(config, at);
+  return step?.settings?.placement ?? stage?.settings.placement ?? repository?.settings?.placement ?? config.settings?.placement ?? "local";
+}
+
+/** Everything that keeps a script step from running on a worker; empty when it can. */
+export function remoteObstacles(config: RunAccessLevels, at: { repositoryId: string; stageId?: string | undefined }, step: PlacedStep | undefined): string[] {
+  const access = resolveStepAccess(config, at, step?.settings);
+  const services = config.repositories?.[at.repositoryId]?.agentEgress?.localServices ?? [];
+  const hostPaths = (["writableRoots", "toolchainPaths"] as const).filter((key) => access[key].length > 0).map((key) => `settings.${key} names paths of this host (${access[key].join(", ")})`);
+  return [
+    ...(config.workers ? [] : ["no worker can connect: set workers in the root configuration"]),
+    ...(step?.sandbox === false ? ["sandbox: false runs it directly on this host"] : resolveStepImage(config, at, step) ? [] : ["it has no settings.image, and a worker runs steps only in containers"]),
+    ...hostPaths,
+    ...(services.length > 0 ? [`agentEgress.localServices are reachable only from this host (${services.map(({ name }) => name).join(", ")})`] : []),
+  ];
 }

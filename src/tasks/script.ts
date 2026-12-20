@@ -6,11 +6,13 @@
 import { z } from "zod";
 
 import { localBackend } from "../execution/local";
-import type { PreparedExecution } from "../execution/types";
+import { ExecutionLostError, type PreparedExecution } from "../execution/types";
 import { collectProcess, resolveProcessInput, RunnerProcessError } from "../runner/json-process";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { accessSettingsShape } from "../config/access-settings";
 import { imageSettingsSchema } from "../config/image-settings";
+import { placementSchema } from "../config/placement";
+import { resolvePlacement } from "../config/run-access";
 import { scriptRunVariables } from "../config/run-environment";
 import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
@@ -57,7 +59,7 @@ const runConfig = z
     /** The argv prefix the script path is appended to; default `bun run`. `[]` executes the script itself. */
     interpreter: z.array(z.string().min(1)).optional(),
     /** The step's settings: `environment` and the access lists, added to the root's, the repository's and the stage's. */
-    settings: z.object({ environment: environmentSettingsSchema.default({}), image: imageSettingsSchema.optional(), ...accessSettingsShape }).strict().optional(),
+    settings: z.object({ environment: environmentSettingsSchema.default({}), image: imageSettingsSchema.optional(), placement: placementSchema.optional(), ...accessSettingsShape }).strict().optional(),
     /** Auxiliary files the sandboxed script may read, absolute once loaded (relative ones resolve like `script`). */
     readableFiles: z.array(z.string().min(1)).optional(),
     /** `false` runs the step directly on the service host. Omitted: the script is confined (default). */
@@ -144,8 +146,8 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   async run({ context, config, deps, instance }: TaskArgs<RunConfig, unknown, Deps>) {
     const issue = deps.store.getIssue(deps.issueId);
     if (!issue) throw new InfrastructureError(`issue ${deps.issueId} is not stored`);
-    const activeWorkspace = deps.store.getActiveWorkspace(deps.issueId)?.path ?? null;
-    const workspace = activeWorkspace ? resolveFilesystemPath(activeWorkspace) : null;
+    const activeWorkspace = deps.store.getActiveWorkspace(deps.issueId);
+    const workspace = activeWorkspace ? resolveFilesystemPath(activeWorkspace.path) : null;
     const repository = { ...deps.repository, folder: resolveFilesystemPath(deps.repository.folder) };
     const call = async (phase: ScriptRecoveryRequest["phase"]) => {
       const request: ScriptRecoveryRequest = { phase, idempotencyKey: instance.idempotencyKey, taskInstanceId: instance.id };
@@ -162,8 +164,10 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       });
       const folder = workspace ?? repository.folder;
       const execution = deps.execution ?? localBackend;
+      const placement = resolvePlacement(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, config);
       let prepared: PreparedExecution;
       if (config.sandbox === false) {
+        if (placement === "remote") throw new InfrastructureError(`script.run ${phase}: the step cannot run on a worker: sandbox: false runs it directly on this host`);
         prepared = await execution.script({
           confinement: "host", command: scriptCommand(config.script, config.interpreter),
           workingDirectory: resolveFilesystemPath(folder), environment: resolvePathEnvironment(variables),
@@ -175,6 +179,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
             stageId: instance.stage, instanceKey: `${instance.id}\0${instance.idempotencyKey}`,
             script: config.script, interpreter: config.interpreter, readableFiles: config.readableFiles, step: config.settings,
             env: variables, signal: deps.signal,
+            item: { id: String(issue.id), stepId: instance.id, branch: activeWorkspace?.branch ?? null, baseBranch: deps.repository.baseBranch },
           }));
         } catch (error) {
           // A setup failure is infrastructure: it never runs the script on the host and records no result.
@@ -193,6 +198,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         if (error instanceof RunnerProcessError && error.exitCode === EX_TEMPFAIL) {
           throw new TransientScriptError(`script.run ${phase}: ${config.script} exited ${EX_TEMPFAIL} (temporary failure)${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
         }
+        if (error instanceof ExecutionLostError) throw new InfrastructureError(`script.run ${phase}: ${error.message}`, { cause: error });
         // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
         // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
         if (container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {

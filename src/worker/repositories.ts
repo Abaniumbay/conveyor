@@ -13,7 +13,8 @@ const MAX_HAVE = 100;
 
 interface Job { repository: string; code: SentCode; directory: string }
 
-async function removeTree(directory: string): Promise<void> {
+/** Removes a folder a job could write, whatever access it left; nothing when there is none. */
+export async function removeTree(directory: string): Promise<void> {
   await restoreDirectoryAccess(directory).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
   await rm(directory, { recursive: true, force: true });
 }
@@ -75,6 +76,13 @@ export class WorkerRepositories {
       await this.finish(id);
       throw error;
     }
+  }
+
+  /** The working folder of a job whose code arrived. */
+  workspace(id: string): string {
+    const job = this.#active.get(id);
+    if (!job) throw new CodeTransferError(`the code of job ${id} is not here`);
+    return path.join(job.directory, "workspace");
   }
 
   /** Packs the commits and the uncommitted files a job left behind. */

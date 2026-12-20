@@ -396,7 +396,7 @@ Creates this machine's own key and keeps it in &lt;home>/worker.json, readable o
 
 ### `conveyor worker`
 
-Run this machine as a worker: stay connected to the coordinator it joined.
+Run this machine as a worker: stay connected to the coordinator it joined and run its jobs.
 
 Opens one outbound encrypted connection and listens on nothing. Runs until it is stopped or the coordinator revokes it.
 
