@@ -11,6 +11,9 @@ import { CodeTransferError, createJobRepository, packResult, transferGit, TRANSF
 /** How many commits a worker names when it says what it has; the newest are the likely bases of the next job. */
 const MAX_HAVE = 100;
 
+/** A ref of origin and where it now stands. */
+export interface OriginRef { ref: string; commit: string }
+
 interface Job { repository: string; code: SentCode; directory: string }
 
 /** Removes a folder a job could write, whatever access it left; nothing when there is none. */
@@ -93,14 +96,16 @@ export class WorkerRepositories {
     return job;
   }
 
-  /** Adds commits of origin for a job that already runs; its own repository sees them, since it borrows the cache's objects. */
-  async addOrigin(id: string, origin: OriginRefs, bundle: string | null): Promise<void> {
+  /** Adds commits of origin for a job that already runs, whose repository borrows them; returns the refs it does not have yet. */
+  async addOrigin(id: string, origin: OriginRefs, bundle: string | null): Promise<OriginRef[]> {
     const job = this.#job(id);
     await this.#exclusive(job.repository, async () => {
       const git = await transferGit(this.#cache(job.repository));
       if (bundle) await git(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundle, `+refs/conveyor/transfer/${id}/*:refs/conveyor/transfer/${id}/*`]);
       for (const commit of [origin.base.commit, origin.published]) if (commit) await git(["update-ref", `refs/conveyor/kept/${commit}`, commit]);
     });
+    const branches: [string, string | null][] = [[origin.base.branch, origin.base.commit], [job.code.branch, origin.published]];
+    return branches.flatMap(([branch, commit]) => (commit ? [{ ref: `refs/remotes/origin/${branch}`, commit }] : []));
   }
 
   /** The commits a job's repository borrows; they must stay readable where the job runs. */

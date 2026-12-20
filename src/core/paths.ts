@@ -1,4 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
+import { constants, existsSync, realpathSync } from "node:fs";
+import { open } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -28,4 +29,20 @@ export function resolvePathEnvironment<T extends Record<string, string | undefin
     }
   }
   return resolved;
+}
+
+/** Reads a regular file without following a final symlink; anything else yields undefined. */
+export async function readRegularFile(file: string): Promise<Buffer | undefined> {
+  let handle;
+  try {
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (!(await handle.stat()).isFile()) return undefined;
+    return await handle.readFile();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ELOOP" || code === "ENOTDIR") return undefined;
+    throw error;
+  } finally {
+    await handle?.close();
+  }
 }

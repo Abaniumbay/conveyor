@@ -177,7 +177,8 @@ export const worker: Command = {
     const prune = () => repositories.prune(CACHE_LIMITS).catch((error: unknown) => log.warn("The repository caches could not be pruned", {}, error));
     const jobs = await WorkerJobs.open({
       root: path.join(folder, "runs"), repositories, backend: localBackend, owner: identity.workerId, user,
-      leases: { hold: (lease, stopJob) => client.hold(lease, async () => { await stopJob(); void prune(); }) },
+      leases: { hold: (lease, stopJob) => client.hold(lease, async () => { await stopJob(); void prune(); }), open: (label, signal) => client.open(label, signal) },
+      harnesses: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))),
     });
     const client: WorkerClient = new WorkerClient({
       identity, facts: await describeMachine(slots),

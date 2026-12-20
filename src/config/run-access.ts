@@ -131,13 +131,13 @@ export interface PlacedStep {
   settings?: (AccessLists & { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; placement?: PlacementSetting | undefined; resources?: ResourceSettings | undefined }) | undefined;
 }
 
-/** Where a native script step runs: the `settings.placement` of the most specific level that sets one, else `local`. */
+/** Where a native script step or, without a step, an agent run of the stage starts: the `settings.placement` of the most specific level that sets one, else `local`. */
 export function resolvePlacement(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }, step: PlacedStep | undefined): Placement {
   const { repository, stage } = placeOf(config, at);
   return placementOf(step?.settings?.placement ?? stage?.settings.placement ?? repository?.settings?.placement ?? config.settings?.placement);
 }
 
-/** The memory and CPUs of a containerized script step: the `settings.resources` of the most specific level that sets them. */
+/** The memory and CPUs of a containerized script step or, without a step, agent run: the `settings.resources` of the most specific level that sets them. */
 export function resolveResources(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }, step: PlacedStep | undefined): Resources {
   const { repository, stage } = placeOf(config, at);
   const { memory, cpus } = step?.settings?.resources ?? stage?.settings.resources ?? repository?.settings?.resources ?? config.settings?.resources ?? {};
@@ -146,12 +146,32 @@ export function resolveResources(config: RunAccessLevels, at: { repositoryId?: s
 
 /** Everything that keeps a script step from running on a worker; empty when it can. */
 export function remoteObstacles(config: RunAccessLevels, at: { repositoryId: string; stageId?: string | undefined }, step: PlacedStep | undefined): string[] {
-  const access = resolveStepAccess(config, at, step?.settings);
+  return [...(step?.sandbox === false ? ["sandbox: false runs it directly on this host"] : []), ...obstacles(config, at, resolveStepAccess(config, at, step?.settings), step?.sandbox === false || resolveStepImage(config, at, step) !== undefined)];
+}
+
+/** Everything that keeps an agent's runs in a stage from a worker, given its harness and the MCP servers it resolves; empty when nothing does. */
+export function remoteAgentObstacles(
+  config: RunAccessLevels,
+  at: { repositoryId: string; stageId?: string | undefined; agentId: string },
+  harness: { name: string; remote?: boolean },
+  mcpServers: Record<string, { toolchainPaths?: readonly string[] | undefined }>,
+): string[] {
+  const access = resolveRunAccess(config, at);
+  const servers = Object.entries(mcpServers).filter(([, { toolchainPaths }]) => (toolchainPaths ?? []).length > 0);
+  return [
+    ...(harness.remote ? [] : [`${harness.name} runs only on this host`]),
+    // Its writable folders are caches: a run on a worker gets empty ones.
+    ...obstacles(config, at, { ...access, writableRoots: [] }, resolveStepImage(config, at, undefined) !== undefined),
+    ...servers.map(([name, { toolchainPaths }]) => `the toolchainPaths of the MCP server ${name} name paths of this host (${toolchainPaths!.join(", ")})`),
+  ];
+}
+
+function obstacles(config: RunAccessLevels, at: { repositoryId: string }, access: RunAccess, hasImage: boolean): string[] {
   const services = config.repositories?.[at.repositoryId]?.agentEgress?.localServices ?? [];
   const hostPaths = (["writableRoots", "toolchainPaths"] as const).filter((key) => access[key].length > 0).map((key) => `settings.${key} names paths of this host (${access[key].join(", ")})`);
   return [
     ...(config.workers ? [] : ["no worker can connect: set workers in the root configuration"]),
-    ...(step?.sandbox === false ? ["sandbox: false runs it directly on this host"] : resolveStepImage(config, at, step) ? [] : ["it has no settings.image, and a worker runs steps only in containers"]),
+    ...(hasImage ? [] : ["it has no settings.image, and a worker runs everything in containers"]),
     ...hostPaths,
     ...(services.length > 0 ? [`agentEgress.localServices are reachable only from this host (${services.map(({ name }) => name).join(", ")})`] : []),
   ];

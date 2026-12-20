@@ -9,7 +9,7 @@ import { ConfigError, loadConfig, type ConveyorConfig } from "../../config/load"
 import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
 import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
-import { remoteObstacles, resolvePlacement, resolveRunAccess, resolveStepImage, type PlacedStep } from "../../config/run-access";
+import { remoteAgentObstacles, remoteObstacles, resolvePlacement, resolveRunAccess, resolveStepImage, type PlacedStep } from "../../config/run-access";
 import { comparePlans } from "../../tasks/compare-plans";
 import type { TaskRegistry } from "../../tasks/contract";
 import { createTaskRegistry } from "../../tasks/catalogue";
@@ -86,18 +86,26 @@ export interface ScriptStepReport {
 
 type PlanAction = ConveyorConfig["plans"][number]["stages"][number]["actions"][number];
 
-/** The effective native `script.run` steps: those of non-skipped, non-legacy stages. */
-function effectiveScriptActions(config: ConveyorConfig): Array<{ repository: string; stage: string; action: PlanAction }> {
+interface EffectiveAction {
+  repository: string;
+  stage: string;
+  action: PlanAction;
+}
+
+/** The effective native steps of one task: those of non-skipped, non-legacy stages. */
+function effectiveActions(config: ConveyorConfig, task: "script.run" | "agent.run"): EffectiveAction[] {
   return config.plans.flatMap((plan) =>
     plan.stages
       .filter((stage) => !stage.skipped && !stage.legacy)
       .flatMap((stage) =>
         stage.actions
-          .filter((action) => action.task === "script.run")
+          .filter((action) => action.task === task)
           .map((action) => ({ repository: plan.repositoryId, stage: stage.id, action })),
       ),
   );
 }
+
+const effectiveScriptActions = (config: ConveyorConfig): EffectiveAction[] => effectiveActions(config, "script.run");
 
 /** The effective native `script.run` steps that run on the host (`sandbox: false`); default steps are sandboxed and not listed. Skipped and legacy stages carry none. */
 function scriptSteps(config: ConveyorConfig): ScriptStepReport[] {
@@ -137,6 +145,29 @@ export interface SandboxSetupError {
   reason: string;
 }
 
+/** Why a step placed `remote` could never start: no configured worker accepts it. */
+function noMachineFor(config: ConveyorConfig, repository: string, labels: readonly string[]): string[] {
+  const fits = Object.values(config.workers?.machines ?? {}).some((machine) => machine.repositories.includes(repository) && labels.every((label) => machine.labels.includes(label)));
+  return fits ? [] : [`it would wait for ever: no worker under workers.machines accepts the repository ${repository}${labels.length > 0 ? ` and has the label${labels.length > 1 ? "s" : ""} ${labels.join(", ")}` : ""}`];
+}
+
+/** The agent steps placed `remote` that no worker could ever run, with the reason. */
+function agentPlacementErrors(config: ConveyorConfig): SandboxSetupError[] {
+  const harnesses = new Map(PLUGINS.flatMap((plugin) => (plugin.role === "harness" ? [[plugin.type, plugin.profile] as const] : [])));
+  return effectiveActions(config, "agent.run").flatMap(({ repository, stage, action }) => {
+    const at = { repositoryId: repository, stageId: stage };
+    const { where, labels } = resolvePlacement(config, at, undefined);
+    if (where !== "remote") return [];
+    const { agent, agents } = action.with as { agent?: string; agents?: string[] };
+    const reasons = (agents ?? (agent === undefined ? [] : [agent])).flatMap((agentId) => {
+      const profile = harnesses.get(config.runners[config.agents[agentId]?.runner ?? ""]?.type ?? "");
+      const obstacles = profile ? remoteAgentObstacles(config, { ...at, agentId }, profile, resolveMcpServers(config, { ...at, agentId })) : [];
+      return obstacles.length > 0 ? [`the agent ${agentId} cannot run on a worker: ${obstacles.join("; ")}`] : [];
+    });
+    return (reasons.length > 0 ? reasons : noMachineFor(config, repository, labels)).map((reason) => ({ repository, stage, step: action.id, reason }));
+  });
+}
+
 /**
  * The sandboxed steps whose setup the launch would reject. No item or workspace exists at check time, so the
  * repository folder stands in for the working folder and the working-folder checks are skipped.
@@ -145,7 +176,7 @@ export function sandboxSetupErrors(config: ConveyorConfig, home: string): Sandbo
   return inspectSandboxedScriptSteps(config, home).errors;
 }
 
-/** What the setup check inspects: the number of sandboxed steps it looked at (packaged placeholders and unparsable steps are not) and the ones it rejects. */
+/** What the setup check inspects: the number of sandboxed script steps it looked at (packaged placeholders and unparsable steps are not), and the script and agent steps it rejects. */
 export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string): { checked: number; errors: SandboxSetupError[] } {
   // The packaged stages name two placeholder scripts under the materialised defaults; a repository replaces them, so they are not checked.
   const packagedRoot = path.join(home, "state/builtin", builtinDigest(), "stages");
@@ -164,9 +195,8 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
       const obstacles = remote ? remoteObstacles(config, { repositoryId: repository, stageId: stage }, action.with as PlacedStep) : [];
       if (obstacles.length > 0) return [{ repository, stage, step: action.id, reason: `it cannot run on a worker: ${obstacles.join("; ")}` }];
       const { labels } = placementOf(entry);
-      if (remote && !Object.values(config.workers?.machines ?? {}).some((machine) => machine.repositories.includes(repository) && labels.every((label) => machine.labels.includes(label)))) {
-        return [{ repository, stage, step: action.id, reason: `it would wait for ever: no worker under workers.machines accepts the repository ${repository}${labels.length > 0 ? ` and has the label${labels.length > 1 ? "s" : ""} ${labels.join(", ")}` : ""}` }];
-      }
+      const [nowhere] = remote ? noMachineFor(config, repository, labels) : [];
+      if (nowhere) return [{ repository, stage, step: action.id, reason: nowhere }];
       if (!remote && !config.settings.containerRuntime && resolveStepImage(config, { repositoryId: repository, stageId: stage }, action.with as Parameters<typeof resolveStepImage>[2])) {
         return [{ repository, stage, step: action.id, reason: "settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings" }];
       }
@@ -185,7 +215,7 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
       });
       return failure ? [{ repository, stage, step: action.id, reason: redactSecrets(failure.message, secrets) }] : [];
     });
-  return { checked, errors };
+  return { checked, errors: [...errors, ...agentPlacementErrors(config).map((error) => ({ ...error, reason: redactSecrets(error.reason, secrets) }))] };
 }
 
 function scriptStepLines(steps: ScriptStepReport[], repositoryId: string): string[] {

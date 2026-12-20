@@ -1938,7 +1938,7 @@ export class ConveyorService {
     return !remainingWorkStartsProcess(stage, cursor);
   }
 
-  /** Whether every process the stage still starts is a step that runs only on workers. */
+  /** Whether every process the stage still starts runs only on workers. */
   private isRemoteExecution(issueId: string, repositoryId: string, stageId: string): boolean {
     const stage = (this.config.plans ?? [])
       .find((plan) => plan.repositoryId === repositoryId)
@@ -1949,7 +1949,8 @@ export class ConveyorService {
     const current = cursor?.stage === stageId && cursor.stageEpoch === journal.stageEpoch(issueId);
     const processes = remainingWork(stage, current ? cursor : { list: "actions", taskInstanceId: null })?.filter(startsProcess) ?? [];
     return processes.length > 0 && processes.every((task) =>
-      task.task === "script.run" && resolvePlacement(this.config, { repositoryId, stageId }, task.with as PlacedStep).where === "remote");
+      (task.task === "script.run" || task.task === "agent.run")
+      && resolvePlacement(this.config, { repositoryId, stageId }, task.task === "script.run" ? task.with as PlacedStep : undefined).where === "remote");
   }
 
   private isSkippedStage(repositoryId: string, stageId: string): boolean {

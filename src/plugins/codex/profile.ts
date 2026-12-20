@@ -18,5 +18,6 @@ export const codexProfile: HarnessProfile = {
   confinedAccess: true,
   workspaceWriteNeedsNetwork: false,
   agentEgress: true,
+  remote: true,
   toolNameGuidance: codexToolNameGuidance,
 };

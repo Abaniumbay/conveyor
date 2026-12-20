@@ -5,7 +5,7 @@ import { selectWorkers, type Candidate, type MachineSettings, type WorkerNeeds }
 const GIB = 1024 ** 3;
 const machine = (settings: Partial<MachineSettings> = {}): MachineSettings => ({ repositories: ["app"], publicRepositories: false, labels: [], ...settings });
 const candidate = (id: string, settings: Partial<Omit<Candidate, "facts">> & { facts?: Partial<Candidate["facts"]> } = {}): Candidate => ({
-  id, machine: machine(), jobs: 0, knowsRepository: false, ...settings,
+  id, machine: machine(), jobs: 0, knowsRepository: false, lacks: () => undefined, ...settings,
   facts: { protocol: 1, version: "1.0.0", architecture: "arm64", slots: 2, engine: { name: "podman", version: "5.0.0" }, harnesses: {}, memory: 4 * GIB, cpus: 4, ...settings.facts },
 });
 const needs = (settings: Partial<WorkerNeeds> = {}): WorkerNeeds => ({ repository: { id: "app", visibility: "private" }, labels: [], ...settings });

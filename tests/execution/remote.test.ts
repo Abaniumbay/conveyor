@@ -1,23 +1,17 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { localBackend } from "../../src/execution/local";
-import { placedBackend } from "../../src/execution/remote";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
-import { joinCoordinator, WorkerClient } from "../../src/worker/client";
-import type { WorkerCoordinatorOptions } from "../../src/worker/coordinator";
-import type { PlacementSetting } from "../../src/config/placement";
 import { scriptSpecSchema } from "../../src/worker/job-protocol";
-import { WorkerJobs } from "../../src/worker/jobs";
-import { WorkerRepositories } from "../../src/worker/repositories";
 import { load } from "../config/run-access-fixture";
 import { fakePodman } from "../support/fake-podman";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
-import { until, WORKER_FACTS, workerWorld } from "../support/worker-world";
+import { BRANCH, git, NOTHING, OK, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
+import { until } from "../support/worker-world";
 
 setDefaultTimeout(60_000);
 const registry = createTaskRegistry();
@@ -28,95 +22,7 @@ afterEach(async () => {
   process.env.PATH = originalPath;
 });
 
-const BRANCH = "conveyor/1-r1-change";
-const OK = `printf '{"outcome":"success","summary":"ok"}'`;
-
-function git(cwd: string, ...args: string[]): string {
-  const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd });
-  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
-  return result.stdout.toString().trim();
-}
-
-interface Options {
-  root?: Record<string, unknown>;
-  agentEgress?: Record<string, unknown>;
-  connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines">>;
-  noWorkspace?: boolean;
-  noWorker?: boolean;
-  /** Makes the worker's folder as deep as a long home would. */
-  deepWorker?: boolean;
-}
-
-/** An item's worktree, the service's side of a script step, and a worker over a connection that can be cut. */
-async function world(options: Options = {}) {
-  const base = await shortTemporaryDirectory("cv-rem-", { visibleInSandbox: true, socketPath: "worker/runs/000000000000/net/service-65535.sock" });
-  cleanups.push(() => rm(base, { recursive: true, force: true }));
-  const podman = await fakePodman(path.join(base, "podman"));
-  const [repository, workspace, scripts, seen] = ["repo", "ws", "scripts", "seen"].map((name) => path.join(base, name)) as [string, string, string, string];
-  await Promise.all([repository, scripts, seen].map((directory) => mkdir(directory)));
-  git(repository, "init", "-q", "-b", "main");
-  await mkdir(path.join(repository, "tools"));
-  await writeFile(path.join(repository, "tools/check.sh"), `cat > /dev/null; ${OK}\n`);
-  await writeFile(path.join(repository, ".gitignore"), "ignored.sh\n");
-  await writeFile(path.join(repository, "kept.txt"), "kept\n");
-  git(repository, "add", "-A");
-  git(repository, "commit", "-qm", "initial");
-  git(repository, "worktree", "add", "-q", "-b", BRANCH, workspace);
-  const state = path.join(base, "state");
-  const config = await load({
-    repositories: { repo: options.agentEgress ? { extra: { agentEgress: options.agentEgress } } : {} },
-    root: {
-      artifacts: `${state}/artifacts`, database: `${state}/db.sqlite`, logs: `${state}/logs`, workspaces: `${state}/workspaces`,
-      interruptGrace: "2s", image: { reference: "example.com/app:1" }, containerRuntime: { engine: "podman" }, ...options.root,
-    },
-  });
-  const connection = await workerWorld(cleanups, options.connection);
-  config.workers = { listen: "127.0.0.1:0", url: connection.url, heartbeatMs: 25, leaseMs: 60_000, machines: {} };
-  const deep = 95 - path.join(base, "worker//runs/000000000000/net/data.sock").length;
-  const work = path.join(base, "worker", options.deepWorker ? "d".repeat(deep) : "");
-  /** A worker process, as `conveyor worker` sets it up. */
-  const startWorker = async (identity: Awaited<ReturnType<typeof joinCoordinator>>) => {
-    const repositories = await WorkerRepositories.open(work);
-    const jobs = await WorkerJobs.open({
-      root: path.join(work, "runs"), repositories, backend: localBackend, owner: identity.workerId, user: { uid: process.getuid!() || 1000, gid: process.getgid!() || 1000 },
-      leases: { hold: (lease, stop) => client.hold(lease, stop) },
-    });
-    const started = connection.start(identity, { facts: { ...WORKER_FACTS, architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onStream: (stream) => void jobs.serve(stream) });
-    const client: WorkerClient = started.client;
-    await started.connected();
-    return started;
-  };
-  const identity = options.noWorker ? null : await joinCoordinator(connection.url, connection.enroll());
-  const worker = identity ? await startWorker(identity) : null;
-  let coordinator = connection.coordinator;
-  const execution = placedBackend(localBackend, () => coordinator);
-  const run = (body: string | { path: string }, step: { placement?: PlacementSetting; resumed?: boolean; recovery?: string; signal?: AbortSignal; step?: Record<string, unknown>; settings?: Record<string, unknown> } = {}) => (async () => {
-    const script = typeof body === "string" ? path.join(scripts, "job.sh") : body.path;
-    if (typeof body === "string") await writeFile(script, `${body}\n`);
-    return runTask(registry.require("script.run"), {
-      context: { repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main", ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 2, taskInstanceId: "check", feedback: "again" } } as never,
-      deps: {
-        store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: BRANCH }) },
-        config, repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1", execution, ...(step.signal ? { signal: step.signal } : {}),
-      } as never,
-      config: { recovery: step.recovery ?? "replay-safe", script, interpreter: ["sh"], ...step.step, settings: { placement: step.placement ?? "remote", ...step.settings } },
-      instance: { id: "check", stage: "implementation", idempotencyKey: "key-1", resumed: step.resumed ?? false },
-    });
-  })();
-  const listing = async (directory: string) => (existsSync(directory) ? await readdir(directory) : []);
-  return {
-    ...connection, base, seen, repository, workspace, scripts, podman, config, run, startWorker, identity: identity!, worker: worker!,
-    restartCoordinator: async () => { await coordinator.close(); coordinator = connection.coordinate(); },
-    /** What the worker still has of any job. */
-    leftovers: async () => ({ containers: await podman.containers(), folders: [...(await listing(path.join(work, "jobs"))), ...(await listing(path.join(work, "runs")))], leases: connection.store.workers().activeLeases().length }),
-    leases: async () => connection.store.workers().itemJobs("i1", 50),
-    /** The repositories whose commits the worker keeps. */
-    cached: () => listing(path.join(work, "repositories")),
-    runs: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-"))),
-  };
-}
-
-const NOTHING = { containers: [], folders: [], leases: 0 };
+const world = (options?: RemoteWorldOptions) => remoteWorld(cleanups, options);
 const failure = async (promise: Promise<unknown>) => promise.then(() => { throw new Error("it did not fail"); }, (error: Error) => error);
 const resultOf = (result: TaskResult) => {
   const { finishedAt: _at, ...output } = (result as Extract<TaskResult, { status: "pass" }>).output as ScriptContext["results"][string];
@@ -165,7 +71,7 @@ describe("the same step here and on a worker", () => {
   });
 
   test("without a network policy the container has no network; with one it joins a holder on the worker", async () => {
-    const networkOf = async (options: Options) => {
+    const networkOf = async (options: RemoteWorldOptions) => {
       const w = await world(options);
       await w.run(`cat > /dev/null; echo "\${HTTPS_PROXY:-none}" > proxy.txt; ${OK}`);
       const [argv] = await w.runs();
@@ -335,7 +241,7 @@ describe("refusing", () => {
       [{ noWorkspace: true }, {}, {}, "the item has no worktree"],
       [{ agentEgress: { httpsHosts: [], localServices: [{ name: "database", endpoint: "127.0.0.1:5432", tcp: "127.0.0.1:5432", environment: {} }] } }, {}, {}, "agentEgress.localServices are reachable only from this host (database)"],
     ] as const) {
-      const w = await world(options as Options);
+      const w = await world(options as RemoteWorldOptions);
       const error = await failure(w.run(OK, { settings, step }));
       expect(error).toBeInstanceOf(InfrastructureError);
       expect(error.message).toContain("cannot run on a worker");

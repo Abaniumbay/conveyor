@@ -1606,6 +1606,26 @@ describe("config check for steps placed on a worker", () => {
       expect(errors).toEqual([expect.objectContaining({ step: "check", reason: expect.stringContaining(reason) })]);
     }
   });
+
+  test("an agent step that no worker can run is an error with the agent and the reason", async () => {
+    const agentStep = async (settings: string, agents = "[kaveh]", machine = "{ repositories: [app], labels: [fast] }") => {
+      const stage = `{ id: implementation, concurrency: 1, settings: { ${settings} }, actions: [{ id: implement, task: agent.run, with: { agents: ${agents} } }], exit-gate: [{ id: ok, task: change.mergeable }] }`;
+      const root = await nativeHome([stage], { app: { folder: await temporary() } });
+      const file = path.join(root, "config/conveyor.yaml");
+      await writeFile(file, `workers: { url: wss://workers.example.com/worker, machines: { pi: ${machine} } }\n${await readFile(file, "utf8")}`);
+      const json = await cli("config", "check", "--json", "--home", root);
+      return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: unknown[] }).sandboxSetupErrors };
+    };
+    const remote = `placement: remote, ${image}`;
+    expect(await agentStep(remote)).toEqual({ code: EXIT.ok, errors: [] });
+    // Where it may also run here, nothing is wrong.
+    expect(await agentStep("placement: prefer-remote")).toEqual({ code: EXIT.ok, errors: [] });
+    const error = (reason: string) => ({ code: EXIT.config, errors: [{ repository: "app", stage: "implementation", step: "implement", reason }] });
+    expect(await agentStep("placement: remote")).toEqual(error("the agent kaveh cannot run on a worker: it has no settings.image, and a worker runs everything in containers"));
+    expect(await agentStep(`${remote}, toolchainPaths: [/opt/sdk]`)).toEqual(error("the agent kaveh cannot run on a worker: settings.toolchainPaths names paths of this host (/opt/sdk)"));
+    expect(await agentStep(`${remote}, mcpServers: { docs: { command: docs, toolchainPaths: [/opt/docs] } }`)).toEqual(error("the agent kaveh cannot run on a worker: the toolchainPaths of the MCP server docs name paths of this host (/opt/docs)"));
+    expect(await agentStep(remote, "[kaveh]", "{ labels: [fast] }")).toEqual(error("it would wait for ever: no worker under workers.machines accepts the repository app"));
+  });
 });
 
 describeSetup("config check sandboxed script setup", () => {

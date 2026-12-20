@@ -7,10 +7,10 @@ import path from "node:path";
 
 import { z } from "zod";
 
-import { acceptResult, COMMIT_ID, CodeTransferError, packOrigin, packWorkspace, TRANSFER_ID, type OriginRefs, type SentCode } from "../workspace/transfer";
+import { acceptResult, COMMIT_ID, CodeTransferError, packOrigin, packWorkspace, TRANSFER_ID, type SentCode } from "../workspace/transfer";
 import { answer, Incoming, say, sendFile } from "./messages";
 import type { MultiplexedStream } from "./multiplexer";
-import type { WorkerRepositories } from "./repositories";
+import type { OriginRef, WorkerRepositories } from "./repositories";
 
 export const SEND_CODE = "code.send";
 export const RETURN_CODE = "code.return";
@@ -116,7 +116,7 @@ export function receiveCode(stream: MultiplexedStream, sent: CodeReceipt, option
 /** Called with the job a stream is about, before anything is done for it; throws when the worker does not have it. */
 type Claim = (job: string) => void;
 /** Sets the refs of origin in a running job's repository. */
-type SetOrigin = (job: string, origin: OriginRefs) => Promise<void>;
+type SetOrigin = (job: string, refs: OriginRef[]) => Promise<void>;
 
 async function takeJob(stream: MultiplexedStream, incoming: Incoming, repositories: WorkerRepositories, scratch: string, claim: Claim): Promise<void> {
   const offer = await incoming.line(offerSchema);
@@ -140,8 +140,7 @@ const takeOrigin = (setOrigin: SetOrigin) => async (stream: MultiplexedStream, i
   claim(job);
   await say(stream, { have: await repositories.haveFor(job) });
   const { origin, bytes: size } = await incoming.line(originSchema);
-  await repositories.addOrigin(job, origin, await incoming.file(size, path.join(scratch, "bundle")));
-  await setOrigin(job, origin);
+  await setOrigin(job, await repositories.addOrigin(job, origin, await incoming.file(size, path.join(scratch, "bundle"))));
   await say(stream, { ready: true });
 };
 

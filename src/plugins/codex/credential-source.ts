@@ -6,7 +6,7 @@ import { chmod, rename, rm, writeFile } from "node:fs/promises";
 import https from "node:https";
 import path from "node:path";
 
-import { readRegularFile } from "./home";
+import { readRegularFile } from "../../core/paths";
 
 /** Codex's public OAuth client and the endpoint it refreshes ChatGPT tokens against. */
 export const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";

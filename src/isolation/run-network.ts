@@ -29,6 +29,9 @@ export interface CredentialRelayPolicy {
   ca?: string | Buffer;
 }
 
+/** A relay that already listens, such as a worker's route to the one on the coordinator. */
+export interface ServedRelay { socket: string; placeholder: string; port: number }
+
 export interface AgentNetworkPolicy {
   /** Hosts commands run by the agent may reach on 443 (the repository's `agentEgress.httpsHosts`). */
   httpsHosts: readonly string[];
@@ -41,7 +44,7 @@ export interface AgentNetworkPolicy {
   /** Connection details for those services, passed to commands but never to the host environment. */
   localServiceEnvironment?: Readonly<Record<string, string>>;
   /** Credential relay reachable at a loopback endpoint inside the sandbox, with or without egress hosts. */
-  relay?: CredentialRelayPolicy;
+  relay?: CredentialRelayPolicy | ServedRelay;
   /** Test seams: DNS resolution and upstream dialing. */
   resolve?: (host: string) => Promise<string[]>;
   dial?: (address: string, port: number) => net.Socket;
@@ -58,6 +61,8 @@ export interface RunNetwork {
   relay?: RunRelay;
   /** Present when the harness runs in a container: the engine whose start failures are infrastructure errors. */
   container?: { engine: string };
+  /** Runs another command in the harness's container; only with one. */
+  execute?: (command: readonly string[]) => Promise<void>;
   /** The data-plane proxy variables for the commands the harness runs. */
   commandEnvironment: Record<string, string>;
   /** Wraps the harness command; `build` receives the data-plane proxy environment for its commands. */
@@ -67,7 +72,7 @@ export interface RunNetwork {
 
 // A Unix socket path must fit sockaddr_un.sun_path (108 bytes including the terminator).
 export const MAX_SOCKET_PATH = 100;
-const DEFAULT_RELAY_PORT = 3140;
+export const DEFAULT_RELAY_PORT = 3140;
 
 /**
  * Per-run network plumbing under `directory`: a data-plane proxy for commands, a token-protected
@@ -87,7 +92,8 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   const { directory, policy, container } = options;
   const dataSocket = path.join(directory, "data.sock");
   const controlSocket = path.join(directory, "control.sock");
-  const relaySocket = path.join(directory, "relay.sock");
+  const served = policy.relay && "socket" in policy.relay ? policy.relay : undefined;
+  const relaySocket = served?.socket ?? path.join(directory, "relay.sock");
   const relayPort = policy.relay?.port ?? DEFAULT_RELAY_PORT;
   if (policy.relay) {
     const taken = [...(policy.localServices ?? []).map((service) => service.port), ...(policy.mcp ? [policy.mcp.port] : [])];
@@ -107,7 +113,7 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   const proxies: EgressProxy[] = [];
   const localServices: { port: number; socket: string }[] = [];
   const relay: RunRelay | undefined = policy.relay
-    ? { url: `http://127.0.0.1:${relayPort}`, placeholder: randomBytes(32).toString("base64url") }
+    ? { url: `http://127.0.0.1:${relayPort}`, placeholder: served?.placeholder ?? randomBytes(32).toString("base64url") }
     : undefined;
   try {
     for (const service of policy.localServices ?? []) {
@@ -121,7 +127,7 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
     }
     proxies.push(await startEgressProxy({ socketPath: dataSocket, allowedHosts: policy.httpsHosts, ...seams }));
     proxies.push(await startEgressProxy({ socketPath: controlSocket, allowedHosts: policy.controlPlaneHosts, token, ...seams }));
-    if (policy.relay && relay) {
+    if (policy.relay && !("socket" in policy.relay) && relay) {
       proxies.push(await startCredentialRelay({
         socketPath: relaySocket,
         upstream: policy.relay.upstream,
@@ -162,6 +168,7 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   return {
     ...(relay ? { relay } : {}),
     ...(container ? { container: { engine: container.engine } } : {}),
+    ...(launch ? { execute: launch.execute } : {}),
     commandEnvironment: runPortPlan(portOptions).dataEnv,
     wrap(env, build, filesystem) {
       if (launch) {

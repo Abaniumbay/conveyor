@@ -19,9 +19,10 @@ import type { ImageSettings } from "../config/image-settings";
 import { resolveFilesystemPath } from "../core/paths";
 import { sourceCheckoutRuntime } from "../self";
 import { startHolder } from "./container-holder";
-import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
+import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, runEngine, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { agentLaunchCommand, checkToolchainPath, linkedGitPaths, standaloneRelease, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
+import type { RemotePlacement } from "./script-launch";
 import { overlaps, protectedServiceLocations, type ProtectedLocationInput } from "./toolchain-paths";
 
 /** How long the holder container may take to start listening (the engine starts a container, which can be slow). */
@@ -43,6 +44,27 @@ export interface AgentContainer {
   mcpContext?: string | undefined;
   /** Ends the preparation when the run is interrupted. */
   signal?: AbortSignal | undefined;
+  /** Marks the run's containers as their starter's own, so they can be found after a crash. */
+  owner?: string | undefined;
+  /** What the harness's container gets at most: bytes of memory and CPUs. */
+  resources?: { memory?: number | undefined; cpus?: number | undefined } | undefined;
+  /** Canonical paths of this host that the container sees elsewhere: a worker gives a run the paths it has on the coordinator. */
+  targets?: ReadonlyMap<string, string> | undefined;
+  /** Set: the run is placed on a worker, which gets a copy of the working folder. */
+  remote?: RemoteAgentPlacement | undefined;
+}
+
+/** Where a run on a worker finds Conveyor's command and those of its MCP servers. */
+const PROGRAMS = "/conveyor/bin";
+export const programPath = (name: string): string => path.posix.join(PROGRAMS, name);
+
+export interface RemoteAgentPlacement extends RemotePlacement {
+  /** The type of the harness, which the worker has installed itself. */
+  harness: string;
+  /** The MCP server commands by their name under `programPath`: the worker's own, else the image's. */
+  programs: Readonly<Record<string, string>>;
+  /** Folders the run may write that exist only on this host: it gets an empty one of its own at each of these paths. */
+  emptyFolders: readonly string[];
 }
 
 /**
@@ -213,7 +235,7 @@ export async function startAgentHolder(options: {
       extraSockets,
       signal: container.signal,
       engine: {
-        engine: container.engine, ociRuntime: container.ociRuntime, executable: prepared.executable, env: prepared.env,
+        engine: container.engine, ociRuntime: container.ociRuntime, owner: container.owner, executable: prepared.executable, env: prepared.env,
         image: container.image.reference, platform: prepared.platform, user: prepared.user,
         timeoutMs: container.graceMs, readyTimeoutMs: container.readyTimeoutMs ?? DEFAULT_READY_MS,
       },
@@ -224,8 +246,8 @@ export async function startAgentHolder(options: {
   }
 }
 
-/** The path as the container sees it: the working folder is `/workspace`. */
-function mapper(folder: string): (value: string) => string {
+/** A text as the container sees it: the working folder is `/workspace`. */
+export function workspaceMapper(folder: string): (value: string) => string {
   const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(`${escaped}(?![\\w.-])`, "g");
   return (value) => value.replace(pattern, CONTAINER_WORKSPACE);
@@ -237,6 +259,15 @@ export function containerHarnessCommand(filesystem: Pick<AgentFilesystemOptions,
     return agentLaunchCommand(filesystem);
   } catch (error) {
     throw new ContainerSetupError(`the harness command cannot be made available in the container: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+}
+
+/** The run's own directories must not enclose service state (a working folder that holds the artifacts root). */
+export function assertNoStateInside(container: Pick<AgentContainer, "stateLocations">, filesystem: Pick<AgentFilesystemOptions, "workspace" | "home" | "scratch">): void {
+  for (const [label, directory] of [["the working folder", filesystem.workspace], ["the private home", filesystem.home], ["the scratch directory", filesystem.scratch]] as const) {
+    const real = resolveFilesystemPath(directory);
+    const exposed = container.stateLocations.find((location) => location !== real && location.startsWith(`${real}/`));
+    if (exposed) throw new ContainerSetupError(`${label} ${real} would expose the protected service location ${exposed}`);
   }
 }
 
@@ -252,7 +283,8 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
   const inside = (candidate: string, directory: string) => candidate === directory || candidate.startsWith(`${directory}/`);
   const mounts = new Map<string, ContainerMount>();
   // The image's own mount points, the workspace and the run's other mounts are never replaced by a grant.
-  const add = (source: string, target: string, readOnly: boolean) => {
+  const add = (source: string, place: string, readOnly: boolean) => {
+    const target = container.targets?.get(place) ?? place;
     if (target !== CONTAINER_WORKSPACE && FIXED_MOUNTS.includes(target)) throw new ContainerSetupError(`the mount ${source} would replace the fixed mount ${target} of the container`);
     if (!mounts.has(target)) mounts.set(target, { source, target, readOnly });
   };
@@ -262,11 +294,7 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
     const clash = container.stateLocations.find((location) => location !== except && overlaps(real, location));
     if (clash) throw new ContainerSetupError(`${label} ${real} would expose the protected service location ${clash}`);
   };
-  // The run's own directories must not enclose service state either (a working folder that holds the artifacts root).
-  for (const [label, real] of [["the working folder", folder], ["the private home", home], ["the scratch directory", scratch]] as const) {
-    const exposed = container.stateLocations.find((location) => location !== real && location.startsWith(`${real}/`));
-    if (exposed) throw new ContainerSetupError(`${label} ${real} would expose the protected service location ${exposed}`);
-  }
+  assertNoStateInside(container, filesystem);
 
   const writable = new Set((filesystem.writable ?? []).filter(existsSync).map(resolveFilesystemPath));
   add(folder, CONTAINER_WORKSPACE, !writable.has(folder));
@@ -351,6 +379,8 @@ export function validateAgentMounts(container: AgentContainer, filesystem: Agent
 export interface AgentContainerLaunch {
   /** The engine command that starts `argv` with `environment` in the harness's container. */
   command(options: { environment: Record<string, string>; argv: readonly string[]; filesystem: AgentFilesystemOptions }): SandboxedCommand;
+  /** Runs another command in the started container, as the harness's commands do; throws when it fails. */
+  execute(command: readonly string[]): Promise<void>;
   /** Stops and removes the harness's container; an already absent one is fine, a failed removal throws. */
   close(): Promise<void>;
 }
@@ -374,13 +404,15 @@ export function agentContainerLaunch(options: {
   let name: string | undefined;
   const start = ({ environment, argv, filesystem }: Parameters<AgentContainerLaunch["command"]>[0]): SandboxedCommand => {
     const { mounts } = agentMounts(container, filesystem, skip);
-    const inContainer = mapper(resolveFilesystemPath(filesystem.workspace));
+    const inContainer = workspaceMapper(resolveFilesystemPath(filesystem.workspace));
     const variables = withoutInheritedProxies(container.engine, Object.fromEntries(Object.entries(environment).map(([key, value]) => [key, inContainer(value)])));
     name = `conveyor-agent-${randomBytes(6).toString("hex")}`;
     writeFileSync(environmentFile, renderEnvironmentFile(variables), { mode: 0o600 });
     const spec: ContainerLaunchSpec = {
       engine: container.engine,
       ociRuntime: container.ociRuntime,
+      owner: container.owner,
+      resources: container.resources,
       name,
       image: container.image.reference,
       platform: prepared.platform,
@@ -403,6 +435,11 @@ export function agentContainerLaunch(options: {
       } catch (error) {
         throw setup(error);
       }
+    },
+    async execute(command) {
+      if (!name) throw new Error("the harness's container has not started");
+      const { code, stderr } = await runEngine(prepared.executable, ["exec", "--workdir", CONTAINER_WORKSPACE, name, ...command], prepared.env, container.graceMs);
+      if (code !== 0) throw new Error(`${command[0]} failed in the harness's container: ${stderr.trim() || `exit ${code}`}`);
     },
     async close() {
       try {

@@ -353,7 +353,7 @@ export async function doctorReport(
   return { checks, filesystems };
 }
 
-/** One failing check per sandboxed script step that cannot be set up; one ok check when every such step can. */
+/** One failing check per sandboxed script step that cannot be set up and per agent step no worker can run; one ok check when every such step can. */
 function scriptSetupChecks(config: ConveyorConfig, home: string): DoctorCheck[] {
   const { checked, errors } = inspectSandboxedScriptSteps(config, home);
   if (errors.length === 0) {
@@ -365,7 +365,7 @@ function scriptSetupChecks(config: ConveyorConfig, home: string): DoctorCheck[] 
     name: `script setup ${error.repository}/${error.stage}/${error.step}`,
     status: "fail" as const,
     detail: error.reason,
-    fix: "move the file into the configuration folder, grant a different path, or set `sandbox: false` on the step",
+    fix: "move the file into the configuration folder, grant a different path, or set `sandbox: false` on the step; a step that no worker can run needs `placement: local`",
   }));
 }
 

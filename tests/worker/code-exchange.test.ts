@@ -70,9 +70,8 @@ async function world() {
     receiveCode(stream(RETURN_CODE, options.serve ?? worker), receipt, { ...options, maxBytes: options.maxBytes ?? 100 * MEGABYTE });
   const jobFolder = (job: string) => path.join(root, "worker/jobs", job, "workspace");
   /** Tells a running job what the worktree knows of origin; the job's own git sets the refs, as in its container. */
-  const origins = (job: string) => sendOrigin(stream(SEND_ORIGIN, (opened) => serveCode(opened, repositories, undefined, async (id, { base, published }) => {
-    git(jobFolder(id), "update-ref", `refs/remotes/origin/${base.branch}`, base.commit);
-    if (published) git(jobFolder(id), "update-ref", `refs/remotes/origin/${BRANCH}`, published);
+  const origins = (job: string) => sendOrigin(stream(SEND_ORIGIN, (opened) => serveCode(opened, repositories, undefined, async (id, refs) => {
+    for (const { ref, commit } of refs) git(jobFolder(id), "update-ref", ref, commit);
   })), { job, workspace, branch: BRANCH, baseBranch: "main" });
   /** Everything of the worktree a refusal must leave alone. */
   const state = async () => ({ files: await files(workspace), head: git(workspace, "rev-parse", "HEAD"), branch: git(workspace, "symbolic-ref", "HEAD"), status: git(workspace, "status", "--porcelain"), refs: git(workspace, "for-each-ref") });

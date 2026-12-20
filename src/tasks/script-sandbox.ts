@@ -10,6 +10,7 @@ import path from "node:path";
 
 import type { ConveyorConfig } from "../config/load";
 import type { ImageSettings } from "../config/image-settings";
+import { remoteJobId } from "./agent-placement";
 import { remoteObstacles, resolvePlacement, resolveResources, resolveStepAccess, resolveStepImage } from "../config/run-access";
 import type { PlacementSetting } from "../config/placement";
 import type { ResourceSettings } from "../config/resources";
@@ -191,8 +192,7 @@ function remotePlacement(options: SandboxedScriptOptions): RemotePlacement | und
   if (!item?.branch) obstacles.push("the item has no worktree, and the repository folder never leaves this host");
   if (where === "prefer-remote" && obstacles.length > 0) return undefined;
   if (obstacles.length > 0 || !item?.branch) throw new Error(`the step cannot run on a worker: ${obstacles.join("; ")}`);
-  const job = createHash("sha256").update([repositoryId, item.id, stageId, item.stepId].join("\0")).digest("hex").slice(0, 32);
-  return { job, repositoryId, itemId: item.id, stageId, stepId: item.stepId, labels, branch: item.branch, baseBranch: item.baseBranch };
+  return { job: remoteJobId(repositoryId, item.id, stageId, item.stepId), repositoryId, itemId: item.id, stageId, stepId: item.stepId, labels, branch: item.branch, baseBranch: item.baseBranch };
 }
 
 /**

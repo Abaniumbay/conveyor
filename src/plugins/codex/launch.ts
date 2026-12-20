@@ -81,7 +81,11 @@ export function codexJob(options: CodexLaunchOptions): AgentJob {
   const programVariables = options.programVariables ?? [];
   // A container's network is the run network's holder: without a policy it only has empty allowlists.
   const requested = options.egress ?? (options.container ? { httpsHosts: [] } : undefined);
-  const base = { filesystem, directory, stopDescendants: options.stopDescendants };
+  const base = {
+    filesystem, directory, stopDescendants: options.stopDescendants,
+    // The session records and the result; the login record is a placeholder that stays with the run.
+    returns: [path.join(filesystem.home, ".codex", "sessions"), ...(filesystem.resultDirectory ? [filesystem.resultDirectory] : [])],
+  };
   if (!requested) {
     const exclusion = shellExclusionArguments(["CODEX_HOME", ...programVariables]);
     return {

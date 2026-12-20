@@ -18,12 +18,12 @@ import { scriptRunVariables } from "../config/run-environment";
 import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
-import { WORKERS_TOPIC } from "../events/topics";
 import { log } from "../log/logger";
 import { confinedScriptJob } from "./script-sandbox";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
-import { defineGroup, fail, InfrastructureError, pass, pending, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
+import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
+import { waitForWorker } from "./worker-wait";
 
 /** What the script group uses: the stored item and workspace, the repository folder and the interrupt signal. */
 export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution"> {
@@ -35,8 +35,6 @@ type ScriptResult = ScriptContext["results"][string];
 type Recovery = ScriptResult["recovery"];
 
 const OUTPUT_TAIL_BYTES = 4096;
-/** Looks again this often for a worker, beside the events that say when to. */
-const WORKER_POLL_MS = 60_000;
 /** EX_TEMPFAIL: a script exits with it to say "temporary failure, try again later". */
 const EX_TEMPFAIL = 75;
 /** What `docker run` and `podman run` exit with when the container could not be created or its command invoked. */
@@ -251,8 +249,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       return await go();
     } catch (error) {
       if (!(error instanceof NoWorkerError)) throw error;
-      // Nothing was started: the item gives its place up and looks again when a worker connects or finishes a job.
-      return pending(`Waiting for a worker: ${error.message}`, { unlimited: true, after: WORKER_POLL_MS, waitFor: { topics: [WORKERS_TOPIC], kind: "default" } });
+      return waitForWorker(error);
     }
   },
 };
