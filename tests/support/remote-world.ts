@@ -11,6 +11,7 @@ import { joinCoordinator, WorkerClient } from "../../src/worker/client";
 import type { WorkerCoordinatorOptions } from "../../src/worker/coordinator";
 import { WorkerJobs } from "../../src/worker/jobs";
 import { WorkerRepositories } from "../../src/worker/repositories";
+import { WorkerStorage } from "../../src/worker/storage";
 import { load } from "../config/run-access-fixture";
 import { fakePodman } from "./fake-podman";
 import { shortTemporaryDirectory } from "./short-temporary-directory";
@@ -72,7 +73,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   const startWorker = async (identity: Awaited<ReturnType<typeof joinCoordinator>>, work = folder) => {
     const repositories = await WorkerRepositories.open(work);
     const jobs = await WorkerJobs.open({
-      root: path.join(work, "runs"), repositories, backend: localBackend, owner: identity.workerId, user: { uid: process.getuid!() || 1000, gid: process.getgid!() || 1000 },
+      root: path.join(work, "runs"), repositories, storage: await WorkerStorage.open(work), backend: localBackend, owner: identity.workerId, user: { uid: process.getuid!() || 1000, gid: process.getgid!() || 1000 },
       leases: { hold: (lease, stop) => client.hold(lease, stop), open: (label, signal) => client.open(label, signal) }, harnesses: { "claude-code": "claude", codex: "codex" },
     });
     const started = connection.start(identity, { facts: { ...WORKER_FACTS, ...(options.harnesses ? { harnesses: options.harnesses } : {}), architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onStream: (stream) => void jobs.serve(stream) });

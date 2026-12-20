@@ -404,6 +404,24 @@ Creates this machine's own key and keeps it in &lt;home>/worker.json, readable o
 | --- | --- |
 | `--token-file <file\|->` | read the token from a file (- for stdin) instead of a prompt |
 
+### `conveyor worker install`
+
+Run this machine's worker as a systemd service under a non-root account (sudo).
+
+Writes, enables and starts the unit conveyor-worker, and lets the account's services run without a login. Run it again to change --slots or --path.
+
+| Option | Description |
+| --- | --- |
+| `--account <user>` | the account the worker runs as and that joined (default: the user who ran sudo) |
+| `--slots <n>` | how many jobs this machine takes at once (default: 1) |
+| `--path <PATH>` | PATH for the worker: where podman, git and the agent CLIs are |
+
+### `conveyor worker doctor`
+
+Check that this machine can run jobs as a worker, with a fix for each thing that is missing.
+
+Run it under the worker's account. It changes nothing and does not disturb a running worker.
+
 ### `conveyor worker`
 
 Run this machine as a worker: stay connected to the coordinator it joined and run its jobs.

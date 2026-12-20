@@ -20,10 +20,29 @@ The endpoint is a listener of its own. It serves the worker protocol and answers
 
 ## Add a machine
 
-1. On the coordinator, name the new worker: `conveyor worker enroll pi`. It prints a token that works once, for 15 minutes (`--expires` changes that).
-2. On the new machine, run `conveyor worker join wss://workers.example.com/worker` and enter the token. The machine creates its own key and keeps it in `<home>/worker.json`, readable only by its account.
-3. Start it: `conveyor worker --slots 2`.
-4. On the coordinator, say what it may run, and restart Conveyor. Until then it gets no jobs.
+You need a 64-bit Linux machine (x64 or arm64) with systemd, and an ordinary account on it that may use `sudo`. Do not use root for the worker. Run everything as that account, here called `pi`.
+
+1. Install rootless Podman, and let the account's services run without a login. On Debian, Ubuntu or Raspberry Pi OS:
+
+   ```sh
+   sudo apt install podman uidmap git curl
+   sudo loginctl enable-linger pi
+   ```
+
+2. Raspberry Pi OS only: let the kernel limit a container's memory. Add ` cgroup_enable=memory cgroup_memory=1` to the end of the one line in `/boot/firmware/cmdline.txt`, and restart the machine. Without it, a step that asks for memory never runs there.
+3. Install Conveyor as that account, without `sudo`, so that the worker can upgrade itself. Use the coordinator's version.
+
+   ```sh
+   curl -fsSLO https://github.com/Abaniumbay/conveyor/releases/latest/download/install.sh
+   sh install.sh
+   ```
+
+4. If agents should run here, install `claude` or `codex` in a folder on the account's `PATH`. **Do not log in.**
+5. On the coordinator, name the new worker: `conveyor worker enroll pi`. It prints a token that works once, for 15 minutes (`--expires` changes that).
+6. On the new machine, run `conveyor worker join wss://workers.example.com/worker` and enter the token. The machine creates its own key and keeps it in `<home>/worker.json`, readable only by its account.
+7. Run `conveyor worker doctor`. It names everything that is missing, each with its fix.
+8. Install the service and start it: `sudo ~/.local/bin/conveyor worker install --slots 2`. It runs as the account that called `sudo`; `--account` names another one. `--path` sets its `PATH`, if the agent CLIs are not in `~/.local/bin` or a system folder.
+9. On the coordinator, say what it may run, and restart Conveyor. Until then it gets no jobs.
 
    ```yaml
    workers:
@@ -37,9 +56,35 @@ The endpoint is a listener of its own. It serves the worker protocol and answers
          cpus: 2
    ```
 
+To try a worker without a service, run `conveyor worker --slots 2` in a terminal.
+
 A public repository's changes can come from anyone, so it needs `publicRepositories: true` beside its name. A repository whose visibility Conveyor does not know yet counts as public. Changes here apply to the next job; the worker itself keeps running.
 
 `conveyor worker list` and the dashboard's **System** panel show each worker as connected, draining or lost, how many of its slots are taken, and the steps it runs now. An item's **Journey** shows which worker ran each of its steps. `conveyor worker revoke pi` ends its connection at once; it can never connect again with that key. To bring the machine back, delete its `worker.json` and enroll it again.
+
+## Operate a worker
+
+**Health.** `conveyor worker doctor` on the worker checks its account, Podman, user namespaces, lingering, the memory and CPU limits, disk space, the harnesses, whether it can upgrade itself, the connection and the clock. It changes nothing, and you can run it beside a running worker. It exits with 1 when the worker cannot work.
+
+**Drain.** Before you work on a machine, run `conveyor worker drain pi` on the coordinator, or press **Drain** in the dashboard's System panel. Its running jobs finish and it gets no new ones. `conveyor worker resume pi` ends that. A drain stays until you resume it, also when either side restarts.
+
+**Upgrades.** A worker runs the coordinator's release. When the coordinator has another one, up or down, the worker installs it: it downloads the release, checks it against its checksums, takes no new jobs, finishes the running ones, and starts again as that release. If the release cannot be installed, the worker goes on with its jobs and tries again later. Releases that differ in the worker protocol cannot connect, so the worker then gets no jobs until it has upgraded.
+
+- This needs the service and an installation the worker's account owns (steps 3 and 8). A worker started by hand only logs a warning: upgrade it with `conveyor upgrade`, or run the installer again.
+- A coordinator that upgrades with a drain, as `conveyor upgrade` and automatic upgrades do, first waits for the jobs on workers too. After a restart without one, the workers stop their jobs and the steps start again.
+
+**Disk.** A worker keeps what makes the next job faster, and removes it when it has not been used for 30 days or when it takes too much room. The longest unused goes first, and nothing that a running job uses.
+
+| What | Limit |
+| --- | --- |
+| Commits of repositories | 10 GiB, or a tenth of the disk if that is less |
+| Images and package caches of jobs | 30 GiB, or a third of the disk if that is less |
+
+It looks at images and package caches when it starts and at most once an hour after that. Images and volumes that no job used are not touched. When you take a repository off a worker, or off the coordinator, its commits and its package cache go at the worker's next connection.
+
+**Logs.** A worker's warnings and errors appear in the coordinator's log as `On a worker: …`, with the worker's name, also those from before it was connected. More than 60 in a minute are dropped. Its whole log is on the machine: `journalctl -u conveyor-worker`.
+
+**Remove a machine.** Run `conveyor worker revoke pi` on the coordinator. On the machine, run `sudo systemctl disable --now conveyor-worker`, then delete `/etc/systemd/system/conveyor-worker.service`, `<home>/worker.json` and `<home>/worker`.
 
 ## Run a step on a worker
 
@@ -67,7 +112,7 @@ stages:
 
 The worker pulls the image for its own architecture and runs the step in rootless Podman, with the same mounts, environment and limits as a container on the coordinator. The output arrives live. A step that ends with exit code 0 sends its changes back to the item's worktree; the changes of a failed or interrupted step are dropped.
 
-The worker needs rootless Podman 4 or later and must not run as root. `settings.containerRuntime` is only about the coordinator.
+`settings.containerRuntime` is only about the coordinator.
 
 ## Run an agent on a worker
 
@@ -87,7 +132,7 @@ stages:
         with: { agents: [kaveh] }
 ```
 
-1. Install the harness on the worker, so that `claude` or `codex` is on its `PATH`, and restart the worker. **Do not log in there.** `conveyor worker list` shows the harnesses it found. Any version that works with the coordinator's agents will do; keep the two close.
+1. Install the harness on the worker, so that `claude` or `codex` is on the service's `PATH`, and restart the worker. **Do not log in there.** `conveyor worker list` shows the harnesses it found. Any version that works with the coordinator's agents will do; keep the two close.
 2. Put the tools the agent needs in the image, for the worker's architecture, with `git` and `bash` (see [Agent runs](configuration.md#agent-runs)).
 
 The harness runs in a container on the worker. Its model requests and its calls of Conveyor's tools go through the connection to the coordinator, which adds the real credentials and checks the run's grant. Live output, questions and interrupts work as on the coordinator.
@@ -141,7 +186,7 @@ Interrupting or pausing the item, and a timeout, remove the container on the wor
 ## How code travels
 
 - **Out:** the coordinator sends the job's commits as a Git bundle, without the history the worker already has. Uncommitted and untracked files travel beside them as a snapshot that never enters a branch. Ignored files stay where they are. Files under a Git filter such as LFS travel as Git stores them.
-- **On the worker:** each job gets its own folder and its own repository, with no remote and no credentials. The folder goes when the job ends; the commits stay in a cache for the next job. The cache keeps at most 10 GiB and drops repositories unused for 30 days.
+- **On the worker:** each job gets its own folder and its own repository, with no remote and no credentials. The folder goes when the job ends; the commits stay in a cache for the next job (see [Disk](#operate-a-worker)).
 - **Back:** the coordinator checks the returned bundle before it touches its worktree. It refuses one that is too large, holds any other ref, or does not continue from the commit it sent. No hook or filter runs during this. Only the coordinator pushes.
 
 ## Trust

@@ -17,6 +17,8 @@ const HANDSHAKE_MS = 10_000;
 /** Connections that have not proven a key yet, at once. */
 const MAX_UNPROVEN = 32;
 const MAX_FRAME_BYTES = 128 * 1024;
+/** How many log lines of one worker are taken in a minute; it could send any number. */
+const MAX_LOG_LINES = 60;
 /** The worker gives its jobs up after this part of the lease, so they have stopped before the coordinator lets them go. */
 const WORKER_SHARE = 0.8;
 
@@ -30,6 +32,8 @@ export interface WorkerCoordinatorOptions {
   /** What each worker accepts, by name; one that is not named accepts nothing. */
   machines: Readonly<Record<string, MachineSettings>>;
   visibility: (repositoryId: string) => WorkerNeeds["repository"]["visibility"];
+  /** The release of this process, which every worker follows. */
+  version: string;
 }
 
 interface Connection {
@@ -37,6 +41,8 @@ interface Connection {
   worker: { id: string; name: string } | null;
   multiplexer: Multiplexer;
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** The log lines taken since `since`. */
+  logged: { since: number; lines: number };
 }
 
 type Socket = ServerWebSocket<Connection>;
@@ -104,7 +110,7 @@ export class WorkerCoordinator {
       fetch: (request, server) => {
         if (new URL(request.url).pathname !== WORKER_PATH) return new Response(null, { status: 404 });
         if (this.#unproven >= MAX_UNPROVEN) return new Response(null, { status: 503 });
-        const data = { nonce: newNonce(), worker: null, timer: undefined } as unknown as Connection;
+        const data = { nonce: newNonce(), worker: null, timer: undefined, logged: { since: 0, lines: 0 } } as unknown as Connection;
         return server.upgrade(request, { data }) ? undefined : new Response(null, { status: 426 });
       },
       websocket: {
@@ -301,10 +307,19 @@ export class WorkerCoordinator {
     if (this.#connected.get(worker.id) !== socket) return;
     this.#hear(socket, worker.id);
     if (message.type === "released") this.#endLease(worker.id, message.leaseId, "released");
+    else if (message.type === "log") this.#log(socket, worker.name, message);
     else {
       this.#options.workers.setPresence(worker.id, message.draining ? "draining" : "connected");
-      this.#send(socket, { type: "renewed", sequence: message.sequence });
+      this.#send(socket, { type: "renewed", sequence: message.sequence, jobs: this.#options.workers.activeLeases(worker.id).length });
     }
+  }
+
+  #log(socket: Socket, worker: string, { level, at, message, details }: Extract<WorkerMessage, { type: "log" }>): void {
+    const { logged } = socket.data;
+    if (performance.now() - logged.since > 60_000) Object.assign(logged, { since: performance.now(), lines: 0 });
+    logged.lines += 1;
+    if (logged.lines <= MAX_LOG_LINES) log[level](`On a worker: ${message}`, { worker, at, ...(details ? { details } : {}) });
+    else if (logged.lines === MAX_LOG_LINES + 1) log.warn("A worker logs too much: its next lines are dropped for a minute", { worker });
   }
 
   #join(socket: Socket, message: Extract<WorkerMessage, { type: "join" }>): void {
@@ -317,7 +332,7 @@ export class WorkerCoordinator {
   }
 
   #hello(socket: Socket, message: Extract<WorkerMessage, { type: "hello" }>): void {
-    const { workers, url, heartbeatMs, leaseMs } = this.#options;
+    const { workers, url, heartbeatMs, leaseMs, version } = this.#options;
     const worker = workers.get(message.workerId);
     // An unknown worker and a wrong key get the same answer.
     if (!worker || !verifyProof(worker.publicKey, message.signature, url, socket.data.nonce, { hello: { workerId: message.workerId } })) {
@@ -339,7 +354,7 @@ export class WorkerCoordinator {
     for (const lease of active) if (!message.leases.includes(lease)) this.#endLease(worker.id, lease, "lost");
     this.#hear(socket, worker.id);
     this.#setPresence(worker, message.draining ? "draining" : "connected", message.facts);
-    this.#send(socket, { type: "welcome", heartbeatMs, leaseMs: Math.floor(leaseMs * WORKER_SHARE), keep });
+    this.#send(socket, { type: "welcome", version, heartbeatMs, leaseMs: Math.floor(leaseMs * WORKER_SHARE), keep, repositories: [...this.#machine(worker.name)?.repositories ?? []] });
     for (const running of this.#running.values()) if (running.workerId === worker.id) for (const wake of [...running.changed]) wake();
   }
 
@@ -393,7 +408,7 @@ export class WorkerCoordinator {
   }
 
   #refuse(socket: Socket, code: Extract<CoordinatorMessage, { type: "refused" }>["code"], reason: string): void {
-    this.#send(socket, { type: "refused", code, reason });
+    this.#send(socket, { type: "refused", code, reason, version: this.#options.version });
     socket.close(1008, code);
   }
 

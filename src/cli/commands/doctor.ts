@@ -21,7 +21,7 @@ import { resolveRunAccess } from "../../config/run-access";
 import { agentEgressFor } from "../../isolation/agent-egress";
 import { protectedServiceLocations, resolveToolchainPaths } from "../../isolation/toolchain-paths";
 import { resolveFilesystemPath } from "../../core/paths";
-import { printJson, type Command } from "../command";
+import { printJson, type Command, type CommandContext } from "../command";
 import { inspectSandboxedScriptSteps } from "./config";
 import { control, serviceRunning } from "../control-client";
 import { autoUpgradeSummary } from "./service";
@@ -652,6 +652,11 @@ export function githubCallCheck(report: GitHubCallReport): DoctorCheck {
 
 const SYMBOL = { ok: "ok  ", warn: "warn", fail: "FAIL" } as const;
 
+export function printChecks(context: Pick<CommandContext, "out">, checks: readonly DoctorCheck[]): void {
+  const text = (check: DoctorCheck, value: string) => (check.name.startsWith("container ") ? printable(value) : value);
+  context.out(checks.map((check) => `${SYMBOL[check.status]}  ${text(check, check.name)}: ${text(check, check.detail)}${check.fix ? `\n        fix: ${text(check, check.fix)}` : ""}`).join("\n"));
+}
+
 export const doctor: Command = {
   name: "doctor",
   summary: "check the home, configuration, repository trust safeguards and external prerequisites, with fixes",
@@ -662,10 +667,7 @@ export const doctor: Command = {
     checks.push({ name: "Auto-upgrade", status: "ok", detail: await autoUpgradeSummary() });
     const failed = checks.some((check) => check.status === "fail");
     if (context.json) printJson(context, { ok: !failed, checks, filesystems, warnings: filesystems.filter((filesystem) => filesystem.status === "warn") });
-    else {
-      const text = (check: DoctorCheck, value: string) => (check.name.startsWith("container ") ? printable(value) : value);
-      context.out(checks.map((check) => `${SYMBOL[check.status]}  ${text(check, check.name)}: ${text(check, check.detail)}${check.fix ? `\n        fix: ${text(check, check.fix)}` : ""}`).join("\n"));
-    }
+    else printChecks(context, checks);
     return failed ? EXIT.failure : EXIT.ok;
   },
 };

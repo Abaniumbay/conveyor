@@ -164,6 +164,12 @@ export class Logger {
     if (options.redactor) this.#redactor = options.redactor;
   }
 
+  /** Writes to one more sink until the returned function is called. */
+  attach(sink: LogSink): () => void {
+    this.#sinks = [...this.#sinks, sink];
+    return () => { this.#sinks = this.#sinks.filter((other) => other !== sink); };
+  }
+
   log(level: LogLevel, message: string, fields: LogFields = {}): void {
     if (LEVELS.indexOf(level) < LEVELS.indexOf(this.#level)) return;
     const record = this.#redactor.value({ time: new Date().toISOString(), level, message, ...fields }) as LogRecord;

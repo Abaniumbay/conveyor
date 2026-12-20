@@ -56,8 +56,10 @@ cli conveyor status
 cli conveyor upgrade
 cli conveyor version
 cli conveyor worker
+cli conveyor worker doctor
 cli conveyor worker drain
 cli conveyor worker enroll
+cli conveyor worker install
 cli conveyor worker join
 cli conveyor worker list
 cli conveyor worker resume
@@ -134,6 +136,9 @@ cli-option conveyor upgrade --version
 cli-option conveyor upgrade --wait-timeout
 cli-option conveyor worker --slots
 cli-option conveyor worker enroll --expires
+cli-option conveyor worker install --account
+cli-option conveyor worker install --path
+cli-option conveyor worker install --slots
 cli-option conveyor worker join --token-file
 config agents
 config agents.<name>.codexConfig

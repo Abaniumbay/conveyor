@@ -43,6 +43,8 @@ export const systemd = {
     const result = await run(["journalctl", "-u", unit, "-n", "1", "-o", "cat", "--no-pager"]);
     return result.code === 0 && result.stdout ? result.stdout.split("\n").pop()! : null;
   },
+  /** Keeps the account's own systemd running without a login. */
+  enableLinger: (account: string) => run(["loginctl", "enable-linger", account]),
   /** The install prefix of the running conveyor. */
   prefix: () => detectPrefix(),
   async account(name: string): Promise<Account | null> {
@@ -65,7 +67,7 @@ function unitName(context: CommandContext): string {
 }
 
 /** Quotes an ExecStart argument when systemd would otherwise split or expand it. */
-function quote(argument: string): string {
+export function quote(argument: string): string {
   return /^[\w@%+=:,./-]+$/.test(argument) ? argument : `"${argument.replace(/(["\\])/g, "\\$1")}"`;
 }
 
@@ -130,7 +132,7 @@ export async function withUnitHome(context: CommandContext, unit = "conveyor", o
   return { ...context, paths: homePaths(unitHome, config) };
 }
 
-async function systemctl(...args: string[]): Promise<string> {
+export async function systemctl(...args: string[]): Promise<string> {
   const result = await systemd.systemctl(args);
   if (result.code !== 0) {
     const permission = /access denied|interactive authentication|permission/i.test(result.stderr) ? " (run it with sudo)" : "";
@@ -139,9 +141,13 @@ async function systemctl(...args: string[]): Promise<string> {
   return result.stdout;
 }
 
-function requireRoot(action: string): void {
+export function requireRoot(action: string): void {
   if (!systemd.isRoot()) throw new CliError(`${action} changes the system service: run it with sudo`, EXIT.failure);
 }
+
+/** Where a service finds its tools unless the operator says otherwise. */
+export const DEFAULT_SERVICE_PATH = (account: Account): string =>
+  [path.join(account.home, ".local/bin"), path.join(account.home, ".bun/bin"), "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"].join(":");
 
 const UNIT_OPTION = { unit: { type: "string", value: "<name>", description: "the systemd unit name (default: conveyor)" } } as const;
 const UNIT_HOME_DETAILS = "The selected --unit (default: conveyor) records its home. --home takes precedence over CONVEYOR_HOME; without either, this command uses that recorded home. An explicit home for a different installed unit is refused before it contacts or changes the service; select that unit with --unit <name>. --config overrides only the configuration path.";
@@ -232,7 +238,7 @@ export const serviceInstall: Command = {
     if (problems.length > 0) throw new CliError(["cannot install the service:", ...problems.map((problem) => `- ${problem}`)].join("\n"), EXIT.failure);
 
     const servicePath = stringOption(context, "path")
-      ?? [path.join(account.home, ".local/bin"), path.join(account.home, ".bun/bin"), "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"].join(":");
+      ?? DEFAULT_SERVICE_PATH(account);
     const file = unitFile(unit);
     await writeFile(file, renderUnit({ account, home, config, executable: path.join(prefix, "current/conveyor"), path: servicePath }), { mode: 0o644 });
     await chmod(file, 0o644);

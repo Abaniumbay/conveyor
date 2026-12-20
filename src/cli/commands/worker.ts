@@ -7,23 +7,26 @@ import type { JobOrigin } from "../../db/workers";
 import { localBackend } from "../../execution/local";
 import { assertServiceUser, runEngine } from "../../isolation/container-launch";
 import { MAX_SOCKET_PATH } from "../../isolation/run-network";
-import { log } from "../../log/logger";
+import { log, type LogRecord } from "../../log/logger";
 import { BUILD } from "../../version";
-import { joinCoordinator, WorkerClient, WorkerRefusedError, type WorkerIdentity } from "../../worker/client";
+import { joinCoordinator, WorkerClient, WorkerRefusedError, type WorkerIdentity, type WorkerLogLine } from "../../worker/client";
+import { ReleaseFollower } from "../../worker/follower";
 import { hashEnrollmentToken, newEnrollmentToken } from "../../worker/identity";
 import { jobSocketPath, WorkerJobs } from "../../worker/jobs";
 import { WorkerRepositories } from "../../worker/repositories";
-import { coordinatorUrl, WORKER_PROTOCOL_VERSION, type WorkerFacts } from "../../worker/protocol";
+import { WorkerStorage, storageLimits } from "../../worker/storage";
+import { coordinatorUrl, MAX_LOG_DETAILS, MAX_LOG_MESSAGE, WORKER_PROTOCOL_VERSION, type WorkerFacts } from "../../worker/protocol";
 import { CliError, EXIT, parseDuration } from "../args";
 import { positional, printJson, type Command, type CommandContext } from "../command";
 import { control } from "../control-client";
 import { PLUGINS } from "../plugins";
 import { claimPidFile } from "../process-lock";
 import { prompt, readSecretFile } from "../secret-input";
+import { systemd } from "./service";
 
 interface ListedWorker { id: string; name: string; presence: string; presenceAt: string; drainedAt: string | null; facts: WorkerFacts | null; jobs: ({ since: string } & Partial<JobOrigin>)[] }
 
-const identityFile = (context: CommandContext) => path.join(context.paths.home, "worker.json");
+const identityFile = (home: string) => path.join(home, "worker.json");
 const identitySchema = z.object({ coordinator: z.string(), workerId: z.string(), publicKey: z.string(), privateKey: z.string() }).strict();
 
 export const workerEnroll: Command = {
@@ -110,7 +113,7 @@ export const workerJoin: Command = {
     } catch (error) {
       throw new CliError(error instanceof Error ? error.message : String(error), EXIT.usage);
     }
-    const file = identityFile(context);
+    const file = identityFile(context.paths.home);
     // Checked before the token is used up; the exclusive write below is what guarantees it.
     if (await Bun.file(file).exists()) throw new CliError(`this machine already joined as a worker (${file}); delete that file to join again`, EXIT.failure);
     const tokenFile = context.options["token-file"];
@@ -126,7 +129,7 @@ export const workerJoin: Command = {
 };
 
 /** The version a program prints, or null when it is not installed or does not answer. */
-async function versionOf(command: string): Promise<string | null> {
+export async function versionOf(command: string): Promise<string | null> {
   const executable = Bun.which(command, { PATH: process.env.PATH ?? "" });
   if (!executable) return null;
   const child = Bun.spawn([executable, "--version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 10_000 });
@@ -134,15 +137,23 @@ async function versionOf(command: string): Promise<string | null> {
   return exitCode === 0 ? /\d+(?:\.\d+)+\S*/.exec(output)?.[0].slice(0, 100) ?? null : null;
 }
 
-const podmanInfoSchema = z.object({ host: z.object({ cgroupControllers: z.array(z.string()).nullable(), memTotal: z.number().int().positive(), cpus: z.number().int().positive() }) });
+const podmanInfoSchema = z.object({
+  host: z.object({ cgroupControllers: z.array(z.string()).nullable(), memTotal: z.number().int().positive(), cpus: z.number().int().positive() }),
+  store: z.object({ graphRoot: z.string() }).optional(),
+});
+export type PodmanInfo = z.output<typeof podmanInfoSchema>;
+
+export async function podmanInfo(): Promise<PodmanInfo> {
+  const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const { code, stdout, stderr, timedOut } = await runEngine("podman", ["info", "--format", "json"], environment, 30_000);
+  if (code !== 0) throw new Error(timedOut ? "podman info did not answer" : stderr.trim() || `podman info failed with exit code ${code}`);
+  return podmanInfoSchema.parse(JSON.parse(stdout));
+}
 
 /** The memory and CPUs a container can be held to: without the cgroup controller Podman refuses or ignores the limit. */
 async function enforceable(): Promise<Pick<WorkerFacts, "memory" | "cpus">> {
-  const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
   try {
-    const { code, stdout } = await runEngine("podman", ["info", "--format", "json"], environment, 30_000);
-    if (code !== 0) return {};
-    const { host } = podmanInfoSchema.parse(JSON.parse(stdout));
+    const { host } = await podmanInfo();
     const controllers = host.cgroupControllers ?? [];
     return { ...(controllers.includes("memory") ? { memory: host.memTotal } : {}), ...(controllers.includes("cpu") ? { cpus: host.cpus } : {}) };
   } catch (error) {
@@ -151,10 +162,18 @@ async function enforceable(): Promise<Pick<WorkerFacts, "memory" | "cpus">> {
   }
 }
 
+/** The versions of the harnesses on this machine, by harness type. */
+export async function installedHarnesses(): Promise<Record<string, string>> {
+  const found = await Promise.all(PLUGINS.map(async (plugin) => {
+    const version = plugin.role === "harness" && plugin.executable ? await versionOf(plugin.executable) : null;
+    return version ? [[plugin.type, version] as const] : [];
+  }));
+  return Object.fromEntries(found.flat());
+}
+
 async function describeMachine(slots: number): Promise<WorkerFacts> {
   if (process.arch !== "arm64" && process.arch !== "x64") throw new CliError(`a worker cannot run on ${process.arch}`, EXIT.failure);
-  const plugins = PLUGINS.filter((plugin) => plugin.role === "harness");
-  const [podman, ...versions] = await Promise.all([versionOf("podman"), ...plugins.map((plugin) => (plugin.executable ? versionOf(plugin.executable) : null))]);
+  const [podman, harnesses] = await Promise.all([versionOf("podman"), installedHarnesses()]);
   return {
     protocol: WORKER_PROTOCOL_VERSION,
     version: BUILD.version,
@@ -162,12 +181,63 @@ async function describeMachine(slots: number): Promise<WorkerFacts> {
     slots,
     engine: podman ? { name: "podman", version: podman } : null,
     ...(podman ? await enforceable() : {}),
-    harnesses: Object.fromEntries(plugins.flatMap((plugin, index) => (versions[index] ? [[plugin.type, versions[index]]] : []))),
+    harnesses,
   };
 }
 
-/** What the commits kept for later jobs may take, and how long an unused repository stays. */
-const CACHE_LIMITS = { maxBytes: 10 * 1024 ** 3, maxAgeMs: 30 * 24 * 60 * 60_000 };
+/** Measuring the images and package caches reads the whole disk, so it happens at most this often. */
+const SWEEP_EVERY_MS = 60 * 60_000;
+
+/** Who this machine is to its coordinator. */
+export async function readIdentity(home: string): Promise<WorkerIdentity> {
+  const file = identityFile(home);
+  const stored = await readFile(file, "utf8").catch(() => null);
+  if (stored === null) throw new CliError(`this machine has not joined a coordinator (no ${file}): run conveyor worker join first`, EXIT.config);
+  try {
+    return identitySchema.parse(JSON.parse(stored));
+  } catch {
+    throw new CliError(`${file} is not a worker identity: delete it and join again`, EXIT.config);
+  }
+}
+
+/** What earlier jobs left on this machine, and how it stays within its limits. */
+async function workerDisk(folder: string) {
+  const [repositories, storage, limits] = [await WorkerRepositories.open(folder), await WorkerStorage.open(folder), await storageLimits(folder)];
+  let sweptAt = -Infinity;
+  return {
+    repositories, storage,
+    prune: async (): Promise<void> => {
+      try {
+        await repositories.prune(limits.repositories);
+        if (performance.now() - sweptAt < SWEEP_EVERY_MS) return;
+        sweptAt = performance.now();
+        await storage.sweep(limits.engine);
+      } catch (error) {
+        log.warn("What earlier jobs left could not be pruned", {}, error);
+      }
+    },
+    keepOnly: async (ids: readonly string[]): Promise<void> => {
+      try {
+        await Promise.all([repositories.keepOnly(ids), storage.keepOnly(ids)]);
+      } catch (error) {
+        log.warn("The code of a repository this worker no longer has could not be removed", {}, error);
+      }
+    },
+  };
+}
+
+/** The --slots option. */
+export function workerSlots(context: CommandContext): number {
+  const slots = Number(context.options.slots ?? "1");
+  if (!Number.isInteger(slots) || slots < 1 || slots > 64) throw new CliError("--slots must be a number from 1 to 64", EXIT.usage);
+  return slots;
+}
+
+/** A warning or an error as the coordinator logs it. */
+function lineOf({ time, level, message, ...fields }: LogRecord): WorkerLogLine | null {
+  if (level !== "warn" && level !== "error") return null;
+  return { level, at: time, message: message.slice(0, MAX_LOG_MESSAGE) || "(no message)", details: Object.keys(fields).length > 0 ? JSON.stringify(fields).slice(0, MAX_LOG_DETAILS) : "" };
+}
 
 export const worker: Command = {
   name: "worker",
@@ -175,17 +245,8 @@ export const worker: Command = {
   details: "Opens one outbound encrypted connection and listens on nothing. Runs until it is stopped or the coordinator revokes it.",
   options: { slots: { type: "string", value: "<n>", description: "how many jobs this machine takes at once (default: 1)" } },
   async run(context) {
-    const slots = Number(context.options.slots ?? "1");
-    if (!Number.isInteger(slots) || slots < 1 || slots > 64) throw new CliError("--slots must be a number from 1 to 64", EXIT.usage);
-    const file = identityFile(context);
-    const stored = await readFile(file, "utf8").catch(() => null);
-    if (stored === null) throw new CliError(`this machine has not joined a coordinator (no ${file}): run conveyor worker join first`, EXIT.config);
-    let identity: WorkerIdentity;
-    try {
-      identity = identitySchema.parse(JSON.parse(stored));
-    } catch {
-      throw new CliError(`${file} is not a worker identity: delete it and join again`, EXIT.config);
-    }
+    const slots = workerSlots(context);
+    const identity = await readIdentity(context.paths.home);
     const user = { uid: process.getuid!(), gid: process.getgid!() };
     try {
       assertServiceUser(user);
@@ -202,19 +263,29 @@ export const worker: Command = {
     await claimPidFile(context.paths.run, "worker").catch((error: unknown) => {
       throw new CliError(error instanceof Error ? error.message : String(error), EXIT.failure);
     });
-    const repositories = await WorkerRepositories.open(folder);
-    const prune = () => repositories.prune(CACHE_LIMITS).catch((error: unknown) => log.warn("The repository caches could not be pruned", {}, error));
-    const jobs = await WorkerJobs.open({
-      root: runs, repositories, backend: localBackend, owner: identity.workerId, user,
-      leases: { hold: (lease, stopJob) => client.hold(lease, async () => { await stopJob(); void prune(); }), open: (label, signal) => client.open(label, signal) },
-      harnesses: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))),
-    });
+    // Only a service manager starts the other release after this process ended.
+    const prefix = process.env.INVOCATION_ID ? await systemd.prefix() : null;
     const client: WorkerClient = new WorkerClient({
       identity, facts: await describeMachine(slots),
-      onConnected: () => context.out("Connected to the coordinator."),
+      onVersion: prefix ? (version) => follower?.follow(version) : undefined,
+      onConnected: ({ repositories }) => {
+        context.out("Connected to the coordinator.");
+        void disk.keepOnly(repositories);
+      },
       onStream: (stream) => void jobs.serve(stream),
     });
-    void prune();
+    const follower = prefix
+      ? new ReleaseFollower({ prefix, running: BUILD.version, client, signal: stop.signal, onSwitched: () => stop.abort() })
+      : null;
+    // First of all, so that what goes wrong while it starts reaches the coordinator too.
+    const detach = log.attach({ write: (record) => { const line = lineOf(record); if (line) client.report(line); } });
+    const disk = await workerDisk(folder);
+    const jobs = await WorkerJobs.open({
+      root: runs, repositories: disk.repositories, storage: disk.storage, backend: localBackend, owner: identity.workerId, user,
+      leases: { hold: (lease, stopJob) => client.hold(lease, async () => { await stopJob(); void disk.prune(); }), open: (label, signal) => client.open(label, signal) },
+      harnesses: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))),
+    });
+    void disk.prune();
     try {
       await client.run(stop.signal);
     } catch (error) {
@@ -222,6 +293,7 @@ export const worker: Command = {
       throw error;
     } finally {
       process.off("SIGINT", onSignal).off("SIGTERM", onSignal);
+      detach();
     }
   },
 };

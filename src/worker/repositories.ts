@@ -22,7 +22,8 @@ export async function removeTree(directory: string): Promise<void> {
   await rm(directory, { recursive: true, force: true });
 }
 
-async function sizeOf(directory: string): Promise<number> {
+/** The bytes of every file below a folder. */
+export async function sizeOf(directory: string): Promise<number> {
   const entries = await readdir(directory, { recursive: true, withFileTypes: true });
   const sizes = await Promise.all(entries.filter((entry) => entry.isFile()).map((entry) => lstat(path.join(entry.parentPath, entry.name)).then((info) => info.size, () => 0)));
   return sizes.reduce((sum, size) => sum + size, 0);
@@ -134,13 +135,15 @@ export class WorkerRepositories {
     this.#active.delete(id);
   }
 
-  /** Forgets a repository, for example because it was offboarded; false while a job uses it. */
-  remove(repository: string): Promise<boolean> {
-    return this.#exclusive(repository, async () => {
-      if (this.#inUse(this.#cache(repository))) return false;
-      await removeTree(this.#cache(repository));
-      return true;
-    });
+  /** Forgets every repository but these, for example one that was offboarded; one that a job uses stays until later. */
+  async keepOnly(repositories: readonly string[]): Promise<void> {
+    const kept = new Set(repositories.map((repository) => path.basename(this.#cache(repository))));
+    for (const name of await readdir(this.#caches)) {
+      if (kept.has(name)) continue;
+      await this.#serial(name, async () => {
+        if (!this.#inUse(path.join(this.#caches, name))) await removeTree(path.join(this.#caches, name));
+      });
+    }
   }
 
   /** Removes the caches no job used for `maxAgeMs`, then the longest unused ones until the rest fit in `maxBytes`. */

@@ -15,6 +15,22 @@ const containers = directory + "/containers/";
 const argv = process.argv.slice(2);
 appendFileSync(directory + "/calls.log", JSON.stringify(argv) + "\\n");
 const [command, ...rest] = argv;
+// What the engine keeps, by kind and name; without a list, every image exists.
+const kept = existsSync(directory + "/kept.json") ? JSON.parse(readFileSync(directory + "/kept.json", "utf8")) : null;
+if ((command === "image" || command === "volume") && kept) {
+  const name = rest.at(-1);
+  if (kept.broken) process.exit(125);
+  const found = kept[command].find((entry) => entry.Id === name || entry.name === name);
+  if (rest[0] === "exists") process.exit(found ? 0 : 1);
+  if (!found) { console.error("Error: no such " + command); process.exit(1); }
+  if (rest[0] === "rm") {
+    if (found.busy) { console.error("Error: in use"); process.exit(2); }
+    writeFileSync(directory + "/kept.json", JSON.stringify({ ...kept, [command]: kept[command].filter((entry) => entry !== found) }));
+    process.exit(0);
+  }
+  console.log(rest[rest.indexOf("--format") + 1].replace(/{{\\.(\\w+)}}/g, (_, field) => found[field]));
+  process.exit(0);
+}
 if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); }
 if (command === "--version") { console.log("podman version 5.0.0"); process.exit(0); }
 if (command === "info") { console.log(readFileSync(directory + "/info.json", "utf8")); process.exit(0); }
@@ -89,7 +105,11 @@ export async function fakePodman(directory: string) {
   await writeFile(program, PROGRAM(directory));
   await chmod(program, 0o755);
   process.env.PATH = `${bin}:${process.env.PATH}`;
+  const keptFile = path.join(directory, "kept.json");
   return {
+    /** What the engine keeps from now on; `busy` is used by something else, and a broken engine answers nothing. */
+    keeps: (kept: { image: { name: string; Id: string; Size: number; busy?: boolean }[]; volume: { name: string; Mountpoint: string }[]; broken?: boolean }) => writeFile(keptFile, JSON.stringify(kept)),
+    kept: async () => { const { image, volume } = JSON.parse(await readFile(keptFile, "utf8")) as Record<"image" | "volume", { name: string }[]>; return [...image, ...volume].map(({ name }) => name); },
     /** The commands the image has, beside its shell. */
     imageHas: (...commands: string[]) => writeFile(path.join(directory, "image-commands"), commands.join("\n")),
     containers: () => readdir(path.join(directory, "containers")),
