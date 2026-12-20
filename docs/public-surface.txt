@@ -275,6 +275,7 @@ config repositories.<name>.settings.mcpServers.<name>.startupTimeoutSec
 config repositories.<name>.settings.mcpServers.<name>.toolchainPaths
 config repositories.<name>.settings.packageCache
 config repositories.<name>.settings.packageCache.target
+config repositories.<name>.settings.placement
 config repositories.<name>.settings.toolchainPaths
 config repositories.<name>.settings.writableRoots
 config repositories.<name>.source
@@ -343,6 +344,7 @@ config settings.mcpServers.<name>.gitExclude
 config settings.mcpServers.<name>.readOnlyTools
 config settings.mcpServers.<name>.startupTimeoutSec
 config settings.mcpServers.<name>.toolchainPaths
+config settings.placement
 config settings.reconcileInterval
 config settings.retention
 config settings.retention.artifacts
@@ -415,6 +417,7 @@ config stages[].settings.mcpServers.<name>.gitExclude
 config stages[].settings.mcpServers.<name>.readOnlyTools
 config stages[].settings.mcpServers.<name>.startupTimeoutSec
 config stages[].settings.mcpServers.<name>.toolchainPaths
+config stages[].settings.placement
 config stages[].settings.toolchainPaths
 config stages[].settings.writableRoots
 config web
@@ -824,6 +827,7 @@ task-config script.run settings.image
 task-config script.run settings.image.platform
 task-config script.run settings.image.pull
 task-config script.run settings.image.reference
+task-config script.run settings.placement
 task-config script.run settings.toolchainPaths
 task-config script.run settings.writableRoots
 task-config script.succeeded run

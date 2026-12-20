@@ -47,7 +47,7 @@ case "$1" in
     [ -f "${dir}/fail-pull" ] && { echo "no matching manifest" >&2; exit 1; }
     exit 0 ;;
   rm)
-    shift; [ "$1" = "--force" ] && shift
+    shift; [ "$1" = "--force" ] && shift; [ "$1" = "--time" ] && shift 2
     [ -f "${dir}/rm-hangs" ] && exec sleep 30
     [ -f "${dir}/rm-fails" ] && { echo "device busy" >&2; exit 1; }
     [ -e "${dir}/containers/$1" ] || { echo "Error: No such container: $1" >&2; exit 1; }
@@ -1003,7 +1003,7 @@ describe("the run network of a container", () => {
       expect(valueOf(script!, "--network")).not.toMatch(/^(host|bridge)$/);
       // The holder is gone when the step ends.
       expect(fake.containers()).toEqual([]);
-      expect((await fake.calls()).some((call) => /rm --force conveyor-net-/.test(call))).toBe(true);
+      expect((await fake.calls()).some((call) => /rm --force (--time 0 )?conveyor-net-/.test(call))).toBe(true);
     }
   });
 

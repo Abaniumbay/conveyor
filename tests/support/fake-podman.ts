@@ -1,0 +1,80 @@
+import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { BRIDGE_READY } from "../../src/isolation/bridge";
+import { hostPlatform } from "../../src/isolation/image-preparation";
+
+/**
+ * A stand-in for podman that runs the command on this machine, with the mounts' paths put in place. As with the real
+ * one, a container outlives a client that is killed and goes only with `rm`.
+ */
+const PROGRAM = (directory: string) => `#!${process.execPath}
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+const directory = ${JSON.stringify(directory)};
+const containers = directory + "/containers/";
+const argv = process.argv.slice(2);
+appendFileSync(directory + "/calls.log", JSON.stringify(argv) + "\\n");
+const [command, ...rest] = argv;
+if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); }
+if (command === "ps") {
+  const owner = rest[rest.indexOf("--filter") + 1].split("=").at(-1);
+  for (const name of readdirSync(containers)) if (JSON.parse(readFileSync(containers + name, "utf8")).owner === owner) console.log(name);
+  process.exit(0);
+}
+if (command === "rm") {
+  const file = containers + rest.at(-1);
+  if (!existsSync(file)) { console.error("Error: no such container " + rest.at(-1)); process.exit(1); }
+  // As the real one: without a time it waits ten seconds for a container that does not stop when asked.
+  if (!rest.includes("--time")) await Bun.sleep(10_000);
+  const { pid } = JSON.parse(readFileSync(file, "utf8"));
+  try { if (pid) process.kill(-pid, "SIGKILL"); } catch {}
+  rmSync(file, { force: true });
+  process.exit(0);
+}
+if (command !== "run") process.exit(2);
+const flags = {}; let at = 0;
+for (; rest[at].startsWith("-"); at += 1) {
+  if (["--rm", "--interactive"].includes(rest[at]) || rest[at].includes("=")) continue;
+  (flags[rest[at]] ??= []).push(rest[at + 1]); at += 1;
+}
+const name = flags["--name"][0];
+const owner = flags["--label"]?.[0].split("=")[1] ?? null;
+const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner }));
+if (name.startsWith("conveyor-net-")) {
+  register(null);
+  console.log(${JSON.stringify(BRIDGE_READY)});
+  for await (const _ of process.stdin);
+  rmSync(containers + name, { force: true });
+  process.exit(0);
+}
+const mounts = flags["--volume"].map((value) => value.split(":")).sort((a, b) => b[1].length - a[1].length);
+const here = (value) => { const mount = mounts.find(([, target]) => value === target || value.startsWith(target + "/")); return mount ? mount[0] + value.slice(mount[1].length) : value; };
+const env = Object.fromEntries(readFileSync(flags["--env-file"][0], "utf8").split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), here(line.slice(line.indexOf("=") + 1))]));
+// Recorded before its command starts: a container that was removed meanwhile never runs it.
+register(null);
+const record = JSON.stringify({ pid: 0, owner }).replace("0", "%s");
+const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
+const child = Bun.spawn(["/bin/sh", "-c", start, "sh", containers + name, record, ...rest.slice(at + 1).map(here)], { cwd: here(flags["--workdir"][0]), env: { PATH: process.env.PATH, ...env }, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+process.on("SIGTERM", () => child.kill("SIGTERM"));
+const relay = async (from, to) => { for await (const chunk of from) await Bun.write(to, chunk); };
+void (async () => { for await (const chunk of process.stdin) child.stdin.write(chunk); child.stdin.end(); })().catch(() => {});
+await Promise.all([relay(child.stdout, Bun.stdout), relay(child.stderr, Bun.stderr)]);
+const code = await child.exited;
+rmSync(containers + name, { force: true });
+process.exit(code);
+`;
+
+/** Puts the stand-in first on PATH; the caller restores PATH and removes the directory. */
+export async function fakePodman(directory: string) {
+  const bin = path.join(directory, "bin");
+  await mkdir(bin, { recursive: true });
+  await mkdir(path.join(directory, "containers"), { recursive: true });
+  const program = path.join(bin, "podman");
+  await writeFile(program, PROGRAM(directory));
+  await chmod(program, 0o755);
+  process.env.PATH = `${bin}:${process.env.PATH}`;
+  return {
+    containers: () => readdir(path.join(directory, "containers")),
+    calls: async () => (await readFile(path.join(directory, "calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]),
+  };
+}

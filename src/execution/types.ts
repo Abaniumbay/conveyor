@@ -7,11 +7,16 @@ import type { AgentNetworkPolicy, RunRelay } from "../isolation/run-network";
 import type { AgentFilesystemOptions } from "../isolation/sandbox";
 import type { ScriptConfinement } from "../isolation/script-launch";
 
+/** The machine that ran a job was lost or failed it: nothing is known about how the process ended. */
+export class ExecutionLostError extends Error {
+  override readonly name = "ExecutionLostError";
+}
+
 /** A started process: its output as it is written, its end, and the two ways to stop it. */
 export interface ExecutionProcess {
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
-  /** Resolves with the exit code when the process ended. */
+  /** Resolves with the exit code when the process ended; rejects with an `ExecutionLostError` when that can never be known. */
   readonly exited: Promise<number>;
   /** Asks the process to stop; safe after it ended. */
   terminate(): void;
@@ -75,4 +80,6 @@ export interface ExecutionBackend {
   agent(job: AgentJob): Promise<PreparedExecution>;
   /** Sets up a script. Throws when it cannot be confined; it never falls back to a less confined launch. */
   script(job: ScriptJob): Promise<PreparedExecution>;
+  /** Releases what the backend itself holds, once no job runs any more. */
+  close?(): Promise<void>;
 }

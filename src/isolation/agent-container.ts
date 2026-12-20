@@ -406,7 +406,7 @@ export function agentContainerLaunch(options: {
     },
     async close() {
       try {
-        if (name) await removeContainer(prepared.executable, name, prepared.env, container.graceMs);
+        if (name) await removeContainer(container.engine, prepared.executable, name, prepared.env, container.graceMs);
       } catch (error) {
         throw setup(error);
       } finally {

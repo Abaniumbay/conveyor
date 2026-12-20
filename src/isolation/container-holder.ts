@@ -31,6 +31,8 @@ export interface HolderOptions {
   engine: {
     engine: ContainerEngine;
     ociRuntime?: string | undefined;
+    /** Marks the holder as its starter's own. */
+    owner?: string | undefined;
     /** The engine client's executable and the environment it runs with. */
     executable: string;
     env: Record<string, string>;
@@ -98,7 +100,7 @@ export async function startHolder(options: HolderOptions): Promise<Holder> {
   const closeHolder = async () => {
     try {
       holder?.stdin.end();
-      if (holder) await removeContainer(engine.executable, name, engine.env, engine.timeoutMs);
+      if (holder) await removeContainer(engine.engine, engine.executable, name, engine.env, engine.timeoutMs);
     } finally {
       holder?.kill();
     }
@@ -112,6 +114,7 @@ export async function startHolder(options: HolderOptions): Promise<Holder> {
     const argv = [engine.executable, ...renderContainerArgv({
       engine: engine.engine,
       ociRuntime: engine.ociRuntime,
+      owner: engine.owner,
       name,
       image: engine.image,
       platform: engine.platform,

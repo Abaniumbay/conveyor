@@ -1,81 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { ConveyorStore } from "../../src/db/store";
-import { joinCoordinator, WorkerClient, WorkerRefusedError, type WorkerClientOptions, type WorkerIdentity } from "../../src/worker/client";
-import { WorkerCoordinator, type WorkerCoordinatorOptions } from "../../src/worker/coordinator";
-import { hashEnrollmentToken, newEnrollmentToken, newWorkerKey } from "../../src/worker/identity";
-import { coordinatorUrl, WORKER_PATH, WORKER_PROTOCOL_VERSION, type WorkerFacts } from "../../src/worker/protocol";
+import { joinCoordinator, WorkerRefusedError } from "../../src/worker/client";
+import { newEnrollmentToken, newWorkerKey } from "../../src/worker/identity";
+import { coordinatorUrl, WORKER_PATH, WORKER_PROTOCOL_VERSION } from "../../src/worker/protocol";
+import { until, WORKER_FACTS as FACTS, workerWorld } from "../support/worker-world";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-const FACTS: WorkerFacts = { protocol: WORKER_PROTOCOL_VERSION, version: "1.0.0", architecture: "arm64", slots: 2, engine: { name: "podman", version: "4.9.3" }, harnesses: { "claude-code": "2.1.0" } };
-
-/** Waits for a condition; the limit only guards against a hang. */
-async function until(condition: () => boolean): Promise<void> {
-  for (let waited = 0; !condition(); waited += 5) {
-    if (waited > 20_000) throw new Error("the condition never held");
-    await Bun.sleep(5);
-  }
-}
-
-/** A coordinator behind a proxy that can be cut, as a reverse proxy or the network would. */
-async function world(options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "onStream">> = {}) {
-  const directory = await mkdtemp(path.join(tmpdir(), "conveyor-worker-"));
-  const store = await ConveyorStore.open(path.join(directory, "db.sqlite"));
-  let up = true;
-  let target = 0;
-  const pipes = new Set<net.Socket>();
-  const proxy = net.createServer((client) => {
-    if (!up) return void client.destroy();
-    const upstream = net.connect(target, "127.0.0.1");
-    for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
-      pipes.add(from);
-      from.on("error", () => to.destroy()).on("close", () => { pipes.delete(from); to.destroy(); }).pipe(to);
-    }
-  });
-  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-  const url = `ws://127.0.0.1:${(proxy.address() as net.AddressInfo).port}${WORKER_PATH}`;
-  const coordinate = () => {
-    const coordinator = new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 25, leaseMs: 60_000, ...options });
-    target = Number(new URL(coordinator.listen({ hostname: "127.0.0.1", port: 0 }).url).port);
-    return coordinator;
-  };
-  const coordinator = coordinate();
-  cleanups.push(async () => {
-    await coordinator.close();
-    for (const pipe of pipes) pipe.destroy();
-    proxy.close();
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  });
-  const enroll = (name = "pi", ttlMs = 60_000) => {
-    const token = newEnrollmentToken();
-    expect(store.workers().createEnrollment(name, hashEnrollmentToken(token), new Date(Date.now() + ttlMs).toISOString())).toBe(true);
-    return token;
-  };
-  const start = (identity: WorkerIdentity, more: Partial<WorkerClientOptions> = {}) => {
-    const stop = new AbortController();
-    const client = new WorkerClient({ identity, facts: FACTS, retryMs: [5], ...more });
-    const ended = client.run(stop.signal);
-    ended.catch(() => undefined);
-    cleanups.push(async () => { stop.abort(); await ended.catch(() => undefined); });
-    return { client, ended, stop };
-  };
-  const presence = (id: string) => store.workers().get(id)?.presence;
-  return {
-    store, coordinator, url, enroll, start, presence, coordinate,
-    direct: () => `http://127.0.0.1:${target}`,
-    cut: () => { up = false; for (const pipe of pipes) pipe.destroy(); },
-    restore: () => { up = true; },
-  };
-}
+const world = (options?: Parameters<typeof workerWorld>[1]) => workerWorld(cleanups, options);
 
 describe("joining", () => {
   test("a token registers a key once; using it again fails", async () => {
@@ -196,7 +134,7 @@ describe("leases", () => {
     const w = await world(options);
     const identity = await joinCoordinator(w.url, w.enroll());
     const worker = w.start(identity);
-    await until(() => w.presence(identity.workerId) === "connected");
+    await worker.connected();
     const lease = w.coordinator.grant(identity.workerId, "job-1")!;
     const stops: string[] = [];
     worker.client.hold(lease.id, () => { stops.push(lease.id); });
@@ -227,7 +165,7 @@ describe("leases", () => {
   });
 
   test("past the lease the worker has stopped the job before the coordinator counts it as lost", async () => {
-    const w = await working({ leaseMs: 1_000 });
+    const w = await working({ heartbeatMs: 150, leaseMs: 1_500 });
     w.cut();
     await until(() => w.store.workers().activeLeases().length === 0);
     expect(w.stops).toEqual([w.lease.id]);
@@ -259,13 +197,51 @@ describe("leases", () => {
     expect(w.worker.client.leases()).toEqual([]);
   });
 
-  test("a restarted coordinator keeps the jobs of a worker that returns", async () => {
+  test("a restarted coordinator has a returning worker end the jobs nobody waits for, and gives them out only then", async () => {
     const w = await working();
+    let finish = () => {};
+    const other = w.coordinator.grant(w.identity.workerId, "job-2")!;
+    w.worker.client.hold(other.id, () => new Promise<void>((resolve) => { finish = resolve; }));
     await w.coordinator.close();
     const next = w.coordinate();
-    cleanups.push(() => next.close());
-    await until(() => next.accepts(w.identity.workerId));
-    expect(w.store.workers().activeLeases()).toEqual([w.lease]);
-    expect(w.stops).toEqual([]);
+    await until(() => w.stops.length === 1 && w.store.workers().activeLeases().length === 1);
+    expect(w.store.workers().activeLeases()).toEqual([other]);
+    expect(() => next.take("job-2", {})).toThrow("an earlier attempt has not ended yet on worker pi");
+    finish();
+    await until(() => w.store.workers().activeLeases().length === 0);
+    expect(next.take("job-2", {}).worker).toBe("pi");
+  });
+
+  test("a job that could not be stopped stays taken, and stopping it is tried again", async () => {
+    const w = await working();
+    const job = w.coordinator.take("job-2", {});
+    let attempts = 0;
+    w.worker.client.hold(job.lease, () => { attempts += 1; if (attempts === 1) throw new Error("busy"); });
+    job.stop();
+    await until(() => attempts === 1);
+    expect(w.store.workers().activeLeases().map((lease) => lease.jobId)).toContain("job-2");
+    expect(await job.ended).toBe("released");
+    expect(attempts).toBe(2);
+  }, 30_000);
+});
+
+describe("choosing a worker", () => {
+  test("a job goes to a worker that fits, the one with fewer jobs first, and says what is missing otherwise", async () => {
+    const w = await world();
+    expect(() => w.coordinator.take("a", {})).toThrow("no worker is connected");
+    const connect = async (name: string, facts: Partial<typeof FACTS>) => {
+      const identity = await joinCoordinator(w.url, w.enroll(name));
+      w.start(identity, { facts: { ...FACTS, ...facts } });
+      await until(() => w.presence(identity.workerId) === "connected");
+    };
+    await connect("no-engine", { engine: null });
+    expect(() => w.coordinator.take("a", {})).toThrow("no connected worker has Podman");
+    await connect("arm", { slots: 2 });
+    expect(() => w.coordinator.take("a", { architecture: "x64" })).toThrow("no connected worker has Podman and the architecture x64");
+    await connect("intel", { architecture: "x64", slots: 1 });
+    expect(w.coordinator.take("a", { architecture: "arm64" }).worker).toBe("arm");
+    expect(w.coordinator.take("b", {}).worker).toBe("intel");
+    expect(w.coordinator.take("c", {}).worker).toBe("arm");
+    expect(() => w.coordinator.take("d", {})).toThrow("every worker that could run it is busy");
   });
 });

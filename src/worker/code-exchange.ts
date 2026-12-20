@@ -1,24 +1,23 @@
 // How code travels over a worker's connection: one stream out before a job, one back after it. Each side first says in
 // one line what follows, then sends the bundle.
 
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { z } from "zod";
 
 import { acceptResult, COMMIT_ID, CodeTransferError, packWorkspace, TRANSFER_ID, type SentCode } from "../workspace/transfer";
+import { answer, Incoming, say, sendFile } from "./messages";
 import type { MultiplexedStream } from "./multiplexer";
 import type { WorkerRepositories } from "./repositories";
 
 export const SEND_CODE = "code.send";
 export const RETURN_CODE = "code.return";
 
-const MAX_LINE = 1024 * 1024;
 const commit = z.string().regex(COMMIT_ID);
 const bytes = z.number().int().nonnegative();
 const jobId = z.string().regex(TRANSFER_ID);
-const failed = z.object({ error: z.string().max(2_000) }).strict();
 const offerSchema = z.object({ job: jobId, repository: z.string().min(1).max(500) }).strict();
 const haveSchema = z.object({ have: z.array(commit).max(1_000) }).strict();
 const codeSchema = z.object({
@@ -35,67 +34,6 @@ export interface CodeReceipt {
   branch: string;
   head: string;
   tree: string;
-}
-
-class Incoming {
-  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
-  #rest: Uint8Array = new Uint8Array();
-
-  constructor(stream: MultiplexedStream) {
-    this.#reader = stream.readable.getReader();
-  }
-
-  async line<T extends z.ZodType>(schema: T): Promise<z.infer<T>> {
-    let end = this.#rest.indexOf(10);
-    while (end < 0) {
-      if (this.#rest.byteLength > MAX_LINE) throw new CodeTransferError("the other side sent too long a message");
-      const { done, value } = await this.#reader.read();
-      if (done) throw new CodeTransferError("the transfer ended early");
-      this.#rest = new Uint8Array(Buffer.concat([this.#rest, value]));
-      end = this.#rest.indexOf(10);
-    }
-    const text = new TextDecoder().decode(this.#rest.subarray(0, end));
-    this.#rest = this.#rest.subarray(end + 1);
-    let message: unknown;
-    try {
-      message = JSON.parse(text);
-    } catch {
-      throw new CodeTransferError("the other side sent a message that is not JSON");
-    }
-    const failure = failed.safeParse(message);
-    if (failure.success) throw new CodeTransferError(failure.data.error);
-    const parsed = schema.safeParse(message);
-    if (!parsed.success) throw new CodeTransferError(`the other side sent an unexpected message: ${parsed.error.issues[0]?.path.join(".") || "shape"}`);
-    return parsed.data;
-  }
-
-  /** Writes exactly `size` bytes to a file; null for none. */
-  async file(size: number, target: string): Promise<string | null> {
-    if (size === 0) return null;
-    const file = await open(target, "wx", 0o600);
-    try {
-      for (let left = size; left > 0;) {
-        if (this.#rest.byteLength === 0) {
-          const { done, value } = await this.#reader.read();
-          if (done) throw new CodeTransferError("the transfer ended early");
-          this.#rest = value;
-        }
-        const part = this.#rest.subarray(0, left);
-        await file.writeFile(part);
-        this.#rest = this.#rest.subarray(part.byteLength);
-        left -= part.byteLength;
-      }
-    } finally {
-      await file.close();
-    }
-    return target;
-  }
-}
-
-const say = (stream: MultiplexedStream, message: unknown) => stream.write(new TextEncoder().encode(`${JSON.stringify(message)}\n`));
-
-async function sendFile(stream: MultiplexedStream, file: string | null): Promise<void> {
-  if (file) for await (const chunk of Bun.file(file).stream()) await stream.write(chunk);
 }
 
 async function withScratch<T>(operation: (scratch: string) => Promise<T>): Promise<T> {
@@ -148,33 +86,30 @@ export function receiveCode(stream: MultiplexedStream, sent: CodeReceipt, limits
   });
 }
 
-async function takeJob(stream: MultiplexedStream, incoming: Incoming, repositories: WorkerRepositories, scratch: string): Promise<void> {
+/** Called with the job a stream is about, before anything is done for it; throws when the worker does not have it. */
+type Claim = (job: string) => void;
+
+async function takeJob(stream: MultiplexedStream, incoming: Incoming, repositories: WorkerRepositories, scratch: string, claim: Claim): Promise<void> {
   const offer = await incoming.line(offerSchema);
+  claim(offer.job);
   await say(stream, { have: await repositories.have(offer.repository) });
   const { code, bytes: size }: { code: SentCode; bytes: number } = await incoming.line(codeSchema);
   await repositories.start(offer.job, offer.repository, code, await incoming.file(size, path.join(scratch, "bundle")));
   await say(stream, { ready: true });
 }
 
-async function returnJob(stream: MultiplexedStream, incoming: Incoming, repositories: WorkerRepositories, scratch: string): Promise<void> {
+async function returnJob(stream: MultiplexedStream, incoming: Incoming, repositories: WorkerRepositories, scratch: string, claim: Claim): Promise<void> {
   const { job } = await incoming.line(z.object({ job: jobId }).strict());
+  claim(job);
   const { code, bundle } = await repositories.pack(job, scratch);
   await say(stream, { code, bytes: sizeOf(bundle) });
   await sendFile(stream, bundle);
 }
 
 /** Worker: answers a code stream; false when the stream is for something else. */
-export async function serveCode(stream: MultiplexedStream, repositories: WorkerRepositories): Promise<boolean> {
+export async function serveCode(stream: MultiplexedStream, repositories: WorkerRepositories, claim: Claim = () => {}): Promise<boolean> {
   const serve = { [SEND_CODE]: takeJob, [RETURN_CODE]: returnJob }[stream.label];
   if (!serve) return false;
-  await withScratch(async (scratch) => {
-    try {
-      await serve(stream, new Incoming(stream), repositories, scratch);
-    } catch (error) {
-      // The coordinator decides what a failure means; a lost connection has nobody to tell.
-      await say(stream, { error: (error instanceof Error ? error.message : String(error)).slice(0, 2_000) }).catch(() => {});
-    }
-    await stream.end().catch(() => {});
-  });
+  await withScratch((scratch) => answer(stream, (incoming) => serve(stream, incoming, repositories, scratch, claim)));
   return true;
 }

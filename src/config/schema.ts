@@ -13,6 +13,7 @@ import type { Route } from "../tasks/contract";
 
 import { accessSettingsShape, homePathSchema } from "./access-settings";
 import { imageSettingsSchema } from "./image-settings";
+import { placementSchema } from "./placement";
 import { packageCacheSettingsSchema } from "./package-cache-settings";
 import { parseDuration } from "./duration";
 import { EVENT_CLASSES } from "../events/catalogue";
@@ -154,7 +155,7 @@ export type McpServers = z.infer<typeof mcpServersSchema>;
 
 /** A `settings` block below the root: repositories and native stages. */
 const levelSettingsSchema = z
-  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), image: imageSettingsSchema.optional(), ...accessSettingsShape })
+  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), image: imageSettingsSchema.optional(), placement: placementSchema.optional(), ...accessSettingsShape })
   .strict()
   .prefault({});
 
@@ -172,6 +173,8 @@ const settingsSchema = z
     mcpServers: mcpServersSchema.optional(),
     /** The container image of sandboxed script steps; the repository, stage and step may name another. */
     image: imageSettingsSchema.optional(),
+    /** Where script steps run; the repository, stage and step may say otherwise. */
+    placement: placementSchema.optional(),
     /** The engine that runs container images; only the root names it, and it has no default. */
     containerRuntime: z.object({ engine: z.enum(["docker", "podman"]), ociRuntime: z.string().optional() }).strict().optional(),
     ...accessSettingsShape,

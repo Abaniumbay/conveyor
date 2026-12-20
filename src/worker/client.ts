@@ -3,7 +3,7 @@
 
 import { log } from "../log/logger";
 import { newWorkerKey, signProof, type WorkerKey } from "./identity";
-import { Multiplexer, type MultiplexedStream } from "./multiplexer";
+import { ConnectionLostError, Multiplexer, type MultiplexedStream } from "./multiplexer";
 import { coordinatorMessageSchema, coordinatorUrl, MISSED_HEARTBEATS, parseControl, WorkerProtocolError, type CoordinatorMessage, type WorkerFacts, type WorkerMessage } from "./protocol";
 
 const CONNECT_MS = 15_000;
@@ -93,7 +93,16 @@ export interface WorkerClientOptions {
   retryMs?: readonly number[];
 }
 
-interface Held { stop(): void | Promise<void>; stopping: boolean }
+interface Held {
+  stop(): void | Promise<void>;
+  /** The attempt under way. */
+  stopping: Promise<void> | null;
+  /** When a failed attempt is repeated. */
+  retryAt: number | null;
+}
+
+/** A job that could not be stopped is tried again after this. */
+const STOP_RETRY_MS = 5_000;
 
 const RETRY_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
 
@@ -112,7 +121,7 @@ export class WorkerClient {
 
   /** Takes a job under its lease. `stop` ends it, and resolves when nothing of it runs any more. */
   hold(leaseId: string, stop: Held["stop"]): void {
-    this.#held.set(leaseId, { stop, stopping: false });
+    this.#held.set(leaseId, { stop, stopping: null, retryAt: null });
   }
 
   /** The job ended by itself. */
@@ -132,7 +141,7 @@ export class WorkerClient {
   /** Stays connected until `signal` aborts; rejects with a `WorkerRefusedError` when the coordinator will not have this worker. */
   async run(signal: AbortSignal): Promise<void> {
     const pauses = this.#options.retryMs ?? RETRY_MS;
-    const deadline = setInterval(() => this.#giveUpExpired(), 100);
+    const deadline = setInterval(() => { this.#giveUpExpired(); this.#retryStops(); }, 100);
     try {
       for (let attempt = 0; !signal.aborted; attempt += 1) {
         const welcomed = await this.#connect(signal).catch((error: unknown) => {
@@ -215,7 +224,7 @@ export class WorkerClient {
       clearTimeout(silence);
       clearInterval(heartbeat);
       this.#current = null;
-      multiplexer.close(new Error("the connection to the coordinator was lost"));
+      multiplexer.close(new ConnectionLostError("the connection to the coordinator was lost"));
     }
     if (refused) throw refused;
     return welcomed;
@@ -229,20 +238,32 @@ export class WorkerClient {
     if (this.#held.size === 0 || this.#leaseMs === 0) return;
     const silent = Math.max(performance.now() - this.#renewed.steady, Date.now() - this.#renewed.wall);
     if (silent < this.#leaseMs) return;
-    for (const lease of this.leases()) void this.#stop(lease);
+    for (const [lease, { stopping, retryAt }] of this.#held) {
+      if (stopping || retryAt !== null) continue;
+      log.warn("Stopping a job whose lease ended", { lease });
+      void this.#stop(lease);
+    }
   }
 
-  async #stop(leaseId: string): Promise<void> {
+  #retryStops(): void {
+    for (const [lease, { retryAt }] of this.#held) if (retryAt !== null && performance.now() >= retryAt) void this.#stop(lease);
+  }
+
+  /** Ends a job; a second call waits for the attempt that is under way. */
+  #stop(leaseId: string): Promise<void> {
     const job = this.#held.get(leaseId);
-    if (!job || job.stopping) return;
-    job.stopping = true;
-    log.warn("Stopping a job whose lease ended", { lease: leaseId });
+    if (!job) return Promise.resolve();
+    return (job.stopping ??= this.#end(leaseId, job).finally(() => { job.stopping = null; }));
+  }
+
+  async #end(leaseId: string, job: Held): Promise<void> {
+    job.retryAt = null;
     try {
       await job.stop();
       this.release(leaseId);
     } catch (error) {
-      // Still held and reported, so the coordinator never counts it as ended; the next check tries again.
-      job.stopping = false;
+      // Still held and reported, so the coordinator never counts it as ended.
+      job.retryAt = performance.now() + STOP_RETRY_MS;
       log.error("A job could not be stopped", { lease: leaseId }, error);
     }
   }

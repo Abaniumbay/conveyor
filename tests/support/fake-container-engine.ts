@@ -28,7 +28,7 @@ case "$1" in
     [ -f "${dir}/fail-pull" ] && { echo "no matching manifest" >&2; exit 1; }
     exit 0 ;;
   rm)
-    shift; [ "$1" = "--force" ] && shift
+    shift; [ "$1" = "--force" ] && shift; [ "$1" = "--time" ] && shift 2
     [ -f "${dir}/rm-fails" ] && { echo "device busy" >&2; exit 1; }
     [ -f "${dir}/rm-hangs" ] && exec sleep 30
     [ -e "${dir}/containers/$1" ] || { echo "Error: No such container: $1" >&2; exit 1; }

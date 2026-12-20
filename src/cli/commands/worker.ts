@@ -3,14 +3,20 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { localBackend } from "../../execution/local";
+import { assertServiceUser } from "../../isolation/container-launch";
+import { log } from "../../log/logger";
 import { BUILD } from "../../version";
 import { joinCoordinator, WorkerClient, WorkerRefusedError, type WorkerIdentity } from "../../worker/client";
 import { hashEnrollmentToken, newEnrollmentToken } from "../../worker/identity";
+import { WorkerJobs } from "../../worker/jobs";
+import { WorkerRepositories } from "../../worker/repositories";
 import { coordinatorUrl, WORKER_PROTOCOL_VERSION, type WorkerFacts } from "../../worker/protocol";
 import { CliError, EXIT, parseDuration } from "../args";
 import { positional, printJson, type Command, type CommandContext } from "../command";
 import { control } from "../control-client";
 import { PLUGINS } from "../plugins";
+import { claimPidFile } from "../process-lock";
 import { prompt, readSecretFile } from "../secret-input";
 
 interface ListedWorker { id: string; name: string; presence: string; presenceAt: string; facts: WorkerFacts | null; jobs: number }
@@ -114,9 +120,12 @@ async function describeMachine(slots: number): Promise<WorkerFacts> {
   };
 }
 
+/** What the commits kept for later jobs may take, and how long an unused repository stays. */
+const CACHE_LIMITS = { maxBytes: 10 * 1024 ** 3, maxAgeMs: 30 * 24 * 60 * 60_000 };
+
 export const worker: Command = {
   name: "worker",
-  summary: "run this machine as a worker: stay connected to the coordinator it joined",
+  summary: "run this machine as a worker: stay connected to the coordinator it joined and run its jobs",
   details: "Opens one outbound encrypted connection and listens on nothing. Runs until it is stopped or the coordinator revokes it.",
   options: { slots: { type: "string", value: "<n>", description: "how many jobs this machine takes at once (default: 1)" } },
   async run(context) {
@@ -131,10 +140,31 @@ export const worker: Command = {
     } catch {
       throw new CliError(`${file} is not a worker identity: delete it and join again`, EXIT.config);
     }
+    const user = { uid: process.getuid!(), gid: process.getgid!() };
+    try {
+      assertServiceUser(user);
+    } catch (error) {
+      throw new CliError(`a worker cannot run as root: ${error instanceof Error ? error.message : String(error)}`, EXIT.config);
+    }
     const stop = new AbortController();
     const onSignal = () => stop.abort();
     process.once("SIGINT", onSignal).once("SIGTERM", onSignal);
-    const client = new WorkerClient({ identity, facts: await describeMachine(slots), onConnected: () => context.out("Connected to the coordinator.") });
+    await claimPidFile(context.paths.run, "worker").catch((error: unknown) => {
+      throw new CliError(error instanceof Error ? error.message : String(error), EXIT.failure);
+    });
+    const folder = path.join(context.paths.home, "worker");
+    const repositories = await WorkerRepositories.open(folder);
+    const prune = () => repositories.prune(CACHE_LIMITS).catch((error: unknown) => log.warn("The repository caches could not be pruned", {}, error));
+    const jobs = await WorkerJobs.open({
+      root: path.join(folder, "runs"), repositories, backend: localBackend, owner: identity.workerId, user,
+      leases: { hold: (lease, stopJob) => client.hold(lease, async () => { await stopJob(); void prune(); }) },
+    });
+    const client: WorkerClient = new WorkerClient({
+      identity, facts: await describeMachine(slots),
+      onConnected: () => context.out("Connected to the coordinator."),
+      onStream: (stream) => void jobs.serve(stream),
+    });
+    void prune();
     try {
       await client.run(stop.signal);
     } catch (error) {

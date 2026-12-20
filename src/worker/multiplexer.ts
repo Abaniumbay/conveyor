@@ -11,6 +11,11 @@ export interface FrameTransport {
   buffered(): number;
 }
 
+/** The connection under a stream went away; the other side may still be there when it returns. */
+export class ConnectionLostError extends Error {
+  override readonly name = "ConnectionLostError";
+}
+
 /** Bytes a sender may have outstanding on one stream. */
 export const STREAM_WINDOW = 256 * 1024;
 const MAX_FRAME = 16 * 1024;
