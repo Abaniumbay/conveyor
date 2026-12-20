@@ -36,7 +36,8 @@ if (command === "--version") { console.log("podman version 5.0.0"); process.exit
 if (command === "info") { console.log(readFileSync(directory + "/info.json", "utf8")); process.exit(0); }
 if (command === "ps") {
   const owner = rest[rest.indexOf("--filter") + 1].split("=").at(-1);
-  for (const name of readdirSync(containers)) if (JSON.parse(readFileSync(containers + name, "utf8")).owner === owner) console.log(name);
+  // Oldest first: a container that holds a network comes before those that use it.
+  for (const name of readdirSync(containers).sort()) if (JSON.parse(readFileSync(containers + name, "utf8")).owner === owner) console.log(name);
   process.exit(0);
 }
 if (command === "rm") {
@@ -45,6 +46,8 @@ if (command === "rm") {
   // As the real one: without a time it waits ten seconds for a container that does not stop when asked.
   if (!rest.includes("--time")) await Bun.sleep(10_000);
   const { pid } = JSON.parse(readFileSync(file, "utf8"));
+  const uses = (name) => { try { return JSON.parse(readFileSync(containers + name, "utf8")).network === "container:" + rest.at(-1); } catch { return false; } };
+  if (readdirSync(containers).some(uses)) { console.error("Error: container " + rest.at(-1) + " has dependent containers which must be removed before it"); process.exit(2); }
   try { if (pid) process.kill(-pid, "SIGKILL"); } catch {}
   rmSync(file, { force: true });
   process.exit(0);
@@ -71,7 +74,8 @@ if (!flags["--name"]) {
 }
 const name = flags["--name"][0];
 const owner = flags["--label"]?.[0].split("=")[1] ?? null;
-const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
+const network = flags["--network"]?.[0] ?? null;
+const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, network, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
 if (name.startsWith("conveyor-net-")) {
   register(null);
   console.log(${JSON.stringify(BRIDGE_READY)});
@@ -84,7 +88,7 @@ const here = placed(mounts);
 const env = Object.fromEntries(readFileSync(flags["--env-file"][0], "utf8").split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), here(line.slice(line.indexOf("=") + 1))]));
 // Recorded before its command starts: a container that was removed meanwhile never runs it.
 register(null);
-const record = JSON.stringify({ pid: 0, owner, mounts }).replace("0", "%s");
+const record = JSON.stringify({ pid: 0, owner, network, mounts }).replace("0", "%s");
 const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
 const child = Bun.spawn(["/bin/sh", "-c", start, "sh", containers + name, record, ...rest.slice(at + 1).map(here)], { cwd: here(flags["--workdir"][0]), env: { PATH: process.env.PATH, ...env }, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 process.on("SIGTERM", () => child.kill("SIGTERM"));

@@ -192,9 +192,15 @@ export async function removeContainer(engine: ContainerEngine, executable: strin
   throw new Error(`container ${name} could not be removed: ${last}`);
 }
 
+/** How the name of a container that only holds a network for others starts. */
+export const NETWORK_HOLDER_PREFIX = "conveyor-net-";
+
 /** Removes every Podman container of an owner, running or not: what a process that died left behind. */
 export async function removeOwnedContainers(executable: string, owner: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
   const listed = await runEngine(executable, ["ps", "--all", "--filter", `label=${OWNER_LABEL}=${owner}`, "--format", "{{.Names}}"], env, timeoutMs);
   if (listed.code !== 0) throw new Error(`the containers of an earlier process could not be listed${listed.timedOut ? ` within ${timeoutMs}ms` : ""}: ${listed.stderr.trim() || `exit ${listed.code}`}`);
-  for (const name of listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean)) await removeContainer("podman", executable, name, env, timeoutMs);
+  const names = listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  // Podman refuses to remove a container while others use its network, so those go first.
+  const holds = (name: string) => name.startsWith(NETWORK_HOLDER_PREFIX);
+  for (const name of [...names.filter((name) => !holds(name)), ...names.filter(holds)]) await removeContainer("podman", executable, name, env, timeoutMs);
 }

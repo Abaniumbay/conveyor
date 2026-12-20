@@ -208,7 +208,8 @@ describe("stopping", () => {
     w.worker.stop.abort();
     await w.worker.ended;
     // What a process that had no time to stop leaves behind, next to a container that is not this worker's.
-    await writeFile(path.join(w.base, "podman/containers/conveyor-script-crashed"), JSON.stringify({ pid: null, owner: w.identity.workerId }));
+    await writeFile(path.join(w.base, "podman/containers/conveyor-net-crashed"), JSON.stringify({ pid: null, owner: w.identity.workerId }));
+    await writeFile(path.join(w.base, "podman/containers/conveyor-script-crashed"), JSON.stringify({ pid: null, owner: w.identity.workerId, network: "container:conveyor-net-crashed" }));
     await writeFile(path.join(w.base, "podman/containers/conveyor-script-other"), JSON.stringify({ pid: null, owner: "someone-else" }));
     await mkdir(path.join(w.base, "worker/runs/crashed"), { recursive: true });
     w.restore();
