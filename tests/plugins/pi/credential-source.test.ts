@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { readFileSync, writeFileSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -122,17 +123,91 @@ describe("planPiRoute for the openai-codex subscription", () => {
     expect(await readdir(directory)).toEqual(["auth.json"]);
   });
 
-  test("AC-5.3: a login added on the host while the refresh is in flight is kept", async () => {
-    const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
-    const answers = await endpoint(() => ({ status: 200, body: issued(), delayMs: 300 }));
-    const pending = (await route(directory, answers.seams)).policy.credential();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const current = JSON.parse(await readFile(file, "utf8"));
-    await writeFile(file, JSON.stringify({ ...current, "github-copilot": { type: "oauth", access: "g", refresh: "gr", expires: 1 } }));
-    expect(await pending).toBe("new-access");
+  test("AC-5.3: a login added and a field edited on the host while the refresh is in flight are kept", async () => {
+    const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR), note: "before" });
+    // The host edit happens exactly when the token request arrives.
+    const answers = await endpoint(() => {
+      const current = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...current, note: "edited", "github-copilot": { type: "oauth", access: "g", refresh: "gr", expires: 1 } }));
+      return { status: 200, body: issued() };
+    });
+    expect(await (await route(directory, answers.seams)).policy.credential()).toBe("new-access");
     const after = JSON.parse(await readFile(file, "utf8"));
-    expect(after["openai-codex"].access).toBe("new-access");
+    expect(after["openai-codex"]).toMatchObject({ access: "new-access", refresh: "new-refresh" });
     expect(after["github-copilot"]).toEqual({ type: "oauth", access: "g", refresh: "gr", expires: 1 });
+    expect(after.note).toBe("edited");
+  });
+
+  test("AC-5.4: a newer login the host installed with the same refresh token is kept and used, not overwritten by the in-flight reply", async () => {
+    const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
+    const answers = await endpoint(() => {
+      writeFileSync(file, JSON.stringify({ "openai-codex": login(Date.now() + HOUR, { access: "host-access" }) }));
+      return { status: 200, body: issued() };
+    });
+    expect(await (await route(directory, answers.seams)).policy.credential()).toBe("host-access");
+    expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].access).toBe("host-access");
+  });
+
+  test("AC-5.5: pi's own auth-file lock, held by an operator's pi, delays the commit until it is released", async () => {
+    const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
+    const answers = await endpoint(() => ({ status: 200, body: issued() }));
+    await mkdir(`${file}.lock`);
+    const pending = (await route(directory, answers.seams)).policy.credential();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].access).toBe("old-access");
+    await rm(`${file}.lock`, { recursive: true });
+    expect(await pending).toBe("new-access");
+    expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].access).toBe("new-access");
+    expect(await readdir(directory)).toEqual(["auth.json"]);
+  });
+
+  test("AC-2.3: the stored expiry alone decides: a login about to expire is still current, and a short-lived issued token is reused", async () => {
+    const { directory } = await service({ "openai-codex": login(Date.now() + 20_000) });
+    const answers = await endpoint(() => ({ status: 200, body: issued({ expires_in: 5 }) }));
+    const { policy } = await route(directory, answers.seams);
+    expect(await policy.credential()).toBe("old-access");
+    expect(answers.tokens()).toHaveLength(0);
+    const expired = await service({ "openai-codex": login(Date.now() - 1) });
+    const short = await route(expired.directory, answers.seams);
+    expect(await Promise.all([short.policy.credential(), short.policy.credential(), short.policy.credential()])).toEqual(["new-access", "new-access", "new-access"]);
+    expect(answers.tokens()).toHaveLength(1);
+  });
+
+  test("AC-1.6: a login of another account than the run started with fails the request; a rotation within the account applies", async () => {
+    const { directory, file } = await service({ "openai-codex": login(Date.now() + HOUR, { accountId: "acct-1" }) });
+    const { policy, accountId } = await route(directory);
+    expect(accountId).toBe("acct-1");
+    await writeFile(file, JSON.stringify({ "openai-codex": login(Date.now() + HOUR, { accountId: "acct-1", access: "a2" }) }));
+    expect(await policy.credential()).toBe("a2");
+    await writeFile(file, JSON.stringify({ "openai-codex": login(Date.now() + HOUR, { accountId: "acct-2", access: "b1" }) }));
+    await expect(Promise.resolve(policy.credential())).rejects.toThrow();
+  });
+
+  test("AC-1.7: a symlinked auth.json is routed, refreshed through the link and keeps the link", async () => {
+    const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
+    const alias = await mkdtemp(path.join(tmpdir(), "conveyor-pi-alias-"));
+    directories.push(alias);
+    await symlink(file, path.join(alias, "auth.json"));
+    const answers = await endpoint(() => ({ status: 200, body: issued() }));
+    expect(await (await route(alias, answers.seams)).policy.credential()).toBe("new-access");
+    expect((await lstat(path.join(alias, "auth.json"))).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].access).toBe("new-access");
+    void directory;
+  });
+
+  test("AC-8.4: an answer the relay could not use (a header-breaking token, an overflowing or missing lifetime, an empty refresh token) fails and leaves the file intact", async () => {
+    const answers = [
+      issued({ access_token: "bad token\nx" }), issued({ expires_in: 1e305 }), issued({ expires_in: -5 }),
+      issued({ expires_in: "3600" }), issued({ refresh_token: "" }), issued({ access_token: 5 }),
+    ];
+    for (const body of answers) {
+      const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
+      const original = await readFile(file, "utf8");
+      const endpointAnswer = await endpoint(() => ({ status: 200, body }));
+      await expect((await route(directory, endpointAnswer.seams)).policy.credential()).rejects.toThrow();
+      expect(await readFile(file, "utf8")).toBe(original);
+      expect(await readdir(directory)).toEqual(["auth.json"]);
+    }
   });
 
   test("AC-8.2: a refusal fails without leaking, leaves the file untouched and is not sticky", async () => {

@@ -23,6 +23,8 @@ export interface CredentialRelayPolicy {
   credential: () => string | Promise<string>;
   /** Header the real credential is sent in (default `authorization`); `x-api-key` for an API key. */
   credentialHeader?: "authorization" | "x-api-key";
+  /** What the run's placeholder starts with, for a client that reads the credential's shape (a token it decodes). */
+  placeholderPrefix?: string;
   /** Sandbox loopback port of the relay endpoint (default 3140). */
   port?: number;
   /** Test seam: extra trust anchor for the upstream certificate. */
@@ -113,7 +115,7 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   const proxies: EgressProxy[] = [];
   const localServices: { port: number; socket: string }[] = [];
   const relay: RunRelay | undefined = policy.relay
-    ? { url: `http://127.0.0.1:${relayPort}`, placeholder: served?.placeholder ?? randomBytes(32).toString("base64url") }
+    ? { url: `http://127.0.0.1:${relayPort}`, placeholder: served?.placeholder ?? `${("placeholderPrefix" in policy.relay ? policy.relay.placeholderPrefix : undefined) ?? ""}${randomBytes(32).toString("base64url")}` }
     : undefined;
   try {
     for (const service of policy.localServices ?? []) {

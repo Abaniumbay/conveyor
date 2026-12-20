@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { planPiRoute } from "../../../src/plugins/pi/routing";
+import { exposedLoginMount, planPiRoute, relayedControlPlaneHosts, withoutWithheld } from "../../../src/plugins/pi/routing";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -49,5 +49,48 @@ describe("planPiRoute", () => {
     expect(await plan("openai", { openai: { type: "api_key", key: "!security find-generic-password" } })).toEqual({ routed: false });
     expect(await plan("openai")).toEqual({ routed: false });
     expect(await plan(undefined, { openai: { type: "api_key", key: "k" } })).toEqual({ routed: false });
+  });
+});
+
+describe("a relayed subscription's route", () => {
+  const login = { "openai-codex": { type: "oauth", access: "real-access-1", refresh: "real-refresh-1", expires: Date.now() + 3_600_000, accountId: "acct-1" } };
+
+  async function planned(options: { provider?: string; model?: string }) {
+    const serviceDirectory = await mkdtemp(path.join(tmpdir(), "conveyor-pi-route-"));
+    directories.push(serviceDirectory);
+    await writeFile(path.join(serviceDirectory, "auth.json"), JSON.stringify(login));
+    return planPiRoute({ provider: undefined, ...options, serviceDirectory, variables: { OPENAI_API_KEY: "sk-service" } });
+  }
+
+  test("AC-1.4: a provider-qualified model selects the subscription when the runner names no provider; a bare or other one does not", async () => {
+    expect((await planned({ model: "openai-codex/gpt-5.2" })).routed).toBe(true);
+    expect((await planned({ provider: "openai-codex", model: "gpt-5.2" })).routed).toBe(true);
+    expect(await planned({ model: "gpt-5.2" })).toEqual({ routed: false });
+    expect(await planned({ model: "anthropic/claude" })).toEqual({ routed: false });
+  });
+
+  test("AC-7.1: withholds the service's OpenAI key and hands the run an account-bearing, token-shaped placeholder prefix", async () => {
+    const route = await planned({ provider: "openai-codex" });
+    if (!route.routed) throw new Error("expected a routed login");
+    expect(route.withheldVariables).toContain("OPENAI_API_KEY");
+    expect(withoutWithheld(route, { OPENAI_API_KEY: "sk-service", KEPT: "1" })).toEqual({ KEPT: "1" });
+    const [, claims] = route.policy.placeholderPrefix!.split(".");
+    expect(JSON.parse(Buffer.from(claims!, "base64url").toString())["https://api.openai.com/auth"].chatgpt_account_id).toBe("acct-1");
+    expect(route.policy.placeholderPrefix!.endsWith(".")).toBe(true);
+  });
+
+  test("AC-1.2: the refresh host is not a default control-plane host of a relayed subscription; explicit hosts and unrouted runs keep it", async () => {
+    const route = await planned({ provider: "openai-codex" });
+    const defaults = ["chatgpt.com", "auth.openai.com"];
+    expect(relayedControlPlaneHosts(route, {}, defaults)).toEqual(["chatgpt.com"]);
+    expect(relayedControlPlaneHosts(route, { controlPlaneHosts: defaults }, defaults)).toEqual(defaults);
+    expect(relayedControlPlaneHosts({ routed: false }, {}, defaults)).toEqual(defaults);
+  });
+
+  test("AC-7.5: a mount containing, or inside, the service's pi directory exposes the login; a sibling does not", () => {
+    expect(exposedLoginMount("/srv/pi/agent", ["/work", "/srv/pi"])).toBe("/srv/pi");
+    expect(exposedLoginMount("/srv/pi/agent", ["/srv/pi/agent/sessions"])).toBe("/srv/pi/agent/sessions");
+    expect(exposedLoginMount("/srv/pi/agent", ["/srv/pi/agent"])).toBe("/srv/pi/agent");
+    expect(exposedLoginMount("/srv/pi/agent", ["/work", "/srv/pi2", "/srv/other/agent"])).toBeUndefined();
   });
 });

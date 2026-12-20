@@ -1,7 +1,7 @@
 // Helpers every host-side login refresh shares (Codex's and pi's): the token endpoint call, the atomic
 // replacement of the stored record and the per-file queue that lets one refresh serve concurrent runs.
 
-import { chmod, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import https from "node:https";
 import path from "node:path";
 
@@ -66,3 +66,33 @@ export function serialized<T>(file: string, task: () => Promise<T>): Promise<T> 
   return run;
 }
 
+
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_MS = 15_000;
+
+/**
+ * Runs `task` while holding `<file>.lock`, the directory lock pi's own auth-file writer takes (its
+ * `proper-lockfile` default: `mkdir`, stale after ten seconds), so a read-merge-write here is not
+ * interleaved with one made by an operator's pi. Keep `task` short.
+ */
+export async function withFileLock<T>(file: string, task: () => Promise<T>): Promise<T> {
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await mkdir(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const held = await stat(lock).catch(() => undefined);
+      if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) await rm(lock, { recursive: true, force: true });
+      else if (Date.now() > deadline) throw new Error("the pi auth file is locked by another process");
+      else await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  try {
+    return await task();
+  } finally {
+    await rm(lock, { recursive: true, force: true });
+  }
+}

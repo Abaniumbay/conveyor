@@ -7,7 +7,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { piCredentialSource, readOauthLogin } from "./credential-source";
+import { piCredentialSource, readOauthLogin, SUBSCRIPTION_PROVIDER } from "./credential-source";
 import type { CredentialRelayPolicy, EgressInput } from "../../isolation/run-network";
 
 /** How the relay serves one provider. */
@@ -25,8 +25,8 @@ interface RelayProvider {
 }
 
 /** The provider whose subscription (OAuth) login is relayed: pi's built-in `openai-codex`, served from the ChatGPT backend. */
-const SUBSCRIPTION_PROVIDER = "openai-codex";
 const SUBSCRIPTION_UPSTREAM = "https://chatgpt.com/backend-api";
+const SUBSCRIPTION_REFRESH_HOST = "auth.openai.com";
 
 const RELAY_PROVIDERS: Readonly<Record<string, RelayProvider>> = {
   openai: { upstream: "https://api.openai.com/v1", credentialHeader: "authorization", keyVariable: "OPENAI_API_KEY", variables: ["OPENAI_API_KEY"], authHeader: false },
@@ -98,6 +98,25 @@ export function piRunNetwork(options: {
   return { egress, controlPlaneHosts: egress.controlPlaneHosts ?? options.defaultHosts };
 }
 
+/**
+ * The control-plane hosts a run gets by default. A relayed subscription's token refresh happens on the
+ * coordinator, so the refresh host is not among them; a runner's own `controlPlaneHosts` are kept as given.
+ */
+export function relayedControlPlaneHosts(route: PiRoute, runner: { controlPlaneHosts?: readonly string[] | undefined }, hosts: readonly string[]): readonly string[] {
+  return route.routed && route.login === "oauth" && !runner.controlPlaneHosts ? hosts.filter((host) => host !== SUBSCRIPTION_REFRESH_HOST) : hosts;
+}
+
+/** A routed run's login stays out of reach only when no mount of the run contains or lies inside the service's pi directory. */
+export function exposedLoginMount(serviceDirectory: string, mounts: readonly string[]): string | undefined {
+  const inside = (parent: string, child: string) => { const relative = path.relative(parent, child); return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative)); };
+  return mounts.find((mount) => inside(mount, serviceDirectory) || inside(serviceDirectory, mount));
+}
+
+/** What the run's private `auth.json` holds in place of a routed login. */
+export function routedLogin(route: Extract<PiRoute, { routed: true }>): { type: "oauth"; accountId?: string | undefined } | { type: "api_key"; authHeader: boolean } {
+  return route.login === "oauth" ? { type: "oauth", accountId: route.accountId } : { type: "api_key", authHeader: route.authHeader };
+}
+
 /** The variables a routed run adds to what the program holds for itself and never gives its commands. */
 export function routedProgramVariables(route: PiRoute): string[] {
   return route.routed ? [...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"] : [];
@@ -120,6 +139,12 @@ function chooseKey(entry: unknown, served: RelayProvider, variables: Readonly<Re
   return { key: record.key, fromEnvironment: false };
 }
 
+/** The provider a `provider/model` name selects; undefined for a bare model name. */
+export function modelProvider(model: string | undefined): string | undefined {
+  const slash = model?.indexOf("/") ?? -1;
+  return slash > 0 ? model!.slice(0, slash) : undefined;
+}
+
 /**
  * The route of a run with `provider`. pi uses a stored `auth.json` credential before the provider's
  * environment variable (its documentation: runtime `--api-key`, then `auth.json`, then a key in
@@ -128,12 +153,14 @@ function chooseKey(entry: unknown, served: RelayProvider, variables: Readonly<Re
  */
 export async function planPiRoute(options: {
   provider: string | undefined;
+  /** The run's `--model`: pi takes a `provider/model` one from that provider when no `--provider` is given. */
+  model?: string | undefined;
   serviceDirectory: string;
   /** The variables the run would hold: the harness level's environment and the runner's `credentialVariables`. */
   variables: Readonly<Record<string, string>>;
   seams?: PiRoutingSeams | undefined;
 }): Promise<PiRoute> {
-  const { provider } = options;
+  const provider = options.provider ?? modelProvider(options.model);
   if (provider === SUBSCRIPTION_PROVIDER) return planSubscriptionRoute(options.serviceDirectory, options.seams);
   if (provider === undefined || !Object.hasOwn(RELAY_PROVIDERS, provider)) return { routed: false };
   const served = RELAY_PROVIDERS[provider]!;
@@ -157,11 +184,20 @@ export async function planPiRoute(options: {
   };
 }
 
+/**
+ * pi's client reads the account header from the claims of the access token, so the run's placeholder
+ * is shaped like one (`<header>.<claims>.<random>`): the claims carry the account id, which is not a secret.
+ */
+function subscriptionPlaceholderPrefix(accountId: string | undefined): string {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${part({ alg: "none", typ: "JWT" })}.${part({ "https://api.openai.com/auth": { chatgpt_account_id: accountId ?? "conveyor" } })}.`;
+}
+
 /** The route of a run with a well-formed `openai-codex` OAuth login; the host refreshes it, the run never holds it. */
 async function planSubscriptionRoute(serviceDirectory: string, seams: PiRoutingSeams | undefined): Promise<PiRoute> {
   const login = await readOauthLogin(serviceDirectory, SUBSCRIPTION_PROVIDER);
   if (!login) return { routed: false };
-  const source = piCredentialSource({ serviceDirectory, provider: SUBSCRIPTION_PROVIDER, tokenUrl: seams?.refreshUrl, ca: seams?.ca });
+  const source = piCredentialSource({ serviceDirectory, provider: SUBSCRIPTION_PROVIDER, accountId: login.accountId, tokenUrl: seams?.refreshUrl, ca: seams?.ca });
   return {
     routed: true,
     provider: SUBSCRIPTION_PROVIDER,
@@ -169,11 +205,13 @@ async function planSubscriptionRoute(serviceDirectory: string, seams: PiRoutingS
     ...(login.accountId ? { accountId: login.accountId } : {}),
     authHeader: false,
     placeholderVariables: [],
-    withheldVariables: [],
+    // A competing model credential stays on the coordinator too.
+    withheldVariables: RELAY_PROVIDERS.openai!.variables,
     policy: {
       upstream: seams?.upstreams?.[SUBSCRIPTION_PROVIDER] ?? SUBSCRIPTION_UPSTREAM,
       credential: source,
       credentialHeader: "authorization",
+      placeholderPrefix: subscriptionPlaceholderPrefix(login.accountId),
       ...(seams?.ca ? { ca: seams.ca } : {}),
     },
   };

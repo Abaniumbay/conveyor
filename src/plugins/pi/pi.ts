@@ -33,7 +33,7 @@ import { PI_AGENT_DIRECTORY, preparePiAgentDirectory, servicePiAgentDirectory, s
 import { piRunnerSchema, type PiRunnerConfig } from "./config";
 import { PI_MCP_LAUNCH, piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piJob, piMountRoot, piShellCommandPrefix } from "./launch";
 import { piProfile } from "./profile";
-import { piRunNetwork, planPiRoute, routedProgramVariables, withoutWithheld, type PiRoutingSeams } from "./routing";
+import { exposedLoginMount, routedLogin, piRunNetwork, planPiRoute, relayedControlPlaneHosts, routedProgramVariables, withoutWithheld, type PiRoutingSeams } from "./routing";
 
 export interface PiRunInput extends HarnessRunInput {
   /** Continue this session with `--session` instead of starting a new one. */
@@ -167,6 +167,8 @@ export function piSettings(options: {
   provider?: string | undefined;
   /** Under egress: the command environment file every command sources first. */
   commandEnvironment?: string | undefined;
+  /** A relayed subscription: its requests go over HTTP, which the credential relay serves (never a WebSocket straight to the backend). */
+  relayedSubscription?: boolean | undefined;
 }): Record<string, unknown> {
   return {
     shellPath: options.shell,
@@ -175,6 +177,7 @@ export function piSettings(options: {
     defaultProjectTrust: "never",
     enableInstallTelemetry: false,
     ...(options.provider ? { defaultProvider: options.provider } : {}),
+    ...(options.relayedSubscription ? { transport: "sse" } : {}),
   };
 }
 
@@ -310,8 +313,8 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   const variables = { ...(input.env ?? defaultRunVariables()), ...credentialValues(runner.credentialVariables) };
   const serviceDirectory = resolveFilesystemPath(servicePiAgentDirectory(input.env));
   // A container never gets a relayed login in this version: its credentials still fail the setup.
-  const route = input.container ? { routed: false as const } : await planPiRoute({ provider: runner.provider, serviceDirectory, variables, seams: input.routing });
-  const { egress, controlPlaneHosts } = piRunNetwork({ egress: input.egress, container: Boolean(input.container), route, defaultHosts: piControlPlaneHosts(runner) });
+  const route = input.container ? { routed: false as const } : await planPiRoute({ provider: runner.provider, model: input.model, serviceDirectory, variables, seams: input.routing });
+  const { egress, controlPlaneHosts } = piRunNetwork({ egress: input.egress, container: Boolean(input.container), route, defaultHosts: relayedControlPlaneHosts(route, runner, piControlPlaneHosts(runner)) });
   if (egress && controlPlaneHosts.length === 0 && !(route.routed && !input.egress)) {
     // Configuration loading refuses this first; without hosts pi could never reach its model.
     throw new PiRunnerError(`the pi runner names no controlPlaneHosts and pi has no default hosts for its provider${runner.provider ? ` ${runner.provider}` : ""}, so its agent was not started under agentEgress`, "process", null, "");
@@ -353,7 +356,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     const agentDirectory = await preparePiAgentDirectory({
       home,
       serviceDirectory,
-      settings: piSettings({ shell: environment.SHELL!, programVariables, provider: runner.provider, commandEnvironment }),
+      settings: piSettings({ shell: environment.SHELL!, programVariables, provider: runner.provider, commandEnvironment, relayedSubscription: route.routed && route.login === "oauth" }),
       mcp: piMcpConfiguration(input, commandEnvironment ? { shell: environment.SHELL!, commandEnvironment } : undefined),
       resumeSessionId: input.resumeSessionId,
       withoutCredentials: Boolean(input.container),
@@ -389,6 +392,9 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
       ],
       ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
     };
+    // The real login is never copied into a routed run, but a mount holding its directory would still show it.
+    const exposed = route.routed ? exposedLoginMount(serviceDirectory, [workspace, artifactsDirectory, scratch.path, ...filesystemOptions.writable!, ...filesystemOptions.runtime!, ...(input.toolchainPaths ?? [])].map(resolveFilesystemPath)) : undefined;
+    if (exposed) throw new PiRunnerError(`pi's agent directory ${serviceDirectory} holds the login that is relayed to this run, and the mount ${exposed} would make it readable: move one of them`, "process", null, "");
     const argv = [
       ...launched,
       ...piArguments(input, { sessions: agentDirectory.sessions, resumeFile: agentDirectory.resumeFile, provider: runner.provider, schema: OUTPUT_SCHEMAS.producer }),
@@ -401,7 +407,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
         route: {
           policy: route.policy,
           placeholderVariables: route.placeholderVariables,
-          install: (relay) => writeRoutedPiLogin({ directory: agentDirectory.directory, serviceDirectory, provider: route.provider, url: relay.url, placeholder: relay.placeholder, authHeader: route.authHeader, ...(route.login === "oauth" ? { oauth: { accountId: route.accountId } } : {}) }),
+          install: (relay) => writeRoutedPiLogin({ directory: agentDirectory.directory, serviceDirectory, provider: route.provider, url: relay.url, placeholder: relay.placeholder, login: routedLogin(route) }),
         },
       } : {}),
     }));
