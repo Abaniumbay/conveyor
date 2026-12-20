@@ -2223,7 +2223,7 @@ describe("parent details", () => {
   test("the System panel lists the workers, their presence and their jobs, with names as text", () => {
     const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false,
       jobs: [{ id: "j1", repository: "app", issueNumber: 7, stageId: "verify", stepId: "<i>check</i>", since: "2026-12-20T10:05:00Z" }] };
-    const html = renderDashboard({ ...dashboard, workers: [{ ...worker, name: "pi" }, { ...worker, id: "w2", name: "<b>x</b>", presence: "lost", architecture: null, slots: null, accepts: false, drained: true, jobs: [] }] });
+    const html = renderDashboard({ ...dashboard, workers: [{ ...worker, name: "pi" }, { ...worker, id: "w2", name: "<b>x</b>", presence: "lost", architecture: null, slots: null, accepts: false, drained: false, jobs: [] }] });
     expect(html).toContain("<h2>Workers</h2>");
     expect(html).toContain("<strong>pi</strong>");
     expect(html).toContain("1 of 2 jobs · arm64");
@@ -2231,11 +2231,24 @@ describe("parent details", () => {
     expect(html).toContain("Not connected since");
     expect(html.split("accepts no repository yet")).toHaveLength(2);
     expect(html).not.toContain("<b>x</b>");
-    expect(html).toContain('action="/workers/pi/drain"');
-    expect(html.split("takes no new jobs")).toHaveLength(2);
-    expect(html).toContain("/resume\" data-worker-drain");
-    const reader = { id: "reader", username: "reader", role: "user" as const, avatar: "🦊" };
-    expect(renderDashboard({ ...dashboard, account: reader, workers: [{ ...worker, name: "pi" }] })).not.toContain("data-worker-drain");
     expect(renderDashboard({ ...dashboard, workers: [] })).toContain("No worker has joined.");
+  });
+});
+
+describe("draining a worker from the System panel", () => {
+  const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, jobs: [] };
+  const workers = [{ ...worker, name: "pi", drained: false }, { ...worker, id: "w2", name: "arm", drained: true }];
+
+  test("a superuser drains a worker and resumes a drained one", () => {
+    const html = renderDashboard({ ...dashboard, workers });
+    expect(html).toContain('action="/workers/pi/drain"');
+    expect(html).toContain('action="/workers/arm/resume"');
+    expect(html.split("takes no new jobs")).toHaveLength(2);
+  });
+
+  test("another account sees the state without the buttons", () => {
+    const html = renderDashboard({ ...dashboard, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" }, workers });
+    expect(html).toContain("takes no new jobs");
+    expect(html).not.toContain("data-worker-drain");
   });
 });
