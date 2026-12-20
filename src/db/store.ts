@@ -18,6 +18,7 @@ import { ReviewFindings } from "./review-findings";
 import { CriterionApprovals } from "./review-records";
 import { ReviewThreads } from "./review-threads";
 import { ItemTodos } from "./todos";
+import { Workers } from "./workers";
 
 /** The longest stop summary the Operator may record, in characters. */
 export const STOP_SUMMARY_MAX_LENGTH = 300;
@@ -413,6 +414,7 @@ export class ConveyorStore {
   readonly #reviewThreads: ReviewThreads;
   readonly #manualGates: ManualGateApprovals;
   readonly #todos: ItemTodos;
+  readonly #workers: Workers;
   readonly #reports: ReportQueries;
   readonly #advisoryWatchStore: AdvisoryCiWatchStore;
   /** Transcript lines are many: they are recorded as at most one `run.progressed` per run and second. */
@@ -427,6 +429,7 @@ export class ConveyorStore {
     this.#reviewThreads = new ReviewThreads(database);
     this.#manualGates = new ManualGateApprovals(database);
     this.#todos = new ItemTodos(database);
+    this.#workers = new Workers(database);
     this.#reports = new ReportQueries(database);
     this.#advisoryWatchStore = new AdvisoryCiWatchStore(database, this.#executions);
     this.#runProgress = new EventThrottle(1_000, (runId) => {
@@ -501,6 +504,11 @@ export class ConveyorStore {
   /** Each item's agent todo list. */
   todos(): ItemTodos {
     return this.#todos;
+  }
+
+  /** The workers of this installation: enrollment, identity, presence and leases. */
+  workers(): Workers {
+    return this.#workers;
   }
 
   /** The read-only queries behind the reports. */

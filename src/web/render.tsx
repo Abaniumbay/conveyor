@@ -1674,6 +1674,22 @@ function ActiveWorkList({ runs }: { runs: DashboardViewModel["activeWork"]["runs
     : <p>No issue is being worked on right now.</p>;
 }
 
+function Workers({ model }: { model: DashboardViewModel }) {
+  if (!model.workers) return null;
+  const presence = { connected: "Connected", draining: "Draining", lost: "Not connected" } as const;
+  return (
+    <section class="worker-list" aria-label="Workers">
+      <h2>Workers</h2>
+      {model.workers.length === 0 ? <p>No worker has joined.</p> : <ul>{model.workers.map((worker) => (
+        <li key={worker.id}>
+          <strong>{worker.name}</strong>{" "}
+          <span>{presence[worker.presence]} since <LocalTime value={worker.since} />{worker.slots === null ? "" : ` · ${worker.jobs} of ${worker.slots} jobs · ${worker.architecture}`}</span>
+        </li>
+      ))}</ul>}
+    </section>
+  );
+}
+
 function HarnessUsage({ model }: { model: DashboardViewModel }) {
   if (model.harnessUsage.length === 0) return null;
   const names = { fiveHour: "5-hour", weekly: "weekly" } as const;
@@ -1818,6 +1834,7 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
             <h2>System</h2>
             <p data-server-metrics>Waiting for server status…</p>
             <p class="updated"><span>Dashboard updated</span> <LocalTime value={model.updatedAt} /></p>
+            <Workers model={model} />
             <MobileSystemControls model={model} />
           </div>
           </details>

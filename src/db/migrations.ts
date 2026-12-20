@@ -1205,4 +1205,42 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 53,
+    sql: `
+      -- Workers: other machines that may run jobs for this installation. Only a worker's public key is kept.
+      CREATE TABLE workers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        public_key TEXT NOT NULL UNIQUE,
+        joined_at TEXT NOT NULL,
+        revoked_at TEXT,
+        presence TEXT NOT NULL CHECK (presence IN ('connected', 'draining', 'lost')),
+        presence_at TEXT NOT NULL,
+        facts_json TEXT
+      );
+      CREATE UNIQUE INDEX workers_active_name ON workers(name) WHERE revoked_at IS NULL;
+
+      -- Single-use enrollment tokens, by hash.
+      CREATE TABLE worker_enrollments (
+        token_hash TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT
+      );
+
+      -- Which worker runs which job. The index is what keeps a job from being active on two workers.
+      CREATE TABLE worker_leases (
+        id TEXT PRIMARY KEY,
+        worker_id TEXT NOT NULL REFERENCES workers(id),
+        job_id TEXT NOT NULL,
+        granted_at TEXT NOT NULL,
+        ended_at TEXT,
+        outcome TEXT CHECK (outcome IN ('released', 'lost'))
+      );
+      CREATE UNIQUE INDEX worker_leases_active_job ON worker_leases(job_id) WHERE ended_at IS NULL;
+      CREATE INDEX worker_leases_active_worker ON worker_leases(worker_id) WHERE ended_at IS NULL;
+    `,
+  },
 ];

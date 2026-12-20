@@ -33,6 +33,8 @@ export interface CommandResults {
   "repository.sync": { issues: number; failed: boolean };
   "repository.pause": { pausedAt: string };
   "repository.resume": { resumedAt: string };
+  "worker.enroll": { url: string; expiresAt: string };
+  "worker.revoke": void;
   "admission.drain": { since: string; reason: string };
   "admission.resume": boolean;
   "service.restart": void;

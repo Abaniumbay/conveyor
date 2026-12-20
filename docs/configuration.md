@@ -799,6 +799,12 @@ github:
 web:
   listen: 127.0.0.1:7788
 
+# workers:                                # lets other machines join as workers (docs/workers.md); off when absent
+#   listen: 127.0.0.1:7789                # a listener of its own, behind a reverse proxy that terminates TLS
+#   url: wss://workers.example.com/worker # required: the address workers dial
+#   heartbeat: 15s
+#   lease: 5m                             # how long an unreachable worker keeps its jobs; at least 6 heartbeats
+
 providers:
   items:
     github:

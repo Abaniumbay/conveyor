@@ -4,6 +4,7 @@
 import { z } from "zod";
 
 import { FINDING_TYPES } from "../engine/finding-types";
+import { WORKER_NAME } from "../worker/protocol";
 
 export type CommandRole = "user" | "superuser";
 
@@ -57,6 +58,12 @@ export const COMMANDS = {
   "repository.sync": define("superuser", "Read one repository afresh now: every issue, provenance, permissions, relationships, pull request heads and CI.", z.object({ repositoryId: id }).strict()),
   "repository.pause": define("superuser", "Pause a repository without changing its configured pipeline or enrolled items.", z.object({ repositoryId: id, reason: text(500) }).strict()),
   "repository.resume": define("superuser", "Resume a paused repository from its retained state.", z.object({ repositoryId: id }).strict()),
+
+  // Workers
+  "worker.enroll": define("superuser", "Create a single-use token with which another machine joins as a worker; only its hash is sent.", z.object({
+    name: z.string().regex(WORKER_NAME, "a worker's name is 1-63 lowercase letters, digits and dashes"), tokenHash: z.string().regex(/^[0-9a-f]{64}$/), ttlMs: z.number().int().positive().max(7 * 24 * 60 * 60_000),
+  }).strict()),
+  "worker.revoke": define("superuser", "Revoke a worker; its connection ends at once and it can never connect again.", z.object({ name: z.string().min(1).max(100) }).strict()),
 
   // Service
   "admission.drain": define("superuser", "Stop admitting new work; running work continues.", z.object({ reason: text(500) }).strict()),

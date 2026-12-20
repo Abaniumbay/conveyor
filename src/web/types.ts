@@ -498,6 +498,8 @@ export interface DashboardViewModel {
   project: string;
   totalUsage: string;
   harnessUsage: readonly HarnessQuotaViewModel[];
+  /** The machines that joined as workers; absent without a worker endpoint. */
+  workers?: readonly WorkerViewModel[];
   /** Admission is paused while this service drains; null when it admits new work. */
   draining: {
     reason: string;
@@ -544,6 +546,17 @@ export interface DashboardViewModel {
   build?: { version: string; commit: string; builtAt: string | null; runtime: string };
   /** Whether the shown view's own data is still loading or could not be loaded, in the browser. */
   viewStatus?: "loading" | "failed";
+}
+
+export interface WorkerViewModel {
+  id: string;
+  name: string;
+  presence: "connected" | "draining" | "lost";
+  /** When its presence last changed. */
+  since: string;
+  architecture: string | null;
+  jobs: number;
+  slots: number | null;
 }
 
 export interface HarnessQuotaViewModel {

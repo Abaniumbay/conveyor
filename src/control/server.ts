@@ -12,11 +12,13 @@ import { buildFindingReport, parseSince } from "../app/finding-report";
 import { itemTransitions } from "../app/item-history";
 import type { ControlSources } from "../app/control-sources";
 import { CommandForbiddenError, CommandInputError, CommandUnavailableError, type CommandActor } from "../commands/bus";
+import type { CommandInput } from "../commands/registry";
 import { MAX_SOCKET_PATH } from "../isolation/run-network";
 import { log } from "../log/logger";
 import { readReleaseState } from "../release/state";
 import { SwitchRefused, type ReleaseCoordinator } from "./releases";
 import { BUILD } from "../version";
+import type { WorkerCoordinator } from "../worker/coordinator";
 
 /** What `status` reports about this process beyond the service's own state. */
 export interface ControlInfo {
@@ -36,6 +38,8 @@ export interface ControlHooks {
   restart?: () => void;
   /** Upgrades and rollbacks of the running sources. */
   releases?: ReleaseCoordinator;
+  /** Set when the configuration has a worker endpoint. */
+  workers?: WorkerCoordinator | undefined;
 }
 
 class ControlError extends Error {
@@ -194,6 +198,18 @@ function registerControlCommands(sources: ControlSources, info: ControlInfo, hoo
       setTimeout(() => hooks.restart?.(), 50);
     });
   }
+  const workers = hooks.workers;
+  if (workers && !commands.has("worker.enroll")) {
+    commands.handle("worker.enroll", (input) => {
+      const enrollment = workers.enroll(input.name, input.tokenHash, input.ttlMs);
+      if (!enrollment) throw new ControlError(`a worker is already named ${input.name}: revoke it first, or choose another name`, 409);
+      return enrollment;
+    });
+    commands.handle("worker.revoke", (input) => {
+      const worker = sources.store.workers().list().find((candidate) => candidate.name === input.name);
+      if (!worker || !workers.revoke(worker.id)) throw new ControlError(`no worker is named ${input.name}`, 404);
+    });
+  }
   const releases = hooks.releases;
   if (releases && !commands.has("release.schedule")) {
     commands.handle("release.schedule", (input) => releases.schedule({
@@ -298,6 +314,21 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         return json((await sources.commands.dispatch("service.cleanup", {
           dryRun: input.dryRun === true, runHistoryMs: age(input.runHistoryMs), artifactsMs: age(input.artifactsMs),
         }, cliActor(request))).result);
+      }
+      if (url.pathname === "/v1/workers" && !hooks.workers) {
+        throw new ControlError("no worker endpoint is configured: set workers.url (and workers.listen) in the configuration and restart Conveyor", 409);
+      }
+      if (route === "GET /v1/workers") {
+        return json(sources.store.workers().list().map(({ publicKey: _key, revokedAt: _revoked, ...worker }) => ({ ...worker, jobs: sources.store.workers().activeLeases(worker.id).length })));
+      }
+      if (route === "POST /v1/workers") {
+        const { name, tokenHash, ttlMs } = await body(request);
+        return json((await sources.commands.dispatch("worker.enroll", { name, tokenHash, ttlMs } as CommandInput<"worker.enroll">, cliActor(request))).result, 201);
+      }
+      if (route === "DELETE /v1/workers") {
+        const { name } = await body(request);
+        await sources.commands.dispatch("worker.revoke", { name } as CommandInput<"worker.revoke">, cliActor(request));
+        return json({ revoked: true });
       }
       if (route === "GET /v1/releases") return json({ running: BUILD, ...(await readReleaseState(info.home)) });
       if (route === "POST /v1/releases" && hooks.releases) {

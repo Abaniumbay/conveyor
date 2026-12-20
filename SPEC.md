@@ -1105,6 +1105,7 @@ The initial schema contains:
 - `artifacts` and `log_files`
 - `usage_cost_entries`
 - `web_sessions`
+- `workers`, `worker_enrollments` and `worker_leases` (other machines: public keys, token hashes and the lease of each job)
 
 All workflow-changing writes are transactions. Migrations are numbered, automatic on startup, and backed up before applying a destructive migration. SQLite foreign keys and busy timeouts are enabled. A configurable online SQLite backup runs daily by default and retains seven copies.
 
@@ -1129,6 +1130,7 @@ This is a trusted single-user VPS tool, not a hostile multi-tenant execution ser
 - Commands are argument arrays, not shell-concatenated strings.
 - Logs redact configured secret patterns and environment values.
 - MCP authorization is run-scoped and expires with the run.
+- **Workers.** Other machines may join as workers only when `workers.url` is configured. They connect to a listener of its own that serves nothing but the worker protocol. A machine joins once with a single-use, expiring token and from then on proves its own Ed25519 key against a fresh challenge bound to the coordinator's address; the database holds only public keys and token hashes. A revoked worker can never connect again. A job has at most one active lease, recorded before the worker starts it; the worker stops a job before the coordinator counts its lease as lost. Workers are given no jobs yet. [docs/workers.md](docs/workers.md) holds the trust model.
 - UI writes, source mutations, runner starts/stops, and merges are audited.
 
 This limits accidental damage but is not a security boundary against malicious repository code. Isolation below lists the controls and their residual risks.

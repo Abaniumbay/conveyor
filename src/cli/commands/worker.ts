@@ -1,0 +1,147 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { z } from "zod";
+
+import { BUILD } from "../../version";
+import { joinCoordinator, WorkerClient, WorkerRefusedError, type WorkerIdentity } from "../../worker/client";
+import { hashEnrollmentToken, newEnrollmentToken } from "../../worker/identity";
+import { coordinatorUrl, WORKER_PROTOCOL_VERSION, type WorkerFacts } from "../../worker/protocol";
+import { CliError, EXIT, parseDuration } from "../args";
+import { positional, printJson, type Command, type CommandContext } from "../command";
+import { control } from "../control-client";
+import { PLUGINS } from "../plugins";
+import { prompt, readSecretFile } from "../secret-input";
+
+interface ListedWorker { id: string; name: string; presence: string; presenceAt: string; facts: WorkerFacts | null; jobs: number }
+
+const identityFile = (context: CommandContext) => path.join(context.paths.home, "worker.json");
+const identitySchema = z.object({ coordinator: z.string(), workerId: z.string(), publicKey: z.string(), privateKey: z.string() }).strict();
+
+export const workerEnroll: Command = {
+  name: "worker enroll",
+  usage: "<name>",
+  summary: "create a single-use token with which another machine joins as a worker",
+  details: "Runs on the coordinator. Only a hash of the token is stored: copy it now.",
+  options: { expires: { type: "string", value: "<duration>", description: "how long the token can be used (default: 15m, at most 7d)" } },
+  async run(context) {
+    const name = positional(context, 0, "name");
+    const ttlMs = parseDuration(String(context.options.expires ?? "15m"), "--expires");
+    const token = newEnrollmentToken();
+    const { url, expiresAt } = await control<{ url: string; expiresAt: string }>(context, "POST", "/v1/workers", { name, tokenHash: hashEnrollmentToken(token), ttlMs });
+    if (context.json) return printJson(context, { name, url, expiresAt, token });
+    context.out(`On the new machine, run\n  conveyor worker join ${url}\nand enter this token. It is shown only once, works once and expires at ${expiresAt}:\n${token}`);
+  },
+};
+
+export const workerList: Command = {
+  name: "worker list",
+  summary: "list the machines that joined as workers",
+  async run(context) {
+    const workers = await control<ListedWorker[]>(context, "GET", "/v1/workers");
+    if (context.json) return printJson(context, workers);
+    if (workers.length === 0) return context.out("No worker has joined.");
+    for (const { name, presence, presenceAt, facts, jobs } of workers) {
+      const about = facts
+        ? [`${jobs}/${facts.slots} jobs`, facts.architecture, `Conveyor ${facts.version}`, facts.engine ? `${facts.engine.name} ${facts.engine.version}` : "no container engine",
+            ...Object.entries(facts.harnesses).map(([harness, version]) => `${harness} ${version}`)].join(", ")
+        : "never connected";
+      context.out(`${name}  ${presence} since ${presenceAt}  ${about}`);
+    }
+  },
+};
+
+export const workerRevoke: Command = {
+  name: "worker revoke",
+  usage: "<name>",
+  summary: "revoke a worker: its connection ends at once and it can never connect again",
+  async run(context) {
+    const name = positional(context, 0, "name");
+    await control(context, "DELETE", "/v1/workers", { name });
+    if (context.json) printJson(context, { name, revoked: true });
+    else context.out(`Revoked worker ${name}.`);
+  },
+};
+
+export const workerJoin: Command = {
+  name: "worker join",
+  usage: "<coordinator-url>",
+  summary: "register this machine as a worker of a coordinator, with a token from conveyor worker enroll",
+  details: "Creates this machine's own key and keeps it in <home>/worker.json, readable only by this account. Then start the worker with conveyor worker.",
+  options: { "token-file": { type: "string", value: "<file|->", description: "read the token from a file (- for stdin) instead of a prompt" } },
+  async run(context) {
+    let address: string;
+    try {
+      address = coordinatorUrl(positional(context, 0, "coordinator-url"));
+    } catch (error) {
+      throw new CliError(error instanceof Error ? error.message : String(error), EXIT.usage);
+    }
+    const file = identityFile(context);
+    // Checked before the token is used up; the exclusive write below is what guarantees it.
+    if (await Bun.file(file).exists()) throw new CliError(`this machine already joined as a worker (${file}); delete that file to join again`, EXIT.failure);
+    const tokenFile = context.options["token-file"];
+    const token = (typeof tokenFile === "string" ? await readSecretFile(tokenFile) : await prompt("Enrollment token: ", context.interactive, true)).trim();
+    await mkdir(context.paths.home, { recursive: true, mode: 0o700 });
+    const identity = await joinCoordinator(address, token).catch((error: unknown) => {
+      throw new CliError(`could not join: ${error instanceof Error ? error.message : String(error)}`, error instanceof WorkerRefusedError ? EXIT.rejected : EXIT.unavailable);
+    });
+    await writeFile(file, `${JSON.stringify(identity, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    if (context.json) printJson(context, { workerId: identity.workerId, coordinator: identity.coordinator });
+    else context.out("Joined. Start the worker with: conveyor worker");
+  },
+};
+
+/** The version a program prints, or null when it is not installed or does not answer. */
+async function versionOf(command: string): Promise<string | null> {
+  const executable = Bun.which(command);
+  if (!executable) return null;
+  const child = Bun.spawn([executable, "--version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 10_000 });
+  const [output, exitCode] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  return exitCode === 0 ? /\d+(?:\.\d+)+\S*/.exec(output)?.[0].slice(0, 100) ?? null : null;
+}
+
+async function describeMachine(slots: number): Promise<WorkerFacts> {
+  if (process.arch !== "arm64" && process.arch !== "x64") throw new CliError(`a worker cannot run on ${process.arch}`, EXIT.failure);
+  const plugins = PLUGINS.filter((plugin) => plugin.role === "harness");
+  const [podman, ...versions] = await Promise.all([versionOf("podman"), ...plugins.map((plugin) => (plugin.executable ? versionOf(plugin.executable) : null))]);
+  return {
+    protocol: WORKER_PROTOCOL_VERSION,
+    version: BUILD.version,
+    architecture: process.arch,
+    slots,
+    engine: podman ? { name: "podman", version: podman } : null,
+    harnesses: Object.fromEntries(plugins.flatMap((plugin, index) => (versions[index] ? [[plugin.type, versions[index]]] : []))),
+  };
+}
+
+export const worker: Command = {
+  name: "worker",
+  summary: "run this machine as a worker: stay connected to the coordinator it joined",
+  details: "Opens one outbound encrypted connection and listens on nothing. Runs until it is stopped or the coordinator revokes it.",
+  options: { slots: { type: "string", value: "<n>", description: "how many jobs this machine takes at once (default: 1)" } },
+  async run(context) {
+    const slots = Number(context.options.slots ?? "1");
+    if (!Number.isInteger(slots) || slots < 1 || slots > 64) throw new CliError("--slots must be a number from 1 to 64", EXIT.usage);
+    const file = identityFile(context);
+    const stored = await readFile(file, "utf8").catch(() => null);
+    if (stored === null) throw new CliError(`this machine has not joined a coordinator (no ${file}): run conveyor worker join first`, EXIT.config);
+    let identity: WorkerIdentity;
+    try {
+      identity = identitySchema.parse(JSON.parse(stored));
+    } catch {
+      throw new CliError(`${file} is not a worker identity: delete it and join again`, EXIT.config);
+    }
+    const stop = new AbortController();
+    const onSignal = () => stop.abort();
+    process.once("SIGINT", onSignal).once("SIGTERM", onSignal);
+    const client = new WorkerClient({ identity, facts: await describeMachine(slots), onConnected: () => context.out("Connected to the coordinator.") });
+    try {
+      await client.run(stop.signal);
+    } catch (error) {
+      if (error instanceof WorkerRefusedError) throw new CliError(`the coordinator refused this worker: ${error.message}`, EXIT.rejected);
+      throw error;
+    } finally {
+      process.off("SIGINT", onSignal).off("SIGTERM", onSignal);
+    }
+  },
+};

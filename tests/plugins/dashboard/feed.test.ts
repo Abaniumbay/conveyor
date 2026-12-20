@@ -159,6 +159,9 @@ describe("changesDashboard", () => {
   test("a conversation message rebuilds the dashboard", () => {
     expect(changesDashboard("message.posted")).toBe(true);
   });
+  test("a worker connecting or dropping rebuilds the dashboard", () => {
+    expect(changesDashboard("worker.presenceChanged")).toBe(true);
+  });
   test("a transcript line does not", () => {
     expect(changesDashboard("run.progressed")).toBe(false);
   });

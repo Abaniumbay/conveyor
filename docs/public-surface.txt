@@ -55,6 +55,11 @@ cli conveyor service uninstall
 cli conveyor status
 cli conveyor upgrade
 cli conveyor version
+cli conveyor worker
+cli conveyor worker enroll
+cli conveyor worker join
+cli conveyor worker list
+cli conveyor worker revoke
 cli-option --config
 cli-option --help
 cli-option --home
@@ -125,6 +130,9 @@ cli-option conveyor upgrade --no-wait
 cli-option conveyor upgrade --prefix
 cli-option conveyor upgrade --version
 cli-option conveyor upgrade --wait-timeout
+cli-option conveyor worker --slots
+cli-option conveyor worker enroll --expires
+cli-option conveyor worker join --token-file
 config agents
 config agents.<name>.codexConfig
 config agents.<name>.effort
@@ -422,6 +430,11 @@ config web.steering.agent
 config web.steering.periodic
 config web.steering.periodic.interval
 config web.steering.workspace
+config workers
+config workers.heartbeat
+config workers.lease
+config workers.listen
+config workers.url
 event account.avatarChanged
 event account.created
 event account.deleted
@@ -498,7 +511,13 @@ event timer.fired
 event todo.changed
 event webhook.healthChanged
 event webhook.received
+event worker.enrollmentCreated
+event worker.joined
+event worker.leaseEnded
+event worker.leaseGranted
+event worker.presenceChanged
 event worker.released
+event worker.revoked
 event workspace.recorded
 event workspace.removed
 event-field account.avatarChanged accountId
@@ -656,7 +675,21 @@ event-field timer.fired timer
 event-field webhook.healthChanged healthy
 event-field webhook.received deliveryId
 event-field webhook.received eventType
+event-field worker.enrollmentCreated expiresAt
+event-field worker.enrollmentCreated name
+event-field worker.joined name
+event-field worker.joined workerId
+event-field worker.leaseEnded jobId
+event-field worker.leaseEnded leaseId
+event-field worker.leaseEnded outcome
+event-field worker.leaseEnded workerId
+event-field worker.leaseGranted jobId
+event-field worker.leaseGranted leaseId
+event-field worker.leaseGranted workerId
+event-field worker.presenceChanged presence
+event-field worker.presenceChanged workerId
 event-field worker.released stageId
+event-field worker.revoked workerId
 event-field workspace.recorded branch
 event-field workspace.recorded status
 label conveyor

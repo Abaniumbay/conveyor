@@ -16,6 +16,7 @@ import { imageSettingsSchema } from "./image-settings";
 import { packageCacheSettingsSchema } from "./package-cache-settings";
 import { parseDuration } from "./duration";
 import { EVENT_CLASSES } from "../events/catalogue";
+import { coordinatorUrl, MISSED_HEARTBEATS, WORKER_PATH } from "../worker/protocol";
 
 const durationSchema = z
   .union([z.number().int().positive(), z.string().min(1)])
@@ -321,6 +322,29 @@ const webSchema = z
   })
   .strict()
   .prefault({});
+
+/** The endpoint other machines connect to as workers; without it there is none. */
+const workersSchema = z
+  .object({
+    listen: z.string().min(3).default("127.0.0.1:7789"),
+    /** The address workers dial, through a reverse proxy that terminates TLS. */
+    url: z.string().min(1).transform((value, context) => {
+      try {
+        const url = new URL(coordinatorUrl(value));
+        if (url.pathname === WORKER_PATH && !url.search && !url.hash) return url.href;
+        context.addIssue({ code: "custom", message: `the address must end with ${WORKER_PATH}` });
+      } catch (error) {
+        context.addIssue({ code: "custom", message: error instanceof Error ? error.message : String(error) });
+      }
+      return z.NEVER;
+    }),
+    heartbeat: durationSchema.prefault("15s"),
+    /** How long a worker that cannot be reached keeps its jobs. */
+    lease: durationSchema.prefault("5m"),
+  })
+  .strict()
+  .refine(({ heartbeat, lease }) => lease >= heartbeat * 2 * MISSED_HEARTBEATS, { path: ["lease"], message: `must be at least ${2 * MISSED_HEARTBEATS} heartbeats` })
+  .transform(({ listen, url, heartbeat, lease }) => ({ listen, url, heartbeatMs: heartbeat, leaseMs: lease }));
 
 /**
  * An item source, code host or CI provider as the core sees it: its `type` picks the plugin, and the
@@ -855,6 +879,7 @@ const baseConfigSchema = z
     settings: settingsSchema,
     github: githubSchema,
     web: webSchema,
+    workers: workersSchema.optional(),
     sources: z.record(identifierSchema, providerEntrySchema).default({}),
     ci: z.record(identifierSchema, providerEntrySchema).default({}),
     codeHosts: z.record(identifierSchema, providerEntrySchema).default({}),

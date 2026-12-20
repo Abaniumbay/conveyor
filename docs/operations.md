@@ -408,6 +408,10 @@ nothing runs, and after the restart the item continues at its next stage (for ex
 For this, the install prefix must belong to the service account, which `service install` already
 requires.
 
+## Other machines
+
+Other machines can join an installation as workers: see [workers.md](workers.md).
+
 ## Running several instances
 
 Several Conveyors can run on one machine, each completely separate. An instance is its own home:

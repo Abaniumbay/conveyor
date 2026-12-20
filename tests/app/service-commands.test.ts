@@ -78,7 +78,7 @@ describe("service commands", () => {
   test("every command except the control socket's own has a handler", async () => {
     const { conveyor, store } = await service();
     const missing = (Object.keys(COMMANDS) as CommandName[]).filter((name) => !conveyor.commands.has(name));
-    expect(missing).toEqual(["service.restart", "release.schedule", "release.cancel"]);
+    expect(missing).toEqual(["worker.enroll", "worker.revoke", "service.restart", "release.schedule", "release.cancel"]);
     store.close();
   });
 

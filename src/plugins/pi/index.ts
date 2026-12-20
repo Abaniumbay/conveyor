@@ -31,6 +31,7 @@ export function piDoctorCheck(input: HarnessDoctorInput, parent: Environment = p
 export const piPlugin: HarnessPlugin = {
   role: "harness",
   type: "pi",
+  executable: "pi",
   configSchema: piRunnerSchema,
   profile: piProfile,
   deprecatedSettings: { credentialVariables: "list the variables in the harness's settings.environment instead (an empty value takes the service's)" },

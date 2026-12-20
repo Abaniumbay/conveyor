@@ -1,0 +1,260 @@
+// The coordinator's end of every worker connection: the one endpoint workers dial, their handshake, presence and
+// leases. It has its own listener, which serves nothing but this protocol.
+
+import type { Server, ServerWebSocket } from "bun";
+
+import type { WorkerLease, WorkerPresence, Workers } from "../db/workers";
+import { log } from "../log/logger";
+import { hashEnrollmentToken, newNonce, verifyProof } from "./identity";
+import { Multiplexer, type MultiplexedStream } from "./multiplexer";
+import { MISSED_HEARTBEATS, parseControl, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema, type CoordinatorMessage, type WorkerMessage } from "./protocol";
+
+/** A connection that has not proven a key within this time is closed. */
+const HANDSHAKE_MS = 10_000;
+/** Connections that have not proven a key yet, at once. */
+const MAX_UNPROVEN = 32;
+const MAX_FRAME_BYTES = 128 * 1024;
+/** The worker gives its jobs up after this part of the lease, so they have stopped before the coordinator lets them go. */
+const WORKER_SHARE = 0.8;
+
+export interface WorkerCoordinatorOptions {
+  workers: Workers;
+  /** The address workers dial; a worker's proof covers its host. */
+  url: string;
+  heartbeatMs: number;
+  /** How long a silent worker keeps its jobs. */
+  leaseMs: number;
+  /** A stream a worker opened. */
+  onStream?: (workerId: string, stream: MultiplexedStream) => void;
+}
+
+interface Connection {
+  nonce: string;
+  worker: { id: string; name: string } | null;
+  multiplexer: Multiplexer;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+type Socket = ServerWebSocket<Connection>;
+
+export class WorkerCoordinator {
+  readonly #options: WorkerCoordinatorOptions;
+  readonly #connected = new Map<string, Socket>();
+  /** When each worker was last heard, on a clock that never jumps. One that was not heard yet counts from the start of the service. */
+  readonly #heard = new Map<string, number>();
+  readonly #started = performance.now();
+  readonly #sweep: ReturnType<typeof setInterval>;
+  #unproven = 0;
+  #server: Server<Connection> | null = null;
+
+  constructor(options: WorkerCoordinatorOptions) {
+    this.#options = options;
+    // Nothing is connected yet, whatever the last process recorded.
+    for (const worker of options.workers.list()) options.workers.setPresence(worker.id, "lost");
+    this.#sweep = setInterval(() => this.#expireLeases(), Math.max(10, Math.min(options.heartbeatMs, options.leaseMs / 4)));
+  }
+
+  /** Opens the listener; it answers 404 to everything but the worker path. */
+  listen(address: { hostname: string; port: number }): { url: string } {
+    const server = Bun.serve<Connection>({
+      ...address,
+      fetch: (request, server) => {
+        if (new URL(request.url).pathname !== WORKER_PATH) return new Response(null, { status: 404 });
+        if (this.#unproven >= MAX_UNPROVEN) return new Response(null, { status: 503 });
+        const data = { nonce: newNonce(), worker: null, timer: undefined } as unknown as Connection;
+        return server.upgrade(request, { data }) ? undefined : new Response(null, { status: 426 });
+      },
+      websocket: {
+        maxPayloadLength: MAX_FRAME_BYTES,
+        // Heartbeats keep the connection alive; the silence limit below ends a dead one.
+        idleTimeout: 0,
+        open: (socket) => this.#open(socket),
+        message: (socket, frame) => this.#receive(socket, frame),
+        drain: (socket) => socket.data.multiplexer.pump(),
+        close: (socket) => this.#closed(socket),
+      },
+    });
+    this.#server = server;
+    return { url: server.url.href };
+  }
+
+  /** Whether the worker can be given a job now. */
+  accepts(workerId: string): boolean {
+    const worker = this.#connected.has(workerId) ? this.#options.workers.get(workerId) : null;
+    return worker?.presence === "connected" && this.#options.workers.activeLeases(workerId).length < (worker.facts?.slots ?? 0);
+  }
+
+  /** Records that the worker runs the job, before it is told to; null when it cannot take it or the job is active elsewhere. */
+  grant(workerId: string, jobId: string): WorkerLease | null {
+    return this.accepts(workerId) ? this.#options.workers.grantLease(workerId, jobId) : null;
+  }
+
+  /** Creates a single-use token for a new worker; null when a worker already has the name. */
+  enroll(name: string, tokenHash: string, ttlMs: number): { url: string; expiresAt: string } | null {
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    return this.#options.workers.createEnrollment(name, tokenHash, expiresAt) ? { url: this.#options.url, expiresAt } : null;
+  }
+
+  /** Opens a stream to a connected worker; null when it is not connected. */
+  open(workerId: string, label: string): MultiplexedStream | null {
+    return this.#connected.get(workerId)?.data.multiplexer.open(label) ?? null;
+  }
+
+  /** Revokes a worker and ends its connection at once; false when there is no such worker. */
+  revoke(workerId: string): boolean {
+    if (!this.#options.workers.revoke(workerId)) return false;
+    const socket = this.#connected.get(workerId);
+    // Nothing it still sends counts, such as a heartbeat that crosses the close.
+    this.#connected.delete(workerId);
+    if (socket) this.#refuse(socket, "revoked", "this worker was revoked on the coordinator");
+    this.#options.workers.setPresence(workerId, "lost");
+    return true;
+  }
+
+  async close(): Promise<void> {
+    clearInterval(this.#sweep);
+    for (const socket of [...this.#connected.values()]) socket.close(1001, "the coordinator is stopping");
+    await this.#server?.stop(true);
+  }
+
+  #open(socket: Socket): void {
+    this.#unproven += 1;
+    socket.data.multiplexer = new Multiplexer({
+      side: "coordinator",
+      transport: { send: (frame) => { socket.send(frame); }, buffered: () => socket.getBufferedAmount() },
+      onStream: (stream) => {
+        const worker = socket.data.worker;
+        if (worker && this.#options.onStream) this.#options.onStream(worker.id, stream);
+        else stream.reset();
+      },
+    });
+    this.#limitSilence(socket, HANDSHAKE_MS);
+    this.#send(socket, { type: "challenge", nonce: socket.data.nonce });
+  }
+
+  #receive(socket: Socket, frame: string | Buffer): void {
+    try {
+      if (typeof frame !== "string") {
+        if (!socket.data.worker) throw new WorkerProtocolError("stream data before the handshake");
+        return socket.data.multiplexer.receive(frame);
+      }
+      this.#checkProtocol(socket, frame);
+      this.#handle(socket, parseControl(workerMessageSchema, frame));
+    } catch (error) {
+      if (!(error instanceof WorkerProtocolError)) log.error("A worker's message could not be handled", { worker: socket.data.worker?.name }, error);
+      else log.warn("A worker broke the protocol", { worker: socket.data.worker?.name, reason: error.message });
+      socket.close(1002, error instanceof WorkerProtocolError ? error.message : "internal error");
+    }
+  }
+
+  /** A worker of another protocol version is told what to upgrade, even when the rest of its message cannot be read. */
+  #checkProtocol(socket: Socket, frame: string): void {
+    if (socket.data.worker) return;
+    let theirs: unknown;
+    try {
+      theirs = (JSON.parse(frame) as { facts?: { protocol?: unknown } } | null)?.facts?.protocol;
+    } catch {
+      return;
+    }
+    if (typeof theirs !== "number" || theirs === WORKER_PROTOCOL_VERSION) return;
+    const upgrade = theirs < WORKER_PROTOCOL_VERSION ? "upgrade Conveyor on the worker" : "upgrade Conveyor on the coordinator";
+    this.#refuse(socket, "protocol", `the worker speaks protocol ${theirs} and the coordinator ${WORKER_PROTOCOL_VERSION}: ${upgrade}`);
+    throw new WorkerProtocolError("incompatible protocol version");
+  }
+
+  #handle(socket: Socket, message: WorkerMessage): void {
+    const worker = socket.data.worker;
+    if (message.type === "join" || message.type === "hello") {
+      if (worker) throw new WorkerProtocolError("a second handshake");
+      return message.type === "join" ? this.#join(socket, message) : this.#hello(socket, message);
+    }
+    if (!worker) throw new WorkerProtocolError("a message before the handshake");
+    // A connection that was replaced or revoked may still deliver what it had sent.
+    if (this.#connected.get(worker.id) !== socket) return;
+    this.#hear(socket, worker.id);
+    if (message.type === "released") this.#options.workers.endLease(worker.id, message.leaseId, "released");
+    else {
+      this.#options.workers.setPresence(worker.id, message.draining ? "draining" : "connected");
+      this.#send(socket, { type: "renewed", sequence: message.sequence });
+    }
+  }
+
+  #join(socket: Socket, message: Extract<WorkerMessage, { type: "join" }>): void {
+    const proven = verifyProof(message.publicKey, message.signature, this.#options.url, socket.data.nonce, { join: { token: message.token } });
+    const worker = proven ? this.#options.workers.join(hashEnrollmentToken(message.token), message.publicKey) : null;
+    if (!worker) return this.#refuse(socket, "token", "the enrollment token is unknown, expired or already used: create a new one with `conveyor worker enroll`");
+    log.info("A worker joined", { worker: worker.name });
+    this.#send(socket, { type: "joined", workerId: worker.id });
+    socket.close(1000, "joined");
+  }
+
+  #hello(socket: Socket, message: Extract<WorkerMessage, { type: "hello" }>): void {
+    const { workers, url, heartbeatMs, leaseMs } = this.#options;
+    const worker = workers.get(message.workerId);
+    // An unknown worker and a wrong key get the same answer.
+    if (!worker || !verifyProof(worker.publicKey, message.signature, url, socket.data.nonce, { hello: { workerId: message.workerId } })) {
+      return this.#refuse(socket, "identity", "the coordinator does not know this worker's key");
+    }
+    if (worker.revokedAt) return this.#refuse(socket, "revoked", "this worker was revoked on the coordinator");
+    // A worker that reconnects before its old connection was noticed as dead takes over from it.
+    const previous = this.#connected.get(worker.id);
+    this.#expireLeases();
+    socket.data.worker = { id: worker.id, name: worker.name };
+    this.#unproven -= 1;
+    this.#connected.set(worker.id, socket);
+    previous?.close(1008, "the worker connected again");
+    const active = new Set(workers.activeLeases(worker.id).map((lease) => lease.id));
+    const keep = message.leases.filter((lease) => active.has(lease));
+    // A job the coordinator gave it that it no longer runs died with the worker's last process.
+    for (const lease of active) if (!keep.includes(lease)) workers.endLease(worker.id, lease, "lost");
+    this.#hear(socket, worker.id);
+    this.#setPresence(worker, message.draining ? "draining" : "connected", message.facts);
+    this.#send(socket, { type: "welcome", heartbeatMs, leaseMs: Math.floor(leaseMs * WORKER_SHARE), keep });
+  }
+
+  #setPresence(worker: { id: string; name: string }, presence: WorkerPresence, facts?: Parameters<Workers["setPresence"]>[2]): void {
+    this.#options.workers.setPresence(worker.id, presence, facts);
+    log.info("A worker's connection changed", { worker: worker.name, presence });
+  }
+
+  #hear(socket: Socket, workerId: string): void {
+    this.#heard.set(workerId, performance.now());
+    this.#limitSilence(socket, this.#options.heartbeatMs * MISSED_HEARTBEATS);
+  }
+
+  #limitSilence(socket: Socket, limitMs: number): void {
+    clearTimeout(socket.data.timer);
+    // A dead peer never answers a close, so the connection is dropped.
+    socket.data.timer = setTimeout(() => socket.terminate(), limitMs);
+  }
+
+  #closed(socket: Socket): void {
+    clearTimeout(socket.data.timer);
+    socket.data.multiplexer.close(new Error("the worker's connection was lost"));
+    const worker = socket.data.worker;
+    if (!worker) {
+      this.#unproven -= 1;
+      return;
+    }
+    if (this.#connected.get(worker.id) !== socket) return;
+    this.#connected.delete(worker.id);
+    this.#setPresence(worker, "lost");
+  }
+
+  /** Ends the leases of workers that have been silent for the whole lease; by then they stopped the jobs themselves. */
+  #expireLeases(): void {
+    for (const lease of this.#options.workers.activeLeases()) {
+      if (performance.now() - (this.#heard.get(lease.workerId) ?? this.#started) < this.#options.leaseMs) continue;
+      if (this.#options.workers.endLease(lease.workerId, lease.id, "lost")) log.warn("A worker's job was lost", { worker: this.#options.workers.get(lease.workerId)?.name, job: lease.jobId });
+    }
+  }
+
+  #refuse(socket: Socket, code: Extract<CoordinatorMessage, { type: "refused" }>["code"], reason: string): void {
+    this.#send(socket, { type: "refused", code, reason });
+    socket.close(1008, code);
+  }
+
+  #send(socket: Socket, message: CoordinatorMessage): void {
+    socket.data.multiplexer.control(message);
+  }
+}

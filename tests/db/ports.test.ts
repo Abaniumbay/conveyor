@@ -12,10 +12,11 @@ import type {
   MirrorStore,
   ReportStore,
   RunLogStore,
+  WorkerStore,
 } from "../../src/db/ports";
 import type { ConveyorStore } from "../../src/db/store";
 
-type Ports = [ItemStore, JournalStore, EvidenceStore, EventStore, RunLogStore, ConversationStore, MirrorStore, DeliveryLogStore, AccountStore, ReportStore, DatabaseStore];
+type Ports = [ItemStore, JournalStore, EvidenceStore, EventStore, RunLogStore, ConversationStore, MirrorStore, DeliveryLogStore, AccountStore, ReportStore, WorkerStore, DatabaseStore];
 type KeysOf<Rest extends unknown[]> = Rest extends [infer Head, ...infer Tail] ? keyof Head | KeysOf<Tail> : never;
 type Assigned = KeysOf<Ports>;
 type Unassigned = Exclude<keyof ConveyorStore, Assigned>;

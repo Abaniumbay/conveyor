@@ -13,6 +13,7 @@ import { pushConfiguration } from "../../web/push";
 import { createOperatorMcpHandler } from "../../operator-mcp/server";
 import { createWebHandler } from "../../web/server";
 import { resolveSessionSecret } from "../../web/session-secret";
+import { WorkerCoordinator } from "../../worker/coordinator";
 import { CliError, EXIT, type ExitCode } from "../args";
 import { claimPidFile } from "../process-lock";
 
@@ -186,9 +187,24 @@ export const serve: Command = {
       startedAt: new Date().toISOString(),
       supervised,
     };
-    const controlSocket = await serveControlSocket(context.paths.controlSocket, createControlHandler(control, controlInfo, { restart: () => requestStop("restart requested", RESTART_EXIT_CODE), releases })).catch(async (error: unknown) => {
+    let workers: WorkerCoordinator | undefined;
+    if (config.workers) {
+      const { listen, ...endpoint } = config.workers;
+      workers = new WorkerCoordinator({ workers: control.store.workers(), ...endpoint });
+      try {
+        workers.listen(listenAddress(listen));
+      } catch (error) {
+        await server.stop(true);
+        await mcpSocket?.stop();
+        await workers.close();
+        await service.close();
+        throw new CliError(`cannot open the worker endpoint on ${listen}: ${error instanceof Error ? error.message : String(error)}`, EXIT.failure);
+      }
+    }
+    const controlSocket = await serveControlSocket(context.paths.controlSocket, createControlHandler(control, controlInfo, { restart: () => requestStop("restart requested", RESTART_EXIT_CODE), releases, workers })).catch(async (error: unknown) => {
       await server.stop(true);
       await mcpSocket?.stop();
+      await workers?.close();
       await service.close();
       throw new CliError(error instanceof Error ? error.message : String(error), EXIT.failure);
     });
@@ -212,6 +228,7 @@ export const serve: Command = {
           const cleanup = (async () => {
             clearInterval(pushTimer);
             await controlSocket.stop();
+            await workers?.close();
             // Keep both transports available until active stages have completed or been interrupted.
             await stopAgentTransportsAfterService(service, server, mcpSocket, { onStep: (step) => { shutdownStep = step; }, endStreams: () => streamsShutdown.abort() });
           })();

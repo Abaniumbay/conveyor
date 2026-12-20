@@ -1,0 +1,260 @@
+// The worker's end of its connection: it dials the coordinator, proves its key, keeps its leases alive and dials again
+// when the connection drops. It listens on nothing.
+
+import { log } from "../log/logger";
+import { newWorkerKey, signProof, type WorkerKey } from "./identity";
+import { Multiplexer, type MultiplexedStream } from "./multiplexer";
+import { coordinatorMessageSchema, coordinatorUrl, MISSED_HEARTBEATS, parseControl, WorkerProtocolError, type CoordinatorMessage, type WorkerFacts, type WorkerMessage } from "./protocol";
+
+const CONNECT_MS = 15_000;
+
+/** The coordinator will not have this worker; dialling again would not help. */
+export class WorkerRefusedError extends Error {
+  constructor(readonly code: Extract<CoordinatorMessage, { type: "refused" }>["code"], reason: string) {
+    super(reason);
+  }
+}
+
+interface Session {
+  send(message: WorkerMessage): void;
+  nonce: string;
+  socket: WebSocket;
+}
+
+/** One connection up to its challenge; `receive` gets every later frame and `closed` its end. */
+async function dial(address: string, on: { receive(message: CoordinatorMessage): void; binary(frame: Uint8Array): void; closed(reason: string): void }, signal?: AbortSignal): Promise<Session> {
+  const socket = new WebSocket(coordinatorUrl(address));
+  socket.binaryType = "arraybuffer";
+  const { promise, resolve, reject } = Promise.withResolvers<Session>();
+  const timer = setTimeout(() => { reject(new Error("the coordinator did not answer in time")); socket.close(); }, CONNECT_MS);
+  const abort = () => { reject(new Error("interrupted")); socket.close(); };
+  signal?.addEventListener("abort", abort, { once: true });
+  let challenged = false;
+  socket.onmessage = ({ data }) => {
+    try {
+      if (typeof data !== "string") return on.binary(new Uint8Array(data as ArrayBuffer));
+      const message = parseControl(coordinatorMessageSchema, data);
+      if (challenged) return on.receive(message);
+      if (message.type !== "challenge") throw new WorkerProtocolError("the coordinator did not start with a challenge");
+      challenged = true;
+      resolve({ socket, nonce: message.nonce, send: (reply) => socket.send(JSON.stringify(reply)) });
+    } catch (error) {
+      log.warn("The coordinator's message could not be handled", { reason: error instanceof Error ? error.message : String(error) });
+      socket.close(4002, "protocol error");
+    }
+  };
+  socket.onclose = ({ reason }) => {
+    reject(new Error(reason || "the coordinator could not be reached"));
+    signal?.removeEventListener("abort", abort);
+    on.closed(reason || "connection lost");
+  };
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface WorkerIdentity extends WorkerKey {
+  coordinator: string;
+  workerId: string;
+}
+
+/** Uses an enrollment token to register a new key; the private key never leaves this machine. */
+export async function joinCoordinator(coordinator: string, token: string): Promise<WorkerIdentity> {
+  const address = coordinatorUrl(coordinator);
+  const key = newWorkerKey();
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  // The dial itself may fail first; its own rejection is the one reported.
+  promise.catch(() => undefined);
+  const session = await dial(address, {
+    receive: (message) => {
+      if (message.type === "joined") resolve(message.workerId);
+      else if (message.type === "refused") reject(new WorkerRefusedError(message.code, message.reason));
+    },
+    binary: () => undefined,
+    closed: (reason) => reject(new Error(`the coordinator closed the connection: ${reason}`)),
+  });
+  try {
+    session.send({ type: "join", token, publicKey: key.publicKey, signature: signProof(key.privateKey, address, session.nonce, { join: { token } }) });
+    return { ...key, coordinator: address, workerId: await promise };
+  } finally {
+    session.socket.close();
+  }
+}
+
+export interface WorkerClientOptions {
+  identity: WorkerIdentity;
+  facts: WorkerFacts;
+  /** A stream the coordinator opened. */
+  onStream?: (stream: MultiplexedStream) => void;
+  onConnected?: () => void;
+  /** The pauses between attempts to reconnect, the last one repeated. */
+  retryMs?: readonly number[];
+}
+
+interface Held { stop(): void | Promise<void>; stopping: boolean }
+
+const RETRY_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
+
+export class WorkerClient {
+  readonly #options: WorkerClientOptions;
+  readonly #held = new Map<string, Held>();
+  #current: { session: Session; multiplexer: Multiplexer } | null = null;
+  #leaseMs = 0;
+  /** When the last renewal the coordinator confirmed was sent, on both clocks. */
+  #renewed = { steady: performance.now(), wall: Date.now() };
+  #draining = false;
+
+  constructor(options: WorkerClientOptions) {
+    this.#options = options;
+  }
+
+  /** Takes a job under its lease. `stop` ends it, and resolves when nothing of it runs any more. */
+  hold(leaseId: string, stop: Held["stop"]): void {
+    this.#held.set(leaseId, { stop, stopping: false });
+  }
+
+  /** The job ended by itself. */
+  release(leaseId: string): void {
+    if (this.#held.delete(leaseId)) this.#current?.session.send({ type: "released", leaseId });
+  }
+
+  leases(): string[] {
+    return [...this.#held.keys()];
+  }
+
+  /** Takes no new jobs; running ones finish. */
+  drain(): void {
+    this.#draining = true;
+  }
+
+  /** Stays connected until `signal` aborts; rejects with a `WorkerRefusedError` when the coordinator will not have this worker. */
+  async run(signal: AbortSignal): Promise<void> {
+    const pauses = this.#options.retryMs ?? RETRY_MS;
+    const deadline = setInterval(() => this.#giveUpExpired(), 100);
+    try {
+      for (let attempt = 0; !signal.aborted; attempt += 1) {
+        const welcomed = await this.#connect(signal).catch((error: unknown) => {
+          if (error instanceof WorkerRefusedError) throw error;
+          if (!signal.aborted) log.warn("The connection to the coordinator failed", { reason: error instanceof Error ? error.message : String(error) });
+          return false;
+        });
+        if (welcomed) attempt = 0;
+        if (signal.aborted) break;
+        const pause = pauses[Math.min(attempt, pauses.length - 1)] ?? 1_000;
+        // Spread the workers that lost the same coordinator.
+        await interruptible(pause * (0.75 + Math.random() / 2), signal);
+      }
+    } finally {
+      clearInterval(deadline);
+      await Promise.all(this.leases().map((lease) => this.#stop(lease)));
+    }
+  }
+
+  /** One connection, from dialling to its end; whether the coordinator welcomed this worker on it. */
+  async #connect(signal: AbortSignal): Promise<boolean> {
+    const { identity, facts } = this.#options;
+    let welcomed = false;
+    let refused: WorkerRefusedError | null = null;
+    let silence: ReturnType<typeof setTimeout> | undefined;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let limitSilence = (): void => undefined;
+    const sent = new Map<number, { steady: number; wall: number }>();
+    const ended = Promise.withResolvers<void>();
+    let multiplexer: Multiplexer | null = null;
+    const session = await dial(identity.coordinator, {
+      binary: (frame) => multiplexer?.receive(frame),
+      closed: () => ended.resolve(),
+      receive: (message) => {
+        if (message.type === "refused") {
+          refused = new WorkerRefusedError(message.code, message.reason);
+          session.socket.close();
+        } else if (message.type === "welcome") {
+          welcomed = true;
+          this.#leaseMs = message.leaseMs;
+          this.#renewed = sent.get(-1)!;
+          for (const lease of this.leases()) if (!message.keep.includes(lease)) void this.#stop(lease);
+          let sequence = 0;
+          limitSilence = () => {
+            clearTimeout(silence);
+            // A dead peer never completes the close, so the attempt ends without waiting for it.
+            silence = setTimeout(() => { log.warn("The coordinator stopped answering"); ended.resolve(); session.socket.close(); }, message.heartbeatMs * MISSED_HEARTBEATS);
+          };
+          const beat = () => {
+            sent.set(sequence, clocks());
+            session.send({ type: "heartbeat", sequence, draining: this.#draining });
+            sequence += 1;
+          };
+          limitSilence();
+          heartbeat = setInterval(beat, message.heartbeatMs);
+          this.#options.onConnected?.();
+        } else if (message.type === "renewed") {
+          const at = sent.get(message.sequence);
+          if (!at) throw new WorkerProtocolError("a renewal of a heartbeat that was not sent");
+          this.#renewed = at;
+          for (const key of sent.keys()) if (key <= message.sequence) sent.delete(key);
+          limitSilence();
+        } else if (message.type === "stop") void this.#stop(message.leaseId);
+      },
+    }, signal);
+    multiplexer = new Multiplexer({
+      side: "worker",
+      transport: { send: (frame) => session.socket.send(frame), buffered: () => session.socket.bufferedAmount },
+      onStream: (stream) => (this.#options.onStream ? this.#options.onStream(stream) : stream.reset()),
+    });
+    this.#current = { session, multiplexer };
+    try {
+      sent.set(-1, clocks());
+      session.send({
+        type: "hello", workerId: identity.workerId, facts, draining: this.#draining, leases: this.leases(),
+        signature: signProof(identity.privateKey, identity.coordinator, session.nonce, { hello: { workerId: identity.workerId } }),
+      });
+      await ended.promise;
+    } finally {
+      clearTimeout(silence);
+      clearInterval(heartbeat);
+      this.#current = null;
+      multiplexer.close(new Error("the connection to the coordinator was lost"));
+    }
+    if (refused) throw refused;
+    return welcomed;
+  }
+
+  /**
+   * Past its part of the lease a job must not run any more: the coordinator may give it to another worker. The wall
+   * clock counts too, because the steady one stands still while the machine sleeps.
+   */
+  #giveUpExpired(): void {
+    if (this.#held.size === 0 || this.#leaseMs === 0) return;
+    const silent = Math.max(performance.now() - this.#renewed.steady, Date.now() - this.#renewed.wall);
+    if (silent < this.#leaseMs) return;
+    for (const lease of this.leases()) void this.#stop(lease);
+  }
+
+  async #stop(leaseId: string): Promise<void> {
+    const job = this.#held.get(leaseId);
+    if (!job || job.stopping) return;
+    job.stopping = true;
+    log.warn("Stopping a job whose lease ended", { lease: leaseId });
+    try {
+      await job.stop();
+      this.release(leaseId);
+    } catch (error) {
+      // Still held and reported, so the coordinator never counts it as ended; the next check tries again.
+      job.stopping = false;
+      log.error("A job could not be stopped", { lease: leaseId }, error);
+    }
+  }
+}
+
+const clocks = () => ({ steady: performance.now(), wall: Date.now() });
+
+async function interruptible(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, ms);
+  signal.addEventListener("abort", () => resolve(), { once: true });
+  await promise;
+  clearTimeout(timer);
+}
