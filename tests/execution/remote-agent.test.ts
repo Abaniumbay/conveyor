@@ -448,6 +448,19 @@ describe("a session that goes on elsewhere", () => {
     });
   }
 
+  test("a rejected result whose session is damaged is corrected in a new session that is told why", async () => {
+    const w = await world();
+    const invalid = print({ type: "result", session_id: "s1", structured_output: { bad: true }, usage: {} });
+    const first = `touch ${w.seen}/corrected; mkdir -p ${RECORDS.kaveh}"; echo cut > ${RECORDS.kaveh}/s1.jsonl"; ${invalid}; exit 0`;
+    const outcome = await w.run(`cat > ${w.seen}/prompt; if [ ! -e ${w.seen}/corrected ]; then ${first}; fi; echo "$@" > ${w.seen}/arguments; ${claudeResult()}`);
+    expect(outcome.status).toBe("pass");
+    expect(await w.note("arguments")).not.toContain("--resume");
+    const prompt = await w.note("prompt");
+    expect(prompt).toContain("Do it.");
+    expect(prompt).toContain("An earlier result of this run was rejected: ");
+    expect(prompt).toContain("outcome");
+  });
+
   test("a run whose code cannot come back leaves the stored session as it was, and the next one goes on from there", async () => {
     const w = await world();
     await asked(w, "kaveh");

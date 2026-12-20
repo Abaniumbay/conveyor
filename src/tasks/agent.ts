@@ -380,6 +380,8 @@ async function runAgent(
         });
       } else {
         const instructions = await readFile(agent.instructions, "utf8");
+        // The corrected run does not remember its first result when the session could not be resumed.
+        const rejected = correction ? `\n\nAn earlier result of this run was rejected: ${correction.message}\nIts work so far is in the working folder. Return a result without that mistake.` : "";
         result = await harness.run({
           ...shared,
           prompt: prompt(
@@ -393,7 +395,7 @@ async function runAgent(
               ...(answered ? { answeredQuestion: { question: answered.question, answer: answered.answer } } : {}),
               conversation: conversationForPrompt(store, issue.id),
             },
-            instructions,
+            `${instructions}${rejected}`,
             { progressReporting: agent.tasks.includes("agent.reportProgress"), grantedTools: agent.tasks, toolNameGuidance: harness.profile.toolNameGuidance },
           ),
         });
