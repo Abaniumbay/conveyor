@@ -10,6 +10,34 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.30.0] - 2026-12-20
+
+Work can now run on other machines. A machine joins as a worker over one outgoing connection, and script steps and Claude Code or Codex agents run there in rootless Podman containers. The coordinator keeps every credential and is the only one that pushes code.
+
+You decide which worker accepts which repository and which stages go there. Nothing changes until you configure `workers`. An agent's session and uncommitted files follow it from machine to machine. Workers install as a service, follow the coordinator's release and can be drained. Start with docs/workers.md.
+
+### Added
+
+- Other machines can join an installation as workers. Set `workers.url` (and a reverse proxy to `workers.listen`), create a single-use token with `conveyor worker enroll <name>`, then run `conveyor worker join <url>` and `conveyor worker` on the new machine. `conveyor worker list` and the dashboard's System panel show which workers are connected, and `conveyor worker revoke <name>` ends a worker's access. See [docs/workers.md](docs/workers.md). Nothing changes unless `workers` is configured.
+
+- Script steps can run on a worker. Set `settings.placement: remote` at the root, a repository, a native stage or a step, and a `script.run` step with an image runs in rootless Podman on a connected worker; its output, result and changes come back as if it had run on the coordinator. `conveyor config check` names every step that cannot run there, and why. The default stays `local`, so nothing changes until you set it. See [docs/workers.md](docs/workers.md).
+
+- You decide which worker runs what. `workers.machines.<name>` lists the repositories a worker accepts (none by default, and public ones only with `publicRepositories: true`), its labels, slots, and the memory and CPUs of one job. `settings.placement` also takes `prefer-remote`, which runs a step on this machine when no worker is free, and labels: `{ where: remote, labels: [fast] }`. A `remote` step now waits for a worker and the item says what is missing. Steps on workers take no slot of `settings.runners`. The dashboard shows each worker's steps, and an item's Journey shows which worker ran each step. See [docs/workers.md](docs/workers.md).
+
+  `settings.resources: { memory: 2GiB, cpus: 1.5 }` limits the container of a script step, on this machine too.
+
+- Agents can run on workers. A native stage (or a repository, or the root) with `settings.image` and `settings.placement: remote` or `prefer-remote` now sends its Claude Code and Codex runs to a worker, which needs the harness installed but no login: model requests and Conveyor's tools go through the coordinator, so no credential leaves it. Commits, uncommitted files and the session come back, and the next run can be on another machine. pi agents keep running on this machine. `settings.resources` now also limits the container of an agent run, on this machine too. `conveyor config check` names every agent that could never run where it is placed. See [docs/workers.md](docs/workers.md#run-an-agent-on-a-worker).
+
+- Workers can be operated like the service itself. `sudo conveyor worker install` runs a worker as a systemd service under a non-root account, and `conveyor worker doctor` names what a machine still needs, with the fix for each. Such a worker follows the coordinator's release by itself, after its running jobs ended. `conveyor worker drain <name>` and `conveyor worker resume <name>`, also in the dashboard's System panel, keep new jobs away from a worker. A worker removes images, package caches and commits that no job used for 30 days or that take too much room, and everything of a repository it no longer has. Its warnings and errors appear in the coordinator's log. See [docs/workers.md](docs/workers.md#operate-a-worker).
+
+### Changed
+
+- An agent that asked a question can go on from its session on any machine: on another worker, or back on this one, with its commits and uncommitted files. A container run now sees only the session it resumes, not the harness's whole session folder. When the stored session is missing, damaged or larger than 32 MiB, the agent starts a new one with the question and its answer instead of failing, and the item's conversation says why.
+
+### Fixed
+
+- Interrupting a step or an agent that runs in a Podman container now ends the container at once. Before, Podman waited up to ten seconds more, and Conveyor could report that the container could not be removed.
+
 ## [0.29.0] - 2026-12-19
 
 Runs can now execute in container images. A repository, stage or script step names an OCI image with settings.image, and its script steps and agent runs start in a container of it under Docker or rootless Podman, with the same network policy and no fallback to the host; without an image nothing changes. This release also adds quality gates: CI can publish a quality report that a gate checks, and changes to protected paths can wait for a person's approval. It fixes sandboxed script steps that could not start on a standard install.
