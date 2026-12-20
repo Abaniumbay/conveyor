@@ -27,7 +27,8 @@ async function world() {
   const home = await shortTemporaryDirectory("conveyor-doctor-", { socketPath: "run/control.sock" });
   const before = process.env.PATH;
   cleanups.push(() => { process.env.PATH = before; return rm(home, { recursive: true, force: true }); });
-  process.env.PATH = "/usr/bin:/bin";
+  // Nothing of the machine the test runs on, which may have a real Podman.
+  process.env.PATH = path.join(home, "nothing");
   const podman = path.join(home, "podman");
   await fakePodman(podman);
   const info = (value: unknown) => writeFile(path.join(podman, "info.json"), JSON.stringify(value));
