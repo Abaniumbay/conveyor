@@ -60,8 +60,10 @@ export async function preparePiAgentDirectory(options: {
   settings: Record<string, unknown>;
   mcp: Record<string, unknown>;
   resumeSessionId?: string | undefined;
-  /** A containerized run: pi has no credential relay, so a login in the service's directory fails the setup instead of being copied into the run's home. */
+  /** A containerized run: a login the relay does not route fails the setup, naming its provider, instead of being copied into the run's home. */
   withoutCredentials?: boolean | undefined;
+  /** The provider the run uses, named in that failure. */
+  provider?: string | undefined;
   /** A routed run: the service's login is not copied; `writeRoutedPiLogin` gives the run its placeholder login when the relay is up. */
   routed?: boolean | undefined;
 }): Promise<PiAgentDirectory> {
@@ -71,11 +73,16 @@ export async function preparePiAgentDirectory(options: {
   let initialAuth: Buffer | undefined;
   for (const name of options.routed ? [] : LOGIN_FILES) {
     const content = await readServiceFile(path.join(options.serviceDirectory, name));
-    if (content && options.withoutCredentials && holdsCredential(name, content)) {
-      throw new ContainerSetupError(`pi's ${name} holds a credential, and a container never holds a real credential: pi has no credential relay, so run pi without an image`);
-    }
     // The coordinator's subscription login never goes into a private copy: a run that does not use it has no need of it, and a run that does is routed.
     const written = content && name === "auth.json" ? withoutSubscription(content) : content;
+    // A subscription login that was not routed (malformed) is dropped above, but a run that needs it has no login at all.
+    if (content && name === "auth.json" && options.withoutCredentials && options.provider === SUBSCRIPTION_PROVIDER && holdsOauthLogin(content, SUBSCRIPTION_PROVIDER)) {
+      throw new ContainerSetupError(`pi's ${SUBSCRIPTION_PROVIDER} login is not a well-formed subscription login, so it cannot be routed through the credential relay, and a container never holds a real credential: run pi without an image`);
+    }
+    if (written && options.withoutCredentials && holdsCredential(name, written)) {
+      const providers = [...new Set([options.provider, ...storedProviders(name, written)].filter((provider): provider is string => Boolean(provider)))];
+      throw new ContainerSetupError(`pi's ${name} holds a login for ${providers.join(", ") || "a provider"} that cannot be routed through the credential relay, and a container never holds a real credential: run pi without an image`);
+    }
     if (name === "auth.json") initialAuth = written;
     if (written) await writeFile(path.join(directory, name), written, { mode: 0o600 });
   }
@@ -164,6 +171,13 @@ export async function piSessionProblem({ sessionId, env }: { sessionId: string; 
 /** Whether a login file carries a credential: any `auth.json` content, or a custom provider's key in `models.json`. */
 function holdsCredential(name: string, content: Buffer): boolean {
   return name === "auth.json" ? content.toString("utf8").trim() !== "" && content.toString("utf8").trim() !== "{}" : /"(apiKey|api_key|token|secret)"/i.test(content.toString("utf8"));
+}
+
+/** The providers a login file names: the keys of `auth.json`, the providers of `models.json`. */
+function storedProviders(name: string, content: Buffer): string[] {
+  const value = loginRecords(content);
+  const providers = name === "auth.json" ? value : value.providers;
+  return typeof providers === "object" && providers !== null && !Array.isArray(providers) ? Object.keys(providers) : [];
 }
 
 /** Returns the run's session records to the service's; an existing record is replaced only for the session the run resumed. */
