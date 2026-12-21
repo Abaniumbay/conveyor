@@ -4,10 +4,9 @@
 // placeholder, and the host refreshes an expired subscription token. Any other login keeps today's
 // private copy of the service's login.
 
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { claimOf, holdsOnlyLogin, piCredentialSource, readOauthLogin, SUBSCRIPTION_PROVIDER } from "./credential-source";
+import { claimOf, holdsOnly, oauthLoginOf, piCredentialSource, readAuthSync, SUBSCRIPTION_PROVIDER } from "./credential-source";
 import type { CredentialRelayPolicy, EgressInput } from "../../isolation/run-network";
 
 /** How the relay serves one provider. */
@@ -72,25 +71,6 @@ export type PiRoute =
     }
   | { routed: false };
 
-async function readServiceFile(file: string): Promise<string | undefined> {
-  try {
-    return await readFile(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
-function parseObject(content: string | undefined): Record<string, unknown> | undefined {
-  if (content === undefined) return undefined;
-  try {
-    const value = JSON.parse(content) as unknown;
-    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The network a run gets: a routed run without agentEgress has the relay and nothing else. */
 export function piRunNetwork(options: {
   egress: EgressInput | undefined;
@@ -143,14 +123,16 @@ export function withoutWithheld(route: PiRoute, variables: Readonly<Record<strin
   return Object.fromEntries(Object.entries(variables).filter(([name]) => !route.withheldVariables.includes(name)));
 }
 
-/** The key pi would use for `provider`: an `auth.json` API key first, else the provider's variable. Undefined when it cannot be relayed. */
-function chooseKey(entry: unknown, served: RelayProvider, variables: Readonly<Record<string, string>>): { key: string; fromEnvironment: boolean } | undefined {
+/** The key pi would use for `provider`: an `auth.json` API key first, else the provider's variable; otherwise why none can be relayed. */
+function chooseKey(entry: unknown, served: RelayProvider, variables: Readonly<Record<string, string>>): { key: string; fromEnvironment: boolean } | { why: string } {
   if (entry === undefined) {
     const key = variables[served.keyVariable];
-    return key ? { key, fromEnvironment: true } : undefined;
+    return key ? { key, fromEnvironment: true } : { why: `it has no API key: pi's auth.json has no login for it and ${served.keyVariable} is not set` };
   }
   const record = typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>) : {};
-  if (record.type !== "api_key" || typeof record.key !== "string" || !record.key || record.key.startsWith("!")) return undefined;
+  if (record.type !== "api_key") return { why: `its login in pi's auth.json is not an API key (it is ${typeof record.type === "string" ? `a ${record.type} login` : "not a login pi can use"})` };
+  if (typeof record.key !== "string" || !record.key) return { why: "its API key in pi's auth.json is empty" };
+  if (record.key.startsWith("!")) return { why: "its API key in pi's auth.json is a command, which the coordinator does not run for a worker" };
   return { key: record.key, fromEnvironment: false };
 }
 
@@ -160,43 +142,85 @@ export function modelProvider(model: string | undefined): string | undefined {
   return slash > 0 ? model!.slice(0, slash) : undefined;
 }
 
-/**
- * The route of a run with `provider`. pi uses a stored `auth.json` credential before the provider's
- * environment variable (its documentation: runtime `--api-key`, then `auth.json`, then a key in
- * `models.json`, then environment variables), so the key relayed is the one pi would use. A login
- * that is not a literal API key (a subscription's OAuth entry, a `!command` key) is not routed.
- */
-export async function planPiRoute(options: {
+/** What decides how a run's login is served. */
+export interface PiLoginOptions {
   provider: string | undefined;
   /** The run's `--model`: pi takes a `provider/model` one from that provider when no `--provider` is given. */
   model?: string | undefined;
   serviceDirectory: string;
   /** The variables the run would hold: the harness level's environment and the runner's `credentialVariables`. */
   variables: Readonly<Record<string, string>>;
-  seams?: PiRoutingSeams | undefined;
-}): Promise<PiRoute> {
+}
+
+/**
+ * Whether a run's login can be served by the credential relay, and for which provider; when it cannot,
+ * the provider (when one is determined) and why, never the credential. The one decision a run, a
+ * placement on a worker and the configuration check all take.
+ */
+export type PiLoginDecision =
+  | { routable: true; provider: string; served: RelayProvider; key: { key: string; fromEnvironment: boolean } }
+  | { routable: true; provider: typeof SUBSCRIPTION_PROVIDER; served?: undefined; subscription: { accountId?: string } }
+  | { routable: false; provider: string | undefined; why: string };
+
+/**
+ * pi uses a stored `auth.json` credential before the provider's environment variable (its documentation:
+ * runtime `--api-key`, then `auth.json`, then a key in `models.json`, then environment variables), so the
+ * key relayed is the one pi would use. A login that is not a literal API key (a `!command` key) is not
+ * routed; a subscription's OAuth login is, for the one provider that has a relay.
+ */
+export function decidePiLogin(options: PiLoginOptions): PiLoginDecision {
+  const auth = readAuthSync(options.serviceDirectory);
   // Only the subscription is selected by a `openai-codex/<model>` name; API-key routing keeps going by the runner's provider alone.
   const named = options.provider ?? modelProvider(options.model);
   // Neither a provider nor a model: pi picks an authenticated one, which is the subscription when it is the service's only login.
-  const selected = named ?? (options.model === undefined && (await holdsOnlyLogin(options.serviceDirectory, SUBSCRIPTION_PROVIDER)) ? SUBSCRIPTION_PROVIDER : undefined);
-  if (selected === SUBSCRIPTION_PROVIDER) return planSubscriptionRoute(options.serviceDirectory, options.seams);
+  const selected = named ?? (options.model === undefined && holdsOnly(auth, SUBSCRIPTION_PROVIDER) ? SUBSCRIPTION_PROVIDER : undefined);
+  if (selected === SUBSCRIPTION_PROVIDER) {
+    const subscription = oauthLoginOf(auth, SUBSCRIPTION_PROVIDER);
+    if (subscription) return { routable: true, provider: SUBSCRIPTION_PROVIDER, subscription };
+    const entry = auth?.[SUBSCRIPTION_PROVIDER];
+    const type = typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>).type : undefined;
+    return {
+      routable: false, provider: SUBSCRIPTION_PROVIDER,
+      why: entry === undefined ? "pi's auth.json holds no subscription login for it"
+        : type === "oauth" ? "its subscription login in pi's auth.json is malformed or belongs to two accounts"
+        : "its login in pi's auth.json is not a subscription (OAuth) login",
+    };
+  }
   const { provider } = options;
-  if (provider === undefined || !Object.hasOwn(RELAY_PROVIDERS, provider)) return { routed: false };
-  const served = RELAY_PROVIDERS[provider]!;
-  const entry = parseObject(await readServiceFile(path.join(options.serviceDirectory, "auth.json")))?.[provider];
-  const chosen = chooseKey(entry, served, options.variables);
-  if (!chosen) return { routed: false };
+  if (provider === undefined) {
+    return {
+      routable: false, provider: named,
+      why: `the provider is not determined (${named === undefined ? "the runner sets no provider, the agent's model names none and pi's auth.json holds more than the subscription login" : "the runner sets no provider"}): set provider on the runner`,
+    };
+  }
+  if (!Object.hasOwn(RELAY_PROVIDERS, provider)) return { routable: false, provider, why: "the credential relay serves only the providers openai, anthropic and openai-codex" };
+  const chosen = chooseKey(auth?.[provider], RELAY_PROVIDERS[provider]!, options.variables);
+  if ("why" in chosen) return { routable: false, provider, why: chosen.why };
+  return { routable: true, provider, served: RELAY_PROVIDERS[provider]!, key: chosen };
+}
+
+/** Why a worker cannot be given the run's login, for a message to the operator: names the provider, never the credential. */
+export function piUnroutableReason(decision: Extract<PiLoginDecision, { routable: false }>): string {
+  return `pi's login for the provider ${decision.provider ?? "(not determined)"} cannot be routed through the coordinator: ${decision.why}`;
+}
+
+/** The route of a run: its login served by the credential relay, or none when it cannot be. */
+export async function planPiRoute(options: PiLoginOptions & { seams?: PiRoutingSeams | undefined }): Promise<PiRoute> {
+  const decision = decidePiLogin(options);
+  if (!decision.routable) return { routed: false };
   const { seams } = options;
+  if (decision.served === undefined) return planSubscriptionRoute(options.serviceDirectory, decision.subscription, seams);
+  const { provider, served, key } = decision;
   return {
     routed: true,
     provider,
     login: "api_key",
     authHeader: served.authHeader,
-    placeholderVariables: chosen.fromEnvironment ? [served.keyVariable] : [],
+    placeholderVariables: key.fromEnvironment ? [served.keyVariable] : [],
     withheldVariables: served.variables,
     policy: {
       upstream: seams?.upstreams?.[provider] ?? served.upstream,
-      credential: () => chosen.key,
+      credential: () => key.key,
       credentialHeader: served.credentialHeader,
       ...(seams?.ca ? { ca: seams.ca } : {}),
     },
@@ -213,9 +237,7 @@ function subscriptionPlaceholderPrefix(accountId: string | undefined): string {
 }
 
 /** The route of a run with a well-formed `openai-codex` OAuth login; the host refreshes it, the run never holds it. */
-async function planSubscriptionRoute(serviceDirectory: string, seams: PiRoutingSeams | undefined): Promise<PiRoute> {
-  const login = await readOauthLogin(serviceDirectory, SUBSCRIPTION_PROVIDER);
-  if (!login) return { routed: false };
+function planSubscriptionRoute(serviceDirectory: string, login: { accountId?: string }, seams: PiRoutingSeams | undefined): PiRoute {
   const source = piCredentialSource({ serviceDirectory, provider: SUBSCRIPTION_PROVIDER, accountId: login.accountId, tokenUrl: seams?.refreshUrl, ca: seams?.ca });
   return {
     routed: true,

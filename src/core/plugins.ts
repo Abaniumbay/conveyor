@@ -113,6 +113,11 @@ export interface HarnessPlugin {
   readonly type: string;
   /** The usual name of its command; a worker looks for it on its PATH to report what it can run. */
   readonly executable?: string;
+  /**
+   * How a worker starts this harness when it is more than its executable (a script and its interpreter), given the
+   * command it found: the launch and what it needs mounted. Throws when it is not installed properly; absent: the executable alone.
+   */
+  workerLaunch?(command: string): { launched: string[]; mounts: string[] };
   /** Validates and completes a configured runner of this type (`harnesses.<name>`). */
   readonly configSchema: z.ZodType<HarnessRunnerConfig>;
   /** How the core prepares this harness's runs, and which agents it can run (checked when the configuration loads). */

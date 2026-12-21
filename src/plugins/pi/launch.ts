@@ -24,6 +24,9 @@ import type { AgentJob } from "../../execution/types";
 import type { CredentialRelayPolicy, EgressInput, RunNetwork, RunRelay } from "../../isolation/run-network";
 import { agentLaunchCommand, type AgentFilesystemOptions } from "../../isolation/sandbox";
 
+/** The command a worker starts: its own pi, found by name. */
+export const PI_PROGRAM = "pi";
+
 /** The npm package pi is published as. */
 export const PI_PACKAGE = "@earendil-works/pi-coding-agent";
 
@@ -61,6 +64,16 @@ export interface PiInstallation {
 /** The directory mounted read-only for pi: the official installer's release (the package and its dependencies), else the package root. */
 export function piMountRoot(installation: PiInstallation): string {
   return installation.release?.directory ?? installation.packageRoot;
+}
+
+/**
+ * How a worker starts its own pi, given the name of its command: the launch (a script's interpreter, then the script)
+ * and what must be mounted for it, found the way a run here finds them. Throws when pi is not installed properly.
+ */
+export function piWorkerLaunch(command: string, parent: Environment = process.env): { launched: string[]; mounts: string[] } {
+  const installation = piInstallation(command, { PATH: parent.PATH ?? "" }, parent);
+  const launched = installation.interpreter ? [installation.interpreter.path, ...installation.interpreter.args, installation.executable] : [installation.executable];
+  return { launched, mounts: [piMountRoot(installation), ...(installation.interpreter ? [installation.interpreter.path] : [])] };
 }
 
 /** A release name the official launcher accepts. */
@@ -233,6 +246,8 @@ export interface PiLaunchOptions {
   unset: readonly string[];
   /** Set: pi starts in this container, never in Bubblewrap. */
   container?: AgentContainer | undefined;
+  /** Files of the run's private home that come back from a worker. */
+  returns?: readonly string[] | undefined;
   /** A routed run: its model traffic goes through the credential relay of the run's network (which then exists even without `egress`). */
   route?: {
     policy: CredentialRelayPolicy;
@@ -251,7 +266,7 @@ export interface PiLaunchOptions {
 export function piJob(options: PiLaunchOptions): AgentJob {
   const file = piCommandEnvironmentFile(options.artifactsDirectory);
   const launch = { argv: [...options.argv], environment: options.environment };
-  const base = { filesystem: options.filesystem, directory: path.dirname(file) };
+  const base = { filesystem: options.filesystem, directory: path.dirname(file), ...(options.returns ? { returns: options.returns } : {}) };
   const { route } = options;
   const egress = options.egress ?? (route ? { httpsHosts: [] } : undefined);
   if (!egress) return { ...base, launch: () => launch };

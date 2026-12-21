@@ -3,6 +3,7 @@
 // the host, one refresh at a time per file, and only that provider's record is replaced (atomically,
 // every other entry kept); the run never sees any of it.
 
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -94,20 +95,40 @@ function accountOf(record: Json, access: string = record.access as string): stri
   return claim ?? stored;
 }
 
-/** Whether the service's `auth.json` holds a well-formed OAuth login for `provider`; its non-secret account id when it has one. */
-export async function readOauthLogin(serviceDirectory: string, provider: string): Promise<{ accountId?: string } | undefined> {
-  const record = oauthLogin(await readAuth(serviceDirectory).then((read) => read.auth, () => undefined), provider);
+/** The service's `auth.json` as `readAuth` reads it, for a decision that must be made synchronously; any failure reads as no login. */
+export function readAuthSync(serviceDirectory: string): Json | undefined {
+  try {
+    const alias = path.join(serviceDirectory, "auth.json");
+    const file = (() => { try { return realpathSync(alias); } catch { return alias; } })();
+    return statSync(file).isFile() ? parseObject(readFileSync(file)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a parsed `auth.json` holds a well-formed OAuth login for `provider`; its non-secret account id when it has one. */
+export function oauthLoginOf(auth: Json | undefined, provider: string): { accountId?: string } | undefined {
+  const record = oauthLogin(auth, provider);
   if (!record) return undefined;
   const accountId = accountOf(record);
   if (accountId === null) return undefined;
   return accountId ? { accountId } : {};
 }
 
-/** Whether the service's `auth.json` holds no login but `provider`'s: with nothing else to choose, pi selects it by itself. */
-export async function holdsOnlyLogin(serviceDirectory: string, provider: string): Promise<boolean> {
-  const { auth } = await readAuth(serviceDirectory).catch(() => ({ auth: undefined }));
+/** Whether the service's `auth.json` holds a well-formed OAuth login for `provider`; its non-secret account id when it has one. */
+export async function readOauthLogin(serviceDirectory: string, provider: string): Promise<{ accountId?: string } | undefined> {
+  return oauthLoginOf(await readAuth(serviceDirectory).then((read) => read.auth, () => undefined), provider);
+}
+
+/** Whether a parsed `auth.json` holds no login but `provider`'s: with nothing else to choose, pi selects it by itself. */
+export function holdsOnly(auth: Json | undefined, provider: string): boolean {
   const names = Object.keys(auth ?? {});
   return names.length === 1 && names[0] === provider;
+}
+
+/** Whether the service's `auth.json` holds no login but `provider`'s: with nothing else to choose, pi selects it by itself. */
+export async function holdsOnlyLogin(serviceDirectory: string, provider: string): Promise<boolean> {
+  return holdsOnly(await readAuth(serviceDirectory).then((read) => read.auth, () => undefined), provider);
 }
 
 /** Whether `auth` (an `auth.json` content) holds an OAuth login for `provider`, however malformed. */
