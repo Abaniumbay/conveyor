@@ -5,6 +5,7 @@ import path from "node:path";
 import type { PlacementSetting } from "../../src/config/placement";
 import { localBackend } from "../../src/execution/local";
 import { placedBackend } from "../../src/execution/remote";
+import { PLUGINS } from "../../src/cli/plugins";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { runTask } from "../../src/tasks/contract";
 import { joinCoordinator, WorkerClient } from "../../src/worker/client";
@@ -74,7 +75,8 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
     const repositories = await WorkerRepositories.open(work);
     const jobs = await WorkerJobs.open({
       root: path.join(work, "runs"), repositories, storage: await WorkerStorage.open(work), backend: localBackend, owner: identity.workerId, user: { uid: process.getuid!() || 1000, gid: process.getgid!() || 1000 },
-      leases: { hold: (lease, stop) => client.hold(lease, stop), open: (label, signal) => client.open(label, signal) }, harnesses: { "claude-code": "claude", codex: "codex" },
+      leases: { hold: (lease, stop) => client.hold(lease, stop), open: (label, signal) => client.open(label, signal) }, harnesses: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))),
+      launches: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.workerLaunch ? [[plugin.type, plugin.workerLaunch.bind(plugin)]] : []))),
     });
     const started = connection.start(identity, { facts: { ...WORKER_FACTS, ...(options.harnesses ? { harnesses: options.harnesses } : {}), architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onStream: (stream) => void jobs.serve(stream) });
     const client: WorkerClient = started.client;

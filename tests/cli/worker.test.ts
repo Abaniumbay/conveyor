@@ -120,6 +120,47 @@ describe("conveyor worker", () => {
     await running;
   });
 
+  /** A worker with only the programs named here (and the fake engine) on its PATH: the harnesses it reports are the ones it finds. */
+  async function reportedHarnesses(programs: Record<string, string>) {
+    const w = await world();
+    const before = process.env.PATH;
+    cleanups.push(() => { process.env.PATH = before; });
+    const podman = await fakePodman(path.join(w.home, "podman"));
+    await writeFile(path.join(w.home, "podman/info.json"), JSON.stringify({ host: { cgroupControllers: ["cpu", "pids", "memory"], memTotal: 8 * 1024 ** 3, cpus: 4 } }));
+    const bin = path.join(w.home, "tools");
+    await mkdir(bin, { recursive: true });
+    for (const [name, body] of Object.entries(programs)) {
+      await writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    }
+    process.env.PATH = `${path.join(w.home, "podman/bin")}:${bin}`;
+    void podman;
+    await w.enroll("desk");
+    await cli(w.machine, "worker", "join", w.url, "--token-file", w.tokenFile);
+    const running = cli(w.machine, "worker");
+    while (w.store.workers().list()[0]!.presence !== "connected") await Bun.sleep(5);
+    const facts = w.store.workers().list()[0]!.facts!;
+    const listed = (await cli(w.home, "worker", "list")).out;
+    await cli(w.home, "worker", "revoke", "desk");
+    await running;
+    return { facts, listed };
+  }
+
+  test("a worker whose pi reports its version advertises exactly that version", async () => {
+    for (const [banner, version] of [["1.5.2", "1.5.2"], ["pi version 1.6.0-beta.1", "1.6.0-beta.1"]] as const) {
+      const { facts, listed } = await reportedHarnesses({ pi: `echo '${banner}'` });
+      expect(facts.harnesses.pi).toBe(version);
+      expect(listed).toContain(`pi ${version}`);
+    }
+  });
+
+  test("a worker without pi, or whose pi does not answer, omits it and keeps its other harnesses", async () => {
+    for (const programs of [{ claude: "echo 2.1.0" }, { claude: "echo 2.1.0", pi: "exit 1" }]) {
+      const { facts } = await reportedHarnesses(programs);
+      expect(facts.harnesses).toEqual({ "claude-code": "2.1.0" });
+      expect(Object.hasOwn(facts.harnesses, "pi")).toBe(false);
+    }
+  });
+
   test("a drained worker takes no job until it is resumed, also once its jobs ended", async () => {
     const w = await world();
     await w.enroll("pi");
