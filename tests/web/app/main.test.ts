@@ -463,26 +463,26 @@ describe("dashboard application", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
       await signIn(page, app.url);
       await page.goto(`${app.url}/board`);
-      let held: Route | null = null;
-      let requests = 0;
-      await page.route("**/api/v1/workers/**", async (route) => {
-        requests += 1;
-        if (requests === 1) held = route;
-        else await route.continue();
-      });
+      const held = Promise.withResolvers<Route>();
+      const workerRequests = "**/api/v1/workers/**";
+      await page.route(workerRequests, held.resolve, { times: 1 });
       await page.locator("[data-server-status] > summary").click();
-      await page.locator(".worker-list a", { hasText: "a-worker-with-a-rather-long-name" }).click();
-      await page.waitForFunction(() => location.pathname.startsWith("/workers/"));
+      const workerLink = page.locator(".worker-list a", { hasText: "a-worker-with-a-rather-long-name" });
+      const firstRequest = page.waitForRequest(workerRequests, { timeout: 10_000 });
+      await Promise.all([firstRequest, workerLink.click()]);
+      const firstRoute = await held.promise;
       await page.goBack();
+      // The board draw clears the first visit's data URL before the second visit requests it again.
+      await page.locator('body[data-dashboard-view="board"]').waitFor({ timeout: 10_000 });
       await page.locator("[data-server-status] > summary").click();
-      await page.locator(".worker-list a", { hasText: "a-worker-with-a-rather-long-name" }).click();
-      await page.locator('[data-step="step-1"]').waitFor();
+      await workerLink.click();
+      await page.locator('[data-step="step-1"]').waitFor({ timeout: 10_000 });
       const late = {
         worker: { id: "w-1", name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 1, jobs: [] },
         steps: [{ id: "late-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", kind: "script", startedAt: "2026-10-20T09:00:00Z", finishedAt: null, durationMs: null, outcome: null }],
         nextBefore: null,
       };
-      await (held as Route | null)!.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(late) });
+      await firstRoute.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(late) });
       await Bun.sleep(300);
       expect(await page.locator(".worker-step").evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-step")))).toEqual(["step-1", "step-2", "step-3"]);
     } finally {
