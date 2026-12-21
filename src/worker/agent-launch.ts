@@ -31,6 +31,8 @@ export interface AgentLaunchOptions {
   spec: AgentSpec;
   folders: AgentFolders;
   backend: Pick<ExecutionBackend, "agent">;
+  /** How the harness is started here, for one that is more than its executable (a script and its interpreter): the launch and what it needs mounted. */
+  own?: ((command: string) => { launched: string[]; mounts: string[] }) | undefined;
   /** The executable of the harness on this machine, or undefined when it is not installed. */
   harness: string | undefined;
   open: Parameters<typeof serveRoute>[0]["open"];
@@ -77,6 +79,7 @@ async function writePrograms(spec: AgentSpec, directory: string, owner: string):
 export async function prepareAgentRun(options: AgentLaunchOptions): Promise<PreparedExecution | { missing: string[] }> {
   const { spec, folders, harness, owner, signal } = options;
   if (!harness) throw new Error(`the harness ${spec.harness} is not installed on this worker`);
+  const own = options.own?.(harness);
   const { programs, runtime, missing } = await writePrograms(spec, path.join(folders.directory, "bin"), owner);
   if (missing.length > 0) return { missing };
   const network = path.join(folders.directory, "net");
@@ -102,17 +105,17 @@ export async function prepareAgentRun(options: AgentLaunchOptions): Promise<Prep
     const relay = spec.relay ? { ...spec.relay, socket: await serve("relay") } : undefined;
     const prepared = await options.backend.agent({
       filesystem: {
-        command: harness, env: { PATH: process.env.PATH ?? "" }, workspace: folders.workspace, artifacts: folders.directory, home, scratch,
+        command: own?.launched[0] ?? harness, env: { PATH: process.env.PATH ?? "" }, workspace: folders.workspace, artifacts: folders.directory, home, scratch,
         ...(result ? { resultDirectory: result } : {}), ...(spec.releaseManifest ? { releaseManifest: spec.releaseManifest } : {}),
         writable: spec.writable ? [folders.workspace, ...empty.map(({ folder }) => folder)] : [], writableGit: spec.writable,
-        readable: [...folders.files, ...programs.map(({ file }) => file), folders.objects], runtime,
+        readable: [...folders.files, ...programs.map(({ file }) => file), folders.objects], runtime: [...runtime, ...(own?.mounts ?? [])],
       },
       directory: network,
       network: { httpsHosts: spec.httpsHosts, controlPlaneHosts: spec.controlPlaneHosts, ...(mcp ? { mcp } : {}), ...(relay ? { relay } : {}) },
       // The worker names every mount itself; a service with state of its own does not run here.
       container: { engine: "podman", image: spec.image, graceMs: spec.graceMs, stateLocations: [], signal, owner, resources: spec.resources, targets },
       stopDescendants: true,
-      launch: ({ command }) => ({ argv: [command, ...spec.arguments], environment: spec.environment }),
+      launch: ({ command }) => ({ argv: [...(own?.launched ?? [command]), ...spec.arguments], environment: spec.environment }),
     });
     return { ...prepared, close: async () => { try { await prepared.close(); } finally { await closeRoutes(); } } };
   } catch (error) {

@@ -108,6 +108,8 @@ export interface WorkerJobsOptions {
   leases: Pick<WorkerClient, "hold" | "open">;
   /** The executable of each harness type Conveyor knows. */
   harnesses: Readonly<Record<string, string>>;
+  /** For a harness type that is more than its executable, how it is started here (see `HarnessPlugin.workerLaunch`). */
+  launches?: Readonly<Record<string, (command: string) => { launched: string[]; mounts: string[] }>> | undefined;
   /** Marks this worker's containers. */
   owner: string;
   user: { uid: number; gid: number };
@@ -196,7 +198,7 @@ export class WorkerJobs {
     const spec = await incoming.line(agentSpecSchema);
     const job = claim(spec.job);
     if (job.output) throw new Error("the job was already prepared");
-    const { repositories, storage, backend, leases, harnesses, owner } = this.#options;
+    const { repositories, storage, backend, leases, harnesses, launches, owner } = this.#options;
     await mkdir(path.join(this.#folder(spec.job), "files"), { recursive: true, mode: 0o700 });
     const directory = await realpath(this.#folder(spec.job));
     job.output = await Output.open(directory, MAX_AGENT_OUTPUT_BYTES);
@@ -210,6 +212,7 @@ export class WorkerJobs {
     const prepared = await prepareAgentRun({
       spec, backend, owner, signal: job.stopped.signal,
       harness: harness && Bun.which(harness, { PATH: process.env.PATH ?? "" }) ? harness : undefined,
+      own: launches && Object.hasOwn(launches, spec.harness) ? launches[spec.harness] : undefined,
       open: (signal) => leases.open(ROUTE_REQUEST, signal),
       folders: { directory, workspace: await realpath(repositories.workspace(spec.job)), objects: await realpath(repositories.objects(spec.job)), roots, files },
     });

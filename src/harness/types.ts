@@ -191,6 +191,12 @@ export interface HarnessProfile {
   readonly agentEgress: boolean;
   /** Whether its runs can be placed on a worker: their credential stays with a relay on this host and what they need travels with them. */
   readonly remote?: boolean;
+  /**
+   * What keeps this particular agent's runs from a worker, when it depends on the runner (its login, for a harness whose
+   * credential must stay here) rather than on the harness; each reason names what is wrong and never carries a credential.
+   * `variables` are the run's environment and `model` the agent's.
+   */
+  readonly remoteObstaclesFor?: (run: { runner: HarnessRunnerConfig; model: string | undefined; variables: Readonly<Record<string, string>> }) => readonly string[];
   /** Whether every run is sandboxed through the credential relay even when the repository declares no `agentEgress`. */
   readonly relayAlways?: boolean;
   /**

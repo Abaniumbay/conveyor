@@ -284,6 +284,7 @@ export const worker: Command = {
       root: runs, repositories: disk.repositories, storage: disk.storage, backend: localBackend, owner: identity.workerId, user,
       leases: { hold: (lease, stopJob) => client.hold(lease, async () => { await stopJob(); void disk.prune(); }), open: (label, signal) => client.open(label, signal) },
       harnesses: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))),
+      launches: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.workerLaunch ? [[plugin.type, plugin.workerLaunch.bind(plugin)]] : []))),
     });
     void disk.prune();
     try {

@@ -132,10 +132,10 @@ stages:
         with: { agents: [kaveh] }
 ```
 
-1. Install the harness on the worker, so that `claude` or `codex` is on the service's `PATH`, and restart the worker. **Do not log in there.** `conveyor worker list` shows the harnesses it found. Any version that works with the coordinator's agents will do; keep the two close.
+1. Install the harness on the worker, so that `claude`, `codex` or `pi` is on the service's `PATH`, and restart the worker. **Do not log in there.** `conveyor worker list` shows the harnesses it found. Any version that works with the coordinator's agents will do; keep the two close.
 2. Put the tools the agent needs in the image, for the worker's architecture, with `git` and `bash` (see [Agent runs](configuration.md#agent-runs)).
 
-The harness runs in a container on the worker. Its model requests and its calls of Conveyor's tools go through the connection to the coordinator, which adds the real credentials and checks the run's grant. Live output, questions and interrupts work as on the coordinator.
+The harness runs in a container on the worker. Its model requests and its calls of Conveyor's tools go through the connection to the coordinator, which adds the real credentials and checks the run's grant. Live output, questions and interrupts work as on the coordinator. A pi agent runs the pi installed on the worker, never the coordinator's; its login stays on the coordinator: pi on the worker holds only a placeholder for the run, its model requests go through the relay on the coordinator, and an expired subscription token is refreshed there.
 
 - **Code.** The agent's commits and uncommitted files return when the run ends, also when it failed. `workspace.push` first fetches the agent's commits from the worker, then pushes them from the coordinator. After a push or `workspace.fetch` the agent sees the new `origin` branches.
 - **Session.** The harness's session file goes with a run that resumes it and comes back with the run, so a question asked on one machine can be answered on another, or on the coordinator. Other sessions never leave the coordinator, and a run cannot replace one. The coordinator stores the session only after the run's code has arrived, so an agent never goes on from a session that knows more than its files. A session that is missing, damaged or larger than 32 MiB starts anew, with the question and its answer; the item's conversation says so.
@@ -149,7 +149,7 @@ The harness runs in a container on the worker. Its model requests and its calls 
 - a step without an image, or with `sandbox: false`;
 - a step with `toolchainPaths`, or a script step with `writableRoots`, because these are paths of the coordinator. Put the tools in the image. Paths set for a whole repository (also with the older `agentToolchainPaths`) count for each of its steps: if only agents need them, move them to those agents' or stages' `settings`;
 - a step of a repository with `agentEgress.localServices`, because only the coordinator reaches them;
-- an agent on the pi harness, whose login cannot stay on the coordinator;
+- an agent on the pi harness whose login cannot be relayed: a provider other than `openai`, `anthropic` or `openai-codex`, a login of another type than an API key (or, for `openai-codex`, a subscription), a key given as a `!command`, or a missing or malformed login. `conveyor config check` names the provider and the reason; a run that still gets there fails before pi starts. A pi agent that cannot be relayed runs on the coordinator without an image only;
 - an agent with an MCP server that has `toolchainPaths`.
 
 A step also fails, before anything starts, when its item has no worktree or the worktree holds protected files. A `prefer-remote` step that cannot run on a worker runs on the coordinator.

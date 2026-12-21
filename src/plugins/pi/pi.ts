@@ -32,10 +32,10 @@ import { EMPTY_USAGE, UNAVAILABLE_COST, producerResultSchema, type RunEnvelope }
 import { sandboxSetupError } from "../../runner/sandbox-failure";
 import { PI_AGENT_DIRECTORY, preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory, writeRoutedPiLogin } from "./agent-directory";
 import { piRunnerSchema, type PiRunnerConfig } from "./config";
-import { PI_MCP_LAUNCH, piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piJob, piMountRoot, piShellCommandPrefix } from "./launch";
+import { PI_MCP_LAUNCH, piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piJob, piMountRoot, piShellCommandPrefix, PI_PROGRAM } from "./launch";
 import { piProfile } from "./profile";
 import { piAuthFile } from "./credential-source";
-import { exposedLoginMount, modelProvider, routedLogin, piRunNetwork, planPiRoute, relayedControlPlaneHosts, routedProgramVariables, withoutWithheld, type PiRoutingSeams } from "./routing";
+import { decidePiLogin, exposedLoginMount, modelProvider, piUnroutableReason, routedLogin, piRunNetwork, planPiRoute, relayedControlPlaneHosts, routedProgramVariables, withoutWithheld, type PiRoutingSeams } from "./routing";
 
 export interface PiRunInput extends HarnessRunInput {
   /** Continue this session with `--session` instead of starting a new one. */
@@ -315,7 +315,15 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   const runner = runnerSettings(input);
   const variables = { ...(input.env ?? defaultRunVariables()), ...credentialValues(runner.credentialVariables) };
   const serviceDirectory = resolveFilesystemPath(servicePiAgentDirectory(input.env));
-  const route = await planPiRoute({ provider: runner.provider, model: input.model, serviceDirectory, variables, seams: input.routing });
+  // A run on a worker has its login relayed from here: the worker never holds it, and runs the pi installed there.
+  const remote = input.container?.remote !== undefined;
+  const login = { provider: runner.provider, model: input.model, serviceDirectory, variables };
+  const route = await planPiRoute({ ...login, seams: input.routing });
+  // Fails closed, whatever the placement checked before: a worker is never given a login it cannot be served.
+  if (remote && !route.routed) {
+    const decision = decidePiLogin(login);
+    throw new ContainerSetupError(decision.routable ? "pi's login cannot be routed through the coordinator" : piUnroutableReason(decision));
+  }
   const { egress, controlPlaneHosts } = input.container && !input.egress
     ? { egress: { httpsHosts: [] }, controlPlaneHosts: [] }
     : piRunNetwork({ egress: input.egress, container: Boolean(input.container), route, defaultHosts: relayedControlPlaneHosts(route, runner, piControlPlaneHosts(route.routed && route.login === "oauth" ? { ...runner, provider: route.provider } : runner)) });
@@ -353,7 +361,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     // A container is never given a real key: one the relay does not route for this run fails the setup.
     const unrouted = Object.keys(credentialValues(runner.credentialVariables)).filter((name) => !(route.routed && route.withheldVariables.includes(name)));
     if (input.container && unrouted.length > 0) {
-      throw new ContainerSetupError(`pi's credentialVariables (${unrouted.join(", ")}) would put a real credential in the container: the pi provider ${runner.provider ?? modelProvider(input.model) ?? "of this run"} cannot be routed through the credential relay, so run pi without an image`);
+      throw new ContainerSetupError(`pi's credentialVariables (${unrouted.join(", ")}) would put a real credential in the container: the pi provider ${runner.provider ?? modelProvider(input.model) ?? "of this run"} cannot be routed through the credential relay${remote ? "" : ", so run pi without an image"}`);
     }
     const environment = await prepareAgentEnvironment({
       artifactsDirectory, workspace,
@@ -380,12 +388,14 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     const resolvedEnvironment = resolvePathEnvironment(environment);
     // The installer's Node is found in the service's data directory, which the run's environment no longer names.
     // A pi that cannot be found or run is, in a container, an infrastructure error (the container never falls back to another launch).
-    const installation = input.container
+    // A worker runs its own pi: the coordinator's installation is neither resolved nor sent.
+    const installation = remote ? undefined : input.container
       ? asContainerSetup(() => piInstallation(input.command, resolvedEnvironment, { ...process.env, ...input.env }))
       : piInstallation(input.command, resolvedEnvironment, { ...process.env, ...input.env });
-    const launched = installation.interpreter
-      ? [installation.interpreter.path, ...installation.interpreter.args, installation.executable]
-      : [installation.executable];
+    const launched = !installation ? [PI_PROGRAM]
+      : installation.interpreter
+        ? [installation.interpreter.path, ...installation.interpreter.args, installation.executable]
+        : [installation.executable];
     const filesystemOptions: AgentFilesystemOptions = {
       // The resolved program, never the command's own path: an installer's launcher stays outside the sandbox.
       command: launched[0]!,
@@ -397,8 +407,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
       writableGit: input.sandbox === "workspace-write",
       writable: input.sandbox === "workspace-write" ? [workspace, ...writableRoots] : [],
       runtime: [
-        piMountRoot(installation),
-        ...(installation.interpreter ? [installation.interpreter.path] : []),
+        ...(installation ? [piMountRoot(installation), ...(installation.interpreter ? [installation.interpreter.path] : [])] : []),
         input.mcp.command,
         ...Object.values(input.mcpServers ?? {}).map((server) => server.command),
       ],
@@ -430,6 +439,8 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     prepared = await (input.execution ?? localBackend).agent(piJob({
       environment: resolvedEnvironment, artifactsDirectory, egress, controlPlaneHosts,
       filesystem: filesystemOptions, argv, unset: piProcessVariables(programVariables), container,
+      // The sessions come back from the worker; nothing else does, least of all the login.
+      ...(remote ? { returns: [agentDirectory.sessions] } : {}),
       ...(route.routed ? {
         route: {
           policy: route.policy,

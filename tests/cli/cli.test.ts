@@ -1628,6 +1628,145 @@ describe("config check for steps placed on a worker", () => {
   });
 });
 
+describe("config check for a pi agent placed on a worker", () => {
+  const WORKERS = "workers: { url: wss://workers.example.com/worker, machines: { pi: { repositories: [app], labels: [] } } }\n";
+  const REMOTE = "placement: remote, image: { reference: example.com/app:1 }";
+  const FAR = Date.now() + 10 * 365 * 86_400_000;
+  const codex = (extra: Record<string, unknown> = {}) => ({ type: "oauth", access: "a.b.c", refresh: "r-test", expires: FAR, accountId: "acct-1", ...extra });
+  interface Options {
+    provider?: string;
+    model?: string;
+    auth?: Record<string, unknown>;
+    environment?: Record<string, string>;
+    settings?: string;
+    workers?: string;
+    machine?: string;
+    runtime?: boolean;
+  }
+
+  /** `config check` for a stage whose agent kaveh runs on pi with this login; the login's `auth.json` is in the runner's `configDir`. */
+  async function check(options: Options = {}) {
+    const configDir = await temporary();
+    if (options.auth) await writeFile(path.join(configDir, "auth.json"), JSON.stringify(options.auth));
+    const stage = `{ id: implementation, concurrency: 1, settings: { ${options.settings ?? REMOTE} }, actions: [{ id: implement, task: agent.run, with: { agents: [kaveh] } }], exit-gate: [{ id: ok, task: change.mergeable }] }`;
+    const root = await nativeHome([stage], { app: { folder: await temporary() } });
+    const file = path.join(root, "config/conveyor.yaml");
+    const runner = `{ type: pi, configDir: ${configDir}${options.provider ? `, provider: ${options.provider}` : ""}${options.environment ? `, settings: { environment: ${JSON.stringify(options.environment)} }` : ""} }`;
+    const agent = `{ harness: pi, ${options.model ? `model: ${options.model}, ` : ""}instructions: ${path.join(root, "config/kaveh.md")}, access: workspace-write, network: true }`;
+    await writeFile(path.join(root, "config/kaveh.md"), "Do it.");
+    const text = (await readFile(file, "utf8")).replace("harnesses: !include builtin:harnesses.yaml", `harnesses: { pi: ${runner} }`).replace("agents: !include builtin:agents.yaml", `agents: { kaveh: ${agent} }`).replace("settings:\n", options.runtime ? "settings:\n  containerRuntime: { engine: podman }\n" : "settings:\n");
+    await writeFile(file, `${options.workers ?? WORKERS.replace("labels: []", options.machine ?? "labels: []")}${text}`);
+    const json = await cli("config", "check", "--json", "--home", root);
+    const plain = await cli("config", "check", "--home", root);
+    return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: { repository: string; stage: string; step: string; reason: string }[] }).sandboxSetupErrors, jsonOutput: `${json.out}\n${json.err}`, plainCode: plain.code, plainOutput: `${plain.out}\n${plain.err}`, output: `${json.out}\n${json.err}\n${plain.out}\n${plain.err}` };
+  }
+  const reasonOf = async (options: Options) => {
+    const { code, errors } = await check(options);
+    expect(code).toBe(EXIT.config);
+    expect(errors).toEqual([{ repository: "app", stage: "implementation", step: "implement", reason: expect.stringContaining("the agent kaveh cannot run on a worker: ") }]);
+    return errors[0]!.reason;
+  };
+
+  test("AC-1.1 an openai API key in pi's auth.json is routable", async () => {
+    const { code, errors } = await check({ provider: "openai", auth: { openai: { type: "api_key", key: "sk-test-openai" } } });
+    expect({ code, errors }).toEqual({ code: EXIT.ok, errors: [] });
+  });
+
+  test("AC-1.2 an anthropic key from the harness's settings.environment is routable", async () => {
+    const { code, errors } = await check({ provider: "anthropic", environment: { ANTHROPIC_API_KEY: "sk-test-anthropic" } });
+    expect({ code, errors }).toEqual({ code: EXIT.ok, errors: [] });
+  });
+
+  test("AC-1.3 a well-formed openai-codex subscription login is routable", async () => {
+    const { code, errors } = await check({ provider: "openai-codex", auth: { "openai-codex": codex() } });
+    expect({ code, errors }).toEqual({ code: EXIT.ok, errors: [] });
+  });
+
+  test("AC-1.4 the provider is derived as a run derives it", async () => {
+    const auth = { "openai-codex": codex() };
+    const competing = { ...auth, openai: { type: "api_key", key: "sk-competing-openai" } };
+    for (const options of [{ auth }, { auth: competing, model: "openai-codex/gpt-5" }]) {
+      const { code, errors } = await check(options);
+      expect({ code, errors }).toEqual({ code: EXIT.ok, errors: [] });
+    }
+  });
+
+  test("AC-1.5 the ordinary worker prerequisites stay in force for a routable login", async () => {
+    const login = { provider: "openai", auth: { openai: { type: "api_key", key: "sk-test-openai" } } };
+    const image = await reasonOf({ ...login, settings: "placement: remote" });
+    expect(image).toContain("the agent kaveh cannot run on a worker: it has no settings.image, and a worker runs everything in containers");
+    const repository = await check({ ...login, workers: "workers: { url: wss://workers.example.com/worker, machines: { pi: { labels: [fast] } } }\n" });
+    expect(repository.errors.map(({ reason }) => reason)).toEqual([expect.stringContaining("it would wait for ever: no worker under workers.machines accepts the repository app")]);
+    const label = await check({ ...login, settings: `placement: { where: remote, labels: [fast, big] }, image: { reference: example.com/app:1 }`, machine: "labels: [fast]" });
+    expect(label.errors.map(({ reason }) => reason)).toEqual([expect.stringContaining("accepts the repository app and has the labels fast, big")]);
+    const none = await check({ ...login, workers: "" });
+    expect(none.errors.map(({ reason }) => reason)).toEqual([expect.stringContaining("no worker can connect")]);
+    for (const { code, errors } of [repository, label, none]) {
+      expect(code).toBe(EXIT.config);
+      expect(errors[0]!.reason).not.toContain("login");
+    }
+    expect(image).not.toContain("login");
+  });
+
+  test("AC-2.1 an unroutable login is rejected with a reason that names the provider and why", async () => {
+    const reasons = await Promise.all([
+      reasonOf({ provider: "google", auth: { google: { type: "api_key", key: "g-test" } } }),
+      reasonOf({ provider: "openai", auth: { openai: { type: "api_key", key: "!pass show openai" } } }),
+      reasonOf({ provider: "openai" }),
+      reasonOf({ provider: "anthropic", auth: { anthropic: { type: "oauth", access: "x", refresh: "y", expires: FAR } } }),
+      reasonOf({ provider: "openai-codex", auth: { "openai-codex": { type: "api_key", key: "sk-test" } } }),
+      reasonOf({ model: "openai-codex/gpt-5" }),
+      reasonOf({ provider: "openai-codex", auth: { "openai-codex": (({ refresh: _refresh, ...rest }) => rest)(codex()) } }),
+    ]);
+    const named = ["google", "openai", "openai", "anthropic", "openai-codex", "openai-codex", "openai-codex"];
+    reasons.forEach((reason, index) => expect(reason).toContain(`the provider ${named[index]} cannot be routed`));
+    expect(reasons[0]).toContain("serves only the providers openai, anthropic and openai-codex");
+    expect(reasons[1]).toContain("is a command");
+    expect(reasons[2]).toContain("has no API key");
+    expect(reasons[3]).toContain("is not an API key");
+    expect(reasons[4]).toContain("is not a subscription");
+    expect(reasons[5]).toContain("holds no subscription login");
+    expect(reasons[6]).toContain("malformed");
+    expect(new Set(reasons).size).toBe(7);
+    const plain = await check({ provider: "google", auth: { google: { type: "api_key", key: "g-test" } } });
+    expect(plain.plainCode).toBe(EXIT.config);
+    expect(plain.plainOutput).toContain("Error: repository app, stage implementation, step implement:");
+    expect(plain.plainOutput).toContain("the provider google cannot be routed");
+    expect(plain.plainOutput).toContain("serves only the providers openai, anthropic and openai-codex");
+  });
+
+  test("AC-2.2 a reason never carries the credential, in either output form", async () => {
+    const cases = [
+      { options: { provider: "openai", auth: { openai: { type: "api_key", key: "!echo sk-secret-command" } } }, provider: "openai", reason: "is a command", secrets: ["sk-secret-command"] },
+      { options: { provider: "anthropic", auth: { anthropic: { type: "oauth", access: "sk-secret-oauth", refresh: "r-secret-oauth", expires: FAR } } }, provider: "anthropic", reason: "is not an API key", secrets: ["sk-secret-oauth", "r-secret-oauth"] },
+    ];
+    for (const { options, provider, reason, secrets } of cases) {
+      const result = await check(options);
+      expect(result.code).toBe(EXIT.config);
+      expect(result.plainCode).toBe(EXIT.config);
+      for (const stream of [result.jsonOutput, result.plainOutput]) {
+        expect(stream).toContain(`the provider ${provider} cannot be routed`);
+        expect(stream).toContain(reason);
+        for (const secret of secrets) expect(stream).not.toContain(secret);
+      }
+    }
+  });
+
+  test("AC-2.3 only required placement is rejected", async () => {
+    const auth = { google: { type: "api_key", key: "g-test" } };
+    for (const settings of ["placement: local", "", "placement: prefer-remote"]) {
+      const { code, errors } = await check({ provider: "google", auth, settings: `${settings}${settings ? ", " : ""}image: { reference: example.com/app:1 }`, runtime: true });
+      expect({ code, errors }).toEqual({ code: EXIT.ok, errors: [] });
+    }
+  });
+
+  test("AC-2.4 a provider that pi would choose is reported as not determined", async () => {
+    const reason = await reasonOf({ auth: { openai: { type: "api_key", key: "sk-test-openai" }, "openai-codex": codex() } });
+    expect(reason).toContain("the provider is not determined");
+    expect(reason).toContain("set provider on the runner");
+  });
+});
+
 describeSetup("config check sandboxed script setup", () => {
   const BAD = "no-such-interpreter-848";
   const MISSING = "cannot confine a command that is not installed";

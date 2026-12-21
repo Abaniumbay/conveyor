@@ -1,6 +1,9 @@
+import { resolveRunEnvironment } from "../isolation/run-environment";
 import { type ImageSettings } from "./image-settings";
+import { agentEnvironmentLayers } from "./run-environment";
 import { memorySchema, type Resources, type ResourceSettings } from "./resources";
 import { placementOf, type Placement, type PlacementSetting } from "./placement";
+import type { HarnessProfile } from "../harness/types";
 import { isHarnessRunner, isNativeStage, type ConveyorConfigData } from "./schema";
 
 /** The three lists of `settings` a level may carry; each is absent when the level lists nothing. */
@@ -35,7 +38,7 @@ export interface RunAccessLevels {
   pipelines?: Record<string, { stages?: ConveyorConfigData["pipelines"][string]["stages"] | undefined }> | undefined;
   runners?: ConveyorConfigData["runners"] | undefined;
   /** An agent's `writableRoots` holds the deprecated key and `settings.writableRoots` together. */
-  agents?: Record<string, ({ runner?: string | undefined } & AccessLists) | undefined> | undefined;
+  agents?: Record<string, ({ runner?: string | undefined; model?: string | undefined } & AccessLists) | undefined> | undefined;
 }
 
 /** What a run may write, the toolchain directories it sees and the hosts it may reach on 443, as configured. */
@@ -153,17 +156,26 @@ export function remoteObstacles(config: RunAccessLevels, at: { repositoryId: str
 export function remoteAgentObstacles(
   config: RunAccessLevels,
   at: { repositoryId: string; stageId?: string | undefined; agentId: string },
-  harness: { name: string; remote?: boolean },
+  harness: { name: string; remote?: boolean; remoteObstaclesFor?: HarnessProfile["remoteObstaclesFor"] },
   mcpServers: Record<string, { toolchainPaths?: readonly string[] | undefined }>,
 ): string[] {
   const access = resolveRunAccess(config, at);
   const servers = Object.entries(mcpServers).filter(([, { toolchainPaths }]) => (toolchainPaths ?? []).length > 0);
   return [
-    ...(harness.remote ? [] : [`${harness.name} runs only on this host`]),
+    ...(harness.remote ? runnerObstacles(config, at, harness) : [`${harness.name} runs only on this host`]),
     // Its writable folders are caches: a run on a worker gets empty ones.
     ...obstacles(config, at, { ...access, writableRoots: [] }, resolveStepImage(config, at, undefined) !== undefined),
     ...servers.map(([name, { toolchainPaths }]) => `the toolchainPaths of the MCP server ${name} name paths of this host (${toolchainPaths!.join(", ")})`),
   ];
+}
+
+/** What the agent's own runner, rather than its harness, keeps from a worker. */
+function runnerObstacles(config: RunAccessLevels, at: { repositoryId: string; stageId?: string | undefined; agentId: string }, harness: { remoteObstaclesFor?: HarnessProfile["remoteObstaclesFor"] }): readonly string[] {
+  const agent = config.agents?.[at.agentId];
+  const runner = agent?.runner === undefined ? undefined : config.runners?.[agent.runner];
+  if (!harness.remoteObstaclesFor || !runner || !isHarnessRunner(runner)) return [];
+  const { variables } = resolveRunEnvironment(agentEnvironmentLayers(config as Parameters<typeof agentEnvironmentLayers>[0], at));
+  return harness.remoteObstaclesFor({ runner, model: agent?.model, variables });
 }
 
 function obstacles(config: RunAccessLevels, at: { repositoryId: string }, access: RunAccess, hasImage: boolean): string[] {

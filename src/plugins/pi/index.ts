@@ -3,7 +3,7 @@ import { installedCommandCheck, type HarnessDoctorCheck, type HarnessDoctorInput
 import type { Environment } from "../../isolation/environment";
 import { piRunnerSchema } from "./config";
 import { piHarness } from "./harness";
-import { PI_PACKAGE, piInstallation } from "./launch";
+import { PI_PACKAGE, piInstallation, piWorkerLaunch } from "./launch";
 import { piProfile } from "./profile";
 
 /**
@@ -32,6 +32,7 @@ export const piPlugin: HarnessPlugin = {
   role: "harness",
   type: "pi",
   executable: "pi",
+  workerLaunch: (command) => piWorkerLaunch(command),
   configSchema: piRunnerSchema,
   profile: piProfile,
   deprecatedSettings: { credentialVariables: "list the variables in the harness's settings.environment instead (an empty value takes the service's)" },

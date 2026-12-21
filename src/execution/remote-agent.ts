@@ -37,7 +37,8 @@ async function openRoutes(job: WorkerJob, directory: string, policy: AgentNetwor
     if ("socket" in policy.relay) throw new Error("the relay of a run on a worker starts with the run");
     if (Buffer.byteLength(socketPath) > MAX_SOCKET_PATH) throw new Error(`cannot create a socket at ${socketPath}: path is longer than ${MAX_SOCKET_PATH} bytes; use a shorter settings.artifacts directory`);
     const { port = DEFAULT_RELAY_PORT, ...upstream } = policy.relay;
-    const placeholder = randomBytes(32).toString("base64url");
+    // The provider's client may read the credential's shape (a token it decodes), so the placeholder keeps the provider's prefix.
+    const placeholder = `${upstream.placeholderPrefix ?? ""}${randomBytes(32).toString("base64url")}`;
     const started = await startCredentialRelay({ socketPath, placeholder, ...upstream });
     relay = { url: `http://127.0.0.1:${port}`, placeholder, port, close: () => started.close() };
   }

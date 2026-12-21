@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import { remoteAgentObstacles, remoteObstacles, resolvePlacement, resolveResources } from "../../src/config/run-access";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
@@ -52,7 +55,28 @@ describe("an agent run on a worker", () => {
     config.workers = WORKERS;
     expect(remoteAgentObstacles(config, agent, claudeCodeProfile, {})).toEqual([]);
     expect(remoteAgentObstacles(config, agent, codexProfile, {})).toEqual([]);
-    expect(remoteAgentObstacles(config, agent, piProfile, {})).toEqual([`${piProfile.name} runs only on this host`]);
+  });
+
+  test("AC-2.5 is decided per runner for pi: its login must be one the coordinator can relay, and a reason names the provider", async () => {
+    const configDir = await mkdtemp(path.join(tmpdir(), "conveyor-pi-placement-"));
+    try {
+      await writeFile(path.join(configDir, "auth.json"), JSON.stringify({ openai: { type: "api_key", key: "sk-test-openai" }, google: { type: "api_key", key: "g-test" } }));
+      const config = await load({ root: { image: { reference: "example.com/app:1" } } });
+      config.workers = WORKERS;
+      config.agents.worker!.runner = "pi";
+      const obstacles = (provider: string) => {
+        config.runners.pi = { type: "pi", command: "pi", configDir, provider, credentialVariables: [] } as never;
+        return remoteAgentObstacles(config, agent, piProfile, {});
+      };
+      expect(obstacles("openai")).toEqual([]);
+      expect(obstacles("google")).toEqual([expect.stringContaining("the provider google cannot be routed")]);
+      expect(obstacles("google")[0]).not.toContain("g-test");
+      // The other harnesses answer as before, whatever the runner is.
+      expect(remoteAgentObstacles(config, agent, claudeCodeProfile, {})).toEqual([]);
+      expect(remoteAgentObstacles(config, agent, codexProfile, {})).toEqual([]);
+    } finally {
+      await rm(configDir, { recursive: true, force: true });
+    }
   });
 
   test("is not possible with anything that exists only here, and every reason is named", async () => {
