@@ -137,6 +137,26 @@ describe("run, conversation and review events", () => {
     store.createRun({ id: "run-1", issueId: ISSUE, stageId: "review", attempt: 1, kind: "agent", status: "running", configHash: "h", startedAt: "2026-10-17T00:00:00Z" });
     expect(during(() => store.recoverInterruptedExecutions("h")).find((event) => event.type === "run.finished")?.payload).toEqual({ runId: "run-1", status: "interrupted" });
   });
+  test("a step starts and ends once", async () => {
+    const { store, during } = await world();
+    let id = "";
+    expect(during(() => { id = store.stepExecutions().start({ itemId: ISSUE, stageId: "review", stepId: "check", kind: "script", machine: { kind: "coordinator" } }); }).map(({ type, payload }) => ({ type, payload }))).toEqual([
+      { type: "step.started", payload: { executionId: id, kind: "script", stage: "review" } },
+    ]);
+    expect(during(() => store.stepExecutions().setMachine(id, { kind: "coordinator" })).map(({ type, payload }) => ({ type, payload }))).toEqual([
+      { type: "step.placed", payload: { executionId: id, machine: "coordinator" } },
+    ]);
+    let waiting = "";
+    during(() => { waiting = store.stepExecutions().start({ itemId: ISSUE, stageId: "review", stepId: "check", kind: "script" }); });
+    expect(during(() => store.stepExecutions().discard(waiting)).map(({ type, payload }) => ({ type, payload }))).toEqual([
+      { type: "step.discarded", payload: { executionId: waiting } },
+    ]);
+    expect(store.stepExecutions().get(waiting)).toBeNull();
+    expect(during(() => store.stepExecutions().discard(waiting))).toEqual([]);
+    expect(during(() => store.stepExecutions().finish(id, "done")).map(({ type, payload }) => ({ type, payload }))).toEqual([{ type: "step.finished", payload: { executionId: id, outcome: "done" } }]);
+    expect(during(() => store.stepExecutions().finish(id, "failed"))).toEqual([]);
+    expect(store.stepExecutions().get(id)?.outcome).toBe("done");
+  });
   test("a question is asked and answered", async () => {
     const { store, types } = await world();
     let questionId = "";

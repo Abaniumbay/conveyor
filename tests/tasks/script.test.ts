@@ -9,6 +9,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext, TaskContext } from "../../src/tasks/context";
 import { runTask, TaskConfigError, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
+import { ConveyorStore } from "../../src/db/store";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -20,13 +21,15 @@ const SCRIPT = path.join(import.meta.dir, "../fixtures/scripts/recovering.ts");
 const success = (summary = "done") => ({ version: 1, outcome: "success", status: "deployed", summary, reason: null });
 const failure = { version: 1, outcome: "failure", status: "broken", summary: "it broke", reason: "boom" };
 
-async function world(control: Record<string, unknown>) {
+async function world(control: Record<string, unknown>, options: { workers?: boolean; signal?: AbortSignal } = {}) {
   const folder = await mkdtemp(path.join(tmpdir(), "conveyor-script-"));
   directories.push(folder);
   await writeFile(path.join(folder, "control.json"), JSON.stringify(control));
+  const database = await ConveyorStore.open(path.join(folder, "..", `${path.basename(folder)}.sqlite`));
   const deps = {
-    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null },
-    config: { settings: { interruptGraceMs: 100 } },
+    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null, stepExecutions: () => database.stepExecutions() },
+    config: { settings: { interruptGraceMs: 100 }, ...(options.workers ? { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: {} } } : {}) },
+    ...(options.signal ? { signal: options.signal } : {}),
     repository: { id: "repo", address: "o/r", folder, baseBranch: "main" },
     issueId: "i1",
   } as unknown as TaskDeps;
@@ -41,7 +44,7 @@ async function world(control: Record<string, unknown>) {
       context, deps, config: { script: SCRIPT, recovery, sandbox: false, ...extra },
       instance: { id: "deploy", stage: "deploy", idempotencyKey: "key-1", resumed },
     });
-  return { run, calls, folder };
+  return { run, calls, folder, executions: () => database.stepExecutions().ofItem("i1"), close: () => database.close() };
 }
 type Pass = Extract<TaskResult, { status: "pass" }>;
 const output = (r: TaskResult) => (r as Pass).output as ScriptContext["results"][string];
@@ -355,6 +358,58 @@ describe("script.succeeded", () => {
   });
   test("reads only its named instance", async () => {
     expect((await check({ script: { results: { a: entry(true), b: entry(false) } } }, "b")).status).toBe("fail");
+  });
+});
+
+describe("where a script.run step is recorded as run", () => {
+  test("a step on this host is on the coordinator, with a start, an end and its outcome, with or without a workers endpoint", async () => {
+    for (const workers of [false, true]) {
+      const w = await world({ apply: success() }, { workers });
+      await w.run("replay-safe", false);
+      expect(w.executions()).toEqual([{
+        id: expect.any(String), itemId: "i1", stageId: "deploy", stepId: "deploy", kind: "script", runId: null,
+        machine: { kind: "coordinator" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done",
+      }]);
+      w.close();
+    }
+  });
+
+  test("a script that reports failure still ends done, a script that cannot run ends failed", async () => {
+    const reported = await world({ apply: failure });
+    expect(output(await reported.run("replay-safe", false)).passed).toBe(false);
+    expect(reported.executions()).toMatchObject([{ outcome: "done", finishedAt: expect.any(String) }]);
+
+    const broken = await world({});
+    await expect(broken.run("replay-safe", false, { interpreter: ["/nonexistent/interpreter"] })).rejects.toThrow();
+    expect(broken.executions()).toMatchObject([{ outcome: "failed", finishedAt: expect.any(String), machine: { kind: "coordinator" } }]);
+    reported.close();
+    broken.close();
+  });
+
+  test("a step stopped by an interrupt ends interrupted", async () => {
+    const stop = new AbortController();
+    const w = await world({ apply: success() }, { signal: stop.signal });
+    const script = path.join(w.folder, "wait.sh");
+    await writeFile(script, "#!/bin/sh\ncat > /dev/null; sleep 30\n");
+    const running = w.run("replay-safe", false, { script, interpreter: ["sh"] }).catch((error: unknown) => error);
+    await Bun.sleep(300);
+    stop.abort();
+    await running;
+    expect(w.executions()).toMatchObject([{ outcome: "interrupted", finishedAt: expect.any(String) }]);
+    w.close();
+  });
+
+  test("a record that cannot be written does not fail the step", async () => {
+    const w = await world({ apply: success() });
+    const broken = { stepExecutions: () => { throw new Error("database is locked"); } };
+    const result = await runTask(registry.require("script.run"), {
+      context: { repository: { id: "repo", address: "o/r", folder: w.folder, baseBranch: "main", ciMode: "disabled", systemLabels: [] }, run: { stage: "deploy", attempt: 1, taskInstanceId: "deploy", feedback: null } } as never,
+      deps: { store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null, ...broken }, config: { settings: { interruptGraceMs: 100 } }, repository: { id: "repo", address: "o/r", folder: w.folder, baseBranch: "main" }, issueId: "i1" } as never,
+      config: { script: SCRIPT, recovery: "replay-safe", sandbox: false },
+      instance: { id: "deploy", stage: "deploy", idempotencyKey: "key-1", resumed: false },
+    });
+    expect(output(result).passed).toBe(true);
+    w.close();
   });
 });
 

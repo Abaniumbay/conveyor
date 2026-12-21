@@ -154,7 +154,12 @@ describe("an agent run on a worker", () => {
     expect(w.runsOf().map(({ status }) => status)).toEqual(["succeeded"]);
     expect(await w.starts()).toBe(1);
     expect(await w.leftovers()).toEqual(NOTHING);
-    expect(await w.leases()).toMatchObject([{ stageId: "implementation", stepId: "implement", lost: false }]);
+    expect(w.executions()).toEqual([{
+      id: expect.any(String), itemId: "i1", stageId: "implementation", stepId: "implement", kind: "agent", runId: w.runsOf()[0]!.id,
+      machine: { kind: "worker", workerId: w.identity.workerId, name: "pi" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done",
+    }]);
+    const [recorded] = w.executions();
+    expect(Date.parse(recorded!.finishedAt!)).toBeGreaterThanOrEqual(Date.parse(recorded!.startedAt));
   });
 
   test("no login of this host reaches the worker, its container or its output", async () => {
@@ -241,6 +246,11 @@ describe("an agent run on a worker", () => {
     expect((await interrupted).message).toContain("interrupted");
     expect(git(w.workspace, "log", "-1", "--format=%s")).toBe("two");
     expect(await w.leftovers()).toEqual(NOTHING);
+    // The record says how each run ended, on the worker that had it (the newest first).
+    expect(w.executions().map(({ outcome, machine, finishedAt }) => ({ outcome, machine, ended: finishedAt !== null }))).toEqual([
+      { outcome: "interrupted", machine: { kind: "worker", workerId: w.identity.workerId, name: "pi" }, ended: true },
+      { outcome: "failed", machine: { kind: "worker", workerId: w.identity.workerId, name: "pi" }, ended: true },
+    ]);
   });
 });
 
@@ -309,19 +319,23 @@ describe("a worker that is away, lost or missing", () => {
     expect(error).toBeInstanceOf(InfrastructureError);
     expect(error.message).toContain("was lost");
     expect(await w.starts()).toBe(1);
+    expect(w.executions()).toMatchObject([{ kind: "agent", machine: { kind: "worker", name: "pi" }, outcome: "lost", finishedAt: expect.any(String) }]);
   });
 
   test("a worker without the harness is not chosen: the item waits and no run is recorded", async () => {
     const w = await world({ harnesses: { codex: "0.50.0" } });
     expect(await w.run(claudeResult())).toMatchObject({ status: "pending", message: "Waiting for a worker: no worker has the harness claude-code" });
     expect(w.runsOf()).toEqual([]);
-    expect(await w.leases()).toEqual([]);
+    expect(w.onWorkers()).toEqual([]);
   });
 
   test("an agent that prefers a worker runs here when none fits", async () => {
     const w = await world({ placement: "prefer-remote", noWorker: true });
     expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
-    expect(await w.leases()).toEqual([]);
+    expect(w.onWorkers()).toEqual([]);
+    // It ran on the coordinator, with no lease and no worker named.
+    expect(w.executions()).toMatchObject([{ kind: "agent", machine: { kind: "coordinator" }, outcome: "done" }]);
+    expect(w.store.workers().activeLeases()).toEqual([]);
   });
 });
 
@@ -351,7 +365,8 @@ describe("the MCP servers of an agent on a worker", () => {
     const reason = "no worker has the command docs-server, and neither has the image example.com/app:1";
     expect(await w.run(claudeResult())).toMatchObject({ status: "pending", message: expect.stringContaining("do not have the command docs-server") });
     expect(await w.run(claudeResult())).toMatchObject({ status: "pending", message: `Waiting for a worker: ${reason}` });
-    expect(await w.leases()).toHaveLength(1);
+    // The job never got as far as being prepared, so the run does not name the worker.
+    expect(w.onWorkers()).toEqual([]);
     expect(await w.leftovers()).toEqual(NOTHING);
     expect(await w.starts()).toBe(0);
 
@@ -388,7 +403,7 @@ test("an agent that cannot leave this host says why and starts nowhere", async (
     expect(error).toBeInstanceOf(InfrastructureError);
     expect(error.message).toBe(`the agent kaveh cannot run on a worker: ${reason}`);
     expect(await w.starts()).toBe(0);
-    expect(await w.leases()).toEqual([]);
+    expect(w.onWorkers()).toEqual([]);
   }
 });
 
@@ -431,7 +446,7 @@ describe("a session that goes on elsewhere", () => {
         expect(await w.note("arguments")).toContain("s1");
         expect(await w.note("prompt")).toContain("That one");
         expect(await contents(stored(w, agent))).toEqual({ [FILES[agent]]: '{"turn":1}\n{"turn":2}\n' });
-        expect((await w.leases()).map(({ worker }) => worker).sort()).toEqual(place === "another worker" ? ["other", "pi"] : ["pi"]);
+        expect(w.onWorkers().map(({ machine }) => (machine?.kind === "worker" ? machine.name : "")).sort()).toEqual(place === "another worker" ? ["other", "pi"] : ["pi"]);
       });
     }
 

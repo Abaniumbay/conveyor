@@ -1,0 +1,55 @@
+// The record of where a step ran and how it ended. Writing it never changes the step: a store that cannot write the
+// record is logged and the step goes on.
+
+import type { StepExecutionStart, ExecutionOutcome } from "../db/step-executions";
+import type { ConveyorStore } from "../db/store";
+import { placementReported } from "../execution/recorded";
+import { ExecutionLostError, type ExecutionBackend } from "../execution/types";
+import { log } from "../log/logger";
+
+export type StepRecordStore = Pick<ConveyorStore, "stepExecutions">;
+
+export interface StepRecord {
+  /** Drops the record of a step that never ran. */
+  discard(): void;
+  /** The backend to run the step with: it tells the record where the job was placed. */
+  readonly backend: ExecutionBackend;
+  /** Ends the record, once. `error` says how a failed step failed; a step without one is done. */
+  end(how: { error?: unknown; signal?: AbortSignal | undefined; interrupted?: boolean }): void;
+}
+
+const lostWithWorker = (error: unknown): boolean => {
+  for (let depth = 0, current = error; current instanceof Error && depth < 5; depth += 1, current = current.cause) {
+    if (current instanceof ExecutionLostError) return true;
+  }
+  return false;
+};
+
+export function outcomeOfStep(how: { error?: unknown; signal?: AbortSignal | undefined; interrupted?: boolean }): ExecutionOutcome {
+  if (how.interrupted || how.signal?.aborted) return "interrupted";
+  if (how.error === undefined) return "done";
+  return lostWithWorker(how.error) ? "lost" : "failed";
+}
+
+/** Starts the record of a step. `start.machine` is where it will run when that is already known. */
+export function recordStep(store: StepRecordStore, backend: ExecutionBackend | undefined, start: StepExecutionStart): StepRecord {
+  let id: string | null = null;
+  const guarded = (what: string, write: (id: string) => void) => {
+    if (id === null) return;
+    try {
+      write(id);
+    } catch (error) {
+      log.warn(`The ${what} of a step could not be recorded`, { item: start.itemId, stage: start.stageId }, error);
+    }
+  };
+  try {
+    id = store.stepExecutions().start(start);
+  } catch (error) {
+    log.warn("The start of a step could not be recorded", { item: start.itemId, stage: start.stageId }, error);
+  }
+  return {
+    backend: placementReported(backend, (machine) => guarded("machine", (execution) => store.stepExecutions().setMachine(execution, machine))),
+    discard: () => guarded("removal", (execution) => { store.stepExecutions().discard(execution); }),
+    end: (how) => guarded("end", (execution) => { store.stepExecutions().finish(execution, outcomeOfStep(how)); }),
+  };
+}

@@ -18,6 +18,7 @@ import { ReviewFindings } from "./review-findings";
 import { CriterionApprovals } from "./review-records";
 import { ReviewThreads } from "./review-threads";
 import { ItemTodos } from "./todos";
+import { StepExecutions, type StepExecution } from "./step-executions";
 import { Workers } from "./workers";
 
 /** The longest stop summary the Operator may record, in characters. */
@@ -193,6 +194,9 @@ export interface RunRecordInput {
   configHash: string;
   startedAt: string;
 }
+
+/** An agent run with where it ran, or a script step. */
+export type ActivityEntry = { run: StoredRun; execution: StepExecution | null } | { run: null; execution: StepExecution };
 
 export interface StoredRun {
   id: string;
@@ -415,6 +419,7 @@ export class ConveyorStore {
   readonly #manualGates: ManualGateApprovals;
   readonly #todos: ItemTodos;
   readonly #workers: Workers;
+  readonly #stepExecutions: StepExecutions;
   readonly #reports: ReportQueries;
   readonly #advisoryWatchStore: AdvisoryCiWatchStore;
   /** Transcript lines are many: they are recorded as at most one `run.progressed` per run and second. */
@@ -430,6 +435,7 @@ export class ConveyorStore {
     this.#manualGates = new ManualGateApprovals(database);
     this.#todos = new ItemTodos(database);
     this.#workers = new Workers(database);
+    this.#stepExecutions = new StepExecutions(database);
     this.#reports = new ReportQueries(database);
     this.#advisoryWatchStore = new AdvisoryCiWatchStore(database, this.#executions);
     this.#runProgress = new EventThrottle(1_000, (runId) => {
@@ -509,6 +515,11 @@ export class ConveyorStore {
   /** The workers of this installation: enrollment, identity, presence and leases. */
   workers(): Workers {
     return this.#workers;
+  }
+
+  /** Where each agent run and script step ran, and how it ended. */
+  stepExecutions(): StepExecutions {
+    return this.#stepExecutions;
   }
 
   /** The read-only queries behind the reports. */
@@ -1150,6 +1161,7 @@ export class ConveyorStore {
         this.#database.query("DELETE FROM runs WHERE issue_id = ?").run(issueId);
         this.#database.query("DELETE FROM push_events WHERE target = ?").run(issueId);
         this.#workers.forgetItem(issueId);
+        this.#stepExecutions.forgetItem(issueId);
         // A later item of the same number must not inherit this one's recorded writes.
         this.#database.query("DELETE FROM source_mutations WHERE json_extract(request_json, '$.issueId') = ?").run(issueId);
         this.#database.query("DELETE FROM issues WHERE id = ?").run(issueId);
@@ -2500,6 +2512,7 @@ export class ConveyorStore {
           .run(randomUUID(), run.id, durationMs, timestamp);
         this.#events.append("run.finished", { runId: run.id, status: "interrupted" }, { issueId: run.issue_id });
       }
+      this.#stepExecutions.interruptUnfinished();
 
       const interruptedStages = (this.#database
         .query(
@@ -2712,6 +2725,40 @@ export class ConveyorStore {
       startedAt: String(row.started_at),
       finishedAt: row.finished_at === null ? null : String(row.finished_at),
     }));
+  }
+
+  /**
+   * One page of an item's activity, the newest first: its runs and its script steps together. `before` is the id the
+   * previous page ended with.
+   */
+  listIssueActivityPage(
+    issueId: string,
+    options: { before?: string | undefined; limit: number },
+  ): { entries: ActivityEntry[]; nextBefore: string | null } {
+    if (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 20) {
+      throw new Error("issue activity page limit must be between 1 and 20");
+    }
+    const all = `SELECT id, started_at, 'run' AS type FROM runs WHERE issue_id = ?1
+      UNION ALL SELECT id, started_at, 'script' AS type FROM step_executions WHERE item_id = ?1 AND kind = 'script'`;
+    let cursor: { started_at: string; id: string } | null = null;
+    if (options.before) {
+      cursor = this.#database.query(`SELECT started_at, id FROM (${all}) WHERE id = ?2`).get(issueId, options.before) as { started_at: string; id: string } | null;
+      if (!cursor) return { entries: [], nextBefore: null };
+    }
+    const rows = (cursor
+      ? this.#database.query(`SELECT * FROM (${all}) WHERE started_at < ?2 OR (started_at = ?2 AND id < ?3) ORDER BY started_at DESC, id DESC LIMIT ?4`)
+        .all(issueId, cursor.started_at, cursor.id, options.limit + 1)
+      : this.#database.query(`SELECT * FROM (${all}) ORDER BY started_at DESC, id DESC LIMIT ?2`).all(issueId, options.limit + 1)) as Array<{ id: string; type: "run" | "script" }>;
+    const page = rows.slice(0, options.limit);
+    const entries = page.flatMap((row): ActivityEntry[] => {
+      if (row.type === "script") {
+        const execution = this.#stepExecutions.get(row.id);
+        return execution ? [{ run: null, execution }] : [];
+      }
+      const run = this.getRun(row.id);
+      return run ? [{ run, execution: this.#stepExecutions.ofRun(row.id) }] : [];
+    });
+    return { entries, nextBefore: rows.length > options.limit ? page.at(-1)?.id ?? null : null };
   }
 
   listIssueRunsPage(

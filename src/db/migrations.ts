@@ -1262,4 +1262,28 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE workers ADD COLUMN drained_at TEXT;
     `,
   },
+  {
+    version: 56,
+    sql: `
+      -- Where each agent run and each script step ran: the coordinator, or a worker held by its id and the name it had
+      -- then. Runs stored before this version have no row, so no machine is shown for them.
+      CREATE TABLE step_executions (
+        id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL,
+        stage_id TEXT NOT NULL,
+        step_id TEXT,
+        kind TEXT NOT NULL CHECK (kind IN ('agent', 'script')),
+        run_id TEXT,
+        machine TEXT CHECK (machine IN ('coordinator', 'worker')),
+        worker_id TEXT,
+        worker_name TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        outcome TEXT CHECK (outcome IN ('done', 'failed', 'interrupted', 'lost'))
+      );
+      CREATE INDEX step_executions_item ON step_executions(item_id, started_at DESC, id DESC);
+      CREATE INDEX step_executions_worker ON step_executions(worker_id, started_at DESC, id DESC);
+      CREATE INDEX step_executions_run ON step_executions(run_id);
+    `,
+  },
 ];

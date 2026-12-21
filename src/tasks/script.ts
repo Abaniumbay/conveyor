@@ -20,6 +20,7 @@ import { scriptCommand } from "../self";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { log } from "../log/logger";
 import { confinedScriptJob } from "./script-sandbox";
+import { recordStep } from "./step-record";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
 import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
@@ -27,7 +28,7 @@ import { waitForWorker } from "./worker-wait";
 
 /** What the script group uses: the stored item and workspace, the repository folder and the interrupt signal. */
 export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution"> {
-  store: Pick<TaskStore, "getIssue" | "getActiveWorkspace">;
+  store: Pick<TaskStore, "getIssue" | "getActiveWorkspace" | "stepExecutions">;
 }
 
 type Deps = ScriptTaskDeps;
@@ -165,8 +166,14 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         step: config.settings?.environment,
       });
       const folder = workspace ?? repository.folder;
-      const execution = deps.execution ?? localBackend;
       const placement = resolvePlacement(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, config);
+      // Where the step runs is known once its job is prepared; a step placed here is on the coordinator from the start.
+      const record = recordStep(deps.store, deps.execution ?? localBackend, {
+        itemId: String(issue.id), stageId: instance.stage, stepId: instance.id, kind: "script",
+        machine: placement.where === "remote" ? null : { kind: "coordinator" },
+      });
+      const execution = record.backend;
+      const runStep = async () => {
       let prepared: PreparedExecution;
       if (config.sandbox === false) {
         if (placement.where === "remote") throw new InfrastructureError(`script.run ${phase}: the step cannot run on a worker: sandbox: false runs it directly on this host`);
@@ -225,6 +232,17 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
           if (container && !failed) throw new InfrastructureError(`script.run ${phase}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
           if (container) log.warn("Container cleanup failed after a failed script step", { script: config.script }, error);
         }
+      }
+      };
+      try {
+        const output = await runStep();
+        record.end({});
+        return output;
+      } catch (error) {
+        // A step that no worker could take did not run: it is tried again, and has no record.
+        if (error instanceof NoWorkerError) record.discard();
+        else record.end({ error, signal: deps.signal });
+        throw error;
       }
     };
     const apply = async () => {

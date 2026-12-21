@@ -365,6 +365,30 @@ describe("agent.run", () => {
     expect(w.store.listConversationMessages("i1").map((m) => [m.actorType, m.message])).toEqual([["agent", "Implementation completed: Implemented."]]);
   });
 
+  test("the run is recorded as run on the coordinator, started and ended, with or without a workers endpoint", async () => {
+    for (const workers of [false, true]) {
+      const w = await world();
+      if (workers) Object.assign(w.config, { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: {} } });
+      await w.run(false);
+      const runId = w.leases[0]!.runId;
+      expect(w.store.stepExecutions().ofRun(runId)).toEqual({
+        id: expect.any(String), itemId: "i1", stageId: "implementation", stepId: "implement", kind: "agent", runId,
+        machine: { kind: "coordinator" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done",
+      });
+    }
+  });
+
+  test("a run whose harness fails ends failed, and one that was interrupted ends interrupted", async () => {
+    const w = await world();
+    w.setBehaviour(() => { throw new Error("the harness broke"); });
+    await w.run(false).catch(() => undefined);
+    const interrupted = await world();
+    interrupted.setBehaviour(() => { interrupted.controller.abort(); throw new Error("stopped"); });
+    await interrupted.run(false).catch(() => undefined);
+    expect(w.store.stepExecutions().ofRun(w.leases[0]!.runId)).toMatchObject({ outcome: "failed", finishedAt: expect.any(String) });
+    expect(interrupted.store.stepExecutions().ofRun(interrupted.leases[0]!.runId)).toMatchObject({ outcome: "interrupted", finishedAt: expect.any(String) });
+  });
+
   test("an agent's settings.environment and its run context reach its harness, beside the harness's own variables", async () => {
     const w = await world();
     Object.assign(w.deps.config.agents.kaveh!, { environment: { NUGET_PACKAGES: "/caches/nuget" } });

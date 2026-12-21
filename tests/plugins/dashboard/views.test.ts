@@ -2868,9 +2868,16 @@ describe("ConveyorService dashboard", () => {
     const pi = workers.list().find(({ name }) => name === "pi")!;
     workers.setPresence(pi.id, "connected", { protocol: 2, version: "1.0.0", architecture: "arm64", slots: 4, engine: null, harnesses: {} });
     const lease = workers.grantLease(pi.id, "job", { repositoryId: "repo", itemId: "github:owner/my-app#31", stageId: "verify", stepId: "check" })!;
-    expect(dashboardViews(service).issueJourney("github:owner/my-app#31")?.workerJobs).toEqual([
-      { id: lease.id, worker: "pi", stageId: "verify", stepId: "check", startedAt: lease.grantedAt, finishedAt: null, lost: false },
-    ]);
+    store.stepExecutions().start({ itemId: "github:owner/my-app#31", stageId: "verify", stepId: "check", kind: "script", machine: { kind: "worker", workerId: pi.id, name: "pi" } });
+    // The Journey no longer lists steps on workers: Activity does.
+    const journey = dashboardViews(service).issueJourney("github:owner/my-app#31");
+    expect(journey).not.toHaveProperty("workerJobs");
+    const web = createWebHandler(webDependenciesOf(service, createWebAuth({ username: "operator", passwordHash: hashPassword("pw", { salt: "0123456789abcdef" }), sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes", secureCookies: false }), "operator"));
+    const login = await web(new Request("http://localhost/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ username: "operator", password: "pw" }) }));
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const route = await web(new Request(`http://localhost/api/issues/${encodeURIComponent("github:owner/my-app#31")}/journey`, { headers: { cookie } }));
+    expect(route.status).toBe(200);
+    expect(Object.keys(await route.json() as object)).not.toContain("workerJobs");
     Object.assign(config, { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: { pi: { repositories: ["repo"], publicRepositories: false, labels: [], slots: 2 } } } });
     const listed = dashboardViews(service).dashboard("csrf").workers!;
     expect(listed.find(({ name }) => name === "pi")).toMatchObject({
@@ -3043,5 +3050,157 @@ describe("pause eligibility", () => {
     expect(cards.find((c) => c.id === "running")).toBeDefined();
     expect(cards.find((c) => c.id === "paused")).toBeDefined();
     store.close();
+  });
+});
+
+describe("the machine of each run and step in an item's activity", () => {
+  const ITEM = "github:owner/my-app#31";
+  const usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, amount: 0, currency: "USD", source: "unavailable", durationMs: 0 };
+  const WORKERS = { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: {} };
+
+  async function world(options: { workers: boolean }) {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-machines-"));
+    temporaryDirectories.push(root);
+    const config = dashboardResumeConfig(root);
+    if (options.workers) Object.assign(config, { workers: WORKERS });
+    const store = await ConveyorStore.open(config.settings.database);
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: root, configHash: config.hash });
+    store.upsertIssue({
+      id: ITEM, repositoryId: "repo", sourceNumber: 31, sourceUrl: "https://example.com/31",
+      title: "Runs on a worker", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-12-20T00:00:00Z",
+    });
+    store.setIssueProjection(ITEM, { stage: "implementation", state: "active", warning: null });
+    const service = new ConveyorService(config, store, {} as never);
+    const workers = store.workers();
+    let joined = 0;
+    const join = (name: string) => {
+      joined += 1;
+      workers.createEnrollment(name, `hash-${joined}`, new Date(Date.now() + 60_000).toISOString());
+      return workers.join(`hash-${joined}`, `key-${joined}`)!;
+    };
+    /** An agent run, recorded as run on `machine` when given. */
+    const run = (id: string, startedAt: string, machine: { kind: "coordinator" } | { kind: "worker"; workerId: string; name: string } | null, outcome: "done" | "failed" | "interrupted" | "lost" = "done") => {
+      store.createRun({ id, issueId: ITEM, stageId: "implementation", attempt: 1, kind: "producer", status: "running", configHash: "h", startedAt });
+      store.finishRun(id, { status: "succeeded", exitCode: 0, result: null, sessionId: null, usage });
+      if (machine) {
+        const execution = store.stepExecutions().start({ itemId: ITEM, stageId: "implementation", stepId: "implement", kind: "agent", runId: id, machine });
+        store.stepExecutions().finish(execution, outcome);
+      }
+    };
+    const step = (startedAt: string, machine: { kind: "coordinator" } | { kind: "worker"; workerId: string; name: string }, outcome: "done" | "failed" | "interrupted" | "lost" | null = "done") => {
+      const id = store.stepExecutions().start({ itemId: ITEM, stageId: "verify", stepId: "check", kind: "script", machine });
+      store.sqlite().query("UPDATE step_executions SET started_at = ? WHERE id = ?").run(startedAt, id);
+      if (outcome) store.stepExecutions().finish(id, outcome);
+      return id;
+    };
+    const auth = createWebAuth({ username: "operator", passwordHash: hashPassword("pw", { salt: "0123456789abcdef" }), sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes", secureCookies: false });
+    const web = createWebHandler(webDependenciesOf(service, auth, "operator"));
+    const route = async () => {
+      const login = await web(new Request("http://localhost/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ username: "operator", password: "pw" }) }));
+      const response = await web(new Request(`http://localhost/api/issues/${encodeURIComponent(ITEM)}/activity`, { headers: { cookie: login.headers.get("set-cookie")!.split(";")[0]! } }));
+      return { status: response.status, body: await response.json() as { runs: Array<Record<string, unknown>> } };
+    };
+    return { store, service, join, run, step, route, activity: (before?: string) => dashboardViews(service).issueActivity(ITEM, before)! };
+  }
+
+  test("an agent run on a worker names the worker, and its outcome, in the model and on the route", async () => {
+    const w = await world({ workers: true });
+    const pi = w.join("pi");
+    w.run("run-1", "2026-12-20T10:00:00Z", { kind: "worker", workerId: pi.id, name: "pi" });
+    const [first] = w.activity().runs;
+    expect(first).toMatchObject({ id: "run-1", stageId: "implementation", attempt: 1, kind: "producer", status: "succeeded", outcome: "done", events: [] });
+    expect(first!.machine).toEqual({ kind: "worker", name: "pi" });
+    const { status, body } = await w.route();
+    expect(status).toBe(200);
+    expect(body.runs[0]!.machine).toEqual({ kind: "worker", name: "pi" });
+    w.store.close();
+  });
+
+  test("an agent run on the coordinator is shown as run there", async () => {
+    const w = await world({ workers: true });
+    w.run("run-1", "2026-12-20T10:00:00Z", { kind: "coordinator" });
+    expect(w.activity().runs[0]).toMatchObject({ machine: { kind: "coordinator" }, outcome: "done" });
+    w.store.close();
+  });
+
+  test("script steps are entries with stage, step, machine, times and outcome, among the runs, newest first and without gaps when paged", async () => {
+    const w = await world({ workers: true });
+    const pi = w.join("pi");
+    w.run("run-1", "2026-12-20T10:00:00Z", { kind: "coordinator" });
+    const script = w.step("2026-12-20T11:00:00Z", { kind: "worker", workerId: pi.id, name: "pi" });
+    const [newest, older] = w.activity().runs.concat(w.activity(script).runs);
+    expect(newest).toMatchObject({ id: script, kind: "script", stageId: "verify", stepId: "check", machine: { kind: "worker", name: "pi" }, startedAt: "2026-12-20T11:00:00Z", finishedAt: expect.any(String), outcome: "done", events: [] });
+    expect(older).toMatchObject({ id: "run-1", stepId: null });
+
+    // Twenty-one entries of both kinds, some with the same start, are each seen once, the newest first.
+    const ids: string[] = [script, "run-1"];
+    for (let index = 0; index < 19; index += 1) {
+      const startedAt = `2026-12-20T12:${String(index - (index % 2)).padStart(2, "0")}:00Z`;
+      if (index % 3 === 0) ids.push(w.step(startedAt, { kind: "coordinator" }));
+      else { const id = `run-x${index}`; w.run(id, startedAt, { kind: "coordinator" }); ids.push(id); }
+    }
+    const seen: string[] = [];
+    let before: string | undefined;
+    for (;;) {
+      const page = w.activity(before);
+      seen.push(...page.runs.map(({ id }) => id));
+      if (page.nextRunBefore === null) break;
+      before = page.nextRunBefore;
+    }
+    const starts = seen.map((id) => w.store.stepExecutions().get(id)?.startedAt ?? w.store.getRun(id)!.startedAt);
+    expect(seen).toHaveLength(21);
+    expect(new Set(seen)).toEqual(new Set(ids));
+    expect(starts).toEqual([...starts].sort().reverse());
+    w.store.close();
+  });
+
+  test("a step that still runs has no end and no outcome, and one lost with its worker says so", async () => {
+    const w = await world({ workers: true });
+    const pi = w.join("pi");
+    const running = w.step("2026-12-20T11:00:00Z", { kind: "worker", workerId: pi.id, name: "pi" }, null);
+    const lost = w.step("2026-12-20T10:00:00Z", { kind: "worker", workerId: pi.id, name: "pi" }, "lost");
+    const entries = [...w.activity().runs, ...w.activity(running).runs];
+    expect(entries).toMatchObject([{ id: running, finishedAt: null, outcome: null, status: "running" }, { id: lost, outcome: "lost" }]);
+    w.store.close();
+  });
+
+  test("a revoked worker, a reused name and a lease that ended later change nothing of what an entry shows", async () => {
+    const w = await world({ workers: true });
+    const first = w.join("pi");
+    w.run("run-1", "2026-12-20T10:00:00Z", { kind: "worker", workerId: first.id, name: "pi" });
+    const script = w.step("2026-12-20T11:00:00Z", { kind: "worker", workerId: first.id, name: "pi" });
+    const lease = w.store.workers().grantLease(first.id, "job", { repositoryId: "repo", itemId: ITEM, stageId: "verify", stepId: "check" })!;
+    w.store.workers().endLease(first.id, lease.id, "lost");
+    expect(w.store.workers().revoke(first.id)).toBe(true);
+    const second = w.join("pi");
+    const later = w.step("2026-12-20T12:00:00Z", { kind: "worker", workerId: second.id, name: "pi" });
+
+    const shown = [...w.activity().runs, ...w.activity(later).runs, ...w.activity(script).runs];
+    expect(shown.map(({ id, machine, outcome }) => ({ id, machine, outcome }))).toEqual([
+      { id: later, machine: { kind: "worker", name: "pi" }, outcome: "done" },
+      { id: script, machine: { kind: "worker", name: "pi" }, outcome: "done" },
+      { id: "run-1", machine: { kind: "worker", name: "pi" }, outcome: "done" },
+    ]);
+    expect((await w.route()).body.runs[0]!.machine).toEqual({ kind: "worker", name: "pi" });
+    expect(w.store.stepExecutions().ofWorker(first.id, { limit: 20 }).executions.map(({ id }) => id).sort()).toEqual([script, w.store.stepExecutions().ofRun("run-1")!.id].sort());
+    expect(w.store.stepExecutions().ofWorker(second.id, { limit: 20 }).executions.map(({ id }) => id)).toEqual([later]);
+    w.store.close();
+  });
+
+  test("without a workers endpoint no entry shows a machine, whatever was recorded, and the route says null", async () => {
+    const w = await world({ workers: false });
+    const pi = w.join("pi");
+    w.run("run-1", "2026-12-20T10:00:00Z", { kind: "worker", workerId: pi.id, name: "pi" });
+    w.run("run-2", "2026-12-20T11:00:00Z", { kind: "coordinator" });
+    w.run("run-3", "2026-12-20T12:00:00Z", null);
+    const script = w.step("2026-12-20T13:00:00Z", { kind: "coordinator" });
+    const entries = w.activity().runs.concat(w.activity(script).runs, w.activity("run-3").runs, w.activity("run-2").runs);
+    expect(entries.map(({ id, machine }) => ({ id, machine }))).toEqual([
+      { id: script, machine: null }, { id: "run-3", machine: null }, { id: "run-2", machine: null }, { id: "run-1", machine: null },
+    ]);
+    expect(entries[0]).toMatchObject({ kind: "script", stageId: "verify", stepId: "check", outcome: "done", startedAt: "2026-12-20T13:00:00Z", finishedAt: expect.any(String) });
+    const { body } = await w.route();
+    expect(body.runs[0]).toHaveProperty("machine", null);
+    w.store.close();
   });
 });

@@ -189,7 +189,6 @@ export function JourneyPanel({ issueId, active, revision, csrfToken, canReclassi
   const findings = data?.findings ?? [];
   const transitions = data?.transitions ?? [];
   const skipped = data?.skippedReviews ?? [];
-  const workerJobs = data?.workerJobs ?? [];
   const summary = status === "failed" && !data
     ? "Journey is temporarily unavailable. Retry by reopening this tab."
     : !data
@@ -204,17 +203,6 @@ export function JourneyPanel({ issueId, active, revision, csrfToken, canReclassi
       <section class="findings" data-findings>
         <h3>Review findings</h3>
         <ul class="finding-list">{findings.map((finding) => <FindingRow key={finding.id} issueId={issueId} finding={finding} csrfToken={csrfToken} canReclassify={canReclassify} onDismissed={() => setReloads((count) => count + 1)} />)}</ul>
-      </section>
-    )}
-    {workerJobs.length > 0 && (
-      <section class="findings" data-worker-jobs>
-        <h3>Steps on workers</h3>
-        <ul class="finding-list">{workerJobs.map((job) => (
-          <li key={job.id}>
-            <strong>{humanize(job.stageId)} · {job.stepId}</strong>
-            <p class="journey-meta">{job.worker} · <Time value={job.startedAt} />{job.finishedAt === null ? " · running" : job.lost ? " · lost with the worker" : <> – <Time value={job.finishedAt} /></>}</p>
-          </li>
-        ))}</ul>
       </section>
     )}
     <ol class="journey-list" data-journey-list>
@@ -335,14 +323,19 @@ export function ActivityPanel({ issueId, active, revision }: { issueId: string; 
   return <>
     <p class={`activity-status${status === "loading" ? " status--loading" : ""}`} data-activity-status>{summary}</p>
     <div data-activity-runs>
-      {runs.map((run) => (
-        <article class="activity-run" data-run-id={run.id} key={run.id}>
-          <header><h3>{run.stageId || "unknown"} · {run.kind || "run"} · attempt {run.attempt || 1}</h3><span class={`run-status run-status--${(run.status || "unknown").replace(/[^a-z0-9_-]/gi, "")}`}>{run.status || "unknown"}</span></header>
-          <p class="activity-run-time"><Time value={run.startedAt} /> → {run.finishedAt ? <Time value={run.finishedAt} /> : "now"}</p>
-          {run.result !== null && run.result !== undefined && <details><summary>Final result</summary><pre>{payloadText(run.result)}</pre></details>}
-          <RunEvents issueId={issueId} run={run} />
-        </article>
-      ))}
+      {runs.map((run) => {
+        const script = run.kind === "script";
+        const status = run.outcome === "lost" ? "lost" : run.status || "unknown";
+        return (
+          <article class="activity-run" data-run-id={run.id} key={run.id}>
+            <header><h3>{script ? `${run.stageId || "unknown"} · script · ${run.stepId ?? "step"}` : `${run.stageId || "unknown"} · ${run.kind || "run"} · attempt ${run.attempt || 1}`}</h3><span class={`run-status run-status--${status.replace(/[^a-z0-9_-]/gi, "")}`}>{status}</span></header>
+            {run.machine && <p class="activity-machine" data-run-machine>{run.machine.kind === "worker" ? run.machine.name : "Coordinator"}{run.outcome === "lost" && run.machine.kind === "worker" && " · lost with the worker"}</p>}
+            <p class="activity-run-time"><Time value={run.startedAt} /> → {run.finishedAt ? <Time value={run.finishedAt} /> : "now"}</p>
+            {run.result !== null && run.result !== undefined && <details><summary>Final result</summary><pre>{payloadText(run.result)}</pre></details>}
+            {!script && <RunEvents issueId={issueId} run={run} />}
+          </article>
+        );
+      })}
       {nextBefore && <div class="activity-more"><button type="button" class="action-button action-button--secondary" disabled={older.state === "loading"} onClick={() => void loadOlder()}>{older.state === "failed" ? "Retry loading older runs" : "Load older runs"}</button></div>}
     </div>
   </>;

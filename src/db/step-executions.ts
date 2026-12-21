@@ -1,0 +1,149 @@
+// Where each agent run and each script step ran: on the coordinator, or on a worker held by its id and the name it had at
+// that time, so a later revoke or a reused name changes nothing of what is shown. Rows are written from the execution
+// path and never from worker leases; what ran before this record existed has no row.
+
+import { randomUUID } from "node:crypto";
+import type { Database } from "bun:sqlite";
+
+import { eventLog } from "./event-log";
+
+export type ExecutionMachine = { kind: "coordinator" } | { kind: "worker"; workerId: string; name: string };
+/** How a step execution ended; `lost` is a worker lost together with the job. */
+export type ExecutionOutcome = "done" | "failed" | "interrupted" | "lost";
+
+export interface StepExecution {
+  id: string;
+  itemId: string;
+  stageId: string;
+  stepId: string | null;
+  kind: "agent" | "script";
+  /** The agent run this is the execution of; null for a script step. */
+  runId: string | null;
+  /** Null while it is not known where it runs, and for what ran before this record existed. */
+  machine: ExecutionMachine | null;
+  startedAt: string;
+  finishedAt: string | null;
+  outcome: ExecutionOutcome | null;
+}
+
+export interface StepExecutionStart {
+  itemId: string;
+  stageId: string;
+  stepId: string | null;
+  kind: "agent" | "script";
+  runId?: string | null;
+  machine?: ExecutionMachine | null;
+}
+
+interface Row {
+  id: string; item_id: string; stage_id: string; step_id: string | null; kind: "agent" | "script"; run_id: string | null;
+  machine: "coordinator" | "worker" | null; worker_id: string | null; worker_name: string | null;
+  started_at: string; finished_at: string | null; outcome: ExecutionOutcome | null;
+}
+
+const executionOf = (row: Row): StepExecution => ({
+  id: row.id, itemId: row.item_id, stageId: row.stage_id, stepId: row.step_id, kind: row.kind, runId: row.run_id,
+  machine: row.machine === "coordinator" ? { kind: "coordinator" }
+    : row.machine === "worker" && row.worker_id !== null && row.worker_name !== null ? { kind: "worker", workerId: row.worker_id, name: row.worker_name }
+    : null,
+  startedAt: row.started_at, finishedAt: row.finished_at, outcome: row.outcome,
+});
+const now = () => new Date().toISOString();
+
+const columns = (machine: ExecutionMachine | null) => [
+  machine?.kind ?? null, machine?.kind === "worker" ? machine.workerId : null, machine?.kind === "worker" ? machine.name : null,
+];
+
+export class StepExecutions {
+  readonly #db: Database;
+
+  constructor(database: Database) {
+    this.#db = database;
+  }
+
+  /** Records that a step started; returns its id. */
+  start(input: StepExecutionStart): string {
+    const id = randomUUID();
+    this.#db.transaction(() => {
+      this.#db.query(`INSERT INTO step_executions (id, item_id, stage_id, step_id, kind, run_id, machine, worker_id, worker_name, started_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, input.itemId, input.stageId, input.stepId, input.kind, input.runId ?? null, ...columns(input.machine ?? null), now());
+      eventLog(this.#db).append("step.started", { executionId: id, kind: input.kind, stage: input.stageId }, { issueId: input.itemId });
+    })();
+    return id;
+  }
+
+  /** Records the machine a started step runs on, once it is known. */
+  setMachine(id: string, machine: ExecutionMachine): void {
+    this.#db.transaction(() => {
+      const row = this.#db.query("SELECT item_id FROM step_executions WHERE id = ? AND finished_at IS NULL").get(id) as { item_id: string } | null;
+      if (!row) return;
+      this.#db.query("UPDATE step_executions SET machine = ?, worker_id = ?, worker_name = ? WHERE id = ?").run(...columns(machine), id);
+      eventLog(this.#db).append("step.placed", { executionId: id, machine: machine.kind }, { issueId: row.item_id });
+    })();
+  }
+
+  /** Records how a step ended; false when it already had ended. */
+  finish(id: string, outcome: ExecutionOutcome): boolean {
+    return this.#db.transaction(() => {
+      const row = this.#db.query("SELECT item_id FROM step_executions WHERE id = ? AND finished_at IS NULL").get(id) as { item_id: string } | null;
+      if (!row) return false;
+      this.#db.query("UPDATE step_executions SET finished_at = ?, outcome = ? WHERE id = ?").run(now(), outcome, id);
+      eventLog(this.#db).append("step.finished", { executionId: id, outcome }, { issueId: row.item_id });
+      return true;
+    })();
+  }
+
+  /** Drops a step that did not end and never ran; nothing else is touched. */
+  discard(id: string): void {
+    this.#db.transaction(() => {
+      const row = this.#db.query("SELECT item_id FROM step_executions WHERE id = ? AND finished_at IS NULL").get(id) as { item_id: string } | null;
+      if (!row) return;
+      this.#db.query("DELETE FROM step_executions WHERE id = ?").run(id);
+      eventLog(this.#db).append("step.discarded", { executionId: id }, { issueId: row.item_id });
+    })();
+  }
+
+  /** Ends every step that never ended, as interrupted: its process does not outlive a restart. */
+  interruptUnfinished(): number {
+    const open = this.#db.query("SELECT id FROM step_executions WHERE finished_at IS NULL").all() as { id: string }[];
+    for (const { id } of open) this.finish(id, "interrupted");
+    return open.length;
+  }
+
+  get(id: string): StepExecution | null {
+    const row = this.#db.query("SELECT * FROM step_executions WHERE id = ?").get(id) as Row | null;
+    return row && executionOf(row);
+  }
+
+  /** The execution of an agent run, when it has one. */
+  ofRun(runId: string): StepExecution | null {
+    const row = this.#db.query("SELECT * FROM step_executions WHERE run_id = ?").get(runId) as Row | null;
+    return row && executionOf(row);
+  }
+
+  /** An item's step executions, the newest first. */
+  ofItem(itemId: string): StepExecution[] {
+    return (this.#db.query("SELECT * FROM step_executions WHERE item_id = ? ORDER BY started_at DESC, id DESC").all(itemId) as Row[]).map(executionOf);
+  }
+
+  /** The steps a worker ran, the newest first, in pages; `before` is the id the previous page ended with. */
+  ofWorker(workerId: string, options: { before?: string | undefined; limit: number }): { executions: StepExecution[]; nextBefore: string | null } {
+    if (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 20) throw new Error("worker step page limit must be between 1 and 20");
+    const cursor = options.before
+      ? this.#db.query("SELECT started_at, id FROM step_executions WHERE id = ? AND worker_id = ?").get(options.before, workerId) as { started_at: string; id: string } | null
+      : null;
+    if (options.before && !cursor) return { executions: [], nextBefore: null };
+    const rows = (cursor
+      ? this.#db.query(`SELECT * FROM step_executions WHERE worker_id = ? AND (started_at < ? OR (started_at = ? AND id < ?))
+          ORDER BY started_at DESC, id DESC LIMIT ?`).all(workerId, cursor.started_at, cursor.started_at, cursor.id, options.limit + 1)
+      : this.#db.query("SELECT * FROM step_executions WHERE worker_id = ? ORDER BY started_at DESC, id DESC LIMIT ?").all(workerId, options.limit + 1)) as Row[];
+    const page = rows.slice(0, options.limit).map(executionOf);
+    return { executions: page, nextBefore: rows.length > options.limit ? page.at(-1)?.id ?? null : null };
+  }
+
+  /** Forgets an item's executions with the item. */
+  forgetItem(itemId: string): void {
+    this.#db.query("DELETE FROM step_executions WHERE item_id = ?").run(itemId);
+  }
+}
