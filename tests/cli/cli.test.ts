@@ -1641,6 +1641,7 @@ describe("config check for a pi agent placed on a worker", () => {
     settings?: string;
     workers?: string;
     machine?: string;
+    runtime?: boolean;
   }
 
   /** `config check` for a stage whose agent kaveh runs on pi with this login; the login's `auth.json` is in the runner's `configDir`. */
@@ -1653,11 +1654,11 @@ describe("config check for a pi agent placed on a worker", () => {
     const runner = `{ type: pi, configDir: ${configDir}${options.provider ? `, provider: ${options.provider}` : ""}${options.environment ? `, settings: { environment: ${JSON.stringify(options.environment)} }` : ""} }`;
     const agent = `{ harness: pi, ${options.model ? `model: ${options.model}, ` : ""}instructions: ${path.join(root, "config/kaveh.md")}, access: workspace-write, network: true }`;
     await writeFile(path.join(root, "config/kaveh.md"), "Do it.");
-    const text = (await readFile(file, "utf8")).replace("harnesses: !include builtin:harnesses.yaml", `harnesses: { pi: ${runner} }`).replace("agents: !include builtin:agents.yaml", `agents: { kaveh: ${agent} }`);
+    const text = (await readFile(file, "utf8")).replace("harnesses: !include builtin:harnesses.yaml", `harnesses: { pi: ${runner} }`).replace("agents: !include builtin:agents.yaml", `agents: { kaveh: ${agent} }`).replace("settings:\n", options.runtime ? "settings:\n  containerRuntime: { engine: podman }\n" : "settings:\n");
     await writeFile(file, `${options.workers ?? WORKERS.replace("labels: []", options.machine ?? "labels: []")}${text}`);
     const json = await cli("config", "check", "--json", "--home", root);
     const plain = await cli("config", "check", "--home", root);
-    return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: { repository: string; stage: string; step: string; reason: string }[] }).sandboxSetupErrors, output: `${json.out}\n${json.err}\n${plain.out}\n${plain.err}` };
+    return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: { repository: string; stage: string; step: string; reason: string }[] }).sandboxSetupErrors, jsonOutput: `${json.out}\n${json.err}`, plainCode: plain.code, plainOutput: `${plain.out}\n${plain.err}`, output: `${json.out}\n${json.err}\n${plain.out}\n${plain.err}` };
   }
   const reasonOf = async (options: Options) => {
     const { code, errors } = await check(options);
@@ -1683,7 +1684,8 @@ describe("config check for a pi agent placed on a worker", () => {
 
   test("AC-1.4 the provider is derived as a run derives it", async () => {
     const auth = { "openai-codex": codex() };
-    for (const options of [{ auth }, { auth, model: "openai-codex/gpt-5" }]) {
+    const competing = { ...auth, openai: { type: "api_key", key: "sk-competing-openai" } };
+    for (const options of [{ auth }, { auth: competing, model: "openai-codex/gpt-5" }]) {
       const { code, errors } = await check(options);
       expect({ code, errors }).toEqual({ code: EXIT.ok, errors: [] });
     }
@@ -1714,8 +1716,9 @@ describe("config check for a pi agent placed on a worker", () => {
       reasonOf({ provider: "anthropic", auth: { anthropic: { type: "oauth", access: "x", refresh: "y", expires: FAR } } }),
       reasonOf({ provider: "openai-codex", auth: { "openai-codex": { type: "api_key", key: "sk-test" } } }),
       reasonOf({ model: "openai-codex/gpt-5" }),
+      reasonOf({ provider: "openai-codex", auth: { "openai-codex": (({ refresh: _refresh, ...rest }) => rest)(codex()) } }),
     ]);
-    const named = ["google", "openai", "openai", "anthropic", "openai-codex", "openai-codex"];
+    const named = ["google", "openai", "openai", "anthropic", "openai-codex", "openai-codex", "openai-codex"];
     reasons.forEach((reason, index) => expect(reason).toContain(`the provider ${named[index]} cannot be routed`));
     expect(reasons[0]).toContain("serves only the providers openai, anthropic and openai-codex");
     expect(reasons[1]).toContain("is a command");
@@ -1723,24 +1726,36 @@ describe("config check for a pi agent placed on a worker", () => {
     expect(reasons[3]).toContain("is not an API key");
     expect(reasons[4]).toContain("is not a subscription");
     expect(reasons[5]).toContain("holds no subscription login");
-    expect(new Set(reasons).size).toBe(6);
+    expect(reasons[6]).toContain("malformed");
+    expect(new Set(reasons).size).toBe(7);
+    const plain = await check({ provider: "google", auth: { google: { type: "api_key", key: "g-test" } } });
+    expect(plain.plainCode).toBe(EXIT.config);
+    expect(plain.plainOutput).toContain("Error: repository app, stage implementation, step implement:");
+    expect(plain.plainOutput).toContain("the provider google cannot be routed");
+    expect(plain.plainOutput).toContain("serves only the providers openai, anthropic and openai-codex");
   });
 
   test("AC-2.2 a reason never carries the credential, in either output form", async () => {
-    for (const options of [
-      { provider: "openai", auth: { openai: { type: "api_key", key: "!echo sk-secret-123" } } },
-      { provider: "anthropic", auth: { anthropic: { type: "oauth", access: "sk-secret-oauth", refresh: "r-secret", expires: FAR } } },
-    ]) {
-      const { code, output } = await check(options);
-      expect(code).toBe(EXIT.config);
-      for (const secret of ["sk-secret-123", "sk-secret-oauth", "r-secret"]) expect(output).not.toContain(secret);
+    const cases = [
+      { options: { provider: "openai", auth: { openai: { type: "api_key", key: "!echo sk-secret-command" } } }, provider: "openai", reason: "is a command", secrets: ["sk-secret-command"] },
+      { options: { provider: "anthropic", auth: { anthropic: { type: "oauth", access: "sk-secret-oauth", refresh: "r-secret-oauth", expires: FAR } } }, provider: "anthropic", reason: "is not an API key", secrets: ["sk-secret-oauth", "r-secret-oauth"] },
+    ];
+    for (const { options, provider, reason, secrets } of cases) {
+      const result = await check(options);
+      expect(result.code).toBe(EXIT.config);
+      expect(result.plainCode).toBe(EXIT.config);
+      for (const stream of [result.jsonOutput, result.plainOutput]) {
+        expect(stream).toContain(`the provider ${provider} cannot be routed`);
+        expect(stream).toContain(reason);
+        for (const secret of secrets) expect(stream).not.toContain(secret);
+      }
     }
   });
 
   test("AC-2.3 only required placement is rejected", async () => {
     const auth = { google: { type: "api_key", key: "g-test" } };
     for (const settings of ["placement: local", "", "placement: prefer-remote"]) {
-      const { code, errors } = await check({ provider: "google", auth, settings: `${settings}${settings ? ", " : ""}image: { reference: example.com/app:1 }` });
+      const { code, errors } = await check({ provider: "google", auth, settings: `${settings}${settings ? ", " : ""}image: { reference: example.com/app:1 }`, runtime: true });
       expect({ code, errors }).toEqual({ code: EXIT.ok, errors: [] });
     }
   });
