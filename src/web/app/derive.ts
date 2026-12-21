@@ -179,6 +179,11 @@ function card(item: DashboardItem, csrfToken: string): IssueCardViewModel {
   return { ...rest, csrfToken };
 }
 
+/** The load status of the shown view, when that view loads data of its own. */
+function viewStatusOf(selection: BoardSelection, status: "loading" | "failed" | null | undefined): Pick<DashboardViewModel, "viewStatus"> | Record<string, never> {
+  return status && (VIEW_DATA[selection.view] || viewDataUrl(selection, "")) ? { viewStatus: status } : {};
+}
+
 /** The board for this account and selection. */
 export function boardViewModel(input: {
   model: DashboardModel;
@@ -275,7 +280,7 @@ export function boardViewModel(input: {
     account,
     ...(input.viewData ?? {}),
     ...(input.viewData?.steering ? {} : { steering: { ...model.system.steering, selected: null } }),
-    ...(input.viewStatus && (VIEW_DATA[selection.view] || viewDataUrl(selection, "")) ? { viewStatus: input.viewStatus } : {}),
+    ...viewStatusOf(selection, input.viewStatus),
   };
 }
 
