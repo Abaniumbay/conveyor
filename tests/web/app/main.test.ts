@@ -5,7 +5,7 @@ import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { createWebAuth, hashPassword } from "../../../src/web/auth";
 import { normalizeDashboard } from "../../../src/web/model";
 import { createWebHandler } from "../../../src/web/server";
-import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel } from "../../../src/web/types";
+import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, WorkerStepViewModel } from "../../../src/web/types";
 import { dashboardViews } from "../../support/dashboard";
 import { deliveryWorld } from "../../support/delivery-world";
 import { fakeCommandBus } from "../../support/web-commands";
@@ -140,6 +140,18 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     getSteeringRun: () => null,
     getSteeringEvents: () => [],
     getIssueActivity: (issueId) => options.activity && issueId === "github:sample/repo#20" ? { ...options.activity, issueId } : null,
+    getWorkerPage: (name, before) => {
+      if (!options.workers || name !== "a-worker-with-a-rather-long-name") return null;
+      const long = "a-repository-with-a-very-long-identifier-name";
+      const step = (id: string, extra: Partial<WorkerStepViewModel> = {}): WorkerStepViewModel => ({
+        id, repository: long, issueNumber: 20, stageId: "verify", stepId: "a-step-with-a-rather-long-identifier-name", kind: "script",
+        startedAt: "2026-10-20T10:00:00Z", finishedAt: "2026-10-20T10:01:30Z", durationMs: 90_000, outcome: "done", ...extra,
+      });
+      const worker = workers().workers![0]!;
+      return before === "step-3"
+        ? { worker, steps: [step("step-4"), step("step-5", { outcome: "failed" }), step("step-6", { outcome: "interrupted" })], nextBefore: null }
+        : { worker, steps: [step("step-1", { finishedAt: null, durationMs: null, outcome: null }), step("step-2", { outcome: "lost" }), step("step-3")], nextBefore: "step-3" };
+    },
     getIssueRunEvents: () => null,
     getIssueConversation: (issueId) => options.conversation && issueId === "github:sample/repo#20" ? { ...options.conversation, issueId } : null,
     getIssueJourney: (issueId) => issueId === "github:sample/repo#20"
@@ -367,6 +379,45 @@ describe("dashboard application", () => {
       app.stop();
     }
   }, 30_000);
+
+  test("a worker's page opens from the System panel, lists its steps, pages to older ones and fits 360 px in light and dark", async () => {
+    const app = startApp({ workers: true });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
+      await signIn(page, app.url);
+      await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
+      const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      for (const scheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.goto(`${app.url}/board`);
+        await page.locator("[data-server-status] > summary").click();
+        expect(await page.locator(".worker-summary").textContent()).toBe("1 of 1 workers connected, 1 of 2 slots in use");
+        expect(await overflow()).toBeLessThanOrEqual(0);
+        await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
+        await page.locator(".worker-list a", { hasText: "a-worker-with-a-rather-long-name" }).click();
+        await page.locator(".worker-page .worker-step").first().waitFor();
+        expect(new URL(page.url()).pathname).toBe("/workers/a-worker-with-a-rather-long-name");
+        expect(await page.evaluate(() => document.documentElement.dataset.sameDocument)).toBe("yes");
+        expect(await page.locator(".worker-page h2").textContent()).toBe("a-worker-with-a-rather-long-name");
+        expect(await page.locator(".worker-step").count()).toBe(3);
+        const first = await page.locator(".worker-step").first().textContent();
+        expect(first).toContain("running");
+        expect(await page.locator(".worker-step").nth(1).textContent()).toContain("lost with the worker");
+        expect(await overflow()).toBeLessThanOrEqual(0);
+
+        await page.getByRole("link", { name: "Older steps" }).click();
+        await page.locator('[data-step="step-4"]').waitFor();
+        const ids = await page.locator(".worker-step").evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-step")));
+        expect(ids).toEqual(["step-4", "step-5", "step-6"]);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(await page.getByRole("link", { name: "Older steps" }).count()).toBe(0);
+        expect(await overflow()).toBeLessThanOrEqual(0);
+      }
+    } finally {
+      app.stop();
+    }
+  }, 60_000);
 
   test("a superuser dismisses only open findings, with a bounded required reason, and sees the result live", async () => {
     const app = startApp();

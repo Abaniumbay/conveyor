@@ -5,7 +5,7 @@ import { render } from "preact";
 
 import { DashboardBody, LiveDetailsContext, prepareDashboardRender, viewTitle, type LiveDetails } from "../render";
 import { olderDoneSchema, type DashboardItem } from "../model";
-import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel } from "../types";
+import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
 import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
 import { boardSelectionFromUrl, boardViewModel, itemTabOf, runningWorkerJobs, selectedItem, viewDataUrl, type BoardSelection, type ViewData } from "./derive";
 import { ActivityPanel, ConversationPanel, JourneyPanel } from "./details";
@@ -103,7 +103,7 @@ function syncViewData(url: string | null): void {
       if (viewData.url !== url) return;
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok || !body || typeof body !== "object") return failed();
-      viewData.data = body as ViewData;
+      viewData.data = url.startsWith("/api/v1/workers/") ? { workerPage: body as WorkerPageViewModel } : body as ViewData;
       followSteering();
       schedule();
     })

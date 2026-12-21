@@ -3058,11 +3058,11 @@ describe("the machine of each run and step in an item's activity", () => {
   const usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, amount: 0, currency: "USD", source: "unavailable", durationMs: 0 };
   const WORKERS = { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: {} };
 
-  async function world(options: { workers: boolean }) {
+  async function world(options: { workers: boolean; machines?: Record<string, unknown> }) {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-machines-"));
     temporaryDirectories.push(root);
     const config = dashboardResumeConfig(root);
-    if (options.workers) Object.assign(config, { workers: WORKERS });
+    if (options.workers) Object.assign(config, { workers: { ...WORKERS, machines: options.machines ?? {} } });
     const store = await ConveyorStore.open(config.settings.database);
     store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: root, configHash: config.hash });
     store.upsertIssue({
@@ -3100,7 +3100,16 @@ describe("the machine of each run and step in an item's activity", () => {
       const response = await web(new Request(`http://localhost/api/issues/${encodeURIComponent(ITEM)}/activity`, { headers: { cookie: login.headers.get("set-cookie")!.split(";")[0]! } }));
       return { status: response.status, body: await response.json() as { runs: Array<Record<string, unknown>> } };
     };
-    return { store, service, join, run, step, route, activity: (before?: string) => dashboardViews(service).issueActivity(ITEM, before)! };
+    const login = async () => (await web(new Request("http://localhost/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ username: "operator", password: "pw" }) }))).headers.get("set-cookie")!.split(";")[0]!;
+    /** The worker page's data route, signed in. */
+    const workerRoute = async (name: string, query = "") => {
+      const response = await web(new Request(`http://localhost/api/v1/workers/${name}${query}`, { headers: { cookie: await login() } }));
+      return { status: response.status, body: response.status === 200 ? await response.json() as { worker: { id: string; name: string }; steps: Array<Record<string, unknown>>; nextBefore: string | null } : null };
+    };
+    /** Moves a recorded execution (of a step, or of the run) to a start time. */
+    const startAt = (id: string, startedAt: string) => store.sqlite().query("UPDATE step_executions SET started_at = ? WHERE id = ? OR run_id = ?").run(startedAt, id, id);
+    const workerPage = (name: string, before?: string) => dashboardViews(service).workerPage(name, before);
+    return { store, service, join, run, step, route, workerRoute, workerPage, startAt, login, activity: (before?: string) => dashboardViews(service).issueActivity(ITEM, before)! };
   }
 
   test("an agent run on a worker names the worker, and its outcome, in the model and on the route", async () => {
@@ -3202,5 +3211,172 @@ describe("the machine of each run and step in an item's activity", () => {
     const { body } = await w.route();
     expect(body.runs[0]).toHaveProperty("machine", null);
     w.store.close();
+  });
+  describe("a worker's page", () => {
+    const on = (worker: { id: string; name: string }) => ({ kind: "worker", workerId: worker.id, name: worker.name }) as const;
+    const stamp = (index: number) => `2026-12-20T${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}:00Z`;
+
+    test("lists the steps recorded for the worker, newest first, agent runs and scripts, without other machines' steps, on the view and the route", async () => {
+      const w = await world({ workers: true });
+      const pi = w.join("pi");
+      const arm = w.join("arm");
+      const first = w.step("2026-12-20T10:00:00Z", on(pi));
+      w.run("run-1", "2026-12-20T12:00:00Z", on(pi));
+      w.startAt("run-1", "2026-12-20T12:00:00Z");
+      const second = w.step("2026-12-20T11:00:00Z", on(pi));
+      w.step("2026-12-20T13:00:00Z", on(arm));
+      w.step("2026-12-20T14:00:00Z", { kind: "coordinator" });
+      const executionId = w.store.stepExecutions().ofRun("run-1")!.id;
+      const view = w.workerPage("pi")!;
+      expect(view.worker).toMatchObject({ id: pi.id, name: "pi" });
+      expect(view.steps.map(({ id }) => id)).toEqual([executionId, second, first]);
+      expect(view.steps.map(({ kind }) => kind)).toEqual(["agent", "script", "script"]);
+      expect(view.nextBefore).toBeNull();
+      const { status, body } = await w.workerRoute("pi");
+      expect(status).toBe(200);
+      expect(body).toMatchObject({ worker: { name: "pi" }, nextBefore: null });
+      expect(body!.steps.map(({ id }) => id)).toEqual([executionId, second, first]);
+      w.store.close();
+    });
+
+    test("is of the worker that was not revoked: a later worker of the same name does not show the old one's steps", async () => {
+      const w = await world({ workers: true });
+      const old = w.join("pi");
+      w.step("2026-12-20T10:00:00Z", on(old));
+      w.step("2026-12-20T11:00:00Z", on(old));
+      w.store.workers().revoke(old.id);
+      const current = w.join("pi");
+      const third = w.step("2026-12-20T12:00:00Z", on(current));
+      expect(w.workerPage("pi")!.worker.id).toBe(current.id);
+      expect(w.workerPage("pi")!.steps.map(({ id }) => id)).toEqual([third]);
+      expect((await w.workerRoute("pi")).body!.worker.id).toBe(current.id);
+      w.store.workers().revoke(current.id);
+      expect(w.workerPage("pi")).toBeNull();
+      expect((await w.workerRoute("pi")).status).toBe(404);
+      expect((await w.workerRoute("ghost")).status).toBe(404);
+      w.store.close();
+    });
+
+    test("a worker that ran nothing has an empty list", async () => {
+      const w = await world({ workers: true });
+      w.join("pi");
+      expect(w.workerPage("pi")).toMatchObject({ steps: [], nextBefore: null });
+      w.store.close();
+    });
+
+    test("following nextBefore yields every step once, newest first, including steps that started together", async () => {
+      const w = await world({ workers: true });
+      const pi = w.join("pi");
+      const arm = w.join("arm");
+      const recorded: string[] = [];
+      for (let index = 0; index < 45; index += 1) {
+        const startedAt = stamp(Math.floor(index / 3) * 2);
+        if (index % 2 === 0) recorded.push(w.step(startedAt, on(pi)));
+        else { w.run(`run-${index}`, startedAt, on(pi)); w.startAt(`run-${index}`, startedAt); recorded.push(w.store.stepExecutions().ofRun(`run-${index}`)!.id); }
+      }
+      for (let index = 0; index < 5; index += 1) w.step(stamp(index * 6 + 1), on(arm));
+      const pages: string[][] = [];
+      const cursors: Array<string | null> = [];
+      let before: string | undefined;
+      for (;;) {
+        const page = w.workerPage("pi", before)!;
+        pages.push(page.steps.map(({ id }) => id));
+        cursors.push(page.nextBefore);
+        if (page.nextBefore === null) break;
+        before = page.nextBefore;
+      }
+      expect(pages.map((page) => page.length)).toEqual([20, 20, 5]);
+      expect(cursors.map((cursor) => cursor !== null)).toEqual([true, true, false]);
+      const seen = pages.flat();
+      expect(new Set(seen).size).toBe(45);
+      expect(new Set(seen)).toEqual(new Set(recorded));
+      const starts = seen.map((id) => w.store.stepExecutions().get(id)!.startedAt);
+      expect(starts).toEqual([...starts].sort().reverse());
+      const route = await w.workerRoute("pi", `?before=${cursors[0]}`);
+      expect(route.body!.steps.map(({ id }) => id)).toEqual(pages[1]!);
+      w.store.close();
+    });
+
+    test("exactly one page offers no older page, one more offers one", async () => {
+      const w = await world({ workers: true });
+      const pi = w.join("pi");
+      const arm = w.join("arm");
+      for (let index = 0; index < 20; index += 1) w.step(stamp(index), on(pi));
+      for (let index = 0; index < 21; index += 1) w.step(stamp(index), on(arm));
+      expect(w.workerPage("pi")).toMatchObject({ nextBefore: null });
+      expect(w.workerPage("pi")!.steps).toHaveLength(20);
+      const page = w.workerPage("arm")!;
+      expect(page.steps).toHaveLength(20);
+      expect(page.nextBefore).not.toBeNull();
+      const last = w.workerPage("arm", page.nextBefore!)!;
+      expect(last.steps).toHaveLength(1);
+      expect(last.nextBefore).toBeNull();
+      w.store.close();
+    });
+
+    test("a cursor that is another worker's step, or unknown, gives an empty page", async () => {
+      const w = await world({ workers: true });
+      const pi = w.join("pi");
+      const arm = w.join("arm");
+      w.step("2026-12-20T10:00:00Z", on(pi));
+      const foreign = w.step("2026-12-20T11:00:00Z", on(arm));
+      for (const before of [foreign, "missing-id"]) {
+        expect(w.workerPage("pi", before)).toMatchObject({ steps: [], nextBefore: null });
+        const route = await w.workerRoute("pi", `?before=${before}`);
+        expect(route.status).toBe(200);
+        expect(route.body).toMatchObject({ steps: [], nextBefore: null });
+      }
+      w.store.close();
+    });
+
+    test("each step carries its item, stage, step, start and duration; one that still runs has no end", async () => {
+      const w = await world({ workers: true });
+      const pi = w.join("pi");
+      const finished = w.step("2026-12-20T11:00:00Z", on(pi));
+      w.store.sqlite().query("UPDATE step_executions SET finished_at = ? WHERE id = ?").run("2026-12-20T11:01:30Z", finished);
+      const running = w.step("2026-12-20T12:00:00Z", on(pi), null);
+      const [newest, older] = (await w.workerRoute("pi")).body!.steps;
+      expect(older).toMatchObject({ id: finished, repository: "repo", issueNumber: 31, stageId: "verify", stepId: "check", kind: "script", startedAt: "2026-12-20T11:00:00Z", finishedAt: "2026-12-20T11:01:30Z", durationMs: 90_000 });
+      expect(newest).toMatchObject({ id: running, finishedAt: null, durationMs: null, outcome: null });
+      expect(w.workerPage("pi")!.steps).toEqual([expect.objectContaining({ id: running, durationMs: null }), expect.objectContaining({ id: finished, durationMs: 90_000 })]);
+      w.store.close();
+    });
+
+    test("each step shows the outcome of its execution record, whatever the agent run says, and a step lost with its worker as lost", async () => {
+      const w = await world({ workers: true });
+      const pi = w.join("pi");
+      const done = w.step("2026-12-20T10:00:00Z", on(pi), "done");
+      const failed = w.step("2026-12-20T11:00:00Z", on(pi), "failed");
+      const interrupted = w.step("2026-12-20T12:00:00Z", on(pi), null);
+      w.store.stepExecutions().interruptUnfinished();
+      const lost = w.step("2026-12-20T13:00:00Z", on(pi), "lost");
+      w.run("run-1", "2026-12-20T14:00:00Z", on(pi), "failed");
+      w.startAt("run-1", "2026-12-20T14:00:00Z");
+      expect(w.store.getRun("run-1")!.status).toBe("succeeded");
+      const runExecution = w.store.stepExecutions().ofRun("run-1")!.id;
+      const expected = [[runExecution, "failed"], [lost, "lost"], [interrupted, "interrupted"], [failed, "failed"], [done, "done"]];
+      expect(w.workerPage("pi")!.steps.map(({ id, outcome }) => [id, outcome])).toEqual(expected);
+      expect((await w.workerRoute("pi")).body!.steps.map(({ id, outcome }) => [id, outcome])).toEqual(expected);
+      w.store.close();
+    });
+
+    test("the System panel's line counts the workers that were not revoked and the slots of the connected ones, through slotsOf", async () => {
+      const w = await world({ workers: true, machines: { pi: { slots: 1, repositories: ["repo"], publicRepositories: false, labels: [] } } });
+      const facts = (slots: number) => ({ protocol: 2, version: "1.0.0", architecture: "arm64" as const, slots, engine: null, harnesses: {} });
+      const pi = w.join("pi");
+      const arm = w.join("arm");
+      const old = w.join("old");
+      w.store.workers().setPresence(pi.id, "connected", facts(4));
+      w.store.workers().setPresence(arm.id, "connected", facts(3));
+      w.store.workers().setPresence(old.id, "connected", facts(2));
+      w.store.workers().revoke(old.id);
+      w.store.workers().grantLease(pi.id, "job", { repositoryId: "repo", itemId: ITEM, stageId: "verify", stepId: "check" });
+      const model = dashboardViews(w.service).dashboard("csrf");
+      expect(model.workers!.map(({ name }) => name)).toEqual(["arm", "pi"]);
+      expect(model.workers!.find(({ name }) => name === "pi")!.slots).toBe(1);
+      const html = renderDashboard(model);
+      expect(html).toContain("2 of 2 workers connected, 1 of 4 slots in use");
+      w.store.close();
+    });
   });
 });

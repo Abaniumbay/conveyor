@@ -39,7 +39,7 @@ export type ControlStore =
     | "getCurrentPullRequest" | "repositoryTrustStatus">
   & Pick<JournalStore, "listStageTransitions">
   & Pick<ConversationStore, "getQuestion" | "listOpenQuestions" | "listConversationMessages">
-  & Pick<RunLogStore, "listIssueRuns" | "listIssueRunEventsAfter">
+  & Pick<RunLogStore, "listIssueRuns" | "listIssueRunEventsAfter" | "stepExecutions">
   & Pick<EvidenceStore, "listIndicators" | "criterionTestEvidence">
   & Pick<AccountStore, "operatorMcpTokenIsActive">
   & WorkerStore

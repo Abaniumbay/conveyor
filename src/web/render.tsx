@@ -7,7 +7,7 @@ import { Reports } from "./report-page";
 import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
-import { reasonSummary } from "./format";
+import { formatDuration, reasonSummary } from "./format";
 import { renderSafeMarkdown } from "./markdown";
 import type {
   DashboardView,
@@ -21,6 +21,7 @@ import type {
   RepositoryDashboardSummary,
   StageActorViewModel,
   StageColumnViewModel,
+  WorkerPageViewModel,
 } from "./types";
 import { BUILD } from "../version";
 
@@ -1676,6 +1677,41 @@ function ActiveWorkList({ runs }: { runs: DashboardViewModel["activeWork"]["runs
     : <p>No issue is being worked on right now.</p>;
 }
 
+const workerHref = (name: string) => `/workers/${encodeURIComponent(name)}`;
+
+/** How many workers are connected, and how many of their slots are taken. */
+function workersLine(workers: NonNullable<DashboardViewModel["workers"]>): string {
+  const connected = workers.filter(({ presence }) => presence !== "lost");
+  const slots = connected.reduce((total, { slots }) => total + (slots ?? 0), 0);
+  const taken = connected.reduce((total, { jobs }) => total + jobs.length, 0);
+  return `${connected.length} of ${workers.length} workers connected, ${taken} of ${slots} slots in use`;
+}
+
+const stepEnding = { done: "done", failed: "failed", interrupted: "interrupted", lost: "lost with the worker" } as const;
+
+/** A worker and the steps it ran, the newest first. */
+function WorkerPage({ page }: { page: WorkerPageViewModel }) {
+  const { worker } = page;
+  return (
+    <section class="worker-page" aria-label={`Worker ${worker.name}`}>
+      <h2>{worker.name}</h2>
+      <p class="worker-page-state">{worker.presence === "lost" ? "Not connected" : worker.presence === "draining" ? "Draining" : "Connected"} since <LocalTime value={worker.since} />{worker.architecture === null ? "" : ` · ${worker.architecture}`}</p>
+      <h3>Steps it ran</h3>
+      {page.steps.length === 0 ? <p>{worker.name} ran no steps yet.</p> : <ul class="worker-steps">{page.steps.map((step) => (
+        <li key={step.id} class="worker-step" data-step={step.id}>
+          {step.repository !== null && step.issueNumber !== null
+            ? <a href={issueHref(step.repository, step.issueNumber)}>{step.repository} #{step.issueNumber}</a>
+            : <span>An item that left</span>}
+          <span class="worker-step-what">{step.stageId} · {step.stepId ?? "agent run"}</span>
+          <span class="worker-step-time"><LocalTime value={step.startedAt} />{step.durationMs === null ? "" : ` · ${formatDuration(step.durationMs)}`}</span>
+          <strong class={`worker-step-ending worker-step-ending--${step.outcome ?? "running"}`}>{step.outcome === null ? "running" : stepEnding[step.outcome]}</strong>
+        </li>
+      ))}</ul>}
+      {page.nextBefore !== null && <p class="worker-older"><a href={`${workerHref(worker.name)}?before=${encodeURIComponent(page.nextBefore)}`}>Older steps</a></p>}
+    </section>
+  );
+}
+
 function Workers({ model }: { model: DashboardViewModel }) {
   if (!model.workers) return null;
   const presence = { connected: "Connected", draining: "Draining", lost: "Not connected" } as const;
@@ -1683,9 +1719,10 @@ function Workers({ model }: { model: DashboardViewModel }) {
   return (
     <section class="worker-list" aria-label="Workers">
       <h2>Workers</h2>
+      <p class="worker-summary">{workersLine(model.workers)}</p>
       {model.workers.length === 0 ? <p>No worker has joined.</p> : <ul>{model.workers.map((worker) => (
         <li key={worker.id}>
-          <strong>{worker.name}</strong>{" "}
+          <a href={workerHref(worker.name)}><strong>{worker.name}</strong></a>{" "}
           <span>{presence[worker.presence]} since <LocalTime value={worker.since} />{worker.slots === null ? "" : ` · ${worker.jobs.length} of ${worker.slots} jobs · ${worker.architecture}`}{worker.accepts ? "" : " · accepts no repository yet"}{worker.drained ? " · takes no new jobs" : ""}</span>
           {canManage && <form method="post" action={`/workers/${encodeURIComponent(worker.name)}/${worker.drained ? "resume" : "drain"}`} data-worker-drain>
             <input type="hidden" name="csrf" value={model.csrfToken} />
@@ -1780,8 +1817,9 @@ function MobileSystemControls({ model }: { model: DashboardViewModel }) {
 /** The view's name for the document title, which it returns to when an item's details are closed. */
 export function viewTitle(model: DashboardViewModel): string {
   if (model.view === "repository") return model.repositoryId ?? "Repository";
+  if (model.view === "worker") return model.workerPage?.worker.name ?? "Worker";
   if (model.view === "reports" && model.report?.repository) return `Reports · ${model.report.repository}`;
-  const names: Record<Exclude<DashboardView, "repository">, string> = {
+  const names: Record<Exclude<DashboardView, "repository" | "worker">, string> = {
     board: "Board",
     graph: "Graph",
     recent: "Recent",
@@ -1827,6 +1865,7 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
   else if (model.view === "reports" && model.report) content = <Reports report={model.report} />;
   else if (model.view === "repositories") content = <Repositories model={model} />;
   else if (model.view === "repository") content = <RepositoryDetail model={model} />;
+  else if (model.view === "worker" && model.workerPage) content = <WorkerPage page={model.workerPage} />;
   else if (model.view === "about") content = <About {...(model.build ? { build: model.build } : {})} />;
   else if (model.view === "accounts") content = <Accounts accounts={model.accounts ?? []} csrfToken={model.csrfToken} />;
   else if (model.view === "profile" && model.account) content = <Profile account={model.account} csrfToken={model.csrfToken} />;

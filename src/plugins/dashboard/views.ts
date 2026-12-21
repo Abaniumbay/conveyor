@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 
 import type { DashboardSources, DashboardStore } from "../../app/dashboard-sources";
+import { workerSteps } from "../../app/worker-page";
 import { githubOutageLine } from "../../app/github-outage";
 import { CI_INDICATOR_ID, indicatorView } from "../../app/indicators";
 import { runningMachines } from "../../app/running-machines";
@@ -19,7 +20,7 @@ import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerViewModel } from "../../web/types";
+import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
 import { workerWaitMissing } from "../../tasks/worker-wait";
 import { slotsOf } from "../../worker/selection";
 import { collectSystemStatus } from "./system-status";
@@ -1179,6 +1180,13 @@ export class DashboardViews {
       stopSummary: stopped ? this.#store.currentStopSummary(issue.id) : null,
       stopHeadline: stopped && stopReason ? stopHeadline(stopReason) : null,
     };
+  }
+
+  /** A worker, by the name it has among the workers that were not revoked, and a page of the steps it ran, the newest first. */
+  workerPage(name: string, before?: string): WorkerPageViewModel | null {
+    if (!this.#config.workers) return null;
+    const worker = this.#workers().find((candidate) => candidate.name === name);
+    return worker ? { worker, ...workerSteps(this.#store, worker.id, before) } : null;
   }
 
   /** One page of an item's runs, newest first, each with its latest events. */

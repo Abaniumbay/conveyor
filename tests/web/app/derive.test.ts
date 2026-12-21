@@ -104,7 +104,7 @@ describe("boardViewModel", () => {
 describe("boardSelectionFromUrl", () => {
   test("reads the filters and the Done limit", () => {
     expect(boardSelectionFromUrl(new URL("https://conveyor.example.com/?repo=a&repo=b&q=fix&state=running&doneLimit=40"))).toEqual({
-      view: "board", repositoryId: null, graphStage: null, agentId: null, runId: null, repositoryIds: ["a", "b"], q: "fix", state: "running", issue: null, doneLimit: 40,
+      view: "board", repositoryId: null, graphStage: null, agentId: null, runId: null, workerName: null, repositoryIds: ["a", "b"], q: "fix", state: "running", issue: null, doneLimit: 40,
     });
   });
 
@@ -229,6 +229,18 @@ describe("account and admin views", () => {
     expect(viewDataUrl(selection("/operator/runs/run-7"), "")).toBe("/api/v1/views/operator?run=run-7");
     expect(viewDataUrl(selection("/profile"), "")).toBeNull();
     expect(viewDataUrl(selection("/"), "")).toBeNull();
+  });
+
+  test("a worker's page is a view of its own that loads the worker's data, from the page the address names", () => {
+    const worker = selection("/workers/pi");
+    expect(worker.view).not.toBe("board");
+    expect(worker).toMatchObject({ view: "worker", workerName: "pi" });
+    expect(viewDataUrl(worker, "")).toBe("/api/v1/workers/pi");
+    expect(viewDataUrl(worker, "?before=step-9")).toBe("/api/v1/workers/pi?before=step-9");
+    expect(dashboardPath("/workers/pi")).toBe("/workers/pi");
+    expect(dashboardPath("/workers/pi/drain")).toBeNull();
+    expect(() => selection("/workers/%E0%A4%A")).not.toThrow();
+    expect(selection("/workers/%E0%A4%A").view).toBe("board");
   });
 
   test("puts the loaded data into the view", () => {
