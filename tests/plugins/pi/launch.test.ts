@@ -9,6 +9,7 @@ import {
   piShellCommandPrefix, writePiCommandEnvironment,
 } from "../../../src/plugins/pi/launch";
 import { installFakePi, installOfficialFakePi } from "../../support/fake-pi";
+import { piJob } from "../../../src/plugins/pi/launch";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -181,5 +182,16 @@ describe("the command environment of pi's commands", () => {
     const missing = Bun.spawnSync([bash, "-c", PI_MCP_LAUNCH, path.join(root, "missing"), server], { env: processEnvironment });
     expect(missing.exitCode).not.toBe(0);
     expect(text(missing.stdout)).toBe("");
+  });
+});
+
+describe("the job of a pi run", () => {
+  const base = { environment: {}, artifactsDirectory: "/a/run", controlPlaneHosts: ["api.example.com"], filesystem: { home: "/h" } as never, argv: ["pi"], unset: [] as string[] };
+  const route = { policy: {} as never, placeholderVariables: [] as string[], install: async () => undefined };
+
+  test("returns exactly its private sessions folder, with no network policy, with egress and with a route", () => {
+    for (const options of [{ ...base, egress: undefined }, { ...base, egress: { httpsHosts: ["api.example.com"] } }, { ...base, egress: undefined, route }]) {
+      expect(piJob(options).returns).toEqual(["/h/.pi/agent/sessions"]);
+    }
   });
 });

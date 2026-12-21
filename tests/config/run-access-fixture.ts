@@ -25,6 +25,8 @@ export interface Levels {
   harnesses?: Record<string, Lists>;
   /** Replaces every stage's actions, for example with a native `script.run` step carrying its own `settings`. */
   actions?: unknown[];
+  /** Runners beyond the built-in `claude` and `codex`. */
+  runners?: Record<string, unknown>;
   agents?: Record<string, { settings?: Lists; extra?: Record<string, unknown>; harness?: string }>;
 }
 
@@ -39,6 +41,7 @@ function configuration(levels: Levels, directory: string): string {
     runners: {
       claude: { type: "claude-code", ...(levels.harnesses?.claude ? { settings: levels.harnesses.claude } : {}) },
       codex: { type: "codex", ...(levels.harnesses?.codex ? { settings: levels.harnesses.codex } : {}) },
+      ...levels.runners,
     },
     agents: Object.fromEntries(Object.entries(agents).map(([id, agent]) => [id, {
       runner: agent.harness ?? "claude",

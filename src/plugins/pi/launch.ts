@@ -22,6 +22,7 @@ import type { AgentContainer } from "../../isolation/agent-container";
 import { prepareAgentLaunch } from "../../execution/local";
 import type { AgentJob } from "../../execution/types";
 import type { CredentialRelayPolicy, EgressInput, RunNetwork, RunRelay } from "../../isolation/run-network";
+import { privatePiSessions } from "./agent-directory";
 import { agentLaunchCommand, type AgentFilesystemOptions } from "../../isolation/sandbox";
 
 /** The npm package pi is published as. */
@@ -251,7 +252,8 @@ export interface PiLaunchOptions {
 export function piJob(options: PiLaunchOptions): AgentJob {
   const file = piCommandEnvironmentFile(options.artifactsDirectory);
   const launch = { argv: [...options.argv], environment: options.environment };
-  const base = { filesystem: options.filesystem, directory: path.dirname(file) };
+  // Only the session records come back: never the login, settings or servers beside them.
+  const base = { filesystem: options.filesystem, directory: path.dirname(file), returns: [privatePiSessions(options.filesystem.home)] };
   const { route } = options;
   const egress = options.egress ?? (route ? { httpsHosts: [] } : undefined);
   if (!egress) return { ...base, launch: () => launch };

@@ -33,6 +33,10 @@ export interface RemoteWorldOptions {
   agents?: NonNullable<Parameters<typeof load>[0]>["agents"];
   /** Without it, the harnesses the worker says it has. */
   harnesses?: Record<string, string>;
+  /** Runners besides `claude` and `codex`, by name. */
+  runners?: Record<string, unknown>;
+  /** Harnesses the worker runs besides Claude Code and Codex, by harness type and executable. */
+  workerHarnesses?: Record<string, string>;
   agentEgress?: Record<string, unknown>;
   connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines">>;
   noWorkspace?: boolean;
@@ -60,6 +64,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   const config = await load({
     repositories: { repo: options.agentEgress ? { extra: { agentEgress: options.agentEgress } } : {} },
     ...(options.agents ? { agents: options.agents } : {}),
+    ...(options.runners ? { runners: options.runners } : {}),
     root: {
       artifacts: `${state}/artifacts`, database: `${state}/db.sqlite`, logs: `${state}/logs`, workspaces: `${state}/workspaces`,
       interruptGrace: "2s", image: { reference: "example.com/app:1" }, containerRuntime: { engine: "podman" }, ...options.root,
@@ -74,7 +79,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
     const repositories = await WorkerRepositories.open(work);
     const jobs = await WorkerJobs.open({
       root: path.join(work, "runs"), repositories, storage: await WorkerStorage.open(work), backend: localBackend, owner: identity.workerId, user: { uid: process.getuid!() || 1000, gid: process.getgid!() || 1000 },
-      leases: { hold: (lease, stop) => client.hold(lease, stop), open: (label, signal) => client.open(label, signal) }, harnesses: { "claude-code": "claude", codex: "codex" },
+      leases: { hold: (lease, stop) => client.hold(lease, stop), open: (label, signal) => client.open(label, signal) }, harnesses: { "claude-code": "claude", codex: "codex", ...options.workerHarnesses },
     });
     const started = connection.start(identity, { facts: { ...WORKER_FACTS, ...(options.harnesses ? { harnesses: options.harnesses } : {}), architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onStream: (stream) => void jobs.serve(stream) });
     const client: WorkerClient = started.client;

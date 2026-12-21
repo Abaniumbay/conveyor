@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { Harness } from "../../src/harness/types";
@@ -8,6 +9,9 @@ import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { runClaudeCode } from "../../src/plugins/claude-code/claude-code";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
 import { claudeSessionProblem } from "../../src/plugins/claude-code/sessions";
+import { piSessionProblem } from "../../src/plugins/pi/agent-directory";
+import { piHarness } from "../../src/plugins/pi/harness";
+import { runPi } from "../../src/plugins/pi/pi";
 import { runCodex } from "../../src/plugins/codex/codex";
 import { codexSessionProblem } from "../../src/plugins/codex/home";
 import { codexProfile } from "../../src/plugins/codex/profile";
@@ -15,6 +19,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 import { cliGit } from "../../src/workspace/git";
+import { assistant, installFakePi, installPassThroughBwrap, piEvents } from "../support/fake-pi";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
 import { until } from "../support/worker-world";
 
@@ -45,17 +50,23 @@ async function contents(directory: string): Promise<Record<string, string>> {
 }
 
 interface Options extends RemoteWorldOptions {
+  /** Gives the world a controlled pi (an agent `pi`), built by this function from the folder the test shares with it. */
+  pi?: (seen: string) => string;
   placement?: unknown;
   mcpServers?: Record<string, unknown>;
 }
 
 /** The item's `agent.run` with the real runners, whose executables run a shell script each test gives. */
-async function world({ placement = "remote", mcpServers, ...options }: Options = {}) {
+async function world({ placement = "remote", mcpServers, pi, ...options }: Options = {}) {
+  const piRoot = pi ? await mkdtemp(path.join(tmpdir(), "cv-pi-")) : undefined;
+  if (piRoot) cleanups.push(() => rm(piRoot, { recursive: true, force: true }));
+  const piCommand = piRoot ? path.join(piRoot, "bin", "pi") : undefined;
   const w = await remoteWorld(cleanups, {
-    harnesses: { "claude-code": "2.1.0", codex: "0.50.0" },
+    harnesses: { "claude-code": "2.1.0", codex: "0.50.0", ...(pi ? { pi: "1.5.2" } : {}) },
     ...options,
+    ...(piCommand ? { runners: { pi: { type: "pi", command: piCommand } }, workerHarnesses: { pi: piCommand } } : {}),
     agents: {
-      kaveh: {}, reviewer: { extra: { workspaceAccess: "read-only" } }, codex: { harness: "codex" },
+      kaveh: {}, reviewer: { extra: { workspaceAccess: "read-only" } }, codex: { harness: "codex" }, ...(pi ? { pi: { harness: "pi" } } : {}),
     },
     root: { placement, ...(mcpServers ? { mcpServers } : {}), ...options.root },
   });
@@ -73,6 +84,12 @@ async function world({ placement = "remote", mcpServers, ...options }: Options =
   const conveyor = dir("conveyor");
   await writeFile(conveyor, "#!/bin/sh\n");
   await chmod(conveyor, 0o755);
+  const piHome = dir("pi-home");
+  if (pi) {
+    await mkdir(piHome, { recursive: true });
+    await installFakePi(piRoot!, pi(w.seen));
+    await installPassThroughBwrap(bin);
+  }
   const instructions = dir("instructions.md");
   await writeFile(instructions, "Do it.");
   for (const agent of Object.values(w.config.agents)) agent.instructions = instructions;
@@ -91,6 +108,7 @@ async function world({ placement = "remote", mcpServers, ...options }: Options =
     "claude-code": { id: "claude-code", capabilities: { sessionResume: true }, profile: claudeCodeProfile, sessionProblem: ({ sessionId }) => claudeSessionProblem({ sessionId, env: { CLAUDE_CONFIG_DIR: claudeConfig } }), run: (input) => runClaudeCode({ ...input, env: { ...input.env, CLAUDE_CONFIG_DIR: claudeConfig } }) },
     codex: { id: "codex", capabilities: { sessionResume: true }, profile: codexProfile, sessionProblem: ({ sessionId }) => codexSessionProblem({ sessionId, env: { CODEX_HOME: codexHome } }), run: (input) => runCodex({ ...input, env: { ...input.env, CODEX_HOME: codexHome } }) },
   };
+  if (pi) harnesses.pi = { ...piHarness, sessionProblem: ({ sessionId }) => piSessionProblem({ sessionId, env: { PI_CODING_AGENT_DIR: piHome } }), run: ({ answeredQuestion: _answered, ...input }) => runPi({ ...input, env: { ...input.env, PI_CODING_AGENT_DIR: piHome } }) };
   const deps = {
     store, config: w.config, items: {}, git: cliGit, execution: w.execution, harnesses, issueId: "i1", sourceGuidance: "",
     workspaces: { create: async () => ({ path: w.workspace, branch: BRANCH, baseRevision: "0".repeat(40) }), restore: async () => undefined, ensureScratch: async (folder: string) => { await mkdir(`${folder}.tmp`, { recursive: true }); }, remove: async () => undefined },
@@ -119,7 +137,7 @@ async function world({ placement = "remote", mcpServers, ...options }: Options =
   const noted = (name: string) => until(() => existsSync(path.join(w.seen, name)));
   /** A step of a scenario that waits for `tell(name)`. */
   const wait = (name: string) => `while [ ! -e ${w.seen}/${name} ]; do sleep 0.02; done`;
-  return { ...w, dir, claudeConfig, codexHome, toolCalls, run, tool, starts, note, noted, wait, tell: (name: string) => writeFile(path.join(w.seen, name), ""), runsOf: () => store.listRunsForStage("i1", "implementation", "producer") };
+  return { ...w, dir, claudeConfig, codexHome, piHome, toolCalls, run, tool, starts, note, noted, wait, tell: (name: string) => writeFile(path.join(w.seen, name), ""), runsOf: () => store.listRunsForStage("i1", "implementation", "producer") };
 }
 
 /** A bare origin that has the base branch, known to the item's worktree. */
@@ -488,5 +506,177 @@ describe("a session that goes on elsewhere", () => {
     expect(await contents(stored(w, "kaveh"))).toEqual({ "s1.jsonl": '{"turn":1}\n' });
     expect((await w.run(goesOn(w, "kaveh"), { resumed: true })).status).toBe("pass");
     expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
+  });
+});
+
+describe("a pi session that goes on elsewhere", () => {
+  const FIRST = "2026-11-13T10-00-00-000Z_s1.jsonl";
+  const NONCE = "nonce-4f7a";
+  const ASKED = JSON.stringify({ version: 1, outcome: "failure", status: "needs-input", summary: "Asked", reason: "Which?", metrics: {}, artifacts: [] });
+  const DONE = result();
+
+  /** A pi that records what it was given in `seen`, writes or appends its session record and ends as the test says through files in `seen`. */
+  const controlledPi = (seen: string) => `
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+const seen = ${JSON.stringify(seen)};
+const args = process.argv.slice(2);
+const value = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
+const flagged = (name) => existsSync(seen + "/" + name);
+const prompt = await Bun.stdin.text();
+const session = value("--session");
+const sessions = value("--session-dir");
+writeFileSync(seen + "/arguments", args.join("\\n"));
+writeFileSync(seen + "/prompt", prompt);
+writeFileSync(seen + "/sessions", readdirSync(sessions).sort().map((name) => name + "\\n").join(""));
+const home = process.env.HOME;
+const leaks = [];
+for (const entry of readdirSync(home, { recursive: true, withFileTypes: true })) {
+  if (!entry.isFile()) continue;
+  const text = readFileSync(entry.parentPath + "/" + entry.name, "utf8");
+  for (const marker of ["private-other", "operator"]) if (text.includes(marker)) leaks.push(entry.name + ":" + marker);
+}
+writeFileSync(seen + "/leaks", leaks.join("\\n"));
+if (session) {
+  writeFileSync(seen + "/read", readFileSync(session, "utf8"));
+  appendFileSync(session, '{"turn":2}\\n');
+  if (flagged("mischief")) {
+    writeFileSync(sessions + "/2026-11-13T10-00-00-000Z_other.jsonl", "forged");
+    writeFileSync(sessions + "/2026-11-13T10-00-00-000Z_fresh.jsonl", "fresh");
+  }
+} else {
+  const name = flagged("name") ? readFileSync(seen + "/name", "utf8") : "s1";
+  appendFileSync(sessions + "/2026-11-13T10-00-00-000Z_" + name + ".jsonl", JSON.stringify({ turn: 1, nonce: ${JSON.stringify(NONCE)} }) + "\\n");
+  if (!flagged("finish")) {
+    writeFileSync(seen + "/asking", "");
+    while (!flagged("asked")) await Bun.sleep(20);
+  }
+}
+const answer = session || !flagged("finish") ? ${JSON.stringify(piEvents("s1", [assistant(ASKED)]))} : ${JSON.stringify(piEvents("s1", [assistant(DONE)]))};
+process.stdout.write((session ? ${JSON.stringify(piEvents("s1", [assistant(DONE)]))} : answer) + "\\n");
+`;
+
+  type World = Awaited<ReturnType<typeof world>>;
+  const piWorld = (options: Options = {}) => world({ pi: controlledPi, ...options });
+  const stored = (w: World) => path.join(w.piHome, "conveyor-sessions");
+  const runPiStep = (w: World, resumed = false) => w.run("", { agents: ["pi"], resumed });
+
+  /** The first run: it leaves a record and a commit, a question is opened and answered, and the step waits. */
+  async function asked(w: World, answer = "That one") {
+    const running = runPiStep(w);
+    await w.noted("asking");
+    const question = w.store.openQuestion({ issueId: "i1", runId: w.runsOf().at(-1)!.id, prompt: "Which?", reason: "need it", options: [] });
+    await w.tell("asked");
+    expect((await running).status).toBe("pending");
+    w.store.answerQuestion(question.id, "web", { answer });
+  }
+  const workers = (w: World) => w.onWorkers().map(({ machine }) => (machine?.kind === "worker" ? machine.name : "")).sort();
+  /** What the resumed pi was given: the record it read, its prompt, and where `--session` pointed. */
+  async function resumedWith(w: World) {
+    const arguments_ = (await w.note("arguments")).split("\n");
+    return { read: await w.note("read"), prompt: await w.note("prompt"), session: arguments_[arguments_.indexOf("--session") + 1]! };
+  }
+  const answered = async (w: World) => {
+    const found = await resumedWith(w);
+    expect(found.prompt).toContain("That one");
+    expect(found.prompt).toContain("Which?");
+    expect(found.prompt).toContain("Your question was answered");
+    expect(found.prompt).not.toContain("Do it.");
+    expect(found.session).toMatch(/\.pi\/agent\/sessions\/.*_s1\.jsonl$/);
+    return found;
+  };
+  const notFresh = (w: World) => {
+    expect(w.runsOf().flatMap(({ id }) => w.store.listRunEvents(id)).filter(({ type, payload }) => type === "session" && (payload as { resumed?: boolean }).resumed === false)).toEqual([]);
+    expect(w.store.listConversationMessages("i1").some(({ message }) => message.includes("cannot be resumed"))).toBe(false);
+  };
+  const line = (turn: number) => `{"turn":${turn}${turn === 1 ? `,"nonce":"${NONCE}"` : ""}}\n`;
+
+  test("a question asked on this host is answered on a worker that reads the record written before it, and what it adds comes back", async () => {
+    const w = await piWorld({ placement: "local" });
+    await asked(w);
+    expect(w.onWorkers()).toEqual([]);
+    w.config.settings.placement = "remote";
+    expect(await runPiStep(w, true)).toMatchObject({ status: "pass" });
+    expect(workers(w)).toEqual(["pi"]);
+    const found = await answered(w);
+    expect(found.read).toBe(line(1));
+    notFresh(w);
+    expect(await contents(stored(w))).toEqual({ [FIRST]: line(1) + line(2) });
+    expect(await piSessionProblem({ sessionId: "s1", env: { PI_CODING_AGENT_DIR: w.piHome } })).toBeNull();
+  });
+
+  test("a question asked on a worker is answered on this host, which holds the record the worker wrote", async () => {
+    const w = await piWorld();
+    await asked(w);
+    expect(workers(w)).toEqual(["pi"]);
+    expect(await contents(stored(w))).toEqual({ [FIRST]: line(1) });
+    expect(await piSessionProblem({ sessionId: "s1", env: { PI_CODING_AGENT_DIR: w.piHome } })).toBeNull();
+    w.config.settings.placement = "local";
+    expect(await runPiStep(w, true)).toMatchObject({ status: "pass" });
+    expect(workers(w)).toEqual(["pi"]);
+    expect((await answered(w)).read).toBe(line(1));
+    notFresh(w);
+    expect(await contents(stored(w))).toEqual({ [FIRST]: line(1) + line(2) });
+  });
+
+  test("a question asked on one worker is answered on another that never held anything of the first run", async () => {
+    const w = await piWorld({ connection: { machines: { pi: MACHINE, other: MACHINE } } });
+    await asked(w);
+    await w.replaceWorker();
+    expect(await runPiStep(w, true)).toMatchObject({ status: "pass" });
+    expect(workers(w)).toEqual(["other", "pi"]);
+    expect((await answered(w)).read).toBe(line(1));
+    notFresh(w);
+    expect(await contents(stored(w))).toEqual({ [FIRST]: line(1) + line(2) });
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("the worker gets the resumed session's record and nothing of another session or of the operator's own", async () => {
+    const w = await piWorld({ placement: "local" });
+    await asked(w);
+    await mkdir(path.join(w.piHome, "sessions"), { recursive: true });
+    await writeFile(path.join(stored(w), "2026-11-13T10-00-00-000Z_other.jsonl"), "private-other");
+    await writeFile(path.join(w.piHome, "sessions", FIRST), "operator");
+    await w.tell("mischief");
+    w.config.settings.placement = "remote";
+    expect(await runPiStep(w, true)).toMatchObject({ status: "pass" });
+    expect(workers(w)).toEqual(["pi"]);
+    expect(await w.note("sessions")).toBe(`${FIRST}\n`);
+    expect((await resumedWith(w)).read).toBe(line(1));
+    expect(await w.note("leaks")).toBe("");
+    // What the pi wrote there: its own record is replaced, another's is not, and a new one is kept.
+    expect(await contents(stored(w))).toEqual({
+      [FIRST]: line(1) + line(2), "2026-11-13T10-00-00-000Z_other.jsonl": "private-other", "2026-11-13T10-00-00-000Z_fresh.jsonl": "fresh",
+    });
+    expect(await readFile(path.join(w.piHome, "sessions", FIRST), "utf8")).toBe("operator");
+    expect(existsSync(path.join(w.piHome, "auth.json"))).toBe(false);
+    expect(existsSync(path.join(w.piHome, "models.json"))).toBe(false);
+  });
+
+  test("a record whose session id merely ends with the resumed one is not taken for it, even when it is newer", async () => {
+    const w = await piWorld({ placement: "local" });
+    await asked(w);
+    await writeFile(path.join(stored(w), "2027-01-01T00-00-00-000Z_x_s1.jsonl"), "other-session");
+    w.config.settings.placement = "remote";
+    expect(await runPiStep(w, true)).toMatchObject({ status: "pass" });
+    expect(await w.note("sessions")).toBe(`${FIRST}\n`);
+    expect((await resumedWith(w)).read).toBe(line(1));
+    expect(await readFile(path.join(stored(w), "2027-01-01T00-00-00-000Z_x_s1.jsonl"), "utf8")).toBe("other-session");
+  });
+
+  test("a run on a worker that starts a new session gets no record, and what it creates comes back beside the others", async () => {
+    const w = await piWorld({ placement: "remote" });
+    await mkdir(stored(w), { recursive: true });
+    await writeFile(path.join(stored(w), FIRST), "old-s1");
+    await writeFile(path.join(stored(w), "2026-11-13T10-00-00-000Z_other.jsonl"), "old-other");
+    await w.tell("finish");
+    await w.tell("name");
+    await writeFile(path.join(w.seen, "name"), "fresh");
+    expect(await runPiStep(w)).toMatchObject({ status: "pass" });
+    expect(workers(w)).toEqual(["pi"]);
+    expect(await w.note("sessions")).toBe("");
+    expect(await w.note("arguments")).not.toContain("--session\n");
+    expect(await contents(stored(w))).toEqual({
+      [FIRST]: "old-s1", "2026-11-13T10-00-00-000Z_other.jsonl": "old-other", "2026-11-13T10-00-00-000Z_fresh.jsonl": line(1),
+    });
   });
 });
