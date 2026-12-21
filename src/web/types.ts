@@ -572,6 +572,8 @@ export interface WorkerViewModel {
   since: string;
   architecture: string | null;
   jobs: readonly WorkerJobViewModel[];
+  /** Every active lease it holds, including those whose origin is gone: each takes a slot. */
+  leases: number;
   slots: number | null;
   /** The configuration lets it run the steps of at least one repository. */
   accepts: boolean;

@@ -889,7 +889,7 @@ describe("createWebHandler", () => {
   test("serves the worker's page address as the application, and its data to a signed-in session only", async () => {
     const { handler, calls } = setup();
     const anonymous = await handler(new Request("http://localhost/workers/pi", { redirect: "manual" }));
-    expect(anonymous.status).toBe(303);
+    expect(anonymous.status).toBe(302);
     expect(anonymous.headers.get("location")).toBe("/login?returnTo=%2Fworkers%2Fpi");
     const { cookie } = await login(handler);
     const shell = await (await handler(new Request("http://localhost/", { headers: { cookie } }))).text();

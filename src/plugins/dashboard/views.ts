@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 
 import type { DashboardSources, DashboardStore } from "../../app/dashboard-sources";
-import { workerSteps } from "../../app/worker-page";
+import { workerSteps, workerView } from "../../app/worker-page";
 import { githubOutageLine } from "../../app/github-outage";
 import { CI_INDICATOR_ID, indicatorView } from "../../app/indicators";
 import { runningMachines } from "../../app/running-machines";
@@ -22,7 +22,6 @@ import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
 import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
 import { workerWaitMissing } from "../../tasks/worker-wait";
-import { slotsOf } from "../../worker/selection";
 import { collectSystemStatus } from "./system-status";
 
 const DASHBOARD_PAGE_SIZE = 20;
@@ -100,17 +99,8 @@ export class DashboardViews {
   }
 
   #workers(): WorkerViewModel[] {
-    const workers = this.#store.workers();
-    const machines = this.#config.workers?.machines ?? {};
-    return workers.list().map(({ id, name, presence, presenceAt, drainedAt, facts }) => {
-      const machine = Object.hasOwn(machines, name) ? machines[name] : undefined;
-      return {
-        id, name, presence, since: presenceAt, architecture: facts?.architecture ?? null, slots: facts && slotsOf({ facts, machine }), accepts: (machine?.repositories.length ?? 0) > 0, drained: drainedAt !== null,
-        jobs: workers.activeLeases(id).flatMap(({ id: job, grantedAt, origin }) => (origin
-          ? [{ id: job, repository: origin.repositoryId, issueNumber: this.#store.getIssue(origin.itemId)?.sourceNumber ?? null, stageId: origin.stageId, stepId: origin.stepId, since: grantedAt }]
-          : [])),
-      };
-    });
+    const machines = this.#config.workers?.machines;
+    return this.#store.workers().list().map((worker) => workerView(this.#store, machines, worker));
   }
 
   /** Matches the event stream revision to displayed repository facts, excluding volatile report timestamps. */

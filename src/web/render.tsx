@@ -1683,7 +1683,7 @@ const workerHref = (name: string) => `/workers/${encodeURIComponent(name)}`;
 function workersLine(workers: NonNullable<DashboardViewModel["workers"]>): string {
   const connected = workers.filter(({ presence }) => presence !== "lost");
   const slots = connected.reduce((total, { slots }) => total + (slots ?? 0), 0);
-  const taken = connected.reduce((total, { jobs }) => total + jobs.length, 0);
+  const taken = connected.reduce((total, { leases }) => total + leases, 0);
   return `${connected.length} of ${workers.length} workers connected, ${taken} of ${slots} slots in use`;
 }
 

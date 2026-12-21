@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { buildFindingReport, parseSince } from "../app/finding-report";
-import { workerSteps } from "../app/worker-page";
+import { workerSteps, workerView } from "../app/worker-page";
 import { itemTransitions } from "../app/item-history";
 import type { ControlSources } from "../app/control-sources";
 import { CommandForbiddenError, CommandInputError, CommandUnavailableError, type CommandActor } from "../commands/bus";
@@ -337,15 +337,12 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
       const workerPage = /^GET \/v1\/workers\/([a-z0-9-]{1,63})$/.exec(route);
       if (workerPage) {
         const name = workerPage[1]!;
+        // The worker routes need only the store and the commands; a configured machine, when there is one, refines the slots.
         const worker = sources.store.workers().list().find((candidate) => candidate.name === name);
         if (!worker) throw new ControlError(`no worker is named ${name}`, 404);
         const before = url.searchParams.get("before");
         if (before !== null && !/^[A-Za-z0-9-]{1,100}$/.test(before)) throw new ControlError("invalid step cursor", 400);
-        const { publicKey: _key, revokedAt: _revoked, ...record } = worker;
-        return json({
-          worker: { ...record, jobs: sources.store.workers().activeLeases(worker.id).map(({ origin, grantedAt }) => ({ ...origin, since: grantedAt })) },
-          ...workerSteps(sources.store, worker.id, before ?? undefined),
-        });
+        return json({ worker: workerView(sources.store, sources.config?.workers?.machines, worker), ...workerSteps(sources.store, worker.id, before ?? undefined) });
       }
       if (route === "POST /v1/workers") {
         const { name, tokenHash, ttlMs } = await body(request);

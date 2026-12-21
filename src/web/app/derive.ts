@@ -159,6 +159,15 @@ export function runningWorkerJobs(model: DashboardModel, { repository, number }:
   return (model.system.workers ?? []).flatMap(({ jobs }) => jobs.filter((job) => job.repository === repository && job.issueNumber === number).map(({ id }) => id));
 }
 
+/** What the live model says of the worker whose page is shown: its identity and what it runs, so the page is read again when either changes. */
+export function workerStamp(selection: Pick<BoardSelection, "view" | "workerName">, model: DashboardModel): { id: string | null; stamp: string } {
+  if (selection.view !== "worker") return { id: null, stamp: "" };
+  const worker = (model.system.workers ?? []).find(({ name }) => name === selection.workerName);
+  return worker
+    ? { id: worker.id, stamp: [worker.id, worker.presence, worker.leases, ...worker.jobs.map(({ id }) => id)].join("|") }
+    : { id: null, stamp: "" };
+}
+
 /** The item the address opens, among the items the browser holds. */
 export function selectedItem(selection: BoardSelection, items: readonly DashboardItem[]): DashboardItem | null {
   const issue = selection.issue;

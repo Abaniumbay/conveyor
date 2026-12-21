@@ -905,7 +905,10 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       const methodError = requireMethod(request, "GET");
       if (methodError) return methodError;
       const currentSession = session(request);
-      if (!currentSession) return redirect(path === "/" && !url.search ? "/login" : `/login?returnTo=${encodeURIComponent(`${path}${url.search}`)}`);
+      if (!currentSession) {
+        const login = path === "/" && !url.search ? "/login" : `/login?returnTo=${encodeURIComponent(`${path}${url.search}`)}`;
+        return path.startsWith("/workers/") ? response(null, 302, "text/plain; charset=utf-8", { location: login }) : redirect(login);
+      }
       if (path === "/accounts" && currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
       try {
         const bundle = await dashboardAppBundle();

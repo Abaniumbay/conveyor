@@ -25,7 +25,9 @@ async function world(options: { endpoint?: boolean } = {}) {
   store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: root, configHash: "h" });
   store.upsertIssue({ id: ITEM, repositoryId: "repo", sourceNumber: 31, sourceUrl: "https://example.com/31", title: "Runs on workers", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-12-20T00:00:00Z" });
   const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url: "ws://127.0.0.1:1/worker", heartbeatMs: 2_000, leaseMs: 60_000, machines: {}, visibility: () => "private", version: BUILD.version });
-  const handler = createControlHandler({ store, commands: new CommandBus(store.events()) } as unknown as ControlSources, { home: root, supervised: false } as ControlInfo, { workers });
+  // The worker routes read only the store and the command bus.
+  const sources: Pick<ControlSources, "store" | "commands"> = { store, commands: new CommandBus(store.events()) };
+  const handler = createControlHandler(sources as ControlSources, { home: root, supervised: false } as ControlInfo, { workers });
   cleanups.push(async () => {
     await workers?.close();
     store.close();
@@ -44,15 +46,23 @@ async function world(options: { endpoint?: boolean } = {}) {
     if (outcome) store.stepExecutions().finish(id, outcome);
     return id;
   };
+  /** An agent run on a worker, recorded as its execution is. */
+  const agent = (worker: { id: string; name: string }, runId: string, startedAt: string, outcome: ExecutionOutcome) => {
+    store.createRun({ id: runId, issueId: ITEM, stageId: "implementation", attempt: 1, kind: "producer", status: "running", configHash: "h", startedAt });
+    const id = store.stepExecutions().start({ itemId: ITEM, stageId: "implementation", stepId: "implement", kind: "agent", runId, machine: { kind: "worker", workerId: worker.id, name: worker.name } });
+    store.sqlite().query("UPDATE step_executions SET started_at = ? WHERE id = ?").run(startedAt, id);
+    store.stepExecutions().finish(id, outcome);
+    return id;
+  };
   const get = async (target: string) => {
     const response = await handler(new Request(`http://x${target}`));
     return { status: response.status, text: await response.text() };
   };
-  return { store, join, step, get };
+  return { store, join, step, agent, get };
 }
 
 describe("GET /v1/workers/<name>", () => {
-  test("returns the worker and the steps it ran, newest first, without its key, and not the steps of an earlier worker of that name", async () => {
+  test("returns the worker and the steps it ran, newest first, with the fields of the dashboard's page, without its key, and not the steps of an earlier worker of that name", async () => {
     const w = await world();
     const early = w.join("pi");
     w.step(early, "2026-12-20T08:00:00Z");
@@ -61,13 +71,20 @@ describe("GET /v1/workers/<name>", () => {
     const arm = w.join("arm");
     const first = w.step(pi, "2026-12-20T10:00:00Z", "done");
     const second = w.step(pi, "2026-12-20T11:00:00Z", "failed");
+    const interrupted = w.step(pi, "2026-12-20T11:30:00Z", null);
+    w.store.stepExecutions().interruptUnfinished();
+    const agent = w.agent(pi, "run-1", "2026-12-20T11:45:00Z", "done");
     const third = w.step(pi, "2026-12-20T12:00:00Z", "lost");
     w.step(arm, "2026-12-20T13:00:00Z");
+    w.store.workers().grantLease(pi.id, "orphan");
     const { status, text } = await w.get("/v1/workers/pi");
     expect(status).toBe(200);
-    const body = JSON.parse(text) as { worker: Record<string, unknown>; steps: Array<{ id: string; outcome: string }>; nextBefore: string | null };
-    expect(body.worker).toMatchObject({ id: pi.id, name: "pi", presence: "lost" });
-    expect(body.steps.map(({ id, outcome }) => [id, outcome])).toEqual([[third, "lost"], [second, "failed"], [first, "done"]]);
+    const body = JSON.parse(text) as { worker: Record<string, unknown>; steps: Array<{ id: string; kind: string; outcome: string }>; nextBefore: string | null };
+    expect(Object.keys(body.worker).sort()).toEqual(["accepts", "architecture", "drained", "id", "jobs", "leases", "name", "presence", "since", "slots"]);
+    expect(body.worker).toMatchObject({ id: pi.id, name: "pi", presence: "lost", leases: 1, jobs: [], drained: false });
+    expect(body.steps.map(({ id, kind, outcome }) => [id, kind, outcome])).toEqual([
+      [third, "script", "lost"], [agent, "agent", "done"], [interrupted, "script", "interrupted"], [second, "script", "failed"], [first, "script", "done"],
+    ]);
     expect(body.nextBefore).toBeNull();
     expect(text).not.toContain("publicKey");
     expect(text).not.toContain("key-2");

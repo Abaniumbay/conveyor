@@ -3236,6 +3236,7 @@ describe("the machine of each run and step in an item's activity", () => {
       expect(status).toBe(200);
       expect(body).toMatchObject({ worker: { name: "pi" }, nextBefore: null });
       expect(body!.steps.map(({ id }) => id)).toEqual([executionId, second, first]);
+      expect(body!.steps.map(({ kind }) => kind)).toEqual(["agent", "script", "script"]);
       w.store.close();
     });
 
@@ -3249,7 +3250,10 @@ describe("the machine of each run and step in an item's activity", () => {
       const third = w.step("2026-12-20T12:00:00Z", on(current));
       expect(w.workerPage("pi")!.worker.id).toBe(current.id);
       expect(w.workerPage("pi")!.steps.map(({ id }) => id)).toEqual([third]);
-      expect((await w.workerRoute("pi")).body!.worker.id).toBe(current.id);
+      const route = (await w.workerRoute("pi")).body!;
+      expect(route.worker.id).toBe(current.id);
+      expect(route.steps.map(({ id }) => id)).toEqual([third]);
+      expect(route.steps.map(({ kind }) => kind)).toEqual(["script"]);
       w.store.workers().revoke(current.id);
       expect(w.workerPage("pi")).toBeNull();
       expect((await w.workerRoute("pi")).status).toBe(404);
@@ -3292,8 +3296,22 @@ describe("the machine of each run and step in an item's activity", () => {
       expect(new Set(seen)).toEqual(new Set(recorded));
       const starts = seen.map((id) => w.store.stepExecutions().get(id)!.startedAt);
       expect(starts).toEqual([...starts].sort().reverse());
-      const route = await w.workerRoute("pi", `?before=${cursors[0]}`);
-      expect(route.body!.steps.map(({ id }) => id)).toEqual(pages[1]!);
+      // The route pages the same way, by the cursors it returns itself.
+      const routed: string[][] = [];
+      const routeCursors: string[] = [];
+      let query = "";
+      for (let request = 0; ; request += 1) {
+        expect(request).toBeLessThan(10);
+        const route = await w.workerRoute("pi", query);
+        expect(route.status).toBe(200);
+        routed.push(route.body!.steps.map(({ id }) => String(id)));
+        if (route.body!.nextBefore === null) break;
+        expect(routeCursors).not.toContain(route.body!.nextBefore);
+        routeCursors.push(route.body!.nextBefore);
+        query = `?before=${route.body!.nextBefore}`;
+      }
+      expect(routed).toEqual(pages);
+      expect(routeCursors).toHaveLength(2);
       w.store.close();
     });
 
@@ -3371,11 +3389,13 @@ describe("the machine of each run and step in an item's activity", () => {
       w.store.workers().setPresence(old.id, "connected", facts(2));
       w.store.workers().revoke(old.id);
       w.store.workers().grantLease(pi.id, "job", { repositoryId: "repo", itemId: ITEM, stageId: "verify", stepId: "check" });
+      w.store.workers().grantLease(arm.id, "orphan");
       const model = dashboardViews(w.service).dashboard("csrf");
       expect(model.workers!.map(({ name }) => name)).toEqual(["arm", "pi"]);
       expect(model.workers!.find(({ name }) => name === "pi")!.slots).toBe(1);
       const html = renderDashboard(model);
-      expect(html).toContain("2 of 2 workers connected, 1 of 4 slots in use");
+      expect(model.workers!.find(({ name }) => name === "arm")).toMatchObject({ leases: 1, jobs: [] });
+      expect(html).toContain("2 of 2 workers connected, 2 of 4 slots in use");
       w.store.close();
     });
   });
