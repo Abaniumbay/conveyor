@@ -160,18 +160,27 @@ describe("a routed run's agent directory", () => {
     expect(await readFile(path.join(f.service, "models.json"), "utf8")).toBe(models);
   });
 
-  test("AC-7.3: a subscription's private login is a placeholder OAuth record pi accepts without refreshing, and models.json only repoints the provider", async () => {
-    const f = await fixture();
-    await writeFile(path.join(f.service, "auth.json"), JSON.stringify({ "openai-codex": { type: "oauth", access: "real-access", refresh: "real-refresh", expires: 1, accountId: "acct-1" }, openai: { type: "api_key", key: "sk-real" } }));
-    await writeFile(path.join(f.service, "models.json"), JSON.stringify({ providers: { "openai-codex": { apiKey: "models-secret", headers: { a: "b" } }, other: { baseUrl: "http://x" } } }));
-    await preparePiAgentDirectory({ home: f.home, serviceDirectory: f.service, settings: {}, mcp: {}, routed: true });
-    await writeRoutedPiLogin({ directory: f.privateDirectory, serviceDirectory: f.service, provider: "openai-codex", url: RELAY_URL, placeholder: "ph-1", login: { type: "oauth", accountId: "acct-1" } });
-    const auth = JSON.parse(await readFile(path.join(f.privateDirectory, "auth.json"), "utf8"));
-    expect(auth).toEqual({ "openai-codex": { type: "oauth", access: "ph-1", refresh: "conveyor-relay-no-refresh", expires: 4102444800000, accountId: "acct-1" } });
-    expect(auth["openai-codex"].expires).toBeGreaterThan(Date.now() + 365 * 24 * 3600_000);
-    expect(JSON.stringify(auth)).not.toMatch(/real-|sk-real/);
-    const models = await readFile(path.join(f.privateDirectory, "models.json"), "utf8");
-    expect(JSON.parse(models)).toEqual({ providers: { "openai-codex": { baseUrl: RELAY_URL } } });
+  test("AC-7.3: a subscription's private login is a placeholder OAuth record pi accepts without refreshing, with a fixed inert refresh value independent of the service login, and models.json only repoints the provider", async () => {
+    const written: Array<{ auth: Record<string, Record<string, unknown>>; models: string }> = [];
+    for (const [index, placeholder] of ["ph-1", "ph-2"].entries()) {
+      const f = await fixture();
+      const access = `real-access-${index}`;
+      const refresh = `real-refresh-${index}`;
+      await writeFile(path.join(f.service, "auth.json"), JSON.stringify({ "openai-codex": { type: "oauth", access, refresh, expires: 1, accountId: "acct-1" }, openai: { type: "api_key", key: "sk-real" } }));
+      await writeFile(path.join(f.service, "models.json"), JSON.stringify({ providers: { "openai-codex": { apiKey: "models-secret", headers: { a: "b" } }, other: { baseUrl: "http://x" } } }));
+      await preparePiAgentDirectory({ home: f.home, serviceDirectory: f.service, settings: {}, mcp: {}, routed: true });
+      await writeRoutedPiLogin({ directory: f.privateDirectory, serviceDirectory: f.service, provider: "openai-codex", url: RELAY_URL, placeholder, login: { type: "oauth", accountId: "acct-1" } });
+      const auth = JSON.parse(await readFile(path.join(f.privateDirectory, "auth.json"), "utf8"));
+      expect(auth).toEqual({ "openai-codex": { type: "oauth", access: placeholder, refresh: "conveyor-relay-no-refresh", expires: 4102444800000, accountId: "acct-1" } });
+      expect(auth["openai-codex"].expires).toBeGreaterThan(Date.now() + 365 * 24 * 3600_000);
+      // The inert refresh value is neither the placeholder nor any service token.
+      for (const other of [placeholder, access, refresh, "sk-real"]) expect(auth["openai-codex"].refresh).not.toBe(other);
+      expect(JSON.stringify(auth)).not.toMatch(/real-|sk-real/);
+      const models = await readFile(path.join(f.privateDirectory, "models.json"), "utf8");
+      expect(JSON.parse(models)).toEqual({ providers: { "openai-codex": { baseUrl: RELAY_URL } } });
+      written.push({ auth, models });
+    }
+    expect(written[0]!.auth["openai-codex"]!.refresh).toBe(written[1]!.auth["openai-codex"]!.refresh);
   });
 
   test("AC-1.2: a subscription's model definitions lose their own endpoint, so none can address the backend directly", async () => {

@@ -131,3 +131,140 @@ describe("startRunNetwork with a relay that cannot start", () => {
     expect((await readdir(run)).filter((name) => name.endsWith(".sock"))).toEqual([]);
   });
 });
+
+/** Sends `method path` with `headers` (a value may be an array: the header is sent twice). */
+function sendRaw(socketPath: string, method: string, requestPath: string, headers: Record<string, string | string[]>): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ socketPath, path: requestPath, method, headers }, (response) => {
+      let body = "";
+      response.on("data", (chunk) => (body += chunk));
+      response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+    });
+    request.on("error", reject);
+    request.end(method === "GET" ? undefined : "{}");
+  });
+}
+const bearer = (value: string): Record<string, string> => ({ authorization: `Bearer ${value}` });
+
+describe("credential relay method and path limit", () => {
+  const ALLOWED = [{ method: "POST", path: "/codex/responses" }];
+
+  test("AC-1.6: only the allowed method and exact path is forwarded; everything else is 403 before the credential is read; the placeholder is checked first", async () => {
+    const dir = await directory();
+    const server = await upstream();
+    let resolved = 0;
+    const started = await relay(dir, { upstream: `https://localhost:${server.port}/base`, ca: server.cert, allow: ALLOWED, credential: () => { resolved += 1; return "real-secret-1"; } });
+    for (const target of ["/codex/responses", "/codex/responses?stream=1"]) {
+      expect((await sendRaw(started.socketPath, "POST", target, bearer(PLACEHOLDER))).status).toBe(200);
+    }
+    expect(server.requests.map((request) => `${request.method} ${request.url}`)).toEqual(["POST /base/codex/responses", "POST /base/codex/responses?stream=1"]);
+    for (const request of server.requests) expect(request.headers.authorization).toBe("Bearer real-secret-1");
+    const forwarded = server.requests.length;
+    expect(resolved).toBe(2);
+    const refused: Array<[string, string]> = [
+      ["GET", "/codex/responses"], ["PUT", "/codex/responses"], ["DELETE", "/codex/responses"], ["PATCH", "/codex/responses"],
+      ["POST", "/codex/responses/extra"], ["POST", "/codex"], ["POST", "/me"], ["POST", "/wham/usage"],
+      ["POST", "/codex/%2e%2e/me"], ["POST", "/codex/responses/../me"],
+    ];
+    for (const [method, target] of refused) {
+      const answer = await sendRaw(started.socketPath, method, target, bearer(PLACEHOLDER));
+      expect({ target, method, status: answer.status, body: answer.body }).toEqual({ target, method, status: 403, body: "forbidden" });
+    }
+    expect(resolved).toBe(2);
+    expect(server.requests).toHaveLength(forwarded);
+    // The placeholder is checked first: a wrong one on a disallowed path is still 401.
+    expect((await sendRaw(started.socketPath, "GET", "/me", bearer("wrong"))).status).toBe(401);
+    expect((await sendRaw(started.socketPath, "GET", "/me", {})).status).toBe(401);
+    expect(resolved).toBe(2);
+  });
+
+  test("AC-1.6: a relay without a limit forwards any method and path as before", async () => {
+    const dir = await directory();
+    const server = await upstream();
+    const started = await relay(dir, { upstream: `https://localhost:${server.port}/v1`, ca: server.cert });
+    expect((await sendRaw(started.socketPath, "GET", "/anything", bearer(PLACEHOLDER))).status).toBe(200);
+    expect((await sendRaw(started.socketPath, "POST", "/anything/else", bearer(PLACEHOLDER))).status).toBe(200);
+    expect(server.requests.map((request) => `${request.method} ${request.url}`)).toEqual(["GET /v1/anything", "POST /v1/anything/else"]);
+  });
+});
+
+describe("credential relay host-set headers", () => {
+  const headers = (credential: string) => ({ "chatgpt-account-id": `acct-of-${credential}` });
+
+  test("AC-1.8: the host sets the header from the resolved credential, whatever the sandbox sends, and a rotated credential changes both together", async () => {
+    const dir = await directory();
+    const server = await upstream();
+    let current = "tok-1";
+    const started = await relay(dir, { upstream: `https://localhost:${server.port}/v1`, ca: server.cert, credential: () => current, headers });
+    const attempts: Array<Record<string, string | string[]>> = [
+      { "chatgpt-account-id": "attacker" }, { "ChatGPT-Account-Id": "attacker" }, { "chatgpt-account-id": ["attacker", "attacker-2"] }, { "chatgpt-account-id": "attacker", "ChatGPT-Account-Id": "attacker-3" }, {},
+    ];
+    for (const extra of attempts) {
+      expect((await sendRaw(started.socketPath, "POST", "/x", { ...bearer(PLACEHOLDER), "content-type": "application/json", ...extra })).status).toBe(200);
+    }
+    current = "tok-2";
+    expect((await sendRaw(started.socketPath, "POST", "/x", { ...bearer(PLACEHOLDER), "chatgpt-account-id": "attacker" })).status).toBe(200);
+    expect(server.requests).toHaveLength(6);
+    server.requests.forEach((request, index) => {
+      const token = index < 5 ? "tok-1" : "tok-2";
+      expect(request.headers["chatgpt-account-id"]).toBe(`acct-of-${token}`);
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      expect(JSON.stringify(request.headers)).not.toContain("attacker");
+    });
+    expect(server.requests[0]!.headers["content-type"]).toBe("application/json");
+  });
+
+  test("AC-1.8: without host headers the sandbox's headers are forwarded as before", async () => {
+    const dir = await directory();
+    const server = await upstream();
+    const started = await relay(dir, { upstream: `https://localhost:${server.port}/v1`, ca: server.cert });
+    await sendRaw(started.socketPath, "POST", "/x", { ...bearer(PLACEHOLDER), "content-type": "application/json", "chatgpt-account-id": "sandbox" });
+    expect(server.requests[0]!.headers).toMatchObject({ "content-type": "application/json", "chatgpt-account-id": "sandbox", authorization: "Bearer real-secret-1" });
+  });
+
+  test("a header function that throws fails the request closed without forwarding", async () => {
+    const dir = await directory();
+    const server = await upstream();
+    const started = await relay(dir, { upstream: `https://localhost:${server.port}/v1`, ca: server.cert, headers: () => { throw new Error("no account"); } });
+    expect((await sendRaw(started.socketPath, "POST", "/x", bearer(PLACEHOLDER))).status).toBe(502);
+    expect(server.requests).toEqual([]);
+  });
+});
+
+describe("a relay placeholder's shape", () => {
+  async function placeholderOf(policy: { placeholderPrefix?: string }): Promise<string> {
+    const dir = await directory();
+    const network = await startRunNetwork({ directory: path.join(dir, "n"), policy: { httpsHosts: [], controlPlaneHosts: [], relay: { upstream: "https://localhost:1/v1", credential: () => "x", ...policy } } });
+    cleanups.push(() => network.close());
+    return network.relay!.placeholder;
+  }
+
+  test("AC-7.4: a prefixed placeholder starts with its prefix then random base64url, differs per run, and decodes as pi's client does; unprefixed ones stay opaque", async () => {
+    const claims = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } })).toString("base64url");
+    const prefix = `${Buffer.from("{}").toString("base64url")}.${claims}.`;
+    const first = await placeholderOf({ placeholderPrefix: prefix });
+    const second = await placeholderOf({ placeholderPrefix: prefix });
+    for (const placeholder of [first, second]) {
+      expect(placeholder.startsWith(prefix)).toBe(true);
+      expect(placeholder.slice(prefix.length)).toMatch(/^[A-Za-z0-9_-]{43,}$/);
+      // pi's client: take the middle segment, base64url to base64, then atob.
+      const decoded = JSON.parse(atob(placeholder.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/")));
+      expect(decoded["https://api.openai.com/auth"].chatgpt_account_id).toBe("acct-1");
+    }
+    expect(first).not.toBe(second);
+    expect(await placeholderOf({})).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  test("AC-7.4: the relay accepts only the exact prefixed placeholder", async () => {
+    const dir = await directory();
+    const server = await upstream();
+    const prefix = "aGVhZA.Y2xhaW1z.";
+    const placeholder = `${prefix}${"r".repeat(43)}`;
+    const started = await relay(dir, { upstream: `https://localhost:${server.port}/v1`, ca: server.cert, placeholder });
+    for (const wrong of [prefix, placeholder.slice(0, -1), `${prefix}${"s".repeat(43)}`]) {
+      expect((await sendRaw(started.socketPath, "POST", "/x", bearer(wrong))).status).toBe(401);
+    }
+    expect((await sendRaw(started.socketPath, "POST", "/x", bearer(placeholder))).status).toBe(200);
+    expect(server.requests).toHaveLength(1);
+  });
+});

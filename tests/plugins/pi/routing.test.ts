@@ -95,6 +95,16 @@ describe("a relayed subscription's route", () => {
     expect(route.policy.placeholderPrefix!.endsWith(".")).toBe(true);
   });
 
+  test("AC-1.6/AC-1.8: the subscription's relay allows only the model request and binds the account header to the login on the host", async () => {
+    const route = await planned({ provider: "openai-codex" });
+    if (!route.routed) throw new Error("expected a routed login");
+    expect(route.policy.allow).toEqual([{ method: "POST", path: "/codex/responses" }]);
+    // The token's own claim wins; a token without one gets the stored account id.
+    const claimed = `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } })).toString("base64url")}.s`;
+    expect(route.policy.headers!(claimed)).toEqual({ "chatgpt-account-id": "acct-1" });
+    expect(route.policy.headers!("opaque-token")).toEqual({ "chatgpt-account-id": "acct-1" });
+  });
+
   test("AC-1.2: the refresh host is not a default control-plane host of a relayed subscription; explicit hosts and unrouted runs keep it", async () => {
     const route = await planned({ provider: "openai-codex" });
     const defaults = ["chatgpt.com", "auth.openai.com"];

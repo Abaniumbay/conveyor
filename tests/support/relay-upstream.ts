@@ -54,6 +54,8 @@ export interface TokenAnswer {
   body: string;
   /** Delay before answering. */
   delayMs?: number;
+  /** Held until this promise settles, for a test that releases the answer on an observed event instead of a timer. */
+  gate?: Promise<unknown>;
 }
 
 export async function startRelayUpstream(
@@ -80,10 +82,10 @@ export async function startRelayUpstream(
       if (route === "/v1/slow") return;
       if (route === "/oauth/token" && tokenEndpoint) {
         const answer = tokenEndpoint(requests[requests.length - 1]!.body);
-        setTimeout(() => {
+        void Promise.resolve(answer.gate).then(() => setTimeout(() => {
           response.writeHead(answer.status, { "Content-Type": "application/json" });
           response.end(answer.body);
-        }, answer.delayMs ?? 0);
+        }, answer.delayMs ?? 0));
         return;
       }
       if (route === "/v1/error") {

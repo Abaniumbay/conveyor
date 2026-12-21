@@ -7,7 +7,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { holdsOnlyLogin, piCredentialSource, readOauthLogin, SUBSCRIPTION_PROVIDER } from "./credential-source";
+import { claimOf, holdsOnlyLogin, piCredentialSource, readOauthLogin, SUBSCRIPTION_PROVIDER } from "./credential-source";
 import type { CredentialRelayPolicy, EgressInput } from "../../isolation/run-network";
 
 /** How the relay serves one provider. */
@@ -27,6 +27,11 @@ interface RelayProvider {
 /** The provider whose subscription (OAuth) login is relayed: pi's built-in `openai-codex`, served from the ChatGPT backend. */
 const SUBSCRIPTION_UPSTREAM = "https://chatgpt.com/backend-api";
 const SUBSCRIPTION_REFRESH_HOST = "auth.openai.com";
+/** The only request pi's model client makes to the subscription backend; the relay refuses every other. */
+const SUBSCRIPTION_ALLOW = [{ method: "POST", path: "/codex/responses" }] as const;
+const ACCOUNT_HEADER = "chatgpt-account-id";
+/** The account id a placeholder carries for a login that has none: not a secret and not an account. */
+const NO_ACCOUNT = "conveyor";
 
 const RELAY_PROVIDERS: Readonly<Record<string, RelayProvider>> = {
   openai: { upstream: "https://api.openai.com/v1", credentialHeader: "authorization", keyVariable: "OPENAI_API_KEY", variables: ["OPENAI_API_KEY"], authHeader: false },
@@ -45,6 +50,8 @@ export interface PiRoutingSeams {
   ca?: string | Buffer;
   /** Where the host refreshes a subscription token. */
   refreshUrl?: string;
+  /** Called each time the relay resolves a subscription credential for a request, before anything else happens. */
+  onCredential?: () => void;
 }
 
 export type PiRoute =
@@ -202,7 +209,7 @@ export async function planPiRoute(options: {
  */
 function subscriptionPlaceholderPrefix(accountId: string | undefined): string {
   const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  return `${part({ alg: "none", typ: "JWT" })}.${part({ "https://api.openai.com/auth": { chatgpt_account_id: accountId ?? "conveyor" } })}.`;
+  return `${part({ alg: "none", typ: "JWT" })}.${part({ "https://api.openai.com/auth": { chatgpt_account_id: accountId ?? NO_ACCOUNT } })}.`;
 }
 
 /** The route of a run with a well-formed `openai-codex` OAuth login; the host refreshes it, the run never holds it. */
@@ -221,7 +228,13 @@ async function planSubscriptionRoute(serviceDirectory: string, seams: PiRoutingS
     withheldVariables: RELAY_PROVIDERS.openai!.variables,
     policy: {
       upstream: seams?.upstreams?.[SUBSCRIPTION_PROVIDER] ?? SUBSCRIPTION_UPSTREAM,
-      credential: source,
+      credential: () => {
+        seams?.onCredential?.();
+        return source();
+      },
+      // The backend's account is the login's, whatever the run sends: the token's claim, else the stored id.
+      headers: (credential) => ({ [ACCOUNT_HEADER]: claimOf(credential) ?? login.accountId ?? NO_ACCOUNT }),
+      allow: SUBSCRIPTION_ALLOW,
       credentialHeader: "authorization",
       placeholderPrefix: subscriptionPlaceholderPrefix(login.accountId),
       ...(seams?.ca ? { ca: seams.ca } : {}),

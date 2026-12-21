@@ -28,7 +28,7 @@ async function service(auth: unknown): Promise<{ directory: string; file: string
   return { directory, file };
 }
 
-async function endpoint(answer: (body: string, count: number) => { status: number; body: string; delayMs?: number }) {
+async function endpoint(answer: (body: string, count: number) => { status: number; body: string; delayMs?: number; gate?: Promise<unknown> }) {
   let count = 0;
   const server = await startRelayUpstream(await throwawayCertificate(), (body) => answer(body, ++count));
   servers.push(server);
@@ -96,9 +96,14 @@ describe("planPiRoute for the openai-codex subscription", () => {
 
   test("AC-4.2: distinct routes over one file share a single refresh, for many simultaneous requests", async () => {
     const { directory } = await service({ "openai-codex": login(Date.now() - HOUR) });
-    const answers = await endpoint((_, count) => (count === 1 ? { status: 200, body: issued(), delayMs: 200 } : { status: 400, body: '{"error":"invalid_grant"}' }));
+    // The one answer is held until all six calls have started: none can have seen a refreshed record.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const answers = await endpoint((_, count) => (count === 1 ? { status: 200, body: issued(), gate } : { status: 400, body: '{"error":"invalid_grant"}' }));
     const routes = [await route(directory, answers.seams), await route(directory, answers.seams)];
-    const results = await Promise.all(routes.flatMap(({ policy }) => [policy.credential(), policy.credential(), policy.credential()]));
+    const calls = routes.flatMap(({ policy }) => [policy.credential(), policy.credential(), policy.credential()]);
+    release();
+    const results = await Promise.all(calls);
     expect(results).toEqual(Array(6).fill("new-access"));
     expect(answers.tokens()).toHaveLength(1);
   });

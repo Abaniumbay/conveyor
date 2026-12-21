@@ -74,7 +74,7 @@ export function oauthLogin(auth: Json | undefined, provider: string): Json | und
 }
 
 /** The account claim pi itself reads from an access token. */
-function claimOf(access: string): string | undefined {
+export function claimOf(access: string): string | undefined {
   try {
     const payload = JSON.parse(Buffer.from(access.split(".")[1] ?? "", "base64url").toString("utf8")) as Json;
     return text((payload["https://api.openai.com/auth"] as Json | undefined)?.chatgpt_account_id);
