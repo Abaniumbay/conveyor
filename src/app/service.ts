@@ -961,7 +961,7 @@ export class ConveyorService {
       drain: () => this.#admission.current,
       githubOutage: () => this.githubOutage(),
       retryWaiting: (issueId) => this.#infrastructureFailures.get(issueId)?.waiting ?? null,
-      liveStatusReader: (issues, lookups) => this.#scheduler.liveStatusReader(issues, lookups),
+      liveStatusReader: (issues, lookups, options) => this.#scheduler.liveStatusReader(issues, lookups, options),
       itemNow: (issueId) => this.itemNow(issueId),
       latestStopReason: (issueId) => latestStopReason(this.store, issueId),
       isRollupSatisfied: (issueId) => this.#rollups.satisfied(issueId),

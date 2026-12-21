@@ -190,6 +190,15 @@ describe("the machine and the wait for a worker in live patches", () => {
   const id = "github:owner/repo#41";
   const build = (overrides: Partial<IssueCardViewModel>, machine?: string) =>
     normalizeDashboard(board({ backlog: [card(41, overrides)], activeWork: { runnerCount: 1, runnerCapacity: 2, runs: [{ ...run, ...(machine ? { machine } : {}) }] } }));
+  // A field that ended arrives as null in a patch, and the card reads null as no machine.
+  const settled = (model: ReturnType<typeof build>) => JSON.parse(JSON.stringify(model, (key, value) => (key === "machine" && value === null ? undefined : value)));
+  /** Applies every patch from `previous` to `next` onto a copy of `previous`; returns the copy and the patches. */
+  const replay = (previous: ReturnType<typeof build>, next: ReturnType<typeof build>) => {
+    const live = structuredClone(previous);
+    const changes = diffDashboard(previous, next);
+    for (const change of changes) applyDashboardPatch(live, change);
+    return { live, changes };
+  };
 
   test("AC-1.6 the machine appears, and disappears, as one field", () => {
     const first = build({});
@@ -197,28 +206,27 @@ describe("the machine and the wait for a worker in live patches", () => {
     const third = build({});
     expect(second.items[id]?.machine).toBe("pi");
     expect(second.system.activeWork.runs[0]?.machine).toBe("pi");
-    const appears = diffDashboard(first, second);
-    expect(appears.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: "pi" } });
-    const ends = diffDashboard(second, third);
-    expect(ends.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: null } });
-    const applied = structuredClone(first);
-    for (const change of appears) applyDashboardPatch(applied, change);
-    expect(applied.items[id]).toEqual(second.items[id]!);
-    expect(applied.system.activeWork.runs[0]?.machine).toBe("pi");
+    const appears = replay(first, second);
+    expect(appears.changes.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: "pi" } });
+    expect(settled(appears.live)).toEqual(settled(second));
+    const ends = replay(second, third);
+    expect(ends.changes.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: null } });
+    expect(ends.changes.find((change) => change.entity === "system")?.data).toMatchObject({ activeWork: { runs: [{ id: "run" }] } });
+    expect(settled(ends.live)).toEqual(settled(third));
+    expect(ends.live.items[id]?.machine ?? null).toBeNull();
+    expect(ends.live.system.activeWork.runs[0]?.machine ?? null).toBeNull();
   });
 
   test("AC-7.4 a wait appears, changes its missing part and ends", () => {
     const wait = (missing: string) => ({ kind: "waiting" as const, reason: `Waiting for a worker: ${missing}`, missing, since: "2026-12-20T02:00:00Z", nextCheckAt: null, deadline: null });
     const steps = [build({}), build({ waiting: wait("no worker is connected") }), build({ waiting: wait("every worker that fits is busy") }), build({})];
-    const live = structuredClone(steps[0]!);
-    const patches = [];
+    const changed = [];
     for (let index = 1; index < steps.length; index += 1) {
-      const changes = diffDashboard(steps[index - 1]!, steps[index]!).filter((change) => change.entity === "item");
-      patches.push(...changes);
-      for (const change of changes) applyDashboardPatch(live, change);
-      expect(live.items[id]).toEqual(steps[index]!.items[id]!);
+      const { live, changes } = replay(steps[index - 1]!, steps[index]!);
+      expect(live).toEqual(steps[index]!);
+      expect(changes.map((change) => change.entity)).toEqual(["item"]);
+      changed.push(changes[0]?.data);
     }
-    expect(patches.map((patch) => Object.keys(patch.data ?? {}))).toEqual([["waiting"], ["waiting"], ["waiting"]]);
-    expect(patches[2]?.data).toEqual({ waiting: null });
+    expect(changed).toEqual([{ waiting: steps[1]!.items[id]!.waiting }, { waiting: steps[2]!.items[id]!.waiting }, { waiting: null }]);
   });
 });

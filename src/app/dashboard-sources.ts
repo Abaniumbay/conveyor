@@ -65,7 +65,7 @@ export interface DashboardSources {
    * Reads items' live waiting or queued status. The scheduler's view of `issues` is built once, on
    * the first read, so a caller asking about many items pays for it once.
    */
-  liveStatusReader(issues: readonly StoredIssue[], lookups: SchedulerLookups): (issue: StoredIssue) => LiveIssueStatus | null;
+  liveStatusReader(issues: readonly StoredIssue[], lookups: SchedulerLookups, options?: { workerWait?: boolean }): (issue: StoredIssue) => LiveIssueStatus | null;
   /** Where an item is now: its stage, state, why and since when; null for an unknown item. */
   itemNow(issueId: string): IssueJourneyViewModel["now"] | null;
   /** The recorded reason of the item's latest stop, which survives after its warning is cleared. */

@@ -121,8 +121,8 @@ export interface IssueCardViewModel {
   duration: string | null;
   stateChangedAt: string | null;
   waiting: IssueWaitingViewModel | null;
-  /** Where its running step runs: the worker's name or "coordinator"; only with workers configured. */
-  machine?: string;
+  /** Where its running step runs: the worker's name or "coordinator"; only with workers configured; null once it ended in a live patch. */
+  machine?: string | null;
   blocked: boolean;
   inconsistent: boolean;
   closable: boolean;
@@ -165,8 +165,8 @@ export interface ActiveRunViewModel {
   stageId: string;
   kind: string;
   startedAt: string;
-  /** The worker's name or "coordinator"; only with workers configured. */
-  machine?: string;
+  /** The worker's name or "coordinator"; only with workers configured; null once it ended in a live patch. */
+  machine?: string | null;
 }
 
 export interface IssueRunEventViewModel {

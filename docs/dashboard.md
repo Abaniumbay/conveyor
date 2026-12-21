@@ -39,7 +39,7 @@ Agents granted the todo tools (normally the implementer) keep a working todo lis
 
 ![The Board after a long stage scroll, retaining its navigation and stage headings](screenshots/board-scrolled.png)
 
-The runners control in the header opens **Active work**. Each running item shows its repository as a chip, the repository's colour dot beside the written repository id, so items with the same number in different repositories are told apart. The same list appears in the System popover on a phone.
+The runners control in the header opens **Active work**. Each running item shows its repository as a chip, the repository's colour dot beside the written repository id, so items with the same number in different repositories are told apart. With a `workers` endpoint configured, each entry also says on which machine its step runs, the worker's name or the coordinator, and so does the board card of a running item ("Runs on …"); a step with no active lease runs on the coordinator. Without a `workers` endpoint no machine is named. A card whose step waits for a worker shows since when it waits and what is missing (for example "every worker that fits is busy"); the item's own page shows the same line. The same list appears in the System popover on a phone.
 
 ![The Active work list, each running item with its repository chip](screenshots/board-active-work.png)
 

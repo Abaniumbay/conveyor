@@ -160,7 +160,10 @@ export class DashboardViews {
     const activeRuns = this.#store.listActiveIssueRuns();
     const activeIssueIds = new Set(activeRuns.map((run) => run.issueId));
     // Only with workers configured is a running step said to run somewhere.
-    const machines = this.#config.workers ? runningMachines(activeRuns, this.#store.workers()) : null;
+    const machines = this.#config.workers ? runningMachines(activeRuns, this.#store.workers(), (issueId, stageId) => {
+      const cursor = this.#store.executions().getCursor(issueId);
+      return cursor?.stage === stageId ? cursor.taskInstanceId : null;
+    }) : null;
     const issueMachines = new Map(activeRuns.flatMap((run) => (machines?.has(run.id) ? [[run.issueId, machines.get(run.id)!] as const] : [])));
     const byId = new Map(issues.map((issue) => [issue.id, issue]));
     const listedById = new Map(listedIssues.map((issue) => [issue.id, issue]));
@@ -253,7 +256,7 @@ export class DashboardViews {
       dependencies: dependenciesFor,
       children: childrenFor,
       issue: (issueId) => listedById.get(issueId) ?? null,
-    });
+    }, { workerWait: this.#config.workers !== undefined });
     const card = (
       issue: StoredIssue,
       options: { reason?: string | null; state?: string } = {},
@@ -1029,7 +1032,7 @@ export class DashboardViews {
       dependencies: dependenciesFor,
       children: childrenFor,
       issue: relatedIssue,
-    });
+    }, { workerWait: this.#config.workers !== undefined });
     const state = stageStateFor(issue.id);
     const cost = this.#store.costSummary({ issueId: issue.id });
     const children = childrenFor(issue.id).flatMap(({ issueId: childId }) => {

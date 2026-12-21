@@ -445,7 +445,7 @@ function WaitingLine({ issue, className }: { issue: IssueCardViewModel; classNam
   const waiting = issue.waiting;
   if (!waiting) return null;
   return (
-    <p class={className}>
+    <p class={waiting.missing === undefined ? className : `${className} worker-wait`}>
       <span>{waiting.reason}</span> · for <RelativeTime value={waiting.since} />
       {waiting.nextCheckAt && <> · next check <LocalClock value={waiting.nextCheckAt} /></>}
       {waiting.deadline && <> · gives up <LocalClock value={waiting.deadline} /></>}

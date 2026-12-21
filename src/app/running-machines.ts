@@ -5,14 +5,20 @@ import type { Workers } from "../db/workers";
 export const COORDINATOR_MACHINE = "coordinator";
 
 /**
- * The machine each running entry runs on, by run id: the worker whose active lease names its item and
- * stage, else the coordinator. Read only from the live leases and the running runs, never from history.
+ * The machine each running entry runs on, by run id: the worker whose active lease names its item, stage and
+ * current step, else the coordinator. `stepOf` gives the step an item is on now; when it is unknown, any lease of
+ * the item's stage counts. The worker is read even when it was revoked, as its lease holds until it runs out.
+ * Read only from the live leases and the running runs, never from history.
  */
-export function runningMachines(runs: readonly ActiveIssueRun[], workers: Pick<Workers, "list" | "activeLeases">): Map<string, string> {
-  const names = new Map(workers.list().map((worker) => [worker.id, worker.name]));
+export function runningMachines(
+  runs: readonly ActiveIssueRun[],
+  workers: Pick<Workers, "get" | "activeLeases">,
+  stepOf: (issueId: string, stageId: string) => string | null = () => null,
+): Map<string, string> {
   const leases = workers.activeLeases();
   return new Map(runs.map((run) => {
-    const lease = leases.find(({ origin }) => origin?.itemId === run.issueId && origin.stageId === run.stageId);
-    return [run.id, (lease && names.get(lease.workerId)) ?? COORDINATOR_MACHINE];
+    const step = stepOf(run.issueId, run.stageId);
+    const lease = leases.find(({ origin }) => origin?.itemId === run.issueId && origin.stageId === run.stageId && (step === null || origin.stepId === step));
+    return [run.id, (lease && workers.get(lease.workerId)?.name) ?? COORDINATOR_MACHINE];
   }));
 }

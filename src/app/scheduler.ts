@@ -337,9 +337,9 @@ export class Scheduler {
    * Reads the live status of many items. The scheduler's view of every item costs a pass over all of
    * them, so it is built once, on the first item that needs it.
    */
-  liveStatusReader(issues?: readonly StoredIssue[], lookups?: SchedulerLookups): (issue: StoredIssue) => LiveIssueStatus | null {
+  liveStatusReader(issues?: readonly StoredIssue[], lookups?: SchedulerLookups, options: { workerWait?: boolean } = {}): (issue: StoredIssue) => LiveIssueStatus | null {
     const queue = this.#queue(issues, lookups);
-    return (issue) => this.status(issue, queue);
+    return (issue) => this.status(issue, queue, options);
   }
 
   /** The live scheduler status for an item, when it is waiting or queued rather than running. */
@@ -374,7 +374,7 @@ export class Scheduler {
   }
 
   /** The current presentation status, derived from durable gate state and live scheduler facts. */
-  status(issue: StoredIssue, queue = this.#queue()): LiveIssueStatus | null {
+  status(issue: StoredIssue, queue = this.#queue(), options: { workerWait?: boolean } = {}): LiveIssueStatus | null {
     const { store } = this.#deps;
     if (store.listActiveIssueRuns().some((run) => run.issueId === issue.id)) return null;
     const inFlightReason = this.#inFlightWaitingReason(issue);
@@ -391,8 +391,8 @@ export class Scheduler {
     const pending = cursor?.state === "pending" ? store.executions().pendingMessage(issue.id) : null;
     const wakeAt = cursor?.state === "pending" ? cursor.wakeAt : null;
     const wakeInFuture = wakeAt !== null && Date.parse(wakeAt) > Date.now();
-    // A wait for a worker is shown while its next look is due too: only a run ends it.
-    const waitsForWorker = pending !== null && workerWaitMissing(pending) !== null;
+    // The dashboard shows a wait for a worker while its next look is due too: only a run ends it.
+    const waitsForWorker = options.workerWait === true && pending !== null && workerWaitMissing(pending) !== null;
     if (cursor?.state === "pending" && (wakeInFuture || waitsForWorker)) {
       return {
         kind: "waiting",
