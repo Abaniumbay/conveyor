@@ -19,6 +19,7 @@ import type { IssueJourneyViewModel } from "../web/types";
 import type { LiveIssueStatus, SchedulerLookups } from "./dashboard-sources";
 import { CI_INDICATOR_ID, type StoredIndicator } from "./indicators";
 import { latestStopReason } from "./item-history";
+import { workerWaitMissing } from "../tasks/worker-wait";
 import { DEPENDENCIES_TASK, dependencyResolved } from "../core/dependency-rule";
 import { inheritedDependencies, type InheritanceReads } from "../core/inherited-dependencies";
 
@@ -336,19 +337,19 @@ export class Scheduler {
    * Reads the live status of many items. The scheduler's view of every item costs a pass over all of
    * them, so it is built once, on the first item that needs it.
    */
-  liveStatusReader(issues?: readonly StoredIssue[], lookups?: SchedulerLookups): (issue: StoredIssue) => LiveIssueStatus | null {
+  liveStatusReader(issues?: readonly StoredIssue[], lookups?: SchedulerLookups, options: { workerWait?: boolean } = {}): (issue: StoredIssue) => LiveIssueStatus | null {
     const queue = this.#queue(issues, lookups);
-    return (issue) => this.status(issue, queue);
+    return (issue) => this.status(issue, queue, options);
   }
 
   /** The live scheduler status for an item, when it is waiting or queued rather than running. */
-  liveIssueStatus(issueId: string): LiveIssueStatus | null {
+  liveIssueStatus(issueId: string, options: { workerWait?: boolean } = {}): LiveIssueStatus | null {
     const issue = this.#deps.store.getIssue(issueId);
-    return issue ? this.status(issue) : null;
+    return issue ? this.status(issue, undefined, options) : null;
   }
 
   /** Where an item is now: its stage, state, why and since when. The CLI and the dashboard's journey show it. */
-  itemNow(issueId: string): IssueJourneyViewModel["now"] | null {
+  itemNow(issueId: string, options: { workerWait?: boolean } = {}): IssueJourneyViewModel["now"] | null {
     const { store } = this.#deps;
     const issue = store.getIssue(issueId);
     if (!issue) return null;
@@ -357,7 +358,7 @@ export class Scheduler {
     const pending = cursor?.state === "pending";
     const activeRun = store.listActiveIssueRuns().find((run) => run.issueId === issueId);
     const stopped = STOPPED_ISSUE_STATES.has(issue.projectedState ?? "");
-    const liveStatus = this.liveIssueStatus(issueId);
+    const liveStatus = this.liveIssueStatus(issueId, options);
     const nowState = liveStatus?.kind ?? (pending ? "waiting" : activeRun ? "running" : stopped ? "stopped" : issue.projectedState ?? issue.sourceState);
     const nowReason = liveStatus?.reason ?? (pending
       ? store.executions().pendingMessage(issueId) ?? issue.warning
@@ -373,7 +374,7 @@ export class Scheduler {
   }
 
   /** The current presentation status, derived from durable gate state and live scheduler facts. */
-  status(issue: StoredIssue, queue = this.#queue()): LiveIssueStatus | null {
+  status(issue: StoredIssue, queue = this.#queue(), options: { workerWait?: boolean } = {}): LiveIssueStatus | null {
     const { store } = this.#deps;
     if (store.listActiveIssueRuns().some((run) => run.issueId === issue.id)) return null;
     const inFlightReason = this.#inFlightWaitingReason(issue);
@@ -390,7 +391,9 @@ export class Scheduler {
     const pending = cursor?.state === "pending" ? store.executions().pendingMessage(issue.id) : null;
     const wakeAt = cursor?.state === "pending" ? cursor.wakeAt : null;
     const wakeInFuture = wakeAt !== null && Date.parse(wakeAt) > Date.now();
-    if (cursor?.state === "pending" && wakeInFuture) {
+    // The dashboard shows a wait for a worker while its next look is due too: only a run ends it.
+    const waitsForWorker = options.workerWait === true && pending !== null && workerWaitMissing(pending) !== null;
+    if (cursor?.state === "pending" && (wakeInFuture || waitsForWorker)) {
       return {
         kind: "waiting",
         reason: (cursor.taskInstanceId ? this.#ciWaitingReason(issue, cursor.taskInstanceId, pending) : null) ?? pending ?? issue.warning ?? "Waiting for the next check",

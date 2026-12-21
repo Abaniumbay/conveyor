@@ -20,6 +20,7 @@ const DEMO_USERNAME = "demo";
 const DEMO_PASSWORD = "demo-password-12chars";
 const DEMO_TIMEOUT = 30_000;
 const DEMO_TIME = "2026-09-15T12:00:00.000Z";
+const DEMO_WORKER = "pi";
 const DEMO_FINISHED_TIME = "2026-09-15T12:01:32.000Z";
 const DEMO_CRITERIA_BODY = [
   "Deterministic demo item used only to regenerate documentation screenshots.",
@@ -164,6 +165,7 @@ async function runCli(
 async function configureDemo(
   home: string,
   listen: string,
+  workersListen: string,
 ): Promise<Record<string, string>> {
   const binDirectory = path.join(home, "bin");
   // This is displayed on the repository detail page, so it must not contain the
@@ -240,6 +242,9 @@ async function configureDemo(
     "listen: 127.0.0.1:7788",
     `listen: ${listen}\n  steering:\n    agent: omid\n    workspace: ${workspace}`,
   );
+  // With workers configured the Board and Active work name the machine of a running step and
+  // show a wait for a worker. Nothing dials this listener: the worker and its lease are seeded.
+  config = `${config.trimEnd()}\nworkers:\n  listen: ${workersListen}\n  url: wss://workers.invalid/worker\n`;
   await writeFile(configPath, config);
   await mkdir(repositoriesDirectory, { recursive: true });
   await Promise.all(repositories.map((repository) =>
@@ -295,6 +300,7 @@ function usage(amount: number) {
 }
 
 // Startup recovery interrupts running runs, so the active run is added once the server is up.
+// So are the worker that runs it and a step that waits for a worker (demo#3).
 async function seedActiveRun(home: string): Promise<void> {
   const store = await ConveyorStore.open(path.join(home, "state", "conveyor.sqlite"));
   try {
@@ -308,6 +314,27 @@ async function seedActiveRun(home: string): Promise<void> {
       configHash: "demo-config",
       startedAt: DEMO_TIME,
     });
+    const workers = store.workers();
+    workers.createEnrollment(DEMO_WORKER, `demo-enrollment-${DEMO_WORKER}`, new Date(Date.now() + 3_600_000).toISOString());
+    const worker = workers.join(`demo-enrollment-${DEMO_WORKER}`, `demo-key-${DEMO_WORKER}`);
+    if (!worker) throw new Error("the demo worker did not join");
+    workers.setPresence(worker.id, "connected", { protocol: 2, version: "1.0.0", architecture: "arm64", slots: 2, engine: null, harnesses: {} });
+    workers.grantLease(worker.id, "demo-job-7-implementation", {
+      repositoryId: "demo",
+      itemId: "demo#7",
+      stageId: "implementation",
+      stepId: "runScript",
+    });
+    const journal = store.executions();
+    // The leased step is the one demo#7 is on now; a lease names a machine only for the current step.
+    const runningEpoch = journal.stageEpoch("demo#7");
+    journal.saveCursor({ issueId: "demo#7", stage: "implementation", stageEpoch: runningEpoch, attempt: 1, returns: 0, list: "actions", taskInstanceId: "runScript", state: "running", feedback: null, pendingSince: null, wakeAt: null, deadlineAt: null }, runningEpoch);
+    const waiting = "demo#3";
+    const epoch = journal.stageEpoch(waiting);
+    const wakeAt = new Date(Date.now() + 3_600_000).toISOString();
+    const { record } = journal.planExecution({ itemId: waiting, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "runScript" });
+    journal.markPending(record.id, { wakeAt, deadlineAt: null, message: "Waiting for a worker: every worker that fits is busy", waitFor: { topics: ["workers"], kind: "default" } }, epoch);
+    journal.saveCursor({ issueId: waiting, stage: "refinement", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions", taskInstanceId: "runScript", state: "pending", feedback: null, pendingSince: DEMO_TIME, wakeAt, deadlineAt: null }, epoch);
   } finally {
     store.close();
   }
@@ -1020,7 +1047,8 @@ async function main(): Promise<void> {
   );
   try {
     const listen = await reserveListenAddress();
-    const environment = await configureDemo(demoHome, listen);
+    const workersListen = await reserveListenAddress();
+    const environment = await configureDemo(demoHome, listen, workersListen);
     await seedDemo(demoHome);
     serverProcess = Bun.spawn(
       [process.execPath, "run", "src/cli.ts", "serve", "--home", demoHome],

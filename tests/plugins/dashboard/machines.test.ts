@@ -1,0 +1,330 @@
+import { describe, expect, test } from "bun:test";
+
+import { dashboardOf, dashboardViews } from "../../support/dashboard";
+import { renderDashboard } from "../../support/render-dashboard";
+import { cleanFixtures, fixture, id, WORKERS } from "../../support/machines-fixture";
+
+cleanFixtures();
+
+describe("the machine of a running step", () => {
+  test("AC-1.1 AC-3.1 a card and an Active work entry name the worker whose lease runs the step", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    t.running(31); t.running(27);
+    t.lease(pi.id, 31);
+    expect(t.card(31).machine).toBe("pi");
+    expect(t.entry(31).machine).toBe("pi");
+    const page = t.html();
+    expect(t.article(page, 31)).toContain("<strong>pi</strong>");
+    expect(t.article(page, 31)).not.toContain("coordinator");
+    expect(t.article(page, 27)).not.toContain("<strong>pi</strong>");
+    expect(page).toContain(`class="active-work-machine"`);
+    t.store.close();
+  });
+
+  test("AC-1.2 AC-3.2 each item gets its own worker, the same on the card and the entry", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi"); const alpha = t.worker("alpha");
+    t.running(31); t.running(32);
+    t.lease(pi.id, 31); t.lease(alpha.id, 32);
+    expect([t.card(31).machine, t.card(32).machine]).toEqual(["pi", "alpha"]);
+    expect([t.entry(31).machine, t.entry(32).machine]).toEqual(["pi", "alpha"]);
+    t.store.close();
+  });
+
+  test("AC-1.4 a lease alone does not name a machine for an item that is not running", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    t.issue(31);
+    const backlog = t.issue(33);
+    t.store.setStageState({ issueId: backlog, stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: t.config.hash });
+    t.store.upsertIssue({ id: id(25), repositoryId: "repo", sourceNumber: 25, sourceUrl: "https://github.com/owner/my-app/issues/25", title: "Done", body: "", sourceState: "closed", sourceStateReason: "done", labels: ["conveyor"], sourceUpdatedAt: "2026-12-20T00:00:00Z" });
+    t.lease(pi.id, 31);
+    expect([31, 33, 25].map((number) => t.placements(number))).toEqual([["stage"], ["backlog"], ["done"]]);
+    const page = t.html();
+    for (const number of [31, 33, 25]) {
+      expect(t.card(number).machine).toBeNull();
+      expect(t.article(page, number)).not.toContain("issue-machine");
+      expect(t.article(page, number)).not.toContain("<strong>pi</strong>");
+      expect(t.article(page, number)).not.toContain("coordinator");
+    }
+    t.store.close();
+  });
+
+  test("AC-1.5 a revoked worker keeps its name while its lease holds", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    t.running(31);
+    t.lease(pi.id, 31);
+    t.workers.revoke(pi.id);
+    expect([t.card(31).machine, t.entry(31).machine]).toEqual(["pi", "pi"]);
+    t.store.close();
+  });
+
+  test("AC-1.2 a lease of an earlier step does not name the machine of the step running now", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    const issueId = t.running(31);
+    t.lease(pi.id, 31);
+    t.current(31, "runScript");
+    expect([t.card(31).machine, t.entry(31).machine]).toEqual(["pi", "pi"]);
+    t.current(31, "laterStep");
+    expect([t.card(31).machine, t.entry(31).machine]).toEqual(["coordinator", "coordinator"]);
+    t.store.close();
+  });
+
+  test("AC-2.1 AC-4.1 a lease left active after the step moved on to the exit gate does not name a worker", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    const issueId = t.issue(29);
+    t.store.setStageState({ issueId, stageId: "refinement", status: "running", feedbackCycle: 0, configHash: t.config.hash });
+    t.lease(pi.id, 29);
+    expect([t.card(29).machine, t.entry(29).machine]).toEqual(["pi", "pi"]);
+    t.current(29, null);
+    expect([t.card(29).machine, t.entry(29).machine]).toEqual(["coordinator", "coordinator"]);
+    t.store.close();
+  });
+
+  test("AC-1.6 AC-3.1 an open dashboard is patched when a local step replaces the leased one", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    const issueId = t.running(31);
+    t.lease(pi.id, 31);
+    const { feed } = dashboardOf(t.service);
+    // Let the events of the setup settle, so only the step change below can invalidate the feed.
+    await Bun.sleep(600);
+    feed.snapshot();
+    await Bun.sleep(600);
+    const messages: unknown[] = [];
+    const subscription = feed.subscribe((message) => messages.push(message), null);
+    // The lease stays active; only the current step changes, as the executor records it.
+    const journal = t.store.executions();
+    const epoch = journal.stageEpoch(issueId);
+    journal.planExecution({ itemId: issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "localScript" });
+    t.current(31, "localScript");
+    await Bun.sleep(1_500);
+    subscription.unsubscribe();
+    const text = JSON.stringify(messages);
+    expect(text).toContain('"machine":"coordinator"');
+    expect(t.card(31).machine).toBe("coordinator");
+    t.store.close();
+  });
+
+  test("AC-1.6 AC-3.1 an open dashboard is patched when execution leaves the leased step, before the next task is planned", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    t.running(31);
+    t.lease(pi.id, 31);
+    const { feed } = dashboardOf(t.service);
+    await Bun.sleep(600);
+    feed.snapshot();
+    await Bun.sleep(600);
+    const messages: unknown[] = [];
+    const subscription = feed.subscribe((message) => messages.push(message), null);
+    // The lease stays active; the cursor moves to the exit gate and nothing else is recorded.
+    t.current(31, null);
+    await Bun.sleep(1_500);
+    subscription.unsubscribe();
+    const patches = messages.flatMap((message) => ((message as { kind: string; patch?: { entity: string; id: string; data: Record<string, unknown> } }).kind === "patch" ? [(message as { patch: { entity: string; id: string; data: Record<string, unknown> } }).patch] : []));
+    const item = patches.find((patch) => patch.entity === "item" && patch.id === id(31));
+    const system = patches.find((patch) => patch.entity === "system");
+    expect(item?.data).toEqual({ machine: "coordinator" });
+    expect((system?.data.activeWork as { runs: { issueNumber: number; machine: string }[] }).runs).toMatchObject([{ issueNumber: 31, machine: "coordinator" }]);
+    expect(t.card(31).machine).toBe("coordinator");
+    expect(t.entry(31).machine).toBe("coordinator");
+    t.store.close();
+  });
+
+  test("AC-1.5 AC-4.2 the machine follows the live lease and falls back to the coordinator", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    t.running(31);
+    const granted = t.lease(pi.id, 31);
+    expect([t.card(31).machine, t.entry(31).machine]).toEqual(["pi", "pi"]);
+    t.workers.endLease(pi.id, granted.id, "released");
+    expect([t.card(31).machine, t.entry(31).machine]).toEqual(["coordinator", "coordinator"]);
+    t.store.close();
+  });
+
+  test("AC-2.1 AC-4.1 a running step with no lease runs on the coordinator, on the card and in Active work", async () => {
+    const t = await fixture();
+    t.worker("pi");
+    t.running(27);
+    expect([t.card(27).machine, t.entry(27).machine]).toEqual(["coordinator", "coordinator"]);
+    const page = t.html();
+    const start = page.indexOf(`data-issue-id="${id(27)}"`);
+    expect(page.slice(start, page.indexOf("</article>", start))).toContain("coordinator");
+    t.store.close();
+  });
+
+  test("AC-2.2 an orchestration-only entry is the coordinator, with no worker joined", async () => {
+    const t = await fixture();
+    const issueId = t.issue(29);
+    t.store.setStageState({ issueId, stageId: "refinement", status: "running", feedbackCycle: 0, configHash: t.config.hash });
+    expect(t.entry(29)).toMatchObject({ kind: "orchestration", machine: "coordinator" });
+    expect(t.card(29).machine).toBe("coordinator");
+    t.store.close();
+  });
+
+  test("AC-2.3 a lease for another item or stage never moves a running item off the coordinator", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    t.running(27); t.issue(99);
+    // #27's current step is the leased step's id, so only the item and stage guards keep the wrong leases off it.
+    t.current(27, "runScript");
+    t.lease(pi.id, 99);
+    t.lease(pi.id, 27, "verify");
+    expect(t.card(27).machine).toBe("coordinator");
+    t.store.close();
+  });
+
+  test("AC-5.1 AC-5.2 without workers in the configuration no machine is named, even with a lease in the store", async () => {
+    const t = await fixture({ workers: false });
+    const pi = t.worker("pi");
+    t.running(27);
+    const issueId = t.issue(29);
+    t.store.setStageState({ issueId, stageId: "refinement", status: "running", feedbackCycle: 0, configHash: t.config.hash });
+    t.lease(pi.id, 27);
+    const board = t.dashboard();
+    expect(board.activeWork.runs.map((run) => run.issueNumber)).toEqual([27, 29]);
+    expect(board.activeWork.runnerCount).toBe(2);
+    expect(board.activeWork.runs).toMatchObject([
+      { id: "run-27", issueNumber: 27, stageId: "refinement", kind: "producer", repositoryColor: 1 },
+      { issueNumber: 29, stageId: "refinement", kind: "orchestration", repositoryColor: 1 },
+    ]);
+    for (const run of board.activeWork.runs) expect("machine" in run).toBe(false);
+    for (const card of t.cards()) expect("machine" in card).toBe(false);
+    expect(renderDashboard(board)).not.toContain("coordinator");
+    expect(renderDashboard(board)).not.toContain('class="issue-machine"');
+    expect(renderDashboard(board)).not.toContain('class="active-work-machine"');
+    t.store.close();
+  });
+
+  test("AC-5.3 configuring workers turns the machine on and changes nothing else", async () => {
+    const t = await fixture({ workers: false });
+    t.running(27);
+    const before = { card: t.card(27), entry: t.entry(27) };
+    Object.assign(t.config, { workers: WORKERS });
+    const after = { card: t.card(27), entry: t.entry(27) };
+    expect([before.card.machine, before.entry.machine]).toEqual([undefined, undefined]);
+    expect([after.card.machine, after.entry.machine]).toEqual(["coordinator", "coordinator"]);
+    const strip = <T extends object>(value: T) => JSON.parse(JSON.stringify(value, (key, field) => (key === "machine" ? undefined : field)));
+    expect(strip(after.card)).toEqual(strip(before.card));
+    expect(strip(after.entry)).toEqual(strip(before.entry));
+    t.store.close();
+  });
+});
+
+describe("a step that waits for a worker", () => {
+  const park = (t: Awaited<ReturnType<typeof fixture>>, number: number, message: string, wakeInMs: number, since = "2026-12-20T02:00:00.000Z", wait: { task: string; topic: string } = { task: "runScript", topic: "workers" }) => {
+    const issueId = t.issue(number);
+    const journal = t.store.executions();
+    const epoch = journal.stageEpoch(issueId);
+    const wakeAt = new Date(Date.now() + wakeInMs).toISOString();
+    const { record } = journal.planExecution({ itemId: issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: wait.task });
+    journal.markPending(record.id, { wakeAt, deadlineAt: null, message, waitFor: { topics: [wait.topic], kind: "default" } }, epoch);
+    journal.saveCursor({ issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions", taskInstanceId: wait.task, state: "pending", feedback: null, pendingSince: since, wakeAt, deadlineAt: null }, epoch);
+    return issueId;
+  };
+
+  const waitingLine = (t: Awaited<ReturnType<typeof fixture>>, page: string, number: number) => t.article(page, number)!.match(/<p class="issue-waiting worker-wait">.*?<\/p>/)?.[0] ?? "";
+  const occurrences = (text: string, part: string) => text.split(part).length - 1;
+  const SINCE = "2026-12-20T02:00:00.000Z";
+
+  test("AC-6.1 AC-7.1 each card says since when and what is missing, once", async () => {
+    const t = await fixture();
+    const messages = ["every worker that fits is busy", "no worker is connected", "no worker has the harness claude-code"];
+    messages.forEach((missing, index) => park(t, 41 + index, `Waiting for a worker: ${missing}`, 3_600_000));
+    const page = t.html();
+    messages.forEach((missing, index) => {
+      const card = t.card(41 + index);
+      expect(card.waiting).toMatchObject({ kind: "waiting", missing, since: SINCE, reason: `Waiting for a worker: ${missing}` });
+      expect(card.machine).toBeNull();
+      const line = waitingLine(t, page, 41 + index);
+      expect(occurrences(line, missing)).toBe(1);
+      expect(occurrences(line, "Waiting for a worker:")).toBe(1);
+      expect(line).toContain(`<time datetime="${SINCE}"`);
+    });
+    t.store.close();
+  });
+
+  test("AC-6.2 the wait is still shown when its next look is due", async () => {
+    const t = await fixture();
+    park(t, 41, "Waiting for a worker: every worker that fits is busy", -5_000);
+    expect(t.card(41).waiting).toMatchObject({ since: SINCE, missing: "every worker that fits is busy", reason: "Waiting for a worker: every worker that fits is busy" });
+    t.store.close();
+  });
+
+  test("AC-6.2 the control status of a due worker wait is left as it was", async () => {
+    const t = await fixture();
+    const issueId = park(t, 41, "Waiting for a worker: every worker that fits is busy", -5_000);
+    expect(t.service.liveIssueStatus(issueId)?.kind).not.toBe("waiting");
+    t.store.close();
+  });
+
+  test("AC-6.2 without workers in the configuration a due wait is not shown", async () => {
+    const t = await fixture({ workers: false });
+    park(t, 41, "Waiting for a worker: every worker that fits is busy", -5_000);
+    expect(t.card(41).waiting).toBeNull();
+    t.store.close();
+  });
+
+  test("AC-6.3 AC-7.2 the item's own page shows the same since and missing part, before and at the next look", async () => {
+    for (const [index, wakeInMs] of [3_600_000, -5_000].entries()) {
+      const t = await fixture();
+      const issueId = park(t, 41 + index, "Waiting for a worker: every worker that fits is busy", wakeInMs);
+      const board = t.dashboard(issueId);
+      expect(board.selectedIssue?.id).toBe(issueId);
+      expect(board.selectedIssue?.waiting).toMatchObject({ since: SINCE, missing: "every worker that fits is busy" });
+      expect(dashboardViews(t.service).issueJourney(issueId)?.now).toMatchObject({ since: SINCE });
+      const detail = renderDashboard(board).match(/<p class="waiting-detail worker-wait">.*?<\/p>/)?.[0] ?? "";
+      expect(occurrences(detail, "every worker that fits is busy")).toBe(1);
+      expect(detail).toContain(`<time datetime="${SINCE}"`);
+      t.store.close();
+    }
+  });
+
+  test("AC-5.1 AC-6.1 without workers in the configuration a future worker wait keeps its markup", async () => {
+    const t = await fixture({ workers: false });
+    park(t, 41, "Waiting for a worker: every worker that fits is busy", 3_600_000);
+    expect("missing" in t.card(41).waiting!).toBe(false);
+    const page = t.html();
+    expect(t.article(page, 41)).toContain('<p class="issue-waiting">');
+    expect(t.article(page, 41)).not.toContain("worker-wait");
+    expect("missing" in t.dashboard(t.card(41).id).selectedIssue!.waiting!).toBe(false);
+    t.store.close();
+  });
+
+  test("AC-6.3 the Journey shows the same since as the card while another item holds the runner slot", async () => {
+    const t = await fixture();
+    t.running(50);
+    // Its wake-up is due and the stage is ready, so without the worker wait it would read as queued behind #50.
+    t.store.setStageState({ issueId: t.issue(41), stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: t.config.hash });
+    t.store.setQueueRank(id(41), 1);
+    const issueId = park(t, 41, "Waiting for a worker: every worker that fits is busy", -5_000);
+    expect(t.service.liveIssueStatus(issueId)).toMatchObject({ kind: "queued" });
+    expect(t.card(41).waiting).toMatchObject({ since: SINCE });
+    expect(t.dashboard(issueId).selectedIssue?.waiting).toMatchObject({ since: SINCE });
+    expect(dashboardViews(t.service).issueJourney(issueId)?.now).toMatchObject({ since: SINCE });
+    t.store.close();
+  });
+
+  test("AC-6.4 another wait keeps its reason and since, with nothing about a worker", async () => {
+    const t = await fixture();
+    park(t, 41, "Waiting for CI", 3_600_000, SINCE, { task: "ciGate", topic: "ci" });
+    const blocker = t.issue(44);
+    const blocked = t.issue(45);
+    t.store.setStageState({ issueId: blocked, stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: t.config.hash });
+    t.store.setQueueRank(blocked, 1);
+    t.store.replaceRelationships(blocked, null, [blocker]);
+    expect(t.card(41).waiting).toMatchObject({ reason: "Waiting for CI", since: SINCE });
+    expect(t.card(45).waiting).toMatchObject({ reason: "Waiting for dependencies: #44", since: t.store.getStageState(blocked)!.updatedAt });
+    const page = t.html();
+    for (const number of [41, 45]) {
+      expect("missing" in t.card(number).waiting!).toBe(false);
+      expect(t.article(page, number)).not.toContain("worker-wait");
+      expect(t.article(page, number)).not.toContain("worker");
+    }
+    t.store.close();
+  });
+});

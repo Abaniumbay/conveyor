@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import type { DashboardSources, DashboardStore } from "../../app/dashboard-sources";
 import { githubOutageLine } from "../../app/github-outage";
 import { CI_INDICATOR_ID, indicatorView } from "../../app/indicators";
+import { runningMachines } from "../../app/running-machines";
 import { itemTransitions } from "../../app/item-history";
 import type { ConveyorConfig } from "../../config/load";
 import { isNativeStage } from "../../config/schema";
@@ -19,6 +20,7 @@ import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
 import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerViewModel } from "../../web/types";
+import { workerWaitMissing } from "../../tasks/worker-wait";
 import { slotsOf } from "../../worker/selection";
 import { collectSystemStatus } from "./system-status";
 
@@ -71,6 +73,12 @@ function userFacingSteeringEvent(event: {
   } catch {
     return null;
   }
+}
+
+/** A wait for a worker also says what is missing; any other wait is left as it is. */
+function withMissing<T extends { reason: string }>(waiting: T | null, enabled: boolean): (T & { missing?: string }) | null {
+  const missing = enabled && waiting ? workerWaitMissing(waiting.reason) : null;
+  return waiting && missing !== null ? { ...waiting, missing } : waiting;
 }
 
 function todosView(items: readonly TodoItem[]): IssueTodosViewModel | null {
@@ -151,6 +159,12 @@ export class DashboardViews {
     ));
     const activeRuns = this.#store.listActiveIssueRuns();
     const activeIssueIds = new Set(activeRuns.map((run) => run.issueId));
+    // Only with workers configured is a running step said to run somewhere.
+    const machines = this.#config.workers ? runningMachines(activeRuns, this.#store.workers(), (issueId, stageId) => {
+      const cursor = this.#store.executions().getCursor(issueId);
+      return cursor?.stage === stageId ? cursor.taskInstanceId : null;
+    }) : null;
+    const issueMachines = new Map(activeRuns.flatMap((run) => (machines?.has(run.id) ? [[run.issueId, machines.get(run.id)!] as const] : [])));
     const byId = new Map(issues.map((issue) => [issue.id, issue]));
     const listedById = new Map(listedIssues.map((issue) => [issue.id, issue]));
     const openQuestions = this.#store.listOpenQuestions().filter((question) => byId.has(question.issueId));
@@ -242,7 +256,7 @@ export class DashboardViews {
       dependencies: dependenciesFor,
       children: childrenFor,
       issue: (issueId) => listedById.get(issueId) ?? null,
-    });
+    }, { workerWait: this.#config.workers !== undefined });
     const card = (
       issue: StoredIssue,
       options: { reason?: string | null; state?: string } = {},
@@ -274,7 +288,8 @@ export class DashboardViews {
       const retry = !activeIssueIds.has(issue.id)
         ? this.#sources.retryWaiting(issue.id)
         : null;
-      const waiting = parked ?? retry;
+      const waiting = withMissing(parked ?? retry, this.#config.workers !== undefined);
+      const machine = issueMachines.get(issue.id);
       const stopped = STOPPED_ISSUE_STATES.has(projectedState);
       const openQuestion = stopped ? openQuestions.find((question) => question.issueId === issue.id) : undefined;
       const waitingDependencies = dependencies.filter((dependency) => !dependency.satisfied);
@@ -328,6 +343,7 @@ export class DashboardViews {
         duration: cost.durationMs > 0 ? formatDuration(cost.durationMs) : null,
         stateChangedAt: state?.updatedAt ?? issue.sourceUpdatedAt,
         waiting,
+        ...(this.#config.workers ? { machine: machine ?? null } : {}),
         blocked: ["blocked", "error", "needs-input", "needs-intervention"].includes(projectedState),
         inconsistent: issue.projectedState === "inconsistent",
         closable: issue.labels.includes(this.#config.labels.metadata.closable),
@@ -714,7 +730,7 @@ export class DashboardViews {
       activeWork: {
         runnerCount: activeRuns.length,
         runnerCapacity: this.#config.settings.runners,
-        runs: activeRuns.map((run) => ({ ...run, repositoryColor: repositoryColors.get(run.repository) ?? 1 })),
+        runs: activeRuns.map((run) => ({ ...run, repositoryColor: repositoryColors.get(run.repository) ?? 1, ...(machines?.has(run.id) ? { machine: machines.get(run.id)! } : {}) })),
       },
       stages: stages.map((stage) => ({
         ...column(
@@ -1016,7 +1032,7 @@ export class DashboardViews {
       dependencies: dependenciesFor,
       children: childrenFor,
       issue: relatedIssue,
-    });
+    }, { workerWait: this.#config.workers !== undefined });
     const state = stageStateFor(issue.id);
     const cost = this.#store.costSummary({ issueId: issue.id });
     const children = childrenFor(issue.id).flatMap(({ issueId: childId }) => {
@@ -1062,7 +1078,7 @@ export class DashboardViews {
     const manualWaiting = manualGates.find((gate) => gate.waiting) ?? null;
     const waiting = !questionIssueIds.has(issue.id) ? liveStatus(issue) : null;
     const retry = !activeIssueIds.has(issue.id) ? this.#sources.retryWaiting(issue.id) : null;
-    const liveWaiting = waiting ?? retry;
+    const liveWaiting = withMissing(waiting ?? retry, this.#config.workers !== undefined);
     const stopped = STOPPED_ISSUE_STATES.has(projectedState);
     const openQuestion = stopped ? openQuestions[0] : undefined;
     const waitingDependencies = dependencies.filter((dependency) => !dependency.satisfied);
@@ -1227,7 +1243,7 @@ export class DashboardViews {
 
   /** Where an item is now, how it moved between stages, and its review findings. */
   issueJourney(issueId: string): IssueJourneyViewModel | null {
-    const now = this.#sources.itemNow(issueId);
+    const now = this.#sources.itemNow(issueId, { workerWait: this.#config.workers !== undefined });
     const transitions = itemTransitions(this.#config, this.#store, issueId);
     if (!now || !transitions) return null;
     return {

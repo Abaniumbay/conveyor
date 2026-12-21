@@ -184,3 +184,46 @@ describe("dashboardSnapshotSchema", () => {
     expect(dashboardSnapshotSchema.parse(JSON.parse(JSON.stringify(snapshot))).seq).toBe(3);
   });
 });
+
+describe("the machine and the wait for a worker in live patches", () => {
+  const run = { id: "run", issueId: "github:owner/repo#41", repository: "repo", repositoryColor: 1, issueNumber: 41, issueTitle: "Item 41", stageId: "build", kind: "producer", startedAt: "2026-12-20T00:00:00Z" };
+  const id = "github:owner/repo#41";
+  // With workers configured a card and an entry that run nowhere carry `machine: null`.
+  const build = (overrides: Partial<IssueCardViewModel>, machine: string | null = null) =>
+    normalizeDashboard(board({ backlog: [card(41, { machine, ...overrides })], activeWork: { runnerCount: 1, runnerCapacity: 2, runs: [{ ...run, machine }] } }));
+  /** Applies every patch from `previous` to `next` onto a copy of `previous`; returns the copy and the patches. */
+  const replay = (previous: ReturnType<typeof build>, next: ReturnType<typeof build>) => {
+    const live = structuredClone(previous);
+    const changes = diffDashboard(previous, next);
+    for (const change of changes) applyDashboardPatch(live, change);
+    return { live, changes };
+  };
+
+  test("AC-1.6 the machine appears, and disappears, as one field", () => {
+    const first = build({});
+    const second = build({ machine: "pi" }, "pi");
+    const third = build({});
+    expect(second.items[id]?.machine).toBe("pi");
+    expect(second.system.activeWork.runs[0]?.machine).toBe("pi");
+    const appears = replay(first, second);
+    expect(appears.changes.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: "pi" } });
+    expect(appears.live).toEqual(second);
+    const ends = replay(second, third);
+    expect(ends.changes.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: null } });
+    expect(ends.changes.find((change) => change.entity === "system")?.data).toMatchObject({ activeWork: { runs: [{ id: "run" }] } });
+    expect(ends.live).toEqual(third);
+  });
+
+  test("AC-7.4 a wait appears, changes its missing part and ends", () => {
+    const wait = (missing: string) => ({ kind: "waiting" as const, reason: `Waiting for a worker: ${missing}`, missing, since: "2026-12-20T02:00:00Z", nextCheckAt: null, deadline: null });
+    const steps = [build({}), build({ waiting: wait("no worker is connected") }), build({ waiting: wait("every worker that fits is busy") }), build({})];
+    const changed = [];
+    for (let index = 1; index < steps.length; index += 1) {
+      const { live, changes } = replay(steps[index - 1]!, steps[index]!);
+      expect(live).toEqual(steps[index]!);
+      expect(changes.map((change) => change.entity)).toEqual(["item"]);
+      changed.push(changes[0]?.data);
+    }
+    expect(changed).toEqual([{ waiting: steps[1]!.items[id]!.waiting }, { waiting: steps[2]!.items[id]!.waiting }, { waiting: null }]);
+  });
+});

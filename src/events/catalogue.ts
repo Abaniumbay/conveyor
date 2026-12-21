@@ -93,6 +93,7 @@ export const EVENT_CATALOGUE = {
   "task.passed": define("Execution", "A task passed.", z.object({ executionId: id, taskInstanceId: id }).strict()),
   "task.failed": define("Execution", "A task failed.", z.object({ executionId: id, taskInstanceId: id }).strict()),
   "item.fenced": define("Execution", "The item's stage epoch moved: work started for the old epoch can no longer change it, and its stage restarts.", z.object({ epoch: z.number().int().positive() }).strict()),
+  "task.moved": define("Execution", "The item's current task changed: the executor moved on to another task or to a list boundary.", z.object({}).strict()),
   "task.woken": define("Execution", "A parked task was made due before its wake-up time.", z.object({}).strict()),
   "worker.released": define("Execution", "A stage worker left the running set; `stageId` identifies the stage it ran.", z.object({ stageId: id }).strict()),
 

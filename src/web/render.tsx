@@ -445,7 +445,7 @@ function WaitingLine({ issue, className }: { issue: IssueCardViewModel; classNam
   const waiting = issue.waiting;
   if (!waiting) return null;
   return (
-    <p class={className}>
+    <p class={waiting.missing === undefined ? className : `${className} worker-wait`}>
       <span>{waiting.reason}</span> · for <RelativeTime value={waiting.since} />
       {waiting.nextCheckAt && <> · next check <LocalClock value={waiting.nextCheckAt} /></>}
       {waiting.deadline && <> · gives up <LocalClock value={waiting.deadline} /></>}
@@ -602,6 +602,7 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
       {canManage && issue.pausable && <button type="button" class="issue-retry action-button action-button--secondary" data-pause-card data-pause-url={`/api/issues/${encodeURIComponent(issue.id)}/pause`}>Pause</button>}
       {canManage && issue.resumable && <button type="button" class="issue-retry action-button action-button--secondary" data-resume-card data-resume-url={`/api/issues/${encodeURIComponent(issue.id)}/resume`}>Resume</button>}
       {canManage && issue.resumableRollup && <button type="button" class="issue-retry action-button action-button--secondary" data-resume-rollup-card data-resume-rollup-url={`/api/issues/${encodeURIComponent(issue.id)}/resume-waiting`}>Resume waiting for children</button>}
+      {issue.machine && <p class="issue-machine" title={issue.machine}>Runs on <strong>{issue.machine}</strong></p>}
       {issue.waiting && <WaitingLine issue={issue} className="issue-waiting" />}
       <RelationshipSummary issue={issue} />
       <IndicatorChips issue={issue} />
@@ -1668,6 +1669,7 @@ function ActiveWorkList({ runs }: { runs: DashboardViewModel["activeWork"]["runs
           </span>
           <strong>#{run.issueNumber} {run.issueTitle}</strong>
           <span>{run.stageId} · <LocalTime value={run.startedAt} /></span>
+          {run.machine && <span class="active-work-machine" title={run.machine}>on <strong>{run.machine}</strong></span>}
         </a>
       </li>
     ))}</ul>

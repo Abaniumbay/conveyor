@@ -11,7 +11,8 @@ const DASHBOARD_EVENT_GROUPS = new Set(["item.", "stage.", "journey.", "gate.", 
 
 /** Whether a recorded event can change what the dashboard shows; bookkeeping events change nothing there. */
 export function changesDashboard(type: string): boolean {
-  if (type === "run.started" || type === "run.finished") return true;
+  // A new current step can move a running item to another machine.
+  if (type === "run.started" || type === "run.finished" || type === "task.planned" || type === "task.moved" || type === "step.started") return true;
   return type !== "item.fenced" && DASHBOARD_EVENT_GROUPS.has(type.slice(0, type.indexOf(".") + 1));
 }
 

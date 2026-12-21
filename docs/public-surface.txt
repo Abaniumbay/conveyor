@@ -539,6 +539,7 @@ event step.finished
 event step.placed
 event step.started
 event task.failed
+event task.moved
 event task.passed
 event task.pending
 event task.planned
