@@ -45,6 +45,7 @@ Each event has:
 | --- | --- | --- | --- |
 | `item.fenced` | fact | The item's stage epoch moved: work started for the old epoch can no longer change it, and its stage restarts. | `epoch`: integer |
 | `task.failed` | fact | A task failed. | `executionId`: string<br>`taskInstanceId`: string |
+| `task.moved` | fact | The item's current task changed: the executor moved on to another task or to a list boundary. | - |
 | `task.passed` | fact | A task passed. | `executionId`: string<br>`taskInstanceId`: string |
 | `task.pending` | fact | A task is waiting; it runs again at `wakeAt` unless an event it waits for (`waitFor`) wakes it earlier. | `executionId`: string<br>`taskInstanceId`: string<br>`wakeAt`: string \| null<br>`deadlineAt`: string \| null<br>`waitFor`: object \| null |
 | `task.planned` | fact | The executor recorded that it will run a task. | `executionId`: string<br>`stage`: string<br>`list`: string<br>`taskInstanceId`: string<br>`attempt`: integer<br>`epoch`: integer |

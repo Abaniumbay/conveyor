@@ -1,86 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { describe, expect, test } from "bun:test";
 
-import { ConveyorService } from "../../../src/app/service";
-import type { ConveyorConfig } from "../../../src/config/load";
-import { configSchema } from "../../../src/config/schema";
-import { ConveyorStore } from "../../../src/db/store";
 import { dashboardOf, dashboardViews } from "../../support/dashboard";
 import { renderDashboard } from "../../support/render-dashboard";
-import { dashboardCss } from "../../../src/web/styles";
-import type { DashboardViewModel } from "../../../src/web/types";
+import { cleanFixtures, fixture, id, WORKERS } from "../../support/machines-fixture";
 
-const directories: string[] = [];
-afterEach(async () => {
-  await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
-});
-
-const WORKERS = { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: { pi: { repositories: ["repo"], publicRepositories: false, labels: [], slots: 2 } } };
-const id = (number: number) => `github:owner/my-app#${number}`;
-
-async function fixture(options: { workers?: boolean } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), "conveyor-machines-"));
-  directories.push(root);
-  const config = {
-    ...configSchema.parse({
-      settings: { database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "workspaces"), artifacts: path.join(root, "artifacts") },
-      web: {},
-      sources: { github: { type: "github" } },
-      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
-      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [{ id: "refinement", name: "Refinement", run: { agent: "implementer" }, concurrency: 1 }] } },
-      repositories: { repo: { source: "github", address: "owner/my-app", folder: root, pipeline: "default" } },
-      agents: {},
-    }),
-    hash: "config-hash", root, plans: [],
-  } satisfies ConveyorConfig;
-  if (options.workers !== false) Object.assign(config, { workers: WORKERS });
-  const store = await ConveyorStore.open(config.settings.database);
-  store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: root, configHash: config.hash });
-  const service = new ConveyorService(config, store, {} as never);
-  const workers = store.workers();
-  const worker = (name: string) => {
-    workers.createEnrollment(name, `hash-${name}`, new Date(Date.now() + 60_000).toISOString());
-    const joined = workers.join(`hash-${name}`, `key-${name}`)!;
-    workers.setPresence(joined.id, "connected", { protocol: 2, version: "1.0.0", architecture: "arm64", slots: 4, engine: null, harnesses: {} });
-    return joined;
-  };
-  const issue = (number: number, stage: string | null = "refinement", state = "active") => {
-    store.upsertIssue({ id: id(number), repositoryId: "repo", sourceNumber: number, sourceUrl: `https://github.com/owner/my-app/issues/${number}`, title: `Item ${number}`, body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-12-20T00:00:00Z" });
-    store.setIssueProjection(id(number), { stage, state, warning: null } as never);
-    return id(number);
-  };
-  const running = (number: number) => {
-    const issueId = issue(number);
-    store.createRun({ id: `run-${number}`, issueId, stageId: "refinement", attempt: 1, kind: "producer", status: "running", configHash: config.hash, startedAt: "2026-12-20T01:00:00Z" });
-    return issueId;
-  };
-  /** Makes `taskInstanceId` the step the item is on now (null: it moved on to the exit gate). */
-  const current = (number: number, taskInstanceId: string | null) => {
-    const journal = store.executions();
-    const epoch = journal.stageEpoch(id(number));
-    journal.saveCursor({ issueId: id(number), stage: "refinement", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions", taskInstanceId, state: "running", feedback: null, pendingSince: null, wakeAt: null, deadlineAt: null }, epoch);
-  };
-  /** A lease of the step the item is on now: leasing in the item's own stage makes `runScript` its current step. */
-  const lease = (workerId: string, number: number, stageId = "refinement") => {
-    if (stageId === "refinement") current(number, "runScript");
-    return workers.grantLease(workerId, `job-${number}-${stageId}`, { repositoryId: "repo", itemId: id(number), stageId, stepId: "runScript" })!;
-  };
-  const dashboard = (issueId: string | null = null) => dashboardViews(service).dashboard("csrf", issueId ? { view: "board", repositoryId: null, column: null, page: 1, doneLimit: 20, runId: null, issueId, repositoryIds: [], q: "", state: null, recentTypes: [], recentCursor: null } : undefined);
-  const cards = () => { const board = dashboard(); return [...board.stages.flatMap((stage) => stage.issues), ...board.backlog, ...board.done.issues]; };
-  const card = (number: number) => cards().find((entry) => entry.number === number)!;
-  const entry = (number: number) => dashboard().activeWork.runs.find((run) => run.issueNumber === number)!;
-  const article = (page: string, number: number) => {
-    const start = page.indexOf(`data-issue-id="${id(number)}"`);
-    return start < 0 ? null : page.slice(start, page.indexOf("</article>", start));
-  };
-  const placements = (number: number) => {
-    const board = dashboard();
-    return [board.stages.some((stage) => stage.issues.some((entry) => entry.number === number)) && "stage", board.backlog.some((entry) => entry.number === number) && "backlog", board.done.issues.some((entry) => entry.number === number) && "done"].filter(Boolean);
-  };
-  return { config, store, service, workers, worker, issue, running, current, lease, dashboard, card, cards, entry, article, placements, html: () => renderDashboard(dashboard()) };
-}
+cleanFixtures();
 
 describe("the machine of a running step", () => {
   test("AC-1.1 AC-3.1 a card and an Active work entry name the worker whose lease runs the step", async () => {
@@ -186,6 +110,31 @@ describe("the machine of a running step", () => {
     t.store.close();
   });
 
+  test("AC-1.6 AC-3.1 an open dashboard is patched when execution leaves the leased step, before the next task is planned", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    t.running(31);
+    t.lease(pi.id, 31);
+    const { feed } = dashboardOf(t.service);
+    await Bun.sleep(600);
+    feed.snapshot();
+    await Bun.sleep(600);
+    const messages: unknown[] = [];
+    const subscription = feed.subscribe((message) => messages.push(message), null);
+    // The lease stays active; the cursor moves to the exit gate and nothing else is recorded.
+    t.current(31, null);
+    await Bun.sleep(1_500);
+    subscription.unsubscribe();
+    const patches = messages.flatMap((message) => ((message as { kind: string; patch?: { entity: string; id: string; data: Record<string, unknown> } }).kind === "patch" ? [(message as { patch: { entity: string; id: string; data: Record<string, unknown> } }).patch] : []));
+    const item = patches.find((patch) => patch.entity === "item" && patch.id === id(31));
+    const system = patches.find((patch) => patch.entity === "system");
+    expect(item?.data).toEqual({ machine: "coordinator" });
+    expect((system?.data.activeWork as { runs: { issueNumber: number; machine: string }[] }).runs).toMatchObject([{ issueNumber: 31, machine: "coordinator" }]);
+    expect(t.card(31).machine).toBe("coordinator");
+    expect(t.entry(31).machine).toBe("coordinator");
+    t.store.close();
+  });
+
   test("AC-1.5 AC-4.2 the machine follows the live lease and falls back to the coordinator", async () => {
     const t = await fixture();
     const pi = t.worker("pi");
@@ -221,6 +170,8 @@ describe("the machine of a running step", () => {
     const t = await fixture();
     const pi = t.worker("pi");
     t.running(27); t.issue(99);
+    // #27's current step is the leased step's id, so only the item and stage guards keep the wrong leases off it.
+    t.current(27, "runScript");
     t.lease(pi.id, 99);
     t.lease(pi.id, 27, "verify");
     expect(t.card(27).machine).toBe("coordinator");
@@ -375,139 +326,5 @@ describe("a step that waits for a worker", () => {
       expect(t.article(page, number)).not.toContain("worker");
     }
     t.store.close();
-  });
-});
-
-describe("the machine and the worker wait as the board and Active work draw them", () => {
-  const long = "w".repeat(60);
-  const sections = (page: string) => [
-    page.slice(page.indexOf('class="runner-status"'), page.indexOf("</details>", page.indexOf('class="runner-status"'))),
-    page.slice(page.indexOf('class="mobile-active-work"')),
-  ];
-  const rows = (section: string) => section.split("<li").slice(1).map((row) => row.split("</li>")[0]!);
-  const rowOf = (section: string, number: number) => rows(section).find((row) => row.includes(`/issues/repo/${number}"`)) ?? "";
-  /** The real dashboard of three running items and an orchestration-only one, with the machines set by hand. */
-  async function drawn(machines: Record<number, string | undefined>) {
-    const t = await fixture();
-    t.running(31); t.running(32);
-    const issueId = t.issue(29);
-    t.store.setStageState({ issueId, stageId: "refinement", status: "running", feedbackCycle: 0, configHash: t.config.hash });
-    const board = t.dashboard();
-    const set = <T extends { machine?: string | null }>(entry: T, number: number): T => ({ ...entry, machine: machines[number] ?? null });
-    const model: DashboardViewModel = {
-      ...board,
-      stages: board.stages.map((stage) => ({ ...stage, issues: stage.issues.map((entry) => set(entry, entry.number)) })),
-      activeWork: { ...board.activeWork, runs: board.activeWork.runs.map((run) => set(run, run.issueNumber)) },
-    };
-    const page = renderDashboard(model);
-    t.store.close();
-    return { page, article: (number: number) => t.article(page, number) ?? "" };
-  }
-
-  test("AC-1.3 a card escapes its machine and shows a long name in full", async () => {
-    const { page, article } = await drawn({ 31: "<b>x</b>", 32: long });
-    expect(article(31)).toContain("&lt;b>x&lt;/b>");
-    expect(page).not.toContain("<b>x</b>");
-    expect(article(32)).toContain(`<strong>${long}</strong>`);
-    expect(article(29)).not.toContain("issue-machine");
-  });
-
-  test("AC-3.1 AC-3.2 AC-4.1 Active work names each entry's machine in both lists, escaped, producer and orchestration alike", async () => {
-    const { page } = await drawn({ 31: "pi", 32: "<b>x</b>", 29: "coordinator" });
-    for (const section of sections(page)) {
-      expect(rowOf(section, 29)).toContain("#29");
-      expect(rowOf(section, 29)).toContain("<strong>coordinator</strong>");
-      expect(rowOf(section, 31)).toContain("<strong>pi</strong>");
-      expect(rowOf(section, 32)).not.toContain("<strong>pi</strong>");
-      expect(rowOf(section, 29)).not.toContain("<strong>pi</strong>");
-      expect(rowOf(section, 32)).toContain("&lt;b>x&lt;/b>");
-      expect(section).not.toContain("<b>x</b>");
-    }
-  });
-
-  test("AC-3.1 AC-3.2 AC-4.1 each row of the real Active work names its own machine, in both lists", async () => {
-    const t = await fixture();
-    const pi = t.worker("pi"); const alpha = t.worker("alpha");
-    t.running(31); t.running(32); t.running(27);
-    t.lease(pi.id, 31); t.lease(alpha.id, 32);
-    const issueId = t.issue(29);
-    t.store.setStageState({ issueId, stageId: "refinement", status: "running", feedbackCycle: 0, configHash: t.config.hash });
-    expect(t.entry(29).kind).toBe("orchestration");
-    expect(t.entry(27).kind).toBe("producer");
-    const page = t.html();
-    t.store.close();
-    for (const section of sections(page)) {
-      expect(rowOf(section, 31)).toContain("<strong>pi</strong>");
-      expect(rowOf(section, 31)).not.toContain("alpha");
-      expect(rowOf(section, 32)).toContain("<strong>alpha</strong>");
-      expect(rowOf(section, 32)).not.toContain("<strong>pi</strong>");
-      for (const number of [27, 29]) {
-        expect(rowOf(section, number)).toContain("<strong>coordinator</strong>");
-        expect(rowOf(section, number)).not.toContain("<strong>pi</strong>");
-        expect(rowOf(section, number)).not.toContain("<strong>alpha</strong>");
-      }
-    }
-  });
-
-  test("AC-2.1 AC-4.1 an entry with no machine shows no machine element", async () => {
-    const { page } = await drawn({ 31: "pi" });
-    for (const section of sections(page)) {
-      const named = rows(section).filter((row) => row.includes("active-work-machine"));
-      expect(named.length).toBeGreaterThan(0);
-      expect(named.every((row) => row === rowOf(section, 31))).toBe(true);
-      expect(rowOf(section, 32)).toContain("Item 32");
-    }
-  });
-
-  test("AC-7.3 a wait reason with markup or a long label is escaped inside the waiting line", async () => {
-    const t = await fixture();
-    const issueId = t.issue(41);
-    const journal = t.store.executions();
-    const epoch = journal.stageEpoch(issueId);
-    const reason = `Waiting for a worker: no worker with the label <img src=x onerror=1> ${"l".repeat(300)}`;
-    const wakeAt = new Date(Date.now() + 3_600_000).toISOString();
-    const { record } = journal.planExecution({ itemId: issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "runScript" });
-    journal.markPending(record.id, { wakeAt, deadlineAt: null, message: reason, waitFor: { topics: ["workers"], kind: "default" } }, epoch);
-    journal.saveCursor({ issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions", taskInstanceId: "runScript", state: "pending", feedback: null, pendingSince: "2026-12-20T02:00:00.000Z", wakeAt, deadlineAt: null }, epoch);
-    const line = t.article(t.html(), 41)!.match(/<p class="issue-waiting worker-wait">.*?<\/p>/)?.[0] ?? "";
-    expect(line).not.toContain("<img");
-    expect(line).toContain(`<span>Waiting for a worker: no worker with the label &lt;img src=x onerror=1> ${"l".repeat(300)}</span>`);
-    t.store.close();
-  });
-
-  test("AC-8.1 the machine and the worker wait, as drawn with long names, use wrapping rules with theme colours only", async () => {
-    const t = await fixture();
-    const worker = t.worker(long);
-    t.running(31);
-    t.lease(worker.id, 31);
-    const reason = `no worker with the label ${"l".repeat(300)}`;
-    const issueId = t.issue(41);
-    const journal = t.store.executions();
-    const epoch = journal.stageEpoch(issueId);
-    const wakeAt = new Date(Date.now() + 3_600_000).toISOString();
-    const { record } = journal.planExecution({ itemId: issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "runScript" });
-    journal.markPending(record.id, { wakeAt, deadlineAt: null, message: `Waiting for a worker: ${reason}`, waitFor: { topics: ["workers"], kind: "default" } }, epoch);
-    journal.saveCursor({ issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions", taskInstanceId: "runScript", state: "pending", feedback: null, pendingSince: "2026-12-20T02:00:00.000Z", wakeAt, deadlineAt: null }, epoch);
-    const page = t.html();
-    const machine = t.article(page, 31)!.match(/<p class="([^"]*)"[^>]*>Runs on <strong>(w+)<\/strong>/);
-    const wait = t.article(page, 41)!.match(/<p class="([^"]*worker-wait[^"]*)">(.*?)<\/p>/);
-    const entry = sections(page)[0]!.match(/<span class="([^"]*)"[^>]*>on <strong>(w+)<\/strong>/);
-    t.store.close();
-    expect(machine?.[2]).toBe(long);
-    expect(entry?.[2]).toBe(long);
-    expect(wait?.[2]).toContain(reason);
-    const rule = (className: string) => dashboardCss.match(new RegExp(`(?:^|[}\n])([^{}]*\\.${className}(?![\\w-])[^{}]*)\\{([^}]*)\\}`))?.[2] ?? "";
-    for (const classes of [machine![1]!, entry![1]!, wait![1]!]) {
-      // Every class the element carries that has a wrapping rule: the rule must also keep the element inside its parent.
-      const wrapping = classes.split(" ").map(rule).filter((body) => body.includes("overflow-wrap"));
-      expect(wrapping.length).toBeGreaterThan(0);
-      for (const body of wrapping) {
-        expect(body).toContain("min-width:0");
-        expect(body).toContain("overflow-wrap:anywhere");
-      }
-      for (const name of classes.split(" ")) expect(rule(name)).not.toMatch(/#[0-9a-f]{3,8}\b|rgb/i);
-    }
-    expect(rule("issue-machine")).toContain("var(--steel)");
-    expect(dashboardCss).toContain(".issue-machine strong,.active-work-machine strong{color:var(--ink)");
   });
 });

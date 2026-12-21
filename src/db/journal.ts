@@ -599,6 +599,7 @@ export class ExecutionStore {
 
   saveCursor(cursor: StageCursor, expectedEpoch: number): void {
     this.#fenced(cursor.issueId, expectedEpoch, () => {
+      const before = this.#db.query("SELECT task_instance_id, list FROM stage_cursors WHERE issue_id = ?").get(cursor.issueId) as { task_instance_id: string | null; list: string } | null;
       this.#db
         .query(
           `INSERT INTO stage_cursors(
@@ -618,6 +619,7 @@ export class ExecutionStore {
           cursor.feedback === null ? null : JSON.stringify(cursor.feedback),
           cursor.pendingSince, cursor.wakeAt, cursor.deadlineAt, this.#timestamp(),
         );
+      if (before && (before.task_instance_id !== cursor.taskInstanceId || before.list !== cursor.list)) this.#events.append("task.moved", {}, { issueId: cursor.issueId });
     });
   }
 
