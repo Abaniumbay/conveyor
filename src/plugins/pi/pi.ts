@@ -34,7 +34,7 @@ import { piRunnerSchema, type PiRunnerConfig } from "./config";
 import { PI_MCP_LAUNCH, piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piJob, piMountRoot, piShellCommandPrefix } from "./launch";
 import { piProfile } from "./profile";
 import { piAuthFile } from "./credential-source";
-import { exposedLoginMount, routedLogin, piRunNetwork, planPiRoute, relayedControlPlaneHosts, routedProgramVariables, withoutWithheld, type PiRoutingSeams } from "./routing";
+import { exposedLoginMount, modelProvider, routedLogin, piRunNetwork, planPiRoute, relayedControlPlaneHosts, routedProgramVariables, withoutWithheld, type PiRoutingSeams } from "./routing";
 
 export interface PiRunInput extends HarnessRunInput {
   /** Continue this session with `--session` instead of starting a new one. */
@@ -314,8 +314,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   const runner = runnerSettings(input);
   const variables = { ...(input.env ?? defaultRunVariables()), ...credentialValues(runner.credentialVariables) };
   const serviceDirectory = resolveFilesystemPath(servicePiAgentDirectory(input.env));
-  // A container never gets a relayed login in this version: its credentials still fail the setup.
-  const route = input.container ? { routed: false as const } : await planPiRoute({ provider: runner.provider, model: input.model, serviceDirectory, variables, seams: input.routing });
+  const route = await planPiRoute({ provider: runner.provider, model: input.model, serviceDirectory, variables, seams: input.routing });
   const { egress, controlPlaneHosts } = piRunNetwork({ egress: input.egress, container: Boolean(input.container), route, defaultHosts: relayedControlPlaneHosts(route, runner, piControlPlaneHosts(route.routed && route.login === "oauth" ? { ...runner, provider: route.provider } : runner)) });
   if (egress && controlPlaneHosts.length === 0 && !(route.routed && !input.egress)) {
     // Configuration loading refuses this first; without hosts pi could never reach its model.
@@ -344,9 +343,10 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
   try {
     // What the pi process holds for itself and its commands never get; a routed run adds the placeholder's variables and the relay's.
     const programVariables = [...piProgramVariables(input, runner), ...routedProgramVariables(route)];
-    // pi has no credential relay: a container is never given a real key, so a configured one fails the setup.
-    if (input.container && Object.keys(credentialValues(runner.credentialVariables)).length > 0) {
-      throw new ContainerSetupError(`pi's credentialVariables (${Object.keys(credentialValues(runner.credentialVariables)).join(", ")}) would put a real credential in the container: pi has no credential relay, so run pi without an image`);
+    // A container is never given a real key: one the relay does not route for this run fails the setup.
+    const unrouted = Object.keys(credentialValues(runner.credentialVariables)).filter((name) => !(route.routed && route.withheldVariables.includes(name)));
+    if (input.container && unrouted.length > 0) {
+      throw new ContainerSetupError(`pi's credentialVariables (${unrouted.join(", ")}) would put a real credential in the container: the pi provider ${runner.provider ?? modelProvider(input.model) ?? "of this run"} cannot be routed through the credential relay, so run pi without an image`);
     }
     const environment = await prepareAgentEnvironment({
       artifactsDirectory, workspace,
@@ -363,6 +363,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
       mcp: piMcpConfiguration(input, commandEnvironment ? { shell: environment.SHELL!, commandEnvironment } : undefined),
       resumeSessionId: input.resumeSessionId,
       withoutCredentials: Boolean(input.container),
+      provider: runner.provider ?? modelProvider(input.model),
       routed: route.routed,
     });
     initialAuth = agentDirectory.initialAuth;
