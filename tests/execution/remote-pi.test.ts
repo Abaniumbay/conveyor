@@ -274,6 +274,7 @@ describe("a pi agent on a worker", () => {
     const w = await world({ auth: { openai: { type: "api_key", key: "sk-real-openai" } }, harnesses: { "claude-code": "2.1.0" } });
     expect(await w.run({ provider: "openai", requests: [] })).toMatchObject({ status: "pending", message: "Waiting for a worker: no worker has the harness pi" });
     expect(w.runsOf()).toEqual([]);
+    expect(grants(w)).toBe(0);
     expect(await w.agentRuns()).toEqual([]);
     expect(await w.starts()).toBe(0);
   });
@@ -318,6 +319,8 @@ describe("a pi agent on a worker", () => {
     const error = await failure(w.run({ provider: "openai", requests: [] }));
     expect(error).toBeInstanceOf(InfrastructureError);
     expect(error.message).toContain("EXTRA_SECRET");
+    expect(error.message).not.toContain("real-extra");
+    expect(grants(w)).toBe(0);
     expect(await w.starts()).toBe(0);
     expect(await w.agentRuns()).toEqual([]);
     expect(JSON.stringify(await w.podman.calls())).not.toContain("real-extra");
@@ -463,6 +466,7 @@ describe("a relayed pi login on a worker", () => {
     expect(w.upstream.requests.filter((request) => request.url === "/oauth/token")).toEqual([]);
     expect(w.onWorkers()).toHaveLength(1);
     expect(await readFile(w.servicePi("auth.json"), "utf8")).toBe(before);
+    expect(await w.leftovers()).toEqual(NOTHING);
   });
 
   test("AC-8.3 an expired subscription token is refreshed once on the coordinator, and the worker holds only a placeholder", async () => {
