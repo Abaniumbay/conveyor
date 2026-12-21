@@ -268,10 +268,10 @@ describe("a step that waits for a worker", () => {
     t.store.close();
   });
 
-  for (const [timing, wakeInMs] of [["future", 3_600_000], ["due", -5_000]] as const) {
-    test(`AC-6.3 AC-7.2 the item's own page shows the same since and missing part (${timing} look)`, async () => {
+  test("AC-6.3 AC-7.2 the item's own page shows the same since and missing part, before and at the next look", async () => {
+    for (const [index, wakeInMs] of [3_600_000, -5_000].entries()) {
       const t = await fixture();
-      const issueId = park(t, 41, "Waiting for a worker: every worker that fits is busy", wakeInMs);
+      const issueId = park(t, 41 + index, "Waiting for a worker: every worker that fits is busy", wakeInMs);
       const board = t.dashboard(issueId);
       expect(board.selectedIssue?.id).toBe(issueId);
       expect(board.selectedIssue?.waiting).toMatchObject({ since: SINCE, missing: "every worker that fits is busy" });
@@ -280,8 +280,8 @@ describe("a step that waits for a worker", () => {
       expect(occurrences(detail, "every worker that fits is busy")).toBe(1);
       expect(detail).toContain(`<time datetime="${SINCE}"`);
       t.store.close();
-    });
-  }
+    }
+  });
 
   test("AC-6.4 another wait keeps its reason and since, with nothing about a worker", async () => {
     const t = await fixture();
