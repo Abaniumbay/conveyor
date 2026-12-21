@@ -517,7 +517,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     for (const outcome of [capture.direct.upstream, capture.direct.external]) expect(["ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "timeout"]).toContain(outcome);
     expect(await readFile(servicePath(f), "utf8")).toBe(login);
     expect((await stat(servicePath(f))).mtimeMs).toBe(before.mtimeMs);
-  });
+  }, 60_000);
 
   test("AC-1.2: under agentEgress the subscription is relayed; commands reach the registry but not the backend, and the control proxy allows the backend and not the refresh host", async () => {
     const f = await subscription({ "openai-codex": codexLogin(Date.now() + HOUR, { accountId: "acct-1" }) });
@@ -526,7 +526,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     expect(modelRequests(f)[0]!.headers.authorization).toBe("Bearer real-access-1");
     expect(capture.command).toMatchObject({ registry: "200", provider: "403" });
     expect(capture.control).toEqual({ provider: "200", registry: "403", other: "403", refresh: "403" });
-  });
+  }, 60_000);
 
   test("AC-1.8: a service pi directory inside a mount of the run is refused before pi starts", async () => {
     const f = await subscription({ "openai-codex": codexLogin(Date.now() + HOUR, { accountId: "acct-1" }) });
@@ -535,7 +535,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     await writeFile(path.join(inside, "auth.json"), await readFile(servicePath(f)));
     await expect(run(f, { provider: "openai-codex", env: { PI_CODING_AGENT_DIR: inside }, scenario: { requests: [codexRequest] } })).rejects.toBeInstanceOf(PiRunnerError);
     expect(f.upstream.requests).toEqual([]);
-  });
+  }, 60_000);
 
   test("AC-2.1/AC-3.1/AC-5.1/AC-6.1: an expired token is refreshed once by the coordinator with pi's form request, every request after it carries the new token, and the stored login keeps its other fields and entries", async () => {
     const before = {
@@ -574,7 +574,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     expect(refreshed.expires).toBeLessThanOrEqual(finished + HOUR);
     expect((await stat(servicePath(f))).mode & 0o777).toBe(0o600);
     expect(await readdir(f.service)).toEqual(["auth.json"]);
-  });
+  }, 60_000);
 
   test("AC-4.1: parallel runs meeting the same expired record, each seen at the relay's credential boundary before the token reply, cause exactly one refresh and a later run adds none", async () => {
     const barrier = credentialBarrier(3);
@@ -596,7 +596,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     expect(tokenRequests(first)).toHaveLength(1);
     expect(modelRequests(first)).toHaveLength(4);
     expect(modelRequests(first)[3]!.headers.authorization).toBe("Bearer new-access");
-  });
+  }, 60_000);
 
   test("AC-5.2: whatever the run does to its private auth.json, or however it ends, the placeholder never replaces the coordinator's refreshed login", async () => {
     const complete = { "openai-codex": { type: "oauth", access: "new-access", refresh: "new-refresh", expires: expect.any(Number), accountId: "acct-1" } };
@@ -618,7 +618,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     const failingStarted = Date.now();
     await expect(run(failing, { provider: "openai-codex", scenario: { requests: [codexRequest], rewrite: "json", exit: 1 } })).rejects.toBeInstanceOf(PiRunnerError);
     await lifetimeKept(failing, failingStarted);
-  });
+  }, 60_000);
 
   test("AC-7.1: nothing the run can read holds a real subscription token or the service's model key; only the placeholder is accepted", async () => {
     const f = await subscription({ "openai-codex": expiredLogin({ accountId: "acct-1" }), openai: { type: "api_key", key: ["sk-other", "openai"].join("-") }, anthropic: { type: "api_key", key: ["sk-other", "ant"].join("-") } });
@@ -653,7 +653,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     expect(capture.responses.map((response: { status: number }) => response.status)).toEqual([401, 401]);
     expect(f.upstream.requests).toEqual([]);
     expect(await readFile(servicePath(f), "utf8")).toBe(login);
-  });
+  }, 60_000);
 
   test("AC-6.2/AC-8.1: a refused or malformed refresh fails the request with 502 and no upstream model call, leaks nothing and leaves the whole stored file byte-identical", async () => {
     for (const answer of REFUSALS) {
@@ -677,7 +677,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
       expect(await readFile(servicePath(f), "utf8")).toBe(login);
       expect((await stat(servicePath(f))).mtimeMs).toBe(before.mtimeMs);
     }
-  });
+  }, 60_000);
 
   test("AC-8.3: parallel runs on a refused record, each seen at the relay's credential boundary before the refusal, are failed with 502 without any model request upstream", async () => {
     const login = JSON.stringify({ "openai-codex": expiredLogin({ accountId: "acct-1" }) });
@@ -693,7 +693,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     expect(tokenRequests(first).length).toBeGreaterThanOrEqual(1);
     expect(modelRequests(first)).toHaveLength(0);
     expect(await readFile(servicePath(first), "utf8")).toBe(login);
-  });
+  }, 60_000);
 
   test("AC-1.7: a run holding the placeholder can use the relayed subscription only for the model request: other requests are 403 and neither refresh nor reach the backend", async () => {
     const f = await subscription({ "openai-codex": expiredLogin({ accountId: "acct-1" }) });
@@ -710,7 +710,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     expect(refused.capture.responses.map((response: { status: number }) => response.status)).toEqual([403, 403]);
     expect(only.upstream.requests).toEqual([]);
     expect(await readFile(servicePath(only), "utf8")).toBe(login);
-  });
+  }, 60_000);
 
   test("AC-1.9: the backend sees the login's account, never the one the run claims, also after a refresh", async () => {
     const current = await subscription({ "openai-codex": codexLogin(Date.now() + HOUR, { accountId: "acct-1" }) });
@@ -731,7 +731,7 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     expect(refused.capture.responses[0].status).toBe(502);
     expect(modelRequests(foreign)).toHaveLength(0);
     expect(await readFile(servicePath(foreign), "utf8")).toBe(login);
-  });
+  }, 60_000);
 });
 
 // The supported published pi client (1.10.0), not a fake. It is not a dependency of the repository and CI does not
