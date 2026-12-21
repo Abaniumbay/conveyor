@@ -56,6 +56,8 @@ export interface JobRequest extends Omit<WorkerNeeds, "repository"> {
 export interface WorkerJob {
   /** The worker's name. */
   readonly worker: string;
+  /** The worker's id: its name may be reused later. */
+  readonly workerId: string;
   readonly lease: string;
   /** What its container gets at most: what the job asked for, else what the operator allows a job there. */
   readonly limits: { memory?: number | undefined; cpus?: number | undefined };
@@ -185,6 +187,7 @@ export class WorkerCoordinator {
     const running = this.#running.get(lease.id)!;
     return {
       worker,
+      workerId: lease.workerId,
       lease: lease.id,
       limits,
       ended: running.ended.promise,

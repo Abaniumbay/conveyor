@@ -91,7 +91,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
     return runTask(registry.require("script.run"), {
       context: { repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main", ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 2, taskInstanceId: "check", feedback: "again" } } as never,
       deps: {
-        store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: BRANCH }) },
+        store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), stepExecutions: () => connection.store.stepExecutions(), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: BRANCH }) },
         config, repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1", execution, ...(step.signal ? { signal: step.signal } : {}),
       } as never,
       config: { recovery: step.recovery ?? "replay-safe", script, interpreter: ["sh"], ...step.step, settings: { placement: step.placement ?? "remote", ...step.settings } },
@@ -113,7 +113,10 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
     restartCoordinator: async () => { await coordinator.close(); coordinator = connection.coordinate(); },
     /** What the worker still has of any job. */
     leftovers: async () => ({ containers: await podman.containers(), folders: [...(await listing(path.join(folder, "jobs"))), ...(await listing(path.join(folder, "runs")))], leases: connection.store.workers().activeLeases().length }),
-    leases: async () => connection.store.workers().itemJobs("i1", 50),
+    /** Where each step of item i1 ran and how it ended, the newest first. */
+    executions: () => connection.store.stepExecutions().ofItem("i1"),
+    /** The ones that ran on a worker. */
+    onWorkers: () => connection.store.stepExecutions().ofItem("i1").filter(({ machine }) => machine?.kind === "worker"),
     /** The repositories whose commits the worker keeps. */
     cached: () => listing(path.join(folder, "repositories")),
     runs: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-"))),

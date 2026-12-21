@@ -49,7 +49,7 @@ describe("ConveyorStore", () => {
 
     expect(store.pragma("journal_mode")).toEqual([{ journal_mode: "wal" }]);
     expect(store.pragma("foreign_keys")).toEqual([{ foreign_keys: 1 }]);
-    expect(store.schemaVersion()).toBe(55);
+    expect(store.schemaVersion()).toBe(56);
 
     store.close();
   });
@@ -84,6 +84,57 @@ describe("ConveyorStore", () => {
     copy.close();
   });
 
+  test("a run stored before step executions was recorded shows no machine, whatever the leases say", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-executions-migration-"));
+    temporaryDirectories.push(directory);
+    const database = path.join(directory, "conveyor.sqlite");
+    let store = await ConveyorStore.open(database);
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: "repository", configHash: "config-hash" });
+    store.upsertIssue({ id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "Title", body: "Body", sourceState: "open", labels: [], sourceUpdatedAt: "2026-10-20T00:00:00.000Z" });
+    store.createRun({ id: "old-run", issueId: "issue", stageId: "implementation", attempt: 1, kind: "producer", status: "running", configHash: "h", startedAt: "2026-10-20T10:00:00.000Z" });
+    store.finishRun("old-run", { status: "succeeded", exitCode: 0, result: null, sessionId: null, finishedAt: "2026-10-20T10:05:00.000Z", usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, amount: 0, currency: "USD", source: "unavailable", durationMs: 0 } });
+    // A worker holds a lease for the same item, stage and step at the same time: it must not be taken for the run's machine.
+    const workers = store.workers();
+    workers.createEnrollment("pi", "hash", new Date(Date.now() + 60_000).toISOString());
+    const { id } = workers.join("hash", "key")!;
+    workers.grantLease(id, "job-1", { repositoryId: "repo", itemId: "issue", stageId: "implementation", stepId: "implement" });
+    store.sqlite().exec("DROP TABLE step_executions; DELETE FROM schema_migrations WHERE version >= 56;");
+    store.close();
+
+    store = await ConveyorStore.open(database);
+    expect(store.schemaVersion()).toBe(56);
+    const entries = () => store.listIssueActivityPage("issue", { limit: 20 }).entries;
+    expect(entries()).toMatchObject([{ run: { id: "old-run", status: "succeeded", startedAt: "2026-10-20T10:00:00.000Z", finishedAt: "2026-10-20T10:05:00.000Z" }, execution: null }]);
+    store.close();
+
+    store = await ConveyorStore.open(database);
+    expect(entries()).toMatchObject([{ run: { id: "old-run" }, execution: null }]);
+    // A run after the migration records its machine as usual.
+    store.createRun({ id: "new-run", issueId: "issue", stageId: "implementation", attempt: 2, kind: "producer", status: "running", configHash: "h", startedAt: "2026-10-21T10:00:00.000Z" });
+    store.stepExecutions().start({ itemId: "issue", stageId: "implementation", stepId: "implement", kind: "agent", runId: "new-run", machine: { kind: "worker", workerId: id, name: "pi" } });
+    expect(entries()).toMatchObject([{ run: { id: "new-run" }, execution: { machine: { kind: "worker", name: "pi" } } }, { run: { id: "old-run" }, execution: null }]);
+    store.close();
+  });
+
+  test("a restart ends the steps that were still running as interrupted and leaves the ended ones alone", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-executions-recovery-"));
+    temporaryDirectories.push(directory);
+    const database = path.join(directory, "conveyor.sqlite");
+    let store = await ConveyorStore.open(database);
+    const executions = () => store.stepExecutions();
+    const running = (kind: "agent" | "script") => executions().start({ itemId: "issue", stageId: "verify", stepId: "check", kind, machine: { kind: "coordinator" } });
+    const [agent, script, ended] = [running("agent"), running("script"), running("script")] as [string, string, string];
+    executions().finish(ended, "failed");
+    const before = executions().get(ended);
+    store.close();
+
+    store = await ConveyorStore.open(database);
+    store.recoverInterruptedExecutions("config-hash");
+    for (const id of [agent, script]) expect(executions().get(id)).toMatchObject({ outcome: "interrupted", finishedAt: expect.any(String) });
+    expect(executions().get(ended)).toEqual(before);
+    store.close();
+  });
+
   test("migrates existing findings to the general type", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-findings-migration-"));
     temporaryDirectories.push(directory);
@@ -95,7 +146,7 @@ describe("ConveyorStore", () => {
       ${UNDO_EVENT_CLASSES}
       ALTER TABLE findings DROP COLUMN criterion_ids_json;
       ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations;
-      DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version >= 41;
+      DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_executions; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version >= 41;
       INSERT INTO findings(id, issue_id, run_id, provider_key, author, source, head_sha, state, path, line, url, body, created_at)
       VALUES ('finding', 'issue', NULL, NULL, 'reviewer', 'agent', 'head', 'open', NULL, NULL, '', 'Existing finding', '2026-10-20T00:00:00.000Z');
     `);
@@ -113,7 +164,7 @@ describe("ConveyorStore", () => {
     let store = await ConveyorStore.open(database);
     store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: "repository", configHash: "config-hash" });
     store.upsertIssue({ id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.test/1", title: "Paused title", body: "Paused body", sourceState: "open", labels: ["conveyor:refinement"], sourceUpdatedAt: "2026-10-16T00:00:00.000Z" });
-    store.sqlite().exec(LEGACY_MANUAL_GATE_REQUIREMENTS + "DROP TABLE ci_gate_observations; DROP TABLE ci_failure_windows; DROP INDEX issues_recovery_candidates_idx; ALTER TABLE issues DROP COLUMN projection_changed_at; DROP TABLE github_mirror; DROP TABLE repository_pauses; DROP TABLE board_approvals; DROP TABLE item_board_approval_requirements; DROP TABLE wait_subscriptions; DROP TABLE event_consumers; DROP TABLE events; DROP INDEX dependencies_blocker_idx; DROP TABLE terminal_home_reclamation_failures; DROP TABLE repository_trust_statuses; ALTER TABLE issues DROP COLUMN accepted_text_at; ALTER TABLE findings DROP COLUMN criterion_ids_json; ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations; DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version >= 27;");
+    store.sqlite().exec(LEGACY_MANUAL_GATE_REQUIREMENTS + "DROP TABLE ci_gate_observations; DROP TABLE ci_failure_windows; DROP INDEX issues_recovery_candidates_idx; ALTER TABLE issues DROP COLUMN projection_changed_at; DROP TABLE github_mirror; DROP TABLE repository_pauses; DROP TABLE board_approvals; DROP TABLE item_board_approval_requirements; DROP TABLE wait_subscriptions; DROP TABLE event_consumers; DROP TABLE events; DROP INDEX dependencies_blocker_idx; DROP TABLE terminal_home_reclamation_failures; DROP TABLE repository_trust_statuses; ALTER TABLE issues DROP COLUMN accepted_text_at; ALTER TABLE findings DROP COLUMN criterion_ids_json; ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations; DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_executions; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version >= 27;");
     store.close();
 
     store = await ConveyorStore.open(database);
@@ -141,7 +192,7 @@ describe("ConveyorStore", () => {
       DROP TABLE item_board_approval_requirements;
       ALTER TABLE findings DROP COLUMN criterion_ids_json;
       ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations;
-      DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version >= 33;
+      DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_executions; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version >= 33;
       INSERT INTO item_manual_gate_requirements(issue_id, stage_id, gate_id, changed_at) VALUES
         ('issue', 'implementation', 'ci.passed', '2026-10-16T00:00:00.000Z'),
         ('issue', 'implementation', 'change.findingsResolved', '2026-10-17T00:00:00.000Z'),
@@ -625,7 +676,7 @@ describe("ConveyorStore", () => {
     });
     store.appendRunEvent("run-claude", "harness", { type: "assistant", message: "ordinary stream event" });
     // Simulate opening a populated database created before the indexed quota projection existed.
-    store.sqlite().exec("DROP TABLE ci_gate_observations; DROP TABLE ci_failure_windows; DROP INDEX issues_recovery_candidates_idx; ALTER TABLE issues DROP COLUMN projection_changed_at; DROP TABLE github_mirror; DROP TABLE repository_pauses; DROP TABLE board_approvals; DROP TABLE item_board_approval_requirements; DROP TABLE wait_subscriptions; DROP TABLE event_consumers; DROP TABLE events; DROP TABLE terminal_home_reclamation_failures; DROP TABLE repository_trust_statuses; DROP TABLE skipped_review_artifacts; ALTER TABLE issues DROP COLUMN accepted_text_at; DROP TABLE manual_gate_approvals; DROP TABLE harness_quota_events; DROP TABLE item_indicators; DROP TABLE criterion_test_evidence_tests; DROP TABLE criterion_test_evidence; DROP INDEX conversation_messages_question_idx; ALTER TABLE conversation_messages DROP COLUMN question_id; ALTER TABLE stage_states DROP COLUMN execution_epoch; ALTER TABLE issues DROP COLUMN metadata_json; DROP INDEX runs_issue_idx; DROP INDEX usage_cost_entries_run_idx; DROP INDEX run_events_created_idx; DROP INDEX stage_transitions_created_at_idx; DROP INDEX push_events_done_created_at_idx; DROP INDEX push_events_done_target_idx; DROP INDEX pull_requests_merged_at_idx; DROP INDEX pull_requests_enrollment_merged_at_idx; DROP INDEX enrollments_issue_id_idx; DROP INDEX dependencies_blocker_idx; ALTER TABLE findings DROP COLUMN criterion_ids_json; ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations; DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; DELETE FROM schema_migrations WHERE version >= 14;");
+    store.sqlite().exec("DROP TABLE ci_gate_observations; DROP TABLE ci_failure_windows; DROP INDEX issues_recovery_candidates_idx; ALTER TABLE issues DROP COLUMN projection_changed_at; DROP TABLE github_mirror; DROP TABLE repository_pauses; DROP TABLE board_approvals; DROP TABLE item_board_approval_requirements; DROP TABLE wait_subscriptions; DROP TABLE event_consumers; DROP TABLE events; DROP TABLE terminal_home_reclamation_failures; DROP TABLE repository_trust_statuses; DROP TABLE skipped_review_artifacts; ALTER TABLE issues DROP COLUMN accepted_text_at; DROP TABLE manual_gate_approvals; DROP TABLE harness_quota_events; DROP TABLE item_indicators; DROP TABLE criterion_test_evidence_tests; DROP TABLE criterion_test_evidence; DROP INDEX conversation_messages_question_idx; ALTER TABLE conversation_messages DROP COLUMN question_id; ALTER TABLE stage_states DROP COLUMN execution_epoch; ALTER TABLE issues DROP COLUMN metadata_json; DROP INDEX runs_issue_idx; DROP INDEX usage_cost_entries_run_idx; DROP INDEX run_events_created_idx; DROP INDEX stage_transitions_created_at_idx; DROP INDEX push_events_done_created_at_idx; DROP INDEX push_events_done_target_idx; DROP INDEX pull_requests_merged_at_idx; DROP INDEX pull_requests_enrollment_merged_at_idx; DROP INDEX enrollments_issue_id_idx; DROP INDEX dependencies_blocker_idx; ALTER TABLE findings DROP COLUMN criterion_ids_json; ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations; DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_executions; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; DELETE FROM schema_migrations WHERE version >= 14;");
     store.close();
 
     store = await ConveyorStore.open(database);
@@ -1207,12 +1258,13 @@ describe("ConveyorStore", () => {
     const origin = { repositoryId: "repo-1", itemId: "issue-1", stageId: "verify", stepId: "check" };
     const lease = workers.grantLease(id, "job-1", origin)!;
     workers.grantLease(id, "job-2", { ...origin, itemId: "issue-2" });
+    for (const itemId of ["issue-1", "issue-2"]) store.stepExecutions().start({ itemId, stageId: "verify", stepId: "check", kind: "script", machine: { kind: "worker", workerId: id, name: "pi" } });
 
     store.beginPurge("issue-1");
     store.finishPurge("issue-1");
 
-    expect(workers.itemJobs("issue-1", 20)).toEqual([]);
-    expect(workers.itemJobs("issue-2", 20)).toHaveLength(1);
+    expect(store.stepExecutions().ofItem("issue-1")).toEqual([]);
+    expect(store.stepExecutions().ofItem("issue-2")).toHaveLength(1);
     expect(workers.activeLeases(id).find((active) => active.id === lease.id)).toMatchObject({ jobId: "job-1", origin: null });
     store.close();
   });

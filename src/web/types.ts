@@ -170,12 +170,20 @@ export interface IssueRunEventViewModel {
   createdAt: string;
 }
 
+/** Where a step ran; null when it is not recorded, and always without a `workers` endpoint. */
+export type RunMachineViewModel = { kind: "coordinator" } | { kind: "worker"; name: string };
+
 export interface IssueRunViewModel {
   id: string;
   stageId: string;
+  /** The step of a script entry; null for an agent run. */
+  stepId: string | null;
   attempt: number;
   kind: string;
   status: string;
+  machine: RunMachineViewModel | null;
+  /** How it ended; null while it runs and for what ran before outcomes were recorded. */
+  outcome: "done" | "failed" | "interrupted" | "lost" | null;
   startedAt: string;
   finishedAt: string | null;
   result: unknown | null;
@@ -276,8 +284,6 @@ export interface IssueJourneyViewModel {
     since: string | null;
   };
   transitions: readonly IssueJourneyTransitionViewModel[];
-  /** The item's latest steps that ran on workers, the newest first. */
-  workerJobs: readonly { id: string; worker: string; stageId: string; stepId: string; startedAt: string; finishedAt: string | null; lost: boolean }[];
   skippedReviews: readonly SkippedReviewViewModel[];
   findings: readonly FindingViewModel[];
 }

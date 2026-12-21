@@ -31,18 +31,6 @@ export interface JobOrigin {
   stepId: string;
 }
 
-/** A job of an item, also one that ended, with the name of the worker that had it. */
-export interface ItemJob {
-  id: string;
-  worker: string;
-  stageId: string;
-  stepId: string;
-  startedAt: string;
-  finishedAt: string | null;
-  /** The worker was lost with the job. */
-  lost: boolean;
-}
-
 export interface WorkerLease {
   id: string;
   workerId: string;
@@ -159,15 +147,6 @@ export class Workers {
   /** Whether the worker ever had a job of the repository. */
   hasRun(workerId: string, repositoryId: string): boolean {
     return this.#db.query("SELECT 1 FROM worker_leases WHERE repository_id = ? AND worker_id = ? LIMIT 1").get(repositoryId, workerId) !== null;
-  }
-
-  /** The item's latest jobs on workers, the newest first. */
-  itemJobs(itemId: string, limit: number): ItemJob[] {
-    const rows = this.#db.query(`
-      SELECT lease.id, worker.name AS worker, lease.stage_id AS stageId, lease.step_id AS stepId, lease.granted_at AS startedAt, lease.ended_at AS finishedAt, lease.outcome
-      FROM worker_leases lease JOIN workers worker ON worker.id = lease.worker_id
-      WHERE lease.item_id = ? ORDER BY lease.granted_at DESC, lease.id LIMIT ?`).all(itemId, limit) as (Omit<ItemJob, "lost"> & { outcome: string | null })[];
-    return rows.map(({ outcome, ...job }) => ({ ...job, lost: outcome === "lost" }));
   }
 
   /** Drops what the item's jobs were. The leases stay: a worker may still hold one. */

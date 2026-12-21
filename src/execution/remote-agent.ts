@@ -164,6 +164,7 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
     }
   };
   return {
+    worker: { id: worker.workerId, name: worker.worker },
     container: { engine: ready.engine },
     start(input) {
       copies.set(folder, copy);

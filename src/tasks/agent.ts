@@ -21,6 +21,7 @@ import { isHarnessRunner } from "../config/schema";
 import type { ConversationStore, RunLogStore } from "../db/ports";
 import type { StoredQuestion } from "../db/store";
 import { ExecutionLostError, NoWorkerError } from "../execution/types";
+import { recordStep } from "./step-record";
 import type { Harness, HarnessProfile, HarnessRunInput } from "../harness/types";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { ContainerSetupError, hostWorkspacePath, resolveContainerCommand, resolveContainerMcpServers } from "../isolation/agent-container";
@@ -291,6 +292,10 @@ async function runAgent(
   const container = agentContainer(deps, { stageId, stepId: instance.id, agentId, branch: workspace.branch, harness: { type: runner.type, profile: harness.profile } });
   const runId = startRun(store, { issueId: issue.id, stageId, kind: KIND, configHash: deps.config.hash });
   store.appendRunEvent(runId, "execution", { idempotencyKey: instance.idempotencyKey, agentId });
+  // A run placed on a worker learns where it runs once its job is prepared; any other runs on the coordinator.
+  const record = recordStep(store, deps.execution, {
+    itemId: issue.id, stageId, stepId: instance.id, kind: "agent", runId, machine: container?.remote ? null : { kind: "coordinator" },
+  });
   runIds.push(runId);
   const started = performance.now();
   const runVariables = agentRunVariables(deps.config, { runId, repositoryId: deps.repository.id, itemId: String(issue.id), stageId, agentId });
@@ -354,7 +359,7 @@ async function runAgent(
         mcp: container?.remote ? workerMcpCommand(lease.configuration) : container ? { ...lease.configuration, command: resolveContainerCommand(lease.configuration.command, "the Conveyor MCP command", []) } : lease.configuration,
         interruptGraceMs: deps.config.settings.interruptGraceMs,
         ...(deps.signal ? { signal: deps.signal } : {}),
-        ...(deps.execution ? { execution: deps.execution } : {}),
+        ...(deps.execution ? { execution: record.backend } : {}),
         onEvent: (event: unknown) => { store.appendRunEvent(runId, "harness", event); },
       };
       if (correction && resumed !== null) {
@@ -413,6 +418,7 @@ async function runAgent(
     // The harness names files by the paths it saw; a container's working folder is /workspace there.
     if (container) result = { ...result, artifacts: result.artifacts.map((artifact) => ({ ...artifact, path: hostWorkspacePath(artifact.path, workspace.path) })) };
     finishRun(store, runId, interrupted ? "interrupted" : "succeeded", result);
+    record.end({ interrupted });
     warnOnTokenUsage(store, deps.config, issue.id, stageId, runId, agentId, result.usage.inputTokens);
     agentMessage(store, deps.config, issue.id, stageId, runId, agentId, producerConversationMessage(stageId, result));
     return interrupted
@@ -425,6 +431,7 @@ async function runAgent(
       deps.signal?.aborted ? "interrupted" : "failed",
       failedEnvelope(error, Math.max(0, Math.round(performance.now() - started))),
     );
+    record.end({ error, signal: deps.signal });
     throw error;
   }
 }

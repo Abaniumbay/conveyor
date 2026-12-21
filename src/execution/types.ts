@@ -36,6 +36,8 @@ export interface ExecutionProcess {
 
 /** A job whose confinement and network are set up but whose process has not started. */
 export interface PreparedExecution {
+  /** The worker that runs the job; absent when it runs here, on the coordinator. */
+  readonly worker?: { id: string; name: string } | undefined;
   /** Present when the process starts in a container: the engine whose start failures are infrastructure errors. */
   readonly container?: { engine: string } | undefined;
   /** Runs another command in the running container of an agent run; absent without one. */

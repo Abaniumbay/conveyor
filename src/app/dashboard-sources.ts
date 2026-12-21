@@ -19,7 +19,7 @@ export type DashboardStore =
   & Pick<EvidenceStore, "todos" | "listIndicators" | "findings">
   & Pick<RunLogStore,
     | "listActiveIssueRuns" | "costSummary" | "costSummaryByStage" | "getRun" | "listRunsByKind" | "listRunEvents"
-    | "listRunEventsPage" | "listIssueRunsPage" | "listHarnessRunEvents">
+    | "listRunEventsPage" | "listIssueRunsPage" | "listIssueActivityPage" | "listHarnessRunEvents">
   & Pick<ConversationStore, "listOpenQuestions" | "listConversationMessages" | "latestConversationMessageIds">
   & Pick<AccountStore, "dashboardAccountByUsername">
   & WorkerStore

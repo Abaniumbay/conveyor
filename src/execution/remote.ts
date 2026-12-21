@@ -69,6 +69,7 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
     }
   };
   return {
+    worker: { id: job.workerId, name: job.worker },
     container: { engine },
     start: (input) => (process = new RemoteProcess(job, remote.job, new TextEncoder().encode(input), MAX_OUTPUT_BYTES)),
     close: () => (closed ??= close()),

@@ -18,7 +18,7 @@ import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerViewModel } from "../../web/types";
+import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerViewModel } from "../../web/types";
 import { slotsOf } from "../../worker/selection";
 import { collectSystemStatus } from "./system-status";
 
@@ -1169,20 +1169,34 @@ export class DashboardViews {
   issueActivity(issueId: string, before?: string): IssueActivityViewModel | null {
     const issue = this.#store.getIssue(issueId);
     if (!issue || issue.projectedState === "unlisted") return null;
-    const page = this.#store.listIssueRunsPage(issueId, {
+    const page = this.#store.listIssueActivityPage(issueId, {
       ...(before ? { before } : {}),
       limit: ACTIVITY_RUN_PAGE_SIZE,
     });
+    // Without a workers endpoint nothing says where a step ran, whatever was recorded while there was one.
+    const shown = this.#config.workers !== undefined;
+    const machineOf = (execution: (typeof page.entries)[number]["execution"]): RunMachineViewModel | null => (!shown || !execution?.machine ? null
+      : execution.machine.kind === "worker" ? { kind: "worker", name: execution.machine.name } : { kind: "coordinator" });
     return {
       issueId,
-      runs: page.runs.map((run) => {
+      runs: page.entries.map(({ run, execution }) => {
+        if (!run) {
+          return {
+            id: execution.id, stageId: execution.stageId, stepId: execution.stepId, attempt: 0, kind: "script",
+            status: execution.outcome ?? "running", machine: machineOf(execution), outcome: execution.outcome,
+            startedAt: execution.startedAt, finishedAt: execution.finishedAt, result: null, events: [], nextEventBefore: null,
+          };
+        }
         const events = this.#store.listRunEventsPage(run.id, { limit: ACTIVITY_EVENT_PAGE_SIZE });
         return {
           id: run.id,
           stageId: run.stageId,
+          stepId: null,
           attempt: run.attempt,
           kind: run.kind,
           status: run.status,
+          machine: machineOf(execution),
+          outcome: execution?.outcome ?? null,
           startedAt: run.startedAt,
           finishedAt: run.finishedAt,
           result: run.result,
@@ -1220,7 +1234,6 @@ export class DashboardViews {
       issueId,
       now,
       transitions,
-      workerJobs: this.#store.workers().itemJobs(issueId, 20),
       findings: this.#store.findings().listVisible(issueId).map((finding) => ({
         id: finding.id,
         type: finding.type,

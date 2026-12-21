@@ -44,7 +44,7 @@ export type EventStore = Pick<ConveyorStore, "events">;
 export type RunLogStore = Pick<ConveyorStore,
   | "createRun" | "recoverInterruptedExecutions" | "nextRunAttempt" | "finishRun" | "getRun"
   | "recordTerminalHomeReclamationFailure" | "clearTerminalHomeReclamationFailure"
-  | "listRunsForStage" | "listRunsForExecution" | "listActiveIssueRuns" | "listIssueRuns" | "listIssueRunsPage" | "listRunsByKind"
+  | "listRunsForStage" | "listRunsForExecution" | "listActiveIssueRuns" | "listIssueRuns" | "listIssueRunsPage" | "listIssueActivityPage" | "stepExecutions" | "listRunsByKind"
   | "listRetiredRuns" | "latestRunSummary" | "costSummary" | "costSummaryByStage"
   | "appendRunEvent" | "listHarnessRunEvents" | "listRunEvents" | "deleteRunEvents" | "listIssueRunEventsAfter" | "listRunEventsPage"
 >;
