@@ -168,9 +168,12 @@ describe("changesDashboard", () => {
   test("a run starting or finishing does", () => {
     expect(changesDashboard("run.started")).toBe(true);
     expect(changesDashboard("run.finished")).toBe(true);
+    // The current step decides which machine a running item is named on.
+    expect(changesDashboard("task.planned")).toBe(true);
+    expect(changesDashboard("step.started")).toBe(true);
   });
   test("bookkeeping that shows nowhere does not", () => {
-    for (const type of ["webhook.received", "task.planned", "task.pending", "command.accepted", "session.signedIn", "item.fenced", "source.mutationStarted"]) {
+    for (const type of ["webhook.received", "task.pending", "command.accepted", "session.signedIn", "item.fenced", "source.mutationStarted"]) {
       expect({ type, changes: changesDashboard(type) }).toEqual({ type, changes: false });
     }
   });

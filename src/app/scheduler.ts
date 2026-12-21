@@ -343,13 +343,13 @@ export class Scheduler {
   }
 
   /** The live scheduler status for an item, when it is waiting or queued rather than running. */
-  liveIssueStatus(issueId: string): LiveIssueStatus | null {
+  liveIssueStatus(issueId: string, options: { workerWait?: boolean } = {}): LiveIssueStatus | null {
     const issue = this.#deps.store.getIssue(issueId);
-    return issue ? this.status(issue) : null;
+    return issue ? this.status(issue, undefined, options) : null;
   }
 
   /** Where an item is now: its stage, state, why and since when. The CLI and the dashboard's journey show it. */
-  itemNow(issueId: string): IssueJourneyViewModel["now"] | null {
+  itemNow(issueId: string, options: { workerWait?: boolean } = {}): IssueJourneyViewModel["now"] | null {
     const { store } = this.#deps;
     const issue = store.getIssue(issueId);
     if (!issue) return null;
@@ -358,7 +358,7 @@ export class Scheduler {
     const pending = cursor?.state === "pending";
     const activeRun = store.listActiveIssueRuns().find((run) => run.issueId === issueId);
     const stopped = STOPPED_ISSUE_STATES.has(issue.projectedState ?? "");
-    const liveStatus = this.liveIssueStatus(issueId);
+    const liveStatus = this.liveIssueStatus(issueId, options);
     const nowState = liveStatus?.kind ?? (pending ? "waiting" : activeRun ? "running" : stopped ? "stopped" : issue.projectedState ?? issue.sourceState);
     const nowReason = liveStatus?.reason ?? (pending
       ? store.executions().pendingMessage(issueId) ?? issue.warning

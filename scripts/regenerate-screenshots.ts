@@ -326,6 +326,9 @@ async function seedActiveRun(home: string): Promise<void> {
       stepId: "runScript",
     });
     const journal = store.executions();
+    // The leased step is the one demo#7 is on now; a lease names a machine only for the current step.
+    const runningEpoch = journal.stageEpoch("demo#7");
+    journal.saveCursor({ issueId: "demo#7", stage: "implementation", stageEpoch: runningEpoch, attempt: 1, returns: 0, list: "actions", taskInstanceId: "runScript", state: "running", feedback: null, pendingSince: null, wakeAt: null, deadlineAt: null }, runningEpoch);
     const waiting = "demo#3";
     const epoch = journal.stageEpoch(waiting);
     const wakeAt = new Date(Date.now() + 3_600_000).toISOString();

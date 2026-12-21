@@ -67,7 +67,7 @@ export interface DashboardSources {
    */
   liveStatusReader(issues: readonly StoredIssue[], lookups: SchedulerLookups, options?: { workerWait?: boolean }): (issue: StoredIssue) => LiveIssueStatus | null;
   /** Where an item is now: its stage, state, why and since when; null for an unknown item. */
-  itemNow(issueId: string): IssueJourneyViewModel["now"] | null;
+  itemNow(issueId: string, options?: { workerWait?: boolean }): IssueJourneyViewModel["now"] | null;
   /** The recorded reason of the item's latest stop, which survives after its warning is cleared. */
   latestStopReason(issueId: string): string | null;
   /** Whether an item and all of its descendants meet the roll-up completion rule. */

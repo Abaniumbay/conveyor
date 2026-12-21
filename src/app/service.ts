@@ -945,8 +945,8 @@ export class ConveyorService {
   }
 
   /** Where an item is now: its stage, state, why and since when. The CLI and the dashboard's journey show it. */
-  itemNow(issueId: string): IssueJourneyViewModel["now"] | null {
-    return this.#scheduler.itemNow(issueId);
+  itemNow(issueId: string, options?: { workerWait?: boolean }): IssueJourneyViewModel["now"] | null {
+    return this.#scheduler.itemNow(issueId, options);
   }
 
   /** What the dashboard plugin reads: store reads, the configuration and this service's live state. */
@@ -962,7 +962,7 @@ export class ConveyorService {
       githubOutage: () => this.githubOutage(),
       retryWaiting: (issueId) => this.#infrastructureFailures.get(issueId)?.waiting ?? null,
       liveStatusReader: (issues, lookups, options) => this.#scheduler.liveStatusReader(issues, lookups, options),
-      itemNow: (issueId) => this.itemNow(issueId),
+      itemNow: (issueId, options) => this.itemNow(issueId, options),
       latestStopReason: (issueId) => latestStopReason(this.store, issueId),
       isRollupSatisfied: (issueId) => this.#rollups.satisfied(issueId),
       manualGateViews: (issue) => this.manualGateViews(issue),

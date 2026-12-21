@@ -76,8 +76,8 @@ function userFacingSteeringEvent(event: {
 }
 
 /** A wait for a worker also says what is missing; any other wait is left as it is. */
-function withMissing<T extends { reason: string }>(waiting: T | null): (T & { missing?: string }) | null {
-  const missing = waiting ? workerWaitMissing(waiting.reason) : null;
+function withMissing<T extends { reason: string }>(waiting: T | null, enabled: boolean): (T & { missing?: string }) | null {
+  const missing = enabled && waiting ? workerWaitMissing(waiting.reason) : null;
   return waiting && missing !== null ? { ...waiting, missing } : waiting;
 }
 
@@ -288,7 +288,7 @@ export class DashboardViews {
       const retry = !activeIssueIds.has(issue.id)
         ? this.#sources.retryWaiting(issue.id)
         : null;
-      const waiting = withMissing(parked ?? retry);
+      const waiting = withMissing(parked ?? retry, this.#config.workers !== undefined);
       const machine = issueMachines.get(issue.id);
       const stopped = STOPPED_ISSUE_STATES.has(projectedState);
       const openQuestion = stopped ? openQuestions.find((question) => question.issueId === issue.id) : undefined;
@@ -343,7 +343,7 @@ export class DashboardViews {
         duration: cost.durationMs > 0 ? formatDuration(cost.durationMs) : null,
         stateChangedAt: state?.updatedAt ?? issue.sourceUpdatedAt,
         waiting,
-        ...(machine === undefined ? {} : { machine }),
+        ...(this.#config.workers ? { machine: machine ?? null } : {}),
         blocked: ["blocked", "error", "needs-input", "needs-intervention"].includes(projectedState),
         inconsistent: issue.projectedState === "inconsistent",
         closable: issue.labels.includes(this.#config.labels.metadata.closable),
@@ -1078,7 +1078,7 @@ export class DashboardViews {
     const manualWaiting = manualGates.find((gate) => gate.waiting) ?? null;
     const waiting = !questionIssueIds.has(issue.id) ? liveStatus(issue) : null;
     const retry = !activeIssueIds.has(issue.id) ? this.#sources.retryWaiting(issue.id) : null;
-    const liveWaiting = withMissing(waiting ?? retry);
+    const liveWaiting = withMissing(waiting ?? retry, this.#config.workers !== undefined);
     const stopped = STOPPED_ISSUE_STATES.has(projectedState);
     const openQuestion = stopped ? openQuestions[0] : undefined;
     const waitingDependencies = dependencies.filter((dependency) => !dependency.satisfied);
@@ -1243,7 +1243,7 @@ export class DashboardViews {
 
   /** Where an item is now, how it moved between stages, and its review findings. */
   issueJourney(issueId: string): IssueJourneyViewModel | null {
-    const now = this.#sources.itemNow(issueId);
+    const now = this.#sources.itemNow(issueId, { workerWait: this.#config.workers !== undefined });
     const transitions = itemTransitions(this.#config, this.#store, issueId);
     if (!now || !transitions) return null;
     return {

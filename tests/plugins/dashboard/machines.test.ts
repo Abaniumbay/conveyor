@@ -7,7 +7,7 @@ import { ConveyorService } from "../../../src/app/service";
 import type { ConveyorConfig } from "../../../src/config/load";
 import { configSchema } from "../../../src/config/schema";
 import { ConveyorStore } from "../../../src/db/store";
-import { dashboardViews } from "../../support/dashboard";
+import { dashboardOf, dashboardViews } from "../../support/dashboard";
 import { renderDashboard } from "../../support/render-dashboard";
 import { dashboardCss } from "../../../src/web/styles";
 import type { DashboardViewModel } from "../../../src/web/types";
@@ -56,8 +56,17 @@ async function fixture(options: { workers?: boolean } = {}) {
     store.createRun({ id: `run-${number}`, issueId, stageId: "refinement", attempt: 1, kind: "producer", status: "running", configHash: config.hash, startedAt: "2026-12-20T01:00:00Z" });
     return issueId;
   };
-  const lease = (workerId: string, number: number, stageId = "refinement") =>
-    workers.grantLease(workerId, `job-${number}-${stageId}`, { repositoryId: "repo", itemId: id(number), stageId, stepId: "runScript" })!;
+  /** Makes `taskInstanceId` the step the item is on now (null: it moved on to the exit gate). */
+  const current = (number: number, taskInstanceId: string | null) => {
+    const journal = store.executions();
+    const epoch = journal.stageEpoch(id(number));
+    journal.saveCursor({ issueId: id(number), stage: "refinement", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions", taskInstanceId, state: "running", feedback: null, pendingSince: null, wakeAt: null, deadlineAt: null }, epoch);
+  };
+  /** A lease of the step the item is on now: leasing in the item's own stage makes `runScript` its current step. */
+  const lease = (workerId: string, number: number, stageId = "refinement") => {
+    if (stageId === "refinement") current(number, "runScript");
+    return workers.grantLease(workerId, `job-${number}-${stageId}`, { repositoryId: "repo", itemId: id(number), stageId, stepId: "runScript" })!;
+  };
   const dashboard = (issueId: string | null = null) => dashboardViews(service).dashboard("csrf", issueId ? { view: "board", repositoryId: null, column: null, page: 1, doneLimit: 20, runId: null, issueId, repositoryIds: [], q: "", state: null, recentTypes: [], recentCursor: null } : undefined);
   const cards = () => { const board = dashboard(); return [...board.stages.flatMap((stage) => stage.issues), ...board.backlog, ...board.done.issues]; };
   const card = (number: number) => cards().find((entry) => entry.number === number)!;
@@ -70,7 +79,7 @@ async function fixture(options: { workers?: boolean } = {}) {
     const board = dashboard();
     return [board.stages.some((stage) => stage.issues.some((entry) => entry.number === number)) && "stage", board.backlog.some((entry) => entry.number === number) && "backlog", board.done.issues.some((entry) => entry.number === number) && "done"].filter(Boolean);
   };
-  return { config, store, service, workers, worker, issue, running, lease, dashboard, card, cards, entry, article, placements, html: () => renderDashboard(dashboard()) };
+  return { config, store, service, workers, worker, issue, running, current, lease, dashboard, card, cards, entry, article, placements, html: () => renderDashboard(dashboard()) };
 }
 
 describe("the machine of a running step", () => {
@@ -110,7 +119,7 @@ describe("the machine of a running step", () => {
     expect([31, 33, 25].map((number) => t.placements(number))).toEqual([["stage"], ["backlog"], ["done"]]);
     const page = t.html();
     for (const number of [31, 33, 25]) {
-      expect(t.card(number).machine).toBeUndefined();
+      expect(t.card(number).machine).toBeNull();
       expect(t.article(page, number)).not.toContain("issue-machine");
       expect(t.article(page, number)).not.toContain("<strong>pi</strong>");
       expect(t.article(page, number)).not.toContain("coordinator");
@@ -133,11 +142,47 @@ describe("the machine of a running step", () => {
     const pi = t.worker("pi");
     const issueId = t.running(31);
     t.lease(pi.id, 31);
-    const cursor = (taskInstanceId: string) => t.store.executions().saveCursor({ issueId, stage: "refinement", stageEpoch: t.store.executions().stageEpoch(issueId), attempt: 1, returns: 0, list: "actions", taskInstanceId, state: "running", feedback: null, pendingSince: null, wakeAt: null, deadlineAt: null }, t.store.executions().stageEpoch(issueId));
-    cursor("runScript");
+    t.current(31, "runScript");
     expect([t.card(31).machine, t.entry(31).machine]).toEqual(["pi", "pi"]);
-    cursor("laterStep");
+    t.current(31, "laterStep");
     expect([t.card(31).machine, t.entry(31).machine]).toEqual(["coordinator", "coordinator"]);
+    t.store.close();
+  });
+
+  test("AC-2.1 AC-4.1 a lease left active after the step moved on to the exit gate does not name a worker", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    const issueId = t.issue(29);
+    t.store.setStageState({ issueId, stageId: "refinement", status: "running", feedbackCycle: 0, configHash: t.config.hash });
+    t.lease(pi.id, 29);
+    expect([t.card(29).machine, t.entry(29).machine]).toEqual(["pi", "pi"]);
+    t.current(29, null);
+    expect([t.card(29).machine, t.entry(29).machine]).toEqual(["coordinator", "coordinator"]);
+    t.store.close();
+  });
+
+  test("AC-1.6 AC-3.1 an open dashboard is patched when a local step replaces the leased one", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    const issueId = t.running(31);
+    t.lease(pi.id, 31);
+    const { feed } = dashboardOf(t.service);
+    // Let the events of the setup settle, so only the step change below can invalidate the feed.
+    await Bun.sleep(600);
+    feed.snapshot();
+    await Bun.sleep(600);
+    const messages: unknown[] = [];
+    const subscription = feed.subscribe((message) => messages.push(message), null);
+    // The lease stays active; only the current step changes, as the executor records it.
+    const journal = t.store.executions();
+    const epoch = journal.stageEpoch(issueId);
+    journal.planExecution({ itemId: issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "localScript" });
+    t.current(31, "localScript");
+    await Bun.sleep(1_500);
+    subscription.unsubscribe();
+    const text = JSON.stringify(messages);
+    expect(text).toContain('"machine":"coordinator"');
+    expect(t.card(31).machine).toBe("coordinator");
     t.store.close();
   });
 
@@ -182,7 +227,7 @@ describe("the machine of a running step", () => {
     t.store.close();
   });
 
-  test("AC-5.1 without workers in the configuration no machine is named, even with a lease in the store", async () => {
+  test("AC-5.1 AC-5.2 without workers in the configuration no machine is named, even with a lease in the store", async () => {
     const t = await fixture({ workers: false });
     const pi = t.worker("pi");
     t.running(27);
@@ -191,6 +236,11 @@ describe("the machine of a running step", () => {
     t.lease(pi.id, 27);
     const board = t.dashboard();
     expect(board.activeWork.runs.map((run) => run.issueNumber)).toEqual([27, 29]);
+    expect(board.activeWork.runnerCount).toBe(2);
+    expect(board.activeWork.runs).toMatchObject([
+      { id: "run-27", issueNumber: 27, stageId: "refinement", kind: "producer", repositoryColor: 1 },
+      { issueNumber: 29, stageId: "refinement", kind: "orchestration", repositoryColor: 1 },
+    ]);
     for (const run of board.activeWork.runs) expect("machine" in run).toBe(false);
     for (const card of t.cards()) expect("machine" in card).toBe(false);
     expect(renderDashboard(board)).not.toContain("coordinator");
@@ -215,14 +265,14 @@ describe("the machine of a running step", () => {
 });
 
 describe("a step that waits for a worker", () => {
-  const park = (t: Awaited<ReturnType<typeof fixture>>, number: number, message: string, wakeInMs: number, since = "2026-12-20T02:00:00.000Z") => {
+  const park = (t: Awaited<ReturnType<typeof fixture>>, number: number, message: string, wakeInMs: number, since = "2026-12-20T02:00:00.000Z", wait: { task: string; topic: string } = { task: "runScript", topic: "workers" }) => {
     const issueId = t.issue(number);
     const journal = t.store.executions();
     const epoch = journal.stageEpoch(issueId);
     const wakeAt = new Date(Date.now() + wakeInMs).toISOString();
-    const { record } = journal.planExecution({ itemId: issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "runScript" });
-    journal.markPending(record.id, { wakeAt, deadlineAt: null, message, waitFor: { topics: ["workers"], kind: "default" } }, epoch);
-    journal.saveCursor({ issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions", taskInstanceId: "runScript", state: "pending", feedback: null, pendingSince: since, wakeAt, deadlineAt: null }, epoch);
+    const { record } = journal.planExecution({ itemId: issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: wait.task });
+    journal.markPending(record.id, { wakeAt, deadlineAt: null, message, waitFor: { topics: [wait.topic], kind: "default" } }, epoch);
+    journal.saveCursor({ issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions", taskInstanceId: wait.task, state: "pending", feedback: null, pendingSince: since, wakeAt, deadlineAt: null }, epoch);
     return issueId;
   };
 
@@ -238,7 +288,7 @@ describe("a step that waits for a worker", () => {
     messages.forEach((missing, index) => {
       const card = t.card(41 + index);
       expect(card.waiting).toMatchObject({ kind: "waiting", missing, since: SINCE, reason: `Waiting for a worker: ${missing}` });
-      expect(card.machine).toBeUndefined();
+      expect(card.machine).toBeNull();
       const line = waitingLine(t, page, 41 + index);
       expect(occurrences(line, missing)).toBe(1);
       expect(occurrences(line, "Waiting for a worker:")).toBe(1);
@@ -283,16 +333,41 @@ describe("a step that waits for a worker", () => {
     }
   });
 
+  test("AC-5.1 AC-6.1 without workers in the configuration a future worker wait keeps its markup", async () => {
+    const t = await fixture({ workers: false });
+    park(t, 41, "Waiting for a worker: every worker that fits is busy", 3_600_000);
+    expect("missing" in t.card(41).waiting!).toBe(false);
+    const page = t.html();
+    expect(t.article(page, 41)).toContain('<p class="issue-waiting">');
+    expect(t.article(page, 41)).not.toContain("worker-wait");
+    expect("missing" in t.dashboard(t.card(41).id).selectedIssue!.waiting!).toBe(false);
+    t.store.close();
+  });
+
+  test("AC-6.3 the Journey shows the same since as the card while another item holds the runner slot", async () => {
+    const t = await fixture();
+    t.running(50);
+    // Its wake-up is due and the stage is ready, so without the worker wait it would read as queued behind #50.
+    t.store.setStageState({ issueId: t.issue(41), stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: t.config.hash });
+    t.store.setQueueRank(id(41), 1);
+    const issueId = park(t, 41, "Waiting for a worker: every worker that fits is busy", -5_000);
+    expect(t.service.liveIssueStatus(issueId)).toMatchObject({ kind: "queued" });
+    expect(t.card(41).waiting).toMatchObject({ since: SINCE });
+    expect(t.dashboard(issueId).selectedIssue?.waiting).toMatchObject({ since: SINCE });
+    expect(dashboardViews(t.service).issueJourney(issueId)?.now).toMatchObject({ since: SINCE });
+    t.store.close();
+  });
+
   test("AC-6.4 another wait keeps its reason and since, with nothing about a worker", async () => {
     const t = await fixture();
-    park(t, 41, "Waiting for CI", 3_600_000);
+    park(t, 41, "Waiting for CI", 3_600_000, SINCE, { task: "ciGate", topic: "ci" });
     const blocker = t.issue(44);
     const blocked = t.issue(45);
     t.store.setStageState({ issueId: blocked, stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: t.config.hash });
     t.store.setQueueRank(blocked, 1);
     t.store.replaceRelationships(blocked, null, [blocker]);
     expect(t.card(41).waiting).toMatchObject({ reason: "Waiting for CI", since: SINCE });
-    expect(t.card(45).waiting).toMatchObject({ reason: "Waiting for dependencies: #44" });
+    expect(t.card(45).waiting).toMatchObject({ reason: "Waiting for dependencies: #44", since: t.store.getStageState(blocked)!.updatedAt });
     const page = t.html();
     for (const number of [41, 45]) {
       expect("missing" in t.card(number).waiting!).toBe(false);
@@ -343,8 +418,34 @@ describe("the machine and the worker wait as the board and Active work draw them
       expect(rowOf(section, 29)).toContain("#29");
       expect(rowOf(section, 29)).toContain("<strong>coordinator</strong>");
       expect(rowOf(section, 31)).toContain("<strong>pi</strong>");
+      expect(rowOf(section, 32)).not.toContain("<strong>pi</strong>");
+      expect(rowOf(section, 29)).not.toContain("<strong>pi</strong>");
       expect(rowOf(section, 32)).toContain("&lt;b>x&lt;/b>");
       expect(section).not.toContain("<b>x</b>");
+    }
+  });
+
+  test("AC-3.1 AC-3.2 AC-4.1 each row of the real Active work names its own machine, in both lists", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi"); const alpha = t.worker("alpha");
+    t.running(31); t.running(32); t.running(27);
+    t.lease(pi.id, 31); t.lease(alpha.id, 32);
+    const issueId = t.issue(29);
+    t.store.setStageState({ issueId, stageId: "refinement", status: "running", feedbackCycle: 0, configHash: t.config.hash });
+    expect(t.entry(29).kind).toBe("orchestration");
+    expect(t.entry(27).kind).toBe("producer");
+    const page = t.html();
+    t.store.close();
+    for (const section of sections(page)) {
+      expect(rowOf(section, 31)).toContain("<strong>pi</strong>");
+      expect(rowOf(section, 31)).not.toContain("alpha");
+      expect(rowOf(section, 32)).toContain("<strong>alpha</strong>");
+      expect(rowOf(section, 32)).not.toContain("<strong>pi</strong>");
+      for (const number of [27, 29]) {
+        expect(rowOf(section, number)).toContain("<strong>coordinator</strong>");
+        expect(rowOf(section, number)).not.toContain("<strong>pi</strong>");
+        expect(rowOf(section, number)).not.toContain("<strong>alpha</strong>");
+      }
     }
   });
 
@@ -374,17 +475,39 @@ describe("the machine and the worker wait as the board and Active work draw them
     t.store.close();
   });
 
-  test("AC-8.1 the rendered machine and wait classes each have a wrapping rule that uses theme colours only", async () => {
-    const { page } = await drawn({ 31: long, 29: long });
-    const rule = (selector: string) => dashboardCss.match(new RegExp(`(?:^|[}\n])([^{}]*${selector.replace(/\./g, "\\.")}[^{}]*)\\{([^}]*)\\}`))?.[2] ?? "";
-    expect(page).toContain('class="issue-machine"');
-    expect(page).toContain('class="active-work-machine"');
-    for (const selector of [".issue-machine", ".active-work-machine", ".worker-wait"]) {
-      expect(rule(selector)).toContain("min-width:0");
-      expect(rule(selector)).toContain("overflow-wrap:anywhere");
-      expect(rule(selector)).not.toMatch(/#[0-9a-f]{3,8}\b|rgb/i);
+  test("AC-8.1 the machine and the worker wait, as drawn with long names, use wrapping rules with theme colours only", async () => {
+    const t = await fixture();
+    const worker = t.worker(long);
+    t.running(31);
+    t.lease(worker.id, 31);
+    const reason = `no worker with the label ${"l".repeat(300)}`;
+    const issueId = t.issue(41);
+    const journal = t.store.executions();
+    const epoch = journal.stageEpoch(issueId);
+    const wakeAt = new Date(Date.now() + 3_600_000).toISOString();
+    const { record } = journal.planExecution({ itemId: issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "runScript" });
+    journal.markPending(record.id, { wakeAt, deadlineAt: null, message: `Waiting for a worker: ${reason}`, waitFor: { topics: ["workers"], kind: "default" } }, epoch);
+    journal.saveCursor({ issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions", taskInstanceId: "runScript", state: "pending", feedback: null, pendingSince: "2026-12-20T02:00:00.000Z", wakeAt, deadlineAt: null }, epoch);
+    const page = t.html();
+    const machine = t.article(page, 31)!.match(/<p class="([^"]*)"[^>]*>Runs on <strong>(w+)<\/strong>/);
+    const wait = t.article(page, 41)!.match(/<p class="([^"]*worker-wait[^"]*)">(.*?)<\/p>/);
+    const entry = sections(page)[0]!.match(/<span class="([^"]*)"[^>]*>on <strong>(w+)<\/strong>/);
+    t.store.close();
+    expect(machine?.[2]).toBe(long);
+    expect(entry?.[2]).toBe(long);
+    expect(wait?.[2]).toContain(reason);
+    const rule = (className: string) => dashboardCss.match(new RegExp(`(?:^|[}\n])([^{}]*\\.${className}(?![\\w-])[^{}]*)\\{([^}]*)\\}`))?.[2] ?? "";
+    for (const classes of [machine![1]!, entry![1]!, wait![1]!]) {
+      // Every class the element carries that has a wrapping rule: the rule must also keep the element inside its parent.
+      const wrapping = classes.split(" ").map(rule).filter((body) => body.includes("overflow-wrap"));
+      expect(wrapping.length).toBeGreaterThan(0);
+      for (const body of wrapping) {
+        expect(body).toContain("min-width:0");
+        expect(body).toContain("overflow-wrap:anywhere");
+      }
+      for (const name of classes.split(" ")) expect(rule(name)).not.toMatch(/#[0-9a-f]{3,8}\b|rgb/i);
     }
-    expect(rule(".issue-machine")).toContain("var(--steel)");
+    expect(rule("issue-machine")).toContain("var(--steel)");
     expect(dashboardCss).toContain(".issue-machine strong,.active-work-machine strong{color:var(--ink)");
   });
 });

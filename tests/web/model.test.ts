@@ -188,10 +188,9 @@ describe("dashboardSnapshotSchema", () => {
 describe("the machine and the wait for a worker in live patches", () => {
   const run = { id: "run", issueId: "github:owner/repo#41", repository: "repo", repositoryColor: 1, issueNumber: 41, issueTitle: "Item 41", stageId: "build", kind: "producer", startedAt: "2026-12-20T00:00:00Z" };
   const id = "github:owner/repo#41";
-  const build = (overrides: Partial<IssueCardViewModel>, machine?: string) =>
-    normalizeDashboard(board({ backlog: [card(41, overrides)], activeWork: { runnerCount: 1, runnerCapacity: 2, runs: [{ ...run, ...(machine ? { machine } : {}) }] } }));
-  // A field that ended arrives as null in a patch, and the card reads null as no machine.
-  const settled = (model: ReturnType<typeof build>) => JSON.parse(JSON.stringify(model, (key, value) => (key === "machine" && value === null ? undefined : value)));
+  // With workers configured a card and an entry that run nowhere carry `machine: null`.
+  const build = (overrides: Partial<IssueCardViewModel>, machine: string | null = null) =>
+    normalizeDashboard(board({ backlog: [card(41, { machine, ...overrides })], activeWork: { runnerCount: 1, runnerCapacity: 2, runs: [{ ...run, machine }] } }));
   /** Applies every patch from `previous` to `next` onto a copy of `previous`; returns the copy and the patches. */
   const replay = (previous: ReturnType<typeof build>, next: ReturnType<typeof build>) => {
     const live = structuredClone(previous);
@@ -208,13 +207,11 @@ describe("the machine and the wait for a worker in live patches", () => {
     expect(second.system.activeWork.runs[0]?.machine).toBe("pi");
     const appears = replay(first, second);
     expect(appears.changes.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: "pi" } });
-    expect(settled(appears.live)).toEqual(settled(second));
+    expect(appears.live).toEqual(second);
     const ends = replay(second, third);
     expect(ends.changes.find((change) => change.entity === "item")).toEqual({ entity: "item", id, op: "upsert", data: { machine: null } });
     expect(ends.changes.find((change) => change.entity === "system")?.data).toMatchObject({ activeWork: { runs: [{ id: "run" }] } });
-    expect(settled(ends.live)).toEqual(settled(third));
-    expect(ends.live.items[id]?.machine ?? null).toBeNull();
-    expect(ends.live.system.activeWork.runs[0]?.machine ?? null).toBeNull();
+    expect(ends.live).toEqual(third);
   });
 
   test("AC-7.4 a wait appears, changes its missing part and ends", () => {
