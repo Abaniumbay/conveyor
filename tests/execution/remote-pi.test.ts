@@ -209,6 +209,8 @@ async function world({ placement = "remote", provider = "openai", auth, environm
 }
 
 const result = { status: "pass" };
+/** How many worker leases the coordinator has ever granted: a refusal must leave it unchanged. */
+const grants = (w: Awaited<ReturnType<typeof world>>) => w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseGranted").length;
 
 describe("a pi agent on a worker with an unroutable login", () => {
   const google = { google: { type: "api_key", key: "g-real-key" } };
@@ -220,6 +222,7 @@ describe("a pi agent on a worker with an unroutable login", () => {
     expect(error.message).toContain("the agent kaveh cannot run on a worker");
     expect(error.message).toContain("the provider google cannot be routed");
     expect(error.message).not.toContain("g-real-key");
+    expect(grants(w)).toBe(0);
     expect(await w.starts()).toBe(0);
     expect(w.onWorkers()).toEqual([]);
     expect(await w.agentRuns()).toEqual([]);
@@ -243,6 +246,7 @@ describe("a pi agent on a worker with an unroutable login", () => {
     expect(error).toBeInstanceOf(ContainerSetupError);
     expect(error.message).toContain("openai");
     expect(error.message).toMatch(/no (usable )?(API key|login)|has no/i);
+    expect(grants(w)).toBe(0);
     expect(await w.starts()).toBe(0);
     expect(w.store.workers().activeLeases()).toEqual([]);
     expect(await w.agentRuns()).toEqual([]);
@@ -258,6 +262,7 @@ describe("a pi agent on a worker with an unroutable login", () => {
     expect(error.message).not.toContain("g-real-key");
     expect(w.executions()).toMatchObject([{ kind: "agent", machine: { kind: "coordinator" } }]);
     expect(w.onWorkers()).toEqual([]);
+    expect(grants(w)).toBe(0);
     expect(await w.agentRuns()).toEqual([]);
     expect(await w.starts()).toBe(0);
     expect(w.store.workers().activeLeases()).toEqual([]);
@@ -275,7 +280,6 @@ describe("a pi agent on a worker", () => {
 
   test("AC-6.4 the image, label and capacity checks still decide whether a placed run starts", async () => {
     const login = { auth: { openai: { type: "api_key", key: "sk-real-openai" } } };
-    const grants = (w: Awaited<ReturnType<typeof world>>) => w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseGranted").length;
     /** Runs the step and shows that it started nothing: no lease, no container of the agent, no pi, no run on any machine. */
     const waits = async (w: Awaited<ReturnType<typeof world>>, message: string) => {
       const before = grants(w);
