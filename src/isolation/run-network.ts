@@ -6,7 +6,7 @@ import type net from "node:net";
 
 import { resolvePathEnvironment } from "../core/paths";
 import { agentContainerLaunch, ContainerSetupError, prepareAgentContainer, startAgentHolder, validateAgentMounts, type AgentContainer } from "./agent-container";
-import { startCredentialRelay } from "./credential-relay";
+import { startCredentialRelay, type RelayAllowance } from "./credential-relay";
 import { startTcpRelay } from "./tcp-relay";
 
 import { startEgressProxy, type EgressProxy } from "./egress-proxy";
@@ -21,8 +21,14 @@ export interface CredentialRelayPolicy {
   upstream: string;
   /** The real credential, read on the host for every request and never given to the sandbox. */
   credential: () => string | Promise<string>;
+  /** Request headers the host sets from the resolved credential (for example an account id), replacing any the run sent. */
+  headers?: (credential: string) => Readonly<Record<string, string>>;
+  /** When set, only these requests (method and exact path) are forwarded; any other is refused before the credential is read. */
+  allow?: readonly RelayAllowance[];
   /** Header the real credential is sent in (default `authorization`); `x-api-key` for an API key. */
   credentialHeader?: "authorization" | "x-api-key";
+  /** What the run's placeholder starts with, for a client that reads the credential's shape (a token it decodes). */
+  placeholderPrefix?: string;
   /** Sandbox loopback port of the relay endpoint (default 3140). */
   port?: number;
   /** Test seam: extra trust anchor for the upstream certificate. */
@@ -113,7 +119,7 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   const proxies: EgressProxy[] = [];
   const localServices: { port: number; socket: string }[] = [];
   const relay: RunRelay | undefined = policy.relay
-    ? { url: `http://127.0.0.1:${relayPort}`, placeholder: served?.placeholder ?? randomBytes(32).toString("base64url") }
+    ? { url: `http://127.0.0.1:${relayPort}`, placeholder: served?.placeholder ?? `${("placeholderPrefix" in policy.relay ? policy.relay.placeholderPrefix : undefined) ?? ""}${randomBytes(32).toString("base64url")}` }
     : undefined;
   try {
     for (const service of policy.localServices ?? []) {
@@ -133,6 +139,8 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
         upstream: policy.relay.upstream,
         credential: policy.relay.credential,
         placeholder: relay.placeholder,
+        ...(policy.relay.headers ? { headers: policy.relay.headers } : {}),
+        ...(policy.relay.allow ? { allow: policy.relay.allow } : {}),
         ...(policy.relay.credentialHeader ? { credentialHeader: policy.relay.credentialHeader } : {}),
         ...(policy.relay.ca ? { ca: policy.relay.ca } : {}),
       }));

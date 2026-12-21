@@ -5,6 +5,12 @@ import https from "node:https";
 
 import type { EgressProxy } from "./egress-proxy";
 
+/** A method and exact path (below the upstream base path, without the query) a relay forwards. */
+export interface RelayAllowance {
+  method: string;
+  path: string;
+}
+
 export interface CredentialRelayOptions {
   /** Unix socket the relay listens on; the sandbox bridge forwards a loopback port to it. */
   socketPath: string;
@@ -12,6 +18,10 @@ export interface CredentialRelayOptions {
   upstream: string;
   /** Returns the real credential; called on the host for every forwarded request, never cached. */
   credential: () => string | Promise<string>;
+  /** Request headers the host sets from the resolved credential, replacing any the sandbox sent under that name. */
+  headers?: (credential: string) => Readonly<Record<string, string>>;
+  /** When set, only these requests are forwarded; any other is refused (403) before a credential is resolved. */
+  allow?: readonly RelayAllowance[];
   /** The only credential a request may carry; the relay substitutes the real one. */
   placeholder: string;
   /** Header the real credential is sent in: `Authorization: Bearer` (default) or `x-api-key` for an API key. */
@@ -73,19 +83,24 @@ export async function startCredentialRelay(options: CredentialRelayOptions): Pro
     const target = request.url ?? "";
     if (!presentsPlaceholder(request.headers.authorization, options.placeholder)) return respond(response, 401, "unauthorized");
     const [rawPath = "", ...query] = target.split("?");
+    if (options.allow && !options.allow.some((rule) => rule.method === request.method && rule.path === rawPath)) return respond(response, 403, "forbidden");
     if (!target.startsWith("/") || target.startsWith("//") || hasDotSegment(rawPath)) return respond(response, 400, "bad request");
     let credential: string;
+    let hostHeaders: Readonly<Record<string, string>>;
     try {
       credential = await options.credential();
+      hostHeaders = credential && options.headers ? options.headers(credential) : {};
     } catch {
       return respond(response, 502, "credential unavailable");
     }
     if (!credential) return respond(response, 502, "credential unavailable");
+    const hostNames = new Set(Object.keys(hostHeaders).map((name) => name.toLowerCase()));
 
     const headers: http.OutgoingHttpHeaders = {};
     for (const [name, value] of Object.entries(request.headers)) {
-      if (!DROPPED_REQUEST_HEADERS.has(name)) headers[name] = value;
+      if (!DROPPED_REQUEST_HEADERS.has(name) && !hostNames.has(name)) headers[name] = value;
     }
+    for (const [name, value] of Object.entries(hostHeaders)) headers[name.toLowerCase()] = value;
     if (options.credentialHeader === "x-api-key") headers["x-api-key"] = credential;
     else headers.authorization = `Bearer ${credential}`;
     const upstream = https.request({
