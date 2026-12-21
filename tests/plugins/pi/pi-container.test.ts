@@ -70,16 +70,25 @@ const request = (step) => new Promise((resolve) => {
 });
 for (const step of scenario.requests ?? []) out.responses.push(await request(step));
 
-const connect = (host) => new Promise((resolve) => {
-  const proxy = new URL(env.HTTPS_PROXY);
+const connect = (host, proxyUrl) => new Promise((resolve) => {
+  const proxy = new URL(proxyUrl);
   const socket = net.connect(socketFor(Number(proxy.port)));
   let raw = "";
   socket.on("error", (e) => resolve(e.code));
   socket.on("data", (c) => { raw += c; if (raw.includes("\\r\\n\\r\\n")) { socket.destroy(); resolve(raw.split(" ")[1]); } });
   const credentials = Buffer.from(decodeURIComponent(proxy.username) + ":" + decodeURIComponent(proxy.password)).toString("base64");
-  socket.write("CONNECT " + host + ":443 HTTP/1.1\\r\\nHost: " + host + ":443\\r\\nProxy-Authorization: Basic " + credentials + "\\r\\n\\r\\n");
+  const authorization = proxy.username ? "Proxy-Authorization: Basic " + credentials + "\\r\\n" : "";
+  socket.write("CONNECT " + host + ":443 HTTP/1.1\\r\\nHost: " + host + ":443\\r\\n" + authorization + "\\r\\n");
 });
-for (const host of scenario.probe ?? []) out.probe[host] = await connect(host);
+if (scenario.probe) {
+  const commandEnv = read(scenario.artifacts + "/net/command-environment");
+  const dataProxy = commandEnv.match(/export HTTPS_PROXY='([^']+)'/)[1];
+  out.probe = { control: {}, data: {} };
+  for (const host of scenario.probe) {
+    out.probe.control[host] = await connect(host, env.HTTPS_PROXY);
+    out.probe.data[host] = await connect(host, dataProxy);
+  }
+}
 
 if (scenario.needles) {
   const needles = scenario.needles.map((value) => Buffer.from(value));
@@ -101,6 +110,7 @@ if (scenario.needles) {
   out.envHit = needles.some((needle) => Buffer.from(JSON.stringify([env, process.argv])).includes(needle));
 }
 if (scenario.tamper) fs.writeFileSync(agent + "/auth.json", JSON.stringify({ openai: { type: "api_key", key: "tampered" } }));
+if (scenario.session) fs.writeFileSync(agent + "/sessions/" + scenario.session.file, scenario.session.content);
 out.env = env;
 out.home = env.HOME;
 fs.writeFileSync(dir + "/out.json", JSON.stringify(out));
@@ -113,6 +123,7 @@ interface Scenario {
   probe?: string[];
   scan?: boolean;
   tamper?: boolean;
+  session?: { file: string; content: string };
 }
 
 interface Options {
@@ -233,18 +244,28 @@ describe("a pi run with an image starts in a container", () => {
       egress: { httpsHosts: ["registry.example.com"], controlPlaneHosts: ["api.openai.com"] }, scenario: { probe: ["api.openai.com", "registry.example.com"] },
     });
     expect(withPolicy.error).toBeUndefined();
+    const baseline = await piWorld({ egress: null });
+    expect(baseline.error).toBeUndefined();
+    const [baselineHolder] = await baseline.fake.holders();
     for (const w of [withoutPolicy, withPolicy]) {
       const holders = await w.fake.holders();
       expect(holders).toHaveLength(1);
       const [argv] = await w.fake.runs();
       expect(valueOf(argv!, "--network")).toBe(`container:${holders[0]![holders[0]!.indexOf("--name") + 1]}`);
       expect(JSON.stringify([argv, holders[0]]).includes("host")).toBe(false);
+      expect(forwardsOf(holders[0]!).filter(({ port }) => port !== 3140).map(({ port }) => port)).toEqual(forwardsOf(baselineHolder!).map(({ port }) => port));
       expect(forwardsOf(holders[0]!).find((forward) => forward.port === 3140)?.socket).toBe(path.join(resolveFilesystemPath(w.artifacts), "net", "relay.sock"));
       expect(argv!.some((argument) => argument === "--publish" || argument === "-p")).toBe(false);
     }
     // Without a policy nothing is allowed; the relay adds no host to a policy that has one.
-    expect((await withoutPolicy.out()).probe).toEqual({ "api.openai.com": "403", "registry.example.com": "403" });
-    expect((await withPolicy.out()).probe).toEqual({ "api.openai.com": "200", "registry.example.com": "403" });
+    expect((await withoutPolicy.out()).probe).toEqual({
+      control: { "api.openai.com": "403", "registry.example.com": "403" },
+      data: { "api.openai.com": "403", "registry.example.com": "403" },
+    });
+    expect((await withPolicy.out()).probe).toEqual({
+      control: { "api.openai.com": "200", "registry.example.com": "403" },
+      data: { "api.openai.com": "403", "registry.example.com": "200" },
+    });
   });
 });
 
@@ -359,8 +380,7 @@ describe("a relayed pi container run holds no real credential", () => {
     expect(placeholder.length).toBeGreaterThan(20);
     expect(JSON.parse(out.authText)).toEqual({ openai: { type: "api_key", key: placeholder } });
     expect(JSON.parse(out.modelsText)).toEqual({ providers: { openai: { baseUrl: "http://127.0.0.1:3140" } } });
-    // The key came from auth.json, so the run's variable is not set at all; any other credential variable holds nothing or the placeholder.
-    expect(out.env.OPENAI_API_KEY).toBeUndefined();
+    expect(out.env.OPENAI_API_KEY).toBe(placeholder);
     for (const [name, value] of Object.entries(out.env as Record<string, string>)) if (/KEY|TOKEN|SECRET/.test(name) && !name.startsWith("CONVEYOR_")) expect(value).toBe(placeholder);
     expect(modelRequests(w)[0]!.headers.authorization).toBe("Bearer REAL-OPENAI-KEY");
   });
@@ -402,7 +422,7 @@ describe("a relayed pi container run holds no real credential", () => {
       const w = await piWorld({ provider: "openai", auth: { openai: apiKey("sk-real-openai") }, [mount]: ({ service }: { service: string }) => [service] });
       expect(w.error).toBeDefined();
       expect(w.error!.message).toContain(w.service);
-      expect(w.error!.message).toMatch(/would make it readable|agent toolchain path/);
+      expect(w.error!.message).toContain("would make it readable");
       expect(await w.fake.runs()).toHaveLength(0);
       expect(w.fake.containers()).toEqual([]);
     }
@@ -410,7 +430,8 @@ describe("a relayed pi container run holds no real credential", () => {
 
   test("AC-5.5: the service's agent directory is never mounted; a run's own change to its login is not written back, and its home is removed", async () => {
     const login = JSON.stringify({ openai: apiKey("sk-real-openai") });
-    const w = await piWorld({ provider: "openai", auth: login, scenario: { tamper: true } });
+    const session = { file: "2026-01-01_sess-1.jsonl", content: JSON.stringify({ type: "session", id: "sess-1" }) + "\n" };
+    const w = await piWorld({ provider: "openai", auth: login, scenario: { tamper: true, session } });
     expect(w.error).toBeUndefined();
     const [argv] = await w.fake.runs();
     for (const mount of mountsOf(argv!)) {
@@ -420,6 +441,7 @@ describe("a relayed pi container run holds no real credential", () => {
     }
     expect(await readFile(path.join(w.service, "auth.json"), "utf8")).toBe(login);
     expect(existsSync(path.join(w.artifacts, "home"))).toBe(false);
+    expect(await readFile(path.join(w.service, "conveyor-sessions", session.file), "utf8")).toBe(session.content);
   });
 });
 
@@ -454,7 +476,7 @@ describe("a pi login that cannot be routed fails a container run's setup", () =>
   });
 
   test("AC-6.3: without a runner provider a stored login that cannot be routed fails the setup naming its provider", async () => {
-    const w = await piWorld({ auth: { mistral: apiKey("REAL-MISTRAL") }, process: false });
+    const w = await piWorld({ auth: { mistral: apiKey("REAL-MISTRAL") }, egress: null, process: false });
     await noRun(w, "mistral", "REAL-MISTRAL");
   });
 
