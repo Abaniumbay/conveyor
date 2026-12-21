@@ -67,20 +67,25 @@ export function serialized<T>(file: string, task: () => Promise<T>): Promise<T> 
 }
 
 
-const LOCK_STALE_MS = 10_000;
-const LOCK_WAIT_MS = 15_000;
+// pi's auth writer (proper-lockfile) treats a lock as stale after 30 seconds and refreshes its mtime
+// only every ~15 seconds, so a younger lock may belong to a live writer.
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 35_000;
 
 /**
- * Runs `task` while holding `<file>.lock`, the directory lock pi's own auth-file writer takes (its
- * `proper-lockfile` default: `mkdir`, stale after ten seconds), so a read-merge-write here is not
- * interleaved with one made by an operator's pi. Keep `task` short.
+ * Runs `task` while holding `<file>.lock`, the directory lock pi's own auth-file writer takes, so a
+ * read-merge-write here is not interleaved with one made by an operator's pi. `file` must be the
+ * resolved file (pi locks the resolved path). Only the lock this call created is released. Keep `task` short.
  */
 export async function withFileLock<T>(file: string, task: () => Promise<T>): Promise<T> {
   const lock = `${file}.lock`;
   const deadline = Date.now() + LOCK_WAIT_MS;
+  let identity: { dev: number; ino: number };
   for (;;) {
     try {
       await mkdir(lock);
+      const made = await stat(lock);
+      identity = { dev: made.dev, ino: made.ino };
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -93,6 +98,7 @@ export async function withFileLock<T>(file: string, task: () => Promise<T>): Pro
   try {
     return await task();
   } finally {
-    await rm(lock, { recursive: true, force: true });
+    const current = await stat(lock).catch(() => undefined);
+    if (current && current.dev === identity.dev && current.ino === identity.ino) await rm(lock, { recursive: true, force: true });
   }
 }

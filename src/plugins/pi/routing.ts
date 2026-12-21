@@ -7,7 +7,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { piCredentialSource, readOauthLogin, SUBSCRIPTION_PROVIDER } from "./credential-source";
+import { holdsOnlyLogin, piCredentialSource, readOauthLogin, SUBSCRIPTION_PROVIDER } from "./credential-source";
 import type { CredentialRelayPolicy, EgressInput } from "../../isolation/run-network";
 
 /** How the relay serves one provider. */
@@ -106,10 +106,18 @@ export function relayedControlPlaneHosts(route: PiRoute, runner: { controlPlaneH
   return route.routed && route.login === "oauth" && !runner.controlPlaneHosts ? hosts.filter((host) => host !== SUBSCRIPTION_REFRESH_HOST) : hosts;
 }
 
-/** A routed run's login stays out of reach only when no mount of the run contains or lies inside the service's pi directory. */
-export function exposedLoginMount(serviceDirectory: string, mounts: readonly string[]): string | undefined {
-  const inside = (parent: string, child: string) => { const relative = path.relative(parent, child); return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative)); };
-  return mounts.find((mount) => inside(mount, serviceDirectory) || inside(serviceDirectory, mount));
+/**
+ * The source of the first bind in `mounts` (a bubblewrap argument list: the effective filesystem plan)
+ * that would show `authFile`, the real file the relayed login is stored in.
+ */
+export function exposedLoginMount(authFile: string, mounts: readonly string[]): string | undefined {
+  for (let index = 0; index < mounts.length - 2; index += 1) {
+    if (mounts[index] !== "--bind" && mounts[index] !== "--ro-bind") continue;
+    const source = mounts[index + 1]!;
+    const relative = path.relative(source, authFile);
+    if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) return source;
+  }
+  return undefined;
 }
 
 /** What the run's private `auth.json` holds in place of a routed login. */
@@ -160,8 +168,12 @@ export async function planPiRoute(options: {
   variables: Readonly<Record<string, string>>;
   seams?: PiRoutingSeams | undefined;
 }): Promise<PiRoute> {
-  const provider = options.provider ?? modelProvider(options.model);
-  if (provider === SUBSCRIPTION_PROVIDER) return planSubscriptionRoute(options.serviceDirectory, options.seams);
+  // Only the subscription is selected by a `openai-codex/<model>` name; API-key routing keeps going by the runner's provider alone.
+  const named = options.provider ?? modelProvider(options.model);
+  // Neither a provider nor a model: pi picks an authenticated one, which is the subscription when it is the service's only login.
+  const selected = named ?? (options.model === undefined && (await holdsOnlyLogin(options.serviceDirectory, SUBSCRIPTION_PROVIDER)) ? SUBSCRIPTION_PROVIDER : undefined);
+  if (selected === SUBSCRIPTION_PROVIDER) return planSubscriptionRoute(options.serviceDirectory, options.seams);
+  const { provider } = options;
   if (provider === undefined || !Object.hasOwn(RELAY_PROVIDERS, provider)) return { routed: false };
   const served = RELAY_PROVIDERS[provider]!;
   const entry = parseObject(await readServiceFile(path.join(options.serviceDirectory, "auth.json")))?.[provider];

@@ -10,12 +10,28 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-async function plan(provider: string | undefined, auth?: unknown, variables: Record<string, string> = {}) {
+async function plan(provider: string | undefined, auth?: unknown, variables: Record<string, string> = {}, model?: string) {
   const serviceDirectory = await mkdtemp(path.join(tmpdir(), "conveyor-pi-route-"));
   directories.push(serviceDirectory);
   if (auth !== undefined) await writeFile(path.join(serviceDirectory, "auth.json"), JSON.stringify(auth));
-  return planPiRoute({ provider, serviceDirectory, variables });
+  return planPiRoute({ provider, model, serviceDirectory, variables });
 }
+
+describe("planPiRoute selection", () => {
+  const subscription = { type: "oauth", access: "a", refresh: "r", expires: Date.now() + 3_600_000 };
+
+  test("AC-1.10: an openai-codex/<model> name selects the subscription; other qualified names keep their former, unrouted behaviour", async () => {
+    expect(await plan(undefined, { "openai-codex": subscription }, {}, "openai-codex/gpt-5")).toMatchObject({ routed: true, provider: "openai-codex" });
+    expect(await plan(undefined, { openai: { type: "api_key", key: "sk" } }, {}, "openai/gpt-4o")).toEqual({ routed: false });
+    expect(await plan(undefined, undefined, { ANTHROPIC_API_KEY: "k" }, "anthropic/claude")).toEqual({ routed: false });
+  });
+
+  test("AC-1.11: with neither provider nor model, the subscription is selected only when it is the service's only login", async () => {
+    expect(await plan(undefined, { "openai-codex": subscription })).toMatchObject({ routed: true, provider: "openai-codex" });
+    expect(await plan(undefined, { "openai-codex": subscription, openai: { type: "api_key", key: "sk" } })).toEqual({ routed: false });
+    expect(await plan(undefined, { "openai-codex": subscription }, {}, "gpt-5")).toEqual({ routed: false });
+  });
+});
 
 describe("planPiRoute", () => {
   test("AC-1.1: routes an API key in auth.json for openai and anthropic, each to its own upstream and header", async () => {
@@ -87,10 +103,14 @@ describe("a relayed subscription's route", () => {
     expect(relayedControlPlaneHosts({ routed: false }, {}, defaults)).toEqual(defaults);
   });
 
-  test("AC-7.5: a mount containing, or inside, the service's pi directory exposes the login; a sibling does not", () => {
-    expect(exposedLoginMount("/srv/pi/agent", ["/work", "/srv/pi"])).toBe("/srv/pi");
-    expect(exposedLoginMount("/srv/pi/agent", ["/srv/pi/agent/sessions"])).toBe("/srv/pi/agent/sessions");
-    expect(exposedLoginMount("/srv/pi/agent", ["/srv/pi/agent"])).toBe("/srv/pi/agent");
-    expect(exposedLoginMount("/srv/pi/agent", ["/work", "/srv/pi2", "/srv/other/agent"])).toBeUndefined();
+  test("AC-7.5: a bind whose source holds the login file exposes it; a narrow sibling, such as the installer's release directory, does not", () => {
+    const auth = "/srv/pi/agent/auth.json";
+    const bind = (flag: string, source: string) => [flag, source, source];
+    expect(exposedLoginMount(auth, [...bind("--ro-bind", "/work"), ...bind("--ro-bind", "/srv/pi")])).toBe("/srv/pi");
+    expect(exposedLoginMount(auth, bind("--bind", "/srv/pi/agent"))).toBe("/srv/pi/agent");
+    expect(exposedLoginMount(auth, bind("--ro-bind", auth))).toBe(auth);
+    expect(exposedLoginMount("/usr/share/pi/auth.json", bind("--ro-bind", "/usr"))).toBe("/usr");
+    expect(exposedLoginMount(auth, [...bind("--ro-bind", "/srv/pi/agent/install/releases/1.0"), ...bind("--bind", "/srv/pi2"), "--tmpfs", "/srv/pi"])).toBeUndefined();
   });
+
 });

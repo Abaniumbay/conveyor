@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -233,5 +234,82 @@ describe("planPiRoute for the openai-codex subscription", () => {
       await expect((await route(directory, endpointAnswer.seams)).policy.credential()).rejects.toThrow();
       expect(await readFile(file, "utf8")).toBe(original);
     }
+  });
+
+  const jwt = (account: string, tail = "sig") => `${Buffer.from("{}").toString("base64url")}.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: account } })).toString("base64url")}.${tail}`;
+
+  test("AC-4.3: two aliases of one auth file share one refresh and one lock", async () => {
+    const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
+    const aliases: string[] = [];
+    for (let index = 0; index < 2; index += 1) {
+      const alias = await mkdtemp(path.join(tmpdir(), "conveyor-pi-alias-"));
+      directories.push(alias);
+      await symlink(file, path.join(alias, "auth.json"));
+      aliases.push(alias);
+    }
+    // A rotating refresh token: a second request with the old one is refused.
+    const answers = await endpoint((_body, count) => (count === 1 ? { status: 200, body: issued(), delayMs: 200 } : { status: 400, body: "{}" }));
+    const routes = await Promise.all([directory, ...aliases].map((alias) => route(alias, answers.seams)));
+    expect(await Promise.all(routes.map((planned) => planned.policy.credential()))).toEqual(["new-access", "new-access", "new-access"]);
+    expect(answers.tokens()).toHaveLength(1);
+  });
+
+  test("AC-5.6: a lock held for longer than ten seconds, but within pi's thirty, still blocks the commit; an older one is taken over", async () => {
+    const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
+    const answers = await endpoint(() => ({ status: 200, body: issued() }));
+    await mkdir(`${file}.lock`);
+    const age = (seconds: number) => utimesSync(`${file}.lock`, new Date(Date.now() - seconds * 1000), new Date(Date.now() - seconds * 1000));
+    age(20);
+    const pending = (await route(directory, answers.seams)).policy.credential();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].access).toBe("old-access");
+    age(40);
+    expect(await pending).toBe("new-access");
+    expect(await readdir(directory)).toEqual(["auth.json"]);
+  });
+
+  test("AC-1.8: a stored expiry that is not finite, or a stored id contradicting the token's claim, is not a routable login", async () => {
+    for (const content of [
+      `{"openai-codex":{"type":"oauth","access":"a","refresh":"r","expires":1e999}}`,
+      JSON.stringify({ "openai-codex": login(Date.now() + HOUR, { access: jwt("acct-1"), accountId: "acct-2" }) }),
+    ]) {
+      const { directory } = await service(content);
+      expect(await planPiRoute({ provider: "openai-codex", serviceDirectory: directory, variables: {} })).toEqual({ routed: false });
+    }
+    const { directory } = await service({ "openai-codex": login(Date.now() + HOUR, { access: jwt("acct-1") }) });
+    expect(await planPiRoute({ provider: "openai-codex", serviceDirectory: directory, variables: {} })).toMatchObject({ routed: true, accountId: "acct-1" });
+  });
+
+  test("AC-1.9: an auth file that stops being a regular file fails the request promptly and is not routable", async () => {
+    const { directory, file } = await service({ "openai-codex": login(Date.now() + HOUR) });
+    const { policy } = await route(directory);
+    await rm(file);
+    execFileSync("mkfifo", [file]);
+    await expect(Promise.race([Promise.resolve(policy.credential()), new Promise((_, reject) => setTimeout(() => reject(new Error("hung")), 3000))])).rejects.toThrow(/not a regular file/);
+    expect(await planPiRoute({ provider: "openai-codex", serviceDirectory: directory, variables: {} })).toEqual({ routed: false });
+  });
+
+  test("AC-8.5: a token of another account, or a lifetime that rounds to now, is refused and leaves the file intact", async () => {
+    for (const reply of [issued({ access_token: jwt("acct-2") }), issued({ expires_in: 0.0001 })]) {
+      const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR, { access: jwt("acct-1", "old"), accountId: "acct-1" }) });
+      const original = await readFile(file, "utf8");
+      const answers = await endpoint(() => ({ status: 200, body: reply }));
+      await expect(Promise.resolve((await route(directory, answers.seams)).policy.credential())).rejects.toThrow();
+      expect(await readFile(file, "utf8")).toBe(original);
+    }
+  });
+
+  test("AC-8.6: a token that expires while the commit waits for the auth lock is not released, and the rotated refresh token recovers", async () => {
+    const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
+    const answers = await endpoint((body) => (body.includes("new-refresh") ? { status: 200, body: issued({ access_token: "newer-access", expires_in: 3600 }) } : { status: 200, body: issued({ expires_in: 1 }) }));
+    await mkdir(`${file}.lock`);
+    const { policy } = await route(directory, answers.seams);
+    const pending = Promise.resolve(policy.credential());
+    const settled = pending.then(() => undefined, (error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    await rm(`${file}.lock`, { recursive: true });
+    expect(String(await settled)).toMatch(/expired/);
+    expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].refresh).toBe("new-refresh");
+    expect(await policy.credential()).toBe("newer-access");
   });
 });

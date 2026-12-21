@@ -42,7 +42,7 @@ describe("preparePiAgentDirectory", () => {
 
     const prepared = await f.prepare();
 
-    expect(prepared).toEqual({ directory: f.privateDirectory, sessions: path.join(f.privateDirectory, "sessions") });
+    expect(prepared).toEqual({ directory: f.privateDirectory, sessions: path.join(f.privateDirectory, "sessions"), initialAuth: Buffer.from('{"k":1}') });
     expect((await readdir(f.privateDirectory)).sort()).toEqual(["auth.json", "mcp.json", "sessions", "settings.json"]);
     expect(await readFile(path.join(f.privateDirectory, "auth.json"), "utf8")).toBe('{"k":1}');
     expect(JSON.parse(await readFile(path.join(f.privateDirectory, "settings.json"), "utf8"))).toEqual({ shellPath: "/bin/bash" });
@@ -167,7 +167,7 @@ describe("a routed run's agent directory", () => {
     await preparePiAgentDirectory({ home: f.home, serviceDirectory: f.service, settings: {}, mcp: {}, routed: true });
     await writeRoutedPiLogin({ directory: f.privateDirectory, serviceDirectory: f.service, provider: "openai-codex", url: RELAY_URL, placeholder: "ph-1", login: { type: "oauth", accountId: "acct-1" } });
     const auth = JSON.parse(await readFile(path.join(f.privateDirectory, "auth.json"), "utf8"));
-    expect(auth).toEqual({ "openai-codex": { type: "oauth", access: "ph-1", refresh: expect.any(String), expires: expect.any(Number), accountId: "acct-1" } });
+    expect(auth).toEqual({ "openai-codex": { type: "oauth", access: "ph-1", refresh: "conveyor-relay-no-refresh", expires: 4102444800000, accountId: "acct-1" } });
     expect(auth["openai-codex"].expires).toBeGreaterThan(Date.now() + 365 * 24 * 3600_000);
     expect(JSON.stringify(auth)).not.toMatch(/real-|sk-real/);
     const models = await readFile(path.join(f.privateDirectory, "models.json"), "utf8");
@@ -192,7 +192,7 @@ describe("a routed run's agent directory", () => {
       const target = aliased ? path.join(f.service, "real-auth.json") : path.join(f.service, "auth.json");
       await writeFile(target, JSON.stringify({ "openai-codex": login, openai: { type: "api_key", key: "sk-1" } }));
       if (aliased) await symlink(target, path.join(f.service, "auth.json"));
-      await preparePiAgentDirectory({ home: f.home, serviceDirectory: f.service, settings: {}, mcp: {} });
+      const { initialAuth } = await preparePiAgentDirectory({ home: f.home, serviceDirectory: f.service, settings: {}, mcp: {} });
       const copied = await readFile(path.join(f.privateDirectory, "auth.json"), "utf8");
       expect(copied).not.toContain("real-");
       expect(JSON.parse(copied)).toEqual({ openai: { type: "api_key", key: "sk-1" } });
@@ -200,9 +200,21 @@ describe("a routed run's agent directory", () => {
       const refreshed = { ...login, access: "new-access", expires: 2 };
       await writeFile(target, JSON.stringify({ "openai-codex": refreshed, openai: { type: "api_key", key: "sk-1" } }));
       await writeFile(path.join(f.privateDirectory, "auth.json"), JSON.stringify({ openai: { type: "api_key", key: "sk-2" } }));
-      await syncPiAgentDirectory({ home: f.home, serviceDirectory: f.service });
+      await syncPiAgentDirectory({ home: f.home, serviceDirectory: f.service, initialAuth });
       expect(JSON.parse(await readFile(target, "utf8"))).toEqual({ "openai-codex": refreshed, openai: { type: "api_key", key: "sk-2" } });
     }
+  });
+
+  test("AC-5.7: an unrouted run returns only what it changed: a host edit of another provider survives, and a private subscription login is never promoted", async () => {
+    const f = await fixture();
+    const sub = { type: "oauth", access: "real-access", refresh: "real-refresh", expires: 1 };
+    await writeFile(path.join(f.service, "auth.json"), JSON.stringify({ "openai-codex": sub, openai: { type: "api_key", key: "sk-1" }, google: { type: "api_key", key: "g-1" } }));
+    const { initialAuth } = await preparePiAgentDirectory({ home: f.home, serviceDirectory: f.service, settings: {}, mcp: {} });
+    // The host edits google and removes the subscription while the run is active; the run changes nothing but rewrites its file, and plants a subscription of its own.
+    await writeFile(path.join(f.service, "auth.json"), JSON.stringify({ openai: { type: "api_key", key: "sk-1" }, google: { type: "api_key", key: "g-2" } }));
+    await writeFile(path.join(f.privateDirectory, "auth.json"), JSON.stringify({ openai: { type: "api_key", key: "sk-1" }, google: { type: "api_key", key: "g-1" }, "openai-codex": { type: "oauth", access: "planted", refresh: "r", expires: 9 } }));
+    await syncPiAgentDirectory({ home: f.home, serviceDirectory: f.service, initialAuth });
+    expect(JSON.parse(await readFile(path.join(f.service, "auth.json"), "utf8"))).toEqual({ openai: { type: "api_key", key: "sk-1" }, google: { type: "api_key", key: "g-2" } });
   });
 
   test("AC-6.1: writes only an endpoint override, so pi keeps the provider's built-in models", async () => {

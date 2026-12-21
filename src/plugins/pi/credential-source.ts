@@ -3,7 +3,7 @@
 // the host, one refresh at a time per file, and only that provider's record is replaced (atomically,
 // every other entry kept); the run never sees any of it.
 
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { postToken, replaceRecord, serialized, withFileLock } from "../../core/credential-refresh";
@@ -38,15 +38,26 @@ function parseObject(content: Buffer | string | undefined): Json | undefined {
   }
 }
 
-/** The service's `auth.json` (an alias such as a symlink is followed: the service's directory is trusted) and where it really is. */
+/**
+ * The service's `auth.json` (an alias such as a symlink is followed: the service's directory is trusted)
+ * and where it really is. Queues and locks key on that resolved file, as pi's own writer does. A target
+ * that is not a regular file is refused promptly (reading a pipe would wait for ever).
+ */
 async function readAuth(serviceDirectory: string): Promise<{ file: string; auth: Json | undefined }> {
-  const alias = path.join(serviceDirectory, "auth.json");
-  const file = await realpath(alias).catch(() => alias);
-  const content = await readFile(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT" || error.code === "EISDIR") return undefined;
+  const file = await piAuthFile(serviceDirectory);
+  const info = await stat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
     throw error;
   });
-  return { file, auth: parseObject(content) };
+  if (!info) return { file, auth: undefined };
+  if (!info.isFile()) throw new Error("the pi auth file is not a regular file");
+  return { file, auth: parseObject(await readFile(file)) };
+}
+
+/** Where the service's `auth.json` really is (an alias is followed). */
+export async function piAuthFile(serviceDirectory: string): Promise<string> {
+  const alias = path.join(serviceDirectory, "auth.json");
+  return realpath(alias).catch(() => alias);
 }
 
 function text(value: unknown): string | undefined {
@@ -58,28 +69,45 @@ export function oauthLogin(auth: Json | undefined, provider: string): Json | und
   const entry = auth?.[provider];
   if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
   const record = entry as Json;
-  if (record.type !== "oauth" || !text(record.access) || !text(record.refresh) || typeof record.expires !== "number") return undefined;
+  if (record.type !== "oauth" || !text(record.access) || !text(record.refresh) || typeof record.expires !== "number" || !Number.isFinite(record.expires)) return undefined;
   return record;
 }
 
-/** The account id of a login: its stored one, else the claim pi itself reads from the access token. */
-function accountOf(record: Json): string | undefined {
-  const stored = text(record.accountId);
-  if (stored) return stored;
+/** The account claim pi itself reads from an access token. */
+function claimOf(access: string): string | undefined {
   try {
-    const payload = JSON.parse(Buffer.from(String(record.access).split(".")[1] ?? "", "base64url").toString("utf8")) as Json;
+    const payload = JSON.parse(Buffer.from(access.split(".")[1] ?? "", "base64url").toString("utf8")) as Json;
     return text((payload["https://api.openai.com/auth"] as Json | undefined)?.chatgpt_account_id);
   } catch {
     return undefined;
   }
 }
 
+/**
+ * The account a login belongs to: the claim of its access token (what pi's client sends), else its
+ * stored id. A stored id that contradicts the claim makes the login unusable (null).
+ */
+function accountOf(record: Json, access: string = record.access as string): string | undefined | null {
+  const claim = claimOf(access);
+  const stored = text(record.accountId);
+  if (claim && stored && claim !== stored) return null;
+  return claim ?? stored;
+}
+
 /** Whether the service's `auth.json` holds a well-formed OAuth login for `provider`; its non-secret account id when it has one. */
 export async function readOauthLogin(serviceDirectory: string, provider: string): Promise<{ accountId?: string } | undefined> {
-  const record = oauthLogin((await readAuth(serviceDirectory)).auth, provider);
+  const record = oauthLogin(await readAuth(serviceDirectory).then((read) => read.auth, () => undefined), provider);
   if (!record) return undefined;
   const accountId = accountOf(record);
+  if (accountId === null) return undefined;
   return accountId ? { accountId } : {};
+}
+
+/** Whether the service's `auth.json` holds no login but `provider`'s: with nothing else to choose, pi selects it by itself. */
+export async function holdsOnlyLogin(serviceDirectory: string, provider: string): Promise<boolean> {
+  const { auth } = await readAuth(serviceDirectory).catch(() => ({ auth: undefined }));
+  const names = Object.keys(auth ?? {});
+  return names.length === 1 && names[0] === provider;
 }
 
 /** Whether `auth` (an `auth.json` content) holds an OAuth login for `provider`, however malformed. */
@@ -125,10 +153,13 @@ export function piCredentialSource(options: PiLoginSourceOptions): () => Promise
     const lifetime = issued?.expires_in;
     if (!issued || !access || !HEADER_TOKEN.test(access) || !refreshToken) throw new Error("the pi subscription token refresh returned no usable token");
     if (typeof lifetime !== "number" || !Number.isFinite(lifetime) || lifetime <= 0) throw new Error("the pi subscription token refresh returned no lifetime");
-    const expires = Math.floor(now() + lifetime * 1000);
-    if (!Number.isSafeInteger(expires)) throw new Error("the pi subscription token refresh returned an unusable lifetime");
+    const issuedAt = now();
+    const expires = Math.floor(issuedAt + lifetime * 1000);
+    if (!Number.isSafeInteger(expires) || expires <= issuedAt) throw new Error("the pi subscription token refresh returned an unusable lifetime");
+    // The issued token must belong to the account the run was started for.
+    if (accountOf(record, access) !== options.accountId) throw new Error("the pi subscription token refresh issued a token of another account");
     // Under pi's own file lock, so an operator's pi cannot interleave: merge into what is there now, unless the login itself changed.
-    return withFileLock(path.join(options.serviceDirectory, "auth.json"), async () => {
+    return withFileLock(file, async () => {
       const latest = await current();
       const unchanged = (["access", "refresh", "expires"] as const).every((field) => latest.record[field] === record[field]);
       if (!unchanged) {
@@ -137,13 +168,15 @@ export function piCredentialSource(options: PiLoginSourceOptions): () => Promise
         throw new Error("the pi subscription login changed during its refresh");
       }
       await replaceRecord(latest.file, { ...latest.auth, [options.provider]: { ...latest.record, access, refresh: refreshToken, expires } });
+      // The lock may have been waited for: the token is released only while it is still current.
+      if (expires <= now()) throw new Error("the pi subscription token expired before it could be used");
       return access;
     });
   }
 
   return async () => {
-    const { record } = await current();
+    const { file, record } = await current();
     if (fresh(record)) return record.access as string;
-    return serialized(path.join(options.serviceDirectory, "auth.json"), refresh);
+    return serialized(file, refresh);
   };
 }

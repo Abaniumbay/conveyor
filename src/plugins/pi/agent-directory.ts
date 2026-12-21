@@ -10,7 +10,7 @@ import path from "node:path";
 import { ContainerSetupError } from "../../isolation/agent-container";
 import { withFileLock } from "../../core/credential-refresh";
 import { sessionProblem } from "../../harness/sessions";
-import { holdsOauthLogin, SUBSCRIPTION_PROVIDER } from "./credential-source";
+import { holdsOauthLogin, piAuthFile, SUBSCRIPTION_PROVIDER } from "./credential-source";
 import type { Environment } from "../../isolation/environment";
 
 /** The variable that points pi at its agent directory. */
@@ -46,6 +46,8 @@ export interface PiAgentDirectory {
   sessions: string;
   /** The resumed session's file inside it, for `--session`. */
   resumeFile?: string;
+  /** The `auth.json` the run started with (undefined when it had none): what its end is compared with. */
+  initialAuth?: Buffer | undefined;
 }
 
 /**
@@ -66,17 +68,20 @@ export async function preparePiAgentDirectory(options: {
   const directory = privatePiAgentDirectory(options.home);
   const sessions = path.join(directory, PRIVATE_SESSIONS);
   await mkdir(sessions, { recursive: true, mode: 0o700 });
+  let initialAuth: Buffer | undefined;
   for (const name of options.routed ? [] : LOGIN_FILES) {
     const content = await readServiceFile(path.join(options.serviceDirectory, name));
     if (content && options.withoutCredentials && holdsCredential(name, content)) {
       throw new ContainerSetupError(`pi's ${name} holds a credential, and a container never holds a real credential: pi has no credential relay, so run pi without an image`);
     }
     // The coordinator's subscription login never goes into a private copy: a run that does not use it has no need of it, and a run that does is routed.
-    if (content) await writeFile(path.join(directory, name), name === "auth.json" ? withoutSubscription(content) : content, { mode: 0o600 });
+    const written = content && name === "auth.json" ? withoutSubscription(content) : content;
+    if (name === "auth.json") initialAuth = written;
+    if (written) await writeFile(path.join(directory, name), written, { mode: 0o600 });
   }
   await writeFile(path.join(directory, "settings.json"), `${JSON.stringify(options.settings, null, 2)}\n`, { mode: 0o600 });
   await writeFile(path.join(directory, "mcp.json"), `${JSON.stringify(options.mcp, null, 2)}\n`, { mode: 0o600 });
-  if (!options.resumeSessionId) return { directory, sessions };
+  if (!options.resumeSessionId) return { directory, sessions, initialAuth };
   if (!SESSION_ID.test(options.resumeSessionId)) throw new Error(`cannot resume pi session ${JSON.stringify(options.resumeSessionId)}: it is not a pi session id`);
   const stored = path.join(options.serviceDirectory, SERVICE_SESSIONS);
   const name = (await readdir(stored).catch(() => [] as string[])).filter((file) => file.endsWith(`_${options.resumeSessionId}.jsonl`)).sort().at(-1);
@@ -84,7 +89,7 @@ export async function preparePiAgentDirectory(options: {
   if (!name || !content) throw new Error(`cannot resume pi session ${options.resumeSessionId}: its record is not in ${stored}`);
   const resumeFile = path.join(sessions, name);
   await writeFile(resumeFile, content, { mode: 0o600 });
-  return { directory, sessions, resumeFile };
+  return { directory, sessions, resumeFile, initialAuth };
 }
 
 /** An `auth.json` content without the subscription login; anything else is returned as it is. */
@@ -183,7 +188,7 @@ async function syncSessions(directory: string, serviceDirectory: string, resumeS
  * Returns what a run produced in its private agent directory to the service's: its session records
  * (so a later run can resume them) and a refreshed login. Nothing else comes back.
  */
-export async function syncPiAgentDirectory(options: { home: string; serviceDirectory: string; resumeSessionId?: string | undefined; /** A routed run's login is a placeholder: it never replaces the service's. */ routed?: boolean | undefined }): Promise<void> {
+export async function syncPiAgentDirectory(options: { home: string; serviceDirectory: string; resumeSessionId?: string | undefined; /** A routed run's login is a placeholder: it never replaces the service's. */ routed?: boolean | undefined; /** What the run's `auth.json` started as: only what the run changed is returned. */ initialAuth?: Buffer | undefined }): Promise<void> {
   // The private directory is writable by the agent, so nothing in it is trusted: each directory on
   // the way must be a real directory (never a symlink to elsewhere), only regular files are read
   // (never through a final symlink), and only a well-formed login is promoted.
@@ -193,23 +198,47 @@ export async function syncPiAgentDirectory(options: { home: string; serviceDirec
   if (options.routed) return;
   const updated = await readRegularFile(path.join(directory, "auth.json"));
   if (!updated || !isJsonObject(updated)) return;
-  const service = path.join(options.serviceDirectory, "auth.json");
   await mkdir(options.serviceDirectory, { recursive: true, mode: 0o700 });
-  // Under pi's own file lock: the coordinator's subscription login is never the run's to return (the run's copy had none, and it may have been refreshed meanwhile).
-  await withFileLock(service, async () => {
-    const current = await readServiceFile(service);
-    const merged = mergedLogin(updated, current);
-    if (!current || !merged.equals(current)) await writeFile(service, merged, { mode: 0o600 });
+  // Under pi's own file lock, on the file where it really is: only what the run changed is merged into
+  // what the service has now (a host edit made meanwhile survives), and the subscription login is never the run's to return.
+  const file = await piAuthFile(options.serviceDirectory);
+  await withFileLock(file, async () => {
+    const current = await readServiceFile(file);
+    const merged = mergedLogin(updated, options.initialAuth, current);
+    if (merged && (!current || !merged.equals(current))) await writeFile(file, merged, { mode: 0o600 });
   });
 }
 
-/** The run's `auth.json` with the service's subscription login kept as the service has it now. */
-function mergedLogin(updated: Buffer, current: Buffer | undefined): Buffer {
-  if (!current || !holdsOauthLogin(current, SUBSCRIPTION_PROVIDER)) return updated;
-  const latest = JSON.parse(current.toString("utf8")) as Record<string, unknown>;
-  const next = { ...(JSON.parse(updated.toString("utf8")) as Record<string, unknown>), [SUBSCRIPTION_PROVIDER]: latest[SUBSCRIPTION_PROVIDER] };
-  // Nothing of the run's to return: the service's file stays as it is, byte for byte.
-  return isDeepStrictEqual(next, latest) ? current : Buffer.from(`${JSON.stringify(next, null, 2)}\n`);
+function loginRecords(content: Buffer | undefined): Record<string, unknown> {
+  try {
+    const value = content ? (JSON.parse(content.toString("utf8")) as unknown) : undefined;
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The service's `auth.json` with the run's own changes (records it added, changed or removed) applied; undefined when it changed nothing. */
+function mergedLogin(updated: Buffer, initial: Buffer | undefined, current: Buffer | undefined): Buffer | undefined {
+  const returned = loginRecords(updated);
+  const started = loginRecords(initial);
+  const latest = loginRecords(current);
+  const next = { ...latest };
+  let changed = false;
+  for (const [name, record] of Object.entries(returned)) {
+    // A private subscription login is never promoted; the service's own stays as it is.
+    if (name === SUBSCRIPTION_PROVIDER && holdsOauthLogin(Buffer.from(JSON.stringify({ [name]: record })), name)) continue;
+    if (isDeepStrictEqual(record, started[name])) continue;
+    next[name] = record;
+    changed = true;
+  }
+  for (const name of Object.keys(started)) {
+    if (name in returned || name === SUBSCRIPTION_PROVIDER) continue;
+    delete next[name];
+    changed = true;
+  }
+  if (changed && isDeepStrictEqual(next, returned)) return updated;
+  return changed ? Buffer.from(`${JSON.stringify(next, null, 2)}\n`) : undefined;
 }
 
 async function isRealDirectory(directory: string): Promise<boolean> {

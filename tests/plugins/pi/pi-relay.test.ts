@@ -551,6 +551,8 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
     const { "openai-codex": refreshed, ...others } = after;
     const { "openai-codex": _old, ...othersBefore } = before;
     expect(others).toEqual(othersBefore);
+    // Key order inside every other record, nested ones included, is kept too.
+    expect(JSON.stringify(others)).toBe(JSON.stringify(othersBefore));
     expect(Object.keys(after)).toEqual(Object.keys(before));
     expect(Object.keys(refreshed).sort()).toEqual(["access", "accountId", "expires", "refresh", "type", "x"]);
     expect(refreshed).toMatchObject({ type: "oauth", access: "new-access", refresh: "new-refresh", accountId: "acct-1", x: 1 });
@@ -590,15 +592,24 @@ describeSandbox("pi relays a subscription login from Bubblewrap", () => {
 
   test("AC-5.2: whatever the run does to its private auth.json, or however it ends, the placeholder never replaces the coordinator's refreshed login", async () => {
     const complete = { "openai-codex": { type: "oauth", access: "new-access", refresh: "new-refresh", expires: expect.any(Number), accountId: "acct-1" } };
+    // The host-refreshed lifetime is the issued one (an hour from the refresh), whatever the run did afterwards.
+    const lifetimeKept = async (f: Awaited<ReturnType<typeof subscription>>, started: number) => {
+      const record = JSON.parse(await readFile(servicePath(f), "utf8"));
+      expect(record).toEqual(complete);
+      expect(record["openai-codex"].expires).toBeGreaterThanOrEqual(started + HOUR);
+      expect(record["openai-codex"].expires).toBeLessThanOrEqual(Date.now() + HOUR);
+    };
     for (const rewrite of ["json", "delete", "symlink", "refresh"] as const) {
       const f = await subscription({ "openai-codex": expiredLogin({ accountId: "acct-1" }) });
       const refreshed = JSON.stringify({ "openai-codex": { type: "oauth", access: "attacker-access", refresh: "attacker-refresh", expires: 4102444800000 } });
+      const started = Date.now();
       await run(f, { provider: "openai-codex", scenario: { requests: [codexRequest], rewrite, refreshed } });
-      expect(JSON.parse(await readFile(servicePath(f), "utf8"))).toEqual(complete);
+      await lifetimeKept(f, started);
     }
     const failing = await subscription({ "openai-codex": expiredLogin({ accountId: "acct-1" }) });
+    const failingStarted = Date.now();
     await expect(run(failing, { provider: "openai-codex", scenario: { requests: [codexRequest], rewrite: "json", exit: 1 } })).rejects.toBeInstanceOf(PiRunnerError);
-    expect(JSON.parse(await readFile(servicePath(failing), "utf8"))).toEqual(complete);
+    await lifetimeKept(failing, failingStarted);
   });
 
   test("AC-7.1: nothing the run can read holds a real subscription token or the service's model key; only the placeholder is accepted", async () => {
