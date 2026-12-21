@@ -115,6 +115,17 @@ describe("execution events", () => {
     expect(types(() => journal.wakeNow(ISSUE))).toEqual(["task.woken"]);
     expect(types(() => journal.completeExecution(id, { status: "pass" }, epoch))).toEqual(["task.passed"]);
   });
+  test("a cursor that moves to another task or list records one task.moved, an unchanged save none", async () => {
+    const { store, types } = await world();
+    const journal = store.executions();
+    const epoch = journal.stageEpoch(ISSUE);
+    const cursor = { issueId: ISSUE, stage: "review", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions" as const, taskInstanceId: "a", state: "planned" as const, feedback: null, pendingSince: null, wakeAt: null, deadlineAt: null };
+    expect(types(() => journal.saveCursor(cursor, epoch))).toEqual([]);
+    expect(types(() => journal.saveCursor(cursor, epoch))).toEqual([]);
+    expect(types(() => journal.saveCursor({ ...cursor, taskInstanceId: "b" }, epoch))).toEqual(["task.moved"]);
+    expect(types(() => journal.saveCursor({ ...cursor, taskInstanceId: "b", list: "exit-gate" }, epoch))).toEqual(["task.moved"]);
+    expect(types(() => journal.saveCursor({ ...cursor, taskInstanceId: "b", list: "exit-gate" }, epoch))).toEqual([]);
+  });
   test("a failed task", async () => {
     const { store, types } = await world();
     const journal = store.executions();
