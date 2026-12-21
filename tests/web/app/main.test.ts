@@ -5,7 +5,7 @@ import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { createWebAuth, hashPassword } from "../../../src/web/auth";
 import { normalizeDashboard } from "../../../src/web/model";
 import { createWebHandler } from "../../../src/web/server";
-import type { DashboardViewModel, IssueCardViewModel, IssueConversationViewModel } from "../../../src/web/types";
+import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel } from "../../../src/web/types";
 import { dashboardViews } from "../../support/dashboard";
 import { deliveryWorld } from "../../support/delivery-world";
 import { fakeCommandBus } from "../../support/web-commands";
@@ -71,7 +71,7 @@ const reportTotals = {
   avgQueuedMs: 0, avgReturnsPerItem: 0, avgStopsPerItem: 0, firstPassRate: 1,
 };
 
-function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; workers?: boolean } = {}) {
+function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean } = {}) {
   const role = options.role ?? "superuser";
   const state = { title: "Before", workerJobRuns: true, workerDrained: false };
   const drains: string[] = [];
@@ -139,11 +139,11 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     handleMcp: () => ({}),
     getSteeringRun: () => null,
     getSteeringEvents: () => [],
-    getIssueActivity: () => null,
+    getIssueActivity: (issueId) => options.activity && issueId === "github:sample/repo#20" ? { ...options.activity, issueId } : null,
     getIssueRunEvents: () => null,
     getIssueConversation: (issueId) => options.conversation && issueId === "github:sample/repo#20" ? { ...options.conversation, issueId } : null,
     getIssueJourney: (issueId) => issueId === "github:sample/repo#20"
-      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: state.workerJobRuns ? null : "2026-10-20T12:04:00Z", lost: false }, { id: "job-2", worker: "pi", stageId: "verify", stepId: "check", startedAt: "2026-10-20T11:00:00Z", finishedAt: "2026-10-20T11:05:00Z", lost: true }], skippedReviews: [], findings: [{
+      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], ...({ workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: null, lost: false }] } as object), skippedReviews: [], findings: [{
         id: "finding-1", type: "test-not-discriminating", state: "open", author: "a-reviewer-with-a-rather-long-login", location: "src/web/app/a/very/long/path/to/a/file-with-a-long-name.tsx:120",
         url: "https://example.com/reviews/1", summary: "A_very_long_unbroken_review_summary_that_must_wrap_instead_of_widening_the_page_".repeat(3),
       }, ...findings] }
@@ -161,10 +161,6 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     drains,
     rename(title: string) {
       state.title = title;
-      feed.invalidate();
-    },
-    endWorkerJob() {
-      state.workerJobRuns = false;
       feed.invalidate();
     },
     stop() {
@@ -324,12 +320,9 @@ describe("dashboard application", () => {
       const finding = page.locator("dialog[open] [data-finding-id='finding-1']");
       await finding.waitFor();
       expect(await finding.locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
-      const jobs = await page.locator("dialog[open] [data-worker-jobs] li").allTextContents();
-      expect(jobs[0]).toMatch(/^Verify · checka-worker-with-a-rather-long-name · .* · running$/);
-      expect(jobs[1]).toMatch(/^Verify · checkpi · .* · lost with the worker$/);
-      // The item stays in its stage and state; only its step on the worker ended.
-      app.endWorkerJob();
-      await page.waitForFunction(() => /^Verify · check.* – /.test(document.querySelector("dialog[open] [data-worker-jobs] li")?.textContent ?? ""));
+      // The Journey does not list steps on workers, even when the server still sends them: Activity does.
+      expect(await page.locator("dialog[open] [data-worker-jobs]").count()).toBe(0);
+      expect(await page.locator("dialog[open]").getByText("Steps on workers").count()).toBe(0);
       const select = finding.locator("select[name='type']");
       const button = finding.getByRole("button", { name: "Change type" });
       expect(await select.isVisible() && await button.isVisible()).toBe(true);
@@ -769,6 +762,91 @@ describe("dashboard application", () => {
         await page.waitForTimeout(100);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         expect({ path, overflow }).toEqual({ path, overflow: 0 });
+      }
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+  const entry = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>): IssueActivityViewModel["runs"][number] => ({
+    id, stageId: "implementation", stepId: null, attempt: 1, kind: "producer", status: "succeeded", machine: null, outcome: null,
+    startedAt: "2026-10-20T10:00:00Z", finishedAt: "2026-10-20T10:05:00Z", result: null, events: [], nextEventBefore: null, ...over,
+  });
+  const script = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>) => entry(id, { kind: "script", stageId: "verify", stepId: "check", attempt: 0, status: "done", outcome: "done", ...over });
+  const LONG = "a-worker-with-a-rather-long-name";
+  const activity: IssueActivityViewModel = {
+    issueId: "github:sample/repo#20", nextRunBefore: null,
+    runs: [
+      entry("run-worker", { machine: { kind: "worker", name: LONG }, outcome: "done" }),
+      entry("run-coordinator", { machine: { kind: "coordinator" }, outcome: "done" }),
+      entry("run-old", {}),
+      script("script-done", { machine: { kind: "worker", name: "pi" } }),
+      script("script-lost", { machine: { kind: "worker", name: "pi" }, status: "lost", outcome: "lost" }),
+      script("script-running", { machine: { kind: "worker", name: "pi" }, status: "running", outcome: null, finishedAt: null }),
+      script("script-here", { machine: { kind: "coordinator" }, stepId: "a-step-with-a-rather-long-identifier-too" }),
+    ],
+  };
+
+  test("an item's Activity shows where each run and script step ran, and shows nothing for what has no machine", async () => {
+    const app = startApp({ activity });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20/logs`);
+      await page.locator("[data-run-id='run-worker']").waitFor();
+      const text = (id: string) => page.locator(`[data-run-id='${id}']`).innerText();
+
+      expect(await text("run-worker")).toContain(LONG);
+      expect(await text("run-coordinator")).toContain("Coordinator");
+      // A run from before machines were recorded shows none: no element, and no placeholder word.
+      expect(await page.locator("[data-run-id='run-old'] [data-run-machine]").count()).toBe(0);
+      expect(await text("run-old")).not.toMatch(/Coordinator|unknown|null|undefined/i);
+      expect(await text("script-done")).toMatch(/verify · script · check/);
+      expect(await text("script-done")).toContain("pi");
+      expect(await text("script-done")).toContain("done");
+      expect(await text("script-lost")).toContain("pi · lost with the worker");
+      expect(await text("script-lost")).toContain("lost");
+      expect(await text("script-running")).toMatch(/→ now/);
+      expect(await text("script-here")).toContain("Coordinator");
+      expect(await text("script-here")).toContain("a-step-with-a-rather-long-identifier-too");
+      // A script step has no event log to load.
+      expect(await page.locator("[data-run-id='script-done'] .activity-events").count()).toBe(0);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("Activity without any machine looks as it did before, with no machine element", async () => {
+    const app = startApp({ activity: { ...activity, runs: [entry("run-a", {}), entry("run-b", { status: "failed" })] } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20/logs`);
+      await page.locator("[data-run-id='run-a']").waitFor();
+      expect(await page.locator("[data-run-machine]").count()).toBe(0);
+      expect(await page.locator("[data-run-id='run-a'] h3").innerText()).toBe("implementation · producer · attempt 1");
+      expect(await page.locator("[data-run-id='run-a'] .activity-run-time").count()).toBe(1);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("Activity with long machine and step names fits 360 px in light and dark", async () => {
+    const app = startApp({ activity });
+    try {
+      browser = await chromium.launch();
+      for (const colorScheme of ["light", "dark"] as const) {
+        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, colorScheme });
+        await signIn(page, app.url);
+        await page.goto(`${app.url}/issues/sample/20/logs`);
+        await page.locator("[data-run-id='script-here']").waitFor();
+        const fit = await page.evaluate(() => ({
+          page: document.documentElement.scrollWidth - window.innerWidth,
+          right: Math.max(...[...document.querySelectorAll("[data-run-id]")].map((article) => article.getBoundingClientRect().right - window.innerWidth)),
+        }));
+        expect({ colorScheme, page: Math.max(0, fit.page), right: Math.max(0, fit.right) }).toEqual({ colorScheme, page: 0, right: 0 });
+        await page.close();
       }
     } finally {
       app.stop();

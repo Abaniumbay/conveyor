@@ -58,6 +58,8 @@ Each event has:
 | `run.finished` | fact | A run finished; `status` is its outcome. | `runId`: string<br>`status`: string |
 | `run.progressed` | fact | A run wrote to its transcript; recorded at most once a second per run, and once after its last line. | `runId`: string |
 | `run.started` | fact | An agent, script or steering run started. | `runId`: string<br>`kind`: string<br>`stage`: string \| null |
+| `step.finished` | fact | An agent run or a script step ended; `outcome` is done, failed, interrupted or lost. | `executionId`: string<br>`outcome`: string |
+| `step.started` | fact | An agent run or a script step started; `kind` says which. | `executionId`: string<br>`kind`: string<br>`stage`: string \| null |
 
 ### Conversation
 

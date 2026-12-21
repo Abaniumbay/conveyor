@@ -1054,6 +1054,7 @@ Every card links directly to its source issue. Its detail header shows a stage b
 - Questions and answer controls.
 - Blocker reason and exact required action.
 - Event timeline and cost breakdown.
+- An item's Technical logs list its agent runs and its `script.run` steps together, the newest first. Each execution is recorded (store table `step_executions`) with the machine it ran on (the coordinator, or a worker held by its id and the name it had then), its start and end, and how it ended: `done`, `failed`, `interrupted` or `lost` (the worker was lost with the job). A step still running at a restart is closed as `interrupted`. The activity view model shows `machine` (`{ kind: "coordinator" }`, `{ kind: "worker", name }` or `null`) only when the configuration has a `workers` endpoint; runs stored before the record existed have none. The Journey no longer lists steps on workers.
 - A live shared conversation containing owner messages, concise agent progress, and Conveyor script/action start and result messages; raw run events remain under Technical logs.
 
 Each configured stage heading names its responsible agent and title. Deterministic script and source-action stages are identified as `Script`.
