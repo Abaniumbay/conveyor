@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory, writeRoutedPiLogin } from "../../../src/plugins/pi/agent-directory";
+import { piSessionProblem, preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory, writeRoutedPiLogin } from "../../../src/plugins/pi/agent-directory";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -278,5 +278,17 @@ describe("a routed run's agent directory", () => {
     await f.prepare();
     expect(await readFile(path.join(f.privateDirectory, "auth.json"), "utf8")).toBe(auth);
     expect(await readFile(path.join(f.privateDirectory, "models.json"), "utf8")).toBe(models);
+  });
+});
+
+describe("a session whose id merely ends with the resumed one", () => {
+  test("is not its record: the session is missing and the private directory is not given the other's file", async () => {
+    const f = await fixture();
+    await mkdir(f.stored, { recursive: true });
+    await writeFile(path.join(f.stored, "2026-11-13T10-00-00-000Z_x_s1.jsonl"), '{"a":1}\n');
+    expect(await piSessionProblem({ sessionId: "s1", env: { PI_CODING_AGENT_DIR: f.service } })).toBe("its record is missing");
+    await expect(f.prepare("s1")).rejects.toThrow("cannot resume pi session s1");
+    expect(existsSync(path.join(f.privateDirectory, "sessions"))
+      ? await readdir(path.join(f.privateDirectory, "sessions")) : []).toEqual([]);
   });
 });
