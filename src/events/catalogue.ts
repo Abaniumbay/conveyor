@@ -101,6 +101,8 @@ export const EVENT_CATALOGUE = {
   "run.progressed": define("Runs", "A run wrote to its transcript; recorded at most once a second per run, and once after its last line.", z.object({ runId: id }).strict()),
   "run.finished": define("Runs", "A run finished; `status` is its outcome.", z.object({ runId: id, status: z.string() }).strict()),
   "step.started": define("Runs", "An agent run or a script step started; `kind` says which.", z.object({ executionId: id, kind: z.string(), stage: stage }).strict()),
+  "step.placed": define("Runs", "A started agent run or script step was placed on a machine; `machine` is coordinator or worker.", z.object({ executionId: id, machine: z.string() }).strict()),
+  "step.discarded": define("Runs", "A started step was withdrawn because it never ran (no worker could take it); it is tried again.", z.object({ executionId: id }).strict()),
   "step.finished": define("Runs", "An agent run or a script step ended; `outcome` is done, failed, interrupted or lost.", z.object({ executionId: id, outcome: z.string() }).strict()),
 
   // Conversation

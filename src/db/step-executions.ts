@@ -75,7 +75,12 @@ export class StepExecutions {
 
   /** Records the machine a started step runs on, once it is known. */
   setMachine(id: string, machine: ExecutionMachine): void {
-    this.#db.query("UPDATE step_executions SET machine = ?, worker_id = ?, worker_name = ? WHERE id = ? AND finished_at IS NULL").run(...columns(machine), id);
+    this.#db.transaction(() => {
+      const row = this.#db.query("SELECT item_id FROM step_executions WHERE id = ? AND finished_at IS NULL").get(id) as { item_id: string } | null;
+      if (!row) return;
+      this.#db.query("UPDATE step_executions SET machine = ?, worker_id = ?, worker_name = ? WHERE id = ?").run(...columns(machine), id);
+      eventLog(this.#db).append("step.placed", { executionId: id, machine: machine.kind }, { issueId: row.item_id });
+    })();
   }
 
   /** Records how a step ended; false when it already had ended. */
@@ -91,7 +96,12 @@ export class StepExecutions {
 
   /** Drops a step that did not end and never ran; nothing else is touched. */
   discard(id: string): void {
-    this.#db.query("DELETE FROM step_executions WHERE id = ? AND finished_at IS NULL").run(id);
+    this.#db.transaction(() => {
+      const row = this.#db.query("SELECT item_id FROM step_executions WHERE id = ? AND finished_at IS NULL").get(id) as { item_id: string } | null;
+      if (!row) return;
+      this.#db.query("DELETE FROM step_executions WHERE id = ?").run(id);
+      eventLog(this.#db).append("step.discarded", { executionId: id }, { issueId: row.item_id });
+    })();
   }
 
   /** Ends every step that never ended, as interrupted: its process does not outlive a restart. */

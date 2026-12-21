@@ -143,6 +143,16 @@ describe("run, conversation and review events", () => {
     expect(during(() => { id = store.stepExecutions().start({ itemId: ISSUE, stageId: "review", stepId: "check", kind: "script", machine: { kind: "coordinator" } }); }).map(({ type, payload }) => ({ type, payload }))).toEqual([
       { type: "step.started", payload: { executionId: id, kind: "script", stage: "review" } },
     ]);
+    expect(during(() => store.stepExecutions().setMachine(id, { kind: "coordinator" })).map(({ type, payload }) => ({ type, payload }))).toEqual([
+      { type: "step.placed", payload: { executionId: id, machine: "coordinator" } },
+    ]);
+    let waiting = "";
+    during(() => { waiting = store.stepExecutions().start({ itemId: ISSUE, stageId: "review", stepId: "check", kind: "script" }); });
+    expect(during(() => store.stepExecutions().discard(waiting)).map(({ type, payload }) => ({ type, payload }))).toEqual([
+      { type: "step.discarded", payload: { executionId: waiting } },
+    ]);
+    expect(store.stepExecutions().get(waiting)).toBeNull();
+    expect(during(() => store.stepExecutions().discard(waiting))).toEqual([]);
     expect(during(() => store.stepExecutions().finish(id, "done")).map(({ type, payload }) => ({ type, payload }))).toEqual([{ type: "step.finished", payload: { executionId: id, outcome: "done" } }]);
     expect(during(() => store.stepExecutions().finish(id, "failed"))).toEqual([]);
     expect(store.stepExecutions().get(id)?.outcome).toBe("done");
