@@ -534,7 +534,9 @@ event source.mutationCompleted
 event source.mutationFailed
 event source.mutationStarted
 event stage.stateChanged
+event step.discarded
 event step.finished
+event step.placed
 event step.started
 event task.failed
 event task.passed
@@ -689,8 +691,11 @@ event-field source.mutationStarted operation
 event-field stage.stateChanged feedbackCycle
 event-field stage.stateChanged stageId
 event-field stage.stateChanged status
+event-field step.discarded executionId
 event-field step.finished executionId
 event-field step.finished outcome
+event-field step.placed executionId
+event-field step.placed machine
 event-field step.started executionId
 event-field step.started kind
 event-field step.started stage

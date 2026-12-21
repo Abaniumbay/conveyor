@@ -837,7 +837,7 @@ describe("dashboard application", () => {
     try {
       browser = await chromium.launch();
       for (const colorScheme of ["light", "dark"] as const) {
-        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, colorScheme });
+        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, colorScheme, reducedMotion: "reduce" });
         await signIn(page, app.url);
         await page.goto(`${app.url}/issues/sample/20/logs`);
         await page.locator("[data-run-id='script-here']").waitFor();
