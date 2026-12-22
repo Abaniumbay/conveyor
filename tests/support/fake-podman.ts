@@ -11,7 +11,7 @@ if (existsSync(directory + "/failing.json")) {
   const failing = JSON.parse(readFileSync(directory + "/failing.json", "utf8"));
   for (const [key, failure] of Object.entries(failing)) {
     const words = key.split(" ");
-    const matches = key === "run --pod" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-script-")) : argv.slice(0, words.length).join(" ") === key;
+    const matches = key === "pull " + argv.at(-1) ? command === "pull" : key === "run --pod" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-script-")) : argv.slice(0, words.length).join(" ") === key;
     if (!matches) continue;
     if (failure.times !== undefined && failure.failed >= failure.times) continue;
     failure.failed = (failure.failed ?? 0) + 1;
@@ -82,7 +82,7 @@ const [command, ...rest] = argv;
 ${FAILING}
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
 const killed = (file) => { try { const { pid } = read(file); if (pid) process.kill(-pid, "SIGKILL"); } catch {} };
-${PODS}${KEPT}if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); }
+${PODS}${KEPT}if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); } if (command === "pull") process.exit(0);
 if (command === "--version") { console.log("podman version 5.0.0"); process.exit(0); }
 if (command === "info") { console.log(readFileSync(directory + "/info.json", "utf8")); process.exit(0); }
 if (command === "ps") {
@@ -183,7 +183,7 @@ export async function fakePodman(directory: string) {
       await writeFile(path.join(directory, "pods", name), JSON.stringify({ owner }));
       for (const member of members) await writeFile(path.join(directory, "containers", member), JSON.stringify({ pid: null, owner, network: null, pod: name }));
     },
-    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, or `run --pod`. */
+    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, `run --pod`, or `pull <image reference>` for one image. */
     failing: (command: string, failure: { code?: number; message?: string; times?: number } = {}) => {
       const file = path.join(directory, "failing.json");
       const failures = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};

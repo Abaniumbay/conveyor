@@ -97,17 +97,17 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   const worker = identity ? await startWorker(identity) : null;
   let coordinator = connection.coordinator;
   const execution = placedBackend(localBackend, () => coordinator);
-  const run = (body: string | { path: string }, step: { placement?: PlacementSetting; resumed?: boolean; recovery?: string; signal?: AbortSignal; step?: Record<string, unknown>; settings?: Record<string, unknown> } = {}) => (async () => {
+  const run = (body: string | { path: string }, step: { placement?: PlacementSetting; resumed?: boolean; recovery?: string; signal?: AbortSignal; key?: string; step?: Record<string, unknown>; settings?: Record<string, unknown> } = {}) => (async () => {
     const script = typeof body === "string" ? path.join(scripts, "job.sh") : body.path;
     if (typeof body === "string") await writeFile(script, `${body}\n`);
     return runTask(registry.require("script.run"), {
-      context: { repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main", ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 2, taskInstanceId: "check", feedback: "again" } } as never,
+      context: { repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main", ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 2, taskInstanceId: step.key ?? "check", feedback: "again" } } as never,
       deps: {
         store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), stepExecutions: () => connection.store.stepExecutions(), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: BRANCH }) },
         config, repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1", execution, ...(step.signal ? { signal: step.signal } : {}),
       } as never,
       config: { recovery: step.recovery ?? "replay-safe", script, interpreter: ["sh"], ...step.step, settings: { placement: step.placement ?? "remote", ...step.settings } },
-      instance: { id: "check", stage: "implementation", idempotencyKey: "key-1", resumed: step.resumed ?? false },
+      instance: { id: step.key ?? "check", stage: "implementation", idempotencyKey: "key-1", resumed: step.resumed ?? false },
     });
   })();
   const listing = async (directory: string) => (existsSync(directory) ? await readdir(directory) : []);

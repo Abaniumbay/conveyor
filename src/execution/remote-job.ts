@@ -43,10 +43,13 @@ async function finish(job: WorkerJob): Promise<void> {
   throw new Error(`worker ${job.worker} did not confirm that the job ended; it runs nowhere else until the worker does or its lease runs out`);
 }
 
+/** Whether a failed setup was a pull of an image that has no build for the worker's architecture, in the words of the engines. */
+export const lacksBuild = (error: unknown): boolean => /no image found in (?:image index|manifest list) for architecture|no matching manifest for /i.test(reasonOf(error));
+
 /** What a placed job asks of its worker. */
 export const jobRequest = (remote: RemotePlacement, image: ImageSettings, needs: Pick<JobRequest, "memory" | "cpus" | "harness" | "commands">): JobRequest => ({
   id: remote.job, origin: { repositoryId: remote.repositoryId, itemId: remote.itemId, stageId: remote.stageId, stepId: remote.stepId },
-  ...needs,
+  ...needs, image: image.reference,
   architecture: image.platform === undefined ? undefined : image.platform === "linux/arm64" ? "arm64" : "x64",
 });
 

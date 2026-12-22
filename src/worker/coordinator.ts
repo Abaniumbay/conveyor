@@ -70,6 +70,8 @@ export interface WorkerJob {
   readonly ended: Promise<"released" | "lost">;
   /** Remembers, until the worker connects again, that neither it nor the image has these commands. */
   lacks(image: string, commands: readonly string[]): void;
+  /** Remembers, until the worker connects again, that a pull of the image failed because it has no build for its architecture. */
+  unbuilt(image: string): void;
   /** Lets the job reach these endpoints of its run from its worker; they close with the job at the latest. */
   routes(sockets: Partial<Record<Route, string>>): () => void;
   /** Tells the worker to end it, at once or when it connects again. */
@@ -81,6 +83,8 @@ interface Running {
   ended: { promise: Promise<"released" | "lost">; resolve(outcome: "released" | "lost"): void };
   over: boolean;
   wanted: boolean;
+  /** What the job asked for; it holds this until its lease ends. */
+  asked: { memory: number; cpus: number };
   /** Called when the worker connected again or the job ended. */
   changed: Set<() => void>;
 }
@@ -93,6 +97,8 @@ export class WorkerCoordinator {
   readonly #routes = new RunRoutes();
   /** The commands a connected worker said that neither it nor an image has. */
   readonly #lacks = new Map<string, Map<string, ReadonlySet<string>>>();
+  /** The images whose pull failed on a connected worker for want of a build for its architecture. */
+  readonly #unbuilt = new Map<string, Set<string>>();
   /** When each worker was last heard, on a clock that never jumps. One that was not heard yet counts from the start of the service. */
   readonly #heard = new Map<string, number>();
   readonly #started = performance.now();
@@ -141,12 +147,23 @@ export class WorkerCoordinator {
   /** Records that the worker runs the job, before it is told to; null when it cannot take it or the job is active elsewhere. */
   grant(workerId: string, jobId: string, origin: JobOrigin | null = null): WorkerLease | null {
     const lease = this.accepts(workerId) ? this.#options.workers.grantLease(workerId, jobId, origin) : null;
-    if (lease) this.#running.set(lease.id, { workerId, ended: Promise.withResolvers(), over: false, wanted: true, changed: new Set() });
+    if (lease) this.#running.set(lease.id, { workerId, ended: Promise.withResolvers(), over: false, wanted: true, asked: { memory: 0, cpus: 0 }, changed: new Set() });
     return lease;
   }
 
   #machine(name: string): MachineSettings | undefined {
     return Object.hasOwn(this.#options.machines, name) ? this.#options.machines[name] : undefined;
+  }
+
+  /** What the jobs this process gave the worker asked for. */
+  #held(workerId: string): { memory: number; cpus: number } {
+    const held = { memory: 0, cpus: 0 };
+    for (const running of this.#running.values()) {
+      if (running.workerId !== workerId) continue;
+      held.memory += running.asked.memory;
+      held.cpus += running.asked.cpus;
+    }
+    return held;
   }
 
   /** Throws the `NoWorkerError` that `take` would. */
@@ -164,7 +181,7 @@ export class WorkerCoordinator {
     const candidates = workers.list().flatMap(({ id: workerId, name, presence, drainedAt, facts }): Candidate[] => {
       if (!facts || !this.#connected.has(workerId)) return [];
       names.set(workerId, name);
-      return [{ id: workerId, facts, machine: this.#machine(name), jobs: workers.activeLeases(workerId).length, draining: presence === "draining" || drainedAt !== null, knowsRepository: workers.hasRun(workerId, repositoryId), lacks: (image) => this.#lacks.get(workerId)?.get(image) }];
+      return [{ id: workerId, facts, machine: this.#machine(name), jobs: workers.activeLeases(workerId).length, held: this.#held(workerId), draining: presence === "draining" || drainedAt !== null, knowsRepository: workers.hasRun(workerId, repositoryId), lacks: (image) => this.#lacks.get(workerId)?.get(image), unbuilt: (image) => this.#unbuilt.get(workerId)?.has(image) ?? false }];
     });
     const selection = selectWorkers(candidates, { ...needs, repository: { id: repositoryId, visibility: visibility(repositoryId) } });
     if ("reason" in selection) throw new NoWorkerError(selection.reason);
@@ -178,6 +195,8 @@ export class WorkerCoordinator {
     const { worker: { id: workerId, facts, machine }, name } = this.#choose(request);
     const lease = this.grant(workerId, id, origin);
     if (!lease) throw new NoWorkerError("every worker that fits is busy");
+    // Only what the job asked for is held, not the limit it gets by default.
+    this.#running.get(lease.id)!.asked = { memory: needs.memory ?? 0, cpus: needs.cpus ?? 0 };
     return this.#job(lease, name, {
       // A machine that does not report an amount cannot hold a container to it.
       memory: needs.memory ?? (facts.memory === undefined ? undefined : machine?.memory),
@@ -197,6 +216,10 @@ export class WorkerCoordinator {
       lacks: (image, commands) => {
         const images = this.#lacks.get(lease.workerId) ?? new Map<string, ReadonlySet<string>>();
         this.#lacks.set(lease.workerId, images.set(image, new Set([...images.get(image) ?? [], ...commands])));
+      },
+      unbuilt: (image) => {
+        const images = this.#unbuilt.get(lease.workerId) ?? new Set<string>();
+        this.#unbuilt.set(lease.workerId, images.add(image));
       },
       routes: (sockets) => {
         if (running.over) throw new Error(`worker ${worker} no longer runs the job`);
@@ -355,6 +378,7 @@ export class WorkerCoordinator {
     this.#unproven -= 1;
     this.#connected.set(worker.id, socket);
     this.#lacks.delete(worker.id);
+    this.#unbuilt.delete(worker.id);
     previous?.close(1008, "the worker connected again");
     const active = new Set(workers.activeLeases(worker.id).map((lease) => lease.id));
     // A job of the coordinator's last process has nobody waiting for it: the worker ends it and says so.

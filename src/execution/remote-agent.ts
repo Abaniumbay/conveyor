@@ -19,7 +19,7 @@ import type { JobRequest, WorkerJob } from "../worker/coordinator";
 import { MAX_AGENT_OUTPUT_BYTES, MAX_FILE_BYTES, PREPARE_AGENT, preparedSchema, RETURN_FILES, type AgentSpecInput } from "../worker/job-protocol";
 import { Incoming, say, sendFile } from "../worker/messages";
 import { isReturned, placePrivateFiles, receivePrivateFiles, sendPrivateFiles, type PrivatePath, type PrivateRoots } from "../worker/private-files";
-import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
+import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, lacksBuild, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
 import { NoWorkerError, type AgentJob, type PreparedExecution, type WorkingCopy } from "./types";
 
 /** The largest bundle an agent run may send back. */
@@ -103,6 +103,10 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
 
   const ready = await setUpJob(worker, signal, setUp).catch(async (error: unknown) => {
     await routes?.close();
+    if (lacksBuild(error)) {
+      worker.unbuilt(image.reference);
+      throw new NoWorkerError(`worker ${worker.worker} has no build of the image ${image.reference} for its architecture`);
+    }
     throw error instanceof NoWorkerError ? error : new ContainerSetupError(`worker ${worker.worker}: ${reasonOf(error)}`, { cause: error });
   });
 

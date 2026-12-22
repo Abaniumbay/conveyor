@@ -11,8 +11,8 @@ import { receiveCode, RETURN_CODE } from "../worker/code-exchange";
 import { MAX_FILE_BYTES, MAX_OUTPUT_BYTES, PREPARE_JOB, preparedScriptSchema as preparedSchema, type ScriptSpec } from "../worker/job-protocol";
 import { Incoming, say, sendFile } from "../worker/messages";
 import { agentRequest, prepareRemoteAgent } from "./remote-agent";
-import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
-import type { ExecutionBackend, PreparedExecution, ScriptJob, WorkingCopy } from "./types";
+import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, lacksBuild, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
+import { NoWorkerError, type ExecutionBackend, type PreparedExecution, type ScriptJob, type WorkingCopy } from "./types";
 
 export type { RemoteWorkers };
 
@@ -57,7 +57,11 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
     for (const file of files) await sendFile(preparing, file);
     await preparing.end();
     return { ...await new Incoming(preparing).line(preparedSchema), receipt: code };
-  }).catch((error: unknown) => { throw new Error(`worker ${job.worker}: ${reasonOf(error)}`, { cause: error }); });
+  }).catch((error: unknown) => {
+    if (!lacksBuild(error)) throw new Error(`worker ${job.worker}: ${reasonOf(error)}`, { cause: error });
+    job.unbuilt(image.reference);
+    throw new NoWorkerError(`worker ${job.worker} has no build of the image ${image.reference} for its architecture`);
+  });
   let process: RemoteProcess | null = null;
   let closed: Promise<void> | undefined;
   const close = async () => {
