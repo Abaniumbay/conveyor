@@ -172,6 +172,23 @@ const envelope = (summary: string): RunEnvelope => ({
   sessionId: null, usage: { ...EMPTY_USAGE }, cost: { ...UNAVAILABLE_COST }, durationMs: 1, exitCode: 0, artifacts: [], stderr: "",
 });
 
+/**
+ * The repository's `settings.baseTests` with a stub command that reports the linked test `feature` as passed on the base
+ * unless `feature.txt` (kept at its change-head content in the copy) says `fails-on-base`, in which case it reports it failed.
+ */
+async function baseTestsSetting(root: string, settings: Record<string, unknown> | undefined): Promise<Record<string, unknown>> {
+  const command = path.join(root, "base-tests.ts");
+  await writeFile(command, [
+    `import { readFileSync, writeFileSync, mkdirSync } from "node:fs";`,
+    `const request = JSON.parse(await Bun.stdin.text());`,
+    `const outcome = readFileSync("feature.txt", "utf8").includes("fails-on-base") ? "<failure/>" : "";`,
+    `mkdirSync(request.report.split("/").slice(0, -1).join("/") || ".", { recursive: true });`,
+    `writeFileSync(request.report, \`<testsuite><testcase name="feature">\${outcome}</testcase></testsuite>\`);`,
+    "",
+  ].join("\n"));
+  return { ...settings, baseTests: { command, report: "reports/junit.xml", testFiles: ["feature.txt"] } };
+}
+
 export async function deliveryWorld(options: {
   requireDescription?: boolean;
   pauseBeforeChangeEnsure?: boolean;
@@ -193,7 +210,7 @@ export async function deliveryWorld(options: {
   /** The summary every agent run reports, in place of "<stage> done". */
   agentSummary?: string;
   /** Extra `settings` entries of the configuration, such as `history` or `retries`. */
-  settings?: Record<string, unknown>;
+  settings?: Record<string, unknown>; baseTests?: boolean; // `baseTests`: configure the repository's base-test setting, see baseTestsSetting.
   /** The service's pull request event listener. */
   waitEvents?: WaitEventListenerFactory;
   /** Reads a commit's CI runs instead of the fake provider, as a test that goes through the GitHub client does. */
@@ -204,11 +221,6 @@ export async function deliveryWorld(options: {
   ciRunsFor?: (head: string, heads: readonly string[]) => CiRun[] | undefined;
   /** The quality report the provider serves for a head (`null`: none; `heads` as above). */
   qualityReport?: (head: string, heads: readonly string[]) => string | null;
-  /**
-   * Configure the repository's `settings.baseTests` with a stub command that reports the linked test `feature` as passed on the
-   * base unless `feature.txt` (kept at its change-head content in the copy) says `fails-on-base`, in which case it reports it failed.
-   */
-  baseTests?: boolean;
   /** The JUnit report the provider serves for a head, in place of the one with the linked test. */
   junitReport?: (head: string) => string;
   /** Implementation runs after the first push a new head, as a fix after a return does: all of them, or those the function accepts (by run number). */
@@ -244,7 +256,7 @@ export async function deliveryWorld(options: {
   // unless a test asks for the default sandbox.
   const scriptMode = options.sandboxedScripts ? {} : { sandbox: false };
   const example = parse(await readFile(path.join(EXAMPLES, "local/repositories.example.yaml"), "utf8")) as { repositories: Record<string, any> };
-  const repository = { ...example.repositories.service, address: "owner/conveyor", folder };
+  const repository = { ...example.repositories.service, address: "owner/conveyor", folder, ...(options.baseTests ? { settings: await baseTestsSetting(root, example.repositories.service.settings) } : {}) };
   if (options.ci) repository.ci = { ...repository.ci, ...(options.ci.mode ? { mode: options.ci.mode } : {}), ...(options.ci.quality ? { quality: options.ci.quality } : {}) };
   repository.overrides = {
     stages: {
@@ -252,18 +264,6 @@ export async function deliveryWorld(options: {
       verify: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
     },
   };
-  if (options.baseTests) {
-    const command = path.join(root, "base-tests.ts");
-    await writeFile(command, [
-      `import { readFileSync, writeFileSync, mkdirSync } from "node:fs";`,
-      `const request = JSON.parse(await Bun.stdin.text());`,
-      `const outcome = readFileSync("feature.txt", "utf8").includes("fails-on-base") ? "<failure/>" : "";`,
-      `mkdirSync(request.report.split("/").slice(0, -1).join("/") || ".", { recursive: true });`,
-      `writeFileSync(request.report, \`<testsuite><testcase name="feature">\${outcome}</testcase></testsuite>\`);`,
-      "",
-    ].join("\n"));
-    repository.settings = { ...repository.settings, baseTests: { command, report: "reports/junit.xml", testFiles: ["feature.txt"] } };
-  }
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeFile(entrypoint, [
     stringify({
