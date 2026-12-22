@@ -134,12 +134,12 @@ async function withOrigin(w: Awaited<ReturnType<typeof world>>) {
   return origin;
 }
 
-/** What the configuration allows on a worker. */
 interface Streamed {
   label: string;
   bytes: Promise<Buffer>;
 }
 
+/** What the configuration allows on a worker. */
 const MACHINE = { repositories: ["repo"], publicRepositories: false, labels: [] };
 
 const failure = async (promise: Promise<unknown>) => promise.then(() => { throw new Error("it did not fail"); }, (error: Error) => error);
@@ -433,90 +433,6 @@ test("an agent that cannot leave this host says why and starts nowhere", async (
   }
 });
 
-describe("a session that goes on elsewhere", () => {
-  const RECORDS = { kaveh: '"$CLAUDE_CONFIG_DIR/projects/-workspace', codex: '"$CODEX_HOME/sessions/2026' } as const;
-  const FILES = { kaveh: "s1.jsonl", codex: "rollout-s1.jsonl" } as const;
-  const codexEnd = (changes?: Record<string, unknown>) => `while [ "$1" != "-o" ]; do shift; done; printf '%s' '${result(changes)}' > "$2"; ${print({ type: "thread.started", thread_id: "s1" })}`;
-  const end = { kaveh: (changes?: Record<string, unknown>) => claudeResult("s1", changes), codex: codexEnd };
-  const stored = (w: Awaited<ReturnType<typeof world>>, agent: "kaveh" | "codex") => (agent === "kaveh" ? path.join(w.claudeConfig, "projects/-workspace") : path.join(w.codexHome, "sessions/2026"));
-
-  /** A run that leaves a commit and a loose file, asks a question and gets its answer. */
-  async function asked(w: Awaited<ReturnType<typeof world>>, agent: "kaveh" | "codex") {
-    const record = RECORDS[agent];
-    const running = w.run([
-      "cat > /dev/null", commit("done.txt", "half"), "echo loose > loose.txt", `mkdir -p ${record}"; echo '{"turn":1}' > ${record}/${FILES[agent]}"`,
-      `touch ${w.seen}/asking; ${w.wait("asked")}`, end[agent]({ outcome: "failure", status: "needs-input", summary: "Asked", reason: "Which?" }),
-    ].join("\n"), { agents: [agent] });
-    await w.noted("asking");
-    const question = w.store.openQuestion({ issueId: "i1", runId: w.runsOf().at(-1)!.id, prompt: "Which?", reason: "need it", options: [] });
-    await w.tell("asked");
-    expect((await running).status).toBe("pending");
-    w.store.answerQuestion(question.id, "web", { answer: "That one" });
-  }
-  /** The run after it: what it finds of the first one, and that it adds its own turn. */
-  const goesOn = (w: Awaited<ReturnType<typeof world>>, agent: "kaveh" | "codex") => [
-    `cat > ${w.seen}/prompt; echo "$@" > ${w.seen}/arguments; cat loose.txt done.txt ${RECORDS[agent]}/${FILES[agent]}" > ${w.seen}/found`,
-    `echo '{"turn":2}' >> ${RECORDS[agent]}/${FILES[agent]}"`, end[agent](),
-  ].join("\n");
-
-  for (const agent of ["kaveh", "codex"] as const) {
-    for (const place of ["another worker", "this host"] as const) {
-      test(`${agent === "kaveh" ? "Claude Code" : "Codex"}: a question asked on one worker is answered on ${place}, with the session and the uncommitted files`, async () => {
-        const w = await world({ connection: { machines: { pi: MACHINE, other: MACHINE } } });
-        await asked(w, agent);
-        await w.replaceWorker();
-        if (place === "this host") w.config.settings.placement = "local";
-        expect(await w.run(goesOn(w, agent), { agents: [agent], resumed: true })).toMatchObject({ status: "pass" });
-        expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
-        expect(await w.note("arguments")).toContain(agent === "kaveh" ? "--resume s1" : "resume");
-        expect(await w.note("arguments")).toContain("s1");
-        expect(await w.note("prompt")).toContain("That one");
-        expect(await contents(stored(w, agent))).toEqual({ [FILES[agent]]: '{"turn":1}\n{"turn":2}\n' });
-        expect(w.onWorkers().map(({ machine }) => (machine?.kind === "worker" ? machine.name : "")).sort()).toEqual(place === "another worker" ? ["other", "pi"] : ["pi"]);
-      });
-    }
-
-    test(`${agent === "kaveh" ? "Claude Code" : "Codex"}: a damaged session starts a new one with the answer, and the run says so`, async () => {
-      const w = await world();
-      await asked(w, agent);
-      await writeFile(path.join(stored(w, agent), FILES[agent]), '{"turn":');
-      expect((await w.run(`cat > ${w.seen}/prompt; echo "$@" > ${w.seen}/arguments; ${end[agent]()}`, { agents: [agent], resumed: true })).status).toBe("pass");
-      expect(await w.note("arguments")).not.toContain("resume");
-      expect(await w.note("prompt")).toContain("Do it.");
-      expect(await w.note("prompt")).toContain("That one");
-      expect(w.store.listRunEvents(w.runsOf()[0]!.id).filter(({ type }) => type === "session").map(({ payload }) => payload)).toEqual([{ sessionId: "s1", resumed: false, reason: "its record is damaged" }]);
-      expect(w.store.listConversationMessages("i1").some(({ message }) => message.includes("cannot be resumed (its record is damaged)"))).toBe(true);
-    });
-  }
-
-  test("a rejected result whose session is damaged is corrected in a new session that is told why", async () => {
-    const w = await world();
-    const invalid = print({ type: "result", session_id: "s1", structured_output: { bad: true }, usage: {} });
-    const first = `touch ${w.seen}/corrected; mkdir -p ${RECORDS.kaveh}"; echo cut > ${RECORDS.kaveh}/s1.jsonl"; ${invalid}; exit 0`;
-    const outcome = await w.run(`cat > ${w.seen}/prompt; if [ ! -e ${w.seen}/corrected ]; then ${first}; fi; echo "$@" > ${w.seen}/arguments; ${claudeResult()}`);
-    expect(outcome.status).toBe("pass");
-    expect(await w.note("arguments")).not.toContain("--resume");
-    const prompt = await w.note("prompt");
-    expect(prompt).toContain("Do it.");
-    expect(prompt).toContain("An earlier result of this run was rejected: ");
-    expect(prompt).toContain("outcome");
-  });
-
-  test("a run whose code cannot come back leaves the stored session as it was, and the next one goes on from there", async () => {
-    const w = await world();
-    await asked(w, "kaveh");
-    const before = git(w.workspace, "rev-parse", "HEAD");
-    const record = RECORDS.kaveh;
-    // Its repository is broken when it ends, so there is no code to send.
-    const error = await failure(w.run(`cat > /dev/null; echo '{"turn":"lost"}' >> ${record}/s1.jsonl"; rm -rf .git/objects; ${claudeResult()}`, { resumed: true }));
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(before);
-    expect(await contents(stored(w, "kaveh"))).toEqual({ "s1.jsonl": '{"turn":1}\n' });
-    expect((await w.run(goesOn(w, "kaveh"), { resumed: true })).status).toBe("pass");
-    expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
-  });
-});
-
 describe("the writable folders of an MCP server on a worker", () => {
   const docs = (folders: string[] = [".serena/cache"]) => ({ docs: { command: "docs-server", args: [], readOnlyTools: ["find"], writableFolders: folders } });
   const agentRun = async (w: Awaited<ReturnType<typeof world>>) => (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
@@ -636,5 +552,89 @@ describe("the writable folders of an MCP server on a worker", () => {
     for (let waited = 0; (await w.leftovers()).folders.length > 0 && waited < 20_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(await folderFiles(w)).toEqual([]);
     expect(existsSync(path.join(w.workspace, ".serena", "cache", "index"))).toBe(false);
+  });
+});
+
+describe("a session that goes on elsewhere", () => {
+  const RECORDS = { kaveh: '"$CLAUDE_CONFIG_DIR/projects/-workspace', codex: '"$CODEX_HOME/sessions/2026' } as const;
+  const FILES = { kaveh: "s1.jsonl", codex: "rollout-s1.jsonl" } as const;
+  const codexEnd = (changes?: Record<string, unknown>) => `while [ "$1" != "-o" ]; do shift; done; printf '%s' '${result(changes)}' > "$2"; ${print({ type: "thread.started", thread_id: "s1" })}`;
+  const end = { kaveh: (changes?: Record<string, unknown>) => claudeResult("s1", changes), codex: codexEnd };
+  const stored = (w: Awaited<ReturnType<typeof world>>, agent: "kaveh" | "codex") => (agent === "kaveh" ? path.join(w.claudeConfig, "projects/-workspace") : path.join(w.codexHome, "sessions/2026"));
+
+  /** A run that leaves a commit and a loose file, asks a question and gets its answer. */
+  async function asked(w: Awaited<ReturnType<typeof world>>, agent: "kaveh" | "codex") {
+    const record = RECORDS[agent];
+    const running = w.run([
+      "cat > /dev/null", commit("done.txt", "half"), "echo loose > loose.txt", `mkdir -p ${record}"; echo '{"turn":1}' > ${record}/${FILES[agent]}"`,
+      `touch ${w.seen}/asking; ${w.wait("asked")}`, end[agent]({ outcome: "failure", status: "needs-input", summary: "Asked", reason: "Which?" }),
+    ].join("\n"), { agents: [agent] });
+    await w.noted("asking");
+    const question = w.store.openQuestion({ issueId: "i1", runId: w.runsOf().at(-1)!.id, prompt: "Which?", reason: "need it", options: [] });
+    await w.tell("asked");
+    expect((await running).status).toBe("pending");
+    w.store.answerQuestion(question.id, "web", { answer: "That one" });
+  }
+  /** The run after it: what it finds of the first one, and that it adds its own turn. */
+  const goesOn = (w: Awaited<ReturnType<typeof world>>, agent: "kaveh" | "codex") => [
+    `cat > ${w.seen}/prompt; echo "$@" > ${w.seen}/arguments; cat loose.txt done.txt ${RECORDS[agent]}/${FILES[agent]}" > ${w.seen}/found`,
+    `echo '{"turn":2}' >> ${RECORDS[agent]}/${FILES[agent]}"`, end[agent](),
+  ].join("\n");
+
+  for (const agent of ["kaveh", "codex"] as const) {
+    for (const place of ["another worker", "this host"] as const) {
+      test(`${agent === "kaveh" ? "Claude Code" : "Codex"}: a question asked on one worker is answered on ${place}, with the session and the uncommitted files`, async () => {
+        const w = await world({ connection: { machines: { pi: MACHINE, other: MACHINE } } });
+        await asked(w, agent);
+        await w.replaceWorker();
+        if (place === "this host") w.config.settings.placement = "local";
+        expect(await w.run(goesOn(w, agent), { agents: [agent], resumed: true })).toMatchObject({ status: "pass" });
+        expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
+        expect(await w.note("arguments")).toContain(agent === "kaveh" ? "--resume s1" : "resume");
+        expect(await w.note("arguments")).toContain("s1");
+        expect(await w.note("prompt")).toContain("That one");
+        expect(await contents(stored(w, agent))).toEqual({ [FILES[agent]]: '{"turn":1}\n{"turn":2}\n' });
+        expect(w.onWorkers().map(({ machine }) => (machine?.kind === "worker" ? machine.name : "")).sort()).toEqual(place === "another worker" ? ["other", "pi"] : ["pi"]);
+      });
+    }
+
+    test(`${agent === "kaveh" ? "Claude Code" : "Codex"}: a damaged session starts a new one with the answer, and the run says so`, async () => {
+      const w = await world();
+      await asked(w, agent);
+      await writeFile(path.join(stored(w, agent), FILES[agent]), '{"turn":');
+      expect((await w.run(`cat > ${w.seen}/prompt; echo "$@" > ${w.seen}/arguments; ${end[agent]()}`, { agents: [agent], resumed: true })).status).toBe("pass");
+      expect(await w.note("arguments")).not.toContain("resume");
+      expect(await w.note("prompt")).toContain("Do it.");
+      expect(await w.note("prompt")).toContain("That one");
+      expect(w.store.listRunEvents(w.runsOf()[0]!.id).filter(({ type }) => type === "session").map(({ payload }) => payload)).toEqual([{ sessionId: "s1", resumed: false, reason: "its record is damaged" }]);
+      expect(w.store.listConversationMessages("i1").some(({ message }) => message.includes("cannot be resumed (its record is damaged)"))).toBe(true);
+    });
+  }
+
+  test("a rejected result whose session is damaged is corrected in a new session that is told why", async () => {
+    const w = await world();
+    const invalid = print({ type: "result", session_id: "s1", structured_output: { bad: true }, usage: {} });
+    const first = `touch ${w.seen}/corrected; mkdir -p ${RECORDS.kaveh}"; echo cut > ${RECORDS.kaveh}/s1.jsonl"; ${invalid}; exit 0`;
+    const outcome = await w.run(`cat > ${w.seen}/prompt; if [ ! -e ${w.seen}/corrected ]; then ${first}; fi; echo "$@" > ${w.seen}/arguments; ${claudeResult()}`);
+    expect(outcome.status).toBe("pass");
+    expect(await w.note("arguments")).not.toContain("--resume");
+    const prompt = await w.note("prompt");
+    expect(prompt).toContain("Do it.");
+    expect(prompt).toContain("An earlier result of this run was rejected: ");
+    expect(prompt).toContain("outcome");
+  });
+
+  test("a run whose code cannot come back leaves the stored session as it was, and the next one goes on from there", async () => {
+    const w = await world();
+    await asked(w, "kaveh");
+    const before = git(w.workspace, "rev-parse", "HEAD");
+    const record = RECORDS.kaveh;
+    // Its repository is broken when it ends, so there is no code to send.
+    const error = await failure(w.run(`cat > /dev/null; echo '{"turn":"lost"}' >> ${record}/s1.jsonl"; rm -rf .git/objects; ${claudeResult()}`, { resumed: true }));
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(before);
+    expect(await contents(stored(w, "kaveh"))).toEqual({ "s1.jsonl": '{"turn":1}\n' });
+    expect((await w.run(goesOn(w, "kaveh"), { resumed: true })).status).toBe("pass");
+    expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
   });
 });
