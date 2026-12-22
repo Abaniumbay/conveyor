@@ -954,6 +954,7 @@ task-input change.listFindings state
 task-input change.recordCriterionTests criteria
 task-input change.recordCriterionTests criteria[].baseSatisfied
 task-input change.recordCriterionTests criteria[].criterionId
+task-input change.recordCriterionTests criteria[].lookups
 task-input change.recordCriterionTests criteria[].manual
 task-input change.recordCriterionTests criteria[].tests
 task-input change.recordCriterionTests criteria[].tests[].caseId
@@ -964,6 +965,7 @@ task-input change.recordCriterionTests criteria[].tests[].name
 task-input change.recordCriterionTests headSha
 task-input change.resolveFinding comment
 task-input change.resolveFinding findingId
+task-input change.resolveFinding lookups
 task-input change.resolveFinding verdict
 task-input change.setMetadata description
 task-input change.uncheckCriterion criterionId

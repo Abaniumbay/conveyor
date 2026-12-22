@@ -9,6 +9,7 @@ import type { ChangeDelivery, ChangeRequest, CodeHost, MergeChangeResult, Review
 import { ConveyorStore } from "../../src/db/store";
 import { ExecutionStore } from "../../src/db/journal";
 import { findingsView } from "../../src/tasks/change-findings";
+import type { ReleaseVersion } from "../../src/db/release-lookups";
 import { ReviewFindings } from "../../src/db/review-findings";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ChangeContext, TaskContext } from "../../src/tasks/context";
@@ -651,6 +652,176 @@ describe("change tools", () => {
     });
   });
 
+  describe("recordCriterionTests release lookups", () => {
+    type World = Awaited<ReturnType<typeof world>>;
+    const grant = { runId: "run1", stageId: "implementation", issueScoped: true, actor: null, tasks: new Set(["change.recordCriterionTests"]) };
+    const record = (w: World, criteria: unknown[]) => {
+      const head = w.store.getCurrentPullRequest("i1") ? "head1" : null;
+      return dispatchTool(
+        { name: "change.recordCriterionTests", input: head ? { headSha: head, criteria } : { criteria }, actor: { id: "kaveh" } as never, grant },
+        { registry, deps: () => w.deps, liveHeadSha: async () => head, store: w.store },
+      );
+    };
+    const attempt = (w: World, criteria: unknown[]) => run("change.recordCriterionTests", {
+      context: {}, deps: w.deps, input: { ...(w.store.getCurrentPullRequest("i1") ? { headSha: "head1" } : {}), criteria },
+    }) as Promise<Fail>;
+    const a = (lookups?: string[], name = "does work") => ({ criterionId: "a", tests: [{ name, file: "tests/a.test.ts" }], ...(lookups ? { lookups } : {}) });
+    const b = (lookups?: string[]) => ({ criterionId: "b", tests: [{ name: "other", file: "tests/b.test.ts" }], ...(lookups ? { lookups } : {}) });
+    const evidence = (w: World, id: string) => w.store.criterionTestEvidence("i1").find((entry) => entry.criterionId === id);
+    const cited = (w: World, id: string) => evidence(w, id)?.lookups ?? [];
+    const recordings = (w: World) => w.store.events().read().filter((event) => event.type === "criterion.testsRecorded").length;
+    const checklists = (w: World) => w.host.calls.filter(([name]) => name === "checklist").length;
+
+    test("AC-1.1: a tests entry stores the ids it cites, in order, before a pull request exists", async () => {
+      const w = await world({}, false, BODY);
+      const [one, two] = [recordLookup(w, GITHUB), recordLookup(w, IMAGE)];
+      recordLookup(w, PLAIN);
+      expect(await record(w, [a([two, one, two])])).toEqual({ headSha: null });
+      expect(w.store.criterionTestEvidence("i1")).toMatchObject([{ criterionId: "a", tests: [{ name: "does work" }], lookups: [two, one] }]);
+    });
+
+    test("AC-1.4: lookups are valid on a tests entry only, and an id is never blank", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      const one = recordLookup(w, GITHUB);
+      for (const entry of [{ criterionId: "m", manual: true, lookups: [one] }, a([""]), a(["  "]), a([one, ""])]) {
+        await expect(record(w, [entry])).rejects.toBeInstanceOf(TaskInputError);
+        expect(w.store.criterionTestEvidence("i1")).toEqual([]);
+      }
+      await record(w, [a([])]);
+      expect(evidence(w, "a")).toMatchObject({ tests: [{ name: "does work" }] });
+      expect(cited(w, "a")).toEqual([]);
+    });
+
+    test("AC-1.5: with a pull request the ids are stored at the head and a reviewer reads them in change.get", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      const one = recordLookup(w, GITHUB);
+      expect(await record(w, [a([one]), b()])).toEqual({ headSha: "head1" });
+      expect(evidence(w, "a")).toMatchObject({ lookups: [one], recordedHead: "head1" });
+      const view = await run("change.get", { context: {}, deps: w.deps, input: {} }) as Pass;
+      const criteria = (view.output as { criteria: Array<{ id: string; lookups?: string[] }> }).criteria;
+      expect(criteria.find((criterion) => criterion.id === "a")).toMatchObject({ tests: [{ name: "does work" }], lookups: [one] });
+      expect(criteria.find((criterion) => criterion.id === "b")).not.toHaveProperty("lookups");
+    });
+
+    test("AC-1.6: both tools say that lookups are ids recorded on the item", () => {
+      for (const name of ["change.recordCriterionTests", "change.resolveFinding"]) {
+        expect(registry.require(name).description).toMatch(/lookups.*each id must be a lookup recorded on the item/);
+      }
+    });
+
+    test("AC-2.1: an id that names no lookup fails, naming it, and records nothing", async () => {
+      const w = await world({}, false, BODY);
+      const result = await attempt(w, [a(["lookup-missing"])]);
+      expect(result.status).toBe("fail");
+      expect(result.message).toBe('Release lookup "lookup-missing" is not recorded on this item; read release.listLookups; no evidence was recorded');
+      expect(w.store.criterionTestEvidence("i1")).toEqual([]);
+    });
+
+    test("AC-2.2: a lookup of another item is not accepted", async () => {
+      const w = await world({}, false, BODY);
+      const [own, foreign] = [recordLookup(w, GITHUB), recordLookup(w, GITHUB, { issueId: "i2" })];
+      const result = await attempt(w, [a([foreign])]);
+      expect(result.status).toBe("fail");
+      expect(result.message).toContain(foreign);
+      expect(w.store.criterionTestEvidence("i1")).toEqual([]);
+      expect((await attempt(w, [a([own])])).status as string).toBe("pass");
+      expect(cited(w, "a")).toEqual([own]);
+    });
+
+    test("AC-2.3: one unknown id in any entry leaves all evidence as it was, with and without a pull request", async () => {
+      for (const withChange of [true, false]) {
+        const w = await world({ body: PR_BODY }, withChange, BODY);
+        const one = recordLookup(w, GITHUB);
+        await record(w, [a([one])]);
+        const before = [w.store.criterionTestEvidence("i1"), recordings(w), checklists(w)];
+        expect(before).toMatchObject([[{ criterionId: "a", tests: [{ name: "does work" }], lookups: [one] }], 1, withChange ? 1 : 0]);
+        const result = await attempt(w, [a([one], "replacement"), b(["bad-id"])]);
+        expect(result.status).toBe("fail");
+        expect(result.message).toContain('"bad-id"');
+        expect([w.store.criterionTestEvidence("i1"), recordings(w), checklists(w)]).toEqual(before);
+      }
+    });
+
+    test("AC-2.4: every unknown id is named, and a known one is not", async () => {
+      const w = await world({}, false, BODY);
+      const one = recordLookup(w, GITHUB);
+      const result = await attempt(w, [a([one, "missing-1", "missing-2"])]);
+      expect(result.status).toBe("fail");
+      expect(result.message).toContain('"missing-1", "missing-2" are not recorded');
+      expect(result.message).not.toContain(one);
+      expect(w.store.criterionTestEvidence("i1")).toEqual([]);
+    });
+
+    test("AC-3.1: the checklist names the source, version, commit or digest, and URL of each lookup", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      const [one, two] = [recordLookup(w, GITHUB), recordLookup(w, IMAGE, { kind: "image", name: "registry.example.com/owner/my-app" })];
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts", line: 4 }], lookups: [one, two] }]);
+      const entry = checklistEntry(w, "a");
+      expect(entry).toContain("tests: does work ([tests/a.test.ts:4](https://example.com/head1/tests/a.test.ts#L4))");
+      for (const field of ["github owner/my-app", ...fieldsOf(GITHUB), "image registry.example.com/owner/my-app", ...fieldsOf(IMAGE)]) expect(entry).toContain(field);
+    });
+
+    test("AC-3.2: a lookup without commit or digest leaves no gap, belongs to its criterion only and survives verification and approval", async () => {
+      const w = await world({ body: PR_BODY, files: { "tests/a.test.ts": 'test("does work", () => {})', "tests/b.test.ts": 'test("other", () => {})' } }, true, BODY);
+      await record(w, [a([recordLookup(w, PLAIN, { name: "owner/other" })]), b()]);
+      const shown = () => {
+        const entry = checklistEntry(w, "a");
+        for (const field of ["owner/other", ...fieldsOf(PLAIN)]) {
+          expect(entry).toContain(field);
+          expect(checklistEntry(w, "b")).not.toContain(field);
+        }
+        expect(entry).not.toMatch(/undefined|null|\(\s*\)|commit|digest/);
+      };
+      shown();
+      const written = checklists(w);
+      const item = { criteria: [{ id: "a", text: "It works", manual: false }, { id: "b", text: "It is fast", manual: false }] } as never;
+      expect((await run("change.criterionTestsVerified", { context: ctx({ item }), deps: w.deps })).status).toBe("pass");
+      expect(checklists(w)).toBe(written + 1);
+      shown();
+      await approve(w, "a");
+      expect(checklistEntry(w, "a")).toStartWith("- [x]");
+      shown();
+    });
+
+    test("AC-3.3: a lookup cited before the pull request reaches its checklist", async () => {
+      const w = await world({ body: PR_BODY }, false, BODY);
+      await record(w, [a([recordLookup(w, GITHUB)])]);
+      expect(checklists(w)).toBe(0);
+      const ensured = await run("change.ensure", { context: repository(), deps: w.deps, config: { criteriaChecklist: true } });
+      expect(ensured.status).toBe("pass");
+      for (const field of ["owner/my-app", ...fieldsOf(GITHUB)]) expect(checklistEntry(w, "a")).toContain(field);
+    });
+
+    test("AC-3.4: an entry without lookups renders as before, although the item has one", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      recordLookup(w, GITHUB);
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts", line: 4, description: "covers behavior" }] }]);
+      expect(checklistEntry(w, "a")).toBe("- [ ] It works <!-- conveyor:criterion:a -->\n  tests: does work ([tests/a.test.ts:4](https://example.com/head1/tests/a.test.ts#L4) — covers behavior)");
+    });
+
+    test("AC-4.1: recording the entry again without lookups removes them from it and the checklist, not from the item", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      const [one, two] = [recordLookup(w, GITHUB), recordLookup(w, IMAGE)];
+      await record(w, [a([one, two])]);
+      expect(checklistEntry(w, "a")).toContain(GITHUB.url);
+      await record(w, [a()]);
+      expect(cited(w, "a")).toEqual([]);
+      for (const field of [...fieldsOf(GITHUB), ...fieldsOf(IMAGE)]) expect(lastChecklist(w)).not.toContain(field);
+      const listed = (await run("release.listLookups", { context: {}, deps: w.deps, input: {} }) as Pass).output as { lookups: Array<{ id: string }> };
+      expect(listed.lookups.map((lookup) => lookup.id)).toEqual([two, one]);
+    });
+
+    test("AC-4.2: recording again replaces the lookups of that criterion only", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      const [one, two, three] = [recordLookup(w, GITHUB), recordLookup(w, IMAGE), recordLookup(w, PLAIN)];
+      await record(w, [a([one, two]), b([two])]);
+      await record(w, [a([three])]);
+      expect([cited(w, "a"), cited(w, "b")]).toEqual([[three], [two]]);
+      await record(w, [a([])]);
+      expect([cited(w, "a"), cited(w, "b")]).toEqual([[], [two]]);
+    });
+  });
+
   test("recordCriterionTests records unverified evidence before a change exists without reading source", async () => {
     const w = await world({}, false, BODY);
     const result = await dispatchTool(
@@ -1071,6 +1242,24 @@ const lastChecklist = (w: Awaited<ReturnType<typeof world>>) =>
 /** One criterion's checklist entry: its line and the detail line under it. */
 const checklistEntry = (w: Awaited<ReturnType<typeof world>>, id: string) =>
   lastChecklist(w).split(/\n(?=- \[)/).find((entry) => entry.includes(`conveyor:criterion:${id} -->`))!;
+
+/** Versions as the sources of a repository, an image and a package answer them. */
+const GITHUB = { tag: "v1.2.3", commitSha: "0123456789abcdef0123456789abcdef01234567", url: "https://example.com/owner/my-app/releases/tag/v1.2.3" };
+const IMAGE = { tag: "2.0.0", digest: `sha256:${"ab".repeat(32)}`, url: "https://example.com/registry/owner/my-app" };
+const PLAIN = { tag: "v9.9.9", url: "https://example.com/owner/other/releases/tag/v9.9.9" };
+const fieldsOf = (version: { url: string }): string[] => Object.values(version);
+/** Records a lookup on an item, which is created when it is not the world's own. */
+function recordLookup(w: Awaited<ReturnType<typeof world>>, version: ReleaseVersion, over: { issueId?: string; kind?: string; name?: string; fetchedAt?: string } = {}): string {
+  const { issueId = "i1", kind = "github", name = "owner/my-app", fetchedAt = "2026-12-20T10:00:00.000Z" } = over;
+  if (!w.store.getIssue(issueId)) {
+    w.store.upsertIssue({
+      id: issueId, repositoryId: "repo", sourceNumber: 8, sourceUrl: "https://x/8", title: "Another item", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z",
+    });
+  }
+  return w.store.releaseLookups().record(issueId, {
+    runId: "run1", source: { kind }, sourceName: name, options: { includePrereleases: false, count: 1 }, fetchedAt, recordedAt: "2026-12-21T12:00:00.000Z", versions: [version],
+  }).id;
+}
 const approve = (w: Awaited<ReturnType<typeof world>>, criterionId: string, headSha = "head1") =>
   run("change.checkCriterion", { context: {}, deps: { ...w.deps, run: { id: "run1", actor: { id: "reviewer-1" } } }, input: { criterionId, headSha }, actor: "reviewer-1" });
 
@@ -1413,6 +1602,103 @@ describe("findings", () => {
     });
     expect(findings(w).get("i1", imported!.id)!.state).toBe("resolved");
     expect(w.host.calls.some(([name]) => name === "resolveFinding")).toBe(false);
+  });
+
+  describe("resolveFinding release lookups", () => {
+    type World = Awaited<ReturnType<typeof world>>;
+    const open = async (w: World) => (await dispatch(w, "change.comment", { body: "Versions not checked", headSha: "head1", path: "a.ts", line: 3 }) as { findingId: string }).findingId;
+    const imported = async () => {
+      const w = await world({ artifacts: [artifact()] });
+      await run("change.load", { context: {}, deps: w.deps });
+      return { w, findingId: findings(w).list("i1")[0]!.id };
+    };
+    const messages = (w: World, call: "resolveFinding" | "resolveNative") => w.host.calls.filter(([name]) => name === call).map(([, input]) => (input as { message: string }).message);
+    const attempt = (w: World, input: Record<string, unknown>) =>
+      run("change.resolveFinding", { context: {}, deps: w.deps, actor: "kaveh", input: { ...fixed, ...input } }) as Promise<Fail>;
+    const mutations = (w: World) => w.store.sqlite().query("SELECT COUNT(*) AS count FROM source_mutations WHERE operation = 'finding.resolveThread'").get() as { count: number };
+    const FETCHED = "2026-12-20T10:00:00.000Z";
+
+    test("AC-5.1: the reply names each lookup's source, version, time and URL after the answer", async () => {
+      const w = await world();
+      const findingId = await open(w);
+      const one = recordLookup(w, GITHUB);
+      const two = recordLookup(w, IMAGE, { kind: "image", name: "registry.example.com/owner/my-app", fetchedAt: "2026-12-19T09:30:00.000Z" });
+      await dispatch(w, "change.resolveFinding", { findingId, verdict: "invalid", comment: "Versions are checked against the release records", lookups: [one, two] }, kaveh);
+      expect(findings(w).get("i1", findingId)!.state).toBe("resolved");
+      const [message, ...rest] = messages(w, "resolveFinding");
+      expect(rest).toEqual([]);
+      expect(message).toStartWith("👎 Not changed by Kaveh (checked at head1): Versions are checked against the release records\n\n");
+      for (const field of ["github owner/my-app", ...fieldsOf(GITHUB), FETCHED, "image registry.example.com/owner/my-app", ...fieldsOf(IMAGE), "2026-12-19T09:30:00.000Z"]) expect(message).toContain(field);
+    });
+
+    test("AC-5.2: a fixed verdict and a native thread get the lookups too", async () => {
+      const own = await world();
+      const findingId = await open(own);
+      await dispatch(own, "change.resolveFinding", { findingId, ...fixed, lookups: [recordLookup(own, GITHUB)] }, kaveh);
+      const { w, findingId: nativeId } = await imported();
+      await dispatch(w, "change.resolveFinding", { findingId: nativeId, ...fixed, lookups: [recordLookup(w, GITHUB)] }, kaveh);
+      for (const [message] of [messages(own, "resolveFinding"), messages(w, "resolveNative")]) {
+        expect(message).toStartWith("👍 Fixed in head1 by Kaveh: Renamed the field\n\n");
+        for (const field of ["owner/my-app", ...fieldsOf(GITHUB), FETCHED]) expect(message).toContain(field);
+      }
+    });
+
+    test("AC-5.3: an empty list adds nothing to the reply", async () => {
+      const w = await world();
+      const findingId = await open(w);
+      recordLookup(w, GITHUB);
+      await dispatch(w, "change.resolveFinding", { findingId, ...fixed, lookups: [] }, kaveh);
+      expect(messages(w, "resolveFinding")).toEqual(["👍 Fixed in head1 by Kaveh: Renamed the field"]);
+    });
+
+    test("AC-5.4: resolving twice with the same lookups posts one reply", async () => {
+      const w = await world();
+      const findingId = await open(w);
+      const input = { findingId, ...fixed, lookups: [recordLookup(w, GITHUB)] };
+      await dispatch(w, "change.resolveFinding", input, kaveh);
+      await dispatch(w, "change.resolveFinding", input, kaveh);
+      const sent = messages(w, "resolveFinding");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain(GITHUB.url);
+    });
+
+    test("AC-6.1: an unknown id fails, naming it, with the finding open and nothing posted", async () => {
+      const w = await world();
+      const findingId = await open(w);
+      const result = await attempt(w, { findingId, lookups: ["lookup-missing"] });
+      expect(result.status).toBe("fail");
+      expect(result.message).toContain('"lookup-missing" is not recorded on this item');
+      expect(findings(w).get("i1", findingId)!.state).toBe("open");
+      expect(findings(w).events(findingId).map((event) => event.kind)).toEqual(["created"]);
+      expect([messages(w, "resolveFinding"), messages(w, "resolveNative")]).toEqual([[], []]);
+      expect(mutations(w).count).toBe(0);
+      await expect(dispatch(w, "change.resolveFinding", { findingId, ...fixed, lookups: [" "] }, kaveh)).rejects.toBeInstanceOf(TaskInputError);
+      expect(findings(w).get("i1", findingId)!.state).toBe("open");
+    });
+
+    test("AC-6.2: another item's lookup fails the whole resolve, which passes once every id is the item's own", async () => {
+      const w = await world();
+      const findingId = await open(w);
+      const [own, foreign] = [recordLookup(w, GITHUB), recordLookup(w, IMAGE, { issueId: "i2" })];
+      const refused = await attempt(w, { findingId, lookups: [own, foreign] });
+      expect(refused.status).toBe("fail");
+      expect(refused.message).toContain(foreign);
+      expect(refused.message).not.toContain(own);
+      expect(findings(w).get("i1", findingId)!.state).toBe("open");
+      expect(messages(w, "resolveFinding")).toEqual([]);
+      expect((await attempt(w, { findingId, lookups: [own] })).status as string).toBe("pass");
+      expect(findings(w).get("i1", findingId)!.state).toBe("resolved");
+      expect(messages(w, "resolveFinding")[0]).toContain(GITHUB.url);
+    });
+
+    test("AC-6.3: an imported finding stays open and its native thread unanswered", async () => {
+      const { w, findingId } = await imported();
+      const result = await attempt(w, { findingId, lookups: ["lookup-missing"] });
+      expect(result.status).toBe("fail");
+      expect(result.message).toContain("lookup-missing");
+      expect(findings(w).get("i1", findingId)!.state).toBe("open");
+      expect(messages(w, "resolveNative")).toEqual([]);
+    });
   });
 
   test("an imported finding stays open when its native thread cannot be resolved", async () => {

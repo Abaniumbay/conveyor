@@ -7,15 +7,17 @@ import { z } from "zod";
 
 import type { CodeHost } from "../codehost/types";
 import { DEFAULT_FINDING_TYPE, FINDING_TYPES, type Finding } from "../db/review-findings";
+import type { ReleaseLookup } from "../db/release-lookups";
 import { threadIsOpen } from "../db/review-threads";
 import type { ChangeContext } from "./context";
 import { fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
+import { citedLookups, lookupIds, lookupText, unknownLookups } from "./release-citations";
 
 /** What the finding tasks of the change group use: findings, review threads, their source mutations and the code host's review projection. */
 export interface ChangeFindingsDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "run" | "clock"> {
   store: Pick<TaskStore,
-    | "findings" | "reviewThreads" | "getCurrentPullRequest"
+    | "findings" | "reviewThreads" | "releaseLookups" | "getCurrentPullRequest"
     | "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation" | "getSourceMutationByKey">;
   codeHost?: Pick<CodeHost,
     | "getChange" | "getChangeDelivery" | "createFinding" | "resolveNativeFinding" | "resolveFindingProjection"
@@ -44,6 +46,8 @@ const resolveInput = z.object({
   verdict: z.enum(["fixed", "invalid"]),
   /** What changed (fixed) or why nothing changed (invalid); posted as the reply on the finding. */
   comment: z.string().trim().min(1).max(2000),
+  /** Release lookups recorded on the item that back the answer; the reply names each one. */
+  lookups: lookupIds.optional(),
 }).strict();
 const listInput = z.object({ state: z.enum(["open", "resolved", "dismissed", "withdrawn"]).optional() }).strict();
 const dismissInput = z.object({ findingId: z.string().min(1), reason: z.string().trim().min(1).max(2000) }).strict();
@@ -178,7 +182,7 @@ const comment: TaskDefinition<unknown, CommentInput, Deps> = {
 const resolveFinding: TaskDefinition<unknown, z.output<typeof resolveInput>, Deps> = {
   name: "change.resolveFinding",
   kind: "tool",
-  description: "Close an open review finding, whoever wrote it (a reviewer agent, a person or a review bot): verdict fixed when the problem is fixed and pushed, invalid when the finding is wrong, not applicable or already satisfied. The comment says what changed or why nothing did; it is posted as a reply naming the current head commit and you, with a thumbs up (fixed) or down (invalid), and the thread is resolved. A resolved finding stays so; dismissed and withdrawn findings cannot be resolved.",
+  description: "Close an open review finding, whoever wrote it (a reviewer agent, a person or a review bot): verdict fixed when the problem is fixed and pushed, invalid when the finding is wrong, not applicable or already satisfied. The comment says what changed or why nothing did; it is posted as a reply naming the current head commit and you, with a thumbs up (fixed) or down (invalid), and the thread is resolved. Optional lookups are the ids of release lookups (release.latest) that back the answer: each id must be a lookup recorded on the item, and the reply names its source, version, lookup time and URL. A resolved finding stays so; dismissed and withdrawn findings cannot be resolved.",
   reads: [], writes: [], invalidates: ["change"],
   mutating: true,
   // A state change that is idempotent by itself: replaying a journaled response is never needed.
@@ -189,13 +193,17 @@ const resolveFinding: TaskDefinition<unknown, z.output<typeof resolveInput>, Dep
     const findings = findingsOf(deps);
     const finding = findings.get(deps.issueId, input!.findingId);
     if (!finding) return fail(`Unknown finding "${input!.findingId}"; read change.listFindings`);
+    const cited = input!.lookups ?? [];
+    const unknown = unknownLookups(deps.store, deps.issueId, cited);
+    if (unknown) return fail(`${unknown}; finding ${finding.id} was not resolved`);
     if (finding.state === "resolved") return pass({ findingId: finding.id, state: "resolved" });
     if (finding.state !== "open") return fail(`Finding ${finding.id} is ${finding.state}, not open`);
     const actor = actorOf("change.resolveFinding", args);
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
     const host = stored ? codeHostOf(deps) : null;
     const head = stored ? await host!.getChange({ address: deps.repository.address, id: stored.id }).then((change) => change.headSha, () => null) : null;
-    const message = resolutionMessage(input!.verdict, displayNameOf(actor, deps), head, input!.comment);
+    const message = resolutionMessage(input!.verdict, displayNameOf(actor, deps), head, input!.comment)
+      + lookupsReply(citedLookups(deps.store, deps.issueId, cited));
     if (finding.source === "human") {
       // An imported finding follows its native thread, so the thread must be answered and resolved first.
       if (!stored || !finding.providerKey) return fail(`Finding ${finding.id} cannot be resolved: it has no change or native review reference`);
@@ -235,6 +243,11 @@ export function resolutionMessage(verdict: "fixed" | "invalid", agent: string, h
   return verdict === "fixed"
     ? `👍 Fixed${commit} by ${agent}: ${comment}`
     : `👎 Not changed by ${agent}${headSha ? ` (checked at ${headSha.slice(0, 7)})` : ""}: ${comment}`;
+}
+
+/** What the reply says about the release lookups that back it: nothing when there are none. */
+function lookupsReply(lookups: readonly ReleaseLookup[]): string {
+  return lookups.length === 0 ? "" : `\n\nRelease lookups: ${lookups.map((lookup) => `${lookupText(lookup)} as of ${lookup.fetchedAt}`).join("; ")}`;
 }
 
 const listFindings: TaskDefinition<unknown, z.output<typeof listInput>, Deps> = {
