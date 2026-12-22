@@ -34,6 +34,7 @@ export class ReportQueries {
       SELECT r.issue_id, r.stage_id, r.status, r.started_at, r.finished_at,
              SUM(u.input_tokens) AS input_tokens, SUM(u.output_tokens) AS output_tokens, SUM(u.cached_tokens) AS cached_tokens
       FROM runs r LEFT JOIN usage_cost_entries u ON u.run_id = r.id
+      WHERE r.kind <> 'steering'
       GROUP BY r.id ORDER BY r.started_at`).all() as ReportRunRow[];
   }
 
@@ -69,7 +70,7 @@ export class ReportQueries {
     return this.#db.query(
       `SELECT r.id, r.issue_id, r.started_at, r.finished_at
          FROM runs r JOIN issues i ON i.id = r.issue_id
-        WHERE r.stage_id = ?1 AND (?2 IS NULL OR i.repository_id = ?2) AND (?3 IS NULL OR r.started_at >= ?3)`,
+        WHERE r.kind <> 'steering' AND r.stage_id = ?1 AND (?2 IS NULL OR i.repository_id = ?2) AND (?3 IS NULL OR r.started_at >= ?3)`,
     ).all(stage, repositoryId, since) as ReportRoundRow[];
   }
 

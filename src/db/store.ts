@@ -2673,6 +2673,7 @@ export class ConveyorStore {
     return rows.map((row) => this.getRun(row.id)!);
   }
 
+  /** Running step runs; an Operator (`steering`) run is not a step of the item it names, so it holds no permit and is not its current step. */
   listActiveIssueRuns(): ActiveIssueRun[] {
     const rows = this.#database
       .query(
@@ -2680,7 +2681,7 @@ export class ConveyorStore {
            SELECT r.id, r.issue_id, r.stage_id, r.kind, r.started_at,
              i.repository_id, i.source_number, i.title
            FROM runs r JOIN issues i ON i.id = r.issue_id
-           WHERE r.status = 'running'
+           WHERE r.status = 'running' AND r.kind <> 'steering'
            UNION ALL
            SELECT 'orchestration:' || s.issue_id || ':' || s.stage_id AS id,
              s.issue_id, s.stage_id, 'orchestration' AS kind,
@@ -2689,7 +2690,7 @@ export class ConveyorStore {
            WHERE s.status = 'running'
              AND NOT EXISTS (
                SELECT 1 FROM runs r
-               WHERE r.issue_id = s.issue_id AND r.status = 'running'
+               WHERE r.issue_id = s.issue_id AND r.status = 'running' AND r.kind <> 'steering'
              )
          ) ORDER BY started_at, id`,
       )
@@ -2958,7 +2959,7 @@ export class ConveyorStore {
            u.amount, u.source AS cost_source
          FROM runs r
          LEFT JOIN usage_cost_entries u ON u.run_id = r.id
-         WHERE r.issue_id = ?
+         WHERE r.issue_id = ? AND r.kind <> 'steering'
          ORDER BY r.started_at DESC, r.id DESC LIMIT 1`,
       )
       .get(issueId) as Record<string, SQLQueryBindings> | null;
