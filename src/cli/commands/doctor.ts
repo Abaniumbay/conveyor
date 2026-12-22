@@ -81,6 +81,12 @@ async function ownWorkerCheck(workers: readonly ListedWorkerMachine[]): Promise<
   };
 }
 
+/** The own-worker check, only on a coordinator with a workers endpoint and a way to list its workers. */
+async function ownWorkerChecks(config: { workers?: unknown }, runtime: DoctorRuntime): Promise<DoctorCheck[]> {
+  if (!config.workers || !runtime.workers) return [];
+  return [await ownWorkerCheck(await runtime.workers().catch(() => []))];
+}
+
 interface AgentSandboxConfig {
   agents: Record<string, { runner: string }>;
   runners: Record<string, RunnerConfig>;
@@ -371,9 +377,8 @@ export async function doctorReport(
     if (await portAvailable(hostname, port)) checks.push({ name: "listen", status: "ok", detail: `${config.web.listen} is free` });
     else if (await serviceRunning()) checks.push({ name: "listen", status: "ok", detail: `${config.web.listen} is served by the running Conveyor` });
     else checks.push({ name: "listen", status: "fail", detail: `${config.web.listen} is in use by another process`, fix: "stop that process or change web.listen" });
-    if (config.workers && runtime.workers) checks.push(await ownWorkerCheck(await runtime.workers().catch(() => [])));
   }
-  return { checks, filesystems };
+  return { checks: [...checks, ...(await ownWorkerChecks(config, runtime))], filesystems };
 }
 
 /** One failing check per sandboxed script step that cannot be set up and per agent step no worker can run; one ok check when every such step can. */
