@@ -3,13 +3,14 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Harness } from "../../src/harness/types";
 import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { ContainerSetupError } from "../../src/isolation/agent-container";
 import { piHarness } from "../../src/plugins/pi/harness";
+import { piSessionProblem } from "../../src/plugins/pi/agent-directory";
 import { runPi, type PiRunInput } from "../../src/plugins/pi/pi";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
@@ -125,10 +126,12 @@ interface Options extends RemoteWorldOptions {
   /** The item's title, which the prompt carries. */
   title?: string;
   tokenEndpoint?: (body: string) => { status: number; body: string };
+  /** The program installed as pi, given the shared `seen` folder; absent: the scenario-driven `fakePi`. */
+  script?: (seen: string) => string;
 }
 
 /** The item's `agent.run` with the real pi harness; the coordinator has no pi, the worker has a fake one. */
-async function world({ placement = "remote", provider = "openai", auth, environment, credentialVariables = [], model, command = "/nonexistent/pi", title = "Fix it", ...options }: Options = {}) {
+async function world({ placement = "remote", provider = "openai", auth, environment, credentialVariables = [], model, command = "/nonexistent/pi", title = "Fix it", script, ...options }: Options = {}) {
   const upstream: RelayUpstream = await startRelayUpstream(await throwawayCertificate(), options.tokenEndpoint ? (body) => options.tokenEndpoint!(body) : undefined);
   cleanups.push(() => upstream.close());
   const w = await remoteWorld(cleanups, {
@@ -141,7 +144,7 @@ async function world({ placement = "remote", provider = "openai", auth, environm
   const [configDir, installed, scratchHome] = ["pi-config", "pi-installed", "state/artifacts"].map(dir) as [string, string, string];
   await Promise.all([configDir, scratchHome].map((directory) => mkdir(directory, { recursive: true })));
   if (auth) await writeFile(path.join(configDir, "auth.json"), JSON.stringify(auth));
-  const pi = await installFakePi(installed, fakePi(w.seen));
+  const pi = await installFakePi(installed, script ? script(w.seen) : fakePi(w.seen));
   // First, so that the worker, which is this process, finds a pi.
   process.env.PATH = `${pi.bin}:${process.env.PATH}`;
   const instructions = dir("instructions.md");
@@ -189,12 +192,12 @@ async function world({ placement = "remote", provider = "openai", auth, environm
       return { configuration: { command: conveyor, args: ["__mcp", "--context", context] }, close: () => undefined };
     } },
   } as unknown as TaskDeps;
-  const run = async (scenario: Scenario) => {
+  const run = async (scenario: Scenario, { resumed = false }: { resumed?: boolean } = {}) => {
     await writeFile(path.join(w.seen, "scenario.json"), JSON.stringify(scenario));
     return runTask(registry.require("agent.run"), {
       context: { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement", stageEpoch: 1, maxAttempts: 3, enteredAt: "2026-01-01T00:00:00Z" } },
       deps, config: { agents: ["kaveh"] },
-      instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed: false },
+      instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed },
     });
   };
   const starts = async () => (await readFile(path.join(w.seen, "starts"), "utf8").catch(() => "")).split("\n").filter(Boolean).length;
@@ -550,5 +553,233 @@ describe("a relayed pi login on a worker", () => {
     expect(spec.relay?.placeholder).toBe(placeholderOf(capture));
     expect(capture.auth["openai-codex"]).toMatchObject({ type: "oauth", access: placeholderOf(capture) });
     expect(Object.keys(capture.auth)).toEqual(["openai-codex"]);
+  });
+});
+
+/** Every file below a directory with its content. */
+async function contents(directory: string): Promise<Record<string, string>> {
+  const entries = existsSync(directory) ? await readdir(directory, { recursive: true, withFileTypes: true }) : [];
+  return Object.fromEntries(await Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
+    const file = path.join(entry.parentPath, entry.name);
+    return [path.relative(directory, file), await readFile(file, "utf8")] as const;
+  })));
+}
+
+const MACHINE = { repositories: ["repo"], publicRepositories: false, labels: [] };
+const RECORD = "2026-11-13T10-00-00-000Z_s1.jsonl";
+const OTHER = "2026-11-13T10-00-00-000Z_other.jsonl";
+const ASKED = JSON.stringify({ version: 1, outcome: "failure", status: "needs-input", summary: "Asked", reason: "Which?" });
+
+/** The pi of the session cases: it records what it was given and found in `seen`, and keeps its session record in `--session-dir`, as pi does. */
+const sessionPi = (seen: string) => `
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+const seen = ${JSON.stringify(seen)};
+const args = process.argv.slice(2);
+const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+const stdin = await Bun.stdin.text();
+const mode = existsSync(seen + "/mode.json") ? JSON.parse(readFileSync(seen + "/mode.json", "utf8")) : {};
+const directory = flag("--session-dir");
+const resume = flag("--session");
+mkdirSync(directory, { recursive: true });
+writeFileSync(seen + "/arguments", args.join("\\n"));
+writeFileSync(seen + "/prompt", stdin);
+writeFileSync(seen + "/sessions", readdirSync(directory).sort().map((name) => name + "\\n").join(""));
+if (resume) writeFileSync(seen + "/read", readFileSync(resume, "utf8"));
+if (mode.walk) {
+  const job = path.resolve(process.env.HOME, "..");
+  const tree = {};
+  const walk = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { const file = path.join(dir, item.name); if (item.isDirectory()) walk(file); else if (item.isFile()) tree[path.relative(job, file)] = readFileSync(file, "utf8"); } };
+  walk(job);
+  writeFileSync(seen + "/tree.json", JSON.stringify(tree));
+}
+if (mode.strays) {
+  const agent = process.env.PI_CODING_AGENT_DIR;
+  for (const name of ["auth.json", "settings.json", "models.json", "mcp.json"]) writeFileSync(agent + "/" + name, "worker-wrote");
+  writeFileSync(process.env.HOME + "/stray.txt", "worker-wrote");
+}
+if (resume) {
+  appendFileSync(resume, JSON.stringify({ turn: 2 }) + "\\n");
+  if (mode.forge) {
+    writeFileSync(directory + "/${OTHER}", "forged");
+    writeFileSync(directory + "/2026-11-13T10-00-00-000Z_fresh.jsonl", "fresh");
+  }
+} else {
+  if (!mode.done) {
+    writeFileSync(seen + "/asking", "");
+    while (!existsSync(seen + "/asked")) await Bun.sleep(20);
+  }
+  appendFileSync(directory + "/" + (mode.record ?? "${RECORD}"), JSON.stringify({ turn: 1, nonce: mode.nonce }) + "\\n");
+}
+process.stdout.write((resume || mode.done ? ${JSON.stringify(piEvents("s1", [assistant(JSON.stringify(VALID_RESULT))]))} : ${JSON.stringify(piEvents("s1", [assistant(ASKED)]))}) + "\\n");
+`;
+
+describe("a pi session that goes on elsewhere", () => {
+  const LOGIN = { auth: { openai: { type: "api_key", key: "sk-real-openai" } }, command: "installed", script: sessionPi };
+  const scenario: Scenario = { provider: "openai", requests: [] };
+  const nonce = () => `nonce-${crypto.randomUUID()}`;
+  type World = Awaited<ReturnType<typeof world>>;
+  const stored = (w: World) => path.join(w.configDir, "conveyor-sessions");
+  const mode = (w: World, value: Record<string, unknown>) => writeFile(path.join(w.seen, "mode.json"), JSON.stringify(value));
+  const seen = (w: World, name: string) => readFile(path.join(w.seen, name), "utf8");
+  const machines = (w: World) => w.onWorkers().map(({ machine }) => (machine?.kind === "worker" ? machine.name : "")).sort();
+
+  /** The first run, on `place`: it writes the record, asks "Which?" and the owner answers. */
+  async function asked(w: World, place: "local" | "remote", extra: Record<string, unknown> = {}) {
+    const marker = nonce();
+    await mode(w, { nonce: marker, ...extra });
+    w.config.settings.placement = place;
+    const running = w.run(scenario);
+    while (!existsSync(path.join(w.seen, "asking"))) await Bun.sleep(20);
+    const question = w.store.openQuestion({ issueId: "i1", runId: w.runsOf().at(-1)!.id, prompt: "Which?", reason: "need it", options: [] });
+    await writeFile(path.join(w.seen, "asked"), "");
+    expect((await running).status).toBe("pending");
+    w.store.answerQuestion(question.id, "web", { answer: "That one" });
+    return `{"turn":1,"nonce":"${marker}"}\n`;
+  }
+  const answered = async (w: World, place: "local" | "remote") => {
+    w.config.settings.placement = place;
+    return w.run(scenario, { resumed: true });
+  };
+  const notResumed = (w: World) => {
+    const events = w.runsOf().flatMap((run) => w.store.listRunEvents(run.id).filter(({ type }) => type === "session").map(({ payload }) => payload));
+    expect(events.filter((payload) => (payload as { resumed?: boolean }).resumed === false)).toEqual([]);
+    expect(w.store.listConversationMessages("i1").some(({ message }) => message.includes("cannot be resumed"))).toBe(false);
+  };
+  /** The answer's prompt and arguments: the continuation, not a fresh start, and `--session` the file the process read. */
+  const hearsAnswer = async (w: World) => {
+    const prompt = await seen(w, "prompt");
+    expect(prompt).toContain("That one");
+    expect(prompt).toContain("Which?");
+    expect(prompt).toContain("Your question was answered");
+    expect(prompt).not.toContain("Do it.");
+    const args = (await seen(w, "arguments")).split("\n");
+    expect(args[args.indexOf("--session") + 1]).toMatch(/_s1\.jsonl$/);
+  };
+
+  test("AC-1.1 AC-4.1 a question asked here is answered on a worker, whose pi reads the record written before it and gets the answer", async () => {
+    const w = await world(LOGIN);
+    const first = await asked(w, "local");
+    expect((await answered(w, "remote")).status).toBe("pass");
+    expect(machines(w)).toEqual(["pi"]);
+    expect(await seen(w, "read")).toBe(first);
+    expect(first).toContain("nonce-");
+    const args = (await seen(w, "arguments")).split("\n");
+    expect(args[args.indexOf("--session") + 1]).toContain(path.join("home", ".pi", "agent", "sessions"));
+    await hearsAnswer(w);
+    notResumed(w);
+  });
+
+  test("AC-1.2 what the resumed pi appended comes back and replaces the record, in one file", async () => {
+    const w = await world(LOGIN);
+    const first = await asked(w, "local");
+    expect((await answered(w, "remote")).status).toBe("pass");
+    expect(await contents(stored(w))).toEqual({ [RECORD]: `${first}{"turn":2}\n` });
+    expect(await piSessionProblem({ sessionId: "s1", env: { PI_CODING_AGENT_DIR: w.configDir } })).toBeNull();
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("AC-2.1 AC-4.2 a question asked on a worker is answered here, by a pi that reads the worker's record and gets the answer", async () => {
+    const w = await world(LOGIN);
+    const first = await asked(w, "remote");
+    expect(machines(w)).toEqual(["pi"]);
+    expect((await answered(w, "local")).status).toBe("pass");
+    expect(await seen(w, "read")).toBe(first);
+    await hearsAnswer(w);
+    expect(machines(w)).toEqual(["pi"]);
+  });
+
+  test("AC-2.2 the coordinator holds the worker's session as a resumable record and treats it as one", async () => {
+    const w = await world(LOGIN);
+    const first = await asked(w, "remote");
+    expect(await contents(stored(w))).toEqual({ [RECORD]: first });
+    expect(await piSessionProblem({ sessionId: "s1", env: { PI_CODING_AGENT_DIR: w.configDir } })).toBeNull();
+    expect((await answered(w, "local")).status).toBe("pass");
+    notResumed(w);
+  });
+
+  test("AC-2.3 a worker run returns only pi's sessions folder: its login, settings, models, mcp and stray files stay there", async () => {
+    const w = await world(LOGIN);
+    await writeFile(w.servicePi("settings.json"), "{}");
+    const before = await contents(w.configDir);
+    const first = await asked(w, "remote", { strays: true });
+    const after = await contents(w.configDir);
+    const outside = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).filter(([name]) => !name.startsWith("conveyor-sessions")));
+    expect(outside(after)).toEqual(outside(before));
+    expect(Object.keys(after).filter((name) => name.startsWith("conveyor-sessions"))).toEqual([path.join("conveyor-sessions", RECORD)]);
+    expect(after[path.join("conveyor-sessions", RECORD)]).toBe(first);
+    expect(JSON.stringify(await contents(w.configDir))).not.toContain("worker-wrote");
+    expect(JSON.stringify(await contents(w.workspace))).not.toContain("worker-wrote");
+  });
+
+  test("AC-3.1 AC-4.3 a question asked on one worker is answered on another, whose pi reads the first one's record and gets the answer", async () => {
+    const w = await world({ ...LOGIN, connection: { machines: { pi: MACHINE, other: MACHINE } } });
+    const first = await asked(w, "remote");
+    await w.replaceWorker();
+    expect((await answered(w, "remote")).status).toBe("pass");
+    expect(machines(w)).toEqual(["other", "pi"]);
+    expect(await seen(w, "read")).toBe(first);
+    await hearsAnswer(w);
+    expect(await contents(stored(w))).toEqual({ [RECORD]: `${first}{"turn":2}\n` });
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  /** Records of other sessions and the operator's own: what a resumed run must not be given. */
+  async function seeded(w: World) {
+    await mkdir(stored(w), { recursive: true });
+    await mkdir(w.servicePi("sessions"), { recursive: true });
+    await writeFile(path.join(stored(w), OTHER), "private-other");
+    await writeFile(w.servicePi(path.join("sessions", RECORD)), "operator");
+  }
+
+  test("AC-5.1 a worker resuming a session is given only that session's record", async () => {
+    const w = await world(LOGIN);
+    const first = await asked(w, "local", { walk: true });
+    await seeded(w);
+    expect((await answered(w, "remote")).status).toBe("pass");
+    expect(await seen(w, "sessions")).toBe(`${RECORD}\n`);
+    expect(await seen(w, "read")).toBe(first);
+    const tree = await seen(w, "tree.json");
+    expect(tree).not.toContain("private-other");
+    expect(tree).not.toContain("operator");
+  });
+
+  test("AC-5.2 a worker cannot replace another session's record, while the resumed one is updated", async () => {
+    const w = await world(LOGIN);
+    const first = await asked(w, "local", { forge: true });
+    await seeded(w);
+    const login = await readFile(w.servicePi("auth.json"), "utf8");
+    expect((await answered(w, "remote")).status).toBe("pass");
+    const files = await contents(stored(w));
+    expect(files[OTHER]).toBe("private-other");
+    expect(files[RECORD]).toBe(`${first}{"turn":2}\n`);
+    expect(await readFile(w.servicePi(path.join("sessions", RECORD)), "utf8")).toBe("operator");
+    expect(await readFile(w.servicePi("auth.json"), "utf8")).toBe(login);
+  });
+
+  test("AC-5.3 a newer record whose id merely ends with the resumed one is not taken for it", async () => {
+    const w = await world(LOGIN);
+    const first = await asked(w, "local");
+    await writeFile(path.join(stored(w), "2027-01-01T00-00-00-000Z_x_s1.jsonl"), "other-session");
+    expect((await answered(w, "remote")).status).toBe("pass");
+    expect(await seen(w, "sessions")).toBe(`${RECORD}\n`);
+    expect(await seen(w, "read")).toBe(first);
+  });
+
+  test("AC-5.5 a worker run that resumes nothing is given no session record, and the others stay as they were", async () => {
+    const w = await world(LOGIN);
+    await mkdir(stored(w), { recursive: true });
+    const before = { [RECORD]: "turn-of-s1\n", [OTHER]: "private-other" };
+    for (const [name, text] of Object.entries(before)) await writeFile(path.join(stored(w), name), text);
+    const marker = nonce();
+    await mode(w, { nonce: marker, record: "2026-11-13T10-00-00-000Z_fresh.jsonl", done: true });
+    w.config.settings.placement = "remote";
+    expect((await w.run(scenario)).status).toBe("pass");
+    expect(await seen(w, "sessions")).toBe("");
+    expect(await seen(w, "arguments")).not.toContain("--session\n");
+    const after = await contents(stored(w));
+    expect(after[OTHER]).toBe("private-other");
+    expect(after[RECORD]).toBe("turn-of-s1\n");
+    expect(after["2026-11-13T10-00-00-000Z_fresh.jsonl"]).toContain(marker);
   });
 });

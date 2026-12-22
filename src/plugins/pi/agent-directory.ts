@@ -19,6 +19,12 @@ export const PI_AGENT_DIRECTORY = "PI_CODING_AGENT_DIR";
 const LOGIN_FILES = ["auth.json", "models.json"] as const;
 /** Where a run's private agent directory keeps its sessions (`--session-dir`). */
 const PRIVATE_SESSIONS = "sessions";
+/** Whether a session file (`<timestamp>_<session id>.jsonl`) is the one of exactly this session; a timestamp holds no `_`. */
+function isSessionFile(file: string, sessionId: string): boolean {
+  const name = path.basename(file);
+  const underscore = name.indexOf("_");
+  return underscore > 0 && name.endsWith(".jsonl") && name.slice(underscore + 1, -".jsonl".length) === sessionId;
+}
 /** Where the service's agent directory keeps Conveyor's run sessions, apart from the operator's own. */
 const SERVICE_SESSIONS = "conveyor-sessions";
 /** A session id pi accepts: letters, digits, `.`, `_` and `-`, starting and ending with a letter or digit. */
@@ -91,7 +97,7 @@ export async function preparePiAgentDirectory(options: {
   if (!options.resumeSessionId) return { directory, sessions, initialAuth };
   if (!SESSION_ID.test(options.resumeSessionId)) throw new Error(`cannot resume pi session ${JSON.stringify(options.resumeSessionId)}: it is not a pi session id`);
   const stored = path.join(options.serviceDirectory, SERVICE_SESSIONS);
-  const name = (await readdir(stored).catch(() => [] as string[])).filter((file) => file.endsWith(`_${options.resumeSessionId}.jsonl`)).sort().at(-1);
+  const name = (await readdir(stored).catch(() => [] as string[])).filter((file) => isSessionFile(file, options.resumeSessionId!)).sort().at(-1);
   const content = name ? await readServiceFile(path.join(stored, name)) : undefined;
   if (!name || !content) throw new Error(`cannot resume pi session ${options.resumeSessionId}: its record is not in ${stored}`);
   const resumeFile = path.join(sessions, name);
@@ -165,7 +171,7 @@ export async function writeRoutedPiLogin(options: {
 }
 
 export async function piSessionProblem({ sessionId, env }: { sessionId: string; env?: Record<string, string> | undefined }): Promise<string | null> {
-  return sessionProblem(path.join(servicePiAgentDirectory(env), SERVICE_SESSIONS), (relative) => relative.endsWith(`_${sessionId}.jsonl`));
+  return sessionProblem(path.join(servicePiAgentDirectory(env), SERVICE_SESSIONS), (relative) => isSessionFile(relative, sessionId));
 }
 
 /** Whether a login file carries a credential: any `auth.json` content, or a custom provider's key in `models.json`. */
@@ -191,7 +197,7 @@ async function syncSessions(directory: string, serviceDirectory: string, resumeS
     const target = path.join(serviceDirectory, SERVICE_SESSIONS, entry.name);
     await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
     // The agent could write there: only the record of the session it resumed is replaced, never another one.
-    const own = resumeSessionId !== undefined && entry.name.endsWith(`_${resumeSessionId}.jsonl`);
+    const own = resumeSessionId !== undefined && isSessionFile(entry.name, resumeSessionId);
     await writeFile(target, content, { mode: 0o600, flag: own ? "w" : "wx" }).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     });
