@@ -1738,7 +1738,7 @@ function Workers({ model }: { model: DashboardViewModel }) {
     <section class="worker-list" aria-label="Workers">
       <h2>Workers</h2>
       <p class="worker-summary">{workersLine(model.workers)}</p>
-      <ul class="worker-machines"><li class="worker-coordinator"><strong>Coordinator</strong><CoordinatorLoad status={model.status} /></li></ul>
+      <ul class="worker-machines"><li class="worker-host"><strong>Coordinator</strong><CoordinatorLoad status={model.status} /></li></ul>
       {model.workers.length === 0 ? <p>No worker has joined.</p> : <ul>{model.workers.map((worker) => (
         <li key={worker.id}>
           <a href={workerHref(worker.name)}><strong>{worker.name}</strong></a>{" "}

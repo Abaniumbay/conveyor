@@ -2184,7 +2184,7 @@ describe("a worker's load at 360 px", () => {
         const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
         await page.locator("[data-server-status] summary").click();
-        await page.locator(".worker-coordinator").waitFor();
+        await page.locator(".worker-host").waitFor();
         expect(await page.locator(".worker-list").getByText("Reported", { exact: false }).count()).toBe(1);
         expect(await fits()).toBe(true);
 
