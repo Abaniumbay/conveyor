@@ -6,6 +6,7 @@
 // layer is a second lock: a read-only agent gets read tools, Bash and its MCP tools, while a
 // workspace-write agent also gets Edit and Write in acceptEdits mode.
 
+import { writableFoldersOption } from "../../isolation/writable-folders";
 import { existsSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -340,7 +341,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       // Session data stays; the login file never reaches the sandbox.
       hidden: containerConfig ? [] : [path.join(resolvedConfigDir, CLAUDE_CREDENTIAL_FILE)],
       runtime: [input.mcp.command, ...Object.values(input.mcpServers ?? {}).map((server) => server.command)],
-      ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
+      ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}), ...writableFoldersOption(input.writableFolders),
     };
     // Fails closed: without the namespace, its proxies and the relay Claude Code is never started.
     prepared = await (input.execution ?? localBackend).agent(claudeJob({

@@ -157,6 +157,7 @@ config agents.<name>.mcpServers.<name>.gitExclude
 config agents.<name>.mcpServers.<name>.readOnlyTools
 config agents.<name>.mcpServers.<name>.startupTimeoutSec
 config agents.<name>.mcpServers.<name>.toolchainPaths
+config agents.<name>.mcpServers.<name>.writableFolders
 config agents.<name>.model
 config agents.<name>.name
 config agents.<name>.network
@@ -173,6 +174,7 @@ config agents.<name>.settings.mcpServers.<name>.gitExclude
 config agents.<name>.settings.mcpServers.<name>.readOnlyTools
 config agents.<name>.settings.mcpServers.<name>.startupTimeoutSec
 config agents.<name>.settings.mcpServers.<name>.toolchainPaths
+config agents.<name>.settings.mcpServers.<name>.writableFolders
 config agents.<name>.settings.toolchainPaths
 config agents.<name>.settings.writableRoots
 config agents.<name>.shell
@@ -282,6 +284,7 @@ config repositories.<name>.settings.mcpServers.<name>.gitExclude
 config repositories.<name>.settings.mcpServers.<name>.readOnlyTools
 config repositories.<name>.settings.mcpServers.<name>.startupTimeoutSec
 config repositories.<name>.settings.mcpServers.<name>.toolchainPaths
+config repositories.<name>.settings.mcpServers.<name>.writableFolders
 config repositories.<name>.settings.packageCache
 config repositories.<name>.settings.packageCache.target
 config repositories.<name>.settings.placement
@@ -358,6 +361,7 @@ config settings.mcpServers.<name>.gitExclude
 config settings.mcpServers.<name>.readOnlyTools
 config settings.mcpServers.<name>.startupTimeoutSec
 config settings.mcpServers.<name>.toolchainPaths
+config settings.mcpServers.<name>.writableFolders
 config settings.placement
 config settings.placement.labels
 config settings.placement.where
@@ -436,6 +440,7 @@ config stages[].settings.mcpServers.<name>.gitExclude
 config stages[].settings.mcpServers.<name>.readOnlyTools
 config stages[].settings.mcpServers.<name>.startupTimeoutSec
 config stages[].settings.mcpServers.<name>.toolchainPaths
+config stages[].settings.mcpServers.<name>.writableFolders
 config stages[].settings.placement
 config stages[].settings.placement.labels
 config stages[].settings.placement.where

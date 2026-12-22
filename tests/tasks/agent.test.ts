@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { defaultRunVariables } from "../../src/isolation/run-environment";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -953,6 +954,224 @@ describe("agent.run", () => {
         const failure = await w.run(false).then(() => "", (error: Error) => error.message);
         expect(w.calls).toEqual([]);
         for (const part of ["engine", link, "protected service location"]) expect(failure).toContain(part);
+      });
+    });
+  });
+
+  describe("MCP server writableFolders", () => {
+    async function useLevels(w: World, levels: Levels) {
+      const loaded = await loadLevels({ ...levels, agents: { kaveh: { harness: "codex", ...levels.agents?.kaveh } } });
+      const config = w.deps.config as unknown as { settings: Record<string, unknown>; agents: Record<string, Record<string, unknown>> } & Record<string, unknown>;
+      config.settings = { ...config.settings, mcpServers: loaded.settings.mcpServers };
+      config.repositories = loaded.repositories;
+      config.pipelines = loaded.pipelines;
+    }
+    const answering = `process.stdin.on("data", (c) => { for (const l of String(c).split("\\n").filter(Boolean)) { const { id, method } = JSON.parse(l); if (method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "fake", version: "1" } } }) + "\\n"); } });`;
+    const failures = (w: World) => w.store.listRunEvents(w.leases[0]!.runId).filter((event) => event.type === "mcp.failure");
+    const workspaceOf = (w: World) => w.store.getActiveWorkspace("i1")!.path;
+    const readOnly = (w: World) => { (w.deps.config.agents.kaveh as { workspaceAccess: string }).workspaceAccess = "read-only"; };
+    const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdout: "pipe", stderr: "pipe" }).stdout.toString();
+    async function repository(w: World, files: Record<string, string> = { "tracked.txt": "t" }) {
+      const workspace = workspaceOf(w);
+      git(workspace, "init", "-q");
+      for (const [name, content] of Object.entries(files)) {
+        await mkdir(path.dirname(path.join(workspace, name)), { recursive: true });
+        await writeFile(path.join(workspace, name), content);
+      }
+      git(workspace, "add", "-A");
+      git(workspace, "commit", "-qm", "init");
+      return workspace;
+    }
+    const serena = (extra: Record<string, unknown> = {}) => ({ command: "serena", readOnlyTools: ["find_symbol"], writableFolders: [".serena/cache", ".serena/memories"], ...extra });
+
+    test("AC-2.2: a withheld server hands the harness no folder and creates nothing; a server with readOnlyTools does", async () => {
+      const withheld = await world();
+      const workspace = await repository(withheld);
+      readOnly(withheld);
+      await useLevels(withheld, { root: { serena: { command: "serena", writableFolders: [".serena/cache"] } } });
+      expect((await withheld.run(false)).status).toBe("pass");
+      expect(withheld.calls[0]!.mcpServers).toBeUndefined();
+      expect(withheld.calls[0]!.writableFolders).toBeUndefined();
+      expect(existsSync(path.join(workspace, ".serena"))).toBe(false);
+      expect(await Bun.file(path.join(workspace, ".git", "info", "exclude")).text()).not.toContain("serena");
+
+      const control = await world();
+      await repository(control);
+      readOnly(control);
+      await useLevels(control, { root: { serena: { command: "serena", readOnlyTools: ["find_symbol"], writableFolders: [".serena/cache"] } } });
+      expect((await control.run(false)).status).toBe("pass");
+      expect(control.calls[0]!.writableFolders).toEqual([".serena/cache"]);
+    });
+
+    test("AC-12.1: a folder reaching outside the worktree through a link fails the run before the harness, naming the server", async () => {
+      const cases: Array<[string, (workspace: string, outside: string) => Promise<void>, string]> = [
+        ["a link above the folder", async (workspace, outside) => { await symlink(outside, path.join(workspace, ".serena")); }, ".serena/cache"],
+        ["the folder itself", async (workspace, outside) => { await symlink(outside, path.join(workspace, "cache")); }, "cache"],
+      ];
+      for (const access of ["read-only", "workspace-write"]) {
+        for (const [, link, entry] of cases) {
+          const w = await world();
+          const workspace = await repository(w);
+          if (access === "read-only") readOnly(w);
+          const outside = await mkdtemp(path.join(tmpdir(), "conveyor-outside-"));
+          directories.push(outside);
+          await useLevels(w, { root: { engine: serena({ writableFolders: [entry] }) } });
+          // The link appears after the configuration loaded.
+          await link(workspace, outside);
+          const failure = await w.run(false).then(() => "", (error: Error) => error.message);
+          expect(w.calls).toEqual([]);
+          for (const part of ["engine", entry, "outside the worktree"]) expect(failure).toContain(part);
+          expect(await Bun.file(path.join(workspace, ".git", "info", "exclude")).text()).not.toContain("serena");
+          expect(await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: outside, dot: true }))).toEqual([]);
+        }
+      }
+    });
+
+    test("AC-12.2: a plain directory, absent or present, is not refused and reaches the harness", async () => {
+      for (const present of [false, true]) {
+        const w = await world();
+        const workspace = await repository(w);
+        readOnly(w);
+        if (present) await mkdir(path.join(workspace, ".serena"), { recursive: true });
+        await useLevels(w, { root: { serena: serena() } });
+        expect((await w.run(false)).status).toBe("pass");
+        expect(w.calls[0]!.writableFolders).toEqual([".serena/cache", ".serena/memories"]);
+      }
+    });
+
+    test("AC-13.1: Git metadata, however reached, fails the run naming the server and Git", async () => {
+      const entries = [".git", ".git/hooks", ".git/info", ".git/objects/x"];
+      for (const linked of [false, true]) {
+        for (const entry of entries) {
+          const w = await world();
+          const workspace = workspaceOf(w);
+          if (linked) {
+            const main = await mkdtemp(path.join(tmpdir(), "conveyor-main-"));
+            directories.push(main);
+            git(main, "init", "-q");
+            git(main, "commit", "-q", "--allow-empty", "-m", "init");
+            git(main, "worktree", "add", "-q", "-b", "linked", workspace);
+          } else await repository(w);
+          const before = await Bun.file(path.join(workspace, ".git")).exists();
+          await useLevels(w, { root: { engine: serena({ writableFolders: [entry] }) } });
+          const failure = await w.run(false).then(() => "", (error: Error) => error.message);
+          expect(w.calls).toEqual([]);
+          for (const part of ["engine", entry, "Git"]) expect(failure).toContain(part);
+          expect(await Bun.file(path.join(workspace, ".git")).exists()).toBe(before);
+        }
+      }
+      const w = await world();
+      const workspace = workspaceOf(w);
+      const main = await mkdtemp(path.join(tmpdir(), "conveyor-main-"));
+      directories.push(main);
+      git(main, "init", "-q");
+      git(main, "commit", "-q", "--allow-empty", "-m", "init");
+      git(main, "worktree", "add", "-q", "-b", "linked", workspace);
+      const gitDirectory = (await realpath(path.join(main, ".git", "worktrees"))) + "/" + (await Array.fromAsync(new Bun.Glob("*").scan({ cwd: path.join(main, ".git", "worktrees"), onlyFiles: false })))[0];
+      await useLevels(w, { root: { engine: serena({ writableFolders: ["meta"] }) } });
+      await symlink(gitDirectory, path.join(workspace, "meta"));
+      const failure = await w.run(false).then(() => "", (error: Error) => error.message);
+      expect(w.calls).toEqual([]);
+      for (const part of ["engine", "meta", "Git"]) expect(failure).toContain(part);
+    });
+
+    test("AC-13.2: names that only start like Git metadata are granted", async () => {
+      const w = await world();
+      await repository(w);
+      readOnly(w);
+      await useLevels(w, { root: { serena: serena({ writableFolders: [".github/cache", ".gitcache", "docs/.git-notes"] }) } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect(w.calls[0]!.writableFolders).toEqual([".github/cache", ".gitcache", "docs/.git-notes"]);
+    });
+
+    test("AC-15.1 / AC-15.2: the folders are excluded from Git without gitExclude, and only they", async () => {
+      const w = await world();
+      const workspace = await repository(w);
+      await useLevels(w, { root: { serena: serena({ readOnlyTools: undefined }) } });
+      expect((await w.run(false)).status).toBe("pass");
+      expect((await w.run(false)).status).toBe("pass");
+      const exclude = await Bun.file(path.join(workspace, ".git", "info", "exclude")).text();
+      for (const folder of ["/.serena/cache/", "/.serena/memories/"]) expect(exclude.split("\n").filter((line) => line === folder)).toHaveLength(1);
+      for (const [name, content] of Object.entries({ ".serena/cache/index": "i", ".serena/memories/m.md": "m", "src/x.ts": "x" })) {
+        await mkdir(path.dirname(path.join(workspace, name)), { recursive: true });
+        await writeFile(path.join(workspace, name), content);
+      }
+      git(workspace, "add", "--all");
+      expect(git(workspace, "status", "--porcelain").trim()).toBe("A  src/x.ts");
+      for (const [name, content] of Object.entries({ ".serena/other.txt": "o", "src/.serena/cache/x": "x", "cache-notes.txt": "c" })) {
+        await mkdir(path.dirname(path.join(workspace, name)), { recursive: true });
+        await writeFile(path.join(workspace, name), content);
+      }
+      const untracked = git(workspace, "status", "--porcelain", "-uall").split("\n").filter((line) => line.startsWith("??")).map((line) => line.slice(3)).sort();
+      expect(untracked).toEqual([".serena/other.txt", "cache-notes.txt", "src/.serena/cache/x"]);
+    });
+
+    test("AC-15.3 / AC-16.1 / AC-16.2: a read-only run excludes its folders, and the clean-tree check ignores what is written there", async () => {
+      const { createCliGit } = await import("../../src/workspace/git");
+      const control = await world();
+      const controlWorkspace = await repository(control);
+      await mkdir(path.join(controlWorkspace, ".serena", "cache"), { recursive: true });
+      await writeFile(path.join(controlWorkspace, ".serena", "cache", "index"), "i");
+      expect((await createCliGit().status(controlWorkspace)).clean).toBe(false);
+
+      const w = await world();
+      const workspace = await repository(w);
+      readOnly(w);
+      await useLevels(w, { root: { serena: serena() } });
+      expect((await w.run(false)).status).toBe("pass");
+      await mkdir(path.join(workspace, ".serena", "cache"), { recursive: true });
+      await writeFile(path.join(workspace, ".serena", "cache", "index"), "i");
+      expect(git(workspace, "status", "--porcelain")).toBe("");
+      expect((await createCliGit().status(workspace)).clean).toBe(true);
+      await writeFile(path.join(workspace, "stray.txt"), "s");
+      expect((await createCliGit().status(workspace)).clean).toBe(false);
+    });
+
+    describe.skipIf(bwrapUnavailableReason() !== null)("in Bubblewrap", () => {
+      const server = (script: string) => ({ command: process.execPath, args: ["-e", script], startupTimeoutSec: 10, readOnlyTools: ["find_symbol"] });
+
+      test("AC-3.2: a server writes into its absent folder in the read-only probe; without the setting it fails", async () => {
+        const w = await world();
+        const workspace = await repository(w);
+        readOnly(w);
+        const script = `const fs = require("node:fs"); try { fs.mkdirSync(${JSON.stringify(path.join(workspace, ".serena", "cache"))}, { recursive: true }); fs.writeFileSync(${JSON.stringify(path.join(workspace, ".serena", "cache", "index"))}, "x"); } catch { process.exit(5); }\n${answering}`;
+        await useLevels(w, { root: { engine: { ...server(script), writableFolders: [".serena/cache"] } } });
+        expect((await w.run(false)).status).toBe("pass");
+        expect(failures(w)).toEqual([]);
+        expect(w.store.listConversationMessages("i1").filter((m) => m.message.includes("MCP server"))).toEqual([]);
+        expect(await Bun.file(path.join(workspace, ".serena", "cache", "index")).text()).toBe("x");
+
+        const control = await world();
+        await repository(control);
+        readOnly(control);
+        await useLevels(control, { root: { engine: server(script.replaceAll(workspace, workspaceOf(control))) } });
+        expect((await control.run(false)).status).toBe("pass");
+        expect(failures(control)).toHaveLength(1);
+        expect(JSON.stringify(failures(control)[0]!.payload)).toContain('"server":"engine"');
+        expect(JSON.stringify(failures(control)[0]!.payload)).toContain("status 5");
+      });
+
+      test("AC-4.2: a write outside the folder is refused in the run", async () => {
+        const w = await world();
+        const workspace = await repository(w, { "src/a.txt": "a" });
+        readOnly(w);
+        const script = `try { require("node:fs").writeFileSync(${JSON.stringify(path.join(workspace, "src", "stray.txt"))}, "x"); process.exit(5); } catch {}\n${answering}`;
+        await useLevels(w, { root: { engine: { ...server(script), writableFolders: [".serena/cache"] } } });
+        expect((await w.run(false)).status).toBe("pass");
+        expect(failures(w)).toEqual([]);
+        expect(existsSync(path.join(workspace, "src", "stray.txt"))).toBe(false);
+      });
+
+      test("AC-14.1: a folder over tracked files cannot change them", async () => {
+        const w = await world();
+        const workspace = await repository(w, { "docs/a.txt": "original" });
+        readOnly(w);
+        const script = `const fs = require("node:fs"); try { fs.writeFileSync(${JSON.stringify(path.join(workspace, "docs", "a.txt"))}, "changed"); fs.appendFileSync(${JSON.stringify(path.join(workspace, "docs", "b.txt"))}, "b"); } catch {}\n${answering}`;
+        await useLevels(w, { root: { engine: { ...server(script), writableFolders: ["docs"] } } });
+        expect((await w.run(false)).status).toBe("pass");
+        expect(await Bun.file(path.join(workspace, "docs", "a.txt")).text()).toBe("original");
+        expect(git(workspace, "status", "--porcelain")).toBe("");
+        expect(git(workspace, "diff", "HEAD")).toBe("");
       });
     });
   });

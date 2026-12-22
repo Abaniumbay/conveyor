@@ -9,7 +9,9 @@ import type { ExecutionBackend, PreparedExecution } from "../execution/types";
 import { programPath } from "../isolation/agent-container";
 import { OWNER_LABEL, runEngine } from "../isolation/container-launch";
 import { prepareImage } from "../isolation/image-preparation";
+import { writableFolderExcludes, writableFolderLaunch } from "../isolation/writable-folders";
 import { selfCommand } from "../self";
+import { ensureGitExcludes } from "../workspace/git";
 import type { AgentSpec } from "./job-protocol";
 import type { PrivateRoots } from "./private-files";
 import { serveRoute, type Route } from "./run-routes";
@@ -85,7 +87,10 @@ export async function prepareAgentRun(options: AgentLaunchOptions): Promise<Prep
   const network = path.join(folders.directory, "net");
   const scratch = path.join(folders.directory, "scratch");
   const empty = spec.emptyFolders.map((target, index) => ({ folder: path.join(folders.directory, `empty-${index}`), target }));
-  for (const directory of [network, scratch, ...empty.map(({ folder }) => folder)]) await mkdir(directory, { mode: 0o700 });
+  // A server's writable folders are backed by folders of the job, so nothing they hold is returned or outlives it; Git never stages them.
+  const named = spec.writableFolders.map((folder, index) => ({ folder, source: path.join(folders.directory, `writable-${index}`) }));
+  for (const directory of [network, scratch, ...empty.map(({ folder }) => folder), ...named.map(({ source }) => source)]) await mkdir(directory, { mode: 0o700 });
+  await ensureGitExcludes(folders.workspace, writableFolderExcludes(spec.writableFolders));
   const { home, result } = folders.roots;
   const targets = new Map([
     [home, spec.home], [scratch, spec.scratch], ...(result && spec.result ? [[result, spec.result] as const] : []),
@@ -107,6 +112,7 @@ export async function prepareAgentRun(options: AgentLaunchOptions): Promise<Prep
       filesystem: {
         command: own?.launched[0] ?? harness, env: { PATH: process.env.PATH ?? "" }, workspace: folders.workspace, artifacts: folders.directory, home, scratch,
         ...(result ? { resultDirectory: result } : {}), ...(spec.releaseManifest ? { releaseManifest: spec.releaseManifest } : {}),
+        ...writableFolderLaunch(named),
         writable: spec.writable ? [folders.workspace, ...empty.map(({ folder }) => folder)] : [], writableGit: spec.writable,
         readable: [...folders.files, ...programs.map(({ file }) => file), folders.objects], runtime: [...runtime, ...(own?.mounts ?? [])],
       },

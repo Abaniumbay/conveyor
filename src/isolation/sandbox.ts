@@ -6,6 +6,7 @@ import { INTERNAL, selfCommand, sourceCheckoutRuntime } from "../self";
 import { BUILD } from "../version";
 import { BRIDGE_READY } from "./bridge";
 import { overlaps } from "./toolchain-paths";
+import { writableFolderBinds } from "./writable-folders";
 
 export const PROXY_VARIABLES = [
   "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
@@ -55,6 +56,14 @@ export interface AgentFilesystemOptions {
   writableGit?: boolean;
   writable?: readonly string[];
   readable?: readonly string[];
+  /**
+   * Folders of the working folder (relative paths) the run may write even where the working folder is
+   * read-only: nothing else of it becomes writable. They are created if absent and checked first (see
+   * `writableFolderMounts`).
+   */
+  writableFolders?: readonly string[];
+  /** The host directory behind a writable folder, by the folder, where it is not the folder itself (a worker's job directory). */
+  writableFolderSources?: Readonly<Record<string, string>>;
   /** Existing files inside a mounted path that the agent sees as empty (a credential file in a writable directory). */
   hidden?: readonly string[];
   runtime?: readonly string[];
@@ -225,7 +234,9 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   for (const gitPath of git.directories) addPath(gitPath, options.writableGit || writable.has(gitPath), true, Boolean(rules));
   // Packed refs, configuration and exclude rules resolve names like `main` and `origin/main`; they stay read-only.
   for (const gitFile of git.files) if (!sharedGit || !gitFile.startsWith(`${sharedGit}/`)) addPath(gitFile, false, false, Boolean(rules));
-  for (const writablePath of writable) addPath(writablePath, true, true);
+  // Over the working folder and its writable grants, so a read-only one stays read-only everywhere else and a
+  // folder backed by a private directory is not shadowed by a writable working folder.
+  for (const writablePath of writable) addPath(writablePath, true, true); mounts.push(...writableFolderBinds({ workspace, scratch, folders: options.writableFolders, sources: options.writableFolderSources, unprepared: options.unprepared }));
   for (const readable of options.readable ?? []) addPath(readable, false);
   for (const hidden of options.hidden ?? []) {
     const target = path.join(resolveFilesystemPath(path.dirname(hidden)), path.basename(hidden));

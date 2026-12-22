@@ -113,6 +113,16 @@ const mcpServerFieldsSchema = z
      */
     gitExclude: z.array(z.string().min(1)).optional(),
     /**
+     * Folders of the worktree (relative paths) the server may write in every run, also when the agent's
+     * worktree is read-only; nothing else of a read-only worktree becomes writable. What the server
+     * writes there is excluded from Git as `gitExclude` is. A read-only agent gets them only with the
+     * server (so with `readOnlyTools`).
+     */
+    // As `toolchainPaths`: a value that is not a list becomes an invalid entry reported at this key.
+    writableFolders: z
+      .preprocess(listOrInvalidEntry, z.array(z.string().min(1).superRefine(writableFolderIssue)))
+      .optional(),
+    /**
      * Directories the server's command needs (its install, say), readable read-only inside the sandbox
      * of the runs that resolve this server and of no other run. Refused where `agentToolchainPaths` is.
      */
@@ -124,6 +134,21 @@ const mcpServerFieldsSchema = z
   })
   .strict();
 export type McpServerFields = z.infer<typeof mcpServerFieldsSchema>;
+/** A value that is not a list, as a list with one invalid entry, so the error is reported at the field. */
+function listOrInvalidEntry(value: unknown): unknown {
+  return Array.isArray(value) ? value : [""];
+}
+/** Why a `writableFolders` entry cannot be a folder inside the worktree, as a custom issue message. */
+function writableFolderIssue(entry: string, context: z.RefinementCtx): void {
+  if (path.posix.isAbsolute(entry) || path.win32.isAbsolute(entry)) {
+    context.addIssue({ code: "custom", message: `${entry}: must be relative to the worktree` });
+    return;
+  }
+  const normal = path.posix.normalize(entry.replaceAll("\\", "/"));
+  if (normal === "." || normal === "./") context.addIssue({ code: "custom", message: `${entry}: must not be the worktree root` });
+  else if (normal === ".." || normal.startsWith("../")) context.addIssue({ code: "custom", message: `${entry}: must stay inside the worktree` });
+}
+
 /** What a level writes for a server: its fields, or `false` to remove it from the runs below. */
 export type McpServerEntry = false | McpServerFields;
 

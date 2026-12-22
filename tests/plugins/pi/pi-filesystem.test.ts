@@ -32,6 +32,7 @@ seen.packageManifest = existsSync(checks.packageManifest);
 seen.cwd = process.cwd();
 seen.workspace = readFileSync(checks.workspace + "/own-marker", "utf8");
 try { await Bun.write(checks.workspace + "/write-marker", "x"); seen.workspaceWritable = true; } catch { seen.workspaceWritable = false; }
+if (checks.folderFile) { try { await Bun.write(checks.folderFile, "x"); seen.folderWritable = true; } catch { seen.folderWritable = false; } }
 seen.privateLogin = readFileSync(agentDir + "/auth.json", "utf8");
 seen.processCredential = process.env.EXAMPLE_API_KEY ?? null;
 const settings = JSON.parse(readFileSync(agentDir + "/settings.json", "utf8"));
@@ -104,6 +105,23 @@ describeSandbox("pi filesystem confinement", () => {
       expect(seen.commandSees).toBe("|");
     });
   }
+
+  test("AC-3.3: a read-only run writes in a named folder absent from the checkout, and only there; without the folder it cannot", async () => {
+    for (const writableFolders of [[".serena/cache"], undefined]) {
+      const f = await fixture();
+      await runPi({
+        command: f.command, workspace: f.workspace, artifactsDirectory: f.artifacts, prompt: "verify",
+        sandbox: "read-only", automaticApprovals: false, mcp: { command: "bun", args: ["x"] },
+        ...(writableFolders ? { writableFolders } : {}),
+        runner: { type: "pi", command: f.command, credentialVariables: [] } as never,
+        env: { ...defaultRunVariables(), PI_CODING_AGENT_DIR: f.service, CHECKS: JSON.stringify({ ...f.checks, folderFile: path.join(f.workspace, ".serena", "cache", "index") }), EXAMPLE_API_KEY: "provider-key" },
+        programVariables: ["EXAMPLE_API_KEY"],
+      });
+      const seen = JSON.parse(await readFile(f.capture, "utf8"));
+      expect(seen.folderWritable).toBe(writableFolders !== undefined);
+      expect(seen.workspaceWritable).toBe(false);
+    }
+  });
 
   test("pi from the official installer runs its current release on the installer's Node, and the rest of its agent directory stays hidden", async () => {
     const f = await fixture();

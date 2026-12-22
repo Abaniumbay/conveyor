@@ -358,3 +358,49 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(await w.fake.runs()).toHaveLength(1);
   });
 });
+
+describe("MCP server writableFolders in a container on the coordinator", () => {
+  async function withServer(folders: string[] | undefined, access: "read-only" | "workspace-write" = "read-only") {
+    const w = await world({ root: { image: image(IMAGE) } });
+    const server = w.dir("tools/docs-mcp");
+    await writeFile(server, "#!/bin/sh\n");
+    await chmod(server, 0o755);
+    (w.config.agents.kaveh as { workspaceAccess: string }).workspaceAccess = access;
+    w.config.settings.mcpServers = { docs: { command: server, args: [], env: {}, readOnlyTools: ["find"], ...(folders ? { writableFolders: folders } : {}) } } as never;
+    return w;
+  }
+
+  test("AC-5.1 / AC-6.1: a read-only run mounts only the named folders read-write under /workspace, creating them first", async () => {
+    const control = await withServer(undefined);
+    expect((await control.run()).status).toBe("pass");
+    const without = mountsOf((await control.fake.runs())[0]!);
+
+    const w = await withServer([".serena/cache", ".serena/memories"]);
+    expect(existsSync(w.dir("ws/.serena"))).toBe(false);
+    expect((await w.run()).status).toBe("pass");
+    const mounts = mountsOf((await w.fake.runs())[0]!);
+    expect(mounts.find((mount) => mount.target === "/workspace")!.readOnly).toBe(true);
+    // Only read-write mounts count: a source install of Conveyor itself is mounted read-only wherever it lies.
+    const under = mounts.filter((mount) => mount.target.startsWith("/workspace/") && !mount.readOnly);
+    expect(under.map((mount) => [mount.target, mount.readOnly])).toEqual([["/workspace/.serena/cache", false], ["/workspace/.serena/memories", false]]);
+    const host = resolveFilesystemPath(w.dir("ws"));
+    expect(under.map((mount) => mount.source)).toEqual([`${host}/.serena/cache`, `${host}/.serena/memories`]);
+    expect(existsSync(w.dir("ws/.serena/cache"))).toBe(true);
+    // Nothing else changed: the other mounts, and their modes, are those of a run without the setting (its paths differ by the world's directory).
+    const rest = (list: typeof mounts, base: string) => list.filter((mount) => !mount.target.startsWith("/workspace/")).map((mount) => [mount.target.replaceAll(base, "<base>").replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/, "<run>"), mount.readOnly]);
+    expect(rest(mounts, w.base)).toEqual(rest(without, control.base));
+  });
+
+  test("AC-14.2: a folder over tracked files is backed by a private directory, never by the checkout's own", async () => {
+    const w = await withServer(["docs"], "workspace-write");
+    const workspace = w.dir("ws");
+    await mkdir(path.join(workspace, "docs"), { recursive: true });
+    await writeFile(path.join(workspace, "docs", "a.txt"), "original");
+    for (const args of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "init"]]) Bun.spawnSync(["git", ...args], { cwd: workspace });
+    expect((await w.run()).status).toBe("pass");
+    const docs = mountsOf((await w.fake.runs())[0]!).find((mount) => mount.target === "/workspace/docs")!;
+    expect(docs.readOnly).toBe(false);
+    expect(docs.source).toBe(path.join(resolveFilesystemPath(`${workspace}.tmp`), "writable-folders", "docs"));
+    expect(docs.source).not.toBe(path.join(resolveFilesystemPath(workspace), "docs"));
+  });
+});

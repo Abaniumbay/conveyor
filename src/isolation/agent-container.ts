@@ -24,6 +24,7 @@ import { hostPlatform, prepareImage, type ContainerEngine } from "./image-prepar
 import { agentLaunchCommand, checkToolchainPath, linkedGitPaths, standaloneRelease, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
 import type { RemotePlacement } from "./script-launch";
 import { overlaps, protectedServiceLocations, type ProtectedLocationInput } from "./toolchain-paths";
+import { writableFolderMounts } from "./writable-folders";
 
 /** How long the holder container may take to start listening (the engine starts a container, which can be slow). */
 const DEFAULT_READY_MS = 60_000;
@@ -300,6 +301,8 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
   add(folder, CONTAINER_WORKSPACE, !writable.has(folder));
   add(home, home, false);
   add(scratch, scratch, false);
+  // The folders a server may write in a read-only working folder: each exists in it already (the engine cannot make a mount point in a read-only mount).
+  writableFolderMounts({ workspace: folder, scratch, folders: filesystem.writableFolders, sources: filesystem.writableFolderSources }).forEach(({ source, target }) => add(source, path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, target)), false));
   const roots = [...writable].filter((root) => !inside(root, folder) && !inside(root, home) && !inside(root, scratch));
   for (const root of roots) {
     if (!statSync(root).isDirectory()) continue;

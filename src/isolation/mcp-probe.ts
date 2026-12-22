@@ -2,6 +2,7 @@
 // Codex and Claude Code start these servers themselves and carry on without one that fails, so this
 // probe is how Conveyor learns which server failed and why.
 
+import { writableFoldersOption } from "./writable-folders";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -137,6 +138,8 @@ export interface AgentMcpProbeOptions {
   writableRoots?: readonly string[] | undefined;
   /** The repository's read-only toolchain directories. */
   toolchainPaths?: readonly string[] | undefined;
+  /** Folders of the worktree the servers may write although it is read-only. */
+  writableFolders?: readonly string[] | undefined;
   /** The repository's egress policy; without it the agent has the host network, with it the probe uses the same restricted one. */
   egress?: EgressInput | undefined;
   /** Whether the agent may write to its workspace. */
@@ -179,7 +182,7 @@ export async function probeAgentMcpServers(
         writable: options.readOnly ? [] : [options.workspace, ...(options.writableRoots ?? [])],
         runtime: [argv[0]!],
         ...(bridgeSockets.length > 0 ? { readable: bridgeSockets } : {}),
-        ...(options.toolchainPaths?.length ? { toolchain: options.toolchainPaths } : {}),
+        ...(options.toolchainPaths?.length ? { toolchain: options.toolchainPaths } : {}), ...writableFoldersOption(options.writableFolders),
       };
       const launch = network
         ? network.wrap(merged, () => argv, filesystem)
