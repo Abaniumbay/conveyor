@@ -545,6 +545,7 @@ event step.discarded
 event step.finished
 event step.placed
 event step.started
+event step.waiting
 event task.failed
 event task.moved
 event task.passed
@@ -708,6 +709,7 @@ event-field step.placed machine
 event-field step.started executionId
 event-field step.started kind
 event-field step.started stage
+event-field step.waiting stage
 event-field task.failed executionId
 event-field task.failed taskInstanceId
 event-field task.passed executionId

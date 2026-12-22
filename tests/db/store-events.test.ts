@@ -166,6 +166,18 @@ describe("run, conversation and review events", () => {
     ]);
     expect(store.stepExecutions().get(waiting)).toBeNull();
     expect(during(() => store.stepExecutions().discard(waiting))).toEqual([]);
+    // A step that finds no worker starts waiting once; trying again keeps the first time and records nothing more.
+    const parked = { itemId: ISSUE, stageId: "review", stepId: "check", attemptKey: "key-1" };
+    expect(during(() => store.stepExecutions().waitForWorker(parked)).map(({ type, payload }) => ({ type, payload }))).toEqual([{ type: "step.waiting", payload: { stage: "review" } }]);
+    expect(during(() => store.stepExecutions().waitForWorker(parked))).toEqual([]);
+    const since = (store.sqlite().query("SELECT since FROM step_worker_waits").get() as { since: string }).since;
+    // The step that then starts carries the wait; it ends when the step is placed, not when it starts unplaced.
+    const placed = store.stepExecutions().start({ ...parked, kind: "script" });
+    expect(store.sqlite().query("SELECT waiting_since FROM step_executions WHERE id = ?").get(placed)).toEqual({ waiting_since: since });
+    expect(store.sqlite().query("SELECT count(*) AS n FROM step_worker_waits").get()).toEqual({ n: 1 });
+    store.stepExecutions().setMachine(placed, { kind: "worker", workerId: "w", name: "pi" });
+    expect(store.sqlite().query("SELECT count(*) AS n FROM step_worker_waits").get()).toEqual({ n: 0 });
+    store.stepExecutions().finish(placed, "done");
     expect(during(() => store.stepExecutions().finish(id, "done")).map(({ type, payload }) => ({ type, payload }))).toEqual([{ type: "step.finished", payload: { executionId: id, outcome: "done" } }]);
     expect(during(() => store.stepExecutions().finish(id, "failed"))).toEqual([]);
     expect(store.stepExecutions().get(id)?.outcome).toBe("done");

@@ -12,6 +12,8 @@ export type StepRecordStore = Pick<ConveyorStore, "stepExecutions">;
 export interface StepRecord {
   /** Drops the record of a step that never ran. */
   discard(): void;
+  /** Notes that no worker could take the step: it waits for one from now on, until it starts. */
+  waitForWorker(): void;
   /** The backend to run the step with: it tells the record where the job was placed. */
   readonly backend: ExecutionBackend;
   /** Ends the record, once. `error` says how a failed step failed; a step without one is done. */
@@ -50,6 +52,15 @@ export function recordStep(store: StepRecordStore, backend: ExecutionBackend | u
   return {
     backend: placementReported(backend, (machine) => guarded("machine", (execution) => store.stepExecutions().setMachine(execution, machine))),
     discard: () => guarded("removal", (execution) => { store.stepExecutions().discard(execution); }),
+    waitForWorker: () => {
+      if (start.stepId === null || !start.attemptKey) return;
+      const wait = { itemId: start.itemId, stageId: start.stageId, stepId: start.stepId, attemptKey: start.attemptKey };
+      try {
+        store.stepExecutions().waitForWorker(wait);
+      } catch (error) {
+        log.warn("The wait of a step for a worker could not be recorded", { item: start.itemId, stage: start.stageId }, error);
+      }
+    },
     end: (how) => guarded("end", (execution) => { store.stepExecutions().finish(execution, outcomeOfStep(how)); }),
   };
 }

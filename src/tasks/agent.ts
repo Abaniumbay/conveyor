@@ -295,7 +295,7 @@ async function runAgent(
   store.appendRunEvent(runId, "execution", { idempotencyKey: instance.idempotencyKey, agentId });
   // A run placed on a worker learns where it runs once its job is prepared; any other runs on the coordinator.
   const record = recordStep(store, deps.execution, {
-    itemId: issue.id, stageId, stepId: instance.id, kind: "agent", runId, machine: container?.remote ? null : { kind: "coordinator" },
+    itemId: issue.id, stageId, stepId: instance.id, attemptKey: instance.idempotencyKey, kind: "agent", runId, machine: container?.remote ? null : { kind: "coordinator" },
   });
   runIds.push(runId);
   const started = performance.now();
@@ -432,7 +432,9 @@ async function runAgent(
       deps.signal?.aborted ? "interrupted" : "failed",
       failedEnvelope(error, Math.max(0, Math.round(performance.now() - started))),
     );
-    record.end({ error, signal: deps.signal });
+    // A run that no worker could take did not run: it is tried again, and has no record.
+    if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
+    else record.end({ error, signal: deps.signal });
     throw error;
   }
 }

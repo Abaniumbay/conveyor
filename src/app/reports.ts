@@ -5,13 +5,14 @@
 
 import type { ConveyorConfig } from "../config/load";
 import type { ReportStore } from "../db/ports";
-import type { ReportIssueRow, ReportRunRow } from "../db/reports";
+import type { ReportIssueRow, ReportMachineStepRow, ReportRunRow } from "../db/reports";
 import { buildFindingReport, isoWeek } from "./finding-report";
 import { displayName } from "../tasks/agent-support";
 import type {
   ReportFindingCountRow,
   ReportFindings,
   ReportItemRow,
+  ReportMachineRow,
   ReportMonthRow,
   ReportPeriod,
   ReportRepositoryRow,
@@ -238,6 +239,34 @@ function findings(store: ReportStore, repository: string | null, since: string |
   };
 }
 
+/** One row per machine that ran steps in the period: the coordinator, and each worker by its id under the name it had. */
+function machines(store: ReportStore, repository: string | null, since: string | null, now: number, repositories: readonly string[]): ReportMachineRow[] {
+  const grouped = new Map<string, { row: ReportMachineStepRow; steps: ReportMachineStepRow[] }>();
+  for (const step of store.reports().machineSteps(repository, since)) {
+    if (!repositories.includes(step.repository_id)) continue;
+    const key = step.machine === "coordinator" ? "coordinator" : `worker:${step.worker_id}`;
+    const entry = grouped.get(key) ?? { row: step, steps: [] };
+    entry.steps.push(step);
+    grouped.set(key, entry);
+  }
+  const rows = [...grouped.entries()].map(([key, { row, steps }]): ReportMachineRow => {
+    const coordinator = row.machine === "coordinator";
+    // Only a worker has a wait; steps that did not wait do not count in its mean.
+    const waits = coordinator ? [] : steps.flatMap((step) => step.waiting_since ? [Math.max(0, ms(step.started_at) - ms(step.waiting_since))] : []);
+    return {
+      key,
+      kind: row.machine,
+      name: coordinator ? "Coordinator" : row.worker_name!,
+      steps: steps.length,
+      runMs: steps.reduce((sum, step) => sum + Math.max(0, (step.finished_at ? ms(step.finished_at) : now) - ms(step.started_at)), 0),
+      failedShare: steps.filter((step) => step.outcome === "failed").length / steps.length,
+      lostShare: steps.filter((step) => step.outcome === "lost").length / steps.length,
+      avgWaitMs: average(waits),
+    };
+  });
+  return rows.sort((a, b) => Number(b.kind === "coordinator") - Number(a.kind === "coordinator") || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+}
+
 export function buildReport(input: {
   store: ReportStore;
   config: ConveyorConfig;
@@ -264,6 +293,7 @@ export function buildReport(input: {
     byMonth: months(scope, since, now),
     byWeek: weeks(scope, since),
     byStage: stages(scope, since, now, input.config, scopeRepositories),
+    byMachine: machines(input.store, input.repository, since, now, repositories),
     items: input.repository ? itemRows(scope, since) : [],
     findings: findings(input.store, input.repository, since),
     importedWithoutHistory: facts.filter((item) => imported(item) && (!input.repository || item.issue.repository_id === input.repository)).length,

@@ -1303,4 +1303,22 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX worker_load_at ON worker_load(at);
     `,
   },
+  {
+    version: 58,
+    sql: `
+      -- Since when a step waits for a worker: set when its first attempt finds none, kept while it is tried again, and
+      -- copied to the step's record (waiting_since) once it starts, which ends the wait. Steps from before have none.
+      CREATE TABLE step_worker_waits (
+        item_id TEXT NOT NULL,
+        stage_id TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        attempt_key TEXT NOT NULL,
+        since TEXT NOT NULL,
+        PRIMARY KEY (item_id, stage_id, step_id, attempt_key)
+      );
+      ALTER TABLE step_executions ADD COLUMN waiting_since TEXT;
+      -- The report reads the steps that started in a period.
+      CREATE INDEX step_executions_started ON step_executions(started_at);
+    `,
+  },
 ];

@@ -169,7 +169,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       const placement = resolvePlacement(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, config);
       // Where the step runs is known once its job is prepared; a step placed here is on the coordinator from the start.
       const record = recordStep(deps.store, deps.execution ?? localBackend, {
-        itemId: String(issue.id), stageId: instance.stage, stepId: instance.id, kind: "script",
+        itemId: String(issue.id), stageId: instance.stage, stepId: instance.id, attemptKey: instance.idempotencyKey, kind: "script",
         machine: placement.where === "remote" ? null : { kind: "coordinator" },
       });
       const execution = record.backend;
@@ -240,7 +240,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         return output;
       } catch (error) {
         // A step that no worker could take did not run: it is tried again, and has no record.
-        if (error instanceof NoWorkerError) record.discard();
+        if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
         else record.end({ error, signal: deps.signal });
         throw error;
       }

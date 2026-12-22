@@ -716,6 +716,21 @@ export interface ReportStageRow {
   avgRunMs: number | null;
 }
 
+/** The steps one machine ran in the period: the coordinator, or one worker (by id, under the name recorded with its steps). */
+export interface ReportMachineRow {
+  key: string;
+  kind: "coordinator" | "worker";
+  name: string;
+  steps: number;
+  runMs: number;
+  /** Share of the steps that failed (0 to 1). */
+  failedShare: number;
+  /** Share of the steps that were lost with the worker (0 to 1). */
+  lostShare: number;
+  /** Mean wait for a worker of the steps that waited before starting on this worker; null for the coordinator and when none waited. */
+  avgWaitMs: number | null;
+}
+
 export interface ReportItemRow {
   repository: string;
   number: number;
@@ -754,6 +769,8 @@ export interface ReportViewModel {
   /** Delivered items per UTC ISO week of delivery, newest week first. */
   byWeek: readonly ReportWeekRow[];
   byStage: readonly ReportStageRow[];
+  /** The machines that ran steps in the period: the coordinator first, then workers by name. */
+  byMachine: readonly ReportMachineRow[];
   /** The items of the drilled-into repository with activity in the period (empty for every repository). */
   items: readonly ReportItemRow[];
   findings: ReportFindings;

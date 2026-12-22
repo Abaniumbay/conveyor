@@ -987,7 +987,7 @@ describe("createWebHandler", () => {
         totals: { delivered: 0, inProgress: 0, runs: 0, failedRuns: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, agentMs: 0,
           avgTokensPerItem: 0, avgRunsPerItem: 0, avgLeadMs: 0, avgAgentMs: 0, avgChecksWaitMs: 0, avgWaitingForYouMs: 0, avgQueuedMs: 0,
           avgReturnsPerItem: 0, avgStopsPerItem: 0, firstPassRate: null },
-        byRepository: [], byMonth: [], byWeek: [], byStage: [], items: [], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
+        byRepository: [], byMonth: [], byWeek: [], byStage: [], byMachine: [{ key: "coordinator", kind: "coordinator", name: "Coordinator", steps: 1, runMs: 60_000, failedShare: 0, lostShare: 0, avgWaitMs: null }], items: [], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
       }),
     });
     const created = auth.createSession(account)!;
@@ -1893,7 +1893,7 @@ describe("view data for the dashboard application", () => {
     const runs: unknown[] = [];
     const { handler } = setup({
       auth,
-      getReport: (input: unknown) => { reports.push(input); return (input as { repository: string | null }).repository === "missing" ? null : { period: "30d" }; },
+      getReport: (input: unknown) => { reports.push(input); return (input as { repository: string | null }).repository === "missing" ? null : { period: "30d", byMachine: [{ key: "worker:w-pi", kind: "worker", name: "pi", steps: 4, runMs: 10_800_000, failedShare: 0.25, lostShare: 0, avgWaitMs: 180_000 }] }; },
       getSteeringView: (run: string | null) => { runs.push(run); return { enabled: true, agent: "omid", selected: null, recent: [] }; },
       listAccounts: () => [{ id: "reader-id", username: "reader", role: "user", avatar: "🦊" }],
       getPushPreferences: () => ({ questions: true, stopped: false, done: false }),
@@ -1916,7 +1916,9 @@ describe("view data for the dashboard application", () => {
 
   test("returns a report for its period and repository, and refuses an unknown period", async () => {
     const { get, reports } = viewSetup();
-    expect(await (await get("/api/v1/views/reports?period=30d&repository=repo")).json()).toEqual({ report: { period: "30d" } });
+    expect(await (await get("/api/v1/views/reports?period=30d&repository=repo")).json()).toEqual({
+      report: { period: "30d", byMachine: [{ key: "worker:w-pi", kind: "worker", name: "pi", steps: 4, runMs: 10_800_000, failedShare: 0.25, lostShare: 0, avgWaitMs: 180_000 }] },
+    });
     expect(reports).toEqual([{ period: "30d", repository: "repo" }]);
     expect((await get("/api/v1/views/reports?period=forever")).status).toBe(400);
     expect((await get("/api/v1/views/reports?repository=missing")).status).toBe(404);

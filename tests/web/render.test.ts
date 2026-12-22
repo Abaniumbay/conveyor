@@ -1053,7 +1053,7 @@ describe("renderDashboard", () => {
       avgTokensPerItem: null, avgRunsPerItem: null, avgLeadMs: null, avgAgentMs: null, avgChecksWaitMs: null, avgWaitingForYouMs: null, avgQueuedMs: null,
       avgReturnsPerItem: null, avgStopsPerItem: null, firstPassRate: null,
     },
-    byRepository: [], byMonth: [], byWeek: [], byStage: [], items: [], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
+    byRepository: [], byMonth: [], byWeek: [], byStage: [], byMachine: [], items: [], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
     findings: {
       total: 4, reviewRounds: 8,
       byType: [
@@ -1149,6 +1149,7 @@ describe("renderDashboard", () => {
         byRepository: [{ id: "sample", ...totals }],
         byMonth: [{ month: "2026-10", delivered: 2, runs: 5, tokens: 5_000_000, agentMs: 9 * 3_600_000, avgTokensPerItem: 2_500_000, avgLeadMs: 8 * 3_600_000 }],
         byWeek: [],
+        byMachine: [{ key: "coordinator", kind: "coordinator", name: "Coordinator", steps: 3, runMs: 3_600_000, failedShare: 1 / 3, lostShare: 0, avgWaitMs: null }, { key: "worker:w1", kind: "worker", name: "<pi>", steps: 2, runMs: 600_000, failedShare: 0, lostShare: 0.5, avgWaitMs: 120_000 }],
         byStage: [
           { id: "implementation", name: "Implementation", runs: 4, failedRuns: 1, tokens: 5_000_000, agentMs: 8 * 3_600_000, avgRunMs: 7_200_000 },
           { id: "deploy", name: "Deploy", runs: 1, failedRuns: 0, tokens: 0, agentMs: 600_000, avgRunMs: 600_000 },
