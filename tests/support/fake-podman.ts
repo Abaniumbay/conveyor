@@ -66,6 +66,11 @@ if ((command === "image" || command === "volume") && kept) {
   process.exit(0);
 }
 `;
+/** The variables a run is given: recorded as they are, then with the mounts' paths put in place. */
+const ENVIRONMENT = `const variables = readFileSync(flags["--env-file"][0], "utf8");
+appendFileSync(directory + "/environments.log", JSON.stringify([name, variables]) + "\\n");
+const env = Object.fromEntries(variables.split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), here(line.slice(line.indexOf("=") + 1))]));
+`;
 
 /**
  * A stand-in for podman that runs the command on this machine, with the mounts' paths put in place. As with the real
@@ -138,8 +143,7 @@ if (name.startsWith("conveyor-net-")) {
 }
 const mounts = flags["--volume"].map((value) => value.split(":")).sort((a, b) => b[1].length - a[1].length);
 const here = placed(mounts);
-const env = Object.fromEntries(readFileSync(flags["--env-file"][0], "utf8").split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), here(line.slice(line.indexOf("=") + 1))]));
-// Recorded before its command starts: a container that was removed meanwhile never runs it.
+${ENVIRONMENT}// Recorded before its command starts: a container that was removed meanwhile never runs it.
 register(null);
 const record = JSON.stringify({ pid: 0, owner, network, pod, mounts }).replace("0", "%s");
 const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
@@ -192,6 +196,11 @@ export async function fakePodman(directory: string) {
     /** The engine healthy again. */
     healthy: () => rm(path.join(directory, "failing.json"), { force: true }),
     containers: () => readdir(path.join(directory, "containers")),
+    /** The variables of the environment file the engine was given, by the name of each container it ran. */
+    environments: async () => Object.fromEntries((await readFile(path.join(directory, "environments.log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => {
+      const [name, content] = JSON.parse(line) as [string, string];
+      return [name, Object.fromEntries(content.split("\n").filter(Boolean).map((variable) => [variable.slice(0, variable.indexOf("=")), variable.slice(variable.indexOf("=") + 1)]))] as const;
+    })) as Record<string, Record<string, string>>,
     calls: async () => (await readFile(path.join(directory, "calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]),
   };
 }

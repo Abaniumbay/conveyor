@@ -571,8 +571,9 @@ configured. The run's `settings.retries` apply to every failure below.
   `anthropic` API key, stored in `auth.json` or taken from the key variable, or an `openai-codex` subscription login, which are relayed) fails the setup as an
   infrastructure error naming its provider instead of being copied into the container: run such an agent without an image. A configured MCP server's environment reaches the container only through the private
   home, never the engine's arguments.
-- **Environment.** The run's environment (including `PATH`) is passed through a private file, so the image should provide the
-  tools the host `PATH` names (`bash` for Claude Code).
+- **Environment.** The run's environment is passed through a private file. The host's `PATH` names host directories, so the
+  image's own `PATH` applies unless `PATH` is set explicitly in `settings.environment`, here and on a worker. The image should
+  provide the tools the agent needs (`bash` for Claude Code).
 - **Existing installations.** Setting `settings.image` at the root, a repository or a stage now also applies to agent runs, which used
   to ignore it. Scope the image to the script steps that need it (a native stage), or use an image with the libraries the host
   harness needs (glibc, Bash, Node for pi), before upgrading.
@@ -798,7 +799,7 @@ repositories:
 
 Deprecated names, still read (with a warning when the configuration loads) as the `settings` key at their own level: `agents.<id>.writableRoots` is that agent's `settings.writableRoots`; `repositories.<id>.agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`; `repositories.<id>.agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. `agentEgress` itself (turning egress on, `allowLoopbackMcp`, `localServices`) stays a repository key.
 
-`settings.environment` is a map from variable name to value. A value is used as written (`~/` expands to the service account's home, `!secret` is resolved, numbers and booleans become text); an empty value takes the service's own value of that variable when the run starts, and a variable the service does not have is not set. An agent run starts from the levels in this order, the last definition of a name winning: root, repository, stage, harness, agent.
+`settings.environment` is a map from variable name to value. A value is used as written (`~/` expands to the service account's home, `!secret` is resolved, numbers and booleans become text); an empty value takes the service's own value of that variable when the run starts, and a variable the service does not have is not set. A run in a container (`settings.image`) never gets the service's `PATH`: an empty `PATH` leaves the image's own. An agent run starts from the levels in this order, the last definition of a name winning: root, repository, stage, harness, agent.
 
 ```yaml
 settings:
