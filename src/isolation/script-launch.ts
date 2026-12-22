@@ -215,17 +215,11 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     return {
       argv, env, container: { engine: runtime.engine },
       close: async () => {
-        try {
-          // The pod goes first, with what is in it: the holder cannot be removed while a container uses its network.
-          if (pod) await removePod(executable, pod, env, graceMs);
-          // Stopping the engine client does not always stop its container: remove it by name and confirm it.
-          await removeContainer(runtime.engine, executable, name, env, graceMs);
-        } catch (error) {
-          // The holder stays with the pod that still uses it.
-          await runNetwork.close().catch(() => undefined);
-          await release();
-          throw error;
-        }
+        // The pod goes first, with what is in it: the holder cannot be removed while a container uses its network.
+        // A removal that fails throws before the holder and the run folders are touched, so the leftover stays visible.
+        if (pod) await removePod(executable, pod, env, graceMs);
+        // Stopping the engine client does not always stop its container: remove it by name and confirm it.
+        await removeContainer(runtime.engine, executable, name, env, graceMs);
         try {
           await runNetwork.close();
         } finally {
