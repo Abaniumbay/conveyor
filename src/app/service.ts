@@ -1094,6 +1094,12 @@ export class ConveyorService {
       }
     });
     for (const type of SCHEDULING_EVENTS) this.events.subscribe(type, "schedule", () => this.#scheduler.requestSchedule());
+    // A blocker's stage or state can release a dependent held at selection, whatever made the change.
+    for (const type of ["item.stageChanged", "item.updated"] as const) {
+      this.events.subscribe(type, "schedule dependents of a blocker", (event) => {
+        if (event.issueId && this.store.listDependents(event.issueId).length > 0) this.#scheduler.requestSchedule();
+      });
+    }
     this.events.subscribe("criterion.approvalChanged", "refresh criterion approval status", (event) => {
       if (event.issueId) this.refreshStatusComments([event.issueId]);
     });
