@@ -51,7 +51,7 @@ export interface RunAccess {
 type At = { repositoryId?: string | undefined; stageId?: string | undefined; agentId: string };
 
 /** The repository and the native stage a run is placed at; either is absent when the id is absent or unknown. */
-function placeOf(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }) {
+export function placeOf(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }) {
   const repository = at.repositoryId === undefined ? undefined : config.repositories?.[at.repositoryId];
   if (!repository) return {};
   const stages = config.pipelines?.[repository.pipeline ?? ""]?.stages ?? [];
@@ -131,7 +131,7 @@ export function resolveStepImage(
 /** A script step as configured: what decides where it can run. */
 export interface PlacedStep {
   sandbox?: boolean | undefined;
-  settings?: (AccessLists & { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; placement?: PlacementSetting | undefined; resources?: ResourceSettings | undefined }) | undefined;
+  settings?: (AccessLists & { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; placement?: PlacementSetting | undefined; resources?: ResourceSettings | undefined; services?: readonly string[] | undefined }) | undefined;
 }
 
 /** Where a native script step or, without a step, an agent run of the stage starts: the `settings.placement` of the most specific level that sets one, else `local`. */

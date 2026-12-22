@@ -268,6 +268,21 @@ config repositories.<name>.refinement.require
 config repositories.<name>.refinement.require.fields
 config repositories.<name>.refinement.require.section
 config repositories.<name>.refinement.require.type
+config repositories.<name>.services
+config repositories.<name>.services.<name>.environment
+config repositories.<name>.services.<name>.image
+config repositories.<name>.services.<name>.image.platform
+config repositories.<name>.services.<name>.image.pull
+config repositories.<name>.services.<name>.image.reference
+config repositories.<name>.services.<name>.ports
+config repositories.<name>.services.<name>.readiness
+config repositories.<name>.services.<name>.readiness.command
+config repositories.<name>.services.<name>.readiness.interval
+config repositories.<name>.services.<name>.readiness.timeout
+config repositories.<name>.services.<name>.resources
+config repositories.<name>.services.<name>.resources.cpus
+config repositories.<name>.services.<name>.resources.memory
+config repositories.<name>.services.<name>.values
 config repositories.<name>.settings
 config repositories.<name>.settings.environment
 config repositories.<name>.settings.httpsHosts
@@ -448,6 +463,7 @@ config stages[].settings.placement.where
 config stages[].settings.resources
 config stages[].settings.resources.cpus
 config stages[].settings.resources.memory
+config stages[].settings.services
 config stages[].settings.toolchainPaths
 config stages[].settings.writableRoots
 config web
@@ -892,6 +908,7 @@ task-config script.run settings.placement.where
 task-config script.run settings.resources
 task-config script.run settings.resources.cpus
 task-config script.run settings.resources.memory
+task-config script.run settings.services
 task-config script.run settings.toolchainPaths
 task-config script.run settings.writableRoots
 task-config script.succeeded run
