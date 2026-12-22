@@ -193,7 +193,7 @@ A step also fails, before anything starts, when its item has no worktree or the 
 
 ## Which worker runs it
 
-A worker must have rootless Podman, the architecture of `settings.image.platform` (if set), the memory and CPUs the step asks for, the agent's harness and MCP commands, and a free slot. Of those that fit, one that ran the repository before comes first, because it already has the code; then the one with the most free slots.
+A worker must have rootless Podman, the architecture of `settings.image.platform` (if set), a free slot, free memory and CPUs for what the step asks for, and the agent's harness and MCP commands. Free memory and CPUs are what the worker offers (its own, at most what `workers.machines.<name>` allows) minus what the steps it runs asked for in `settings.resources`; a step that asks for nothing holds nothing. The coordinator keeps this count; the load values shown on the dashboard play no part. A worker whose pull of the step's image failed because the image has no build for its architecture is passed over for that image until it connects again. Of the workers that fit, the one with the most free slots comes first; only between equally free workers does one that ran the repository before come first, because it already has the code.
 
 `settings.resources: { memory: 2GiB, cpus: 1.5 }` says what a containerized step or agent run needs. It is also the most its container gets, on the coordinator too. A step without it gets the `memory` and `cpus` of `workers.machines.<name>`, if set. A machine whose kernel cannot limit a container's memory reports none, so a step that asks for memory never goes there.
 

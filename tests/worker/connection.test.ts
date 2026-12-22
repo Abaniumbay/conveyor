@@ -374,4 +374,77 @@ describe("choosing a worker", () => {
     expect(w.coordinator.take(jobRequest("c")).worker).toBe("intel");
     expect(() => w.coordinator.take(jobRequest("d"))).toThrow("every worker that fits is busy");
   });
+  test("a job goes to the worker with the most free slots, also when only the other one ran the repository", async () => {
+    const w = await world();
+    const connect = async (name: string, slots: number) => {
+      const identity = await joinCoordinator(w.url, w.enroll(name));
+      w.start(identity, { facts: { ...FACTS, slots } });
+      await until(() => w.presence(identity.workerId) === "connected");
+    };
+    await connect("intel", 2);
+    expect(w.coordinator.take(jobRequest("a")).worker).toBe("intel");
+    await connect("arm", 3);
+    expect(w.coordinator.take(jobRequest("b")).worker).toBe("arm");
+  });
+
+  describe("what the running jobs hold", () => {
+    const GIB = 1024 ** 3;
+    async function roomy(options: Parameters<typeof world>[0] = {}) {
+      const w = await world(options);
+      const identity = await joinCoordinator(w.url, w.enroll());
+      const worker = w.start(identity, { facts: { ...FACTS, slots: 3, memory: 4 * GIB, cpus: 4 } });
+      await worker.connected();
+      return { ...w, identity, worker };
+    }
+
+    test("the memory a granted job asked for is not given to the next one", async () => {
+      const w = await roomy();
+      const a = w.coordinator.take(jobRequest("a", { memory: 3 * GIB }));
+      expect(() => w.coordinator.take(jobRequest("b", { memory: 2 * GIB }))).toThrow("2048 MiB of memory");
+      expect(w.coordinator.take(jobRequest("c", { memory: GIB })).worker).toBe("pi");
+      expect(w.store.workers().activeLeases().map(({ id }) => id)).toContain(a.lease);
+    });
+
+    test("the memory is free again when the job is released", async () => {
+      const w = await roomy();
+      const a = w.coordinator.take(jobRequest("a", { memory: 3 * GIB }));
+      expect(() => w.coordinator.take(jobRequest("b", { memory: 2 * GIB }))).toThrow("of memory");
+      a.stop();
+      expect(await a.ended).toBe("released");
+      expect(w.coordinator.take(jobRequest("b", { memory: 2 * GIB })).worker).toBe("pi");
+    });
+
+    test("the memory is free again when the lease is lost", async () => {
+      const w = await roomy({ heartbeatMs: 150, leaseMs: 1_500 });
+      const a = w.coordinator.take(jobRequest("a", { memory: 3 * GIB }));
+      expect(() => w.coordinator.take(jobRequest("b", { memory: 2 * GIB }))).toThrow("of memory");
+      w.cut();
+      expect(await a.ended).toBe("lost");
+      w.restore();
+      await until(() => w.presence(w.identity.workerId) === "connected");
+      expect(w.coordinator.take(jobRequest("b", { memory: 2 * GIB })).worker).toBe("pi");
+    });
+
+    test("the CPUs a granted job asked for are not given to the next one, until it ended", async () => {
+      const w = await roomy();
+      const a = w.coordinator.take(jobRequest("a", { cpus: 3 }));
+      expect(() => w.coordinator.take(jobRequest("b", { cpus: 2 }))).toThrow("no worker gives a job 2 CPUs");
+      w.coordinator.take(jobRequest("c", { cpus: 1 }));
+      a.stop();
+      await a.ended;
+      expect(w.coordinator.take(jobRequest("b2", { cpus: 2 })).worker).toBe("pi");
+    });
+
+    test("an image the worker has no build of is not given to it, until it connects again", async () => {
+      const w = await roomy();
+      w.coordinator.take(jobRequest("a", { image: "app:1" })).unbuilt("app:1");
+      expect(() => w.coordinator.take(jobRequest("b", { image: "app:1" }))).toThrow("app:1");
+      expect(w.coordinator.take(jobRequest("c", { image: "app:2" })).worker).toBe("pi");
+      w.cut();
+      await until(() => w.presence(w.identity.workerId) === "lost");
+      w.restore();
+      await until(() => w.presence(w.identity.workerId) === "connected");
+      expect(w.coordinator.take(jobRequest("d", { image: "app:1" })).worker).toBe("pi");
+    });
+  });
 });
