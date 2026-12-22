@@ -341,6 +341,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       hidden: containerConfig ? [] : [path.join(resolvedConfigDir, CLAUDE_CREDENTIAL_FILE)],
       runtime: [input.mcp.command, ...Object.values(input.mcpServers ?? {}).map((server) => server.command)],
       ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
+      ...(input.writableFolders?.length ? { writableFolders: input.writableFolders } : {}),
     };
     // Fails closed: without the namespace, its proxies and the relay Claude Code is never started.
     prepared = await (input.execution ?? localBackend).agent(claudeJob({

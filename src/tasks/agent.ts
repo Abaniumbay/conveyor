@@ -29,6 +29,7 @@ import { agentEgressFor } from "../isolation/agent-egress";
 import { probeAgentMcpServers, type AgentMcpProbeOptions, type McpServerSpec } from "../isolation/mcp-probe";
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
 import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
+import { checkWritableFolder, writableFolderExcludes } from "../isolation/writable-folders";
 import { resolveFilesystemPath } from "../core/paths";
 import type { RunEnvelope } from "../runner/result";
 import {
@@ -302,6 +303,7 @@ async function runAgent(
   const configuredServers = resolveMcpServers(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   const access = resolveRunAccess(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   try {
+    const writableFolders = checkedWritableFolders(workspace.path, configuredServers);
     // The servers' commands are resolved once, for the mount and for the harness's configuration alike.
     const mcpServers = container?.remote ? workerMcpServers(configuredServers)
       : container ? resolveContainerMcpServers(configuredServers, container.stateLocations) : configuredServers;
@@ -328,6 +330,7 @@ async function runAgent(
           readOnly: agent.workspaceAccess === "read-only",
           writableRoots: (await agentAccess(agent, workspace.path, access.writableRoots)).writableRoots,
           toolchainPaths: toolchainFor(deps, access.toolchainPaths, mcpServers).toolchainPaths,
+          writableFolders,
           egress: egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways).egress,
         },
       });
@@ -355,6 +358,7 @@ async function runAgent(
         temporaryDirectory: workspaceScratchPath(workspace.path),
         ...await agentExtensions(agent, mcpServers, workspace.path, container ? CONTAINER_WORKSPACE : workspace.path),
         ...toolchainFor(deps, access.toolchainPaths, mcpServers),
+        ...(writableFolders.length > 0 ? { writableFolders } : {}),
         ...(container ? { container: { ...container, mcpContext: contextFile(lease.configuration.args) } } : {}),
         mcp: container?.remote ? workerMcpCommand(lease.configuration) : container ? { ...lease.configuration, command: resolveContainerCommand(lease.configuration.command, "the Conveyor MCP command", []) } : lease.configuration,
         interruptGraceMs: deps.config.settings.interruptGraceMs,
@@ -551,7 +555,7 @@ async function agentExtensions(
   visibleWorkspace = workspace,
 ): Promise<{ config?: Record<string, string | number | boolean>; mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string>; startupTimeoutSec?: number; enabledTools?: string[] }> }> {
   const servers = Object.entries(resolved);
-  await ensureGitExcludes(workspace, servers.flatMap(([, server]) => server.gitExclude ?? []));
+  await ensureGitExcludes(workspace, servers.flatMap(([, server]) => [...(server.gitExclude ?? []), ...writableFolderExcludes(server.writableFolders ?? [])]));
   const config = agent.harnessSettings ?? {};
   return {
     ...(Object.keys(config).length > 0 ? { config } : {}),
@@ -570,6 +574,19 @@ async function agentExtensions(
         }
       : {}),
   };
+}
+
+/**
+ * The folders the run's servers may write in the worktree, canonical and without repeats. Each is checked at every
+ * run (a link can change after configuration loads), before anything is created or started; one that follows a
+ * symbolic link or reaches Git metadata fails the run, naming the server.
+ */
+function checkedWritableFolders(workspace: string, servers: Record<string, ResolvedMcpServer>): string[] {
+  const folders = new Set<string>();
+  for (const [name, server] of Object.entries(servers)) {
+    for (const entry of server.writableFolders ?? []) folders.add(checkWritableFolder(workspace, entry, `MCP server ${name}`).folder);
+  }
+  return [...folders];
 }
 
 /** The context file the run-scoped MCP server is given (`--context <file>`). */

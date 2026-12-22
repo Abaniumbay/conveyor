@@ -83,7 +83,7 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
       job: remote.job, image, harness: remote.harness, releaseManifest: filesystem.releaseManifest ?? null,
       arguments: launch.argv.slice(1).map(inContainer),
       environment: Object.fromEntries(Object.entries(launch.environment).map(([name, value]) => [name, inContainer(value)])),
-      writable, home: roots.home, scratch: resolveFilesystemPath(filesystem.scratch), result: roots.result ?? null, emptyFolders: [...remote.emptyFolders],
+      writable, home: roots.home, scratch: resolveFilesystemPath(filesystem.scratch), result: roots.result ?? null, emptyFolders: [...remote.emptyFolders], writableFolders: [...(filesystem.writableFolders ?? [])],
       files: files.map(({ source: _source, ...file }) => file), programs: remote.programs,
       httpsHosts: [...policy.httpsHosts], controlPlaneHosts: [...policy.controlPlaneHosts],
       mcpPort: policy.mcp?.port ?? null, relay: relay ? { port: relay.port, placeholder: relay.placeholder } : null,

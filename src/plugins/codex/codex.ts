@@ -64,6 +64,8 @@ export interface CodexRunInput {
   writableRoots?: string[];
   /** Read-only SDK and toolchain directories (confined runs only). */
   toolchainPaths?: string[];
+  /** Worktree folders the run may write although the worktree is read-only. */
+  writableFolders?: string[];
   /** Persistent item scratch, or omitted for disposable runner-owned scratch. */
   temporaryDirectory?: string;
   /** Extra Codex settings, each passed as `-c key=value`. */
@@ -365,6 +367,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
         ...(input.container ? { readable: [schemaFile], resultDirectory: outputDirectory } : {}),
         runtime: [input.mcp.command, ...Object.values(input.mcpServers ?? {}).map((server) => server.command)],
         ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
+        ...(input.writableFolders?.length ? { writableFolders: input.writableFolders } : {}),
       },
       buildArguments: (extra) => buildArguments(run, outputFile, schemaFile, extra),
     }));

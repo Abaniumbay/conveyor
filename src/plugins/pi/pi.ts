@@ -412,6 +412,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
         ...Object.values(input.mcpServers ?? {}).map((server) => server.command),
       ],
       ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
+      ...(input.writableFolders?.length ? { writableFolders: input.writableFolders } : {}),
     };
     let container = input.container;
     if (container) {

@@ -6,6 +6,7 @@ import { INTERNAL, selfCommand, sourceCheckoutRuntime } from "../self";
 import { BUILD } from "../version";
 import { BRIDGE_READY } from "./bridge";
 import { overlaps } from "./toolchain-paths";
+import { writableFolderMounts } from "./writable-folders";
 
 export const PROXY_VARIABLES = [
   "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
@@ -55,6 +56,14 @@ export interface AgentFilesystemOptions {
   writableGit?: boolean;
   writable?: readonly string[];
   readable?: readonly string[];
+  /**
+   * Folders of the working folder (relative paths) the run may write even where the working folder is
+   * read-only: nothing else of it becomes writable. They are created if absent and checked first (see
+   * `writableFolderMounts`).
+   */
+  writableFolders?: readonly string[];
+  /** The host directory behind a writable folder, by the folder, where it is not the folder itself (a worker's job directory). */
+  writableFolderSources?: Readonly<Record<string, string>>;
   /** Existing files inside a mounted path that the agent sees as empty (a credential file in a writable directory). */
   hidden?: readonly string[];
   runtime?: readonly string[];
@@ -188,6 +197,12 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   // scratch directory in tests and installations; the run's explicit writable mounts must win.
   // Its parent directories are otherwise only empty mount targets, so siblings stay invisible.
   addPath(workspace, writable.has(workspace), true);
+  // Over the working folder, so a read-only one stays read-only everywhere else.
+  if (options.writableFolders?.length) {
+    for (const { source, target } of writableFolderMounts({ workspace, scratch, folders: options.writableFolders, sources: options.writableFolderSources, unprepared: options.unprepared })) {
+      if (existsSync(source) && existsSync(target)) mounts.push("--bind", source, target);
+    }
+  }
   addPath(artifacts, true, true);
   addPath(home, true, true);
   addPath(scratch, true, true);

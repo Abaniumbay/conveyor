@@ -56,6 +56,8 @@ export interface HarnessRunInput {
   writableRoots?: string[];
   /** Resolved, validated SDK and toolchain directories the agent may read but never write. */
   toolchainPaths?: string[];
+  /** Folders of the worktree (canonical relative paths) the run may write even when the worktree is read-only: those of its MCP servers. */
+  writableFolders?: string[];
   /** Persistent item scratch, or omitted for disposable runner-owned scratch. */
   temporaryDirectory?: string;
   /** The agent's `harnessSettings` (only for a harness whose plugin takes them). */

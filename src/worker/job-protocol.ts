@@ -82,6 +82,8 @@ export const agentSpecSchema = z.object({
   result: target.nullable(),
   /** Where it gets an empty folder of its own, gone with the job. */
   emptyFolders: z.array(target).max(100),
+  /** Folders of the working folder it may write although the working folder is read-only: each is backed by a folder of the job, gone with it. */
+  writableFolders: z.array(inside).max(100),
   /** Files it may only read. */
   files: z.array(z.object({ target, ...sent }).strict()).max(100),
   /** The commands of its MCP servers, by name. */

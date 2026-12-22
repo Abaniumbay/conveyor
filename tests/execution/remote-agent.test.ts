@@ -15,6 +15,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 import { cliGit } from "../../src/workspace/git";
+import { mountsOf } from "../support/fake-container-engine";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
 import { until } from "../support/worker-world";
 
@@ -507,5 +508,70 @@ describe("a session that goes on elsewhere", () => {
     expect(await contents(stored(w, "kaveh"))).toEqual({ "s1.jsonl": '{"turn":1}\n' });
     expect((await w.run(goesOn(w, "kaveh"), { resumed: true })).status).toBe("pass");
     expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
+  });
+});
+
+describe("the writable folders of an MCP server on a worker", () => {
+  const docs = (folders: string[] = [".serena/cache"]) => ({ docs: { command: "docs-server", args: [], readOnlyTools: ["find"], writableFolders: folders } });
+  const agentRun = async (w: Awaited<ReturnType<typeof world>>) => (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+  const volumes = (argv: readonly string[]) => mountsOf(argv);
+  // The fake engine does not nest mounts: the job's folder behind /workspace/.serena/cache is found beside the run's home.
+  const write = (w: { seen: string }) => `cat > /dev/null; echo x > "$HOME/../writable-0/index"; cat .git/info/exclude > ${w.seen}/exclude`;
+
+  test("AC-7.1 / AC-7.2 / AC-8.1: a read-only run mounts the folder read-write over its read-only working folder, backed by the job, and nothing else", async () => {
+    const w = await world({ mcpServers: docs() });
+    await w.podman.imageHas("docs-server");
+    const outcome = await w.run(`${write(w)}; ${claudeResult()}`, { agents: ["reviewer"] });
+    expect(outcome.status).toBe("pass");
+    const [argv] = await agentRun(w);
+    const mounts = volumes(argv!);
+    expect(mounts.find((mount) => mount.target === "/workspace")!.readOnly).toBe(true);
+    const inside = mounts.filter((mount) => mount.target.startsWith("/workspace/") && !mount.readOnly);
+    expect(inside.map((mount) => [mount.target, mount.readOnly])).toEqual([["/workspace/.serena/cache", false]]);
+    expect(inside[0]!.source).toContain("writable-0");
+    expect(inside[0]!.source.startsWith(w.workspace)).toBe(false);
+    expect(git(w.workspace, "status", "--porcelain")).toBe("");
+    expect(git(w.workspace, "log", "-1", "--format=%s")).toBe("initial");
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("AC-7.2: a workspace-write run gets the folder too", async () => {
+    const w = await world({ mcpServers: docs() });
+    await w.podman.imageHas("docs-server");
+    expect((await w.run(`${write(w)}; ${claudeResult()}`)).status).toBe("pass");
+    const [argv] = await agentRun(w);
+    expect(volumes(argv!).find((mount) => mount.target === "/workspace/.serena/cache")).toMatchObject({ readOnly: false });
+    expect(volumes(argv!).find((mount) => mount.target === "/workspace")!.readOnly).toBe(false);
+  });
+
+  test("AC-17.1: the commit the agent makes with git add -A holds none of the folder's files, and nothing of it comes back", async () => {
+    const w = await world({ mcpServers: docs() });
+    await w.podman.imageHas("docs-server");
+    const script = `${write(w)}; echo code > src.txt; git add -A; git -c user.name=Test -c user.email=test@example.com commit -qm work; ${claudeResult()}`;
+    expect((await w.run(script)).status).toBe("pass");
+    expect(await w.note("exclude")).toContain("/.serena/cache/\n");
+    expect(git(w.workspace, "show", "--stat", "--format=", "HEAD")).toContain("src.txt");
+    expect(git(w.workspace, "show", "--stat", "--format=", "HEAD")).not.toContain("index");
+    expect(git(w.workspace, "ls-files")).not.toContain(".serena");
+    expect(git(w.workspace, "status", "--porcelain")).toBe("");
+    expect(existsSync(path.join(w.workspace, ".serena", "cache", "index"))).toBe(false);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("AC-17.2: an uncommitted file comes back and the folder's files do not", async () => {
+    const w = await world({ mcpServers: docs() });
+    await w.podman.imageHas("docs-server");
+    expect((await w.run(`${write(w)}; echo todo > todo.txt; ${claudeResult()}`)).status).toBe("pass");
+    expect(existsSync(path.join(w.workspace, "todo.txt"))).toBe(true);
+    expect(existsSync(path.join(w.workspace, ".serena", "cache", "index"))).toBe(false);
+    expect(git(w.workspace, "status", "--porcelain")).toBe("?? todo.txt");
+  });
+
+  test("AC-18.2: a failed run leaves nothing of the folder on the worker either", async () => {
+    const w = await world({ mcpServers: docs() });
+    await w.podman.imageHas("docs-server");
+    await w.run(`${write(w)}; exit 1`).catch(() => undefined);
+    expect(await w.leftovers()).toEqual(NOTHING);
+    expect(existsSync(path.join(w.workspace, ".serena", "cache", "index"))).toBe(false);
   });
 });
