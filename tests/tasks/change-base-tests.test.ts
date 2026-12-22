@@ -206,7 +206,7 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
     expect(w.entries()).toHaveLength(1);
   });
 
-  test("AC-2.1: added and modified files matching the test-file patterns have their change-head content, others stay at the base", async () => {
+  test("AC-2.1: added and modified files matching the test-file patterns have their change-head content, others stay at base", async () => {
     const w = await world({
       evidence: [link("AC-1", ["tests/b.test.ts", "subtracts"])],
       change: { ...CHANGE, "tests/new.test.ts": "head-new", "docs/data.json": "head-data" },
@@ -216,7 +216,7 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
     expect(w.entries()[0]!.seen).toEqual({ "tests/a.test.ts": "head-a", "tests/new.test.ts": "head-new", "src/prod.ts": "base", "docs/data.json": "base-data" });
   });
 
-  test("AC-2.2: a linked test file the change modified keeps its change-head content without patterns; a modified file that is not linked stays at the base", async () => {
+  test("AC-2.2: a linked test file the change modified keeps its change-head content without patterns; a modified file that is not linked stays at base", async () => {
     const w = await world({
       setting: { testFiles: undefined },
       evidence: [link("AC-1", ["tests/a.test.ts", "adds numbers"])],
