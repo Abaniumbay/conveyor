@@ -67,10 +67,9 @@ const envelope = (summary: string): RunEnvelope => ({
   sessionId: null, usage: { ...EMPTY_USAGE }, cost: { ...UNAVAILABLE_COST }, durationMs: 1, exitCode: 0, artifacts: [], stderr: "",
 });
 
-export async function childPlanningWorld(options: ChildPlanningOptions = {}): Promise<ChildPlanningWorld> {
-  const root = await mkdtemp(path.join(tmpdir(), "conveyor-child-planning-"));
-  const directory = path.join(root, "config");
-  await mkdir(directory, { recursive: true });
+interface Gate { open: boolean; held: Array<() => void>; planningRuns: number[] }
+
+async function prepareRepository(root: string): Promise<string> {
   const origin = path.join(root, "origin.git");
   const folder = path.join(root, "repos", "conveyor");
   await mkdir(folder, { recursive: true });
@@ -81,7 +80,12 @@ export async function childPlanningWorld(options: ChildPlanningOptions = {}): Pr
   await git(folder, "add", "README.md");
   await git(folder, "commit", "-m", "initial");
   await git(folder, "push", "--set-upstream", "origin", "main");
+  return folder;
+}
 
+async function loadWorldConfig(root: string, folder: string, options: ChildPlanningOptions) {
+  const directory = path.join(root, "config");
+  await mkdir(directory, { recursive: true });
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeFile(entrypoint, [
     stringify({
@@ -101,19 +105,16 @@ export async function childPlanningWorld(options: ChildPlanningOptions = {}): Pr
       for (const stage of pipeline.stages) if (stage.id === "planning") stage.concurrency = options.planningConcurrency;
     }
   }
-  const store = await ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
-  store.upsertRepository({ id: "conveyor", configName: "conveyor", source: "github", address: "owner/conveyor", folder, configHash: config.hash });
+  return config;
+}
 
-  const entries: PlanEntry[] = options.entries ?? [{ id: "a", title: "Child A" }, { id: "b", title: "Child B" }];
+function sourceFake() {
   const source = new Map<number, SourceIssue>();
   const parentOf = new Map<number, number>();
   const blockers = new Map<number, number[]>();
   const created: number[] = [];
-  const planningRuns: number[] = [];
   let tick = 0;
   let next = 100;
-  const held: Array<() => void> = [];
-  let open = false;
   const touch = (issue: SourceIssue): SourceIssue => {
     tick += 1;
     const updated = { ...issue, updatedAt: new Date(Date.parse("2026-01-01T00:00:00Z") + tick * 1000).toISOString() };
@@ -176,10 +177,13 @@ export async function childPlanningWorld(options: ChildPlanningOptions = {}): Pr
       return { ...child };
     },
   };
+  return { github, source, created, add, touch, find };
+}
 
+function fakeHarness(store: ConveyorStore, config: Awaited<ReturnType<typeof loadWorldConfig>>, github: unknown, folder: string, gate: Gate): Harness {
   const fakeHost = {} as CodeHost;
   const actor = { id: "roya", name: "Roya", title: "Breakdown" };
-  const harness: Harness = {
+  return {
     id: "fake",
     capabilities: { sessionResume: false },
     profile: codexProfile,
@@ -203,8 +207,8 @@ export async function childPlanningWorld(options: ChildPlanningOptions = {}): Pr
         );
       } else if (stage === "planning") {
         const number = Number(/issue-(\d+)/.exec(input.prompt)?.[1] ?? /#(\d+)/.exec(input.prompt)?.[1]);
-        planningRuns.push(number);
-        if (!open) await new Promise<void>((resolve) => held.push(resolve));
+        gate.planningRuns.push(number);
+        if (!gate.open) await new Promise<void>((resolve) => gate.held.push(resolve));
         const issue = store.getIssue(`issue-${number}`)!;
         const criteria = criteriaOf(issue.body);
         const plan = renderTestPlanSection({
@@ -217,7 +221,19 @@ export async function childPlanningWorld(options: ChildPlanningOptions = {}): Pr
       return envelope(`${stage} done`);
     },
   };
+}
 
+export async function childPlanningWorld(options: ChildPlanningOptions = {}): Promise<ChildPlanningWorld> {
+  const root = await mkdtemp(path.join(tmpdir(), "conveyor-child-planning-"));
+  const folder = await prepareRepository(root);
+  const config = await loadWorldConfig(root, folder, options);
+  const store = await ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
+  store.upsertRepository({ id: "conveyor", configName: "conveyor", source: "github", address: "owner/conveyor", folder, configHash: config.hash });
+  const entries: PlanEntry[] = options.entries ?? [{ id: "a", title: "Child A" }, { id: "b", title: "Child B" }];
+  const { github, source, created, add, touch, find } = sourceFake();
+  const gate: Gate = { open: false, held: [], planningRuns: [] };
+  const harness = fakeHarness(store, config, github, folder, gate);
+  const fakeHost = {} as CodeHost;
   const service = new ConveyorService(config, store, github as never, {
     plugins: githubPlugins(config, github as never),
     harnesses: { codex: harness, "claude-code": { ...harness, profile: claudeCodeProfile } },
@@ -241,8 +257,8 @@ export async function childPlanningWorld(options: ChildPlanningOptions = {}): Pr
   seed(parent, "work-breakdown");
 
   const world: ChildPlanningWorld = {
-    root, store, service, source, planningRuns, created,
-    releaseNextPlanning() { held.shift()?.(); },
+    root, store, service, source, planningRuns: gate.planningRuns, created,
+    releaseNextPlanning() { gate.held.shift()?.(); },
     async until(condition, what) {
       for (let attempt = 0; attempt < 400; attempt++) {
         await service.eventsSettled();
@@ -270,7 +286,7 @@ export async function childPlanningWorld(options: ChildPlanningOptions = {}): Pr
       store.events().append("item.requeued", { reason: "retry" }, { issueId: "issue-1" });
       await world.until(() => store.getIssue("issue-1")?.projectedStage !== "work-breakdown", "the second work-breakdown step");
     },
-    async close() { open = true; for (const resume of held.splice(0)) resume(); await service.close(); await rm(root, { recursive: true, force: true }); },
+    async close() { gate.open = true; for (const resume of gate.held.splice(0)) resume(); await service.close(); await rm(root, { recursive: true, force: true }); },
   };
   return world;
 }
