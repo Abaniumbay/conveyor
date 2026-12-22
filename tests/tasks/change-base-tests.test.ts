@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 
@@ -73,6 +73,8 @@ interface Options {
   plan?: Record<string, unknown> | ((dir: string) => Record<string, unknown>);
   repository?: Lists | ((dir: string) => Lists);
   root?: Lists;
+  /** Symlinks tracked on the base branch: path -> target, given the world's directory. */
+  baseLinks?: (dir: string) => Record<string, string>;
 }
 
 async function world(options: Options = {}) {
@@ -89,6 +91,7 @@ async function world(options: Options = {}) {
   await mkdir(seed, { recursive: true });
   git(seed, "init", "-q", "-b", "main");
   await put(seed, options.base ?? BASE_FILES);
+  for (const [file, target] of Object.entries(options.baseLinks?.(dir) ?? {})) await symlink(target, path.join(seed, file));
   git(seed, "add", "-A"); git(seed, "commit", "-q", "-m", "base");
   git(seed, "remote", "add", "origin", origin); git(seed, "push", "-q", "origin", "main");
   await mkdir(path.dirname(worktree), { recursive: true });
@@ -355,16 +358,18 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
   });
 
   test("AC-3.1: the command's view of host files equals that of a script.run step of the stage, and it can use its own copy", async () => {
-    const w = await world();
-    const secret = w.at("secret.txt");
-    const granted = w.at("granted");
-    await mkdir(granted, { recursive: true });
-    await writeFile(secret, "secret");
-    await writeFile(path.join(granted, "tool.txt"), "tool");
-    const paths = [secret, path.join(w.config.location, "config.yml"), path.join(w.config.settings.artifacts, "x.txt"), path.join(granted, "tool.txt"), path.join(w.seed, ".git/HEAD")];
-    await mkdir(w.config.settings.artifacts, { recursive: true });
-    await writeFile(paths[2]!, "state");
-    const probed = await world({ plan: { report: OK_REPORT, readable: paths, probeOwn: true }, repository: { toolchainPaths: [granted] } });
+    const at = (dir: string, ...parts: string[]) => path.join(dir, ...parts);
+    const paths = (dir: string) => [at(dir, "secret.txt"), at(dir, "state/artifacts/x.txt"), at(dir, "granted/tool.txt"), at(dir, "seed/.git/HEAD"), at(dir, "state/db.sqlite")];
+    const probed = await world({
+      plan: (dir) => ({ report: OK_REPORT, readable: paths(dir), probeOwn: true }),
+      repository: (dir) => ({ toolchainPaths: [at(dir, "granted")] }),
+    });
+    const files = paths(probed.dir);
+    await mkdir(at(probed.dir, "granted"), { recursive: true });
+    await mkdir(probed.config.settings.artifacts, { recursive: true });
+    await writeFile(files[0]!, "secret");
+    await writeFile(files[1]!, "state");
+    await writeFile(files[2]!, "tool");
     await probed.run();
     const asBase = probed.entries()[0]!;
     const asScript = await runTask(registry.require("script.run"), {
@@ -372,11 +377,12 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
       config: { script: PROBE, recovery: "replay-safe" }, instance: { id: "deploy", stage: "implementation", idempotencyKey: "k", resumed: false },
     });
     const viaScript = JSON.parse(((asScript as Pass).output as { summary: string }).summary) as typeof asBase;
-    const pathsOf = (readable: Record<string, boolean>) => paths.map((file) => readable[file]);
-    expect(pathsOf(asBase.readable)).toEqual(pathsOf(viaScript.readable));
-    expect(asBase.readable[paths[0]!]).toBe(false);
-    expect(asBase.readable[paths[2]!]).toBe(false);
-    expect(asBase.readable[paths[3]!]).toBe(true);
+    const view = (readable: Record<string, boolean>) => files.map((file) => readable[file]);
+    expect(view(asBase.readable)).toEqual(view(viaScript.readable));
+    expect(asBase.readable[files[0]!]).toBe(false);
+    expect(asBase.readable[files[1]!]).toBe(false);
+    expect(asBase.readable[files[2]!]).toBe(true);
+    expect(asBase.readable[files[3]!]).toBe(false);
     expect(asBase.ownWrite).toBe(true);
   });
 
@@ -391,13 +397,28 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
   });
 
   test("AC-7.2: the setting is per repository: only the one without it is not configured", async () => {
-    const without = await world({ setting: false, plan: { marker: "unused" } });
-    const result = await without.run();
-    expect(recordOf(result)).toEqual({ status: "not-configured" });
-    expect(without.entries()).toEqual([]);
-    const withSetting = await world({ plan: { report: OK_REPORT } });
-    expect(ran(await withSetting.run()).cases).toHaveLength(2);
-    expect(withSetting.entries()).toHaveLength(1);
+    const w = await world({ plan: { report: OK_REPORT } });
+    const other = { id: "without", address: "owner/without", folder: w.seed, baseBranch: "main" };
+    const repo = w.config.repositories.repo!;
+    const { baseTests: _setting, ...settings } = repo.settings;
+    w.config.repositories.without = { ...repo, settings } as typeof repo;
+    const withResult = await w.run();
+    expect(ran(withResult).cases).toHaveLength(2);
+    expect(w.entries()).toHaveLength(1);
+    const withoutResult = await runTask(registry.require("change.baseTestsRun"), {
+      context: w.context, deps: { ...w.deps(), repository: other } as unknown as TaskDeps, config: {}, instance: { id: "base-tests-2", stage: "implementation", idempotencyKey: "key-other", resumed: false },
+    });
+    expect(recordOf(withoutResult)).toEqual({ status: "not-configured" });
+    expect(w.entries()).toHaveLength(1);
+  });
+
+  test("AC-5.4: a tracked symlink on the way to the report never lets the step remove a file outside the copy", async () => {
+    const w = await world({ baseLinks: (dir) => ({ reports: path.join(dir, "hostdir") }), plan: {}, setting: {} });
+    await mkdir(w.at("hostdir"), { recursive: true });
+    await writeFile(w.at("hostdir/junit.xml"), "sentinel");
+    const result = await w.run();
+    expect(result.status).toBe("fail");
+    expect(await readFile(w.at("hostdir/junit.xml"), "utf8")).toBe("sentinel");
   });
 
   test("AC-8.1: the step is in the item's Activity with its start and end covering the command's run", async () => {

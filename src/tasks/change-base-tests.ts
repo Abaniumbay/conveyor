@@ -65,6 +65,21 @@ async function readReport(folder: string, report: string): Promise<{ text: strin
   return { text: await readFile(file, "utf8") };
 }
 
+/** Removes what is at the report path, only when the path really lies inside the copy (no symlinked directory on the way). */
+async function removeTrackedReport(folder: string, report: string): Promise<void> {
+  const file = path.join(folder, report);
+  let parent;
+  try {
+    parent = await realpath(path.dirname(file));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") return;
+    throw error;
+  }
+  // When the way out leads elsewhere nothing is removed; the report is then rejected as unusable when read.
+  if (parent !== path.join(await realpath(folder), path.dirname(report))) return;
+  await rm(file, { recursive: true, force: true });
+}
+
 const run: TaskDefinition<Record<string, never>, unknown, Deps> = {
   name: "change.baseTestsRun",
   kind: "act",
@@ -109,7 +124,8 @@ const run: TaskDefinition<Record<string, never>, unknown, Deps> = {
       }
       try {
         // A report file tracked in the repository is not the command's output.
-        await rm(path.join(copy.folder, settings.report), { recursive: true, force: true });
+        // The copy's content is repository-controlled: a tracked symlink on the way must not lead the removal out of the copy.
+        await removeTrackedReport(copy.folder, settings.report);
         const variables = scriptRunVariables(deps.config, { runId: instance.idempotencyKey, repositoryId: deps.repository.id, itemId: String(issue.id), stageId: instance.stage, step: undefined });
         const script = path.resolve(resolveFilesystemPath(deps.config.root), settings.command);
         let prepared;
