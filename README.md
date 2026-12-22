@@ -162,7 +162,7 @@ Every command takes `--help` and `--json`; see [docs/cli.md](docs/cli.md).
 
 ## Development
 
-Conveyor is TypeScript on [Bun](https://bun.sh/) 1.4.
+Conveyor is TypeScript on [Bun](https://bun.sh/) 1.5.
 
 ```sh
 bun install --frozen-lockfile

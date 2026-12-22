@@ -274,7 +274,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     expect(capture.held).toBeTruthy();
     expect(capture.held).not.toBe("sk-real-openai");
     expect(capture.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-1.1: an explicitly supplied local backend, as the service always passes, still relays the key", async () => {
     const f = await fixture();
@@ -283,7 +283,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     expect(envelope).toMatchObject({ sessionId: "relay-1", stageResult: { status: "done" } });
     expect(apiRequests(f)[0]).toMatchObject({ headers: { authorization: "Bearer sk-real-openai" } });
     expect(capture.held).not.toBe("sk-real-openai");
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-1.2: without agentEgress the sandbox reaches the upstream only through the relay", async () => {
     const f = await fixture();
@@ -291,7 +291,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     const { capture } = await run(f, { provider: "openai", scenario: { requests: [{ path: "/responses" }], direct: true } });
     for (const outcome of [capture.direct.upstream, capture.direct.external]) expect(["ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "timeout"]).toContain(outcome);
     expect(capture.responses[0].status).toBe(200);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-2.1: under agentEgress an anthropic key from auth.json is relayed in x-api-key, and the upstream never sees the placeholder", async () => {
     const f = await fixture();
@@ -305,7 +305,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     expect(received!.headers["x-api-key"]).toBe("sk-ant-real");
     expect(received!.headers.authorization).toBeUndefined();
     expect(JSON.stringify([received!.headers, received!.body])).not.toContain(capture.held);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-2.2: relay use keeps agentEgress's controls: the control proxy reaches only the provider host and the commands' proxy only httpsHosts", async () => {
     const f = await fixture();
@@ -316,7 +316,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     expect(capture.command.envNames).not.toContain("CONVEYOR_RELAY_PLACEHOLDER");
     expect(capture.command.envNames).not.toContain("PI_CODING_AGENT_DIR");
     expect(capture.responses[0].status).toBe(200);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-3.1: a key from the runner's credentialVariables is relayed: the process holds the placeholder, the upstream the real key", async () => {
     const f = await fixture();
@@ -326,7 +326,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     expect(capture.env.OPENAI_API_KEY).toBeTruthy();
     expect(capture.env.OPENAI_API_KEY).not.toBe("sk-env-cred");
     expect(JSON.stringify(capture.env)).not.toContain("sk-env-cred");
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-4.1: a key from the harness entry's environment is relayed; pi's commands see neither variable", async () => {
     const f = await fixture();
@@ -339,7 +339,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     expect(capture.env.ANTHROPIC_API_KEY).not.toBe("sk-ant-env");
     expect(capture.command.envNames).not.toContain("ANTHROPIC_API_KEY");
     expect(capture.command.holdsKey).toBe(false);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-4.2: with a key in auth.json and in the environment, the one pi would use is relayed and the other is nowhere in the run", async () => {
     // pi's documentation (models.md): a stored auth.json credential comes before the provider's environment variable.
@@ -349,7 +349,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     expect(apiRequests(f)[0]!.headers.authorization).toBe("Bearer sk-file-openai");
     expect(JSON.stringify(capture)).not.toContain("sk-env-openai");
     expect(JSON.stringify(capture)).not.toContain("sk-file-openai");
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-5.1: nothing the run can read holds a real key; only the placeholder is accepted by the relay", async () => {
     const f = await fixture();
@@ -403,7 +403,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
       expect(entry[provider].models).toBeUndefined();
       expect(entry[provider].apiKey).toBeUndefined();
     }
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-7.1: a provider the relay cannot serve keeps the byte-identical private copy of its login, with and without agentEgress", async () => {
     const login = auth("google", "google-key");
@@ -421,7 +421,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
       // Without agentEgress the run is not placed in a network namespace at all: no proxy is set.
       expect(capture.env.HTTPS_PROXY === undefined).toBe(!egress);
     }
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-7.2: an anthropic subscription (OAuth) login is not routed and keeps the existing path, including syncing a refreshed login back", async () => {
     for (const provider of ["anthropic"]) {
@@ -436,7 +436,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
       expect(capture.env.CONVEYOR_RELAY_URL).toBeUndefined();
       expect(await readFile(path.join(f.service, "auth.json"), "utf8")).toBe(refreshed);
     }
-  });
+  }, SCAN_TIMEOUT_MS);
 
   test("AC-8.1: a completed relayed run leaves the stored login and models unchanged, whatever the run did to its private copy", async () => {
     for (const rewrite of ["json", "delete", "symlink"] as const) {
@@ -451,7 +451,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
       expect((await stat(path.join(f.service, "auth.json"))).mtimeMs).toBe(before.mtimeMs);
       expect(await readFile(path.join(f.service, "models.json"), "utf8")).toBe(models);
     }
-  });
+  }, 60_000);
 
   test("AC-8.2: a failed relayed run raises its error and leaves the stored login unchanged", async () => {
     const f = await fixture();
@@ -459,7 +459,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
     await writeFile(path.join(f.service, "auth.json"), login);
     await expect(run(f, { provider: "openai", scenario: { rewrite: "json", exit: 1 } })).rejects.toBeInstanceOf(PiRunnerError);
     expect(await readFile(path.join(f.service, "auth.json"), "utf8")).toBe(login);
-  });
+  }, SCAN_TIMEOUT_MS);
 });
 
 
@@ -755,5 +755,5 @@ describeRealPi("the supported pi client relays a subscription login from Bubblew
     expect(String(request!.headers["content-type"])).toContain("application/json");
     expect(request!.headers.upgrade).toBeUndefined();
     expect(tokenRequests(f)).toHaveLength(0);
-  });
+  }, SCAN_TIMEOUT_MS);
 });

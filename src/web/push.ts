@@ -1,4 +1,4 @@
-import webpush from "web-push";
+import * as webpush from "web-push";
 import type { AccountStore } from "../db/ports";
 import type { PushEvent, PushSubscription } from "../db/store";
 

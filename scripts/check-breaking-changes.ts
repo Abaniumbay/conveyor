@@ -21,7 +21,7 @@ export interface BreakingChangeResult {
 
 function git(cwd: string, args: string[]): { code: number; stdout: string; stderr: string } {
   const result = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-  return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+  return { code: result.exitCode ?? 1, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
 }
 
 function mustGit(cwd: string, args: string[]): string {

@@ -12,7 +12,7 @@ Background reading, only when the task needs it:
 
 ## 1. What Conveyor is
 
-Conveyor is a TypeScript service on **Bun 1.4** that moves GitHub issues through a configured
+Conveyor is a TypeScript service on **Bun 1.5** that moves GitHub issues through a configured
 pipeline of stages (refinement, implementation, review, merge, …). Agents do the work; each stage
 ends in a deterministic **exit gate** written in code. State lives in **SQLite** (`bun:sqlite`).
 The **Preact** dashboard is an application that runs in the browser, fed by a live model the server
