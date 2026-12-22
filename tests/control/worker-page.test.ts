@@ -90,6 +90,31 @@ describe("GET /v1/workers/<name>", () => {
     expect(text).not.toContain("key-2");
   });
 
+  test("carries the timeline beside the worker and its steps, newest first, without the key and without a revoked worker's events", async () => {
+    const w = await world();
+    const early = w.join("pi");
+    const facts = { protocol: 1, version: BUILD.version, architecture: "x64", slots: 2, engine: null, harnesses: {} } as const;
+    w.store.workers().setPresence(early.id, "connected", { ...facts, version: "0.1.0" });
+    w.store.workers().setDrained(early.id, true);
+    w.store.workers().revoke(early.id);
+    const pi = w.join("pi");
+    w.store.workers().setPresence(pi.id, "connected", facts);
+    w.store.workers().setDrained(pi.id, true);
+    w.store.workers().setPresence(pi.id, "lost");
+    w.step(pi, "2026-12-20T10:00:00Z");
+    w.step(pi, "2026-12-20T11:00:00Z", "failed");
+    const { status, text } = await w.get("/v1/workers/pi");
+    expect(status).toBe(200);
+    const body = JSON.parse(text) as { worker: unknown; steps: unknown[]; nextBefore: unknown; timeline: Array<{ at: string; kind: string }> };
+    expect(Object.keys(body).sort()).toEqual(["nextBefore", "steps", "timeline", "worker"]);
+    expect(body.steps).toHaveLength(2);
+    expect(body.timeline.map(({ kind }) => kind)).toEqual(["lost", "drained", "connected"]);
+    for (const entry of body.timeline) expect(new Date(entry.at).toISOString()).toBe(entry.at);
+    expect(text).not.toContain("publicKey");
+    expect(text).not.toContain("key-2");
+    expect(text).not.toContain("hash-2");
+  });
+
   test("an unknown name has no page, and without a worker endpoint it says so", async () => {
     const w = await world();
     const missing = await w.get("/v1/workers/ghost");
