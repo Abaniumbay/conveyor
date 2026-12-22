@@ -24,6 +24,9 @@ try {
 } catch {
   result.workspaceWritable = false;
 }
+if (checks.folderFile) {
+  try { await Bun.write(checks.folderFile, "x"); result.folderWritable = true; } catch { result.folderWritable = false; }
+}
 result.home = await readable(process.env.HOME + "/.gitconfig");
 const scratchMarker = process.env.TMPDIR + "/scratch-marker";
 await Bun.write(scratchMarker, "private scratch");
@@ -142,6 +145,24 @@ describeSandbox("Claude Code filesystem confinement", () => {
     expect(result.credentials).toBe(false);
     expect(result.runtimeSibling).toBe(false);
   }
+
+  test("AC-3.3: a read-only run writes in a named folder absent from the checkout, and only there; without the folder it cannot", async () => {
+    for (const writableFolders of [[".serena/cache"], undefined]) {
+      const files = await fixture();
+      await runClaudeCode({
+        command: files.executable, workspace: files.workspace, artifactsDirectory: files.artifacts, prompt: "verify filesystem",
+        sandbox: "read-only", automaticApprovals: false, mcp: { command: "bun", args: ["x"] },
+        ...(writableFolders ? { writableFolders } : {}),
+        env: {
+          ...defaultRunVariables(), CAPTURE: files.capture, CLAUDE_CONFIG_DIR: files.claudeConfig,
+          CHECKS: JSON.stringify({ ...files.checks, folderFile: path.join(files.workspace, ".serena", "cache", "index") }),
+        },
+      });
+      const result = JSON.parse(await readFile(files.capture, "utf8"));
+      expect(result.folderWritable).toBe(writableFolders !== undefined);
+      expect(result.workspaceWritable).toBe(false);
+    }
+  });
 
   test("Claude filesystem confinement allows only this run's paths read-only", async () => {
     await expectConfinedRun("read-only");

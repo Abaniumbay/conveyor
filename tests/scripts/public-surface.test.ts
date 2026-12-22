@@ -10,6 +10,13 @@ describe("docs/public-surface.txt", () => {
     if (actual !== renderPublicSurface()) throw new Error("docs/public-surface.txt is out of date: run `bun run docs:surface`");
   });
 
+  test("AC-19.2: lists writableFolders at every level where gitExclude is listed", async () => {
+    const lines = (await readFile(path.join(import.meta.dir, "../../docs/public-surface.txt"), "utf8")).split("\n");
+    const levels = (field: string) => lines.filter((line) => line.endsWith(`.${field}`)).map((line) => line.slice(0, -field.length));
+    expect(levels("gitExclude").length).toBeGreaterThan(0);
+    expect(levels("writableFolders")).toEqual(levels("gitExclude"));
+  });
+
   test("lists every kind of public name Conveyor has", () => {
     const surface = publicSurface();
     for (const line of [

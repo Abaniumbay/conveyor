@@ -111,3 +111,17 @@ describe("docs/configuration.md package cache", () => {
     }
   });
 });
+
+describe("docs/configuration.md writableFolders", () => {
+  test("AC-19.1: shows Serena's writableFolders for a read-only agent and names the field among the definition fields", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const start = text.indexOf("        serena:\n");
+    const example = text.slice(start, text.indexOf("    tasks: [item.get", start));
+    for (const part of ["readOnlyTools", "writableFolders: [.serena/cache, .serena/memories]", "also in a read-only worktree"]) expect(example).toContain(part);
+    const bullet = text.split("\n").find((line) => line.startsWith("- `writableFolders` lists folders"))!;
+    expect(bullet).toContain("also when the agent's worktree is read-only");
+    expect(bullet).toContain("needs `readOnlyTools` for a read-only agent");
+    expect(bullet).toContain("excluded from Git, as `gitExclude` does, without a `gitExclude` entry");
+    expect(text).toMatch(/`readOnlyTools`, `gitExclude`, `writableFolders`, `toolchainPaths`/);
+  });
+});
