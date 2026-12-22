@@ -151,6 +151,10 @@ function restoreSecretReferences(document: Document): Set<string> {
   return used;
 }
 
+function removedNotes(removed: readonly string[]): string[] {
+  return removed.map((key) => `Removed ${key}: ${key.endsWith(".placement.labels") ? "placement labels" : key.endsWith(".repositories") ? "per-machine repository lists" : "machine labels"} no longer exist.`);
+}
+
 export async function migrateConfiguration(
   from: string,
   to: string,
@@ -168,14 +172,12 @@ export async function migrateConfiguration(
     }
   }
   const loadOptions = { ...(options.home ? { home: options.home } : {}), ...(options.plugins ? { plugins: options.plugins } : {}) };
-  const removed: string[] = [];
-  const old = await loadConfig(from, options.registry, { ...loadOptions, removedKeys: removed });
+  const old = await loadConfig(from, options.registry, { ...loadOptions, dropRemovedKeys: true });
   // Placeholders mark exactly where each !secret was, so the references are restored by place.
   const source = await readConfiguration(from, { ...loadOptions, secretPlaceholders: true });
-  dropRemovedKeys(source.merged);
+  const notes: string[] = removedNotes(dropRemovedKeys(source.merged));
   const document = canonical(source.merged);
   if (options.preserveScriptHost) preserveScriptHost(document);
-  const notes: string[] = removed.map((key) => `Removed ${key}: ${key.endsWith(".placement.labels") ? "placement labels" : key.endsWith(".repositories") ? "per-machine repository lists" : "machine labels"} no longer exist.`);
 
   // Instruction files move into the configuration; everything else (scripts, folders, state
   // paths) keeps its absolute path, so the compiled plans keep pointing to the same files.

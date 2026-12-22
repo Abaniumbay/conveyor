@@ -73,9 +73,9 @@ export interface LoadConfigOptions {
   plugins?: readonly Plugin[];
   /**
    * Migration only: drop the keys that were removed (machine `labels` and `repositories`, placement `labels`) before
-   * validating, and push the path of each one here. Without it a removed key is an error.
+   * validating. Without it a removed key is an error.
    */
-  removedKeys?: string[];
+  dropRemovedKeys?: boolean;
 }
 
 /** Deletes the keys that were removed from a merged configuration and returns the path of each. */
@@ -98,6 +98,10 @@ export function dropRemovedKeys(merged: unknown): string[] {
   };
   visit(merged, []);
   return dropped;
+}
+
+function dropWhenMigrating(merged: unknown, options: LoadConfigOptions): void {
+  if (options.dropRemovedKeys) dropRemovedKeys(merged);
 }
 
 const PLUGIN_SECTIONS = [["items", "sources"], ["code", "codeHosts"], ["ci", "ci"], ["harness", "runners"]] as const;
@@ -1061,7 +1065,7 @@ export async function loadConfig(
   options: LoadConfigOptions = {},
 ): Promise<ConveyorConfig> {
   const { merged, mode, root, warnings, secrets, locate, resolvedImport } = await readConfiguration(target, options);
-  if (options.removedKeys) options.removedKeys.push(...dropRemovedKeys(merged));
+  dropWhenMigrating(merged, options);
   const parsed = configSchema.safeParse(merged);
   if (!parsed.success) {
     throw new ConfigError(formatErrors("configuration is invalid:", zodErrors(parsed.error.issues, merged), locate));
