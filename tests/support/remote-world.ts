@@ -124,7 +124,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
     },
     restartCoordinator: async () => { await coordinator.close(); coordinator = connection.coordinate(); },
     /** What the worker still has of any job. */
-    leftovers: async () => ({ containers: await podman.containers(), folders: [...(await listing(path.join(folder, "jobs"))), ...(await listing(path.join(folder, "runs")))], leases: connection.store.workers().activeLeases().length }),
+    leftovers: async () => ({ containers: await podman.containers(), pods: await podman.pods(), folders: [...(await listing(path.join(folder, "jobs"))), ...(await listing(path.join(folder, "runs")))], leases: connection.store.workers().activeLeases().length }),
     /** Where each step of item i1 ran and how it ended, the newest first. */
     executions: () => connection.store.stepExecutions().ofItem("i1"),
     /** The ones that ran on a worker. */
@@ -136,4 +136,4 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
 }
 
 /** A worker on which nothing of any job is left. */
-export const NOTHING = { containers: [], folders: [], leases: 0 };
+export const NOTHING = { containers: [], pods: [], folders: [], leases: 0 };

@@ -1,4 +1,5 @@
-import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { BRIDGE_READY } from "../../src/isolation/bridge";
@@ -12,9 +13,53 @@ const PROGRAM = (directory: string) => `#!${process.execPath}
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 const directory = ${JSON.stringify(directory)};
 const containers = directory + "/containers/";
+const pods = directory + "/pods/";
 const argv = process.argv.slice(2);
 appendFileSync(directory + "/calls.log", JSON.stringify(argv) + "\\n");
 const [command, ...rest] = argv;
+// Commands made to fail: { "<command words>": { code, message, times } }; times counts the failures, absent fails every time.
+if (existsSync(directory + "/failing.json")) {
+  const failing = JSON.parse(readFileSync(directory + "/failing.json", "utf8"));
+  for (const [key, failure] of Object.entries(failing)) {
+    const words = key.split(" ");
+    const matches = key === "run --pod" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-script-")) : argv.slice(0, words.length).join(" ") === key;
+    if (!matches) continue;
+    if (failure.times !== undefined && failure.failed >= failure.times) continue;
+    failure.failed = (failure.failed ?? 0) + 1;
+    writeFileSync(directory + "/failing.json", JSON.stringify(failing));
+    console.error("Error: " + failure.message);
+    process.exit(failure.code);
+  }
+}
+const read = (file) => JSON.parse(readFileSync(file, "utf8"));
+const killed = (file) => { try { const { pid } = read(file); if (pid) process.kill(-pid, "SIGKILL"); } catch {} };
+if (command === "pod") {
+  const [action] = rest;
+  const name = rest.at(-1);
+  if (action === "create") {
+    const flags = {};
+    for (let at = 1; at < rest.length; at += 2) (flags[rest[at]] ??= []).push(rest[at + 1]);
+    if (existsSync(pods + flags["--name"][0])) { console.error("Error: the pod name " + flags["--name"][0] + " is already in use"); process.exit(125); }
+    writeFileSync(pods + flags["--name"][0], JSON.stringify({ owner: flags["--label"]?.[0].split("=")[1] ?? null }));
+    console.log(flags["--name"][0]);
+    process.exit(0);
+  }
+  if (action === "exists") process.exit(existsSync(pods + name) ? 0 : 1);
+  if (action === "ps") {
+    const owner = rest[rest.indexOf("--filter") + 1].split("=").at(-1);
+    for (const pod of readdirSync(pods).sort()) if (read(pods + pod).owner === owner) console.log(pod);
+    process.exit(0);
+  }
+  if (action === "rm") {
+    if (!existsSync(pods + name)) { console.error("Error: no such pod " + name); process.exit(1); }
+    if (!rest.includes("--time")) await Bun.sleep(10_000);
+    // The pod takes its containers with it.
+    for (const member of readdirSync(containers)) if (read(containers + member).pod === name) { killed(containers + member); rmSync(containers + member, { force: true }); }
+    rmSync(pods + name, { force: true });
+    process.exit(0);
+  }
+  process.exit(2);
+}
 // What the engine keeps, by kind and name; without a list, every image exists.
 const kept = existsSync(directory + "/kept.json") ? JSON.parse(readFileSync(directory + "/kept.json", "utf8")) : null;
 if ((command === "image" || command === "volume") && kept) {
@@ -75,7 +120,9 @@ if (!flags["--name"]) {
 const name = flags["--name"][0];
 const owner = flags["--label"]?.[0].split("=")[1] ?? null;
 const network = flags["--network"]?.[0] ?? null;
-const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, network, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
+const pod = flags["--pod"]?.[0] ?? null;
+if (pod && !existsSync(pods + pod)) { console.error("Error: no such pod " + pod); process.exit(125); }
+const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, network, pod, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
 if (name.startsWith("conveyor-net-")) {
   register(null);
   console.log(${JSON.stringify(BRIDGE_READY)});
@@ -88,7 +135,7 @@ const here = placed(mounts);
 const env = Object.fromEntries(readFileSync(flags["--env-file"][0], "utf8").split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), here(line.slice(line.indexOf("=") + 1))]));
 // Recorded before its command starts: a container that was removed meanwhile never runs it.
 register(null);
-const record = JSON.stringify({ pid: 0, owner, network, mounts }).replace("0", "%s");
+const record = JSON.stringify({ pid: 0, owner, network, pod, mounts }).replace("0", "%s");
 const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
 const child = Bun.spawn(["/bin/sh", "-c", start, "sh", containers + name, record, ...rest.slice(at + 1).map(here)], { cwd: here(flags["--workdir"][0]), env: { PATH: process.env.PATH, ...env }, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 process.on("SIGTERM", () => child.kill("SIGTERM"));
@@ -105,6 +152,7 @@ export async function fakePodman(directory: string) {
   const bin = path.join(directory, "bin");
   await mkdir(bin, { recursive: true });
   await mkdir(path.join(directory, "containers"), { recursive: true });
+  await mkdir(path.join(directory, "pods"), { recursive: true });
   const program = path.join(bin, "podman");
   await writeFile(program, PROGRAM(directory));
   await chmod(program, 0o755);
@@ -116,6 +164,27 @@ export async function fakePodman(directory: string) {
     kept: async () => { const { image, volume } = JSON.parse(await readFile(keptFile, "utf8")) as Record<"image" | "volume", { name: string }[]>; return [...image, ...volume].map(({ name }) => name); },
     /** The commands the image has, beside its shell. */
     imageHas: (...commands: string[]) => writeFile(path.join(directory, "image-commands"), commands.join("\n")),
+    /** The pods that exist. */
+    pods: () => readdir(path.join(directory, "pods")),
+    /** The containers that run in a pod. */
+    members: async (pod: string) => {
+      const found: string[] = [];
+      for (const name of await readdir(path.join(directory, "containers"))) if ((JSON.parse(await readFile(path.join(directory, "containers", name), "utf8")) as { pod?: string }).pod === pod) found.push(name);
+      return found;
+    },
+    /** What a process that died left: a pod of an owner, with containers in it. */
+    plantPod: async (name: string, owner: string, members: string[] = []) => {
+      await writeFile(path.join(directory, "pods", name), JSON.stringify({ owner }));
+      for (const member of members) await writeFile(path.join(directory, "containers", member), JSON.stringify({ pid: null, owner, network: null, pod: name }));
+    },
+    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, or `run --pod`. */
+    failing: (command: string, failure: { code?: number; message?: string; times?: number } = {}) => {
+      const file = path.join(directory, "failing.json");
+      const failures = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+      return writeFile(file, JSON.stringify({ ...failures, [command]: { code: failure.code ?? 125, message: failure.message ?? "the engine refused", times: failure.times } }));
+    },
+    /** The engine healthy again. */
+    healthy: () => rm(path.join(directory, "failing.json"), { force: true }),
     containers: () => readdir(path.join(directory, "containers")),
     calls: async () => (await readFile(path.join(directory, "calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]),
   };

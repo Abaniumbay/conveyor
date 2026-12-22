@@ -271,7 +271,7 @@ export class WorkerJobs {
     grants.push({ source: objects, target: objects, readOnly: true });
     const scratch = path.join(directory, "run");
     return {
-      confinement: "container", key: spec.key, folder, script, interpreter: spec.interpreter, grants, hidden: [], user, signal,
+      confinement: "container", pod: true, key: spec.key, folder, script, interpreter: spec.interpreter, grants, hidden: [], user, signal,
       directories: { directory: scratch, network: path.join(directory, "net"), home: path.join(scratch, "home"), scratch: path.join(scratch, "scratch") },
       egress: spec.httpsHosts ? { httpsHosts: spec.httpsHosts } : undefined,
       runtime: { engine: "podman", owner }, image: spec.image, environment: spec.environment,
