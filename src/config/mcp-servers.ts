@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 
 import { resolveFilesystemPath } from "../core/paths";
+import { writableFoldersOption } from "../isolation/writable-folders";
 import { resolveRunAccess } from "./run-access";
 import { isHarnessRunner, isNativeStage, type ConveyorConfigData, type PipelineStageConfig, type McpServerFields, type McpServers } from "./schema";
 
@@ -99,8 +100,7 @@ function mergeMcpLayers(
       ...(startupTimeoutSec !== undefined ? { startupTimeoutSec } : {}),
       ...(enabledTools ? { enabledTools } : {}),
       ...(gitExclude && gitExclude.length > 0 ? { gitExclude } : {}),
-      ...(toolchainPaths && toolchainPaths.length > 0 ? { toolchainPaths } : {}),
-      ...(writableFolders && writableFolders.length > 0 ? { writableFolders } : {}),
+      ...(toolchainPaths && toolchainPaths.length > 0 ? { toolchainPaths } : {}), ...writableFoldersOption(writableFolders),
     };
   }
   return { servers, orphans, withheld };

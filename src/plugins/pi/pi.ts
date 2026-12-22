@@ -11,6 +11,7 @@
 // Under agentEgress the process runs in the run's network namespace (see launch.ts): pi reaches its
 // model through the control-plane proxy, while its commands and MCP servers get the data-plane proxy.
 
+import { writableFoldersOption } from "../../isolation/writable-folders";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -411,8 +412,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
         input.mcp.command,
         ...Object.values(input.mcpServers ?? {}).map((server) => server.command),
       ],
-      ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
-      ...(input.writableFolders?.length ? { writableFolders: input.writableFolders } : {}),
+      ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}), ...writableFoldersOption(input.writableFolders),
     };
     let container = input.container;
     if (container) {

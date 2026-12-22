@@ -3,7 +3,7 @@
 // is made to exist in the working folder first (an engine or Bubblewrap cannot create a mount point in a
 // read-only mount), and it is checked at every run: a symbolic link or Git metadata is never granted.
 
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 import { resolveFilesystemPath } from "../core/paths";
@@ -84,11 +84,11 @@ function holdsTrackedFiles(workspace: string, folder: string): boolean {
 export function writableFolderMounts(options: {
   workspace: string;
   scratch: string;
-  folders: readonly string[];
+  folders: readonly string[] | undefined;
   sources?: Readonly<Record<string, string>> | undefined;
   unprepared?: boolean | undefined;
 }): WritableFolderMount[] {
-  const checked = [...new Set(options.folders.map((entry) => checkWritableFolder(options.workspace, entry, "agent filesystem").folder))]
+  const checked = [...new Set((options.folders ?? []).map((entry) => checkWritableFolder(options.workspace, entry, "agent filesystem").folder))]
     .map((folder) => checkWritableFolder(options.workspace, folder, "agent filesystem"))
     .sort((a, b) => a.folder.split("/").length - b.folder.split("/").length);
   return checked.map(({ folder, target }) => {
@@ -108,4 +108,19 @@ const escapePattern = (value: string) => value.replace(/[\\*?[\]]/g, "\\$&");
 /** The local git exclude patterns that keep the folders' contents out of the change: anchored at the worktree root. */
 export function writableFolderExcludes(folders: readonly string[]): string[] {
   return [...new Set(folders.map((entry) => `/${escapePattern(canonicalWritableFolder(entry))}/`))];
+}
+
+/** `{ writableFolders }` for a spread into an option object, or nothing when there are no folders. */
+export function writableFoldersOption(folders: readonly string[] | undefined): { writableFolders?: string[] } {
+  return folders?.length ? { writableFolders: [...folders] } : {};
+}
+
+/** The Bubblewrap `--bind` arguments of a run's writable folders, given the plan's options. */
+export function writableFolderBinds(options: Parameters<typeof writableFolderMounts>[0]): string[] {
+  return writableFolderMounts(options).flatMap(({ source, target }) => (existsSync(source) && existsSync(target) ? ["--bind", source, target] : []));
+}
+
+/** The filesystem options of a worker's launch for the folders of its job and the job directories backing them. */
+export function writableFolderLaunch(named: readonly { folder: string; source: string }[]): { writableFolders?: string[]; writableFolderSources?: Record<string, string> } {
+  return named.length > 0 ? { writableFolders: named.map(({ folder }) => folder), writableFolderSources: Object.fromEntries(named.map(({ folder, source }) => [folder, source])) } : {};
 }

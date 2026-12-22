@@ -9,7 +9,7 @@ import type { ExecutionBackend, PreparedExecution } from "../execution/types";
 import { programPath } from "../isolation/agent-container";
 import { OWNER_LABEL, runEngine } from "../isolation/container-launch";
 import { prepareImage } from "../isolation/image-preparation";
-import { writableFolderExcludes } from "../isolation/writable-folders";
+import { writableFolderExcludes, writableFolderLaunch } from "../isolation/writable-folders";
 import { selfCommand } from "../self";
 import { ensureGitExcludes } from "../workspace/git";
 import type { AgentSpec } from "./job-protocol";
@@ -112,7 +112,7 @@ export async function prepareAgentRun(options: AgentLaunchOptions): Promise<Prep
       filesystem: {
         command: own?.launched[0] ?? harness, env: { PATH: process.env.PATH ?? "" }, workspace: folders.workspace, artifacts: folders.directory, home, scratch,
         ...(result ? { resultDirectory: result } : {}), ...(spec.releaseManifest ? { releaseManifest: spec.releaseManifest } : {}),
-        ...(named.length > 0 ? { writableFolders: spec.writableFolders, writableFolderSources: Object.fromEntries(named.map(({ folder, source }) => [folder, source])) } : {}),
+        ...writableFolderLaunch(named),
         writable: spec.writable ? [folders.workspace, ...empty.map(({ folder }) => folder)] : [], writableGit: spec.writable,
         readable: [...folders.files, ...programs.map(({ file }) => file), folders.objects], runtime: [...runtime, ...(own?.mounts ?? [])],
       },

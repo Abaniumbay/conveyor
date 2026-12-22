@@ -1,3 +1,4 @@
+import { writableFoldersOption } from "../../isolation/writable-folders";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -366,8 +367,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
         // A container is given the schema it reads and the directory it writes its result to.
         ...(input.container ? { readable: [schemaFile], resultDirectory: outputDirectory } : {}),
         runtime: [input.mcp.command, ...Object.values(input.mcpServers ?? {}).map((server) => server.command)],
-        ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}),
-        ...(input.writableFolders?.length ? { writableFolders: input.writableFolders } : {}),
+        ...(input.toolchainPaths?.length ? { toolchain: input.toolchainPaths } : {}), ...writableFoldersOption(input.writableFolders),
       },
       buildArguments: (extra) => buildArguments(run, outputFile, schemaFile, extra),
     }));

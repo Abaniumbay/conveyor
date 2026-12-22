@@ -2,6 +2,7 @@
 // Codex and Claude Code start these servers themselves and carry on without one that fails, so this
 // probe is how Conveyor learns which server failed and why.
 
+import { writableFoldersOption } from "./writable-folders";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -181,8 +182,7 @@ export async function probeAgentMcpServers(
         writable: options.readOnly ? [] : [options.workspace, ...(options.writableRoots ?? [])],
         runtime: [argv[0]!],
         ...(bridgeSockets.length > 0 ? { readable: bridgeSockets } : {}),
-        ...(options.toolchainPaths?.length ? { toolchain: options.toolchainPaths } : {}),
-        ...(options.writableFolders?.length ? { writableFolders: options.writableFolders } : {}),
+        ...(options.toolchainPaths?.length ? { toolchain: options.toolchainPaths } : {}), ...writableFoldersOption(options.writableFolders),
       };
       const launch = network
         ? network.wrap(merged, () => argv, filesystem)

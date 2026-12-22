@@ -1,6 +1,7 @@
 // An agent run on a worker. The worker gets the working folder, the harness's private home and the command line; the
 // model credential and Conveyor's tools stay here, behind two routes that end with the run.
 
+import { writableFoldersOption } from "../isolation/writable-folders";
 import { statSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
@@ -83,8 +84,7 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
       job: remote.job, image, harness: remote.harness, releaseManifest: filesystem.releaseManifest ?? null,
       arguments: launch.argv.slice(1).map(inContainer),
       environment: Object.fromEntries(Object.entries(launch.environment).map(([name, value]) => [name, inContainer(value)])),
-      writable, home: roots.home, scratch: resolveFilesystemPath(filesystem.scratch), result: roots.result ?? null, emptyFolders: [...remote.emptyFolders],
-      ...((filesystem.writableFolders ?? []).length > 0 ? { writableFolders: [...filesystem.writableFolders!] } : {}),
+      writable, home: roots.home, scratch: resolveFilesystemPath(filesystem.scratch), result: roots.result ?? null, emptyFolders: [...remote.emptyFolders], ...writableFoldersOption(filesystem.writableFolders),
       files: files.map(({ source: _source, ...file }) => file), programs: remote.programs,
       httpsHosts: [...policy.httpsHosts], controlPlaneHosts: [...policy.controlPlaneHosts],
       mcpPort: policy.mcp?.port ?? null, relay: relay ? { port: relay.port, placeholder: relay.placeholder } : null,

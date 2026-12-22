@@ -6,7 +6,7 @@ import { INTERNAL, selfCommand, sourceCheckoutRuntime } from "../self";
 import { BUILD } from "../version";
 import { BRIDGE_READY } from "./bridge";
 import { overlaps } from "./toolchain-paths";
-import { writableFolderMounts } from "./writable-folders";
+import { writableFolderBinds } from "./writable-folders";
 
 export const PROXY_VARIABLES = [
   "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
@@ -234,14 +234,9 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   for (const gitPath of git.directories) addPath(gitPath, options.writableGit || writable.has(gitPath), true, Boolean(rules));
   // Packed refs, configuration and exclude rules resolve names like `main` and `origin/main`; they stay read-only.
   for (const gitFile of git.files) if (!sharedGit || !gitFile.startsWith(`${sharedGit}/`)) addPath(gitFile, false, false, Boolean(rules));
-  for (const writablePath of writable) addPath(writablePath, true, true);
   // Over the working folder and its writable grants, so a read-only one stays read-only everywhere else and a
   // folder backed by a private directory is not shadowed by a writable working folder.
-  if (options.writableFolders?.length) {
-    for (const { source, target } of writableFolderMounts({ workspace, scratch, folders: options.writableFolders, sources: options.writableFolderSources, unprepared: options.unprepared })) {
-      if (existsSync(source) && existsSync(target)) mounts.push("--bind", source, target);
-    }
-  }
+  for (const writablePath of writable) addPath(writablePath, true, true); mounts.push(...writableFolderBinds({ workspace, scratch, folders: options.writableFolders, sources: options.writableFolderSources, unprepared: options.unprepared }));
   for (const readable of options.readable ?? []) addPath(readable, false);
   for (const hidden of options.hidden ?? []) {
     const target = path.join(resolveFilesystemPath(path.dirname(hidden)), path.basename(hidden));

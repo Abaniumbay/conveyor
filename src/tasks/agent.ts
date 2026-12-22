@@ -29,7 +29,7 @@ import { agentEgressFor } from "../isolation/agent-egress";
 import { probeAgentMcpServers, type AgentMcpProbeOptions, type McpServerSpec } from "../isolation/mcp-probe";
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
 import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
-import { checkWritableFolder, writableFolderExcludes } from "../isolation/writable-folders";
+import { checkWritableFolder, writableFolderExcludes, writableFoldersOption } from "../isolation/writable-folders";
 import { resolveFilesystemPath } from "../core/paths";
 import type { RunEnvelope } from "../runner/result";
 import {
@@ -302,8 +302,7 @@ async function runAgent(
   const runVariables = agentRunVariables(deps.config, { runId, repositoryId: deps.repository.id, itemId: String(issue.id), stageId, agentId });
   const configuredServers = resolveMcpServers(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   const access = resolveRunAccess(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
-  try {
-    const writableFolders = checkedWritableFolders(workspace.path, configuredServers);
+  try { const writableFolders = checkedWritableFolders(workspace.path, configuredServers);
     // The servers' commands are resolved once, for the mount and for the harness's configuration alike.
     const mcpServers = container?.remote ? workerMcpServers(configuredServers)
       : container ? resolveContainerMcpServers(configuredServers, container.stateLocations) : configuredServers;
@@ -329,8 +328,7 @@ async function runAgent(
           env: commandVariables(runVariables),
           readOnly: agent.workspaceAccess === "read-only",
           writableRoots: (await agentAccess(agent, workspace.path, access.writableRoots)).writableRoots,
-          toolchainPaths: toolchainFor(deps, access.toolchainPaths, mcpServers).toolchainPaths,
-          writableFolders,
+          toolchainPaths: toolchainFor(deps, access.toolchainPaths, mcpServers).toolchainPaths, writableFolders,
           egress: egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways).egress,
         },
       });
@@ -357,8 +355,7 @@ async function runAgent(
         ...(container?.remote ? (agent.network ? { network: true as const } : {}) : await agentAccess(agent, workspace.path, access.writableRoots)),
         temporaryDirectory: workspaceScratchPath(workspace.path),
         ...await agentExtensions(agent, mcpServers, workspace.path, container ? CONTAINER_WORKSPACE : workspace.path),
-        ...toolchainFor(deps, access.toolchainPaths, mcpServers),
-        ...(writableFolders.length > 0 ? { writableFolders } : {}),
+        ...toolchainFor(deps, access.toolchainPaths, mcpServers), ...writableFoldersOption(writableFolders),
         ...(container ? { container: { ...container, mcpContext: contextFile(lease.configuration.args) } } : {}),
         mcp: container?.remote ? workerMcpCommand(lease.configuration) : container ? { ...lease.configuration, command: resolveContainerCommand(lease.configuration.command, "the Conveyor MCP command", []) } : lease.configuration,
         interruptGraceMs: deps.config.settings.interruptGraceMs,

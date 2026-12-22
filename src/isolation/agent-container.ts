@@ -302,9 +302,7 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
   add(home, home, false);
   add(scratch, scratch, false);
   // The folders a server may write in a read-only working folder: each exists in it already (the engine cannot make a mount point in a read-only mount).
-  for (const { source, target } of writableFolderMounts({ workspace: folder, scratch, folders: filesystem.writableFolders ?? [], sources: filesystem.writableFolderSources })) {
-    add(source, path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, target)), false);
-  }
+  writableFolderMounts({ workspace: folder, scratch, folders: filesystem.writableFolders, sources: filesystem.writableFolderSources }).forEach(({ source, target }) => add(source, path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, target)), false));
   const roots = [...writable].filter((root) => !inside(root, folder) && !inside(root, home) && !inside(root, scratch));
   for (const root of roots) {
     if (!statSync(root).isDirectory()) continue;
