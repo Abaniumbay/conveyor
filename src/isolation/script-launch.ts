@@ -219,11 +219,14 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
         // A removal that fails throws before the holder and the run folders are touched, so the leftover stays visible.
         if (pod) await removePod(executable, pod, env, graceMs);
         // Stopping the engine client does not always stop its container: remove it by name and confirm it.
-        await removeContainer(runtime.engine, executable, name, env, graceMs);
         try {
-          await runNetwork.close();
+          await removeContainer(runtime.engine, executable, name, env, graceMs);
         } finally {
-          await release();
+          try {
+            await runNetwork.close();
+          } finally {
+            await release();
+          }
         }
       },
     };
