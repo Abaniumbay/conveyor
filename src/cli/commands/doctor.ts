@@ -82,8 +82,8 @@ async function ownWorkerCheck(workers: readonly ListedWorkerMachine[]): Promise<
 }
 
 /** The own-worker check, only on a coordinator with a workers endpoint and a way to list its workers. */
-async function ownWorkerChecks(config: { workers?: unknown }, runtime: DoctorRuntime): Promise<DoctorCheck[]> {
-  if (!config.workers || !runtime.workers) return [];
+async function ownWorkerChecks(config: { workers?: unknown } | null, runtime: DoctorRuntime): Promise<DoctorCheck[]> {
+  if (!config?.workers || !runtime.workers) return [];
   return [await ownWorkerCheck(await runtime.workers().catch(() => []))];
 }
 
