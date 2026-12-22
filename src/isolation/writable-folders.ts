@@ -32,6 +32,19 @@ function gitDirectories(workspace: string): string[] {
 
 const within = (candidate: string, directory: string) => candidate === directory || candidate.startsWith(`${directory}/`);
 
+/** Why a symbolic link on the way to a writable folder is refused, by where it points. */
+function linkReason(root: string, link: string): string {
+  let real: string;
+  try {
+    real = realpathSync(link);
+  } catch {
+    return `follows a dangling symbolic link at ${path.relative(root, link)}`;
+  }
+  if (gitDirectories(root).some((directory) => within(real, directory))) return `follows a symbolic link into Git metadata (${real})`;
+  if (!within(real, root)) return `follows a symbolic link to ${real}, outside the worktree`;
+  return `follows a symbolic link at ${path.relative(root, link)}: name the folder itself`;
+}
+
 /**
  * Checks that the entry is an ordinary folder path inside the worktree: not Git metadata, and with no
  * symbolic link on its way (an existing one is refused, wherever it points). Throws a message naming `label`
@@ -53,17 +66,7 @@ export function checkWritableFolder(workspace: string, entry: string, label: str
       if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
       throw error;
     }
-    if (stat.isSymbolicLink()) {
-      let real: string;
-      try {
-        real = realpathSync(next);
-      } catch {
-        throw refuse(`follows a dangling symbolic link at ${path.relative(root, next)}`);
-      }
-      if (gitDirectories(root).some((directory) => within(real, directory))) throw refuse(`follows a symbolic link into Git metadata (${real})`);
-      if (!within(real, root)) throw refuse(`follows a symbolic link to ${real}, outside the worktree`);
-      throw refuse(`follows a symbolic link at ${path.relative(root, next)}: name the folder itself`);
-    }
+    if (stat.isSymbolicLink()) throw refuse(linkReason(root, next));
     if (!stat.isDirectory()) throw refuse(`is not a directory (${path.relative(root, next)} is a file)`);
     current = next;
   }
