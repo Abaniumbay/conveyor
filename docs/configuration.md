@@ -1211,7 +1211,7 @@ agents:
 
 | Harness | Harness keys in `settings` |
 | --- | --- |
-| Codex | Extra Codex settings, passed as `-c key=value` (dotted Codex config keys), such as `model_auto_compact_token_limit` to compact a long session's context before it grows expensive. Keys Conveyor derives from the agent's other fields are refused: `sandbox_mode`, `sandbox_workspace_write.*`, `mcp_servers.*`, `model_reasoning_effort`, `web_search`, `approvals_reviewer`. |
+| Codex | Extra Codex settings, passed as `-c key=value` (dotted Codex config keys), such as `model_auto_compact_token_limit` to compact a long session's context before it grows expensive. Keys Conveyor derives from the agent's other fields are refused: `sandbox_mode`, `sandbox_workspace_write.*`, `mcp_servers.*`, `model_reasoning_effort`, `web_search`, `approval_policy`, `approvals_reviewer`. With `automaticApprovals: true` Conveyor sets the approval policy to never ask on every launch, fresh or resumed. |
 | Claude Code | None. |
 | pi | None. |
 

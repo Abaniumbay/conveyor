@@ -1,3 +1,4 @@
+import { approvalArguments } from "./config";
 import { writableFoldersOption } from "../../isolation/writable-folders";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -97,6 +98,11 @@ export type CodexErrorKind =
   | "invalid-result"
   | "timeout"
   | "interrupted";
+
+/** Codex's own failed attempt to refresh a login it only holds a placeholder for. */
+function withoutRefreshNoise(stderr: string): string {
+  return stderr.split("\n").filter((line) => !/Failed to refresh token\b/.test(line)).join("\n");
+}
 
 export class CodexRunnerError extends Error {
   override readonly name = "CodexRunnerError";
@@ -286,7 +292,7 @@ const CODEX_SANDBOX_MODE = "danger-full-access";
 // takes the working directory from the spawn cwd and the sandbox and approvals from -c overrides.
 function resumeArguments(input: CodexRunInput, sessionId: string, outputFile: string, schemaFile: string, extra: string[]): string[] {
   const args = ["exec", "resume", "--json", "--output-schema", schemaFile, "-o", outputFile];
-  args.push("-c", `sandbox_mode=${tomlString(CODEX_SANDBOX_MODE)}`);
+  args.push("-c", `sandbox_mode=${tomlString(CODEX_SANDBOX_MODE)}`, ...approvalArguments(input.automaticApprovals));
   if (input.model) args.push("--model", input.model);
   if (input.effort) args.push("-c", `model_reasoning_effort=${tomlString(input.effort)}`);
   // Access settings follow user configuration so a config entry cannot reopen host /tmp.
@@ -300,7 +306,7 @@ function buildArguments(input: CodexRunInput, outputFile: string, schemaFile: st
   if (!input.persistSession) args.push("--ephemeral");
   // The workspace is often not a Git checkout (stop summaries run in an empty scratch folder).
   args.push("--skip-git-repo-check", "-C", input.workspace, "--output-schema", schemaFile, "-o", outputFile);
-  args.push("--sandbox", CODEX_SANDBOX_MODE);
+  args.push("--sandbox", CODEX_SANDBOX_MODE, ...approvalArguments(input.automaticApprovals));
   if (input.model) args.push("--model", input.model);
   if (input.effort) {
     args.push("-c", `model_reasoning_effort=${tomlString(input.effort)}`);
@@ -333,6 +339,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
   let prepared: PreparedExecution | null = null;
   let child: ExecutionProcess;
   let promoteAuth = true;
+  let routed = false;
   const scratch = await acquireScratch(input.temporaryDirectory);
   try {
     // A container's network is the run network's holder: without a policy it only has empty allowlists, and the relay still hosts the login.
@@ -341,6 +348,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
     // Server environment values reach the container through the private home's configuration, never the engine's arguments.
     if (input.container) await writeServerEnvironment(environment.CODEX_HOME!, input.mcpServers);
     promoteAuth = promote;
+    routed = Boolean(route?.routed);
     environment.TMPDIR = scratch.path;
     const resolvedEnvironment = resolvePathEnvironment(environment);
     // Tools keep their state under HOME, so a run that may write must be able to write its own.
@@ -418,7 +426,9 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
     stderrPromise,
   ]);
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
-  const failureDetail = [stderr.trim(), ...messages].filter(Boolean).join("\n");
+  // A routed run holds only the relay's placeholder token, which Codex tries to refresh itself and is refused: noise.
+  const shownStderr = routed ? withoutRefreshNoise(stderr) : stderr;
+  const failureDetail = [shownStderr.trim(), ...messages].filter(Boolean).join("\n");
 
   // A container that could not start is an infrastructure error, not a harness that ran and failed.
   assertContainerStarted(prepared.container, { exitCode, timedOut, interrupted, output: raw.trim(), stderr }, (error) => withCleanupError(error, cleanupError));

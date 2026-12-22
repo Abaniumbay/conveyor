@@ -1,3 +1,4 @@
+import { approvalArguments } from "./config";
 import { existsSync } from "node:fs";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
@@ -42,7 +43,7 @@ function argumentsFor(input: CodexSteeringInput, extra: string[] = []): string[]
     input.workspace,
   ];
   // Conveyor's wrapper is the only sandbox; its mounts enforce the access mode.
-  args.push("--sandbox", "danger-full-access");
+  args.push("--sandbox", "danger-full-access", ...approvalArguments(input.automaticApprovals));
   if (input.model) args.push("--model", input.model);
   if (input.effort) {
     args.push("-c", `model_reasoning_effort=${JSON.stringify(input.effort)}`);

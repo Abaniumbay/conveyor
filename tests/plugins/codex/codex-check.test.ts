@@ -147,6 +147,8 @@ describeSandbox("runCodexCheck", () => {
     };
     expect(invocation.prompt).toBe("Evaluate the current issue and workspace.");
     expect(invocation.args).toContain("--json");
+    expect(invocation.args.filter((arg) => arg === 'approval_policy="never"')).toHaveLength(1);
+    expect(invocation.args.filter((arg) => arg.startsWith("approvals_reviewer="))).toEqual(['approvals_reviewer="auto_review"']);
     expect(invocation.args).toContain("--output-schema");
     expect(invocation.args).not.toContain("--approve-for-me");
     expect(invocation.args).not.toContain("--full-auto");
@@ -180,6 +182,23 @@ describeSandbox("runCodexCheck", () => {
     expect(captured.args).toContain("sandbox_workspace_write.exclude_slash_tmp=true");
     const roots = JSON.parse(captured.args.find((arg) => arg.startsWith("sandbox_workspace_write.writable_roots="))!.split("=")[1]!) as string[];
     expect(roots).toContain(scratch);
+  });
+
+  test("without automaticApprovals a check gets no never-ask policy", async () => {
+    const files = await fixture(`
+      const args = process.argv.slice(2);
+      await Bun.write(process.env.CAPTURE!, JSON.stringify({ args }));
+      await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({
+        version: 1, decision: "pass", status: "done", reason: null, evidence: [], requiredFixes: [], criteria: []
+      }));
+    `);
+    await runCodexCheck({
+      command: files.executable, workspace: files.workspace, artifactsDirectory: files.artifacts,
+      prompt: "Review", sandbox: "read-only", automaticApprovals: false,
+      mcp: { command: "bun", args: [] }, env: { ...defaultRunVariables(), CAPTURE: files.capture },
+    });
+    const { args } = JSON.parse(await readFile(files.capture, "utf8")) as { args: string[] };
+    expect(args).not.toContain('approval_policy="never"');
   });
 
   test("classifies usage-limit failures", async () => {

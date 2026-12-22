@@ -7,6 +7,7 @@ import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { runCodex, type CodexRunInput } from "../../../src/plugins/codex/codex";
 import { chatgptRecord, fixtureJwt, HOUR, secondsFromNow, writeLogin } from "../../support/codex-login";
 import { bwrapUnavailableReason } from "../../support/bwrap";
+import { deliveryWorld } from "../../support/delivery-world";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream, type TokenAnswer } from "../../support/relay-upstream";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 
@@ -114,6 +115,11 @@ if (scenario.scan) {
   }
 }
 await Bun.write(process.env.CAPTURE, JSON.stringify(out));
+if (scenario.failWith) {
+  console.error(scenario.failWith.stderr);
+  console.log(JSON.stringify({ type: "error", message: scenario.failWith.message }));
+  process.exit(1);
+}
 await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({ version: 1, outcome: "success", status: "done", summary: "ok", reason: null, metrics: {}, artifacts: [] }));
 `;
 
@@ -126,6 +132,7 @@ interface Scenario {
   tokenFrom?: "env";
   overwriteAuth?: boolean;
   connect?: string;
+  failWith?: { stderr: string; message: string };
 }
 
 async function fixture(options: { login?: unknown; token?: (body: string) => TokenAnswer }) {
@@ -146,7 +153,7 @@ async function fixture(options: { login?: unknown; token?: (body: string) => Tok
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-async function run(f: Fixture, scenario: Scenario, extra: { env?: Record<string, string>; egress?: boolean; artifacts?: string } = {}) {
+async function run(f: Fixture, scenario: Scenario, extra: { env?: Record<string, string>; egress?: boolean; artifacts?: string; automaticApprovals?: boolean } = {}) {
   const artifacts = extra.artifacts ?? path.join(f.directory, "artifacts", "run-1");
   const capture = path.join(artifacts, "capture.json");
   const base = `https://localhost:${f.upstream.port}`;
@@ -156,7 +163,7 @@ async function run(f: Fixture, scenario: Scenario, extra: { env?: Record<string,
     artifactsDirectory: artifacts,
     prompt: "go",
     sandbox: "workspace-write",
-    automaticApprovals: false,
+    automaticApprovals: extra.automaticApprovals ?? false,
     mcp: { command: "bun", args: ["x"] },
     env: {
       ...defaultRunVariables(),
@@ -199,6 +206,45 @@ function upstreamApiRequests(f: Fixture) {
 }
 
 describeSandbox("runCodex through the credential relay", () => {
+  test("a relayed run never asks for approval and its failure reason leaves out Codex's refresh 401", async () => {
+    const f = await fixture({ login: chatgptRecord("REAL-ACCESS-1") });
+    const mcpWarning = 'WARN codex_mcp_startup: MCP server unavailable server_name="codex_apps" reason="HTTP response error"';
+    const failWith = {
+      stderr: `2026-12-21T07:31:32.590476Z ERROR codex_login::auth::manager: Failed to refresh token status=401 Unauthorized\n${mcpWarning}\nWARNING: This thread is configured to ask a human for approval.`,
+      message: "You've hit your usage limit. Try again at Dec 22nd, 2026 9:30 PM.",
+    };
+    const artifacts = path.join(f.directory, "artifacts", "run-1");
+    const error = await run(f, { failWith }, { automaticApprovals: true, artifacts }).catch((caught) => caught);
+    expect(error).toMatchObject({ kind: "usage-limit" });
+    expect(error.message).not.toContain("Failed to refresh token");
+    expect(error.message).toContain(mcpWarning);
+    expect(error.message).toContain("You've hit your usage limit");
+    const args = (JSON.parse(await readFile(path.join(artifacts, "capture.json"), "utf8")) as { args: string[] }).args;
+    expect(args).toContain('approval_policy="never"');
+    expect(args.filter((arg) => arg.startsWith("approvals_reviewer="))).toEqual(['approvals_reviewer="auto_review"']);
+  });
+
+  test("the item's warning for a relayed usage-limit failure has no refresh 401 and still retries", async () => {
+    const f = await fixture({ login: chatgptRecord("REAL-ACCESS-1") });
+    const failWith = {
+      stderr: "2026-12-21T07:31:32.590476Z ERROR codex_login::auth::manager: Failed to refresh token status=401 Unauthorized\nWARNING: This thread is configured to ask a human for approval.",
+      message: "You've hit your usage limit. Try again at Dec 22nd, 2026 9:30 PM.",
+    };
+    const error = await run(f, { failWith }, { automaticApprovals: true }).catch((caught) => caught);
+    expect(error).toMatchObject({ kind: "usage-limit" });
+    const world = await deliveryWorld({ agentFailure: error, settings: { retries: { infrastructureAttempts: 0, usageLimitAttempts: "unlimited", minBackoff: "1s", maxBackoff: "4s" } } });
+    try {
+      await world.step();
+      const warning = world.store.getIssue("issue")!.warning ?? "";
+      expect(warning).toContain("will retry");
+      expect(warning).toContain("usage limit");
+      const everything = JSON.stringify([warning, world.store.listConversationMessages("issue")]);
+      expect(everything).not.toContain("Failed to refresh token");
+    } finally {
+      await world.close();
+    }
+  });
+
   test("a ChatGPT login is relayed: the run holds a placeholder and the upstream sees the real token (AC-1.1, 2.1, 3.1, 3.2, 1.3, 6.1)", async () => {
     const record = chatgptRecord("REAL-ACCESS-1");
     const tokens = record.tokens as Record<string, string>;
