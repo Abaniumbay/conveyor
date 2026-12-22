@@ -18,7 +18,7 @@ export function cleanFixtures() {
   });
 }
 
-export const WORKERS = { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: { pi: { repositories: ["repo"], publicRepositories: false, labels: [], slots: 2 } } };
+export const WORKERS = { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: { pi: { publicRepositories: false, slots: 2 } } };
 export const id = (number: number) => `github:owner/my-app#${number}`;
 
 export async function fixture(options: { workers?: boolean } = {}) {

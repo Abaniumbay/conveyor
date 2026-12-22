@@ -147,18 +147,12 @@ export interface SandboxSetupError {
   reason: string;
 }
 
-/** Why a step placed `remote` could never start: no configured worker accepts it. */
-function noMachineFor(config: ConveyorConfig, repository: string, labels: readonly string[]): string[] {
-  const fits = Object.values(config.workers?.machines ?? {}).some((machine) => machine.repositories.includes(repository) && labels.every((label) => machine.labels.includes(label)));
-  return fits ? [] : [`it would wait for ever: no worker under workers.machines accepts the repository ${repository}${labels.length > 0 ? ` and has the label${labels.length > 1 ? "s" : ""} ${labels.join(", ")}` : ""}`];
-}
-
 /** The agent steps placed `remote` that no worker could ever run, with the reason. */
 function agentPlacementErrors(config: ConveyorConfig): SandboxSetupError[] {
   const harnesses = new Map(PLUGINS.flatMap((plugin) => (plugin.role === "harness" ? [[plugin.type, plugin.profile] as const] : [])));
   return effectiveActions(config, "agent.run").flatMap(({ repository, stage, action }) => {
     const at = { repositoryId: repository, stageId: stage };
-    const { where, labels } = resolvePlacement(config, at, undefined);
+    const { where } = resolvePlacement(config, at, undefined);
     if (where !== "remote") return [];
     const { agent, agents } = action.with as { agent?: string; agents?: string[] };
     const reasons = (agents ?? (agent === undefined ? [] : [agent])).flatMap((agentId) => {
@@ -166,7 +160,7 @@ function agentPlacementErrors(config: ConveyorConfig): SandboxSetupError[] {
       const obstacles = profile ? remoteAgentObstacles(config, { ...at, agentId }, profile, resolveMcpServers(config, { ...at, agentId })) : [];
       return obstacles.length > 0 ? [`the agent ${agentId} cannot run on a worker: ${obstacles.join("; ")}`] : [];
     });
-    return (reasons.length > 0 ? reasons : noMachineFor(config, repository, labels)).map((reason) => ({ repository, stage, step: action.id, reason }));
+    return reasons.map((reason) => ({ repository, stage, step: action.id, reason }));
   });
 }
 
@@ -225,9 +219,6 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
       const remote = placedRemotely(entry);
       const obstacles = remote ? remoteObstacles(config, { repositoryId: repository, stageId: stage }, action.with as PlacedStep) : [];
       if (obstacles.length > 0) return [{ repository, stage, step: action.id, reason: `it cannot run on a worker: ${obstacles.join("; ")}` }];
-      const { labels } = placementOf(entry);
-      const [nowhere] = remote ? noMachineFor(config, repository, labels) : [];
-      if (nowhere) return [{ repository, stage, step: action.id, reason: nowhere }];
       if (!remote && !config.settings.containerRuntime && resolveStepImage(config, { repositoryId: repository, stageId: stage }, action.with as Parameters<typeof resolveStepImage>[2])) {
         return [{ repository, stage, step: action.id, reason: "settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings" }];
       }

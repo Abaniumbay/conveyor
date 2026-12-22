@@ -2166,7 +2166,7 @@ describe("a worker's load at 360 px", () => {
     at: new Date(Date.parse("2026-12-22T12:00:00Z") - index * 3_600_000).toISOString(), cpuLoad: 0.3 + (index % 5) / 10,
     memoryUsedBytes: (7 + (index % 3) / 10) * GIB, memoryTotalBytes: 8 * GIB, diskFreeBytes: 1023.9 * GIB, diskTotalBytes: 2000 * GIB,
   });
-  const worker = { id: "w-1", name: NAME, presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 0, jobs: [], load: reported(0) };
+  const worker = { id: "w-1", name: NAME, presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, drained: false, leases: 0, jobs: [], load: reported(0) };
   const workerPage: WorkerPageViewModel = {
     worker, steps: [], nextBefore: null, timeline: [], now: "2026-12-22T12:00:00Z",
     history: { day: Array.from({ length: 24 }, (_, index) => reported(23 - index)), week: Array.from({ length: 7 }, (_, index) => reported((6 - index) * 24)) },

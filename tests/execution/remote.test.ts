@@ -262,13 +262,11 @@ describe("refusing", () => {
   });
 
   test("a step that prefers a worker runs there when one is free and here when none is", async () => {
-    const w = await world({ connection: { machines: { pi: { repositories: ["repo"], publicRepositories: false, labels: ["fast"] } } } });
+    const w = await world({ connection: { machines: { pi: { publicRepositories: false } } } });
     expect(resultOf(await w.run(OK, { placement: "prefer-remote" })).passed).toBe(true);
     expect(w.onWorkers()).toHaveLength(1);
-    expect(resultOf(await w.run(OK, { placement: { where: "prefer-remote", labels: ["big"] } })).passed).toBe(true);
-    expect(w.onWorkers()).toHaveLength(1);
-    expect(await w.run(OK, { placement: { where: "remote", labels: ["big"] } })).toMatchObject({ status: "pending", message: "Waiting for a worker: no worker with the label big" });
-    expect((await w.runs()).length).toBe(2);
+    expect(resultOf(await w.run(OK, { placement: { where: "prefer-remote" } })).passed).toBe(true);
+    expect(w.onWorkers()).toHaveLength(2);
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
@@ -280,11 +278,36 @@ describe("refusing", () => {
     expect(w.onWorkers()).toEqual([]);
   });
 
-  test("a repository the worker does not accept never reaches it", async () => {
-    const w = await world({ connection: { machines: { pi: { repositories: ["other"], publicRepositories: false, labels: [] } } } });
-    expect(await w.run(OK)).toMatchObject({ status: "pending", message: "Waiting for a worker: no connected worker accepts the repository repo" });
-    expect(await w.cached()).toEqual([]);
-    expect(w.onWorkers()).toEqual([]);
+  test("AC-5.4 a private repository's run goes to a connected worker the configuration does not name", async () => {
+    const w = await world({ connection: { machines: {} } });
+    for (const placement of ["remote", "prefer-remote"] as const) {
+      expect(resultOf(await w.run(OK, { placement })).passed).toBe(true);
+    }
+    expect(w.onWorkers()).toHaveLength(2);
+    expect(await w.cached()).toHaveLength(1);
+  });
+
+  test("AC-5.5 a worker without an entry keeps the caches of the configured repositories when it connects again", async () => {
+    const w = await world({ connection: { machines: {} } });
+    expect(resultOf(await w.run(OK)).passed).toBe(true);
+    const cached = await w.cached();
+    expect(cached).toHaveLength(1);
+    w.cut();
+    await until(() => w.presence(w.identity.workerId) === "lost");
+    w.restore();
+    await until(() => w.presence(w.identity.workerId) === "connected");
+    await Bun.sleep(100);
+    expect(await w.cached()).toEqual(cached);
+  });
+
+  test("AC-6.3 a public repository waits for a worker with publicRepositories and reaches no other", async () => {
+    const ordinary = await world({ connection: { machines: { pi: { publicRepositories: false } }, visibility: () => "public" } });
+    expect(await ordinary.run(OK)).toMatchObject({ status: "pending", message: expect.stringContaining("Waiting for a worker: no worker for the public repository repo") });
+    expect(ordinary.onWorkers()).toEqual([]);
+    expect(await ordinary.cached()).toEqual([]);
+    const allowed = await world({ connection: { machines: { pi: { publicRepositories: true } }, visibility: () => "public" } });
+    expect(resultOf(await allowed.run(OK)).passed).toBe(true);
+    expect(allowed.onWorkers()).toHaveLength(1);
   });
 
   test("the step's container gets the memory and CPUs it asks for, here and on a worker, and a worker that has less is not chosen", async () => {

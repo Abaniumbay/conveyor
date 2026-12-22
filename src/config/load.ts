@@ -71,6 +71,37 @@ export interface LoadConfigOptions {
    * that read paths load without them.
    */
   plugins?: readonly Plugin[];
+  /**
+   * Migration only: drop the keys that were removed (machine `labels` and `repositories`, placement `labels`) before
+   * validating. Without it a removed key is an error.
+   */
+  dropRemovedKeys?: boolean;
+}
+
+/** Deletes the keys that were removed from a merged configuration and returns the path of each. */
+export function dropRemovedKeys(merged: unknown): string[] {
+  const dropped: string[] = [];
+  const visit = (value: unknown, at: readonly string[]): void => {
+    if (Array.isArray(value)) return value.forEach((entry, index) => visit(entry, [...at, String(index)]));
+    if (!isObject(value)) return;
+    const drop = (key: string) => {
+      if (!(key in value)) return;
+      delete value[key];
+      dropped.push([...at, key].join("."));
+    };
+    if (at.length === 3 && at[0] === "workers" && at[1] === "machines") {
+      drop("labels");
+      drop("repositories");
+    }
+    if (at[at.length - 1] === "placement") drop("labels");
+    for (const [key, entry] of Object.entries(value)) visit(entry, [...at, key]);
+  };
+  visit(merged, []);
+  return dropped;
+}
+
+function dropWhenMigrating(merged: unknown, options: LoadConfigOptions): void {
+  if (options.dropRemovedKeys) dropRemovedKeys(merged);
 }
 
 const PLUGIN_SECTIONS = [["items", "sources"], ["code", "codeHosts"], ["ci", "ci"], ["harness", "runners"]] as const;
@@ -1034,6 +1065,7 @@ export async function loadConfig(
   options: LoadConfigOptions = {},
 ): Promise<ConveyorConfig> {
   const { merged, mode, root, warnings, secrets, locate, resolvedImport } = await readConfiguration(target, options);
+  dropWhenMigrating(merged, options);
   const parsed = configSchema.safeParse(merged);
   if (!parsed.success) {
     throw new ConfigError(formatErrors("configuration is invalid:", zodErrors(parsed.error.issues, merged), locate));

@@ -4,10 +4,8 @@ import type { WorkerFacts } from "./protocol";
 
 /** What the operator allows on one worker. */
 export interface MachineSettings {
-  repositories: readonly string[];
-  /** Also the accepted repositories that are public, or whose visibility is not known. */
+  /** Also the public repositories, and those whose visibility is not known. */
   publicRepositories: boolean;
-  labels: readonly string[];
   /** At most as many jobs at once as the worker itself offers. */
   slots?: number | undefined;
   /** What one job may ask for: bytes and CPUs. */
@@ -18,7 +16,6 @@ export interface MachineSettings {
 /** What a job asks of the machine it runs on. */
 export interface WorkerNeeds {
   repository: { id: string; visibility: "public" | "private" | "unknown" };
-  labels: readonly string[];
   architecture?: WorkerFacts["architecture"] | undefined;
   memory?: number | undefined;
   cpus?: number | undefined;
@@ -32,7 +29,7 @@ export interface WorkerNeeds {
 export interface Candidate {
   id: string;
   facts: WorkerFacts;
-  /** Absent: the configuration does not name this worker, so it accepts nothing. */
+  /** Absent: the configuration does not name this worker, so it has no operator limits and takes no public repository. */
   machine: MachineSettings | undefined;
   jobs: number;
   /** It finishes its jobs and takes no new ones. */
@@ -50,28 +47,24 @@ export const slotsOf = ({ facts, machine }: Pick<Candidate, "facts" | "machine">
 
 /** The workers that may run the job now, the best one first, or why there is none. */
 export function selectWorkers(candidates: readonly Candidate[], needs: WorkerNeeds): { workers: Candidate[] } | { reason: string } {
-  const { repository, labels, architecture, memory, cpus, harness, commands } = needs;
+  const { repository, architecture, memory, cpus, harness, commands } = needs;
   const lacked = commands?.names.filter((name) => candidates.some((candidate) => candidate.lacks(commands.image)?.has(name))) ?? [];
-  const absent = labels.filter((label) => !candidates.some(({ machine }) => machine?.labels.includes(label)));
-  const wanted = absent.length > 0 ? absent : labels;
   const rules: [reason: string, fits: (candidate: Candidate) => boolean][] = [
     ["no worker is connected", () => true],
-    [`no connected worker accepts the repository ${repository.id}`, ({ machine }) => machine?.repositories.includes(repository.id) ?? false],
     [
       repository.visibility === "public"
         ? `no worker for the public repository ${repository.id}: set publicRepositories on a worker that may run it`
         : `no worker for the repository ${repository.id}, whose visibility is not known yet: only a worker with publicRepositories may run it`,
-      ({ machine }) => repository.visibility === "private" || machine!.publicRepositories,
+      ({ machine }) => repository.visibility === "private" || (machine?.publicRepositories ?? false),
     ],
     ["no worker has Podman", ({ facts }) => facts.engine?.name === "podman"],
     [`no worker for ${architecture ? PLATFORM[architecture] : "this platform"}`, ({ facts }) => !architecture || facts.architecture === architecture],
-    [`no worker with the label${wanted.length > 1 ? "s" : ""} ${wanted.join(", ")}`, ({ machine }) => labels.every((label) => machine!.labels.includes(label))],
     [
       `no worker gives a job ${mebibytes(memory ?? 0)} of memory`,
       // A worker that does not say how much it has cannot promise any.
-      ({ facts, machine }) => memory === undefined || (facts.memory !== undefined && memory <= Math.min(facts.memory, machine!.memory ?? Infinity)),
+      ({ facts, machine }) => memory === undefined || (facts.memory !== undefined && memory <= Math.min(facts.memory, machine?.memory ?? Infinity)),
     ],
-    [`no worker gives a job ${cpus} CPUs`, ({ facts, machine }) => cpus === undefined || (facts.cpus !== undefined && cpus <= Math.min(facts.cpus, machine!.cpus ?? Infinity))],
+    [`no worker gives a job ${cpus} CPUs`, ({ facts, machine }) => cpus === undefined || (facts.cpus !== undefined && cpus <= Math.min(facts.cpus, machine?.cpus ?? Infinity))],
     [`no worker has the harness ${harness}`, ({ facts }) => harness === undefined || facts.harnesses[harness] !== undefined],
     [
       `no worker has the command${lacked.length > 1 ? "s" : ""} ${lacked.join(", ")}, and neither has the image ${commands?.image}`,

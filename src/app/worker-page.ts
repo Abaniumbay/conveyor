@@ -17,7 +17,7 @@ export function workerView(
   const machine = machines && Object.hasOwn(machines, name) ? machines[name] : undefined;
   const leases = store.workers().activeLeases(id);
   return {
-    id, name, presence, since: presenceAt, architecture: facts?.architecture ?? null, slots: facts && slotsOf({ facts, machine }), accepts: (machine?.repositories.length ?? 0) > 0, drained: drainedAt !== null,
+    id, name, presence, since: presenceAt, architecture: facts?.architecture ?? null, slots: facts && slotsOf({ facts, machine }), drained: drainedAt !== null,
     leases: leases.length,
     problems: workerProblems(store, machines, worker),
     jobs: leases.flatMap(({ id: job, grantedAt, origin }) => (origin

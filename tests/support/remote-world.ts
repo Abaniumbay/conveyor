@@ -36,7 +36,7 @@ export interface RemoteWorldOptions {
   /** Without it, the harnesses the worker says it has. */
   harnesses?: Record<string, string>;
   agentEgress?: Record<string, unknown>;
-  connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines">>;
+  connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "visibility">>;
   noWorkspace?: boolean;
   noWorker?: boolean;
   /** Makes the worker's folder as deep as a long home would. */
@@ -88,7 +88,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
       leases: { hold: (lease, stop) => client.hold(lease, stop), open: (label, signal) => client.open(label, signal) }, harnesses: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))),
       launches: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.workerLaunch ? [[plugin.type, plugin.workerLaunch.bind(plugin)]] : []))),
     });
-    const started = connection.start(identity, { facts: { ...WORKER_FACTS, ...(options.harnesses ? { harnesses: options.harnesses } : {}), architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onStream: (stream) => void jobs.serve(options.onStream ? observed(stream, options.onStream) : stream) });
+    const started = connection.start(identity, { facts: { ...WORKER_FACTS, ...(options.harnesses ? { harnesses: options.harnesses } : {}), architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onConnected: ({ repositories: configured }) => void repositories.keepOnly(configured), onStream: (stream) => void jobs.serve(options.onStream ? observed(stream, options.onStream) : stream) });
     const client: WorkerClient = started.client;
     await started.connected();
     return started;

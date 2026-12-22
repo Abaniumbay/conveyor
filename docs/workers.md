@@ -42,15 +42,13 @@ You need a 64-bit Linux machine (x64 or arm64) with systemd, and an ordinary acc
 6. On the new machine, run `conveyor worker join wss://workers.example.com/worker` and enter the token. The machine creates its own key and keeps it in `<home>/worker.json`, readable only by its account.
 7. Run `conveyor worker doctor`. It names everything that is missing, each with its fix.
 8. Install the service and start it: `sudo ~/.local/bin/conveyor worker install --slots 2`. It runs as the account that called `sudo`; `--account` names another one. `--path` sets its `PATH`, if the agent CLIs are not in `~/.local/bin` or a system folder.
-9. On the coordinator, say what it may run, and restart Conveyor. Until then it gets no jobs.
+9. A worker that is connected and enrolled takes jobs of private repositories as it is; it needs no entry in the configuration. To limit it or to let it run public repositories, name it on the coordinator and restart Conveyor.
 
    ```yaml
    workers:
      machines:
        pi:                          # the name it joined with
-         repositories: [my-app]     # the repositories it accepts; none by default
-         publicRepositories: false  # true: also those of them that are public
-         labels: [fast]             # what a step can ask for
+         publicRepositories: false  # true: also public repositories and those whose visibility is not known
          slots: 2                   # jobs at once, at most what the worker offers
          memory: 4GiB               # what one job may use
          cpus: 2
@@ -58,7 +56,9 @@ You need a 64-bit Linux machine (x64 or arm64) with systemd, and an ordinary acc
 
 To try a worker without a service, run `conveyor worker --slots 2` in a terminal.
 
-A public repository's changes can come from anyone, so it needs `publicRepositories: true` beside its name. A repository whose visibility Conveyor does not know yet counts as public. Changes here apply to the next job; the worker itself keeps running.
+Every key is optional, and a worker needs no entry. A public repository's changes can come from anyone, so only a worker with `publicRepositories: true` gets its jobs. A repository whose visibility Conveyor does not know yet counts as public. Changes here apply to the next job; the worker itself keeps running.
+
+Machine `labels`, per-machine `repositories` and the `labels` of a placement were removed: a configuration that sets one fails to load and names its path. `conveyor config migrate` removes them.
 
 `conveyor worker list` and the dashboard's **System** panel show each worker as connected, draining or lost, how many of its slots are taken, and the steps it runs now.
 
@@ -81,7 +81,7 @@ Here the coordinator runs as `conveyor` and the worker as `worker1`; use your ow
 5. As `worker1` (`sudo -iu worker1`), join the listener directly with the `ws://127.0.0.1` form of `workers.listen`, and enter the token: `conveyor worker join ws://127.0.0.1:7789/worker`. A local `ws://` address is the only unencrypted one a worker accepts.
 6. Run `conveyor worker doctor` as `worker1`. On the coordinator's machine it also checks that `worker1` cannot read the coordinator's Conveyor home.
 7. Install the service from an account that may use `sudo` (not `worker1`, which has no such right), pointing at the worker's own release by its full path: `sudo /home/worker1/.local/bin/conveyor worker install --account worker1 --slots 2`.
-8. Allow it in `workers.machines` as in "Add a machine", and restart Conveyor. Then `conveyor doctor` on the coordinator reports `own worker` as ok.
+8. Name it in `workers.machines` if you want to limit it, as in "Add a machine", and restart Conveyor. Then `conveyor doctor` on the coordinator reports `own worker` as ok.
 
 ## Operate a worker
 
@@ -133,7 +133,7 @@ Set `settings.placement` at the root, a repository, a native stage or a `script.
 | `remote` | only on a worker; it waits until one is free |
 | `prefer-remote` | on a worker when one is free, otherwise at once on the coordinator |
 
-`{ where: remote, labels: [fast] }` also asks for a worker with all of these labels.
+`{ where: remote }` means the same as `remote`; its `labels` were removed.
 
 ```yaml
 settings:
@@ -193,11 +193,11 @@ A step also fails, before anything starts, when its item has no worktree or the 
 
 ## Which worker runs it
 
-A worker must accept the repository, have rootless Podman, the architecture of `settings.image.platform` (if set), every label, the memory and CPUs the step asks for, the agent's harness and MCP commands, and a free slot. Of those that fit, one that ran the repository before comes first, because it already has the code; then the one with the most free slots.
+A worker must have rootless Podman, the architecture of `settings.image.platform` (if set), the memory and CPUs the step asks for, the agent's harness and MCP commands, and a free slot. Of those that fit, one that ran the repository before comes first, because it already has the code; then the one with the most free slots.
 
 `settings.resources: { memory: 2GiB, cpus: 1.5 }` says what a containerized step or agent run needs. It is also the most its container gets, on the coordinator too. A step without it gets the `memory` and `cpus` of `workers.machines.<name>`, if set. A machine whose kernel cannot limit a container's memory reports none, so a step that asks for memory never goes there.
 
-**Waiting.** While no worker fits, a `remote` step waits without a time limit. The item shows what is missing, for example `Waiting for a worker: no worker with the label fast`, and gives up its other slots. It is looked at again when a worker connects or finishes a job, and every minute. Only an earlier attempt that may still run on a lost worker makes a `prefer-remote` step wait too.
+**Waiting.** While no worker fits, a `remote` step waits without a time limit. The item shows what is missing, for example `Waiting for a worker: no worker gives a job 4096 MiB of memory`, and gives up its other slots. It is looked at again when a worker connects or finishes a job, and every minute. Only an earlier attempt that may still run on a lost worker makes a `prefer-remote` step wait too.
 
 **Slots.** A step on a worker takes a slot of that worker and none of `settings.runners`. The `concurrency` of its repository and stage still counts. When the step ends, the item goes on at once, so the coordinator can briefly run more than `settings.runners`, by at most the number of steps that were on workers.
 
@@ -237,4 +237,4 @@ What a worker proves and what is stored:
 
 **What a compromised worker could do:** read and keep all of that, return false results and changes for its steps, and report false facts about itself. While an agent run lasts, it can also use the model through the coordinator and call the Conveyor tools of that run's grant, such as pushing the item's branch; both end with the run. The returned changes land only in the item's worktree and pass the same review as any other change. It cannot reach another part of the service, act as another worker, or push to a repository. Revoke it to end its access, and replace the secrets its steps used.
 
-A worker is given only steps of the repositories it accepts, and no code of any other.
+A worker is given only the steps it runs, and the code of the repository of each; a public repository, or one whose visibility is not known, goes only to a worker with `publicRepositories: true`.

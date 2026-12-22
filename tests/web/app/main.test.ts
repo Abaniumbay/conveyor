@@ -84,7 +84,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
   const passwordHash = hashPassword(password, { salt: "0123456789abcdef" });
   const account = { id: "operator", username: "operator", role, avatar: "🐼", sessionVersion: 1 };
   const workers = (): Pick<DashboardViewModel, "workers"> => ({ workers: [{
-    id: state.workerId, name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: state.workerDrained,
+    id: state.workerId, name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, drained: state.workerDrained,
     leases: state.workerJobRuns ? 1 : 0,
     jobs: state.workerJobRuns ? [{ id: "job-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", since: "2026-10-20T12:00:00Z" }] : [],
   }] });
@@ -483,7 +483,7 @@ describe("dashboard application", () => {
       await workerLink.click();
       await page.locator('[data-step="step-1"]').waitFor({ timeout: 10_000 });
       const late = {
-        worker: { id: "w-1", name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 1, jobs: [] },
+        worker: { id: "w-1", name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, drained: false, leases: 1, jobs: [] },
         steps: [{ id: "late-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", kind: "script", startedAt: "2026-10-20T09:00:00Z", finishedAt: null, durationMs: null, outcome: null }],
         nextBefore: null,
       };

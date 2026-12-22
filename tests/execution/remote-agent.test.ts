@@ -143,7 +143,7 @@ interface Streamed {
 }
 
 /** What the configuration allows on a worker. */
-const MACHINE = { repositories: ["repo"], publicRepositories: false, labels: [] };
+const MACHINE = { publicRepositories: false };
 
 const failure = async (promise: Promise<unknown>) => promise.then(() => { throw new Error("it did not fail"); }, (error: Error) => error);
 

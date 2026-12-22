@@ -91,20 +91,20 @@ describe("connecting", () => {
     await expect(Promise.all([given, client.idle(interrupted.signal)])).rejects.toThrow();
   });
 
-  test("at each connection a worker learns the coordinator's release and the repositories it may have", async () => {
-    const machines: Record<string, MachineSettings> = { pi: { repositories: ["repo", "other"], publicRepositories: false, labels: [] } };
-    const w = await world({ machines, version: "2.0.0" });
+  test("AC-5.5 at each connection a worker learns the coordinator's release and the configured repositories, with or without a machine entry", async () => {
+    const configured = ["repo", "other"];
+    const w = await world({ machines: {}, repositories: () => configured, version: "2.0.0" });
     const identity = await joinCoordinator(w.url, w.enroll());
     const told: unknown[] = [];
     w.start(identity, { onVersion: (version) => told.push(version), onConnected: ({ repositories }) => told.push(repositories) });
     await until(() => told.length === 2);
     expect(told).toEqual([["repo", "other"], "2.0.0"]);
-    delete machines.pi;
+    configured.splice(1);
     w.cut();
     await until(() => w.presence(identity.workerId) === "lost");
     w.restore();
     await until(() => told.length === 4);
-    expect(told.slice(2)).toEqual([[], "2.0.0"]);
+    expect(told.slice(2)).toEqual([["repo"], "2.0.0"]);
   });
 
   test("a worker's warnings and errors are in the coordinator's log, also those from before it connected, but no flood of them", async () => {
@@ -323,19 +323,16 @@ describe("choosing a worker", () => {
     expect(w.coordinator.take(jobRequest("b")).worker).toBe("pi");
   });
 
-  test("a change to what a worker accepts applies to the next job, and the worker stays connected", async () => {
+  test("a change to what the operator allows a worker applies to the next job, and the worker stays connected", async () => {
     const machines: Record<string, MachineSettings> = {};
     const w = await world({ machines });
     const identity = await joinCoordinator(w.url, w.enroll());
     let opened = 0;
     const worker = w.start(identity, { facts: { ...FACTS, slots: 3, memory: 4096, cpus: 4 }, onStream: () => { opened += 1; } });
     await worker.connected();
-    expect(() => w.coordinator.take(jobRequest("a"))).toThrow("no connected worker accepts the repository repo");
-    machines.pi = { repositories: ["repo"], publicRepositories: false, labels: [], slots: 2, memory: 1024, cpus: 2 };
-    expect(() => w.coordinator.take(jobRequest("a", { labels: ["fast"] }))).toThrow("no worker with the label fast");
-    machines.pi = { ...machines.pi, labels: ["fast"] };
+    machines.pi = { publicRepositories: false, slots: 2, memory: 1024, cpus: 2 };
     // Without a wish of its own a job may use what the operator gives each job.
-    expect(w.coordinator.take(jobRequest("a", { labels: ["fast"] })).limits).toEqual({ memory: 1024, cpus: 2 });
+    expect(w.coordinator.take(jobRequest("a")).limits).toEqual({ memory: 1024, cpus: 2 });
     expect(w.coordinator.take(jobRequest("b", { memory: 512, cpus: 1 })).limits).toEqual({ memory: 512, cpus: 1 });
     expect(() => w.coordinator.take(jobRequest("c"))).toThrow("every worker that fits is busy");
     expect(w.presence(identity.workerId)).toBe("connected");
@@ -343,14 +340,14 @@ describe("choosing a worker", () => {
   });
 
   test("a machine that cannot hold a container to a limit is not asked to", async () => {
-    const w = await world({ machines: { pi: { repositories: ["repo"], publicRepositories: false, labels: [], memory: 1024, cpus: 2 } } });
+    const w = await world({ machines: { pi: { publicRepositories: false, memory: 1024, cpus: 2 } } });
     const worker = w.start(await joinCoordinator(w.url, w.enroll()), { facts: FACTS });
     await worker.connected();
     expect(w.coordinator.take(jobRequest("a")).limits).toEqual({ memory: undefined, cpus: undefined });
   });
 
   test("a public repository goes only to a worker that accepts public ones", async () => {
-    const machines: Record<string, MachineSettings> = { pi: { repositories: ["repo"], publicRepositories: false, labels: [] } };
+    const machines: Record<string, MachineSettings> = { pi: { publicRepositories: false } };
     const w = await world({ machines, visibility: () => "public" });
     const worker = w.start(await joinCoordinator(w.url, w.enroll()));
     await worker.connected();

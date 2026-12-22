@@ -2882,12 +2882,12 @@ describe("ConveyorService dashboard", () => {
     const route = await web(new Request(`http://localhost/api/issues/${encodeURIComponent("github:owner/my-app#31")}/journey`, { headers: { cookie } }));
     expect(route.status).toBe(200);
     expect(Object.keys(await route.json() as object)).not.toContain("workerJobs");
-    Object.assign(config, { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: { pi: { repositories: ["repo"], publicRepositories: false, labels: [], slots: 2 } } } });
+    Object.assign(config, { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: { pi: { publicRepositories: false, slots: 2 } } } });
     const listed = dashboardViews(service).dashboard("csrf").workers!;
     expect(listed.find(({ name }) => name === "pi")).toMatchObject({
-      accepts: true, slots: 2, architecture: "arm64", jobs: [{ id: lease.id, repository: "repo", issueNumber: 31, stageId: "verify", stepId: "check", since: lease.grantedAt }],
+      slots: 2, architecture: "arm64", jobs: [{ id: lease.id, repository: "repo", issueNumber: 31, stageId: "verify", stepId: "check", since: lease.grantedAt }],
     });
-    expect(listed.find(({ name }) => name === "idle")).toMatchObject({ accepts: false, slots: null, jobs: [], drained: false });
+    expect(listed.find(({ name }) => name === "idle")).toMatchObject({ slots: null, jobs: [], drained: false });
     workers.setDrained(pi.id, true);
     expect(dashboardViews(service).dashboard("csrf").workers!.find(({ name }) => name === "pi")).toMatchObject({ presence: "connected", drained: true });
     store.close();
@@ -3415,7 +3415,7 @@ describe("the machine of each run and step in an item's activity", () => {
     });
 
     test("the System panel's line counts the workers that were not revoked and the slots of the connected ones, through slotsOf", async () => {
-      const w = await world({ workers: true, machines: { pi: { slots: 1, repositories: ["repo"], publicRepositories: false, labels: [] } } });
+      const w = await world({ workers: true, machines: { pi: { slots: 1, publicRepositories: false } } });
       const facts = (slots: number) => ({ protocol: 2, version: "1.0.0", architecture: "arm64" as const, slots, engine: null, harnesses: {} });
       const pi = w.join("pi");
       const arm = w.join("arm");

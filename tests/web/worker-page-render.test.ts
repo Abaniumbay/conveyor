@@ -33,7 +33,7 @@ const dashboard: DashboardViewModel = {
 
 /** A worker as the System panel shows it: `jobs` leases, each with an origin. */
 const poolWorker = (name: string, presence: "connected" | "draining" | "lost", slots: number | null, jobs: number) => ({
-  id: `w-${name}`, name, presence, since: "2026-12-20T10:00:00Z", architecture: slots === null ? null : "arm64", slots, accepts: true, drained: false, leases: jobs,
+  id: `w-${name}`, name, presence, since: "2026-12-20T10:00:00Z", architecture: slots === null ? null : "arm64", slots, drained: false, leases: jobs,
   jobs: Array.from({ length: jobs }, (_, index) => ({ id: `${name}-j${index}`, repository: "app", issueNumber: 7, stageId: "verify", stepId: "check", since: "2026-12-20T10:05:00Z" })),
 });
 

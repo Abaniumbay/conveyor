@@ -282,7 +282,7 @@ describe("a pi agent on a worker", () => {
     expect(await w.starts()).toBe(0);
   });
 
-  test("AC-6.4 the image, label and capacity checks still decide whether a placed run starts", async () => {
+  test("AC-6.4 the image, repository and capacity checks still decide whether a placed run starts", async () => {
     const login = { auth: { openai: { type: "api_key", key: "sk-real-openai" } } };
     /** Runs the step and shows that it started nothing: no lease, no container of the agent, no pi, no run on any machine. */
     const waits = async (w: Awaited<ReturnType<typeof world>>, message: string) => {
@@ -303,10 +303,8 @@ describe("a pi agent on a worker", () => {
     expect(await unimaged.starts()).toBe(0);
     expect(await unimaged.agentRuns()).toEqual([]);
     expect(unimaged.executions()).toEqual([]);
-    // A label the worker's machine does not have.
-    await waits(await world({ ...login, root: { placement: { where: "remote", labels: ["gpu"] } } }), "Waiting for a worker: no worker with the label gpu");
-    // A machine that does not accept the repository.
-    await waits(await world({ ...login, connection: { machines: { pi: { repositories: ["other"], publicRepositories: false, labels: [] } } } }), "Waiting for a worker: no connected worker accepts the repository repo");
+    // A machine that does not take public repositories.
+    await waits(await world({ ...login, connection: { machines: { pi: { publicRepositories: false } }, visibility: () => "public" } }), "Waiting for a worker: no worker for the public repository repo: set publicRepositories on a worker that may run it");
     // More CPUs or memory than the worker can enforce.
     await waits(await world({ ...login, root: { resources: { cpus: 5 } } }), "Waiting for a worker: no worker gives a job 5 CPUs");
     await waits(await world({ ...login, root: { resources: { memory: "9GiB" } } }), "Waiting for a worker: no worker gives a job 9216 MiB of memory");
@@ -565,7 +563,7 @@ async function contents(directory: string): Promise<Record<string, string>> {
   })));
 }
 
-const MACHINE = { repositories: ["repo"], publicRepositories: false, labels: [] };
+const MACHINE = { publicRepositories: false };
 const RECORD = "2026-11-13T10-00-00-000Z_s1.jsonl";
 const OTHER = "2026-11-13T10-00-00-000Z_other.jsonl";
 const ASKED = JSON.stringify({ version: 1, outcome: "failure", status: "needs-input", summary: "Asked", reason: "Which?" });

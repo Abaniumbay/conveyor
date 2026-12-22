@@ -3,35 +3,47 @@ import { describe, expect, test } from "bun:test";
 import { selectWorkers, type Candidate, type MachineSettings, type WorkerNeeds } from "../../src/worker/selection";
 
 const GIB = 1024 ** 3;
-const machine = (settings: Partial<MachineSettings> = {}): MachineSettings => ({ repositories: ["app"], publicRepositories: false, labels: [], ...settings });
+const machine = (settings: Partial<MachineSettings> = {}): MachineSettings => ({ publicRepositories: false, ...settings });
 const candidate = (id: string, settings: Partial<Omit<Candidate, "facts">> & { facts?: Partial<Candidate["facts"]> } = {}): Candidate => ({
   id, machine: machine(), jobs: 0, draining: false, knowsRepository: false, lacks: () => undefined, ...settings,
   facts: { protocol: 1, version: "1.0.0", architecture: "arm64", slots: 2, engine: { name: "podman", version: "5.0.0" }, harnesses: {}, memory: 4 * GIB, cpus: 4, ...settings.facts },
 });
-const needs = (settings: Partial<WorkerNeeds> = {}): WorkerNeeds => ({ repository: { id: "app", visibility: "private" }, labels: [], ...settings });
+const needs = (settings: Partial<WorkerNeeds> = {}): WorkerNeeds => ({ repository: { id: "app", visibility: "private" }, ...settings });
 const chosen = (candidates: Candidate[], job = needs()) => {
   const result = selectWorkers(candidates, job);
   return "reason" in result ? result.reason : result.workers.map(({ id }) => id);
 };
 
 describe("what a worker accepts", () => {
-  test("a worker the configuration does not name accepts nothing", () => {
-    expect(chosen([candidate("a", { machine: undefined })])).toBe("no connected worker accepts the repository app");
+  test("a private repository goes to a worker the configuration does not name, and to one it names", () => {
+    expect(chosen([candidate("a", { machine: undefined })])).toEqual(["a"]);
+    expect(chosen([candidate("a", { machine: undefined }), candidate("b", { machine: machine({ publicRepositories: false }) })]).toString()).toBe("a,b");
   });
-  test("a worker accepts only the repositories it lists", () => {
-    expect(chosen([candidate("a", { machine: machine({ repositories: [] }) })])).toBe("no connected worker accepts the repository app");
-    expect(chosen([candidate("a", { machine: machine({ repositories: ["other"] }) }), candidate("b")])).toEqual(["b"]);
+  test("a worker without an entry is limited by the worker's own facts, not by a missing machine", () => {
+    const facts = { memory: 4 * GIB, cpus: 4, slots: 2 };
+    const a = (jobs = 0) => candidate("a", { machine: undefined, jobs, facts });
+    expect(chosen([a()], needs({ memory: 4 * GIB }))).toEqual(["a"]);
+    expect(chosen([a()], needs({ memory: 4 * GIB + 1 }))).toBe("no worker gives a job 4096 MiB of memory");
+    expect(chosen([a()], needs({ cpus: 5 }))).toBe("no worker gives a job 5 CPUs");
+    expect(chosen([a(2)])).toBe("every worker that fits is busy");
   });
-  test("a public repository needs the explicit setting beside its name", () => {
+  test("a public repository needs publicRepositories, whether or not the worker has an entry", () => {
     const job = needs({ repository: { id: "app", visibility: "public" } });
-    expect(chosen([candidate("a")], job)).toContain("no worker for the public repository app");
-    expect(chosen([candidate("a", { machine: machine({ publicRepositories: true }) })], job)).toEqual(["a"]);
-    expect(chosen([candidate("a", { machine: machine({ publicRepositories: true, repositories: [] }) })], job)).toBe("no connected worker accepts the repository app");
+    const [none, off, on] = [candidate("none", { machine: undefined }), candidate("off"), candidate("on", { machine: machine({ publicRepositories: true }) })];
+    expect(chosen([none], job)).toContain("no worker for the public repository app");
+    expect(chosen([off], job)).toContain("no worker for the public repository app");
+    expect(chosen([none, off, on], job)).toEqual(["on"]);
   });
   test("a repository whose visibility is not known counts as public", () => {
     const job = needs({ repository: { id: "app", visibility: "unknown" } });
-    expect(chosen([candidate("a")], job)).toContain("visibility is not known yet");
-    expect(chosen([candidate("a", { machine: machine({ publicRepositories: true }) })], job)).toEqual(["a"]);
+    const [none, off, on] = [candidate("none", { machine: undefined }), candidate("off"), candidate("on", { machine: machine({ publicRepositories: true }) })];
+    expect(chosen([none], job)).toContain("visibility is not known yet");
+    expect(chosen([off], job)).toContain("visibility is not known yet");
+    expect(chosen([none, off, on], job)).toEqual(["on"]);
+  });
+  test("labels take no part: no reason mentions one", () => {
+    expect(chosen([candidate("a"), candidate("b")]).toString()).not.toContain("label");
+    expect(chosen([])).not.toContain("label");
   });
 });
 
@@ -55,12 +67,6 @@ describe("what a job needs", () => {
   test("the architecture of the image", () => {
     expect(chosen([candidate("a")], needs({ architecture: "x64" }))).toBe("no worker for linux/amd64");
     expect(chosen([candidate("a"), candidate("b", { facts: { architecture: "x64" } })], needs({ architecture: "x64" }))).toEqual(["b"]);
-  });
-  test("every label, and the reason names those no worker has", () => {
-    const workers = [candidate("a", { machine: machine({ labels: ["fast"] }) }), candidate("b", { machine: machine({ labels: ["fast", "gpu"] }) })];
-    expect(chosen(workers, needs({ labels: ["fast", "gpu"] }))).toEqual(["b"]);
-    expect(chosen(workers, needs({ labels: ["fast", "big"] }))).toBe("no worker with the label big");
-    expect(chosen([workers[0]!, candidate("c", { machine: machine({ labels: ["gpu"] }) })], needs({ labels: ["fast", "gpu"] }))).toBe("no worker with the labels fast, gpu");
   });
   test("the memory of the machine", () => {
     expect(chosen([candidate("a")], needs({ memory: 4 * GIB }))).toEqual(["a"]);

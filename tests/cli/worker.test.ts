@@ -50,7 +50,7 @@ async function world(options: { endpoint?: boolean; version?: string; machines?:
   const store = await ConveyorStore.open(path.join(home, "state/conveyor.sqlite"));
   const port = freePort();
   const url = `ws://127.0.0.1:${port}/worker`;
-  const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: {}, visibility: () => "private", version: options.version ?? BUILD.version });
+  const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: {}, repositories: () => ["repo"], visibility: () => "private", version: options.version ?? BUILD.version });
   workers?.listen({ hostname: "127.0.0.1", port });
   const commands = new CommandBus(store.events());
   // The worker routes read only the store and the command bus.

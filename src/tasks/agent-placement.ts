@@ -31,7 +31,7 @@ export function agentContainer(deps: Pick<TaskDeps, "config" | "repository" | "i
   const { config, repository, issueId, signal, execution } = deps;
   const at = { repositoryId: repository.id, stageId: place.stageId };
   const image = resolveStepImage(config, at, undefined);
-  const { where, labels } = resolvePlacement(config, at, undefined);
+  const { where } = resolvePlacement(config, at, undefined);
   const base = () => ({
     image: image!, graceMs: config.settings.interruptGraceMs ?? 10_000, signal,
     stateLocations: containerStateLocations({ ...config, root: config.root }), resources: resolveResources(config, at, undefined),
@@ -53,7 +53,7 @@ export function agentContainer(deps: Pick<TaskDeps, "config" | "repository" | "i
     ...base(), engine: "podman",
     remote: {
       job: remoteJobId(repository.id, issueId, place.stageId, place.stepId), repositoryId: repository.id, itemId: issueId, stageId: place.stageId, stepId: place.stepId,
-      labels, branch: place.branch, baseBranch: repository.baseBranch, harness: place.harness.type,
+      branch: place.branch, baseBranch: repository.baseBranch, harness: place.harness.type,
       emptyFolders: config.agents[place.agentId]?.workspaceAccess === "workspace-write" ? resolveRunAccess(config, { ...at, agentId: place.agentId }).writableRoots : [],
       programs: Object.fromEntries(Object.entries(servers).map(([name, { command }]) => [name, command])),
     },

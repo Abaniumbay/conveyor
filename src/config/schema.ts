@@ -13,7 +13,7 @@ import type { Route } from "../tasks/contract";
 
 import { accessSettingsShape, homePathSchema } from "./access-settings";
 import { imageSettingsSchema } from "./image-settings";
-import { placementSchema, workerLabelsSchema } from "./placement";
+import { placementSchema } from "./placement";
 import { cpusSchema, memorySchema, resourcesSchema } from "./resources";
 import { baseTestsSettingsSchema } from "./base-tests-settings";
 import { serviceListSchema, servicesSchema } from "./service-settings";
@@ -364,20 +364,25 @@ const webSchema = z
   .strict()
   .prefault({});
 
-/** What one worker accepts. Without an entry of its name it accepts nothing. */
+/** A key that was removed: any value is refused, with a message that names the key's path. */
+const removedKey = (message: string) =>
+  z.unknown().superRefine((_value, context) => context.addIssue({ code: "custom", message })).optional();
+
+/** What one worker is allowed; a worker needs no entry. */
 const machineSchema = z
   .object({
-    repositories: z.array(identifierSchema).default([]),
-    /** Also the listed repositories that are public: their changes can come from anyone. */
+    repositories: removedKey("per-machine repository lists were removed: delete it, every connected worker may take a job of a private repository (`conveyor config migrate` does)"),
+    /** Also the public repositories, and those whose visibility is not known: their changes can come from anyone. */
     publicRepositories: z.boolean().default(false),
-    labels: workerLabelsSchema.default([]),
+    labels: removedKey("machine labels were removed: delete it (`conveyor config migrate` does)"),
     /** Jobs at once, when fewer than the worker offers. */
     slots: z.number().int().min(1).max(64).optional(),
     /** What one job may ask for. */
     memory: memorySchema.optional(),
     cpus: cpusSchema.optional(),
   })
-  .strict();
+  .strict()
+  .transform(({ repositories: _repositories, labels: _labels, ...machine }) => machine);
 
 /** The endpoint other machines connect to as workers; without it there is none. */
 const workersSchema = z
@@ -397,7 +402,7 @@ const workersSchema = z
     heartbeat: durationSchema.prefault("15s"),
     /** How long a worker that cannot be reached keeps its jobs. */
     lease: durationSchema.prefault("5m"),
-    /** What each worker accepts, by the name it joined with. */
+    /** What each worker is allowed, by the name it joined with; a worker without an entry takes every private repository. */
     machines: z.record(z.string().min(1).max(100), machineSchema).default({}),
   })
   .strict()
@@ -954,11 +959,6 @@ const baseConfigSchema = z
   })
   .strict()
   .superRefine((config, context) => {
-    for (const [name, machine] of Object.entries(config.workers?.machines ?? {})) {
-      for (const [index, id] of machine.repositories.entries()) {
-        if (!Object.hasOwn(config.repositories, id)) context.addIssue({ code: "custom", path: ["workers", "machines", name, "repositories", index], message: `unknown repository "${id}"` });
-      }
-    }
     if (config.stages === undefined) return;
     if (Object.keys(config.pipelines).length > 0) {
       context.addIssue({

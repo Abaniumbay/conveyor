@@ -308,8 +308,6 @@ config repositories.<name>.settings.mcpServers.<name>.writableFolders
 config repositories.<name>.settings.packageCache
 config repositories.<name>.settings.packageCache.target
 config repositories.<name>.settings.placement
-config repositories.<name>.settings.placement.labels
-config repositories.<name>.settings.placement.where
 config repositories.<name>.settings.resources
 config repositories.<name>.settings.resources.cpus
 config repositories.<name>.settings.resources.memory
@@ -384,8 +382,6 @@ config settings.mcpServers.<name>.startupTimeoutSec
 config settings.mcpServers.<name>.toolchainPaths
 config settings.mcpServers.<name>.writableFolders
 config settings.placement
-config settings.placement.labels
-config settings.placement.where
 config settings.reconcileInterval
 config settings.resources
 config settings.resources.cpus
@@ -463,8 +459,6 @@ config stages[].settings.mcpServers.<name>.startupTimeoutSec
 config stages[].settings.mcpServers.<name>.toolchainPaths
 config stages[].settings.mcpServers.<name>.writableFolders
 config stages[].settings.placement
-config stages[].settings.placement.labels
-config stages[].settings.placement.where
 config stages[].settings.resources
 config stages[].settings.resources.cpus
 config stages[].settings.resources.memory
@@ -909,8 +903,6 @@ task-config script.run settings.image.platform
 task-config script.run settings.image.pull
 task-config script.run settings.image.reference
 task-config script.run settings.placement
-task-config script.run settings.placement.labels
-task-config script.run settings.placement.where
 task-config script.run settings.resources
 task-config script.run settings.resources.cpus
 task-config script.run settings.resources.memory

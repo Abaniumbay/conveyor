@@ -1572,7 +1572,7 @@ describe("config check native script steps", () => {
 });
 
 describe("config check for steps placed on a worker", () => {
-  const WORKERS = "workers: { url: wss://workers.example.com/worker, machines: { pi: { repositories: [app], labels: [fast] } } }\n";
+  const WORKERS = "workers: { url: wss://workers.example.com/worker, machines: { pi: { slots: 1 } } }\n";
   async function report(step: string, options: { workers?: string; interpreter?: string } = {}) {
     const root = await nativeHome([STAGE("verify", [`{ id: check, task: script.run, with: { script: check.sh, interpreter: [${options.interpreter ?? "sh"}], recovery: replay-safe${step} } }`])], { app: { folder: await temporary() } });
     await writeFile(path.join(root, "config/check.sh"), "");
@@ -1598,8 +1598,6 @@ describe("config check for steps placed on a worker", () => {
       [`, settings: { placement: remote, ${image}, toolchainPaths: [/opt/tool] }`, {}, "settings.toolchainPaths names paths of this host (/opt/tool)"],
       [`, settings: { placement: remote, ${image}, writableRoots: [/opt/data] }`, {}, "settings.writableRoots names paths of this host (/opt/data)"],
       [`, settings: { placement: remote, ${image} }`, { workers: "" }, "no worker can connect"],
-      [`, settings: { placement: remote, ${image} }`, { workers: "workers: { url: wss://workers.example.com/worker, machines: { pi: { labels: [fast] } } }\n" }, "it would wait for ever: no worker under workers.machines accepts the repository app"],
-      [`, settings: { placement: { where: remote, labels: [fast, big] }, ${image} }`, {}, "accepts the repository app and has the labels fast, big"],
     ] as const) {
       const { code, errors } = await report(step, options);
       expect(code).toBe(EXIT.config);
@@ -1607,8 +1605,21 @@ describe("config check for steps placed on a worker", () => {
     }
   });
 
+  test("AC-7.1 a worker needs no entry: a step placed remote passes without one, and a removed key makes the configuration invalid", async () => {
+    const step = `, settings: { placement: remote, ${image} }`;
+    expect(await report(step, { workers: "workers: { url: wss://workers.example.com/worker, machines: {} }\n" })).toEqual({ code: EXIT.ok, errors: [] });
+    expect(await report(step, { workers: "workers: { url: wss://workers.example.com/worker }\n" })).toEqual({ code: EXIT.ok, errors: [] });
+    const labels = await cli("config", "check", "--json", "--home", await nativeHome([STAGE("verify", [])], { app: { folder: await temporary() } }).then(async (root) => {
+      const file = path.join(root, "config/conveyor.yaml");
+      await writeFile(file, `workers: { url: wss://workers.example.com/worker, machines: { pi: { labels: [fast] } } }\n${await readFile(file, "utf8")}`);
+      return root;
+    }));
+    expect(labels.code).toBe(EXIT.config);
+    expect(`${labels.out}\n${labels.err}`).toContain("workers.machines.pi.labels");
+  });
+
   test("an agent step that no worker can run is an error with the agent and the reason", async () => {
-    const agentStep = async (settings: string, agents = "[kaveh]", machine = "{ repositories: [app], labels: [fast] }") => {
+    const agentStep = async (settings: string, agents = "[kaveh]", machine = "{ slots: 1 }") => {
       const stage = `{ id: implementation, concurrency: 1, settings: { ${settings} }, actions: [{ id: implement, task: agent.run, with: { agents: ${agents} } }], exit-gate: [{ id: ok, task: change.mergeable }] }`;
       const root = await nativeHome([stage], { app: { folder: await temporary() } });
       const file = path.join(root, "config/conveyor.yaml");
@@ -1624,14 +1635,14 @@ describe("config check for steps placed on a worker", () => {
     expect(await agentStep("placement: remote")).toEqual(error("the agent kaveh cannot run on a worker: it has no settings.image, and a worker runs everything in containers"));
     expect(await agentStep(`${remote}, toolchainPaths: [/opt/sdk]`)).toEqual(error("the agent kaveh cannot run on a worker: settings.toolchainPaths names paths of this host (/opt/sdk)"));
     expect(await agentStep(`${remote}, mcpServers: { docs: { command: docs, toolchainPaths: [/opt/docs] } }`)).toEqual(error("the agent kaveh cannot run on a worker: the toolchainPaths of the MCP server docs name paths of this host (/opt/docs)"));
-    expect(await agentStep(remote, "[kaveh]", "{ labels: [fast] }")).toEqual(error("it would wait for ever: no worker under workers.machines accepts the repository app"));
+    expect(await agentStep(remote, "[kaveh]", "{}")).toEqual({ code: EXIT.ok, errors: [] });
   });
 });
 
 describe("config check for the services of steps", () => {
   const DB = "{ image: { reference: example.com/db:1 }, readiness: { command: [ready], timeout: 30s }";
   const SERVICES = `services: { postgres: ${DB}, ports: [5432] }, postgres2: ${DB}, ports: [5433, 5432] }, redisless: ${DB}, ports: [6379] } }\n`;
-  const workers = (ids: string[]) => `workers: { url: wss://workers.example.com/worker, machines: { pi: { repositories: [${ids.join(", ")}], labels: [fast] } } }\n`;
+  const workers = () => `workers: { url: wss://workers.example.com/worker, machines: { pi: { slots: 1 } } }\n`;
   const IMAGE = "image: { reference: example.com/app:1 }";
 
   const step = (id: string, settings: string, extra = "", image = true) => `{ id: ${id}, task: script.run, with: { script: check.sh, interpreter: [sh], recovery: replay-safe${extra}, settings: { ${image ? IMAGE : "environment: {}"}${settings} } } }`;
@@ -1643,7 +1654,7 @@ describe("config check for the services of steps", () => {
     const root = await nativeHome(stages, Object.fromEntries(Object.entries(repositories).map(([id, extra]) => [id, { folder: `/tmp/${id}`, extra }])));
     await writeFile(path.join(root, "config/check.sh"), "");
     const file = path.join(root, "config/conveyor.yaml");
-    await writeFile(file, `${workers(Object.keys(repositories))}${(await readFile(file, "utf8")).replace("listen: 127.0.0.1:7788", `listen: ${options.listen ?? "127.0.0.1:7788"}`)}`);
+    await writeFile(file, `${workers()}${(await readFile(file, "utf8")).replace("listen: 127.0.0.1:7788", `listen: ${options.listen ?? "127.0.0.1:7788"}`)}`);
     const json = await cli("config", "check", "--json", "--home", root);
     const text = await cli("config", "check", "--home", root);
     if (json.out === "") throw new Error(json.err);
@@ -1764,7 +1775,7 @@ describe("config check for the services of steps", () => {
   test("AC-7.2: remote placement passes from any level and a step without services is unaffected", async () => {
     expect(await check([stage([step("check", `${remote}${list("postgres")}`)])])).toMatchObject({ code: EXIT.ok, errors: [] });
     expect(await check([stage([step("check", "")], "services: [postgres]")], { services: `settings: { placement: remote }\n${SERVICES}` })).toMatchObject({ code: EXIT.ok, errors: [] });
-    expect(await check([stage([step("check", `, placement: { where: remote, labels: [fast] }${list("postgres")}`)])])).toMatchObject({ code: EXIT.ok, errors: [] });
+    expect(await check([stage([step("check", `, placement: { where: remote }${list("postgres")}`)])])).toMatchObject({ code: EXIT.ok, errors: [] });
     expect(await check([stage([step("check", ", placement: local", ", sandbox: false", false)])])).toMatchObject({ code: EXIT.ok, errors: [] });
   });
 
@@ -1777,7 +1788,7 @@ describe("config check for the services of steps", () => {
 });
 
 describe("config check for a pi agent placed on a worker", () => {
-  const WORKERS = "workers: { url: wss://workers.example.com/worker, machines: { pi: { repositories: [app], labels: [] } } }\n";
+  const WORKERS = "workers: { url: wss://workers.example.com/worker, machines: { pi: { slots: 1 } } }\n";
   const REMOTE = "placement: remote, image: { reference: example.com/app:1 }";
   const FAR = Date.now() + 10 * 365 * 86_400_000;
   const codex = (extra: Record<string, unknown> = {}) => ({ type: "oauth", access: "a.b.c", refresh: "r-test", expires: FAR, accountId: "acct-1", ...extra });
@@ -1788,7 +1799,6 @@ describe("config check for a pi agent placed on a worker", () => {
     environment?: Record<string, string>;
     settings?: string;
     workers?: string;
-    machine?: string;
     runtime?: boolean;
   }
 
@@ -1803,7 +1813,7 @@ describe("config check for a pi agent placed on a worker", () => {
     const agent = `{ harness: pi, ${options.model ? `model: ${options.model}, ` : ""}instructions: ${path.join(root, "config/kaveh.md")}, access: workspace-write, network: true }`;
     await writeFile(path.join(root, "config/kaveh.md"), "Do it.");
     const text = (await readFile(file, "utf8")).replace("harnesses: !include builtin:harnesses.yaml", `harnesses: { pi: ${runner} }`).replace("agents: !include builtin:agents.yaml", `agents: { kaveh: ${agent} }`).replace("settings:\n", options.runtime ? "settings:\n  containerRuntime: { engine: podman }\n" : "settings:\n");
-    await writeFile(file, `${options.workers ?? WORKERS.replace("labels: []", options.machine ?? "labels: []")}${text}`);
+    await writeFile(file, `${options.workers ?? WORKERS}${text}`);
     const json = await cli("config", "check", "--json", "--home", root);
     const plain = await cli("config", "check", "--home", root);
     return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: { repository: string; stage: string; step: string; reason: string }[] }).sandboxSetupErrors, jsonOutput: `${json.out}\n${json.err}`, plainCode: plain.code, plainOutput: `${plain.out}\n${plain.err}`, output: `${json.out}\n${json.err}\n${plain.out}\n${plain.err}` };
@@ -1843,13 +1853,9 @@ describe("config check for a pi agent placed on a worker", () => {
     const login = { provider: "openai", auth: { openai: { type: "api_key", key: "sk-test-openai" } } };
     const image = await reasonOf({ ...login, settings: "placement: remote" });
     expect(image).toContain("the agent kaveh cannot run on a worker: it has no settings.image, and a worker runs everything in containers");
-    const repository = await check({ ...login, workers: "workers: { url: wss://workers.example.com/worker, machines: { pi: { labels: [fast] } } }\n" });
-    expect(repository.errors.map(({ reason }) => reason)).toEqual([expect.stringContaining("it would wait for ever: no worker under workers.machines accepts the repository app")]);
-    const label = await check({ ...login, settings: `placement: { where: remote, labels: [fast, big] }, image: { reference: example.com/app:1 }`, machine: "labels: [fast]" });
-    expect(label.errors.map(({ reason }) => reason)).toEqual([expect.stringContaining("accepts the repository app and has the labels fast, big")]);
     const none = await check({ ...login, workers: "" });
     expect(none.errors.map(({ reason }) => reason)).toEqual([expect.stringContaining("no worker can connect")]);
-    for (const { code, errors } of [repository, label, none]) {
+    for (const { code, errors } of [none]) {
       expect(code).toBe(EXIT.config);
       expect(errors[0]!.reason).not.toContain("login");
     }
