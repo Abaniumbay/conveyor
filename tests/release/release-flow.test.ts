@@ -54,7 +54,7 @@ function io(clone: string, answers: Array<string | null> = []) {
         return { code: 0, stdout: "", stderr: "" };
       }
       const child = Bun.spawnSync(argv, { cwd: clone, stdout: "pipe", stderr: "pipe", env: environment });
-      return { code: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
+      return { code: child.exitCode ?? 1, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
     },
     ask: async () => (answers.length > 0 ? answers.shift()! : null),
     askText: async () => (answers.length > 0 ? answers.shift()! : null),

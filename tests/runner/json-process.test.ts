@@ -499,6 +499,7 @@ const spawn = (command) => Bun.spawn(["sh", "-c", command], { stdio: ["ignore", 
 spawn("sleep 300; : ${token}-a");
 spawn("trap '' TERM; sleep 300; : ${token}-b");
 writeFileSync("ready", "1");
+setInterval(() => {}, 1 << 30);
 await new Promise(() => {});
 `);
     const env = { PATH: process.env.PATH ?? "" };

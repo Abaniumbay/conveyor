@@ -122,7 +122,7 @@ Set `settings.placement` at the root, a repository, a native stage or a `script.
 
 ```yaml
 settings:
-  image: { reference: docker.io/oven/bun:1.4 }
+  image: { reference: docker.io/oven/bun:1.5 }
 stages:
   - id: verify
     concurrency: 1

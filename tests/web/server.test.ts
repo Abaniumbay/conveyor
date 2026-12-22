@@ -66,7 +66,7 @@ const detailIssue: IssueCardViewModel = {
   labels: ["feature"],
   issueType: null,
   issueFields: [],
-  acceptanceCriteria: [{ id: "AC-1", text: "Works safely", approved: true, manual: false, tests: [] }],
+  acceptanceCriteria: [{ id: "AC-1", text: "Works safely", approved: true, manual: false, baseSatisfiedReason: null, tests: [] }],
   todos: { finished: 1, skipped: 0, total: 1, current: null, items: [{ id: "t1", text: "Complete", status: "done" }] },
   indicators: [],
   activity: "Testing",
@@ -446,6 +446,17 @@ describe("createWebHandler", () => {
     expect((await handler(new Request("http://localhost/api/v1/items/repo/999", { headers: { cookie } }))).status).toBe(404);
     expect((await handler(new Request("http://localhost/api/v1/items/unknown/1", { headers: { cookie } }))).status).toBe(404);
     expect((await handler(new Request(`http://localhost${path}`, { method: "POST", headers: { cookie } }))).status).toBe(405);
+  });
+
+  test("AC-4.4 the served item payload carries the already-satisfied-on-base reason", async () => {
+    const withReason = { ...detailIssue, csrfToken: "", acceptanceCriteria: [
+      { id: "AC-1", text: "Works safely", approved: false, manual: false, baseSatisfiedReason: "Docs only; already true on main", tests: [] },
+      { id: "AC-2", text: "Other", approved: false, manual: false, baseSatisfiedReason: null, tests: [] },
+    ] };
+    const { handler } = setup({ getIssueDetails: (issueId: string) => issueId === detailIssue.id ? withReason : null });
+    const { cookie } = await login(handler);
+    const body = await (await handler(new Request("http://localhost/api/v1/items/repo/1", { headers: { cookie } }))).json();
+    expect(body.acceptanceCriteria.map((c: { baseSatisfiedReason: string | null }) => c.baseSatisfiedReason)).toEqual(["Docs only; already true on main", null]);
   });
 
   test("answers 503 when an item cannot be read", async () => {

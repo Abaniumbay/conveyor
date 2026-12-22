@@ -135,7 +135,7 @@ test("projects only source-current approvals after head and approval events with
   expect(w.card().acceptanceCriteria[0]).toMatchObject({ id: "AC-1", approved: true });
 
   w.store.replaceCriterionTestEvidence("issue", [{
-    criterionId: "AC-1", manual: false,
+    criterionId: "AC-1", manual: false, baseSatisfiedReason: null,
     tests: [{ name: "checks the criterion", file: "tests/criteria.test.ts" }],
     recordedHead: "head-1", sourceLinkHead: "head-1", recordedAt: "2026-01-01T00:00:00Z",
   }]);
@@ -180,9 +180,9 @@ test("projects current-head approvals into status comments and dashboard details
   expect(w.statusComments.at(-1)).toContain("- [x] Current criterion");
   expect(w.statusComments.at(-1)).toContain("- [ ] Other criterion");
   expect(w.card().acceptanceCriteria).toEqual([
-    { id: "AC-1", text: "Current criterion", approved: true, manual: false, tests: [] },
-    { id: "AC-2", text: "Other criterion", approved: false, manual: false, tests: [] },
-    { id: "AC-3", text: "[Manual] Production validation", approved: false, manual: true, tests: [] },
+    { id: "AC-1", text: "Current criterion", approved: true, manual: false, baseSatisfiedReason: null, tests: [] },
+    { id: "AC-2", text: "Other criterion", approved: false, manual: false, baseSatisfiedReason: null, tests: [] },
+    { id: "AC-3", text: "[Manual] Production validation", approved: false, manual: true, baseSatisfiedReason: null, tests: [] },
   ]);
 
   const unticked = async (label: string) => {
@@ -219,17 +219,17 @@ test("projects recorded criterion tests with coherent refreshed source revisions
   w.persist("open", "head-1", null);
   w.store.replaceCriterionTestEvidence("issue", [
     {
-      criterionId: "AC-1", manual: false,
+      criterionId: "AC-1", manual: false, baseSatisfiedReason: null,
       tests: [{ name: "checks the criterion", file: "tests/criteria.test.ts", line: 17, description: "Covers the stored condition" }],
       recordedHead: "recorded-head", sourceLinkHead: "recorded-head", recordedAt: "2026-01-01T00:00:00Z",
     },
     {
-      criterionId: "AC-2", manual: false,
+      criterionId: "AC-2", manual: false, baseSatisfiedReason: null,
       tests: [{ name: "has no verified line", file: "tests/file-only.test.ts" }],
       recordedHead: "recorded-head", sourceLinkHead: "recorded-head", recordedAt: "2026-01-01T00:00:00Z",
     },
     {
-      criterionId: "AC-3", manual: true,
+      criterionId: "AC-3", manual: true, baseSatisfiedReason: null,
       tests: [{ name: "records an unverified claim", file: "tests/implementation.test.ts" }],
       recordedHead: null, sourceLinkHead: null, recordedAt: "2026-01-01T00:00:00Z",
     },
@@ -237,9 +237,9 @@ test("projects recorded criterion tests with coherent refreshed source revisions
 
   const initial = w.card().acceptanceCriteria;
   expect(initial).toMatchObject([
-    { id: "AC-1", approved: false, manual: false, tests: [{ name: "checks the criterion", file: "tests/criteria.test.ts", line: 17, description: "Covers the stored condition" }] },
-    { id: "AC-2", approved: false, manual: false, tests: [{ name: "has no verified line", file: "tests/file-only.test.ts", line: null, description: null }] },
-    { id: "AC-3", approved: false, manual: true, tests: [{ name: "records an unverified claim", file: "tests/implementation.test.ts", line: null, description: null, sourceUrl: null }] },
+    { id: "AC-1", approved: false, manual: false, baseSatisfiedReason: null, tests: [{ name: "checks the criterion", file: "tests/criteria.test.ts", line: 17, description: "Covers the stored condition" }] },
+    { id: "AC-2", approved: false, manual: false, baseSatisfiedReason: null, tests: [{ name: "has no verified line", file: "tests/file-only.test.ts", line: null, description: null }] },
+    { id: "AC-3", approved: false, manual: true, baseSatisfiedReason: null, tests: [{ name: "records an unverified claim", file: "tests/implementation.test.ts", line: null, description: null, sourceUrl: null }] },
   ]);
   expect(initial[0]?.tests[0]?.sourceUrl).toContain("/blob/recorded-head/tests/criteria.test.ts#L17");
   expect(initial[1]?.tests[0]?.sourceUrl).toContain("/blob/recorded-head/tests/file-only.test.ts");
@@ -284,4 +284,18 @@ test("keeps merged-head approvals after reopening persisted state and leaves no-
   expect(noChange.statusComments.at(-1)).toContain("- [ ] Current criterion");
   expect(noChange.card().acceptanceCriteria.every((criterion) => !criterion.approved)).toBe(true);
   await noChange.service.close();
+});
+
+test("AC-4.3 projects a stored already-satisfied-on-base reason into the criterion view", async () => {
+  const w = await setup();
+  w.persist("open", "head-1", null);
+  w.store.replaceCriterionTestEvidence("issue", [
+    { criterionId: "AC-1", manual: false, tests: [{ name: "t", file: "tests/a.test.ts" }], baseSatisfiedReason: "Docs only; already true on main", recordedHead: "h", sourceLinkHead: "h", recordedAt: "2026-01-01T00:00:00Z" },
+    { criterionId: "AC-2", manual: false, tests: [{ name: "u", file: "tests/b.test.ts" }], baseSatisfiedReason: null, recordedHead: "h", sourceLinkHead: "h", recordedAt: "2026-01-01T00:00:00Z" },
+  ]);
+  const criteria = w.card().acceptanceCriteria;
+  expect(criteria[0]).toMatchObject({ id: "AC-1", baseSatisfiedReason: "Docs only; already true on main" });
+  expect(criteria[1]).toMatchObject({ id: "AC-2", baseSatisfiedReason: null });
+  expect(criteria[2]).toMatchObject({ id: "AC-3", baseSatisfiedReason: null });
+  await w.service.close();
 });

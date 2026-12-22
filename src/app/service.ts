@@ -2413,6 +2413,7 @@ export class ConveyorService {
         text,
         approved: isCriterionApprovedAt(approvals, { id, text }, headSha),
         manual,
+        baseSatisfiedReason: recorded?.baseSatisfiedReason ?? null,
         tests: (recorded?.tests ?? []).map((test) => ({
           name: test.name,
           file: test.file,

@@ -292,7 +292,7 @@ test("the Check workflow stores main LCOV and conditionally compares pull reques
   const gate = workflow.indexOf("bun run scripts/check-changed-coverage.ts");
 
   expect(workflow).toContain("if: github.ref == 'refs/heads/main'");
-  expect(workflow).toContain("name: main-lcov");
+  expect(workflow).toContain("name: main-lcov-bun-1.5.0");
   expect(workflow).toContain("path: coverage/lcov.info");
   expect(workflow).toContain("branch: main");
   expect(workflow).toContain("workflow: check.yml");

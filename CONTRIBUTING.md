@@ -20,7 +20,7 @@ change between minor versions.
 
 ## Development setup
 
-Conveyor is TypeScript on [Bun](https://bun.sh/) 1.4.
+Conveyor is TypeScript on [Bun](https://bun.sh/) 1.5.
 
 ```sh
 bun install --frozen-lockfile

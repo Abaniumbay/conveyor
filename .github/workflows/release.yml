@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.5.0
       - name: Configure git for workspace tests
         run: |
           git config --global user.name "Conveyor CI"
@@ -40,7 +40,7 @@ jobs:
       # The quality tests measure with the pinned lizard, as in check.yml.
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Install pinned lizard
         run: pip install -r quality/requirements.txt
       - name: Tag, package.json and CHANGELOG.md agree
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - uses: ./.github/actions/setup-bubblewrap
       - run: bun run scripts/build.ts --target ${{ matrix.target }} --out dist
