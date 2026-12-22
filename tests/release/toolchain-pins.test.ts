@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readdir, readFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
 
@@ -129,3 +130,17 @@ test("docs name Bun 1.5, not Bun 1.4", async () => {
     expect(text, file).not.toMatch(/Bun 1\.4|\) 1\.4\.|oven\/bun:1\.4/);
   }
 });
+
+test("bun install --frozen-lockfile accepts bun.lock against package.json", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pins-"));
+  try {
+    await copyFile(path.join(root, "package.json"), path.join(dir, "package.json"));
+    await copyFile(path.join(root, "bun.lock"), path.join(dir, "bun.lock"));
+    const proc = Bun.spawn([process.execPath, "install", "--frozen-lockfile"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    expect(err).not.toContain("lockfile had changes");
+    expect(code).toBe(0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 120_000);
