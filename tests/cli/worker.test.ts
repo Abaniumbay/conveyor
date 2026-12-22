@@ -17,8 +17,12 @@ import { WorkerCoordinator } from "../../src/worker/coordinator";
 import { fakePodman } from "../support/fake-podman";
 import { fakeRelease } from "../support/fake-release";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { dashboardViews } from "../support/dashboard";
+import { cleanFixtures, fixture } from "../support/machines-fixture";
 import { WORKER_FACTS } from "../support/worker-world";
+import { ConveyorService } from "../../src/app/service";
 
+cleanFixtures();
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -231,8 +235,13 @@ describe("conveyor worker", () => {
       for (let i = 0; i < 3; i++) { w.store.workers().setPresence(id, "lost"); w.store.workers().setPresence(id, "connected", FACTS); }
       expect((await problems(w.home)).pi!.map(({ kind }) => kind)).toEqual(["unstable-connection"]);
       expect((await problems(w.home)).pi![0]!.text).toContain("check that machine's network and service");
+      const { config, store: spare } = await fixture();
+      cleanups.push(() => spare.close());
+      const dashboard = () => dashboardViews(new ConveyorService(config, w.store, {} as never)).dashboard("csrf").workers!.find((worker) => worker.name === "pi")!.problems;
+      expect(dashboard()).toEqual((await problems(w.home)).pi as never);
       w.store.sqlite().exec("UPDATE events SET occurred_at = strftime('%Y-%m-%dT%H:%M:%fZ', occurred_at, '-2 hours') WHERE type = 'worker.presenceChanged'");
       expect((await problems(w.home)).pi).toEqual([]);
+      expect(dashboard()).toEqual([]);
     });
   });
 
