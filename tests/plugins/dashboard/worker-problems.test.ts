@@ -215,8 +215,8 @@ describe("AC-4: different release", () => {
   test("AC-4.5: a worker that kept its old release while the coordinator changed its own counts from the coordinator's change", async () => {
     const t = await fixture();
     const pi = t.worker("pi");
-    differsFor(t, pi.id, 200);
-    setSystemTime(new Date(COORDINATOR_STARTED_AT + 10 * 60_000));
+    differsFor(t, pi.id, 600);
+    setSystemTime(new Date(COORDINATOR_STARTED_AT + 29 * 60_000));
     expect(kinds(t, "pi")).toEqual([]);
     setSystemTime(new Date(COORDINATOR_STARTED_AT + 31 * 60_000));
     expect(kinds(t, "pi")).toEqual(["different-release"]);
