@@ -151,6 +151,7 @@ Each event has:
 | `worker.leaseEnded` | fact | A worker's job ended, or was lost with the worker. | `workerId`: string<br>`leaseId`: string<br>`jobId`: string<br>`outcome`: `"released"` \| `"lost"` |
 | `worker.leaseGranted` | fact | A worker was given a job; no other worker may run it until the lease ends. | `workerId`: string<br>`leaseId`: string<br>`jobId`: string |
 | `worker.presenceChanged` | fact | A worker connected, started draining or was lost. | `workerId`: string<br>`presence`: `"connected"` \| `"draining"` \| `"lost"` |
+| `worker.releaseChanged` | fact | A worker connected with a different Conveyor release than it last reported; recorded from this event on. | `workerId`: string<br>`from`: string<br>`to`: string |
 | `worker.revoked` | fact | An operator revoked a worker; it can no longer connect. | `workerId`: string |
 
 ### Traces

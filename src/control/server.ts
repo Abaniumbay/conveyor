@@ -379,7 +379,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         if (!worker) throw new ControlError(`no worker is named ${name}`, 404);
         const before = url.searchParams.get("before");
         if (before !== null && !/^[A-Za-z0-9-]{1,100}$/.test(before)) throw new ControlError("invalid step cursor", 400);
-        return json({ worker: workerView(sources.store, sources.config?.workers?.machines, worker), ...workerSteps(sources.store, worker.id, before ?? undefined) });
+        return json({ worker: workerView(sources.store, sources.config?.workers?.machines, worker), ...workerSteps(sources.store, worker.id, before ?? undefined), timeline: sources.store.workers().timeline(worker.id) });
       }
       if (route === "POST /v1/workers") {
         const { name, tokenHash, ttlMs } = await body(request);

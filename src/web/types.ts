@@ -596,12 +596,19 @@ export interface WorkerStepViewModel {
   outcome: "done" | "failed" | "interrupted" | "lost" | null;
 }
 
+/** One thing that happened to a worker; a release change names the release before and after. */
+export type WorkerTimelineEntry =
+  | { at: string; kind: "connected" | "lost" | "drained" | "resumed" }
+  | { at: string; kind: "releaseChanged"; from: string; to: string };
+
 /** A worker's page: the worker and a page of the steps it ran, the newest first. */
 export interface WorkerPageViewModel {
   worker: WorkerViewModel;
   steps: readonly WorkerStepViewModel[];
   /** The step id the next older page follows; null on the last page. */
   nextBefore: string | null;
+  /** What happened to the worker, the newest first. */
+  timeline: readonly WorkerTimelineEntry[];
 }
 
 /** A step that runs on a worker now. */

@@ -182,6 +182,7 @@ export const EVENT_CATALOGUE = {
   "worker.joined": define("System", "A worker used its enrollment token and registered its key.", z.object({ workerId: id, name: z.string() }).strict()),
   "worker.presenceChanged": define("System", "A worker connected, started draining or was lost.", z.object({ workerId: id, presence: z.enum(["connected", "draining", "lost"]) }).strict()),
   "worker.drainChanged": define("System", "An operator let a worker take no new jobs, or take them again.", z.object({ workerId: id, drained: z.boolean() }).strict()),
+  "worker.releaseChanged": define("System", "A worker connected with a different Conveyor release than it last reported; recorded from this event on.", z.object({ workerId: id, from: z.string(), to: z.string() }).strict()),
   "worker.revoked": define("System", "An operator revoked a worker; it can no longer connect.", z.object({ workerId: id }).strict()),
   "worker.leaseGranted": define("System", "A worker was given a job; no other worker may run it until the lease ends.", z.object({ workerId: id, leaseId: id, jobId: id }).strict()),
   "worker.leaseEnded": define("System", "A worker's job ended, or was lost with the worker.", z.object({ workerId: id, leaseId: id, jobId: id, outcome: z.enum(["released", "lost"]) }).strict()),

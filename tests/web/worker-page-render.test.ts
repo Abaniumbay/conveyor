@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { renderDashboard } from "../support/render-dashboard";
-import type { DashboardViewModel, StageColumnViewModel, WorkerStepViewModel } from "../../src/web/types";
+import type { DashboardViewModel, StageColumnViewModel, WorkerStepViewModel, WorkerTimelineEntry } from "../../src/web/types";
 
 const emptyColumn = (id: string, name: string): StageColumnViewModel => ({ id, name, actors: [], cost: null, totalIssues: 0, page: 1, totalPages: 1, issues: [] });
 
@@ -86,10 +86,31 @@ describe("a worker's page", () => {
     id, repository: "app", issueNumber: 7, stageId: "verify", stepId: "check", kind: "script", startedAt: "2026-12-20T10:05:00Z",
     finishedAt: "2026-12-20T10:06:30Z", durationMs: 90_000, outcome: "done", ...extra,
   });
-  const workerPageHtml = (steps: WorkerStepViewModel[], nextBefore: string | null = null) => renderDashboard({
-    ...dashboard, view: "worker", workerPage: { worker: poolWorker("pi", "connected", 2, 0), steps, nextBefore },
+  const workerPageHtml = (steps: WorkerStepViewModel[], nextBefore: string | null = null, timeline: WorkerTimelineEntry[] = []) => renderDashboard({
+    ...dashboard, view: "worker", workerPage: { worker: poolWorker("pi", "connected", 2, 0), steps, nextBefore, timeline },
   });
   const entryOf = (html: string, id: string) => html.split('<li class="worker-step"').filter((part) => part.includes(`data-step="${id}"`))[0] ?? "";
+
+  test("AC-1.3, AC-2.4, AC-3.5: the timeline lists each entry newest first with a label and a time, and a release change names both releases", () => {
+    const html = workerPageHtml([step("s1")], null, [
+      { at: "2026-12-20T12:00:00Z", kind: "resumed" }, { at: "2026-12-20T11:00:00Z", kind: "drained" }, { at: "2026-12-20T10:00:00Z", kind: "lost" },
+      { at: "2026-12-20T09:00:00Z", kind: "releaseChanged", from: "0.29.0", to: "0.30.0" }, { at: "2026-12-20T08:00:00Z", kind: "connected" },
+    ]);
+    expect(html).toContain("<h3>Timeline</h3>");
+    const items = html.split('<li class="worker-timeline-entry').slice(1);
+    expect(items).toHaveLength(5);
+    const labels = ["Resumed", "Drained", "Lost", "Release changed", "Connected"];
+    items.forEach((item, index) => expect(item).toContain(`<strong>${labels[index]}</strong>`));
+    expect(items[2]).toContain('<time datetime="2026-12-20T10:00:00Z"');
+    expect(items[3]).toMatch(/0\.29\.0 → 0\.30\.0/);
+  });
+
+  test("AC-1.3: a worker with an empty timeline says nothing is recorded, with no empty list", () => {
+    const html = workerPageHtml([step("s1")]);
+    expect(html).toContain("Nothing is recorded yet.");
+    expect(html).not.toContain('<li class="worker-timeline-entry');
+    expect(html).not.toContain('<ul class="worker-timeline">');
+  });
 
   test("a worker page lists each step with its item as a link, stage, step, start and duration, as text", () => {
     const html = workerPageHtml([step("s1", { stepId: "<i>check</i>" }), step("s2", { startedAt: "2026-12-20T10:10:00Z", finishedAt: null, durationMs: null, outcome: null })]);

@@ -309,3 +309,120 @@ describe("conveyor worker", () => {
     expect(w.store.workers().list()).toEqual([expect.objectContaining({ name: "pi", facts: null })]);
   });
 });
+
+describe("conveyor worker show", () => {
+  const ITEM = "github:owner/app#7";
+  /** A joined 'pi' and a store with an item the steps belong to. */
+  async function joined(options: { connect?: boolean } = {}) {
+    const w = await world();
+    w.store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/app", folder: w.home, configHash: "h" });
+    w.store.upsertIssue({ id: ITEM, repositoryId: "repo", sourceNumber: 7, sourceUrl: "https://example.com/7", title: "T", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-12-20T00:00:00Z" });
+    await w.enroll("pi");
+    await cli(w.machine, "worker", "join", w.url, "--token-file", w.tokenFile);
+    let running: Promise<unknown> | null = null;
+    if (options.connect !== false) {
+      running = cli(w.machine, "worker", "--slots", "3");
+      while (w.store.workers().list()[0]!.presence !== "connected") await Bun.sleep(5);
+    }
+    const pi = w.store.workers().list()[0]!;
+    const step = (startedAt: string, outcome: "done" | "failed", stepId = "check") => {
+      const id = w.store.stepExecutions().start({ itemId: ITEM, stageId: "verify", stepId, kind: "script", machine: { kind: "worker", workerId: pi.id, name: "pi" } });
+      w.store.sqlite().query("UPDATE step_executions SET started_at = ? WHERE id = ?").run(startedAt, id);
+      w.store.stepExecutions().finish(id, outcome);
+      return id;
+    };
+    const stop = async () => { await cli(w.home, "worker", "revoke", "pi"); await running; };
+    return { ...w, pi, step, stop };
+  }
+  type Page = { worker: Record<string, unknown>; steps: { id: string }[]; nextBefore: string | null; timeline: { kind: string; from?: string; to?: string }[] };
+
+  test("AC-4.1, AC-5.1: prints the state, slots, steps and timeline newest first; --json is the control endpoint's body", async () => {
+    const w = await joined();
+    w.step("2026-12-20T10:00:00Z", "done", "older-step");
+    w.step("2026-12-20T11:00:00Z", "failed", "newer-step");
+    w.store.workers().grantLease(w.pi.id, "job-1", { repositoryId: "repo", itemId: ITEM, stageId: "verify", stepId: "check" });
+    await cli(w.home, "worker", "drain", "pi");
+    const shown = await cli(w.home, "worker", "show", "pi");
+    expect(shown.code).toBe(EXIT.ok);
+    const at = (text: string) => shown.out.indexOf(text);
+    expect(shown.out).toMatch(/^pi {2}connected since .*, drained since .* {2}1\/3 jobs/);
+    expect(at("newer-step")).toBeGreaterThan(0);
+    expect(at("older-step")).toBeGreaterThan(at("newer-step"));
+    expect(shown.out).toMatch(/newer-step {2}failed/);
+    const timeline = shown.out.slice(at("Timeline"));
+    expect(timeline.indexOf("drained")).toBeGreaterThan(0);
+    expect(timeline.indexOf("connected")).toBeGreaterThan(timeline.indexOf("drained"));
+    expect(shown.out).not.toContain(w.store.workers().list()[0]!.publicKey);
+
+    const json = await cli(w.home, "worker", "show", "pi", "--json");
+    expect(json.code).toBe(EXIT.ok);
+    const page = JSON.parse(json.out) as Page;
+    const direct = await (await fetch("http://conveyor/v1/workers/pi", { unix: path.join(w.home, "run/control.sock") })).json();
+    expect(page).toEqual(direct as Page);
+    expect(page.steps).toHaveLength(2);
+    expect(page.timeline.map(({ kind }) => kind)).toEqual(["drained", "connected"]);
+    expect(json.out).not.toContain("publicKey");
+    await w.stop();
+  });
+
+  test("AC-4.2, AC-5.2: steps come in pages of twenty and the cursor reaches the rest", async () => {
+    const w = await joined();
+    for (let index = 0; index < 25; index += 1) w.step(`2026-12-20T10:${String(index).padStart(2, "0")}:00Z`, "done");
+    const first = await cli(w.home, "worker", "show", "pi");
+    expect(first.out.match(/ {2}verify\.check /g)).toHaveLength(20);
+    const cursor = /--before (\S+)/.exec(first.out)![1]!;
+    const second = await cli(w.home, "worker", "show", "pi", "--before", cursor);
+    expect(second.out.match(/ {2}verify\.check /g)).toHaveLength(5);
+    expect(second.out).not.toContain("--before");
+
+    const one = JSON.parse((await cli(w.home, "worker", "show", "pi", "--json")).out) as Page;
+    expect(one.steps).toHaveLength(20);
+    expect(one.nextBefore).not.toBeNull();
+    const two = JSON.parse((await cli(w.home, "worker", "show", "pi", "--json", "--before", one.nextBefore!)).out) as Page;
+    expect(two.steps).toHaveLength(5);
+    expect(two.nextBefore).toBeNull();
+    expect(new Set([...one.steps, ...two.steps].map(({ id }) => id)).size).toBe(25);
+    await w.stop();
+  });
+
+  test("AC-4.3: a worker that never connected prints cleanly", async () => {
+    const w = await joined({ connect: false });
+    const shown = await cli(w.home, "worker", "show", "pi");
+    expect(shown.code).toBe(EXIT.ok);
+    expect(shown.out).toContain("never connected");
+    expect(shown.out).toContain("No steps.");
+    expect(shown.out).toContain("Nothing is recorded yet.");
+    expect(shown.out).not.toMatch(/undefined|null/);
+  });
+
+  test("AC-2.3, AC-3.4: drain and resume through the CLI and a new release reported by a real handshake reach the timeline", async () => {
+    const w = await world();
+    await w.enroll("pi");
+    await cli(w.machine, "worker", "join", w.url, "--token-file", w.tokenFile);
+    const { id } = w.store.workers().list()[0]!;
+    w.store.workers().setPresence(id, "lost", { ...WORKER_FACTS, version: "0.1.0" });
+    const running = cli(w.machine, "worker");
+    while (w.store.workers().list()[0]!.presence !== "connected") await Bun.sleep(5);
+    await cli(w.home, "worker", "drain", "pi");
+    await cli(w.home, "worker", "resume", "pi");
+    const page = JSON.parse((await cli(w.home, "worker", "show", "pi", "--json")).out) as Page;
+    expect(page.timeline.map(({ kind }) => kind)).toEqual(["resumed", "drained", "connected", "releaseChanged"]);
+    expect(page.timeline[3]).toMatchObject({ from: "0.1.0", to: BUILD.version });
+    await cli(w.home, "worker", "revoke", "pi");
+    await running;
+  });
+
+  test("AC-6.1, AC-6.2, AC-6.3, AC-6.4: unknown, revoked and malformed names fail naming it; a missing name is usage; no endpoint keeps its message", async () => {
+    const w = await joined();
+    for (const argv of [["show", "ghost"], ["show", "ghost", "--json"]]) {
+      expect(await cli(w.home, "worker", ...argv)).toMatchObject({ code: EXIT.failure, out: "", err: expect.stringContaining("no worker is named ghost") });
+    }
+    await w.stop();
+    expect(await cli(w.home, "worker", "show", "pi")).toMatchObject({ code: EXIT.failure, err: expect.stringContaining("no worker is named pi") });
+    expect(await cli(w.home, "worker", "show", "Bad_Name")).toMatchObject({ code: EXIT.failure, err: expect.stringContaining("no worker is named Bad_Name") });
+    expect(await cli(w.home, "worker", "show", "a/b")).toMatchObject({ code: EXIT.failure, err: expect.stringContaining("no worker is named a/b") });
+    expect(await cli(w.home, "worker", "show")).toMatchObject({ code: EXIT.usage, err: expect.stringContaining("missing name") });
+    const none = await world({ endpoint: false });
+    expect(await cli(none.home, "worker", "show", "pi")).toMatchObject({ code: EXIT.rejected, err: expect.stringContaining("no worker endpoint is configured") });
+  });
+});

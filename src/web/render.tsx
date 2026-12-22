@@ -1689,7 +1689,9 @@ function workersLine(workers: NonNullable<DashboardViewModel["workers"]>): strin
 
 const stepEnding = { done: "done", failed: "failed", interrupted: "interrupted", lost: "lost with the worker" } as const;
 
-/** A worker and the steps it ran, the newest first. */
+const timelineLabel = { connected: "Connected", lost: "Lost", drained: "Drained", resumed: "Resumed" } as const;
+
+/** A worker, the steps it ran and what happened to it, the newest first. */
 function WorkerPage({ page }: { page: WorkerPageViewModel }) {
   const { worker } = page;
   return (
@@ -1705,6 +1707,14 @@ function WorkerPage({ page }: { page: WorkerPageViewModel }) {
           <span class="worker-step-what">{step.stageId} · {step.stepId ?? "agent run"}</span>
           <span class="worker-step-time"><LocalTime value={step.startedAt} />{step.durationMs === null ? "" : ` · ${formatDuration(step.durationMs)}`}</span>
           <strong class={`worker-step-ending worker-step-ending--${step.outcome ?? "running"}`}>{step.outcome === null ? "running" : stepEnding[step.outcome]}</strong>
+        </li>
+      ))}</ul>}
+      <h3>Timeline</h3>
+      {page.timeline.length === 0 ? <p>Nothing is recorded yet.</p> : <ul class="worker-timeline">{page.timeline.map((entry, index) => (
+        <li key={index} class={`worker-timeline-entry worker-timeline-entry--${entry.kind}`}>
+          <strong>{entry.kind === "releaseChanged" ? "Release changed" : timelineLabel[entry.kind]}</strong>
+          {entry.kind === "releaseChanged" && <span class="worker-timeline-release"> {entry.from} → {entry.to}</span>}
+          {" "}<LocalTime value={entry.at} />
         </li>
       ))}</ul>}
       {page.nextBefore !== null && <p class="worker-older"><a href={`${workerHref(worker.name)}?before=${encodeURIComponent(page.nextBefore)}`}>Older steps</a></p>}

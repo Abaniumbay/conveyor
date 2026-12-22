@@ -25,6 +25,11 @@ export interface WorkerRecord {
   load: WorkerLoad | null;
 }
 
+/** What happened to a worker, as the event log records it. `releaseChanged` is recorded from the handshake on. */
+export type WorkerTimelineEntry =
+  | { at: string; kind: "connected" | "lost" | "drained" | "resumed" }
+  | { at: string; kind: "releaseChanged"; from: string; to: string };
+
 /** One report of a worker's load, with the coordinator's time of receipt. */
 export interface WorkerLoad extends LoadSample {
   at: string;
@@ -143,10 +148,29 @@ export class Workers {
 
   setPresence(id: string, presence: WorkerPresence, facts?: WorkerFacts): void {
     this.#db.transaction(() => {
-      if (facts) this.#db.query("UPDATE workers SET facts_json = ? WHERE id = ?").run(JSON.stringify(facts), id);
+      if (facts) {
+        const stored = this.#db.query("SELECT facts_json FROM workers WHERE id = ?").get(id) as { facts_json: string | null } | null;
+        const before = stored?.facts_json ? (JSON.parse(stored.facts_json) as { version?: unknown }).version : undefined;
+        this.#db.query("UPDATE workers SET facts_json = ? WHERE id = ?").run(JSON.stringify(facts), id);
+        if (typeof before === "string" && before !== facts.version) eventLog(this.#db).append("worker.releaseChanged", { workerId: id, from: before, to: facts.version });
+      }
       const changed = this.#db.query("UPDATE workers SET presence = ?, presence_at = ? WHERE id = ? AND presence <> ?").run(presence, now(), id, presence);
       if (changed.changes > 0) eventLog(this.#db).append("worker.presenceChanged", { workerId: id, presence });
     })();
+  }
+
+  /** What happened to a worker, the newest first, read by its id: presence, drains and release changes. */
+  timeline(id: string): WorkerTimelineEntry[] {
+    const rows = this.#db.query(
+      `SELECT type, occurred_at, payload_json FROM events
+       WHERE type IN ('worker.presenceChanged', 'worker.drainChanged', 'worker.releaseChanged') AND json_extract(payload_json, '$.workerId') = ? ORDER BY seq DESC`,
+    ).all(id) as { type: string; occurred_at: string; payload_json: string }[];
+    return rows.flatMap(({ type, occurred_at: at, payload_json }): WorkerTimelineEntry[] => {
+      const payload = JSON.parse(payload_json) as { presence?: string; drained?: boolean; from?: string; to?: string };
+      if (type === "worker.releaseChanged") return [{ at, kind: "releaseChanged", from: payload.from!, to: payload.to! }];
+      if (type === "worker.drainChanged") return [{ at, kind: payload.drained ? "drained" : "resumed" }];
+      return payload.presence === "connected" || payload.presence === "lost" ? [{ at, kind: payload.presence }] : [];
+    });
   }
 
   /**

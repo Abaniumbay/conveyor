@@ -8,6 +8,7 @@ import { createWebAuth, hashPassword } from "../../../src/web/auth";
 import { renderDashboard } from "../../support/render-dashboard";
 import { configSchema } from "../../../src/config/schema";
 import { createWebHandler } from "../../../src/web/server";
+import { WORKER_PROTOCOL_VERSION } from "../../../src/worker/protocol";
 import type { RuntimeIssueContext, ScopedMcpFactory } from "../../../src/app/runtime";
 import type { ConveyorConfig } from "../../../src/config/load";
 import { ConveyorStore } from "../../../src/db/store";
@@ -3258,6 +3259,38 @@ describe("the machine of each run and step in an item's activity", () => {
       expect(w.workerPage("pi")).toBeNull();
       expect((await w.workerRoute("pi")).status).toBe(404);
       expect((await w.workerRoute("ghost")).status).toBe(404);
+      w.store.close();
+    });
+
+    test("AC-1.1, AC-2.1, AC-3.1: the timeline, newest first, on the model and on the route, for that worker only", async () => {
+      const w = await world({ workers: true });
+      const facts = (version: string) => ({ protocol: WORKER_PROTOCOL_VERSION, version, architecture: "arm64" as const, slots: 2, engine: null, harnesses: {} });
+      const pi = w.join("pi");
+      const kaveh = w.join("kaveh");
+      const workers = w.store.workers();
+      workers.setPresence(kaveh.id, "connected", facts("1.0.0"));
+      workers.setPresence(pi.id, "connected", facts("1.0.0"));
+      workers.setDrained(pi.id, true);
+      workers.setDrained(pi.id, false);
+      workers.setPresence(pi.id, "lost");
+      workers.setPresence(pi.id, "connected", facts("1.1.0"));
+      const expected = ["connected", "releaseChanged", "lost", "resumed", "drained", "connected"];
+      const page = w.workerPage("pi")!;
+      expect(page.timeline.map(({ kind }) => kind)).toEqual(expected as never);
+      expect(page.timeline[1]).toMatchObject({ kind: "releaseChanged", from: "1.0.0", to: "1.1.0" });
+      expect(page.timeline.every(({ at }) => new Date(at).toISOString() === at)).toBe(true);
+      const { status, body } = await w.workerRoute("pi");
+      expect(status).toBe(200);
+      expect((body as unknown as { timeline: Array<{ kind: string }> }).timeline.map(({ kind }) => kind)).toEqual(expected);
+      expect((await w.workerRoute("ghost")).status).toBe(404);
+      w.store.close();
+    });
+
+    test("AC-3.5: a release from before release changes were recorded shows no release change", async () => {
+      const w = await world({ workers: true });
+      const pi = w.join("pi");
+      w.store.workers().setPresence(pi.id, "connected", { protocol: WORKER_PROTOCOL_VERSION, version: "0.30.0", architecture: "arm64", slots: 2, engine: null, harnesses: {} });
+      expect(w.workerPage("pi")!.timeline.map(({ kind }) => kind)).toEqual(["connected"]);
       w.store.close();
     });
 

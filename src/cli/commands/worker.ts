@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { z } from "zod";
 
-import type { JobOrigin } from "../../db/workers";
+import type { JobOrigin, WorkerTimelineEntry } from "../../db/workers";
 import { localBackend } from "../../execution/local";
 import { assertServiceUser, runEngine } from "../../isolation/container-launch";
 import { MAX_SOCKET_PATH } from "../../isolation/run-network";
@@ -25,6 +25,12 @@ import { claimPidFile } from "../process-lock";
 import { prompt, readSecretFile } from "../secret-input";
 import { systemd } from "./service";
 
+interface WorkerPage {
+  worker: { name: string; presence: string; since: string; architecture: string | null; slots: number | null; drained: boolean; leases: number; jobs: { repository: string; issueNumber: number | null; stageId: string; stepId: string; since: string }[] };
+  steps: { id: string; repository: string | null; issueNumber: number | null; stageId: string; stepId: string | null; startedAt: string; outcome: string | null }[];
+  nextBefore: string | null;
+  timeline: WorkerTimelineEntry[];
+}
 interface ListedWorker { id: string; name: string; presence: string; presenceAt: string; drainedAt: string | null; facts: WorkerFacts | null; jobs: ({ since: string } & Partial<JobOrigin>)[] }
 
 const identityFile = (home: string) => path.join(home, "worker.json");
@@ -61,6 +67,40 @@ export const workerList: Command = {
       context.out(`${name}  ${presence} since ${presenceAt}${drainedAt ? `, drained since ${drainedAt}` : ""}  ${about}`);
       for (const { itemId, stageId, stepId, since } of jobs) if (itemId) context.out(`  ${itemId} ${stageId}.${stepId} since ${since}`);
     }
+  },
+};
+
+const TIMELINE_LABELS = { connected: "connected", lost: "lost", drained: "drained", resumed: "resumed" } as const;
+
+export const workerShow: Command = {
+  name: "worker show",
+  usage: "<name>",
+  summary: "show a worker: its state and slots, the steps it ran (newest first) and what happened to it",
+  details: "Runs on the coordinator. Steps come in pages of 20; the last line names the --before cursor of the next page. The timeline starts when each fact was first recorded: release changes from before they were recorded are not shown.",
+  options: { before: { type: "string", value: "<step id>", description: "the steps older than this one (the cursor the previous page named)" } },
+  async run(context) {
+    const name = positional(context, 0, "name");
+    // Only a name the route accepts can be a worker's name; anything else must not reach another route.
+    if (!/^[a-z0-9-]{1,63}$/.test(name)) throw new CliError(`no worker is named ${name}`, EXIT.failure);
+    const before = context.options.before;
+    const query = typeof before === "string" ? `?before=${encodeURIComponent(before)}` : "";
+    const page = await control<WorkerPage>(context, "GET", `/v1/workers/${name}${query}`);
+    if (context.json) return printJson(context, page);
+    const { worker, steps, nextBefore, timeline } = page;
+    const drainedSince = worker.drained ? timeline.find((entry) => entry.kind === "drained")?.at : undefined;
+    const slots = worker.slots === null ? "never connected" : `${worker.leases}/${worker.slots} jobs${worker.architecture ? `, ${worker.architecture}` : ""}`;
+    context.out(`${worker.name}  ${worker.presence} since ${worker.since}${worker.drained ? `, drained${drainedSince ? ` since ${drainedSince}` : ""}` : ""}  ${slots}`);
+    for (const job of worker.jobs) context.out(`  running ${job.repository}${job.issueNumber === null ? "" : ` #${job.issueNumber}`} ${job.stageId}.${job.stepId} since ${job.since}`);
+    context.out("\nSteps it ran, newest first:");
+    if (steps.length === 0) context.out("  No steps.");
+    for (const step of steps) {
+      const item = step.repository !== null && step.issueNumber !== null ? `${step.repository} #${step.issueNumber}` : "an item that left";
+      context.out(`  ${step.startedAt}  ${item}  ${step.stageId}.${step.stepId ?? "agent run"}  ${step.outcome ?? "running"}  ${step.id}`);
+    }
+    if (nextBefore !== null) context.out(`  Older steps: conveyor worker show ${worker.name} --before ${nextBefore}`);
+    context.out("\nTimeline, newest first:");
+    if (timeline.length === 0) context.out("  Nothing is recorded yet.");
+    for (const entry of timeline) context.out(`  ${entry.at}  ${entry.kind === "releaseChanged" ? `release changed from ${entry.from} to ${entry.to}` : TIMELINE_LABELS[entry.kind]}`);
   },
 };
 

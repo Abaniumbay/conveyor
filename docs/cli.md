@@ -380,6 +380,16 @@ Runs on the coordinator. Only a hash of the token is stored: copy it now.
 
 List the machines that joined as workers.
 
+### `conveyor worker show <name>`
+
+Show a worker: its state and slots, the steps it ran (newest first) and what happened to it.
+
+Runs on the coordinator. Steps come in pages of 20; the last line names the --before cursor of the next page. The timeline starts when each fact was first recorded: release changes from before they were recorded are not shown.
+
+| Option | Description |
+| --- | --- |
+| `--before <step id>` | the steps older than this one (the cursor the previous page named) |
+
 ### `conveyor worker drain <name>`
 
 Let a worker finish its jobs and take no new ones, for example before maintenance.
