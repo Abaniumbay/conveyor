@@ -267,6 +267,21 @@ describe("stopping", () => {
     expect((await step).message).toContain("was lost");
   });
 
+  test("a worker that crashed removes its leftover pods, containers and folders when it starts", async () => {
+    const w = await world();
+    w.worker.stop.abort();
+    await w.worker.ended;
+    // What an agent run leaves when its worker process dies: a pod with the harness and a holder, next to another worker's pod.
+    await w.podman.plantPod("conveyor-pod-agent-crashed", w.identity.workerId, ["conveyor-agent-crashed", "conveyor-net-crashed"]);
+    await w.podman.plantPod("conveyor-pod-agent-other", "someone-else", ["conveyor-agent-other"]);
+    await mkdir(path.join(w.base, "worker/runs/crashed"), { recursive: true });
+    expect(await w.podman.pods()).toHaveLength(2);
+    await w.startWorker(w.identity);
+    expect(await w.podman.pods()).toEqual(["conveyor-pod-agent-other"]);
+    expect(await w.podman.containers()).toEqual(["conveyor-agent-other"]);
+    expect(await w.leftovers()).toEqual({ ...NOTHING, containers: ["conveyor-agent-other"], pods: ["conveyor-pod-agent-other"] });
+  });
+
   test("a coordinator that stops ends the step on the worker first", async () => {
     const w = await world();
     const stop = new AbortController();
