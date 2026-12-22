@@ -138,6 +138,25 @@ const MACHINE = { repositories: ["repo"], publicRepositories: false, labels: [] 
 const failure = async (promise: Promise<unknown>) => promise.then(() => { throw new Error("it did not fail"); }, (error: Error) => error);
 
 describe("an agent run on a worker", () => {
+  const assistant = (id: string, input: number, creation: number, read: number, output: number) =>
+    print({ type: "assistant", message: { id, content: [{ type: "text", text: "x" }], usage: { input_tokens: input, cache_creation_input_tokens: creation, cache_read_input_tokens: read, output_tokens: output } } });
+  const resultWith = (usage: Record<string, number>) => print({ type: "result", session_id: "s1", structured_output: JSON.parse(result()), usage });
+
+  test("the usage it persists is the total of its messages, each counted once", async () => {
+    const w = await world();
+    const outcome = await w.run(["cat > /dev/null", assistant("m1", 10, 100, 1000, 5), assistant("m2", 20, 200, 2000, 6), assistant("m2", 20, 200, 2000, 6), assistant("m3", 30, 300, 3000, 7), resultWith({ input_tokens: 1, output_tokens: 1 })].join("\n"));
+    expect(outcome.status).toBe("pass");
+    expect(w.store.costSummary({ issueId: "i1" })).toMatchObject({ runs: 1, inputTokens: 6660, cachedTokens: 6000, outputTokens: 18 });
+    expect(await w.starts()).toBe(1);
+  });
+
+  test("a stream with only the final result's usage persists that", async () => {
+    const w = await world();
+    const outcome = await w.run(`cat > /dev/null\n${resultWith({ input_tokens: 10, cache_creation_input_tokens: 90, cache_read_input_tokens: 900, output_tokens: 5 })}`);
+    expect(outcome.status).toBe("pass");
+    expect(w.store.costSummary({ issueId: "i1" })).toMatchObject({ inputTokens: 1000, cachedTokens: 900, outputTokens: 5 });
+  });
+
   test("its commits, uncommitted files, session and visible files come back, and nothing of it stays there", async () => {
     const w = await world();
     const outcome = await w.run([

@@ -73,13 +73,15 @@ interface ClaudeEvent {
   is_error?: boolean;
   result?: string;
   structured_output?: unknown;
-  message?: { content?: unknown };
-  usage?: {
-    input_tokens?: number;
-    cache_creation_input_tokens?: number;
-    cache_read_input_tokens?: number;
-    output_tokens?: number;
-  };
+  message?: { id?: string; content?: unknown; usage?: ClaudeUsage };
+  usage?: ClaudeUsage;
+}
+
+interface ClaudeUsage {
+  input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+  output_tokens?: number;
 }
 
 const USAGE_LIMIT_PATTERN = /usage limit|rate limit|limit reached|too many requests|\b429\b|quota|overloaded/i;
@@ -335,10 +337,24 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     let result: ClaudeEvent | null = null;
     let sandboxError: string | null = null;
     const bashToolUses = new Set<string>();
+    // Claude Code's final `result` usage covers only part of a long run, so usage is summed over the run's model
+    // messages instead. One message arrives as several events (one per content block): count each id once.
+    const countedMessages = new Set<string>();
+    const messageUsage = { input: 0, cached: 0, output: 0, seen: false };
     const stdoutPromise = consumeJsonLines(child.stdout, (event) => {
       input.onEvent?.(event);
       if (event.session_id) sessionId = event.session_id;
       if (event.type === "result") result = event;
+      const messageId = event.message?.id;
+      const reportedUsage = event.message?.usage;
+      if (event.type === "assistant" && messageId && reportedUsage && !countedMessages.has(messageId)) {
+        countedMessages.add(messageId);
+        const cacheRead = reportedUsage.cache_read_input_tokens ?? 0;
+        messageUsage.seen = true;
+        messageUsage.cached += cacheRead;
+        messageUsage.input += (reportedUsage.input_tokens ?? 0) + (reportedUsage.cache_creation_input_tokens ?? 0) + cacheRead;
+        messageUsage.output += reportedUsage.output_tokens ?? 0;
+      }
       sandboxError ??= bashSandboxError(event, bashToolUses);
     });
     const stderrPromise = new Response(child.stderr).text();
@@ -388,6 +404,11 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     usage.cachedTokens = reported.cache_read_input_tokens ?? 0;
     usage.inputTokens = (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + usage.cachedTokens;
     usage.outputTokens = reported.output_tokens ?? 0;
+    if (messageUsage.seen) {
+      usage.cachedTokens = messageUsage.cached;
+      usage.inputTokens = messageUsage.input;
+      usage.outputTokens = messageUsage.output;
+    }
     const value = parsed.data;
     const artifacts = await preserveClaudeCodeHomeArtifacts(artifactsDirectory, preparedHome, value.artifacts);
     const cleanupError = await clearPrivateHome();
