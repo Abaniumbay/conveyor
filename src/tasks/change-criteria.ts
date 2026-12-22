@@ -35,7 +35,7 @@ type RecordEvidenceInput = z.output<typeof recordEvidenceInput>;
 
 const NO_CHANGE = "No change request exists yet";
 
-type JunitCase = { name: string; suite: string | null; outcome: "passed" | "skipped" | "failed" | "errored" };
+export type JunitCase = { name: string; suite: string | null; outcome: "passed" | "skipped" | "failed" | "errored" };
 const JUNIT_SIMILAR_LIMIT = 5;
 
 function decodeXml(value: string): string {
@@ -50,7 +50,7 @@ function decodeXml(value: string): string {
   });
 }
 
-function junitCases(xml: string, path: string): JunitCase[] | { error: string } {
+export function junitCases(xml: string, path: string): JunitCase[] | { error: string } {
   if (!/<(?:testsuites?|testcase)\b/.test(xml)) return { error: `report ${path} is not JUnit XML` };
   const cases: JunitCase[] = [];
   const matcher = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;

@@ -775,6 +775,23 @@ repositories:
       environment: { npm_config_cache: /cache/npm, NUGET_PACKAGES: /cache/nuget, PUB_CACHE: /cache/pub, PIP_CACHE_DIR: /cache/pip }
 ```
 
+### Base-test run
+
+`repositories.<id>.settings.baseTests` is `{ command, report, interpreter?, testFiles? }` (strict: unknown keys are errors). Only a repository sets it. It tells the task `change.baseTestsRun` how to run an item's linked criterion tests against the base branch's production code, so a later check can tell a test that passes without the change.
+
+- `command` is a script, resolved from the configuration folder like a `script.run` script. It runs with `interpreter` (default `bun run`; `[]` executes the script itself).
+- `report` is where the command writes its JUnit XML report, relative to the base copy (no leading `/`, no `.` or `..` segments).
+- `testFiles` are globs of the repository's test files. A file the change added or modified that matches one has its change-head content in the base copy, next to the linked test files; every other file is at the merge base.
+
+The command is started once. It reads one JSON object on stdin, `{ "tests": [{ "file": "tests/a.test.ts", "name": "adds numbers" }], "report": "reports/junit.xml" }`, lists each linked test of the item's non-manual criteria once, and runs them with its working directory set to the base copy. A failing exit status is expected when tests fail and is not an error; the report is what counts. It runs confined exactly like a `script.run` step of the same stage (Bubblewrap, or a container when an image is set), never on the host. The step fails when the command writes no report at `report`, when the report is a symlink or leaves the copy, when it is not JUnit XML, or when it holds no test cases. An item with no linked non-manual tests runs no command and records an empty result. Without `settings.baseTests` nothing runs and the record says `not-configured`. The copy lives on the coordinator, so the step always runs there. The step is shown in the item's Activity like a script step.
+
+```yaml
+repositories:
+  my-app:
+    settings:
+      baseTests: { command: ./scripts/base-tests.ts, report: reports/junit.xml, testFiles: ["tests/**/*.test.ts"] }
+```
+
 ### Access lists
 
 `settings.writableRoots` (directories a workspace-write agent may write: absolute or `~/` paths), `settings.toolchainPaths` (read-only SDK and toolchain directories: absolute paths, outside Conveyor's own state) and `settings.httpsHosts` (hosts the run's commands may reach on 443 under a repository's `agentEgress`: fully qualified DNS names) are lists of strings at the root, in a repository, a native stage, a harness entry and an agent. A run gets the union of its levels in the order root, repository, stage, harness, agent, each entry once at its first position; a level never removes an entry. A native `script.run` step may carry the same three lists in its `with.settings`; its run gets the union of root, repository, stage and step (see [Operator scripts](#operator-scripts)). Each entry is checked like the deprecated name it replaces.

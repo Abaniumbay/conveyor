@@ -284,6 +284,11 @@ config repositories.<name>.services.<name>.resources.cpus
 config repositories.<name>.services.<name>.resources.memory
 config repositories.<name>.services.<name>.values
 config repositories.<name>.settings
+config repositories.<name>.settings.baseTests
+config repositories.<name>.settings.baseTests.command
+config repositories.<name>.settings.baseTests.interpreter
+config repositories.<name>.settings.baseTests.report
+config repositories.<name>.settings.baseTests.testFiles
 config repositories.<name>.settings.environment
 config repositories.<name>.settings.httpsHosts
 config repositories.<name>.settings.image
@@ -796,6 +801,7 @@ task breakdown.planComplete
 task breakdown.reviewPlan
 task breakdown.reviewed
 task breakdown.setPlan
+task change.baseTestsRun
 task change.checkCriterion
 task change.comment
 task change.criteriaChecked

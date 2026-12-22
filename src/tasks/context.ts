@@ -10,7 +10,7 @@ export const SNAPSHOT_KEYS = ["item", "workspace", "change", "ci"] as const;
 export type SnapshotKey = (typeof SNAPSHOT_KEYS)[number];
 
 /** Keys the engine captures from act task results. */
-export const CAPTURED_KEYS = ["agent", "script", "legacy"] as const;
+export const CAPTURED_KEYS = ["agent", "script", "legacy", "baseTests"] as const;
 export type CapturedKey = (typeof CAPTURED_KEYS)[number];
 
 export interface RepositoryContext {
@@ -115,6 +115,7 @@ export interface TaskContext {
   agent?: AgentContext;             // engine-captured agent.run result
   script?: ScriptContext;           // engine-captured script.run results
   legacy?: RunEnvelope;             // engine-captured legacy.produce envelope
+  baseTests?: BaseTestsRecord;      // engine-captured change.baseTestsRun result (the latest run)
   checkpoints: GateCheckpoints;     // engine only
   engine?: EngineState;             // engine only, never readable by tasks
 }
@@ -262,6 +263,21 @@ export type ScriptRecoveryObservation =
   | { state: "already-applied"; operationId: string | null; result: unknown }
   | { state: "not-applied" }
   | { state: "indeterminate"; reason: string };
+
+/**
+ * What `change.baseTestsRun` recorded: `not-configured` when the repository has no `settings.baseTests`, else the run
+ * at one change head. `tests` are the linked tests the command was given (first criterion naming each); `cases` are
+ * every case of the JUnit report (`classname` is null when the report gives none).
+ */
+export type BaseTestsRecord =
+  | { status: "not-configured" }
+  | {
+      status: "ran";
+      headSha: string;
+      mergeBaseSha: string;
+      tests: Array<{ criterionId: string; name: string; file: string }>;
+      cases: Array<{ name: string; classname: string | null; outcome: "passed" | "failed" | "errored" | "skipped" }>;
+    };
 
 export interface ScriptContext {
   results: Record<string, {           // stable task-instance ID
