@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,6 +14,8 @@ import { codexProfile } from "../../src/plugins/codex/profile";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
+import { buildReport } from "../../src/app/reports";
+import { joinCoordinator } from "../../src/worker/client";
 import { cliGit } from "../../src/workspace/git";
 import { mountsOf } from "../support/fake-container-engine";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
@@ -27,6 +29,7 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   process.env.PATH = originalPath;
+  setSystemTime();
 });
 
 const SECRET = "the-real-login";
@@ -353,6 +356,25 @@ describe("a worker that is away, lost or missing", () => {
     expect(await w.run(claudeResult())).toMatchObject({ status: "pending", message: "Waiting for a worker: no worker has the harness claude-code" });
     expect(w.runsOf()).toEqual([]);
     expect(w.onWorkers()).toEqual([]);
+  });
+
+  test("an agent that finds no worker leaves no step, and its wait counts from the first attempt once a worker takes it", async () => {
+    const start = Date.parse("2026-10-20T10:00:00.000Z");
+    const w = await world({ noWorker: true });
+    const machines = () => buildReport({ store: w.store, config: w.config, period: "7d", repository: null, now: new Date() }).byMachine;
+    setSystemTime(new Date(start));
+    expect(await w.run(claudeResult())).toMatchObject({ status: "pending" });
+    setSystemTime(new Date(start + 60_000));
+    expect(await w.run(claudeResult())).toMatchObject({ status: "pending" });
+    expect(w.executions()).toEqual([]);
+    expect(machines()).toEqual([]);
+
+    setSystemTime();
+    await w.startWorker(await joinCoordinator(w.url, w.enroll()));
+    setSystemTime(new Date(start + 5 * 60_000));
+    expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    expect(w.executions()).toHaveLength(1);
+    expect(machines()).toMatchObject([{ kind: "worker", name: "pi", steps: 1, avgWaitMs: 300_000 }]);
   });
 
   test("an agent that prefers a worker runs here when none fits", async () => {

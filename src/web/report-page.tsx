@@ -171,6 +171,33 @@ function RepositoryTable({ report }: { report: ReportViewModel }) {
   );
 }
 
+function Machines({ report }: { report: ReportViewModel }) {
+  return (
+    <section class="report-section" aria-labelledby="report-machines">
+      <h3 id="report-machines">By machine</h3>
+      {report.byMachine.length === 0
+        ? <p class="report-empty">Nothing recorded in this period.</p>
+        : (
+          <div class="report-table-wrap" role="group" aria-labelledby="report-machines" tabIndex={0}>
+            <table class="report-table report-table--machines">
+              <thead><tr><th scope="col">Machine</th><th scope="col">Steps</th><th scope="col">Run time</th><th scope="col">Failed</th><th scope="col">Lost with the worker</th><th scope="col">Average wait for a worker</th></tr></thead>
+              <tbody>
+                {report.byMachine.map((row) => (
+                  <tr key={row.key}>
+                    <th scope="row">{row.name}</th>
+                    <td data-label="Steps">{row.steps}</td><td data-label="Run time">{formatSpan(row.runMs)}</td>
+                    <td data-label="Failed">{percent(row.failedShare)}</td><td data-label="Lost with the worker">{percent(row.lostShare)}</td>
+                    <td data-label="Average wait for a worker">{orDash(row.avgWaitMs, formatSpan)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+    </section>
+  );
+}
+
 function Weeks({ report }: { report: ReportViewModel }) {
   return (
     <section class="report-section" aria-labelledby="report-weeks">
@@ -343,11 +370,12 @@ export function Reports({ report }: { report: ReportViewModel }) {
       {report.repository === null && <RepositoryTable report={report} />}
       {report.repository !== null && <Items report={report} />}
       <TimeAndStages report={report} />
+      <Machines report={report} />
       <Findings report={report} />
       <Weeks report={report} />
       <Months report={report} />
       <p class="report-notes">
-        Agent time is the wall time of runs. Waiting on CI and checks is time a stage spent parked on CI, a deploy or a dependency; waiting for you is time an item spent stopped (blocked, needs input, error) until it resumed; queued and other is the rest of the lead time.
+        Agent time is the wall time of runs. A machine's steps are the agent runs and script steps that started on it in the period; steps with no recorded machine are not counted, and the wait is of steps that waited for a worker before starting on it. Waiting on CI and checks is time a stage spent parked on CI, a deploy or a dependency; waiting for you is time an item spent stopped (blocked, needs input, error) until it resumed; queued and other is the rest of the lead time.
         {report.importedWithoutHistory > 0 && ` ${report.importedWithoutHistory} items imported as done without a recorded delivery are left out.`}
       </p>
     </section>

@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { buildReport } from "../../src/app/reports";
+import { joinCoordinator } from "../../src/worker/client";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
@@ -20,6 +22,7 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   process.env.PATH = originalPath;
+  setSystemTime();
 });
 
 const world = (options?: RemoteWorldOptions) => remoteWorld(cleanups, options);
@@ -384,5 +387,52 @@ describe("where a step ran, as it is recorded", () => {
     const w = await world({ noWorker: true });
     expect(await w.run(OK)).toMatchObject({ status: "pending" });
     expect(w.executions()).toEqual([]);
+  });
+});
+
+describe("what the Reports machines show of real steps", () => {
+  /** The item of the world's steps, stored so the report counts its steps. */
+  const withItem = (w: Awaited<ReturnType<typeof world>>) => {
+    w.store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: "/f", configHash: "h" });
+    w.store.upsertIssue({ id: "i1", repositoryId: "repo", sourceNumber: 7, sourceUrl: "https://example.com/7", title: "Item", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+    return () => buildReport({ store: w.store, config: w.config, period: "7d", repository: null, now: new Date() }).byMachine;
+  };
+
+  test("AC-4.3 a step lost with its worker is a lost step of that worker, not a failed one", async () => {
+    const w = await world({ connection: { heartbeatMs: 400, leaseMs: 3_000 } });
+    const machines = withItem(w);
+    const waitingStep = `cat > /dev/null; echo started >> ${w.seen}/starts; while [ ! -e ${w.seen}/go ]; do sleep 0.02; done; ${OK}`;
+    const step = failure(w.run(waitingStep));
+    await until(() => existsSync(`${w.seen}/starts`));
+    w.cut();
+    await step;
+    expect(machines()).toMatchObject([{ kind: "worker", name: "pi", steps: 1, lostShare: 1, failedShare: 0 }]);
+  });
+
+  test("AC-5.5 a step that no worker could take is not a step that ran", async () => {
+    const w = await world({ noWorker: true });
+    const machines = withItem(w);
+    expect(await w.run(OK)).toMatchObject({ status: "pending" });
+    expect(machines()).toEqual([]);
+  });
+
+  test("AC-5.3 the wait starts at the first attempt that finds no worker, is kept while it is tried again, and ends when the step starts on one", async () => {
+    const start = Date.parse("2026-10-20T10:00:00.000Z");
+    const w = await world({ noWorker: true });
+    const machines = withItem(w);
+    setSystemTime(new Date(start));
+    expect(await w.run(OK)).toMatchObject({ status: "pending" });
+    setSystemTime(new Date(start + 60_000));
+    expect(await w.run(OK)).toMatchObject({ status: "pending" });
+    expect(w.executions()).toEqual([]);
+    expect(machines()).toEqual([]);
+
+    setSystemTime();
+    const identity = await joinCoordinator(w.url, w.enroll());
+    await w.startWorker(identity);
+    setSystemTime(new Date(start + 5 * 60_000));
+    expect(resultOf(await w.run(OK)).passed).toBe(true);
+    expect(machines()).toMatchObject([{ kind: "worker", name: "pi", steps: 1, avgWaitMs: 300_000 }]);
+    expect(w.executions()).toHaveLength(1);
   });
 });

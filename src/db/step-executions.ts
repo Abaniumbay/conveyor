@@ -33,6 +33,8 @@ export interface StepExecutionStart {
   kind: "agent" | "script";
   runId?: string | null;
   machine?: ExecutionMachine | null;
+  /** Identifies the attempt the step belongs to: a wait recorded for it ends when the step starts. */
+  attemptKey?: string | null;
 }
 
 interface Row {
@@ -65,19 +67,41 @@ export class StepExecutions {
   start(input: StepExecutionStart): string {
     const id = randomUUID();
     this.#db.transaction(() => {
-      this.#db.query(`INSERT INTO step_executions (id, item_id, stage_id, step_id, kind, run_id, machine, worker_id, worker_name, started_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, input.itemId, input.stageId, input.stepId, input.kind, input.runId ?? null, ...columns(input.machine ?? null), now());
+      // A wait that this step ends moves onto its record.
+      const wait = input.stepId !== null && input.attemptKey
+        ? this.#db.query("SELECT since FROM step_worker_waits WHERE item_id = ? AND stage_id = ? AND step_id = ? AND attempt_key = ?")
+          .get(input.itemId, input.stageId, input.stepId, input.attemptKey) as { since: string } | null
+        : null;
+      this.#db.query(`INSERT INTO step_executions (id, item_id, stage_id, step_id, kind, run_id, machine, worker_id, worker_name, started_at, waiting_since)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, input.itemId, input.stageId, input.stepId, input.kind, input.runId ?? null, ...columns(input.machine ?? null), now(), wait?.since ?? null);
+      // It ends once the step is placed; a step that is discarded for want of a worker leaves it for its next attempt.
+      if (wait && input.stepId !== null && input.machine) this.#endWait(input.itemId, input.stageId, input.stepId, wait.since);
       eventLog(this.#db).append("step.started", { executionId: id, kind: input.kind, stage: input.stageId }, { issueId: input.itemId });
     })();
     return id;
   }
 
+  /** Records that a step found no worker; a wait already recorded for the same attempt keeps its first time. */
+  waitForWorker(step: { itemId: string; stageId: string; stepId: string; attemptKey: string }): void {
+    this.#db.transaction(() => {
+      const inserted = this.#db.query(`INSERT OR IGNORE INTO step_worker_waits (item_id, stage_id, step_id, attempt_key, since) VALUES (?, ?, ?, ?, ?)`)
+        .run(step.itemId, step.stageId, step.stepId, step.attemptKey, now());
+      if (inserted.changes > 0) eventLog(this.#db).append("step.waiting", { stage: step.stageId }, { issueId: step.itemId });
+    })();
+  }
+
+  #endWait(itemId: string, stageId: string, stepId: string, since: string): void {
+    this.#db.query("DELETE FROM step_worker_waits WHERE item_id = ? AND stage_id = ? AND step_id = ? AND since = ?").run(itemId, stageId, stepId, since);
+  }
+
   /** Records the machine a started step runs on, once it is known. */
   setMachine(id: string, machine: ExecutionMachine): void {
     this.#db.transaction(() => {
-      const row = this.#db.query("SELECT item_id FROM step_executions WHERE id = ? AND finished_at IS NULL").get(id) as { item_id: string } | null;
+      const row = this.#db.query("SELECT item_id, stage_id, step_id, waiting_since FROM step_executions WHERE id = ? AND finished_at IS NULL").get(id) as
+        { item_id: string; stage_id: string; step_id: string | null; waiting_since: string | null } | null;
       if (!row) return;
+      if (row.step_id !== null && row.waiting_since !== null) this.#endWait(row.item_id, row.stage_id, row.step_id, row.waiting_since);
       this.#db.query("UPDATE step_executions SET machine = ?, worker_id = ?, worker_name = ? WHERE id = ?").run(...columns(machine), id);
       eventLog(this.#db).append("step.placed", { executionId: id, machine: machine.kind }, { issueId: row.item_id });
     })();
@@ -145,5 +169,6 @@ export class StepExecutions {
   /** Forgets an item's executions with the item. */
   forgetItem(itemId: string): void {
     this.#db.query("DELETE FROM step_executions WHERE item_id = ?").run(itemId);
+    this.#db.query("DELETE FROM step_worker_waits WHERE item_id = ?").run(itemId);
   }
 }

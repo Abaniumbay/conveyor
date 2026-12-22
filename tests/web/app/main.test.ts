@@ -118,6 +118,11 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     byAuthor: [{ key: "codex-reviewer[bot]-with-a-long-author-name", count: 5 }],
     byWeek: [{ key: "2026-W43", count: 5 }],
   };
+  const reportMachines = [
+    { key: "coordinator", kind: "coordinator" as const, name: "Coordinator", steps: 3, runMs: 3_600_000, failedShare: 1 / 3, lostShare: 0, avgWaitMs: null },
+    { key: "worker:w-pi", kind: "worker" as const, name: "pi", steps: 4, runMs: 10_800_000, failedShare: 0.25, lostShare: 0.25, avgWaitMs: 180_000 },
+    { key: "worker:w-long", kind: "worker" as const, name: "a-worker-named-with-forty-characters-xx", steps: 120, runMs: 360_000_000, failedShare: 0, lostShare: 1, avgWaitMs: 4_000 },
+  ];
   const reportWeeks = [{ week: "2026-W43", delivered: 2, firstPassRate: 0.5, avgReturnsPerItem: 0.5 }, { week: "2026-W42", delivered: 1, firstPassRate: 1, avgReturnsPerItem: 0 }];
   const handler = createWebHandler({
     auth,
@@ -130,7 +135,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
       events: [{ id: "e1", occurredAt: "2026-10-20T11:00:00Z", type: "done", repository: "sample", repositoryColor: 1, issueNumber: 19, issueTitle: "Shipped thing", issueUrl: "/issues/sample/19", fromStage: "review", toStage: null, reason: null }],
     }),
     getSteeringView: () => ({ enabled: true, agent: "omid", selected: { id: "run-1", status: "succeeded", startedAt: "2026-10-20T10:00:00Z", finishedAt: "2026-10-20T10:01:00Z", events: [{ sequence: 1, type: "report", text: "Board checked.", createdAt: "2026-10-20T10:01:00Z" }] }, recent: [{ id: "run-1", status: "succeeded", startedAt: "2026-10-20T10:00:00Z" }] }),
-    getReport: ({ period, repository }) => ({ period, since: null, repository, repositories: ["sample"], totals: reportTotals, byRepository: [], byMonth: [], byWeek: reportWeeks, byStage: [], items: [], findings: reportFindings, importedWithoutHistory: 0, generatedAt: "2026-10-20T12:00:00Z" }),
+    getReport: ({ period, repository }) => ({ period, since: null, repository, repositories: ["sample"], totals: reportTotals, byRepository: [], byMonth: [], byWeek: reportWeeks, byStage: [], byMachine: reportMachines, items: [], findings: reportFindings, importedWithoutHistory: 0, generatedAt: "2026-10-20T12:00:00Z" }),
     listAccounts: () => [{ id: "operator", username: "operator", role: "superuser", avatar: "🐼" }],
     getPushPreferences: () => ({ questions: true, stopped: false, done: false }),
     isReady: () => true,
@@ -732,6 +737,8 @@ describe("dashboard application", () => {
       await page.locator(".tabs a", { hasText: "Reports" }).click();
       await page.locator("main", { hasText: "sample" }).first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/reports");
+      await page.locator("#report-machines").waitFor();
+      expect(await page.locator("#report-machines").locator("xpath=..").locator("tbody tr").count()).toBe(3);
       await page.locator(".tabs a", { hasText: "Operator" }).click();
       await page.locator(".agent-event", { hasText: "Board checked." }).waitFor();
       expect(new URL(page.url()).pathname).toBe("/operator");
@@ -836,6 +843,33 @@ describe("dashboard application", () => {
       const overflowing = await page.evaluate(() => [...document.querySelectorAll('section[aria-labelledby="report-findings"] *')]
         .filter((element) => element.getBoundingClientRect().right > window.innerWidth + 1 && !element.closest(".report-table-wrap")).length);
       expect(overflowing).toBe(0);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("shows each machine's steps at 360 px without any sideways scrolling, a long name wrapping", async () => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/reports?period=30d`);
+      const section = page.locator('section[aria-labelledby="report-machines"]');
+      await section.waitFor();
+      await section.scrollIntoViewIfNeeded();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      expect(await section.locator(".report-table-wrap").evaluate((wrap) => wrap.scrollWidth <= wrap.clientWidth)).toBe(true);
+      const long = section.locator("tbody th", { hasText: "a-worker-named-with-forty-characters-xx" });
+      expect((await long.boundingBox())!.x + (await long.boundingBox())!.width).toBeLessThanOrEqual(360);
+      // All five figures stay visible for the machine, each with its label.
+      const row = section.locator("tbody tr").nth(1);
+      const figures = await row.locator("td").evaluateAll((cells) => cells.map((cell) => ({
+        label: cell.getAttribute("data-label"), text: (cell as HTMLElement).innerText.replace(/\s+/g, " ").trim(), visible: cell.getBoundingClientRect().width > 0 && cell.getBoundingClientRect().right <= window.innerWidth,
+      })));
+      expect(figures.map((figure) => figure.label)).toEqual(["Steps", "Run time", "Failed", "Lost with the worker", "Average wait for a worker"]);
+      expect(figures.every((figure) => figure.visible)).toBe(true);
+      expect(await row.innerText()).toContain("3 min");
     } finally {
       app.stop();
     }

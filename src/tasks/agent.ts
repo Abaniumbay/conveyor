@@ -290,12 +290,23 @@ async function runAgent(
   const stageId = instance.stage;
   // The run's effective image and placement decide where its harness starts: in a container from it, here or on a worker,
   // else in Bubblewrap. A run that has to wait for a worker is not one yet.
-  const container = agentContainer(deps, { stageId, stepId: instance.id, agentId, branch: workspace.branch, harness: { type: runner.type, profile: harness.profile } });
+  let container: ReturnType<typeof agentContainer>;
+  try {
+    container = agentContainer(deps, { stageId, stepId: instance.id, agentId, branch: workspace.branch, harness: { type: runner.type, profile: harness.profile } });
+  } catch (error) {
+    // No worker can take it before anything started: the wait begins here, and no step is left.
+    if (error instanceof NoWorkerError) {
+      const waiting = recordStep(store, deps.execution, { itemId: issue.id, stageId, stepId: instance.id, attemptKey: instance.idempotencyKey, kind: "agent", machine: null });
+      waiting.discard();
+      waiting.waitForWorker();
+    }
+    throw error;
+  }
   const runId = startRun(store, { issueId: issue.id, stageId, kind: KIND, configHash: deps.config.hash });
   store.appendRunEvent(runId, "execution", { idempotencyKey: instance.idempotencyKey, agentId });
   // A run placed on a worker learns where it runs once its job is prepared; any other runs on the coordinator.
   const record = recordStep(store, deps.execution, {
-    itemId: issue.id, stageId, stepId: instance.id, kind: "agent", runId, machine: container?.remote ? null : { kind: "coordinator" },
+    itemId: issue.id, stageId, stepId: instance.id, attemptKey: instance.idempotencyKey, kind: "agent", runId, machine: container?.remote ? null : { kind: "coordinator" },
   });
   runIds.push(runId);
   const started = performance.now();
@@ -432,7 +443,9 @@ async function runAgent(
       deps.signal?.aborted ? "interrupted" : "failed",
       failedEnvelope(error, Math.max(0, Math.round(performance.now() - started))),
     );
-    record.end({ error, signal: deps.signal });
+    // A run that no worker could take did not run: it is tried again, and has no record.
+    if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
+    else record.end({ error, signal: deps.signal });
     throw error;
   }
 }

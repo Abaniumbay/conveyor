@@ -12,6 +12,11 @@ export interface ReportFindingRow { id: string; issue_id: string; run_id: string
 export interface ReportRoundRow { id: string; issue_id: string; started_at: string; finished_at: string | null }
 export interface ReportDeliveryRow { issue_id: string; repository_id: string; source_number: number; title: string; delivered_at: string }
 
+export interface ReportMachineStepRow {
+  machine: "coordinator" | "worker"; worker_id: string | null; worker_name: string | null; repository_id: string;
+  started_at: string; finished_at: string | null; outcome: string | null; waiting_since: string | null;
+}
+
 export class ReportQueries {
   readonly #db: Database;
 
@@ -82,5 +87,19 @@ export class ReportQueries {
       GROUP BY i.id, i.repository_id, i.source_number, i.title
       ORDER BY delivered_at DESC, i.source_number DESC
     `).all() as ReportDeliveryRow[];
+  }
+
+  /**
+   * The steps that started since `since` on a machine that is known, of items still stored, optionally of one repository.
+   * A step with no recorded machine, or a worker step that lost its worker's identity, is left out.
+   */
+  machineSteps(repositoryId: string | null, since: string | null): ReportMachineStepRow[] {
+    return this.#db.query(
+      `SELECT s.machine, s.worker_id, s.worker_name, i.repository_id, s.started_at, s.finished_at, s.outcome, s.waiting_since
+         FROM step_executions s JOIN issues i ON i.id = s.item_id
+        WHERE (s.machine = 'coordinator' OR (s.machine = 'worker' AND s.worker_id IS NOT NULL AND s.worker_name IS NOT NULL))
+          AND (?1 IS NULL OR i.repository_id = ?1) AND (?2 IS NULL OR s.started_at >= ?2)
+        ORDER BY s.started_at, s.id`,
+    ).all(repositoryId, since) as ReportMachineStepRow[];
   }
 }
