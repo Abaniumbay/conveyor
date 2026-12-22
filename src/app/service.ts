@@ -1541,11 +1541,7 @@ export class ConveyorService {
         // The item's own step changed its state, and so did the children it created (work breakdown):
         // those have no queue rank until the reconciler enrols them, and without it they would
         // wait for the reconcile timer or a webhook before the scheduler could see them.
-        const unenrolled = this.store.listChildren(issue.id).flatMap((child) => {
-          const stored = this.store.getIssue(child.issueId);
-          return stored && stored.queueRank === null ? [stored.sourceNumber] : [];
-        });
-        await this.reconcileRepository(issue.repositoryId, { only: [issue.sourceNumber, ...unenrolled] });
+        await this.reconcileRepository(issue.repositoryId, { only: [issue.sourceNumber, ...this.unenrolledChildren(issue.id)] });
         await this.updateStatusComment(issue.id);
       }
     } catch (error) {
@@ -2014,6 +2010,14 @@ export class ConveyorService {
   }
 
   /** Reads the source into the projection; see RepositorySync.reconcileRepository. */
+  /** Source numbers of the item's children that the reconciler has not enrolled yet (no queue rank). */
+  private unenrolledChildren(issueId: string): number[] {
+    return this.store.listChildren(issueId).flatMap((child) => {
+      const stored = this.store.getIssue(child.issueId);
+      return stored && stored.queueRank === null ? [stored.sourceNumber] : [];
+    });
+  }
+
   private reconcileRepository(repositoryId: string, options: { partial?: boolean; includeIssueNumbers?: readonly number[]; only?: readonly number[] } = {}): Promise<void> {
     return this.#sync.reconcileRepository(repositoryId, options);
   }
