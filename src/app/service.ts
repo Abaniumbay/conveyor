@@ -2009,7 +2009,6 @@ export class ConveyorService {
     }
   }
 
-  /** Reads the source into the projection; see RepositorySync.reconcileRepository. */
   /** Source numbers of the item's children that the reconciler has not enrolled yet (no queue rank). */
   private unenrolledChildren(issueId: string): number[] {
     return this.store.listChildren(issueId).flatMap((child) => {
@@ -2018,6 +2017,7 @@ export class ConveyorService {
     });
   }
 
+  /** Reads the source into the projection; see RepositorySync.reconcileRepository. */
   private reconcileRepository(repositoryId: string, options: { partial?: boolean; includeIssueNumbers?: readonly number[]; only?: readonly number[] } = {}): Promise<void> {
     return this.#sync.reconcileRepository(repositoryId, options);
   }
