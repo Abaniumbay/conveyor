@@ -97,7 +97,7 @@ The GitHub item provider uses the configured `gh` authentication for v0.1. On re
 Starts, observes, interrupts, and reports a unit of agent or process execution. V0.1 supplies:
 
 - `codex`: an agent harness using Codex CLI in non-interactive mode. It advertises a `sessionResume` capability, so an agent that asked a question can continue its session with the answer.
-- `claude-code`: an agent harness using the Claude Code CLI (`claude -p`), with `sessionResume`.
+- `claude-code`: an agent harness using the Claude Code CLI (`claude -p`), with `sessionResume`. Its usage is summed over the run's `assistant` model messages (each message id counted once; input counts cache creation and reads), because the final `result` event covers only part of a long run; a stream with no message usage records the `result` figure.
 - `pi`: an agent harness using the pi coding agent (`@earendil-works/pi-coding-agent`) in JSON mode, with `sessionResume` (`--session`). It runs `agent.run` agents only, also in a repository with `agentEgress`.
 - `json-process`: a generic command runner whose stdout is one validated JSON result, used by `script.run`.
 
