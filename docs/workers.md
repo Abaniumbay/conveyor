@@ -104,7 +104,7 @@ A worker that is newer than its coordinator is a temporary exception. Both speak
 | Different release | The release it reports has differed from the coordinator's for more than 30 minutes. | Check its upgrade: run `conveyor worker doctor` on that machine. |
 | Configured worker lost | It is named under `workers.machines` and has been lost for more than 5 minutes. | Start it, or remove it from the configuration. |
 
-The coordinator's own disk space and memory in the System panel use the same two thresholds. A worker that never reported has no disk or memory problem. A release counts as different from the moment the coordinator saw the worker report it; for a worker from before that was recorded, from its last change of connection.
+The coordinator's own disk space and memory in the System panel use the same two thresholds. A worker that never reported has no disk or memory problem. A release counts as different from the later of two moments: when the coordinator saw the worker report it, and when the coordinator started its own release. So after the coordinator upgrades, a worker that still has the old release is flagged only after 30 minutes. For a worker from before the report was recorded, the first moment is its last change of connection.
 
 **Remove a machine.** Run `conveyor worker revoke pi` on the coordinator. On the machine, run `sudo systemctl disable --now conveyor-worker`, then delete `/etc/systemd/system/conveyor-worker.service`, `<home>/worker.json` and `<home>/worker`.
 

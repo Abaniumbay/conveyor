@@ -19,6 +19,9 @@ export const DIFFERENT_RELEASE_MS = 30 * 60_000;
 /** A configured worker lost for longer than this is a problem. */
 export const CONFIGURED_LOST_MS = 5 * 60_000;
 
+/** When this coordinator began running its release; a worker cannot have differed from it for longer than this. */
+export const COORDINATOR_STARTED_AT = Date.now();
+
 const TEXTS = {
   "little-disk": "Little disk space: free space on that machine.",
   "little-memory": "Little memory: lower its slots or add memory.",
@@ -48,7 +51,7 @@ export function workerProblems(
   const found = worker.load ? resourceProblems(worker.load) : [];
   const time = at.getTime();
   if (store.workers().lostCount(worker.id, new Date(time - UNSTABLE_WINDOW_MS).toISOString()) >= UNSTABLE_LOSSES) found.push(problem("unstable-connection"));
-  if (worker.facts && worker.facts.version !== BUILD.version && worker.releaseAt !== null && time - Date.parse(worker.releaseAt) > DIFFERENT_RELEASE_MS) found.push(problem("different-release"));
+  if (worker.facts && worker.facts.version !== BUILD.version && worker.releaseAt !== null && time - Math.max(Date.parse(worker.releaseAt), COORDINATOR_STARTED_AT) > DIFFERENT_RELEASE_MS) found.push(problem("different-release"));
   if (worker.presence === "lost" && machines && Object.hasOwn(machines, worker.name) && time - Date.parse(worker.presenceAt) > CONFIGURED_LOST_MS) found.push(problem("configured-lost"));
   return found;
 }

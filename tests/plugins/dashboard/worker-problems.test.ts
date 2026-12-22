@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import { ConveyorService } from "../../../src/app/service";
 import type { LoadSample } from "../../../src/worker/protocol";
+import { COORDINATOR_STARTED_AT } from "../../../src/app/worker-problems";
 import { BUILD } from "../../../src/version";
 import { diffDashboard, applyDashboardPatch, normalizeDashboard } from "../../../src/web/model";
 import { dashboardViews } from "../../support/dashboard";
@@ -9,6 +10,10 @@ import { renderDashboard } from "../../support/render-dashboard";
 import { cleanFixtures, fixture, WORKERS } from "../../support/machines-fixture";
 
 cleanFixtures();
+
+// The coordinator of these tests started three hours ago, so that a mismatch can be as old as the cases need.
+beforeEach(() => setSystemTime(new Date(COORDINATOR_STARTED_AT + 3 * 3_600_000)));
+afterEach(() => setSystemTime());
 
 const GIB = 1024 ** 3;
 const SENTENCES = {
@@ -205,6 +210,16 @@ describe("AC-4: different release", () => {
     t.store.sqlite().exec("UPDATE workers SET facts_json = NULL, release_at = NULL WHERE name = 'alpha'");
     expect(kinds(t, "pi")).toEqual([]);
     expect(kinds(t, "alpha")).toEqual([]);
+  });
+
+  test("AC-4.5: a worker that kept its old release while the coordinator changed its own counts from the coordinator's change", async () => {
+    const t = await fixture();
+    const pi = t.worker("pi");
+    differsFor(t, pi.id, 200);
+    setSystemTime(new Date(COORDINATOR_STARTED_AT + 10 * 60_000));
+    expect(kinds(t, "pi")).toEqual([]);
+    setSystemTime(new Date(COORDINATOR_STARTED_AT + 31 * 60_000));
+    expect(kinds(t, "pi")).toEqual(["different-release"]);
   });
 
   test("AC-4.4: a release that changes again counts from the change", async () => {
