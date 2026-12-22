@@ -40,6 +40,8 @@ export interface IssueCriterionViewModel {
   text: string;
   approved: boolean;
   manual: boolean;
+  /** Why the criterion is already satisfied on the base branch, as recorded by the implementer; null when not claimed. */
+  baseSatisfiedReason: string | null;
   tests: readonly IssueCriterionTestViewModel[];
 }
 

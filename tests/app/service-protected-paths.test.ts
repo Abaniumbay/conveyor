@@ -471,7 +471,7 @@ test("a configured manual approval recorded before the upgrade stays valid for i
 
   // The database as the previous release left it: the receipt exists, migration 52 has not run.
   let store = await ConveyorStore.open(w.config.settings.database);
-  store.sqlite().exec(`${UNDO_HEAD_APPROVALS} DELETE FROM schema_migrations WHERE version >= 52;`);
+  store.sqlite().exec(`${UNDO_HEAD_APPROVALS} ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 52;`);
   store.close();
 
   store = await ConveyorStore.open(w.config.settings.database);

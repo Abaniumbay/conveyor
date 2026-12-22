@@ -355,6 +355,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
                       {approvedWithoutTests && <span class="criterion-no-tests">No test linked</span>}
                     </span>
                   </summary>
+                  {criterion.baseSatisfiedReason && <p class="criterion-base-satisfied">Already satisfied on base: {criterion.baseSatisfiedReason}</p>}
                   {criterion.manual
                     ? <p class="criterion-empty">manual</p>
                     : criterion.tests.length === 0

@@ -24,7 +24,7 @@ test("a fresh item runs the whole reference delivery pipeline and ends done", as
   expect(w.host.merges).toHaveLength(1);
   expect(w.host.merges[0]!.expectedHeadSha).toBe(w.host.headSha);
   expect(w.store.criterionTestEvidence("issue")).toMatchObject([{
-    criterionId: "works", recordedHead: null, sourceLinkHead: w.host.headSha,
+    criterionId: "works", baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: w.host.headSha,
     tests: [{ name: "feature", file: "feature.txt", line: 1 }],
   }]);
 });

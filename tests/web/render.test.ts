@@ -18,8 +18,8 @@ const parent: IssueCardViewModel = {
   issueType: "Feature",
   issueFields: [{ name: "Effort", value: "Medium" }],
   acceptanceCriteria: [
-    { id: "AC-1", text: "<script>alert(1)</script>", approved: false, manual: false, tests: [] },
-    { id: "AC-2", text: "Keyboard usable", approved: true, manual: false, tests: [] },
+    { id: "AC-1", text: "<script>alert(1)</script>", approved: false, manual: false, baseSatisfiedReason: null, tests: [] },
+    { id: "AC-2", text: "Keyboard usable", approved: true, manual: false, baseSatisfiedReason: null, tests: [] },
   ],
   todos: null,
   indicators: [],
@@ -2050,18 +2050,18 @@ test("renders one accessible marker for each criterion evidence state", () => {
     ...parent,
     acceptanceCriteria: [
       {
-        id: "AC-1", text: "<criterion>", approved: true, manual: false,
+        id: "AC-1", text: "<criterion>", approved: true, manual: false, baseSatisfiedReason: null,
         tests: [
           { name: "renders <safely>", file: "tests/web/render.test.ts", line: 47, description: "Escapes <stored> text", sourceUrl: "https://example.com/owner/repo/blob/verified-head/tests/web/render.test.ts#L47" },
           { name: "uses a file link", file: "tests/web/no-line.test.ts", line: null, description: null, sourceUrl: "https://example.com/owner/repo/blob/recorded-head/tests/web/no-line.test.ts" },
         ],
       },
-      { id: "AC-2", text: "No evidence", approved: false, manual: false, tests: [] },
+      { id: "AC-2", text: "No evidence", approved: false, manual: false, baseSatisfiedReason: null, tests: [] },
       {
-        id: "AC-3", text: "Production validation", approved: true, manual: true,
+        id: "AC-3", text: "Production validation", approved: true, manual: true, baseSatisfiedReason: null,
         tests: [{ name: "manual prerequisite", file: "tests/manual.test.ts", line: null, description: null, sourceUrl: null }],
       },
-      { id: "AC-4", text: "Approved without recorded evidence", approved: true, manual: false, tests: [] },
+      { id: "AC-4", text: "Approved without recorded evidence", approved: true, manual: false, baseSatisfiedReason: null, tests: [] },
     ],
   });
 
@@ -2092,7 +2092,7 @@ test("shows tests linked when evidence exists without current-head approval", ()
   const html = renderIssueDetails({
     ...parent,
     acceptanceCriteria: [{
-      id: "AC-1", text: "Evidence is recorded", approved: false, manual: false,
+      id: "AC-1", text: "Evidence is recorded", approved: false, manual: false, baseSatisfiedReason: null,
       tests: [{ name: "records evidence", file: "tests/web/render.test.ts", line: 1, description: null, sourceUrl: null }],
     }],
   });
@@ -2103,6 +2103,34 @@ test("shows tests linked when evidence exists without current-head approval", ()
   expect(html).toContain("tests/web/render.test.ts:1");
   expect(html).not.toContain('href="null"');
   expect(html).not.toContain('aria-hidden="true">☑☑</span> Approved');
+});
+
+test("AC-4.1 shows a recorded already-satisfied-on-base reason inside that criterion's evidence only", () => {
+  const html = renderIssueDetails({
+    ...parent,
+    acceptanceCriteria: [
+      { id: "AC-1", text: "First", approved: false, manual: false, baseSatisfiedReason: "Pure refactor; already true on main", tests: [{ name: "keeps behaviour", file: "tests/web/one.test.ts", line: 1, description: null, sourceUrl: null }] },
+      { id: "AC-2", text: "Second", approved: false, manual: false, baseSatisfiedReason: null, tests: [{ name: "second test", file: "tests/web/two.test.ts", line: 2, description: null, sourceUrl: null }] },
+      { id: "AC-3", text: "Third", approved: false, manual: true, baseSatisfiedReason: null, tests: [] },
+    ],
+  });
+  const reason = "Pure refactor; already true on main";
+  expect(html.split(reason)).toHaveLength(2);
+  expect(html.indexOf("First")).toBeLessThan(html.indexOf(reason));
+  expect(html.indexOf(reason)).toBeLessThan(html.indexOf("Second"));
+  expect(html).toContain("keeps behaviour");
+  expect(html).toContain("tests/web/one.test.ts:1");
+  expect(html).not.toContain("Already satisfied on base: <");
+  expect(html.split("Already satisfied on base").length).toBe(2);
+});
+
+test("AC-4.2 shows the reason as escaped text, never markup", () => {
+  const html = renderIssueDetails({
+    ...parent,
+    acceptanceCriteria: [{ id: "AC-1", text: "First", approved: false, manual: false, baseSatisfiedReason: "<img src=x onerror=alert(1)> & done", tests: [] }],
+  });
+  expect(html).toContain("&lt;img src=x onerror=alert(1)> &amp; done");
+  expect(html).not.toContain("<img src=x");
 });
 
 describe("draining a worker from the System panel", () => {
@@ -2139,8 +2167,8 @@ describe("test plan in item details", () => {
     constraints: { mustNotTouch: ["src/engine"], reuse: ["testPlanOf"], redLines: [] },
   };
   const criteria = [
-    { id: "AC-1", text: "First", approved: false, manual: false, tests: [] },
-    { id: "AC-2", text: "Second", approved: false, manual: false, tests: [] },
+    { id: "AC-1", text: "First", approved: false, manual: false, baseSatisfiedReason: null, tests: [] },
+    { id: "AC-2", text: "Second", approved: false, manual: false, baseSatisfiedReason: null, tests: [] },
   ];
 
   test("shows each case under its criterion with id, kind and what it proves", () => {
