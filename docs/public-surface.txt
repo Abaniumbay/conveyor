@@ -64,6 +64,7 @@ cli conveyor worker join
 cli conveyor worker list
 cli conveyor worker resume
 cli conveyor worker revoke
+cli conveyor worker show
 cli-option --config
 cli-option --help
 cli-option --home
@@ -140,6 +141,7 @@ cli-option conveyor worker install --account
 cli-option conveyor worker install --path
 cli-option conveyor worker install --slots
 cli-option conveyor worker join --token-file
+cli-option conveyor worker show --before
 config agents
 config agents.<name>.codexConfig
 config agents.<name>.effort
@@ -554,6 +556,7 @@ event worker.joined
 event worker.leaseEnded
 event worker.leaseGranted
 event worker.presenceChanged
+event worker.releaseChanged
 event worker.released
 event worker.revoked
 event workspace.recorded
@@ -736,6 +739,9 @@ event-field worker.leaseGranted leaseId
 event-field worker.leaseGranted workerId
 event-field worker.presenceChanged presence
 event-field worker.presenceChanged workerId
+event-field worker.releaseChanged from
+event-field worker.releaseChanged to
+event-field worker.releaseChanged workerId
 event-field worker.released stageId
 event-field worker.revoked workerId
 event-field workspace.recorded branch

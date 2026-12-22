@@ -1176,7 +1176,7 @@ export class DashboardViews {
   workerPage(name: string, before?: string): WorkerPageViewModel | null {
     if (!this.#config.workers) return null;
     const worker = this.#workers().find((candidate) => candidate.name === name);
-    return worker ? { worker, ...workerSteps(this.#store, worker.id, before) } : null;
+    return worker ? { worker, ...workerSteps(this.#store, worker.id, before), timeline: this.#store.workers().timeline(worker.id) } : null;
   }
 
   /** One page of an item's runs, newest first, each with its latest events. */

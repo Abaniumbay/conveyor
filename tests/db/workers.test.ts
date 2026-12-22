@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { ConveyorStore } from "../../src/db/store";
+import { WORKER_PROTOCOL_VERSION } from "../../src/worker/protocol";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -164,6 +165,85 @@ describe("the load reports of a worker", () => {
     expect(store.workers().loadHistory(a.id, { from: iso(start + 1_000), to: iso(start + 100_000) })).toEqual([]);
     expect(store.workers().loadHistory(b.id, { from: iso(start), to: iso(start) })).toEqual([{ at: iso(start), ...SAMPLE, cpuLoad: 100 }]);
     expect(store.workers().loadHistory("unknown", { from: iso(start), to: iso(start + 3_600_000) })).toEqual([]);
+    store.close();
+  });
+});
+
+describe("the timeline of a worker", () => {
+  const facts = (version: string, extra: Record<string, unknown> = {}) => ({ protocol: WORKER_PROTOCOL_VERSION, version, architecture: "arm64" as const, slots: 2, engine: null, harnesses: {}, ...extra });
+  const kinds = (entries: { kind: string }[]) => entries.map(({ kind }) => kind);
+
+  test("AC-1.1, AC-2.1: connects, losses, drains and resumes, newest first and read by id", async () => {
+    const { store, join } = await open();
+    const workers = store.workers();
+    const pi = join("pi", "k1");
+    const kaveh = join("kaveh", "k2");
+    workers.setPresence(pi.id, "connected", facts("1.0.0"));
+    workers.setPresence(pi.id, "lost");
+    workers.setPresence(pi.id, "connected", facts("1.0.0"));
+    workers.setPresence(kaveh.id, "connected", facts("1.0.0"));
+    expect(kinds(workers.timeline(pi.id))).toEqual(["connected", "lost", "connected"]);
+    expect(workers.timeline(pi.id).every(({ at }) => new Date(at).toISOString() === at)).toBe(true);
+    workers.setDrained(pi.id, true);
+    workers.setDrained(pi.id, false);
+    workers.setDrained(pi.id, true);
+    workers.setPresence(pi.id, "lost");
+    expect(kinds(workers.timeline(pi.id))).toEqual(["lost", "drained", "resumed", "drained", "connected", "lost", "connected"]);
+    store.close();
+  });
+
+  test("AC-1.2, AC-2.2: changes only, and a re-enrolled name starts afresh", async () => {
+    const { store, join } = await open();
+    const workers = store.workers();
+    const pi = join("pi", "k1");
+    const kaveh = join("kaveh", "k2");
+    workers.setPresence(pi.id, "connected", facts("1.0.0"));
+    workers.setPresence(pi.id, "connected", facts("1.0.0"));
+    workers.setPresence(pi.id, "lost");
+    workers.setPresence(pi.id, "lost");
+    expect(kinds(workers.timeline(pi.id))).toEqual(["lost", "connected"]);
+    workers.setDrained(kaveh.id, false);
+    workers.setDrained(kaveh.id, true);
+    workers.setDrained(kaveh.id, true);
+    expect(kinds(workers.timeline(kaveh.id))).toEqual(["drained"]);
+    workers.revoke(pi.id);
+    const again = join("pi", "k3");
+    workers.setPresence(again.id, "connected", facts("1.0.0"));
+    expect(kinds(workers.timeline(again.id))).toEqual(["connected"]);
+    store.close();
+  });
+
+  test("AC-3.1, AC-3.2, AC-3.3, AC-3.5: a release change is recorded once, with before and after, and only when there is a before", async () => {
+    const { store, join } = await open();
+    const workers = store.workers();
+    const releases = () => store.events().read({ limit: 100 }).filter(({ type }) => type === "worker.releaseChanged");
+    const pi = join("pi", "k1");
+    workers.setPresence(pi.id, "connected", facts("0.29.0"));
+    expect(releases()).toHaveLength(0);
+    workers.setPresence(pi.id, "lost");
+    workers.setPresence(pi.id, "connected", facts("0.30.0"));
+    expect(releases().map(({ payload }) => payload)).toEqual([{ workerId: pi.id, from: "0.29.0", to: "0.30.0" }]);
+    expect(workers.timeline(pi.id).slice(0, 2)).toEqual([{ at: expect.any(String), kind: "connected" }, { at: expect.any(String), kind: "releaseChanged", from: "0.29.0", to: "0.30.0" }]);
+    workers.setPresence(pi.id, "connected", facts("0.30.0"));
+    expect(releases()).toHaveLength(1);
+
+    // Same version, other facts: nothing; the facts still update.
+    const arm = join("arm", "k2");
+    workers.setPresence(arm.id, "connected", facts("0.30.0"));
+    workers.setPresence(arm.id, "lost");
+    workers.setPresence(arm.id, "connected", facts("0.30.0", { slots: 4, harnesses: { "claude-code": "2.1.0" } }));
+    expect(releases()).toHaveLength(1);
+    expect(workers.get(arm.id)!.facts).toMatchObject({ slots: 4 });
+    expect(kinds(workers.timeline(arm.id))).toEqual(["connected", "lost", "connected"]);
+
+    // A release change without a presence change; a call without facts records none.
+    const kaveh = join("kaveh", "k3");
+    workers.setPresence(kaveh.id, "connected", facts("0.29.0"));
+    workers.setPresence(kaveh.id, "connected", facts("0.30.0"));
+    workers.setPresence(kaveh.id, "lost");
+    const own = store.events().read({ limit: 100 }).filter(({ payload }) => (payload as { workerId?: string }).workerId === kaveh.id).map(({ type }) => type);
+    expect(own).toEqual(["worker.joined", "worker.presenceChanged", "worker.releaseChanged", "worker.presenceChanged"]);
+    expect(workers.get(kaveh.id)!.facts!.version).toBe("0.30.0");
     store.close();
   });
 });

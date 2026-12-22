@@ -330,6 +330,10 @@ describe("system events", () => {
     expect(types(() => workers.createEnrollment("pi", "hash-2", later))).toEqual([]);
     expect(types(() => workers.setPresence(id, "connected"))).toEqual(["worker.presenceChanged"]);
     expect(types(() => workers.setPresence(id, "connected"))).toEqual([]);
+    const version = (value: string) => ({ protocol: 1, version: value, architecture: "arm64" as const, slots: 1, engine: null, harnesses: {} });
+    expect(types(() => workers.setPresence(id, "connected", version("1.0.0")))).toEqual([]);
+    expect(types(() => workers.setPresence(id, "connected", version("1.0.0")))).toEqual([]);
+    expect(types(() => workers.setPresence(id, "connected", version("1.1.0")))).toEqual(["worker.releaseChanged"]);
     expect(types(() => { lease = workers.grantLease(id, "job-1")!.id; })).toEqual(["worker.leaseGranted"]);
     expect(types(() => workers.grantLease(id, "job-1"))).toEqual([]);
     expect(types(() => workers.endLease("another-worker", lease, "released"))).toEqual([]);
