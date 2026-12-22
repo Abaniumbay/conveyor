@@ -737,6 +737,8 @@ describe("dashboard application", () => {
       await page.locator(".tabs a", { hasText: "Reports" }).click();
       await page.locator("main", { hasText: "sample" }).first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/reports");
+      await page.locator("#report-machines").waitFor();
+      expect(await page.locator("#report-machines").locator("xpath=..").locator("tbody tr").count()).toBe(3);
       await page.locator(".tabs a", { hasText: "Operator" }).click();
       await page.locator(".agent-event", { hasText: "Board checked." }).waitFor();
       expect(new URL(page.url()).pathname).toBe("/operator");
