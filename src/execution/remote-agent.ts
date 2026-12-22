@@ -15,7 +15,7 @@ import { runPortPlan } from "../isolation/sandbox";
 import { log } from "../log/logger";
 import { receiveCode, RETURN_CODE, SEND_ORIGIN, sendOrigin, type CodeReceipt } from "../worker/code-exchange";
 import type { JobRequest, WorkerJob } from "../worker/coordinator";
-import { MAX_AGENT_OUTPUT_BYTES, MAX_FILE_BYTES, PREPARE_AGENT, preparedSchema, RETURN_FILES, type AgentSpec } from "../worker/job-protocol";
+import { MAX_AGENT_OUTPUT_BYTES, MAX_FILE_BYTES, PREPARE_AGENT, preparedSchema, RETURN_FILES, type AgentSpecInput } from "../worker/job-protocol";
 import { Incoming, say, sendFile } from "../worker/messages";
 import { isReturned, placePrivateFiles, receivePrivateFiles, sendPrivateFiles, type PrivatePath, type PrivateRoots } from "../worker/private-files";
 import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
@@ -83,12 +83,13 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
       job: remote.job, image, harness: remote.harness, releaseManifest: filesystem.releaseManifest ?? null,
       arguments: launch.argv.slice(1).map(inContainer),
       environment: Object.fromEntries(Object.entries(launch.environment).map(([name, value]) => [name, inContainer(value)])),
-      writable, home: roots.home, scratch: resolveFilesystemPath(filesystem.scratch), result: roots.result ?? null, emptyFolders: [...remote.emptyFolders], writableFolders: [...(filesystem.writableFolders ?? [])],
+      writable, home: roots.home, scratch: resolveFilesystemPath(filesystem.scratch), result: roots.result ?? null, emptyFolders: [...remote.emptyFolders],
+      ...((filesystem.writableFolders ?? []).length > 0 ? { writableFolders: [...filesystem.writableFolders!] } : {}),
       files: files.map(({ source: _source, ...file }) => file), programs: remote.programs,
       httpsHosts: [...policy.httpsHosts], controlPlaneHosts: [...policy.controlPlaneHosts],
       mcpPort: policy.mcp?.port ?? null, relay: relay ? { port: relay.port, placeholder: relay.placeholder } : null,
       resources: worker.limits, graceMs: container.graceMs,
-    } satisfies AgentSpec);
+    } satisfies AgentSpecInput);
     for (const { source } of files) await sendFile(preparing, source);
     await sendPrivateFiles(preparing, roots, [{ root: "home", path: "." }, { root: "result", path: "." }]);
     await preparing.end();

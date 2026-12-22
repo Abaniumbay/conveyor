@@ -83,7 +83,7 @@ export const agentSpecSchema = z.object({
   /** Where it gets an empty folder of its own, gone with the job. */
   emptyFolders: z.array(target).max(100),
   /** Folders of the working folder it may write although the working folder is read-only: each is backed by a folder of the job, gone with it. */
-  writableFolders: z.array(inside).max(100),
+  writableFolders: z.array(inside).max(100).default([]),
   /** Files it may only read. */
   files: z.array(z.object({ target, ...sent }).strict()).max(100),
   /** The commands of its MCP servers, by name. */
@@ -97,6 +97,8 @@ export const agentSpecSchema = z.object({
   graceMs,
 }).strict();
 export type AgentSpec = z.output<typeof agentSpecSchema>;
+/** What a coordinator sends: `writableFolders` is left out when none are named, so an older worker still reads the job. */
+export type AgentSpecInput = z.input<typeof agentSpecSchema>;
 
 export const preparedScriptSchema = z.object({ engine: z.string().min(1).max(40) }).strict();
 export const preparedSchema = z.union([

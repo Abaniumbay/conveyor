@@ -516,13 +516,17 @@ describe("the writable folders of an MCP server on a worker", () => {
   const agentRun = async (w: Awaited<ReturnType<typeof world>>) => (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
   const volumes = (argv: readonly string[]) => mountsOf(argv);
   // The fake engine does not nest mounts: the job's folder behind /workspace/.serena/cache is found beside the run's home.
-  const write = (w: { seen: string }) => `cat > /dev/null; echo x > "$HOME/../writable-0/index"; cat .git/info/exclude > ${w.seen}/exclude`;
+  // The script fails when the write does, and keeps a copy of the file to show it existed while the job ran.
+  const write = (w: { seen: string }) => `cat > /dev/null; echo x > "$HOME/../writable-0/index" || exit 3; cp "$HOME/../writable-0/index" ${w.seen}/written || exit 3; cat .git/info/exclude > ${w.seen}/exclude`;
+  /** Every file the worker holds whose path runs through a folder of the setting, or is named like the job's backing folder. */
+  const folderFiles = async (w: Awaited<ReturnType<typeof world>>) => Object.keys(await contents(path.join(w.base, "worker"))).filter((file) => /writable-\d|\.serena\/cache/.test(file));
 
   test("AC-7.1 / AC-7.2 / AC-8.1: a read-only run mounts the folder read-write over its read-only working folder, backed by the job, and nothing else", async () => {
     const w = await world({ mcpServers: docs() });
     await w.podman.imageHas("docs-server");
     const outcome = await w.run(`${write(w)}; ${claudeResult()}`, { agents: ["reviewer"] });
     expect(outcome.status).toBe("pass");
+    expect(await w.note("written")).toBe("x\n");
     const [argv] = await agentRun(w);
     const mounts = volumes(argv!);
     expect(mounts.find((mount) => mount.target === "/workspace")!.readOnly).toBe(true);
@@ -570,8 +574,39 @@ describe("the writable folders of an MCP server on a worker", () => {
   test("AC-18.2: a failed run leaves nothing of the folder on the worker either", async () => {
     const w = await world({ mcpServers: docs() });
     await w.podman.imageHas("docs-server");
-    await w.run(`${write(w)}; exit 1`).catch(() => undefined);
+    const error = await failure(w.run(`${write(w)}; exit 1`));
+    expect(error.message).toContain("exited with code 1");
+    expect(await w.note("written")).toBe("x\n");
     expect(await w.leftovers()).toEqual(NOTHING);
+    expect(await folderFiles(w)).toEqual([]);
+    expect(existsSync(path.join(w.workspace, ".serena", "cache", "index"))).toBe(false);
+  });
+
+  test("AC-18.1: nothing of the folder is left on the worker after a read-only or a workspace-write run", async () => {
+    const w = await world({ mcpServers: docs() });
+    await w.podman.imageHas("docs-server");
+    expect((await w.run(`${write(w)}; ${claudeResult()}`, { agents: ["reviewer"] })).status).toBe("pass");
+    expect(await w.note("written")).toBe("x\n");
+    expect(await w.leftovers()).toEqual(NOTHING);
+    expect(await folderFiles(w)).toEqual([]);
+    expect((await w.run(`${write(w)}; ${claudeResult()}`)).status).toBe("pass");
+    expect(await w.leftovers()).toEqual(NOTHING);
+    expect(await folderFiles(w)).toEqual([]);
+    expect(existsSync(path.join(w.workspace, ".serena", "cache", "index"))).toBe(false);
+  });
+
+  test("AC-18.2: a run whose worker connection is cut leaves nothing of the folder on the worker", async () => {
+    const w = await world({ mcpServers: docs(), connection: { heartbeatMs: 25, leaseMs: 400 } });
+    await w.podman.imageHas("docs-server");
+    const running = failure(w.run(`${write(w)}; touch ${w.seen}/ready; exec sleep 100`));
+    await w.noted("ready");
+    expect(await w.note("written")).toBe("x\n");
+    w.cut();
+    const error = await running;
+    expect(error).toBeInstanceOf(InfrastructureError);
+    w.restore();
+    for (let waited = 0; (await w.leftovers()).folders.length > 0 && waited < 20_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await folderFiles(w)).toEqual([]);
     expect(existsSync(path.join(w.workspace, ".serena", "cache", "index"))).toBe(false);
   });
 });
