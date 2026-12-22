@@ -76,6 +76,28 @@ describe("runCodexSteering", () => {
     expect(existsSync(invocation.home)).toBe(false);
   });
 
+  confinedTest("without automaticApprovals a steering run gets no never-ask policy", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-steering-"));
+    temporaryDirectories.push(directory);
+    const workspace = path.join(directory, "workspace");
+    const executable = path.join(directory, "fake-codex");
+    const artifactsDirectory = path.join(directory, "artifacts", "run-1");
+    const capture = path.join(artifactsDirectory, "capture.json");
+    await mkdir(workspace);
+    await writeFile(executable, `#!/usr/bin/env bun
+      await new Response(Bun.stdin.stream()).text();
+      await Bun.write(process.env.CAPTURE!, JSON.stringify({ args: process.argv.slice(2) }));
+      console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "done" } }));
+    `);
+    await chmod(executable, 0o755);
+    await runCodexSteering({
+      command: executable, workspace, artifactsDirectory, prompt: "Change", sandbox: "workspace-write",
+      automaticApprovals: false, mcp: { command: "bun", args: ["mcp.ts"] }, env: { ...defaultRunVariables(), CAPTURE: capture },
+    });
+    const { args } = JSON.parse(await readFile(capture, "utf8")) as { args: string[] };
+    expect(args).not.toContain('approval_policy="never"');
+  });
+
   confinedTest("confines a steering run to its fresh scratch directory", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-steering-confined-"));
     temporaryDirectories.push(directory);

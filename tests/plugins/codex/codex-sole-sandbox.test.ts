@@ -32,19 +32,24 @@ const result = process.env.KIND === "check"
 await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify(result));
 `;
 
-async function launch(kind: "run" | "check", sandbox: Mode, egress: boolean, resume = false): Promise<string[]> {
+async function launch(kind: "run" | "check", sandbox: Mode, egress: boolean, resume = false, options: { source?: string; savedReviewer?: string } = {}): Promise<string[]> {
   const directory = await shortTemporaryDirectory("conveyor-cs-", { socketPath: "artifacts/run-1/net/control.sock", visibleInSandbox: true });
   directories.push(directory);
   const workspace = path.join(directory, "workspace");
   const artifacts = path.join(directory, "artifacts", "run-1");
   await mkdir(workspace);
   const executable = path.join(directory, "codex");
-  await writeFile(executable, FAKE_CODEX);
+  await writeFile(executable, options.source ?? FAKE_CODEX);
   await chmod(executable, 0o755);
   const model = net.createServer((socket) => socket.on("error", () => {}));
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   servers.push(model);
   const capture = path.join(artifacts, "capture.json");
+  const home = path.join(directory, "service-codex-home");
+  if (options.savedReviewer) {
+    await mkdir(path.join(home, "sessions", "2026"), { recursive: true });
+    await writeFile(path.join(home, "sessions", "2026", "rollout-sess-1.jsonl"), `${JSON.stringify({ approvals_reviewer: options.savedReviewer })}\n`);
+  }
   const input = {
     command: executable,
     workspace,
@@ -53,7 +58,7 @@ async function launch(kind: "run" | "check", sandbox: Mode, egress: boolean, res
     sandbox,
     automaticApprovals: true,
     mcp: { command: "bun", args: ["x"] },
-    env: { ...defaultRunVariables(), CAPTURE: capture, KIND: kind },
+    env: { ...defaultRunVariables(), CAPTURE: capture, KIND: kind, ...(options.savedReviewer ? { CODEX_HOME: home } : {}) },
     ...(egress
       ? {
           egress: {
@@ -143,6 +148,22 @@ describeWrapped("Codex sandbox selection", () => {
       }
     }
   }
+
+  test("a routed resume of a thread saved with a human reviewer continues without asking", async () => {
+    const honouring = `#!/usr/bin/env bun
+const args = process.argv.slice(2);
+await new Response(Bun.stdin.stream()).text();
+const id = args[args.length - 2];
+const saved = await Bun.file(process.env.CODEX_HOME + "/sessions/2026/rollout-" + id + ".jsonl").text();
+let reviewer = JSON.parse(saved.split("\\n")[0]).approvals_reviewer;
+args.forEach((arg, index) => { if (args[index - 1] === "-c" && arg.startsWith("approvals_reviewer=")) reviewer = JSON.parse(arg.slice("approvals_reviewer=".length)); });
+if (reviewer === "user") { console.error("WARNING: This thread is configured to ask a human for approval."); process.exit(1); }
+await Bun.write(process.env.CAPTURE, JSON.stringify({ args }));
+await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({ version: 1, outcome: "success", status: "done", summary: "ok", reason: null, metrics: {}, artifacts: [] }));
+`;
+    const args = await launch("run", "workspace-write", true, true, { source: honouring, savedReviewer: "user" });
+    expect(args).toContain('approval_policy="never"');
+  });
 
   test("a legacy check never asks for approval either, with the same values as a run", async () => {
     const run = await launch("run", "read-only", true);

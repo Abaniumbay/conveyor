@@ -184,6 +184,23 @@ describeSandbox("runCodexCheck", () => {
     expect(roots).toContain(scratch);
   });
 
+  test("without automaticApprovals a check gets no never-ask policy", async () => {
+    const files = await fixture(`
+      const args = process.argv.slice(2);
+      await Bun.write(process.env.CAPTURE!, JSON.stringify({ args }));
+      await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({
+        version: 1, decision: "pass", status: "done", reason: null, evidence: [], requiredFixes: [], criteria: []
+      }));
+    `);
+    await runCodexCheck({
+      command: files.executable, workspace: files.workspace, artifactsDirectory: files.artifacts,
+      prompt: "Review", sandbox: "read-only", automaticApprovals: false,
+      mcp: { command: "bun", args: [] }, env: { ...defaultRunVariables(), CAPTURE: files.capture },
+    });
+    const { args } = JSON.parse(await readFile(files.capture, "utf8")) as { args: string[] };
+    expect(args).not.toContain('approval_policy="never"');
+  });
+
   test("classifies usage-limit failures", async () => {
     const files = await fixture(`
       console.error("You have hit your usage limit. Try again later.");

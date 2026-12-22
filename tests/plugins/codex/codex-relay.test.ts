@@ -7,6 +7,7 @@ import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { runCodex, type CodexRunInput } from "../../../src/plugins/codex/codex";
 import { chatgptRecord, fixtureJwt, HOUR, secondsFromNow, writeLogin } from "../../support/codex-login";
 import { bwrapUnavailableReason } from "../../support/bwrap";
+import { deliveryWorld } from "../../support/delivery-world";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream, type TokenAnswer } from "../../support/relay-upstream";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 
@@ -221,6 +222,27 @@ describeSandbox("runCodex through the credential relay", () => {
     const args = (JSON.parse(await readFile(path.join(artifacts, "capture.json"), "utf8")) as { args: string[] }).args;
     expect(args).toContain('approval_policy="never"');
     expect(args.filter((arg) => arg.startsWith("approvals_reviewer="))).toEqual(['approvals_reviewer="auto_review"']);
+  });
+
+  test("the item's warning for a relayed usage-limit failure has no refresh 401 and still retries", async () => {
+    const f = await fixture({ login: chatgptRecord("REAL-ACCESS-1") });
+    const failWith = {
+      stderr: "2026-12-21T07:31:32.590476Z ERROR codex_login::auth::manager: Failed to refresh token status=401 Unauthorized\nWARNING: This thread is configured to ask a human for approval.",
+      message: "You've hit your usage limit. Try again at Dec 22nd, 2026 9:30 PM.",
+    };
+    const error = await run(f, { failWith }, { automaticApprovals: true }).catch((caught) => caught);
+    expect(error).toMatchObject({ kind: "usage-limit" });
+    const world = await deliveryWorld({ agentFailure: error, settings: { retries: { infrastructureAttempts: 0, usageLimitAttempts: "unlimited", minBackoff: "1s", maxBackoff: "4s" } } });
+    try {
+      await world.step();
+      const warning = world.store.getIssue("issue")!.warning ?? "";
+      expect(warning).toContain("will retry");
+      expect(warning).toContain("usage limit");
+      const everything = JSON.stringify([warning, world.store.listConversationMessages("issue")]);
+      expect(everything).not.toContain("Failed to refresh token");
+    } finally {
+      await world.close();
+    }
   });
 
   test("a ChatGPT login is relayed: the run holds a placeholder and the upstream sees the real token (AC-1.1, 2.1, 3.1, 3.2, 1.3, 6.1)", async () => {
