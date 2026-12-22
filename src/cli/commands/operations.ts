@@ -13,6 +13,10 @@ import { control, ServiceUnavailable } from "../control-client";
 import { autoUpgradeSummary } from "./service";
 import { filesystemPressure, filesystemPressureDetail, type FilesystemMeasure, type FilesystemPressure } from "../filesystem-pressure";
 
+/** Where a run or step ran: absent without a recorded machine, so nothing is claimed. */
+type Machine = { kind: "coordinator" } | { kind: "worker"; name: string };
+const machineName = (machine: Machine | null | undefined) => (machine ? (machine.kind === "worker" ? machine.name : "coordinator") : null);
+
 interface StatusPayload {
   version: { version: string; commit: string };
   pid: number;
@@ -31,7 +35,7 @@ interface StatusPayload {
   draining: { since: string; reason: string } | null;
   githubOutage?: { since: string; waiting: number } | null;
   runners: { limit: number; busy: number };
-  active: Array<{ item: string; stage: string }>;
+  active: Array<{ item: string; stage: string; machine?: Machine | null }>;
   steering: number;
   stopped: Array<{ item: string; title: string; stage: string | null; state: string | null; reason: string | null }>;
   openQuestions: number;
@@ -127,7 +131,7 @@ export const status: Command = {
         `Logs: ${service.logs}`,
         ...(service.githubOutage && service.githubOutage.waiting > 0 ? [githubOutageLine(service.githubOutage)] : []),
         `Runners: ${service.runners.busy} of ${service.runners.limit} busy${service.steering ? `, ${service.steering} steering run` : ""}`,
-        ...service.active.map((entry) => `  running ${entry.item} ${entry.stage}`),
+        ...service.active.map((entry) => `  running ${entry.item} ${entry.stage}${machineName(entry.machine) ? ` on ${machineName(entry.machine)}` : ""}`),
         `Stopped items: ${service.stopped.length}`,
         // The full reason can hold whole CI log excerpts; `conveyor item show` prints it.
         ...service.stopped.map((entry) => `  ${entry.item} ${entry.stage ?? "-"} ${entry.state}: ${entry.reason ? reasonSummary(entry.reason, 200) : entry.title}`),
@@ -191,6 +195,7 @@ export const itemShow: Command = {
   },
 };
 
+interface HistoryRun { id: string; stageId: string; stepId: string | null; kind: string; startedAt: string; finishedAt: string | null; outcome: string | null; machine: Machine | null }
 interface Transition { fromStage: string | null; toStage: string | null; kind: string; status: string; resultStatus: string | null; reason: string | null; actor: string; createdAt: string }
 
 export const itemHistory: Command = {
@@ -198,16 +203,24 @@ export const itemHistory: Command = {
   usage: "<item>",
   summary: "list an item's stage transitions, oldest first",
   async run(context) {
-    const history = await control<{ item: string; transitions: Transition[] }>(context, "GET", itemPath(context, "/history"));
+    const history = await control<{ item: string; transitions: Transition[]; runs: HistoryRun[] }>(context, "GET", itemPath(context, "/history"));
     if (context.json) return printJson(context, history);
-    if (history.transitions.length === 0) return context.out(`${history.item} has no transitions yet.`);
-    context.out(history.transitions.map((entry) =>
+    if (history.transitions.length === 0 && history.runs.length === 0) return context.out(`${history.item} has no transitions yet.`);
+    const lines = history.transitions.map((entry) =>
       `${entry.createdAt}  ${entry.kind.padEnd(10)} ${entry.fromStage ?? "-"} -> ${entry.toStage ?? "-"}  ${entry.resultStatus ?? entry.status}  ${entry.actor}${entry.reason ? `\n    ${entry.reason}` : ""}`,
-    ).join("\n"));
+    );
+    if (history.runs.length > 0) {
+      lines.push("Runs and steps:");
+      for (const run of history.runs) {
+        const machine = machineName(run.machine);
+        lines.push(`  ${run.startedAt}  ${run.kind.padEnd(8)} ${run.stageId}${run.stepId ? `/${run.stepId}` : ""}  ${run.finishedAt ? `${run.outcome ?? "ended"} ${run.finishedAt}` : "running"}${machine ? `  on ${machine}` : ""}`);
+      }
+    }
+    context.out(lines.join("\n"));
   },
 };
 
-interface RunEvent { id: number; runId: string; stageId: string; kind: string; type: string; payload: unknown; createdAt: string }
+interface RunEvent { id: number; runId: string; stageId: string; kind: string; type: string; payload: unknown; createdAt: string; machine?: Machine | null }
 
 /** A one-line summary of a run event's payload. */
 export function eventText(payload: unknown): string {
@@ -229,7 +242,7 @@ export const itemLogs: Command = {
     let after = 0;
     const print = (events: RunEvent[]) => {
       for (const event of events) {
-        context.out(context.json ? JSON.stringify(event) : `${event.createdAt} [${event.stageId}/${event.kind}] ${event.type}: ${eventText(event.payload)}`);
+        context.out(context.json ? JSON.stringify(event) : `${event.createdAt} [${event.stageId}/${event.kind}]${machineName(event.machine) ? ` on ${machineName(event.machine)}` : ""} ${event.type}: ${eventText(event.payload)}`);
         after = event.id;
       }
     };

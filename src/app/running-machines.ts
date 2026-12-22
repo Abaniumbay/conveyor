@@ -11,7 +11,7 @@ export const COORDINATOR_MACHINE = "coordinator";
  * Read only from the live leases and the running runs, never from history.
  */
 export function runningMachines(
-  runs: readonly ActiveIssueRun[],
+  runs: readonly Pick<ActiveIssueRun, "id" | "issueId" | "stageId">[],
   workers: Pick<Workers, "get" | "activeLeases">,
   stepOf: (issueId: string, stageId: string) => string | null,
 ): Map<string, string> {
