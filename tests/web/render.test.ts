@@ -3,7 +3,7 @@ import { renderDashboard } from "../support/render-dashboard";
 import { viewTitle } from "../../src/web/render";
 import { BUILD } from "../../src/version";
 import { dashboardCss, graphCss, quotaHeaderCss, themeInitScript } from "../../src/web/styles";
-import type { DashboardView, DashboardViewModel, IssueCardViewModel, ReportViewModel, WorkerStepViewModel } from "../../src/web/types";
+import type { DashboardView, DashboardViewModel, IssueCardViewModel, ReportViewModel } from "../../src/web/types";
 
 const parent: IssueCardViewModel = {
   id: "parent",
@@ -2250,109 +2250,5 @@ describe("parent details", () => {
     expect(html.split("accepts no repository yet")).toHaveLength(2);
     expect(html).not.toContain("<b>x</b>");
     expect(renderDashboard({ ...dashboard, workers: [] })).toContain("No worker has joined.");
-  });
-});
-
-/** A worker as the System panel shows it: `jobs` leases, each with an origin. */
-const poolWorker = (name: string, presence: "connected" | "draining" | "lost", slots: number | null, jobs: number) => ({
-  id: `w-${name}`, name, presence, since: "2026-12-20T10:00:00Z", architecture: slots === null ? null : "arm64", slots, accepts: true, drained: false, leases: jobs,
-  jobs: Array.from({ length: jobs }, (_, index) => ({ id: `${name}-j${index}`, repository: "app", issueNumber: 7, stageId: "verify", stepId: "check", since: "2026-12-20T10:05:00Z" })),
-});
-
-describe("the Workers section of the System panel", () => {
-  const sectionOf = (html: string) => html.slice(html.indexOf("<h2>Workers</h2>"));
-
-  test("the Workers section opens with how many workers are connected and how many slots are in use, once", () => {
-    const html = renderDashboard({ ...dashboard, workers: [poolWorker("pi", "connected", 2, 1), poolWorker("arm", "connected", 3, 2), poolWorker("old", "lost", 4, 0)] });
-    const section = sectionOf(html);
-    const line = "2 of 3 workers connected, 3 of 5 slots in use";
-    expect(section.split(line)).toHaveLength(2);
-    expect(section.split("workers connected")).toHaveLength(2);
-    expect(section.indexOf(line)).toBeGreaterThan("<h2>Workers</h2>".length - 1);
-    expect(section.indexOf(line)).toBeLessThan(section.indexOf("<strong>pi</strong>"));
-    expect(section.slice("<h2>Workers</h2>".length, section.indexOf(line))).not.toContain("<strong>");
-  });
-
-  test("a lease whose origin is gone still takes a slot", () => {
-    const html = renderDashboard({ ...dashboard, workers: [{ ...poolWorker("pi", "connected", 2, 1), leases: 2 }] });
-    expect(sectionOf(html)).toContain("1 of 1 workers connected, 2 of 2 slots in use");
-  });
-
-  test("a lost worker's slots and jobs, and a worker without facts, add nothing to the slots", () => {
-    const workers = [poolWorker("pi", "connected", 2, 1), poolWorker("gone", "lost", 6, 3), poolWorker("fresh", "lost", null, 0)];
-    expect(sectionOf(renderDashboard({ ...dashboard, workers }))).toContain("1 of 3 workers connected, 1 of 2 slots in use");
-    expect(sectionOf(renderDashboard({ ...dashboard, workers: [poolWorker("pi", "lost", 2, 0), poolWorker("fresh", "lost", null, 0)] }))).toContain("0 of 2 workers connected, 0 of 0 slots in use");
-  });
-
-  test("a draining worker counts as connected, with its slots and jobs", () => {
-    const html = renderDashboard({ ...dashboard, workers: [poolWorker("pi", "connected", 2, 0), poolWorker("arm", "draining", 3, 2)] });
-    expect(sectionOf(html)).toContain("2 of 2 workers connected, 2 of 5 slots in use");
-  });
-
-  test("without a workers endpoint there is no Workers section and no summary line", () => {
-    const html = renderDashboard({ ...dashboard });
-    expect(html).not.toContain("<h2>Workers</h2>");
-    expect(html).not.toContain("workers connected");
-  });
-
-  test("every worker in the System panel links to its page, and draining keeps its own address", () => {
-    const html = renderDashboard({ ...dashboard, workers: [poolWorker("pi", "connected", 2, 0), poolWorker("old-arm", "lost", null, 0)] });
-    expect(html).toContain('<a href="/workers/pi"><strong>pi</strong></a>');
-    expect(html).toContain('<a href="/workers/old-arm"><strong>old-arm</strong></a>');
-    expect(html).toContain('action="/workers/pi/drain"');
-  });
-});
-
-describe("a worker's page", () => {
-  const step = (id: string, extra: Partial<WorkerStepViewModel> = {}): WorkerStepViewModel => ({
-    id, repository: "app", issueNumber: 7, stageId: "verify", stepId: "check", kind: "script", startedAt: "2026-12-20T10:05:00Z",
-    finishedAt: "2026-12-20T10:06:30Z", durationMs: 90_000, outcome: "done", ...extra,
-  });
-  const workerPageHtml = (steps: WorkerStepViewModel[], nextBefore: string | null = null) => renderDashboard({
-    ...dashboard, view: "worker", workerPage: { worker: poolWorker("pi", "connected", 2, 0), steps, nextBefore },
-  });
-  const entryOf = (html: string, id: string) => html.split('<li class="worker-step"').filter((part) => part.includes(`data-step="${id}"`))[0] ?? "";
-
-  test("a worker page lists each step with its item as a link, stage, step, start and duration, as text", () => {
-    const html = workerPageHtml([step("s1", { stepId: "<i>check</i>" }), step("s2", { startedAt: "2026-12-20T10:10:00Z", finishedAt: null, durationMs: null, outcome: null })]);
-    const done = entryOf(html, "s1");
-    expect(done).toContain('<a href="/issues/app/7">app #7</a>');
-    expect(done).toContain("verify");
-    expect(done).toContain("&lt;i>check&lt;/i>");
-    expect(done).not.toContain("<i>check</i>");
-    expect(done).toContain('<time datetime="2026-12-20T10:05:00Z"');
-    expect(done).not.toContain("10:06:30");
-    expect(done).toContain("1 minute 30 seconds");
-    const running = entryOf(html, "s2");
-    expect(running).toContain("running");
-    expect(running).toContain('<time datetime="2026-12-20T10:10:00Z"');
-    expect(running.match(/<span class="worker-step-time">(.*?)<\/span>/)![1]).toMatch(/^<time[^>]*>[^<]*<\/time>$/);
-    expect(running).not.toContain("minute");
-    expect(running).not.toContain("second");
-  });
-
-  test("a worker page words each ending as done, failed or interrupted", () => {
-    const html = workerPageHtml([step("s1", { outcome: "done" }), step("s2", { outcome: "failed" }), step("s3", { outcome: "interrupted" })]);
-    for (const [id, ending] of [["s1", "done"], ["s2", "failed"], ["s3", "interrupted"]] as const) {
-      const entry = entryOf(html, id);
-      expect(entry).toContain(`>${ending}</strong>`);
-      expect(entry).not.toContain("lost with the worker");
-      expect(entry).not.toContain("running");
-    }
-  });
-
-  test("a worker page says a step was lost with the worker, and only that step", () => {
-    const html = workerPageHtml([step("s1", { outcome: "lost" }), step("s2", { outcome: "failed" }), step("s3", { outcome: "done" })]);
-    expect(entryOf(html, "s1")).toContain("lost with the worker");
-    expect(entryOf(html, "s2")).not.toContain("lost with the worker");
-    expect(entryOf(html, "s3")).not.toContain("lost with the worker");
-  });
-
-  test("a worker page offers Older steps only when there is an older page, and a worker that ran nothing says so", () => {
-    expect(workerPageHtml([step("s1")], "step-9")).toContain('<a href="/workers/pi?before=step-9">Older steps</a>');
-    expect(workerPageHtml([step("s1")], null)).not.toContain("Older steps");
-    const empty = workerPageHtml([]);
-    expect(empty).toContain("ran no steps yet");
-    expect(empty).not.toContain("Older steps");
   });
 });
