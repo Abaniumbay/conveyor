@@ -115,7 +115,7 @@ async function coordinatorHomeCheck({ name, uid }: ReturnType<typeof machine.use
   const check = "Coordinator's home";
   const owner = unit.account ? await systemd.account(unit.account).catch(() => null) : null;
   const same = owner ? owner.uid === uid : unit.account === name || unit.account === String(uid);
-  const readable = same || await access(home, constants.R_OK).then(() => true, () => false);
+  const readable = same || await Promise.any([access(home, constants.R_OK), access(home, constants.X_OK)]).then(() => true, () => false);
   return [readable
     ? { name: check, status: "fail", detail: `${name} can read ${home}, the Conveyor home of the account that runs the coordinator${same ? ", which is this account" : ""}`, fix: same ? "run the worker under a separate account (docs/workers.md)" : `sudo chmod 700 ${home}` }
     : { name: check, status: "ok", detail: `${name} cannot read ${home}` }];

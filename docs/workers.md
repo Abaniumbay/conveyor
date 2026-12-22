@@ -80,7 +80,7 @@ Here the coordinator runs as `conveyor` and the worker as `worker1`; use your ow
 4. On the coordinator, run `conveyor worker enroll worker1`. It prints a token and a `wss://` address.
 5. As `worker1` (`sudo -iu worker1`), join the listener directly with the `ws://127.0.0.1` form of `workers.listen`, and enter the token: `conveyor worker join ws://127.0.0.1:7789/worker`. A local `ws://` address is the only unencrypted one a worker accepts.
 6. Run `conveyor worker doctor` as `worker1`. On the coordinator's machine it also checks that `worker1` cannot read the coordinator's Conveyor home.
-7. Install the service: `sudo ~/.local/bin/conveyor worker install --account worker1 --slots 2`.
+7. Install the service from an account that may use `sudo` (not `worker1`, which has no such right), pointing at the worker's own release by its full path: `sudo /home/worker1/.local/bin/conveyor worker install --account worker1 --slots 2`.
 8. Allow it in `workers.machines` as in "Add a machine", and restart Conveyor. Then `conveyor doctor` on the coordinator reports `own worker` as ok.
 
 ## Operate a worker

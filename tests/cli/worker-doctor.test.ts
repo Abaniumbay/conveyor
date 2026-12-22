@@ -136,6 +136,14 @@ describe("conveyor worker doctor", () => {
       expect(code).toBe(EXIT.failure);
     });
 
+    test("fails when the account can only traverse the coordinator's home", async () => {
+      const w = await world();
+      const folder = await coordinator(w, "svc", 0o711);
+      const { code, checks } = await w.doctor();
+      expect(check(checks)).toMatchObject({ status: "fail", detail: expect.stringContaining(folder) });
+      expect(code).toBe(EXIT.failure);
+    });
+
     test.skipIf(process.getuid?.() === 0)("is ok when the account cannot read it", async () => {
       const w = await world();
       await coordinator(w, "svc", 0o000);

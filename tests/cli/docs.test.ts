@@ -27,7 +27,7 @@ describe("docs/workers.md", () => {
     const heading = /^## (A worker on the coordinator's machine)$/m.exec(text);
     expect(heading).not.toBeNull();
     const section = text.slice(heading!.index + heading![0].length).split(/^## /m)[0]!;
-    for (const part of ["sudo ~/.local/bin/conveyor worker install", "its own account", "separate account", "conveyor worker join ws://127.0.0.1:7789/worker", "no reverse proxy", "conveyor worker doctor", "workers.listen"]) expect(section).toContain(part);
+    for (const part of ["/home/worker1/.local/bin/conveyor worker install --account worker1", "its own account", "separate account", "conveyor worker join ws://127.0.0.1:7789/worker", "no reverse proxy", "conveyor worker doctor", "workers.listen"]) expect(section).toContain(part);
     expect(text).toContain("listen: 127.0.0.1:7789");
     // The doctor's fix points at this very section.
     expect(readFileSync(path.join(import.meta.dir, "../../src/cli/commands/doctor.ts"), "utf8")).toContain("docs/workers.md#a-worker-on-the-coordinators-machine");
