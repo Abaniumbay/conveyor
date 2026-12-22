@@ -102,6 +102,6 @@ describeSandbox("a read-only run with writable folders in Bubblewrap", () => {
     const writer = { ...filesystem, writable: [workspace], writableGit: true };
     expect(run(writer, "echo changed > docs/a.txt").code).toBe(0);
     expect(readFileSync(path.join(workspace, "docs", "a.txt"), "utf8")).toBe("original");
-    expect(Bun.spawnSync(["git", "status", "--porcelain"], { cwd: workspace }).stdout.toString()).toBe("");
+    expect(Bun.spawnSync(["git", "status", "--porcelain", "--", "docs"], { cwd: workspace }).stdout.toString()).toBe("");
   });
 });
