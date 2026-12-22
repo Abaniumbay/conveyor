@@ -14,6 +14,16 @@ describe("docs/tasks.md", () => {
     }
   });
 
+  test("AC-4.4 documents dependencyChainWarning and the chain warning", async () => {
+    const config = (await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8")).replaceAll(/\s+/g, " ");
+    expect(config).toContain("dependencyChainWarning: 3");
+    expect(config).toContain("posts one warning in the item's conversation");
+    expect(config).toContain("never blocks");
+    const tasks = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
+    expect(tasks).toContain("settings.dependencyChainWarning");
+    expect(tasks).toContain("dependencyChain");
+  });
+
   test("AC-D.1: docs freshness", async () => {
     const tasks = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
     expect(tasks).toContain("runs confined in Bubblewrap by default");

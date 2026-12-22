@@ -9,6 +9,7 @@ import { issueTopic } from "../events/topics";
 import type { ItemContext } from "./context";
 import { defineGroup, fail, pass, pending, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
+import { chainLimit, longestChain, longestChainThrough, warnOnLongChain } from "./dependency-chain";
 import { ToolRequestError } from "./errors";
 import {
   resolveFieldValues,
@@ -129,7 +130,7 @@ export function criteriaFromBody(body: string): string[] {
 
 /** What the item group uses: the stored item and its relations, and the item source's write ports. */
 export interface ItemTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "clock"> {
-  store: Pick<TaskStore, "getIssue" | "listIssues" | "listChildren" | "listDependencies" | "replaceRelationships" | "setIssueMetadata" | "upsertIssue" | "getCurrentPullRequest" | "getActiveWorkspace">;
+  store: Pick<TaskStore, "getIssue" | "listIssues" | "listChildren" | "listDependencies" | "listDependents" | "replaceRelationships" | "setIssueMetadata" | "upsertIssue" | "getCurrentPullRequest" | "getActiveWorkspace" | "appendConversationMessage" | "listConversationMessages">;
   items: Pick<ItemReader, "getIssue"> & ItemComments & ItemSections & ItemRelations & ItemMarkers & ItemTitles & ItemMetadata;
 }
 
@@ -471,7 +472,7 @@ const normalise = (criterion: z.infer<typeof acceptanceCriterionInput>) => ({
   id: criterion.id, text: criterion.text, completed: criterion.completed === true,
 });
 
-const get = tool("item.get", "Read the accepted source snapshot of the current issue, including whether it must remain one item and its recorded test plan (testPlan, null when none).", emptyInput, false,
+const get = tool("item.get", "Read the accepted source snapshot of the current issue, including whether it must remain one item and its recorded test plan (testPlan, null when none). dependencyChain lists the issue numbers of the longest dependency chain the item is part of, blockers first, over all stored dependencies and dependents.", emptyInput, false,
   async ({ deps }, issue) => {
     const source: SourceIssue = {
       id: issue.id,
@@ -486,9 +487,11 @@ const get = tool("item.get", "Read the accepted source snapshot of the current i
       ...(issue.metadata.type !== null ? { type: issue.metadata.type } : {}),
     };
     const testPlan = testPlanOf(issue.body);
+    const dependencyChain = longestChainThrough(issue.id, (id) => deps.store.listDependencies(id), (id) => deps.store.listDependents(id))
+      .flatMap((id) => deps.store.getIssue(id)?.sourceNumber ?? []);
     return issue.labels.includes(deps.config.labels.metadata.noSplit)
-      ? { ...source, noSplit: noSplitContext(deps.config.labels.metadata.noSplit), testPlan }
-      : { ...source, testPlan };
+      ? { ...source, noSplit: noSplitContext(deps.config.labels.metadata.noSplit), testPlan, dependencyChain }
+      : { ...source, testPlan, dependencyChain };
   });
 
 const guidance = tool("item.guidance", "Read source-specific agent guidance.", emptyInput, false,
@@ -852,7 +855,7 @@ const addFollowUp = tool("item.addFollowUp",
   });
 
 const createChild = tool("item.createChild",
-  "Atomically create a child issue with its self-contained body, managed acceptance criteria, optional Refinement section, issue type, issue fields and configured system labels. It refuses when the current item has the configured no-split metadata label: give the whole item acceptance criteria or report needs-input instead. dependsOn may name any open or finished (closed as completed), Conveyor-enrolled issue in this repository, including siblings and issues outside this parent; a finished dependency counts as already met. It cannot name the parent, the new child, an issue closed without being finished, an unenrolled issue, or create a cycle. Everything knowable before the child is created is validated first.",
+  "Atomically create a child issue with its self-contained body, managed acceptance criteria, optional Refinement section, issue type, issue fields and configured system labels. It refuses when the current item has the configured no-split metadata label: give the whole item acceptance criteria or report needs-input instead. A chain of sibling children longer than settings.dependencyChainWarning (default 3) posts one conversation warning on the parent; it never blocks. dependsOn may name any open or finished (closed as completed), Conveyor-enrolled issue in this repository, including siblings and issues outside this parent; a finished dependency counts as already met. It cannot name the parent, the new child, an issue closed without being finished, an unenrolled issue, or create a cycle. Everything knowable before the child is created is validated first.",
   createChildInput, true,
   async ({ deps, input, instance }, issue) => {
     const noSplitLabel = deps.config.labels.metadata.noSplit;
@@ -935,6 +938,8 @@ const createChild = tool("item.createChild",
     }
     await persistDependencies(deps, storedChild, dependsOn);
     deps.store.replaceRelationships(storedChild.id, { parentId: issue.id, siblingOrder: null }, deps.store.listDependencies(storedChild.id));
+    const chain = longestChain(deps.store.listChildren(issue.id).map(({ issueId }) => issueId), (id) => deps.store.listDependencies(id));
+    warnOnLongChain(deps.store, issue.id, instance.stage, chain.map((id) => `#${deps.store.getIssue(id)?.sourceNumber ?? id}`), chainLimit(deps.config));
     return {
       ...child,
       title: input!.title,

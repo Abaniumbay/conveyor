@@ -326,6 +326,8 @@ async function world(options: {
   pipelineStages?: string[];
   childrenStartAt?: string;
   noSplitLabel?: string;
+  dependencyChainWarning?: number;
+  uniqueChildren?: boolean;
 } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-item-"));
   directories.push(root);
@@ -360,6 +362,7 @@ async function world(options: {
       id,
       ...(id === "work-breakdown" && options.childrenStartAt ? { childrenStartAt: options.childrenStartAt } : {}),
     })) } },
+    ...(options.dependencyChainWarning !== undefined ? { settings: { dependencyChainWarning: options.dependencyChainWarning } } : {}),
   } as unknown as ConveyorConfig;
   const calls: Array<[string, unknown]> = [];
   let nextBreakdownChild = 100;
@@ -406,11 +409,17 @@ async function world(options: {
     createChildIssue: async (i: unknown) => {
       calls.push(["createChildIssue", i]);
       const input = i as { title: string; body: string; labels: string[]; type?: string };
-      if (options.breakdownFailAfterCreates !== undefined) {
+      if (options.breakdownFailAfterCreates !== undefined || options.uniqueChildren) {
         const marker = /<!-- conveyor:child-create:([a-f0-9]{64}) -->/.exec(input.body)?.[0];
         const existing = marker ? [...sources.values()].find((candidate) => candidate.body.includes(marker)) : undefined;
+        if (existing && options.uniqueChildren) {
+          // A retry finds the child as first created, before its dependency writes.
+          const created = { ...existing, body: input.body, labels: input.labels };
+          sources.set(created.number, created);
+          return created;
+        }
         if (existing) return existing;
-        if (!breakdownFailureRaised && nextBreakdownChild - 100 >= options.breakdownFailAfterCreates) {
+        if (!breakdownFailureRaised && options.breakdownFailAfterCreates !== undefined && nextBreakdownChild - 100 >= options.breakdownFailAfterCreates) {
           breakdownFailureRaised = true;
           throw new Error("interrupted child creation");
         }
@@ -1451,5 +1460,216 @@ describe("item.load recorded merge", () => {
     const deps = { ...w.deps(), clock: () => new Date("2026-11-04T10:12:00.000Z") };
     const merged = (await run("item.load", { context: {}, deps }) as Extract<TaskResult, { status: "pass" }>).output as ItemContext;
     expect(merged.merge).toEqual({ changeNumber: 5, mergedAt: "2026-11-04T10:00:00.000Z", observedAt: "2026-11-04T10:12:00.000Z" });
+  });
+});
+
+describe("long dependency chains", () => {
+  const STAGES = ["refinement", "refinement-review", "work-breakdown", "implementation"];
+  const entryOf = (id: string, dependsOn: string[], covers: string[]) => ({
+    id, title: `Title ${id}`, scope: `Scope of ${id}.`, acceptanceCriteria: [{ id: `${id}-c`, text: `${id} works.` }],
+    dependsOn, covers, systemLabels: ["area:api"],
+  });
+  /** Entries given as [id, ...dependsOn]; the first covers both parent criteria. */
+  const entries = (...specs: string[][]) => specs.map(([id, ...dependsOn], index) => entryOf(id!, dependsOn, index === 0 ? ["parent-api", "parent-ui"] : ["parent-api"]));
+  const parentBody = criteriaBody("- [ ] Parent API <!-- conveyor:criterion:parent-api -->", "- [ ] Parent UI <!-- conveyor:criterion:parent-ui -->");
+  const chainOf = (prefix: string, length: number) =>
+    entries(...Array.from({ length }, (_, i) => (i === 0 ? [`${prefix}-${i}`] : [`${prefix}-${i}`, `${prefix}-${i - 1}`])));
+  const plain = (...ids: string[]) => ids;
+  const setup = async (options: Parameters<typeof world>[0] = {}) => {
+    const w = await world({ pipelineStages: STAGES, ...options });
+    w.add("i1", 1, { body: parentBody });
+    return w;
+  };
+  const record = (w: Awaited<ReturnType<typeof world>>, planEntries: unknown[]) =>
+    runAt("breakdown.setPlan", "refinement", { context: {}, deps: w.deps(), input: { decision: "split", entries: planEntries }, actor: "agent" }) as Promise<Extract<TaskResult, { status: "pass" }>>;
+  const warnings = (w: Awaited<ReturnType<typeof world>>) => w.store.listConversationMessages("i1", 100).filter((message) => message.actorType === "conveyor");
+  const abcd = () => entries(["step-a"], ["step-b", "step-a"], ["step-c", "step-b"], ["step-d", "step-c"]);
+  const inOrder = (text: string, ...names: string[]) => {
+    const positions = names.map((name) => text.indexOf(name));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  };
+
+  test("AC-1.1 a 4-entry chain posts one warning naming the entries in dependency order and does not block", async () => {
+    const w = await setup();
+    const result = await record(w, abcd());
+    expect(result.output).toEqual({ decision: "split", review: "proposed" });
+    const posted = warnings(w);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ actorType: "conveyor", actorName: "Conveyor", actorTitle: "Orchestrator" });
+    inOrder(posted[0]!.message, "step-a", "step-b", "step-c", "step-d");
+    expect(parseBreakdownPlan(w.store.getIssue("i1")!.body)).toMatchObject({ decision: "split", review: "proposed" });
+  });
+
+  test("AC-1.2 names the longest chain of a branching plan, not the other entries", async () => {
+    const w = await setup();
+    await record(w, entries(["root"], ["left", "root"], ["right", "root"], ["join", "left"], ["tail", "join"], ["side", "right"]));
+    const posted = warnings(w);
+    expect(posted).toHaveLength(1);
+    inOrder(posted[0]!.message, "root", "left", "join", "tail");
+    expect(posted[0]!.message).not.toContain("right");
+    expect(posted[0]!.message).not.toContain("side");
+  });
+
+  test("AC-1.3 a cyclic plan is rejected, hangs nothing and posts no warning", async () => {
+    const w = await setup();
+    await expect(record(w, entries(["step-a", "step-d"], ["step-b", "step-a"], ["step-c", "step-b"], ["step-d", "step-c"]))).rejects.toThrow("entry dependencies must not contain a cycle");
+    expect(warnings(w)).toHaveLength(0);
+    expect(parseBreakdownPlan(w.store.getIssue("i1")!.body)).toBeNull();
+  });
+
+  test("AC-2.1 the warning asks about a foundation item or stable interface and states the length and limit", async () => {
+    const w = await setup();
+    await record(w, abcd());
+    const text = warnings(w)[0]!.message;
+    expect(text).toContain("foundation item");
+    expect(text).toContain("stable interface");
+    expect(text).toContain("?");
+    expect(text).toContain("start together");
+    expect(text).toContain("4");
+    expect(text).toContain("limit of 3");
+  });
+
+  test("AC-3.1 a 3-entry chain posts no warning at the default limit", async () => {
+    const w = await setup();
+    const result = await record(w, entries(["step-a"], ["step-b", "step-a"], ["step-c", "step-b"]));
+    expect(result.output).toEqual({ decision: "split", review: "proposed" });
+    expect(warnings(w)).toHaveLength(0);
+  });
+
+  test("AC-3.2 a fan-out and a diamond do not warn", async () => {
+    const fan = await setup();
+    await record(fan, entries(["base"], ["f1", "base"], ["f2", "base"], ["f3", "base"], ["f4", "base"], ["f5", "base"]));
+    expect(warnings(fan)).toHaveLength(0);
+    const diamond = await setup();
+    await record(diamond, entries(["a"], ["b", "a"], ["c", "a"], ["d", "b", "c"]));
+    expect(warnings(diamond)).toHaveLength(0);
+  });
+
+  test("AC-4.1 a configured limit of 2 makes a 3-entry chain warn and reports the limit", async () => {
+    const w = await setup({ dependencyChainWarning: 2 });
+    await record(w, entries(["step-a"], ["step-b", "step-a"], ["step-c", "step-b"]));
+    const posted = warnings(w);
+    expect(posted).toHaveLength(1);
+    inOrder(posted[0]!.message, "step-a", "step-b", "step-c");
+    expect(posted[0]!.message).toContain("limit of 2");
+  });
+
+  test("AC-4.2 a raised limit of 4 silences a 4-entry chain", async () => {
+    const w = await setup({ dependencyChainWarning: 4 });
+    await record(w, abcd());
+    expect(warnings(w)).toHaveLength(0);
+  });
+
+  test("AC-5.1 the createChild that completes a 4-sibling chain posts the warning with the child numbers in order", async () => {
+    const w = await world({ uniqueChildren: true }); w.add("i1", 5);
+    const tool = (input: unknown) => runAt("item.createChild", "refinement", { context: {}, deps: w.deps(), input, actor: "agent" }) as Promise<Extract<TaskResult, { status: "pass" }>>;
+    const numbers: number[] = [];
+    for (let index = 0; index < 4; index++) {
+      const out = await tool({ title: `Kid ${index}`, body: "Body", acceptanceCriteria: [{ id: "a", text: "Do" }], ...(index > 0 ? { dependsOn: [numbers[index - 1]] } : {}) });
+      numbers.push((out.output as { number: number }).number);
+      expect(w.store.listConversationMessages("i1", 100).filter((m) => m.actorType === "conveyor")).toHaveLength(index === 3 ? 1 : 0);
+    }
+    const text = w.store.listConversationMessages("i1", 100).filter((m) => m.actorType === "conveyor")[0]!.message;
+    inOrder(text, ...numbers.map((number) => `#${number}`));
+    expect(text).toContain("foundation item");
+    expect(text).toContain("stable interface");
+
+    // AC-6.3: a retried creation returns the same child and posts nothing more.
+    const again = await tool({ title: "Kid 3", body: "Body", acceptanceCriteria: [{ id: "a", text: "Do" }], dependsOn: [numbers[2]] });
+    expect((again.output as { number: number }).number).toBe(numbers[3]!);
+    expect(w.sourceIssues().filter((issue) => issue.title.startsWith("Kid"))).toHaveLength(4);
+    expect(w.store.listConversationMessages("i1", 100).filter((m) => m.actorType === "conveyor")).toHaveLength(1);
+  });
+
+  test("AC-5.2 dependencies outside the children do not count, and 3 siblings do not warn", async () => {
+    const outside = await world({ uniqueChildren: true }); outside.add("i1", 5); outside.add("other", 20);
+    const create = (w: Awaited<ReturnType<typeof world>>, title: string, dependsOn?: number[]) =>
+      runAt("item.createChild", "refinement", { context: {}, deps: w.deps(), input: { title, body: "Body", acceptanceCriteria: [{ id: "a", text: "Do" }], ...(dependsOn ? { dependsOn } : {}) }, actor: "agent" }) as Promise<Extract<TaskResult, { status: "pass" }>>;
+    const numberOf = async (promise: Promise<Extract<TaskResult, { status: "pass" }>>) => ((await promise).output as { number: number }).number;
+    const c1 = await numberOf(create(outside, "c1", [20]));
+    const c2 = await numberOf(create(outside, "c2", [c1]));
+    await numberOf(create(outside, "c3", [c2]));
+    expect(outside.store.listConversationMessages("i1", 100).filter((m) => m.actorType === "conveyor")).toHaveLength(0);
+
+    const plainChain = await world({ uniqueChildren: true }); plainChain.add("i1", 5);
+    const p1 = await numberOf(create(plainChain, "p1"));
+    const p2 = await numberOf(create(plainChain, "p2", [p1]));
+    await numberOf(create(plainChain, "p3", [p2]));
+    expect(plainChain.store.listConversationMessages("i1", 100).filter((m) => m.actorType === "conveyor")).toHaveLength(0);
+  });
+
+  test("AC-5.3 the configured limit applies to createChild", async () => {
+    const w = await world({ uniqueChildren: true, dependencyChainWarning: 2 }); w.add("i1", 5);
+    const create = async (title: string, dependsOn?: number[]) => ((await runAt("item.createChild", "refinement", { context: {}, deps: w.deps(), input: { title, body: "Body", acceptanceCriteria: [{ id: "a", text: "Do" }], ...(dependsOn ? { dependsOn } : {}) }, actor: "agent" }) as Extract<TaskResult, { status: "pass" }>).output as { number: number }).number;
+    const first = await create("one");
+    const second = await create("two", [first]);
+    expect(w.store.listConversationMessages("i1", 100).filter((m) => m.actorType === "conveyor")).toHaveLength(0);
+    const third = await create("three", [second]);
+    const posted = w.store.listConversationMessages("i1", 100).filter((m) => m.actorType === "conveyor");
+    expect(posted).toHaveLength(1);
+    inOrder(posted[0]!.message, `#${first}`, `#${second}`, `#${third}`);
+  });
+
+  test("AC-6.1 recording the same plan twice posts one warning", async () => {
+    const w = await setup();
+    await record(w, abcd());
+    const second = await record(w, abcd());
+    expect(second.output).toEqual({ decision: "split", review: "proposed" });
+    expect(warnings(w)).toHaveLength(1);
+  });
+
+  test("AC-6.2 an identical chain stays silent, a different long chain warns again", async () => {
+    const w = await setup();
+    await record(w, abcd());
+    await record(w, abcd());
+    expect(warnings(w)).toHaveLength(1);
+    await record(w, entries(["other-a"], ["other-b", "other-a"], ["other-c", "other-b"], ["other-d", "other-c"]));
+    const posted = warnings(w);
+    expect(posted).toHaveLength(2);
+    inOrder(posted[1]!.message, "other-a", "other-b", "other-c", "other-d");
+  });
+
+  describe("item.get dependencyChain", () => {
+    const get = async (w: Awaited<ReturnType<typeof world>>, id: string) =>
+      ((await run("item.get", { context: {}, deps: w.deps(id), input: {}, actor: "agent" }) as Extract<TaskResult, { status: "pass" }>).output as { dependencyChain: number[] });
+    const issues = async (count: number) => {
+      const w = await world();
+      for (let n = 1; n <= count; n++) w.add(`i${n}`, n);
+      return w;
+    };
+
+    test("AC-7.1 returns the whole chain through the item, blockers first", async () => {
+      const w = await issues(5);
+      w.store.replaceRelationships("i2", null, ["i1"]);
+      w.store.replaceRelationships("i3", null, ["i2"]);
+      w.store.replaceRelationships("i4", null, ["i3"]);
+      for (const id of ["i1", "i2", "i4"]) expect((await get(w, id)).dependencyChain).toEqual([1, 2, 3, 4]);
+      expect((await get(w, "i5")).dependencyChain).toEqual([5]);
+      const output = await get(w, "i2");
+      expect(output).toMatchObject({ title: "Issue 2", testPlan: null });
+    });
+
+    test("AC-7.2 chooses the longest chain through the item and ignores other branches", async () => {
+      const w = await issues(6);
+      w.store.replaceRelationships("i3", null, ["i1", "i2"]);
+      w.store.replaceRelationships("i2", null, ["i4"]);
+      w.store.replaceRelationships("i6", null, ["i1"]);
+      expect((await get(w, "i3")).dependencyChain).toEqual([4, 2, 3]);
+      expect((await get(w, "i6")).dependencyChain).toEqual([1, 6]);
+    });
+
+    test("AC-7.3 a stored dependency cycle terminates with distinct issues including the item", async () => {
+      const w = await issues(4);
+      w.store.replaceRelationships("i1", null, ["i3"]);
+      w.store.replaceRelationships("i2", null, ["i1"]);
+      w.store.replaceRelationships("i3", null, ["i2"]);
+      w.store.replaceRelationships("i4", null, ["i3"]);
+      for (const [id, number] of [["i2", 2], ["i4", 4]] as const) {
+        const chain = (await get(w, id)).dependencyChain;
+        expect(new Set(chain).size).toBe(chain.length);
+        expect(chain).toContain(number);
+      }
+    });
   });
 });

@@ -144,7 +144,7 @@ export function finishRun(store: RunLogStore, runId: string, status: string, res
 }
 
 export function conveyorMessage(
-  store: ConversationStore,
+  store: Pick<ConversationStore, "appendConversationMessage">,
   issueId: string,
   stageId: string,
   runId: string | null,

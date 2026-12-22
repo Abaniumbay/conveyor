@@ -5,6 +5,7 @@ import type { ItemContext } from "./context";
 import { defineGroup, fail, pass, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 import { ToolRequestError } from "./errors";
+import { chainLimit, longestChain, warnOnLongChain } from "./dependency-chain";
 import { criteriaOf } from "./item";
 import { formatDependencies, parseManagedSections, renderAcceptanceCriteriaSection, upsertManagedSection } from "../source/managed-sections";
 import type { ItemMarkers, ItemReader, ItemRelations, ItemSections, ItemTitles, SourceIssue } from "../source/types";
@@ -34,7 +35,7 @@ export type BreakdownPlan = z.infer<typeof storedPlan>;
 type Entry = z.infer<typeof entry>;
 /** What the breakdown group uses: the stored item and its relations, and the item source's write ports. */
 export interface BreakdownTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId"> {
-  store: Pick<TaskStore, "getIssue" | "listIssues" | "listDependencies" | "replaceRelationships" | "upsertIssue">;
+  store: Pick<TaskStore, "getIssue" | "listIssues" | "listDependencies" | "replaceRelationships" | "upsertIssue" | "appendConversationMessage" | "listConversationMessages">;
   items: Pick<ItemReader, "getIssue"> & ItemSections & Pick<ItemRelations, "createChildIssue" | "setDependencies"> & ItemMarkers & ItemTitles;
 }
 
@@ -234,12 +235,16 @@ const tool = <I>(name: string, description: string, input: z.ZodType<I>, run: (a
   async run(args) { return pass(await run(args, issueOf(args.deps))); },
 });
 
-const setPlan = tool("breakdown.setPlan", "Record a complete split plan with stable entry IDs or an explicit no-split decision. Replacing a plan always requires fresh review.", planInput, async ({ deps, input }, issue) => {
+const setPlan = tool("breakdown.setPlan", "Record a complete split plan with stable entry IDs or an explicit no-split decision. Replacing a plan always requires fresh review. When entries form a dependsOn chain longer than settings.dependencyChainWarning (default 3), it posts one conversation warning asking whether a foundation item or stable interface would let them start together; the warning never blocks.", planInput, async ({ deps, input, instance }, issue) => {
   if (!input) throw new ToolRequestError("Work breakdown plan input is required.");
   const errors = validationErrors(input, criteriaOf(issue.body), deps.config.repositories[deps.repository.id]!.systemLabels);
   if (errors.length > 0) throw new ToolRequestError(`Cannot record an incomplete work breakdown plan: ${errors.join("; ")}`);
   const plan: BreakdownPlan = input.decision === "split" ? { decision: "split", entries: input.entries, review: "proposed" } : { decision: "no-split", review: "proposed" };
   await savePlan(deps, issue, plan);
+  if (plan.decision === "split") {
+    const byId = new Map(plan.entries.map((candidate) => [candidate.id, candidate]));
+    warnOnLongChain(deps.store, issue.id, instance.stage, longestChain(plan.entries.map((candidate) => candidate.id), (id) => byId.get(id)?.dependsOn ?? []), chainLimit(deps.config));
+  }
   return { decision: plan.decision, review: plan.review };
 });
 
