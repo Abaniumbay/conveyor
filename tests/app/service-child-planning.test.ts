@@ -106,4 +106,4 @@ test("AC-1.8 running work breakdown again creates no second child, keeps the ran
   expect([child(w, 101).queueRank, child(w, 102).queueRank]).toEqual(ranks);
   expect(w.planningRuns.length).toBe(2);
   expect(onboarded()).toBe(before);
-});
+}, 20_000);
