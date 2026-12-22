@@ -1,6 +1,6 @@
 // conveyor worker doctor: what this machine needs to run jobs for a coordinator, and how to add what is missing.
 
-import { readFile, stat, statfs } from "node:fs/promises";
+import { access, constants, readFile, stat, statfs } from "node:fs/promises";
 import { userInfo } from "node:os";
 import path from "node:path";
 
@@ -11,7 +11,7 @@ import { EXIT } from "../args";
 import { printJson, type Command } from "../command";
 import { printChecks, type DoctorCheck } from "./doctor";
 import { installedHarnesses, podmanInfo, readIdentity, versionOf, type PodmanInfo } from "./worker";
-import { systemd } from "./service";
+import { installedUnit, systemd } from "./service";
 
 const GIB = 1024 ** 3;
 /** A job's images and code do not fit in less. */
@@ -106,6 +106,21 @@ async function coordinatorChecks(address: string): Promise<DoctorCheck[]> {
     : { name, status: "warn", detail: `${Math.round(difference / 1000)} seconds away from the coordinator's`, fix: "sudo timedatectl set-ntp true" }];
 }
 
+/** On the coordinator's machine: the worker's account must not be able to read the coordinator's Conveyor home. */
+async function coordinatorHomeCheck({ name, uid }: ReturnType<typeof machine.user>): Promise<DoctorCheck[]> {
+  const unit = await installedUnit();
+  if (!unit) return [];
+  const home = path.resolve(unit.home);
+  if (!(await machine.exists(home))) return [];
+  const check = "Coordinator's home";
+  const owner = unit.account ? await systemd.account(unit.account).catch(() => null) : null;
+  const same = owner ? owner.uid === uid : unit.account === name || unit.account === String(uid);
+  const readable = same || await Promise.any([access(home, constants.R_OK), access(home, constants.X_OK)]).then(() => true, () => false);
+  return [readable
+    ? { name: check, status: "fail", detail: `${name} can read ${home}, the Conveyor home of the account that runs the coordinator${same ? ", which is this account" : ""}`, fix: same ? "run the worker under a separate account (docs/workers.md)" : `sudo chmod 700 ${home}` }
+    : { name: check, status: "ok", detail: `${name} cannot read ${home}` }];
+}
+
 export async function workerChecks(home: string): Promise<DoctorCheck[]> {
   const user = machine.user();
   const version = await versionOf("podman");
@@ -117,6 +132,7 @@ export async function workerChecks(home: string): Promise<DoctorCheck[]> {
   const works = info instanceof Error ? null : info;
   return [
     accountCheck(user),
+    ...(await coordinatorHomeCheck(user)),
     await podmanCheck(version, info),
     await userNamespaceCheck(user),
     await lingeringCheck(user.name),

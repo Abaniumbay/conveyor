@@ -85,4 +85,62 @@ describe("conveyor worker install", () => {
       expect(calls.filter(([command]) => command === "systemctl")).toEqual([]);
     });
   }
+
+  describe("beside a coordinator", () => {
+    /** The unit `conveyor service install` wrote, whose account is `user` (a name or a uid). */
+    const coordinator = (m: Awaited<ReturnType<typeof machine>>, user: string | null) =>
+      writeFile(path.join(m.units, "conveyor.service"), ["[Service]", ...(user ? [`User=${user}`] : []), "Environment=CONVEYOR_HOME=/srv/conveyor", ""].join("\n"));
+    const refusal = (text: string) => { expect(text).toContain("pi is the account the Conveyor coordinator runs as"); expect(text).toContain("separate account"); };
+    const nothingInstalled = async (m: Awaited<ReturnType<typeof machine>>) => {
+      expect(await readdir(m.units)).toEqual(["conveyor.service"]);
+      expect(calls).toEqual([]);
+    };
+
+    test("refuses the account the coordinator runs as, naming it", async () => {
+      const m = await machine();
+      await coordinator(m, "pi");
+      const result = await install("--account", "pi");
+      expect(result.code).toBe(EXIT.usage);
+      refusal(result.text);
+      await nothingInstalled(m);
+    });
+
+    test("refuses the sudo user when no account is passed", async () => {
+      const m = await machine();
+      await coordinator(m, "pi");
+      const before = process.env.SUDO_USER;
+      process.env.SUDO_USER = "pi";
+      try {
+        const result = await install();
+        expect(result.code).toBe(EXIT.usage);
+        refusal(result.text);
+        await nothingInstalled(m);
+      } finally {
+        if (before === undefined) delete process.env.SUDO_USER; else process.env.SUDO_USER = before;
+      }
+    });
+
+    test("installs a separate account", async () => {
+      const m = await machine();
+      await coordinator(m, "conveyor-svc");
+      const account = systemd.account;
+      systemd.account = async (name) => (name === "conveyor-svc" ? { name, uid: m.uid + 1, gid: m.uid + 1, group: name, home: "/srv/conveyor-svc" } : account(name));
+      expect((await install("--account", "pi", "--slots", "2")).code).toBe(EXIT.ok);
+      expect(await readFile(path.join(m.units, "conveyor-worker.service"), "utf8")).toContain("User=pi");
+      expect(calls).toContainEqual(["systemctl", "restart", "conveyor-worker.service"]);
+    });
+
+    test("recognises the coordinator's account by its uid, and does not refuse a unit without a User= line", async () => {
+      const m = await machine();
+      await coordinator(m, String(m.uid));
+      const account = systemd.account;
+      systemd.account = async (name) => account(name === String(m.uid) ? "pi" : name);
+      const result = await install("--account", "pi");
+      expect(result.code).toBe(EXIT.usage);
+      refusal(result.text);
+      await nothingInstalled(m);
+      await coordinator(m, null);
+      expect((await install("--account", "pi")).code).toBe(EXIT.ok);
+    });
+  });
 });

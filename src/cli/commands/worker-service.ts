@@ -6,7 +6,7 @@ import path from "node:path";
 import { CliError, EXIT } from "../args";
 import { printJson, stringOption, type Command } from "../command";
 import { homePaths } from "../home";
-import { DEFAULT_SERVICE_PATH, quote, requireRoot, systemctl, systemd, type Account } from "./service";
+import { DEFAULT_SERVICE_PATH, installedUnit, quote, requireRoot, systemctl, systemd, type Account } from "./service";
 import { workerSlots } from "./worker";
 
 const UNIT = "conveyor-worker";
@@ -45,6 +45,13 @@ WantedBy=multi-user.target
 `;
 }
 
+async function refuseCoordinatorAccount(name: string, account: Account): Promise<void> {
+  const coordinator = (await installedUnit())?.account;
+  if (coordinator && (await systemd.account(coordinator))?.uid === account.uid) {
+    throw new CliError(`${name} is the account the Conveyor coordinator runs as: a worker beside it must run as a separate account, so it never sees the coordinator's logins; choose another with --account`, EXIT.usage);
+  }
+}
+
 export const workerInstall: Command = {
   name: "worker install",
   summary: "run this machine's worker as a systemd service under a non-root account (sudo)",
@@ -62,6 +69,7 @@ export const workerInstall: Command = {
     const account = await systemd.account(name);
     if (!account) throw new CliError(`no account named ${name}`, EXIT.usage);
     if (account.uid === 0) throw new CliError("a worker must not run as root: choose another account", EXIT.usage);
+    await refuseCoordinatorAccount(name, account);
     const home = context.options.home ? context.paths.home : path.join(account.home, ".conveyor");
     const prefix = await systemd.prefix();
     if (!prefix) throw new CliError("run worker install with the installed conveyor (<prefix>/versions/<version>/conveyor), not from a checkout", EXIT.usage);
