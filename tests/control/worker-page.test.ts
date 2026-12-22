@@ -80,7 +80,7 @@ describe("GET /v1/workers/<name>", () => {
     const { status, text } = await w.get("/v1/workers/pi");
     expect(status).toBe(200);
     const body = JSON.parse(text) as { worker: Record<string, unknown>; steps: Array<{ id: string; kind: string; outcome: string }>; nextBefore: string | null };
-    expect(Object.keys(body.worker).sort()).toEqual(["accepts", "architecture", "drained", "id", "jobs", "leases", "name", "presence", "since", "slots"]);
+    expect(Object.keys(body.worker).sort()).toEqual(["accepts", "architecture", "drained", "id", "jobs", "leases", "name", "presence", "problems", "since", "slots"]);
     expect(body.worker).toMatchObject({ id: pi.id, name: "pi", presence: "lost", leases: 1, jobs: [], drained: false });
     expect(body.steps.map(({ id, kind, outcome }) => [id, kind, outcome])).toEqual([
       [third, "script", "lost"], [agent, "agent", "done"], [interrupted, "script", "interrupted"], [second, "script", "failed"], [first, "script", "done"],
