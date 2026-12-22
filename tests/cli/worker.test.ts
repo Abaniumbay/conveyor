@@ -17,8 +17,12 @@ import { WorkerCoordinator } from "../../src/worker/coordinator";
 import { fakePodman } from "../support/fake-podman";
 import { fakeRelease } from "../support/fake-release";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { dashboardViews } from "../support/dashboard";
+import { cleanFixtures, fixture } from "../support/machines-fixture";
 import { WORKER_FACTS } from "../support/worker-world";
+import { ConveyorService } from "../../src/app/service";
 
+cleanFixtures();
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -39,7 +43,7 @@ function freePort(): number {
   return port;
 }
 
-async function world(options: { endpoint?: boolean; version?: string } = {}) {
+async function world(options: { endpoint?: boolean; version?: string; machines?: string[] } = {}) {
   const root = await shortTemporaryDirectory("conveyor-worker-", { socketPath: "main/run/control.sock" });
   const [home, machine] = [path.join(root, "main"), path.join(root, "pi")];
   await mkdir(path.join(home, "state"), { recursive: true });
@@ -50,7 +54,7 @@ async function world(options: { endpoint?: boolean; version?: string } = {}) {
   workers?.listen({ hostname: "127.0.0.1", port });
   const commands = new CommandBus(store.events());
   // The worker routes read only the store and the command bus.
-  const control = await serveControlSocket(path.join(home, "run/control.sock"), createControlHandler({ store, commands } as unknown as ControlSources, { home, supervised: false } as ControlInfo, { workers }));
+  const control = await serveControlSocket(path.join(home, "run/control.sock"), createControlHandler({ store, commands, ...(options.machines ? { config: { workers: { machines: Object.fromEntries(options.machines.map((name) => [name, { repositories: [], publicRepositories: false, labels: [] }])) } } } : {}) } as unknown as ControlSources, { home, supervised: false } as ControlInfo, { workers }));
   cleanups.push(async () => {
     await control.stop();
     await workers?.close();
@@ -148,7 +152,7 @@ describe("conveyor worker", () => {
       expect(before.load).toEqual({ at: expect.any(String), ...SAMPLE });
       expect(new Date((before.load as { at: string }).at).toISOString()).toBe((before.load as { at: string }).at);
       expect((await listed(w.home)).find((worker) => worker.name === "arm")!.load).toBeNull();
-      expect(Object.keys(before).sort()).toEqual(["drainedAt", "facts", "id", "jobs", "joinedAt", "load", "name", "presence", "presenceAt"].sort());
+      expect(Object.keys(before).sort()).toEqual(["drainedAt", "facts", "id", "jobs", "joinedAt", "load", "name", "presence", "presenceAt", "problems"].sort());
 
       const later = new Date(Date.parse((before.load as { at: string }).at) + 120_000).toISOString();
       expect(w.store.workers().recordLoad(pi.workerId, { ...SAMPLE, cpuLoad: 0.9 }, later)).toBe(true);
@@ -168,6 +172,76 @@ describe("conveyor worker", () => {
       const [worker] = await listed(w.home);
       expect(worker).toHaveProperty("load", null);
       expect(JSON.stringify(worker)).not.toMatch(/cpuLoad|memoryUsedBytes|diskFreeBytes/);
+    });
+  });
+
+  describe("the problems of a worker", () => {
+    const GIB = 1024 ** 3;
+    const sample = (free: number, used: number) => ({ cpuLoad: 0.1, memoryUsedBytes: Math.round(used * 16 * GIB), memoryTotalBytes: 16 * GIB, diskFreeBytes: Math.round(free * 100 * GIB), diskTotalBytes: 100 * GIB });
+    const FACTS = { ...WORKER_FACTS, version: BUILD.version };
+    type Problem = { kind: string; text: string };
+    /** A worker that joined by the CLI's own enrollment and reported to the store, `age` minutes ago. */
+    async function join(w: Awaited<ReturnType<typeof world>>, name: string, load: ReturnType<typeof sample>, age = 5) {
+      const identity = await joinCoordinator(w.url, (await w.enroll(name)).token);
+      w.store.workers().setPresence(identity.workerId, "connected", FACTS);
+      w.store.workers().recordLoad(identity.workerId, load, new Date(Date.now() - age * 60_000).toISOString());
+      return identity.workerId;
+    }
+    const problems = async (home: string) => Object.fromEntries((JSON.parse((await cli(home, "worker", "list", "--json")).out) as { name: string; problems: Problem[] }[]).map(({ name, problems }) => [name, problems]));
+
+    test("AC-7.1, AC-8.1: the list prints each problem under its worker, and --json carries them with the other fields", async () => {
+      const w = await world();
+      await join(w, "pi", sample(0.05, 0.95));
+      await join(w, "alpha", sample(0.5, 0.4));
+      const text = (await cli(w.home, "worker", "list")).out.split("\n");
+      const at = text.findIndex((line) => line.startsWith("pi  connected since "));
+      expect(text[at + 1]).toContain("free space on that machine");
+      expect(text[at + 2]).toContain("lower its slots or add memory");
+      expect(text.filter((line) => line.includes("Problem"))).toHaveLength(2);
+      expect(text[text.findIndex((line) => line.startsWith("alpha  connected since ")) + 1]).toStartWith("pi  connected since ");
+      const listed = await problems(w.home);
+      expect(listed.pi!.map(({ kind }) => kind)).toEqual(["little-disk", "little-memory"]);
+      expect(listed.pi![0]!.text).toContain("free space on that machine");
+      expect(listed.alpha).toEqual([]);
+      const [first] = JSON.parse((await cli(w.home, "worker", "list", "--json")).out) as Record<string, unknown>[];
+      for (const field of ["id", "name", "presence", "presenceAt", "drainedAt", "facts", "jobs"]) expect(first).toHaveProperty(field);
+    });
+
+    test("AC-7.2: a newer report with enough disk clears the problem", async () => {
+      const w = await world();
+      const id = await join(w, "pi", sample(0.05, 0.4), 10);
+      expect((await cli(w.home, "worker", "list")).out).toContain("free space on that machine");
+      w.store.workers().recordLoad(id, sample(0.6, 0.4), new Date().toISOString());
+      expect((await cli(w.home, "worker", "list")).out).not.toContain("free space on that machine");
+    });
+
+    test("AC-7.3: a configured worker that was lost is marked, one that is not configured is not", async () => {
+      const w = await world({ machines: ["pi"] });
+      for (const name of ["pi", "beta"]) {
+        const id = await join(w, name, sample(0.5, 0.4));
+        w.store.workers().setPresence(id, "lost");
+        w.store.sqlite().query("UPDATE workers SET presence_at = ? WHERE id = ?").run(new Date(Date.now() - 6 * 60_000).toISOString(), id);
+      }
+      const text = (await cli(w.home, "worker", "list")).out.split("\n");
+      const at = (name: string) => text.findIndex((line) => line.startsWith(`${name}  lost since `));
+      expect(text[at("pi") + 1]).toContain("start it, or remove it from the configuration");
+      expect(text.filter((line) => line.includes("remove it from the configuration"))).toHaveLength(1);
+      expect((await problems(w.home)).beta).toEqual([]);
+    });
+
+    test("AC-8.2: the JSON names the problems the dashboard does, and clears them as the losses age out", async () => {
+      const w = await world();
+      const id = await join(w, "pi", sample(0.5, 0.4));
+      for (let i = 0; i < 3; i++) { w.store.workers().setPresence(id, "lost"); w.store.workers().setPresence(id, "connected", FACTS); }
+      expect((await problems(w.home)).pi!.map(({ kind }) => kind)).toEqual(["unstable-connection"]);
+      expect((await problems(w.home)).pi![0]!.text).toContain("check that machine's network and service");
+      const { config, store: spare } = await fixture();
+      cleanups.push(() => spare.close());
+      const dashboard = () => dashboardViews(new ConveyorService(config, w.store, {} as never)).dashboard("csrf").workers!.find((worker) => worker.name === "pi")!.problems;
+      expect(dashboard()).toEqual((await problems(w.home)).pi as never);
+      w.store.sqlite().exec("UPDATE events SET occurred_at = strftime('%Y-%m-%dT%H:%M:%fZ', occurred_at, '-2 hours') WHERE type = 'worker.presenceChanged'");
+      expect((await problems(w.home)).pi).toEqual([]);
+      expect(dashboard()).toEqual([]);
     });
   });
 

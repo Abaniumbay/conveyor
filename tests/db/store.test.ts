@@ -61,7 +61,7 @@ describe("ConveyorStore", () => {
 
     expect(store.pragma("journal_mode")).toEqual([{ journal_mode: "wal" }]);
     expect(store.pragma("foreign_keys")).toEqual([{ foreign_keys: 1 }]);
-    expect(store.schemaVersion()).toBe(58);
+    expect(store.schemaVersion()).toBe(59);
 
     store.close();
   });
@@ -110,11 +110,11 @@ describe("ConveyorStore", () => {
     workers.createEnrollment("pi", "hash", new Date(Date.now() + 60_000).toISOString());
     const { id } = workers.join("hash", "key")!;
     workers.grantLease(id, "job-1", { repositoryId: "repo", itemId: "issue", stageId: "implementation", stepId: "implement" });
-    store.sqlite().exec("DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DELETE FROM schema_migrations WHERE version >= 56;");
+    store.sqlite().exec("DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; ALTER TABLE workers DROP COLUMN release_at; DELETE FROM schema_migrations WHERE version >= 56;");
     store.close();
 
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(58);
+    expect(store.schemaVersion()).toBe(59);
     // The load table is back, the worker kept its row and has no load.
     expect(store.workers().get(id)).toMatchObject({ name: "pi", load: null });
     expect(store.workers().recordLoad(id, { cpuLoad: 1, memoryUsedBytes: 1, memoryTotalBytes: 2, diskFreeBytes: 1, diskTotalBytes: 2 }, new Date().toISOString())).toBe(true);

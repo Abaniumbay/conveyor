@@ -293,3 +293,11 @@ test("the view's clock is the coordinator's time from the status, not the browse
   const view = boardViewModel({ model: model([]), account, csrfToken: "token", selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/")), status });
   expect(view.now).toBe("2020-01-01T00:00:00.000Z");
 });
+
+test("a worker's problems reach the board view and are gone when the worker has none", () => {
+  const worker = { id: "w1", name: "pi", presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 0, jobs: [] };
+  const problem = { kind: "little-disk" as const, text: "Little disk space: free space on that machine." };
+  const withWorkers = (...workers: (typeof worker & { problems?: (typeof problem)[] })[]) => { const base = model([item(1)]); base.system = { ...base.system, workers }; return boardViewModel({ model: base, account, csrfToken: "token", selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/")) }); };
+  expect(withWorkers({ ...worker, problems: [problem] }).workers![0]!.problems).toEqual([problem]);
+  expect(withWorkers({ ...worker, problems: [] }).workers![0]!.problems).toEqual([]);
+});

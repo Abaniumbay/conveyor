@@ -4,19 +4,22 @@ import type { ConveyorConfig } from "../config/load";
 import type { WorkerRecord } from "../db/workers";
 import type { ItemStore, RunLogStore, WorkerStore } from "../db/ports";
 import type { WorkerStepViewModel, WorkerViewModel } from "../web/types";
+import { workerProblems } from "./worker-problems";
 import { slotsOf } from "../worker/selection";
 
 /** A worker as the dashboard and the control API show it: the same fields on both. */
 export function workerView(
   store: Pick<ItemStore, "getIssue"> & WorkerStore,
   machines: NonNullable<ConveyorConfig["workers"]>["machines"] | undefined,
-  { id, name, presence, presenceAt, drainedAt, facts }: WorkerRecord,
+  worker: WorkerRecord,
 ): WorkerViewModel {
+  const { id, name, presence, presenceAt, drainedAt, facts } = worker;
   const machine = machines && Object.hasOwn(machines, name) ? machines[name] : undefined;
   const leases = store.workers().activeLeases(id);
   return {
     id, name, presence, since: presenceAt, architecture: facts?.architecture ?? null, slots: facts && slotsOf({ facts, machine }), accepts: (machine?.repositories.length ?? 0) > 0, drained: drainedAt !== null,
     leases: leases.length,
+    problems: workerProblems(store, machines, worker),
     jobs: leases.flatMap(({ id: job, grantedAt, origin }) => (origin
       ? [{ id: job, repository: origin.repositoryId, issueNumber: store.getIssue(origin.itemId)?.sourceNumber ?? null, stageId: origin.stageId, stepId: origin.stepId, since: grantedAt }]
       : [])),

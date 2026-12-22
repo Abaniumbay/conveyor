@@ -23,6 +23,8 @@ export interface WorkerRecord {
   facts: WorkerFacts | null;
   /** The latest report of its machine's load; null when it never sent one. For display only. */
   load: WorkerLoad | null;
+  /** Since when it reports the release it reports now; null before its first handshake. For display only. */
+  releaseAt: string | null;
 }
 
 /** What happened to a worker, as the event log records it. `releaseChanged` is recorded from the handshake on. */
@@ -53,7 +55,7 @@ export interface WorkerLease {
 
 interface WorkerRow {
   id: string; name: string; public_key: string; joined_at: string; revoked_at: string | null;
-  presence: WorkerPresence; presence_at: string; drained_at: string | null; facts_json: string | null;
+  presence: WorkerPresence; presence_at: string; drained_at: string | null; facts_json: string | null; release_at: string | null;
   load_at: string | null; cpu_load: number | null; memory_used: number | null; memory_total: number | null; disk_free: number | null; disk_total: number | null;
 }
 interface LoadRow { at: string; cpu_load: number; memory_used: number; memory_total: number; disk_free: number; disk_total: number }
@@ -72,6 +74,7 @@ interface LeaseRow {
 const workerOf = (row: WorkerRow): WorkerRecord => ({
   id: row.id, name: row.name, publicKey: row.public_key, joinedAt: row.joined_at, revokedAt: row.revoked_at,
   presence: row.presence, presenceAt: row.presence_at, drainedAt: row.drained_at, facts: row.facts_json ? workerFactsSchema.parse(JSON.parse(row.facts_json)) : null,
+  releaseAt: row.release_at,
   load: row.load_at === null ? null : loadOf({ at: row.load_at, cpu_load: row.cpu_load!, memory_used: row.memory_used!, memory_total: row.memory_total!, disk_free: row.disk_free!, disk_total: row.disk_total! }),
 });
 const leaseOf = (row: LeaseRow): WorkerLease => ({
@@ -151,7 +154,8 @@ export class Workers {
       if (facts) {
         const stored = this.#db.query("SELECT facts_json FROM workers WHERE id = ?").get(id) as { facts_json: string | null } | null;
         const before = stored?.facts_json ? (JSON.parse(stored.facts_json) as { version?: unknown }).version : undefined;
-        this.#db.query("UPDATE workers SET facts_json = ? WHERE id = ?").run(JSON.stringify(facts), id);
+        this.#db.query("UPDATE workers SET facts_json = ?, release_at = CASE WHEN release_at IS NULL OR ? THEN ? ELSE release_at END WHERE id = ?")
+          .run(JSON.stringify(facts), before !== facts.version ? 1 : 0, now(), id);
         if (typeof before === "string" && before !== facts.version) eventLog(this.#db).append("worker.releaseChanged", { workerId: id, from: before, to: facts.version });
       }
       const changed = this.#db.query("UPDATE workers SET presence = ?, presence_at = ? WHERE id = ? AND presence <> ?").run(presence, now(), id, presence);
@@ -171,6 +175,15 @@ export class Workers {
       if (type === "worker.drainChanged") return [{ at, kind: payload.drained ? "drained" : "resumed" }];
       return payload.presence === "connected" || payload.presence === "lost" ? [{ at, kind: payload.presence }] : [];
     });
+  }
+
+  /** How many times the worker was lost from `since` (an ISO time) on. */
+  lostCount(workerId: string, since: string): number {
+    const row = this.#db.query(
+      `SELECT COUNT(*) AS n FROM events WHERE type = 'worker.presenceChanged' AND occurred_at >= ?
+       AND json_extract(payload_json, '$.workerId') = ? AND json_extract(payload_json, '$.presence') = 'lost'`,
+    ).get(since, workerId) as { n: number };
+    return row.n;
   }
 
   /**

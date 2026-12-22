@@ -10,6 +10,7 @@ import path from "node:path";
 
 import { buildFindingReport, parseSince } from "../app/finding-report";
 import { workerSteps, workerView } from "../app/worker-page";
+import { workerProblems } from "../app/worker-problems";
 import { itemTransitions } from "../app/item-history";
 import { COORDINATOR_MACHINE, runningMachines } from "../app/running-machines";
 import type { StepExecution } from "../db/step-executions";
@@ -369,7 +370,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         throw new ControlError("no worker endpoint is configured: set workers.url (and workers.listen) in the configuration and restart Conveyor", 409);
       }
       if (route === "GET /v1/workers") {
-        return json(sources.store.workers().list().map(({ publicKey: _key, revokedAt: _revoked, ...worker }) => ({ ...worker, jobs: sources.store.workers().activeLeases(worker.id).map(({ origin, grantedAt }) => ({ ...origin, since: grantedAt })) })));
+        return json(sources.store.workers().list().map((record) => { const { publicKey: _key, revokedAt: _revoked, releaseAt: _release, ...worker } = record; return { ...worker, jobs: sources.store.workers().activeLeases(worker.id).map(({ origin, grantedAt }) => ({ ...origin, since: grantedAt })), problems: workerProblems(sources.store, sources.config?.workers?.machines, record) }; }));
       }
       const workerPage = /^GET \/v1\/workers\/([a-z0-9-]{1,63})$/.exec(route);
       if (workerPage) {

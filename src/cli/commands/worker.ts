@@ -31,7 +31,7 @@ interface WorkerPage {
   nextBefore: string | null;
   timeline: WorkerTimelineEntry[];
 }
-interface ListedWorker { id: string; name: string; presence: string; presenceAt: string; drainedAt: string | null; facts: WorkerFacts | null; jobs: ({ since: string } & Partial<JobOrigin>)[] }
+interface ListedWorker { id: string; name: string; presence: string; presenceAt: string; drainedAt: string | null; facts: WorkerFacts | null; problems: { kind: string; text: string }[]; jobs: ({ since: string } & Partial<JobOrigin>)[] }
 
 const identityFile = (home: string) => path.join(home, "worker.json");
 const identitySchema = z.object({ coordinator: z.string(), workerId: z.string(), publicKey: z.string(), privateKey: z.string() }).strict();
@@ -59,13 +59,14 @@ export const workerList: Command = {
     const workers = await control<ListedWorker[]>(context, "GET", "/v1/workers");
     if (context.json) return printJson(context, workers);
     if (workers.length === 0) return context.out("No worker has joined.");
-    for (const { name, presence, presenceAt, drainedAt, facts, jobs } of workers) {
+    for (const { name, presence, presenceAt, drainedAt, facts, jobs, problems } of workers) {
       const about = facts
         ? [`${jobs.length}/${facts.slots} jobs`, facts.architecture, `Conveyor ${facts.version}`, facts.engine ? `${facts.engine.name} ${facts.engine.version}` : "no container engine",
             ...Object.entries(facts.harnesses).map(([harness, version]) => `${harness} ${version}`)].join(", ")
         : "never connected";
       context.out(`${name}  ${presence} since ${presenceAt}${drainedAt ? `, drained since ${drainedAt}` : ""}  ${about}`);
       for (const { itemId, stageId, stepId, since } of jobs) if (itemId) context.out(`  ${itemId} ${stageId}.${stepId} since ${since}`);
+      for (const { text } of problems) context.out(`  Problem: ${text}`);
     }
   },
 };

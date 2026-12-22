@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 
 import type { DashboardSources, DashboardStore } from "../../app/dashboard-sources";
 import { workerSteps, workerView } from "../../app/worker-page";
+import { workerProblems } from "../../app/worker-problems";
 import { githubOutageLine } from "../../app/github-outage";
 import { CI_INDICATOR_ID, indicatorView } from "../../app/indicators";
 import { runningMachines } from "../../app/running-machines";
@@ -121,9 +122,10 @@ export class DashboardViews {
     this.#config = sources.config;
   }
 
-  /** Changes whenever a worker's newest load report does, so open dashboards can be refreshed. */
+  /** Changes whenever a worker's newest load report or its problems do, so open dashboards can be refreshed. */
   loadSignature(): string {
-    return this.#store.workers().list().map((worker) => `${worker.id}@${worker.load?.at ?? ""}`).join("|");
+    const machines = this.#config.workers?.machines;
+    return this.#store.workers().list().map((worker) => `${worker.id}@${worker.load?.at ?? ""}:${workerProblems(this.#store, machines, worker).map(({ kind }) => kind).join(",")}`).join("|");
   }
 
   #workers(): WorkerViewModel[] {
