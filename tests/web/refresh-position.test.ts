@@ -2172,8 +2172,8 @@ describe("a worker's load at 360 px", () => {
     history: { day: Array.from({ length: 24 }, (_, index) => reported(23 - index)), week: Array.from({ length: 7 }, (_, index) => reported((6 - index) * 24)) },
   };
 
-  for (const scheme of ["light", "dark"] as const) {
-    test(`the System panel and the worker's page stay within the screen and keep their colours in the ${scheme} theme`, async () => {
+  const checkScheme = async (scheme: "light" | "dark") => {
+    {
       const server = startDashboard({
         dashboard: () => ({ ...dashboard("workers", []), workers: [worker] }), revision: () => "workers", workerPage: (name) => (name === NAME ? workerPage : null),
       });
@@ -2207,6 +2207,9 @@ describe("a worker's load at 360 px", () => {
       } finally {
         server.stop(true);
       }
-    }, 60_000);
-  }
+    }
+  };
+
+  test("the System panel and the worker's page stay within the screen and keep their colours in the light theme", () => checkScheme("light"), 60_000);
+  test("the System panel and the worker's page stay within the screen and keep their colours in the dark theme", () => checkScheme("dark"), 60_000);
 });
