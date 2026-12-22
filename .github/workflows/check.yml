@@ -58,11 +58,13 @@ jobs:
           path: test-results/junit.xml
           if-no-files-found: warn
           retention-days: 7
+      # The artifact name carries the Bun version: Bun versions count executable lines
+      # differently, so a baseline from another Bun would show a false coverage drop.
       - name: Store main LCOV
         if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v7
         with:
-          name: main-lcov
+          name: main-lcov-bun-1.5.0
           path: coverage/lcov.info
           if-no-files-found: error
           retention-days: 30
@@ -72,7 +74,7 @@ jobs:
         with:
           workflow: check.yml
           branch: main
-          name: main-lcov
+          name: main-lcov-bun-1.5.0
           path: coverage/main
           if_no_artifact_found: ignore
           workflow_conclusion: ''
