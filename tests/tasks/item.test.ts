@@ -1574,12 +1574,18 @@ describe("long dependency chains", () => {
     inOrder(text, ...numbers.map((number) => `#${number}`));
     expect(text).toContain("foundation item");
     expect(text).toContain("stable interface");
+  });
 
-    // AC-6.3: a retried creation returns the same child and posts nothing more.
-    const again = await tool({ title: "Kid 3", body: "Body", acceptanceCriteria: [{ id: "a", text: "Do" }], dependsOn: [numbers[2]] });
-    expect((again.output as { number: number }).number).toBe(numbers[3]!);
+  test("AC-6.3 a retried creation returns the same child and posts no second warning", async () => {
+    const w = await world({ uniqueChildren: true }); w.add("i1", 5);
+    const create = async (index: number, previous?: number) => ((await runAt("item.createChild", "refinement", { context: {}, deps: w.deps(), input: { title: `Kid ${index}`, body: "Body", acceptanceCriteria: [{ id: "a", text: "Do" }], ...(previous !== undefined ? { dependsOn: [previous] } : {}) }, actor: "agent" }) as Extract<TaskResult, { status: "pass" }>).output as { number: number }).number;
+    const numbers: number[] = [];
+    for (let index = 0; index < 4; index++) numbers.push(await create(index, numbers[index - 1]));
+    const posted = () => w.store.listConversationMessages("i1", 100).filter((m) => m.actorType === "conveyor");
+    expect(posted()).toHaveLength(1);
+    expect(await create(3, numbers[2])).toBe(numbers[3]!);
     expect(w.sourceIssues().filter((issue) => issue.title.startsWith("Kid"))).toHaveLength(4);
-    expect(w.store.listConversationMessages("i1", 100).filter((m) => m.actorType === "conveyor")).toHaveLength(1);
+    expect(posted()).toHaveLength(1);
   });
 
   test("AC-5.2 dependencies outside the children do not count, and 3 siblings do not warn", async () => {
