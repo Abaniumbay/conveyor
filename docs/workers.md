@@ -193,11 +193,11 @@ A step also fails, before anything starts, when its item has no worktree or the 
 
 ## Which worker runs it
 
-A worker must accept the repository, have rootless Podman, the architecture of `settings.image.platform` (if set), every label, the memory and CPUs the step asks for, the agent's harness and MCP commands, and a free slot. Of those that fit, one that ran the repository before comes first, because it already has the code; then the one with the most free slots.
+A worker must have rootless Podman, the architecture of `settings.image.platform` (if set), the memory and CPUs the step asks for, the agent's harness and MCP commands, and a free slot. Of those that fit, one that ran the repository before comes first, because it already has the code; then the one with the most free slots.
 
 `settings.resources: { memory: 2GiB, cpus: 1.5 }` says what a containerized step or agent run needs. It is also the most its container gets, on the coordinator too. A step without it gets the `memory` and `cpus` of `workers.machines.<name>`, if set. A machine whose kernel cannot limit a container's memory reports none, so a step that asks for memory never goes there.
 
-**Waiting.** While no worker fits, a `remote` step waits without a time limit. The item shows what is missing, for example `Waiting for a worker: no worker with the label fast`, and gives up its other slots. It is looked at again when a worker connects or finishes a job, and every minute. Only an earlier attempt that may still run on a lost worker makes a `prefer-remote` step wait too.
+**Waiting.** While no worker fits, a `remote` step waits without a time limit. The item shows what is missing, for example `Waiting for a worker: no worker gives a job 4096 MiB of memory`, and gives up its other slots. It is looked at again when a worker connects or finishes a job, and every minute. Only an earlier attempt that may still run on a lost worker makes a `prefer-remote` step wait too.
 
 **Slots.** A step on a worker takes a slot of that worker and none of `settings.runners`. The `concurrency` of its repository and stage still counts. When the step ends, the item goes on at once, so the coordinator can briefly run more than `settings.runners`, by at most the number of steps that were on workers.
 
