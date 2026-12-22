@@ -147,7 +147,7 @@ stages:
         with: { script: scripts/check.sh, interpreter: [sh], recovery: replay-safe, settings: { placement: remote } }
 ```
 
-The worker pulls the image for its own architecture and runs the step in rootless Podman, with the same mounts, environment and limits as a container on the coordinator. The output arrives live. A step that ends with exit code 0 sends its changes back to the item's worktree; the changes of a failed or interrupted step are dropped.
+The worker pulls the image for its own architecture and runs the step in rootless Podman, with the same mounts, environment and limits as a container on the coordinator. The container runs in a Podman pod of its own, named after the run (`conveyor-pod-<step>-<random>`). The pod has no network of its own: the container has none, or with `agentEgress` only the run network's proxy and relays, as on the coordinator. The pod is removed, with everything in it, when the step ends, fails, times out or is interrupted. The output arrives live. A step that ends with exit code 0 sends its changes back to the item's worktree; the changes of a failed or interrupted step are dropped.
 
 `settings.containerRuntime` is only about the coordinator.
 
@@ -218,7 +218,7 @@ Every job a worker holds has a **lease**. The coordinator records it before the 
 
 While the worker is away, a running step waits; when it returns, the output goes on where it stopped. An agent's tool call or model request that was under way is neither lost nor made twice. Once the lease is lost, the step fails as an infrastructure error. An agent run then starts again from the last code and session the coordinator has; it does not fall back to another agent. A `replay-safe` step runs again. A `reconcile` step is asked first what happened, as after a restart. No attempt starts before the previous one has ended on its worker.
 
-Interrupting or pausing the item, and a timeout, remove the container on the worker. A coordinator that restarted no longer waits for the old jobs, so a returning worker stops them and the steps start again. A worker that crashed removes its leftover containers and folders when it starts.
+Interrupting or pausing the item, and a timeout, remove the container on the worker. A coordinator that restarted no longer waits for the old jobs, so a returning worker stops them and the steps start again. A worker that crashed removes its leftover pods, containers and folders when it starts, before it takes a job; it does not start when it cannot.
 
 ## How code travels
 

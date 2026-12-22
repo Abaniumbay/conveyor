@@ -11,6 +11,7 @@ import { startContainerNetwork, type ContainerNetworkOptions, type ContainerRunN
 import { hostPlatform } from "../../src/isolation/image-preparation";
 import type { EgressInput } from "../../src/isolation/run-network";
 import { agentFilesystemPlan, dataProxyEndpoint, PROXY_VARIABLES, sandboxCommand } from "../../src/isolation/sandbox";
+import { startScriptConfinement } from "../../src/isolation/script-launch";
 import { startScriptLaunch } from "../../src/isolation/script-network";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
@@ -267,3 +268,55 @@ done`;
     });
   });
 }
+
+// The pod of a script step on a worker, in a real Podman: the launch is the one WorkerJobs builds for a script step.
+const podmanReason = unusableReason("podman");
+if (podmanReason) console.warn(`SKIPPED real-Podman pod network tests: ${podmanReason}`);
+(podmanReason ? describe.skip : describe)("the network of a script step in a pod, in a real podman", () => {
+  const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const CONNECT = (targets: string[]) => `
+url=\${HTTPS_PROXY#http://}; host=\${url%%:*}; port=\${url##*:}
+for target in ${targets.join(" ")}; do
+  answer=$( (printf 'CONNECT %s HTTP/1.1\\r\\nHost: %s\\r\\n\\r\\n' "$target" "$target"; sleep 1; echo ping) | nc -w 4 "$host" "$port" | tr -d '\\r' | tr '\\n' ' ')
+  echo "$target|$answer"
+done`;
+  const pods = () => Bun.spawnSync(["podman", "pod", "ps", "--format", "{{.Name}}"], { stdout: "pipe", env }).stdout.toString().split("\n").filter((name) => name.startsWith("conveyor-pod-"));
+
+  test("AC-2.2: the allowed host is tunnelled, no direct dial reaches anything, and the pod exists only while the step runs", async () => {
+    const loopback = await listener("127.0.0.1");
+    const wildcard = await listener("0.0.0.0");
+    const lan = Object.values(os.networkInterfaces()).flat().find((address) => address && !address.internal && address.family === "IPv4")?.address ?? "127.0.0.1";
+    const direct = [`203.0.113.7 443`, `127.0.0.1 ${loopback.port}`, `${lan} ${wildcard.port}`, `172.17.0.1 ${wildcard.port}`, `10.0.2.2 ${wildcard.port}`];
+    const dials = direct.map((target) => `nc -w 2 ${target} < /dev/null > /dev/null 2>&1 && echo "direct|reached ${target}"`).join("\n");
+    const { egress, dialed } = await policy(["registry.example.com"]);
+    const base = await directory();
+    const folder = path.join(base, "ws");
+    const scripts = path.join(base, "scripts");
+    await Promise.all([mkdir(folder), mkdir(scripts)]);
+    const script = path.join(scripts, "probe.sh");
+    await writeFile(script, `${CONNECT(["registry.example.com:443", "api.example.com:443", "registry.example.com:8443", "203.0.113.7:443"])}\n${dials}\nsleep 2\necho "ns|$(readlink /proc/self/ns/net)"\n`);
+    const launch = await startScriptConfinement({
+      confinement: "container", pod: true, key: "probe", folder, script, interpreter: ["sh"], grants: [], hidden: [], user: USER,
+      directories: { directory: path.join(base, "run"), network: path.join(base, "net"), home: path.join(base, "run/home"), scratch: path.join(base, "run/scratch") },
+      egress, runtime: { engine: "podman", owner: "pod-test" }, image: { reference: TEST_IMAGE, pull: "missing" }, environment: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+      cache: undefined, resources: undefined, graceMs: 30_000,
+    });
+    cleanups.push(() => launch.close());
+    const before = pods();
+    const child = Bun.spawn(launch.argv, { env: launch.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    await Bun.sleep(1_500);
+    const during = pods();
+    const [stdout] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+    await launch.close();
+    expect(during.length).toBe(before.length + 1);
+    expect(pods()).toEqual(before);
+    const seen = Object.fromEntries(stdout.split("\n").filter((line) => line.includes("|")).map((line) => [line.slice(0, line.indexOf("|")), line.slice(line.indexOf("|") + 1)]));
+    expect(seen["registry.example.com:443"]).toMatch(/^HTTP\/1\.1 200 .*pong:ping/);
+    for (const refused of ["api.example.com:443", "registry.example.com:8443", "203.0.113.7:443"]) expect(seen[refused]).toMatch(/^HTTP\/1\.1 403/);
+    expect(stdout).not.toContain("reached");
+    expect(loopback.connections()).toBe(0);
+    expect(wildcard.connections()).toBe(0);
+    expect(dialed).toEqual([["203.0.113.7", 443]]);
+    expect(seen.ns).not.toBe(readlinkSync("/proc/self/ns/net"));
+  });
+});

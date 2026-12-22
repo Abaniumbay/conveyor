@@ -36,6 +36,8 @@ export interface ContainerLaunchSpec {
   ociRuntime?: string | undefined;
   /** The container's name: how it is stopped and removed. */
   name: string;
+  /** The Podman pod the container runs in; the pod brings no network of its own (see `createPod`). */
+  pod?: string | undefined;
   /** Who started it: a worker finds the containers its last process left behind by this. */
   owner?: string | undefined;
   image: string;
@@ -108,7 +110,7 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   const userns = spec.engine === "podman" ? ["--userns=keep-id", "--http-proxy=false"] : [];
   return [
     ...global,
-    "run", "--rm", "--interactive", "--name", spec.name, ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
+    "run", "--rm", "--interactive", "--name", spec.name, ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
     ...runtime,
     ...userns, "--user", `${spec.user.uid}:${spec.user.gid}`,
     "--security-opt", "no-new-privileges",
@@ -192,11 +194,42 @@ export async function removeContainer(engine: ContainerEngine, executable: strin
   throw new Error(`container ${name} could not be removed: ${last}`);
 }
 
+const ABSENT_POD = /no such pod|no pod with (name or )?id/i;
+
+/** How the name of a run's pod starts. */
+export const POD_PREFIX = "conveyor-pod-";
+
+/**
+ * Creates the pod a run's containers live in. It shares no namespace, so it has no network of its own: each container
+ * of it still chooses its own network (none, or the run network's holder).
+ */
+export async function createPod(executable: string, name: string, owner: string | undefined, env: Record<string, string>, timeoutMs: number): Promise<void> {
+  const created = await runEngine(executable, ["pod", "create", "--name", name, ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), "--share", "none"], env, timeoutMs);
+  if (created.code !== 0) throw new Error(`pod ${name} could not be created${created.timedOut ? ` within ${timeoutMs}ms` : ""}: ${created.stderr.trim() || `exit ${created.code}`}`);
+}
+
+/** Removes the pod with its containers and confirms it: an already removed pod is fine, a failed or hung removal throws. */
+export async function removePod(executable: string, name: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
+  let last = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await Bun.sleep(100);
+    // As for a container: its command already had its grace period.
+    const removed = await runEngine(executable, ["pod", "rm", "--force", "--time", "0", name], env, timeoutMs);
+    if (removed.code === 0 || (removed.code !== null && ABSENT_POD.test(removed.stderr))) return;
+    last = removed.timedOut ? `no answer within ${timeoutMs}ms` : removed.stderr.trim() || `exit ${removed.code}`;
+  }
+  throw new Error(`pod ${name} could not be removed: ${last}`);
+}
+
 /** How the name of a container that only holds a network for others starts. */
 export const NETWORK_HOLDER_PREFIX = "conveyor-net-";
 
-/** Removes every Podman container of an owner, running or not: what a process that died left behind. */
+/** Removes every Podman pod and container of an owner, running or not: what a process that died left behind. */
 export async function removeOwnedContainers(executable: string, owner: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
+  const pods = await runEngine(executable, ["pod", "ps", "--filter", `label=${OWNER_LABEL}=${owner}`, "--format", "{{.Name}}"], env, timeoutMs);
+  if (pods.code !== 0) throw new Error(`the pods of an earlier process could not be listed${pods.timedOut ? ` within ${timeoutMs}ms` : ""}: ${pods.stderr.trim() || `exit ${pods.code}`}`);
+  // A pod takes its containers with it, and before the holder whose network they use.
+  for (const name of pods.stdout.split("\n").map((line) => line.trim()).filter(Boolean)) await removePod(executable, name, env, timeoutMs);
   const listed = await runEngine(executable, ["ps", "--all", "--filter", `label=${OWNER_LABEL}=${owner}`, "--format", "{{.Names}}"], env, timeoutMs);
   if (listed.code !== 0) throw new Error(`the containers of an earlier process could not be listed${listed.timedOut ? ` within ${timeoutMs}ms` : ""}: ${listed.stderr.trim() || `exit ${listed.code}`}`);
   const names = listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean);

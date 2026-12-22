@@ -7,7 +7,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ImageSettings } from "../config/image-settings";
-import { assertDockerIdentityMapped, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount, type ContainerVolume } from "./container-launch";
+import { assertDockerIdentityMapped, CONTAINER_WORKSPACE, createPod, POD_PREFIX, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount, type ContainerVolume } from "./container-launch";
 import { startContainerNetwork } from "./container-network";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { prepareCacheVolume } from "./package-cache";
@@ -72,6 +72,8 @@ export interface ContainerScriptJob extends ConfinementBase {
   graceMs: number;
   /** Ends the preparation when the run is interrupted: a container is never started for an interrupted run. */
   signal?: AbortSignal | undefined;
+  /** Set: the container runs in a Podman pod of its own, named after the step and removed with it (a worker's step). */
+  pod?: boolean | undefined;
   /** Set: the step runs on a worker, which gets the code of the working folder. */
   remote?: RemotePlacement | undefined;
 }
@@ -172,8 +174,16 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     signal,
     engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, owner: runtime.owner, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs, readyTimeoutMs: NETWORK_READY_MS },
   });
+  let pod: string | undefined;
   try {
     if (signal?.aborted) throw new Error("the run was interrupted before the container started");
+    const suffix = randomBytes(4).toString("hex");
+    if (job.pod) {
+      if (runtime.engine !== "podman") throw new Error("a pod needs podman");
+      // Named before it is created: a pod that fails half-way is still removed.
+      pod = `${POD_PREFIX}${job.key}-${suffix}`;
+      await createPod(executable, pod, runtime.owner, env, graceMs);
+    }
     const environment = withoutInheritedProxies(runtime.engine, {
       ...containerEnvironment(job),
       ...runNetwork.environment,
@@ -182,12 +192,13 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     });
     const environmentFile = path.join(job.directories.directory, "environment");
     await writeFile(environmentFile, renderEnvironmentFile(environment), { mode: 0o600 });
-    const name = `conveyor-script-${job.key}-${randomBytes(4).toString("hex")}`;
+    const name = `conveyor-script-${job.key}-${suffix}`;
     const argv = [executable, ...renderContainerArgv({
       engine: runtime.engine,
       ociRuntime: runtime.ociRuntime,
       owner: runtime.owner,
       name,
+      pod,
       image: image.reference,
       platform: hostPlatform(),
       workdir: CONTAINER_WORKSPACE,
@@ -202,8 +213,11 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     return {
       argv, env, container: { engine: runtime.engine },
       close: async () => {
+        // The pod goes first, with what is in it: the holder cannot be removed while a container uses its network.
+        // A removal that fails throws before the holder and the run folders are touched, so the leftover stays visible.
+        if (pod) await removePod(executable, pod, env, graceMs);
+        // Stopping the engine client does not always stop its container: remove it by name and confirm it.
         try {
-          // Stopping the engine client does not always stop its container: remove it by name and confirm it.
           await removeContainer(runtime.engine, executable, name, env, graceMs);
         } finally {
           try {
@@ -215,6 +229,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
       },
     };
   } catch (error) {
+    if (pod) await removePod(executable, pod, env, graceMs).catch(() => undefined);
     await runNetwork.close().catch(() => undefined);
     throw error;
   }
