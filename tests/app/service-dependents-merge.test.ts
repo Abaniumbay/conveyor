@@ -60,6 +60,7 @@ async function setup() {
   const stages = config.plans!.find((plan) => plan.repositoryId === "repo")!.stages.map((stage) => stage.id);
   let number = 1;
   const add = (id: string, stage: string, options: { parent?: string; ready?: boolean } = {}) => {
+    if (options.parent !== undefined && !store.getIssue(options.parent)) add(options.parent, "implementation", { ready: false });
     store.upsertIssue({ id, repositoryId: "repo", sourceNumber: number++, sourceUrl: "u", title: id, body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z", parentId: options.parent ?? null });
     store.setIssueProjection(id, { stage, state: "active", warning: null });
     if (options.ready !== false) store.setStageState({ issueId: id, stageId: stage, status: "ready", feedbackCycle: 0, configHash: config.hash });
@@ -84,8 +85,8 @@ describe("packaged stages release dependents at merge", () => {
   test.each(["deploy", "verify", "cleanup"])("AC-1.2 a child held at planning starts when its blocker is at %s, still open", async (stage) => {
     const w = await setup();
     w.add("blocker", "implementation", { ready: false });
-    w.add("child", "planning");
-    w.store.replaceRelationships("child", null, ["blocker"]);
+    w.add("child", "planning", { parent: "root" });
+    w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["blocker"]);
     await w.service.eventsSettled();
     expect(w.launched).toEqual([]);
     w.move("blocker", stage);
@@ -112,8 +113,8 @@ describe("packaged stages release dependents at merge", () => {
   test("AC-1.4 a dependent that moved on past planning is not stopped when its blocker is sent back", async () => {
     const w = await setup();
     w.add("blocker", "deploy", { ready: false });
-    w.add("child", "implementation");
-    w.store.replaceRelationships("child", null, ["blocker"]);
+    w.add("child", "implementation", { parent: "root" });
+    w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["blocker"]);
     w.move("blocker", "review");
     await w.service.eventsSettled();
     expect(w.satisfied("child")).toBe(true);
@@ -121,11 +122,22 @@ describe("packaged stages release dependents at merge", () => {
     await w.service.close();
   });
 
+  test("AC-1.4b an item without a parent that passed its check is not held at refinement-review, work-breakdown or planning", async () => {
+    const w = await setup();
+    w.add("blocker", "review", { ready: false });
+    for (const stage of ["refinement-review", "work-breakdown", "planning"]) {
+      w.add(`item-${stage}`, stage);
+      w.store.replaceRelationships(`item-${stage}`, null, ["blocker"]);
+    }
+    for (const stage of ["refinement-review", "work-breakdown", "planning"]) expect(w.satisfied(`item-${stage}`)).toBe(true);
+    await w.service.close();
+  });
+
   test("AC-3.1 a child at planning keeps waiting while its blocker is at merge or earlier", async () => {
     const w = await setup();
     w.add("blocker", "implementation", { ready: false });
-    w.add("child", "planning");
-    w.store.replaceRelationships("child", null, ["blocker"]);
+    w.add("child", "planning", { parent: "root" });
+    w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["blocker"]);
     const upToMerge = w.stages.slice(0, w.stages.indexOf("merge") + 1);
     expect(upToMerge.length).toBeGreaterThan(5);
     for (const stage of upToMerge) {
@@ -142,8 +154,8 @@ describe("packaged stages release dependents at merge", () => {
   test("AC-3.2 a blocker sent back to merge holds a child that has not started, until it returns to deploy", async () => {
     const w = await setup();
     w.add("blocker", "deploy", { ready: false });
-    w.add("child", "planning", { ready: false });
-    w.store.replaceRelationships("child", null, ["blocker"]);
+    w.add("child", "planning", { parent: "root", ready: false });
+    w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["blocker"]);
     w.move("blocker", "merge");
     w.store.setStageState({ issueId: "child", stageId: "planning", status: "ready", feedbackCycle: 0, configHash: w.config.hash });
     w.move("child", "planning");
@@ -159,8 +171,8 @@ describe("packaged stages release dependents at merge", () => {
     const w = await setup();
     w.add("b1", "verify", { ready: false });
     w.add("b2", "merge", { ready: false });
-    w.add("child", "planning");
-    w.store.replaceRelationships("child", null, ["b1", "b2"]);
+    w.add("child", "planning", { parent: "root" });
+    w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["b1", "b2"]);
     await w.service.eventsSettled();
     expect(w.launched).toEqual([]);
     w.move("b2", "deploy");
@@ -172,8 +184,8 @@ describe("packaged stages release dependents at merge", () => {
   test("AC-4.1 the last unmet blocker passing merge starts the child with no reconcile tick and no worker release", async () => {
     const w = await setup();
     w.add("blocker", "review", { ready: false });
-    w.add("child", "planning");
-    w.store.replaceRelationships("child", null, ["blocker"]);
+    w.add("child", "planning", { parent: "root" });
+    w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["blocker"]);
     await w.service.eventsSettled();
     expect(w.launched).toEqual([]);
     w.move("blocker", "deploy");
@@ -186,8 +198,8 @@ describe("packaged stages release dependents at merge", () => {
     for (const mode of ["done", "closed"]) {
       const w = await setup();
       w.add("blocker", "implementation", { ready: false });
-      w.add("child", "planning");
-      w.store.replaceRelationships("child", null, ["blocker"]);
+      w.add("child", "planning", { parent: "root" });
+      w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["blocker"]);
       await w.service.eventsSettled();
       expect(w.launched).toEqual([]);
       if (mode === "done") w.move("blocker", "implementation", "done");
@@ -202,8 +214,8 @@ describe("packaged stages release dependents at merge", () => {
     const w = await setup();
     w.add("blocker", "review", { ready: false });
     w.add("other", "implementation", { ready: false });
-    w.add("child", "planning");
-    w.store.replaceRelationships("child", null, ["blocker"]);
+    w.add("child", "planning", { parent: "root" });
+    w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["blocker"]);
     w.move("blocker", "merge");
     w.move("other", "quality");
     await w.service.eventsSettled();
@@ -214,8 +226,8 @@ describe("packaged stages release dependents at merge", () => {
   test("AC-4.4 a burst of projection changes launches the held child once", async () => {
     const w = await setup();
     w.add("blocker", "review", { ready: false });
-    w.add("child", "planning");
-    w.store.replaceRelationships("child", null, ["blocker"]);
+    w.add("child", "planning", { parent: "root" });
+    w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["blocker"]);
     for (let i = 0; i < 10; i += 1) w.add(`o${i}`, "implementation", { ready: false });
     for (let i = 0; i < 10; i += 1) w.move(`o${i}`, "quality");
     w.move("blocker", "deploy");

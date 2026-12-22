@@ -278,8 +278,7 @@ export class Scheduler {
 
   /**
    * Whether a blocker no longer holds the dependent at `stageId`. A dependent past the stage of its
-   * dependenciesMet step has passed the check, so a blocker sent back later does not stop it. An item
-   * still at the stage children start at never ran the check itself (a child starts there): it stays held.
+   * dependenciesMet step has passed the check, so a blocker sent back later does not stop it. A child still at the stage children start at never ran the check itself (a child starts there): it stays held.
    */
   #dependencyMet(dependent: StoredIssue, stageId: string | null, blocker: StoredIssue | null): boolean {
     const { config } = this.#deps;
@@ -287,7 +286,9 @@ export class Scheduler {
     if (check && stageId !== null) {
       const index = check.stages.indexOf(stageId);
       const startIndex = check.childStartId !== undefined ? check.stages.indexOf(check.childStartId) : -1;
-      if (index > check.stages.indexOf(check.stageId) && index > startIndex) return true;
+      // Only a child sitting exactly at its start stage never ran the check; every other later stage was reached through it.
+      const unchecked = dependent.parentId != null && index === startIndex;
+      if (index > check.stages.indexOf(check.stageId) && !unchecked) return true;
     }
     return dependencyResolved(blocker, check?.after, (repositoryId) => {
       const pipeline = config.repositories[repositoryId]?.pipeline;
