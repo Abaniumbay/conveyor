@@ -66,10 +66,16 @@ async function world() {
       spec.waited === undefined ? null : new Date(Date.parse(at) - spec.waited).toISOString(),
     );
   };
+  /** A finished agent run from before #916: it has no step_executions row. */
+  const oldRun = (item = "a1") => {
+    const id = `r${++sequence}`;
+    db.query("INSERT INTO runs(id, issue_id, stage_id, attempt, kind, status, config_hash, started_at, finished_at) VALUES (?, ?, 'implementation', 1, 'producer', 'succeeded', 'h', ?, ?)")
+      .run(id, item, TEN_DAYS_AGO, new Date(Date.parse(TEN_DAYS_AGO) + H).toISOString());
+  };
   const many = (count: number, spec: Spec) => { for (let i = 0; i < count; i += 1) step(spec); };
   const report = (period: ReportPeriod = "30d", repository: string | null = null) => buildReport({ store, config, period, repository, now: NOW });
   const machines = (period: ReportPeriod = "30d", repository: string | null = null) => report(period, repository).byMachine;
-  return { store, db, step, many, report, machines };
+  return { store, db, step, oldRun, many, report, machines };
 }
 
 const PI = { id: "w-pi", name: "pi" };
@@ -145,6 +151,7 @@ describe("the Reports machines: steps (AC-1)", () => {
   test("AC-1.5 an empty period has no rows and the page says so", async () => {
     const w = await world();
     w.step({ who: null });
+    w.oldRun();
     for (const _ of [0, 1]) {
       expect(w.report().byMachine).toEqual([]);
       const machines = page(w.report());
@@ -283,9 +290,12 @@ describe("the Reports machines: steps with no machine (AC-7)", () => {
     const w = await fleet();
     w.step({ who: null, outcome: null, ms: null });
     w.step({ who: null, outcome: "interrupted" });
+    w.oldRun();
+    w.oldRun("b1");
     expect(w.machines("all").map((row) => [row.name, row.steps])).toEqual([["Coordinator", 3], ["old-box", 2], ["pi", 4]]);
     const only = await world();
     only.many(2, { who: null });
+    only.oldRun();
     expect(only.machines("all")).toEqual([]);
   });
 
