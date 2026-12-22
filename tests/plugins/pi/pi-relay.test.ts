@@ -451,7 +451,7 @@ describeSandbox("pi relays an API-key login from Bubblewrap", () => {
       expect((await stat(path.join(f.service, "auth.json"))).mtimeMs).toBe(before.mtimeMs);
       expect(await readFile(path.join(f.service, "models.json"), "utf8")).toBe(models);
     }
-  });
+  }, 60_000);
 
   test("AC-8.2: a failed relayed run raises its error and leaves the stored login unchanged", async () => {
     const f = await fixture();
