@@ -44,6 +44,18 @@ describe("ConveyorStore", () => {
     store.close();
   });
 
+  test("latestRunSummary ignores a later steering run attributed to the item", async () => {
+    const store = await openStore();
+    store.upsertRepository({ id: "r", configName: "r", source: "github", address: "o/r", folder: "/work/r", configHash: "h" });
+    store.upsertIssue({ id: "i1", repositoryId: "r", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "T", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+    const insert = "INSERT INTO runs(id, issue_id, stage_id, attempt, kind, status, config_hash, started_at) VALUES (?, 'i1', ?, 1, ?, ?, 'h', ?)";
+    store.sqlite().query(insert).run("producer-run", "implementation", "producer", "succeeded", "2026-01-01T00:00:00.000Z");
+    store.sqlite().query(insert).run("steering-run", "steering", "steering", "failed", "2026-01-01T01:00:00.000Z");
+
+    expect(store.latestRunSummary("i1")?.id).toBe("producer-run");
+    store.close();
+  });
+
   test("migrates a new database with durable SQLite settings", async () => {
     const store = await openStore();
 

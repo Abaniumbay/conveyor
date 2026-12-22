@@ -2959,7 +2959,7 @@ export class ConveyorStore {
            u.amount, u.source AS cost_source
          FROM runs r
          LEFT JOIN usage_cost_entries u ON u.run_id = r.id
-         WHERE r.issue_id = ?
+         WHERE r.issue_id = ? AND r.kind <> 'steering'
          ORDER BY r.started_at DESC, r.id DESC LIMIT 1`,
       )
       .get(issueId) as Record<string, SQLQueryBindings> | null;

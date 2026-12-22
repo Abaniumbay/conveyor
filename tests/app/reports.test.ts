@@ -95,6 +95,17 @@ describe("buildReport", () => {
     expect(report.items).toEqual([]);
   });
 
+  test("an Operator stop-summary run attributed to an item is not counted as one of its stage runs", async () => {
+    const store = await world();
+    const before = buildReport({ store, config, period: "all", repository: null, now: NOW });
+    store.sqlite().query("INSERT INTO runs(id, issue_id, stage_id, attempt, kind, status, config_hash, started_at, finished_at) VALUES ('steer-1', 'a1', 'steering', 1, 'steering', 'failed', 'h', ?, ?)")
+      .run("2026-10-10T05:00:00.000Z", "2026-10-10T05:00:01.000Z");
+    const after = buildReport({ store, config, period: "all", repository: null, now: NOW });
+    expect(after.totals).toEqual(before.totals);
+    expect(after.byStage).toEqual(before.byStage);
+    expect(after.byStage.map((stage) => stage.id)).not.toContain("steering");
+  });
+
   test("months bucket deliveries by finish and usage by run start; stages follow the pipeline order and names", async () => {
     const store = await world();
     const report = buildReport({ store, config, period: "all", repository: null, now: NOW });
