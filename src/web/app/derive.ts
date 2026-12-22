@@ -196,6 +196,8 @@ export function boardViewModel(input: {
   recent?: RecentActivityViewModel | null;
   /** The data the shown view loaded for itself. */
   viewData?: ViewData | null;
+  /** The coordinator's own status, once read. */
+  status?: SystemStatusViewModel | null;
   /** Whether the shown view's own data is still loading or could not be loaded. */
   viewStatus?: "loading" | "failed" | null;
   /** The open item when the live model does not hold it (finished long ago), loaded on its own. */
@@ -241,6 +243,8 @@ export function boardViewModel(input: {
     totalUsage: model.system.totalUsage,
     harnessUsage: model.system.harnessUsage,
     ...(model.system.workers ? { workers: model.system.workers } : {}),
+    status: input.status ?? null,
+    now: new Date().toISOString(),
     draining: model.system.draining,
     updatedAt: model.system.updatedAt,
     revision: "",

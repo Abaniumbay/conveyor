@@ -220,6 +220,8 @@ export interface FilesystemStatusViewModel {
 }
 
 export interface SystemStatusViewModel {
+  /** The coordinator machine's CPU load: the load of one thread averaged over a minute, 1 being a fully used machine. */
+  cpuLoad?: number;
   memory: { usedBytes: number; totalBytes: number; processBytes: number };
   disk: FilesystemStatusViewModel;
   storage: {
@@ -514,6 +516,10 @@ export interface DashboardViewModel {
   harnessUsage: readonly HarnessQuotaViewModel[];
   /** The machines that joined as workers; absent without a worker endpoint. */
   workers?: readonly WorkerViewModel[];
+  /** The coordinator machine's own status, once the browser has read it. */
+  status?: SystemStatusViewModel | null;
+  /** The time the ages of load reports count from. */
+  now?: string;
   /** Admission is paused while this service drains; null when it admits new work. */
   draining: {
     reason: string;
@@ -579,6 +585,18 @@ export interface WorkerViewModel {
   accepts: boolean;
   /** An operator lets it take no new jobs. */
   drained: boolean;
+  /** Its newest report of its machine's load; null or absent when it never sent one. */
+  load?: WorkerLoadViewModel | null;
+}
+
+/** One report of a machine's load, or the average of the reports of a period (then `at` starts the period). */
+export interface WorkerLoadViewModel {
+  at: string;
+  cpuLoad: number;
+  memoryUsedBytes: number;
+  memoryTotalBytes: number;
+  diskFreeBytes: number;
+  diskTotalBytes: number;
 }
 
 /** A step a worker ran, for the worker's page. */
@@ -609,6 +627,10 @@ export interface WorkerPageViewModel {
   nextBefore: string | null;
   /** What happened to the worker, the newest first. */
   timeline: readonly WorkerTimelineEntry[];
+  /** Its reports over the last 24 hours (hourly) and the last 7 days (daily), oldest first, from `now`. */
+  history?: { day: readonly WorkerLoadViewModel[]; week: readonly WorkerLoadViewModel[] };
+  /** The coordinator's time the ages and windows count from. */
+  now?: string;
 }
 
 /** A step that runs on a worker now. */

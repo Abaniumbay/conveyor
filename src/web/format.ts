@@ -63,3 +63,18 @@ export function reasonSummary(reason: string, limit = 280): string {
   const first = reason.trim().split(/\n\s*\n/)[0]!.replace(/\s+/g, " ").trim();
   return first.length <= limit ? first : `${first.slice(0, limit - 1).trimEnd()}…`;
 }
+
+/** How long ago a report was, against `now` (both ISO times): "just now" under a minute and for a time ahead of `now`. */
+export function formatAge(at: string, now: string): string {
+  const seconds = (Date.parse(now) - Date.parse(at)) / 1_000;
+  if (!Number.isFinite(seconds) || seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours} h ago` : `${Math.floor(hours / 24)} d ago`;
+}
+
+/** A load of one thread averaged over a minute as a percentage of the machine; null when it is not a usable number. */
+export function formatCpuLoad(load: number | undefined | null): string | null {
+  return typeof load === "number" && Number.isFinite(load) && load >= 0 ? `${Math.round(load * 100)}%` : null;
+}

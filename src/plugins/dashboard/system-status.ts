@@ -2,7 +2,7 @@
 // filesystems of artifacts, the temporary directory and agent scratch space.
 
 import { stat, statfs } from "node:fs/promises";
-import { freemem, totalmem, uptime } from "node:os";
+import { availableParallelism, freemem, loadavg, totalmem, uptime } from "node:os";
 
 import type { FilesystemStatusViewModel, SystemStatusViewModel } from "../../web/types";
 
@@ -17,6 +17,8 @@ export async function collectSystemStatus(options: {
   workspaceScratch: string;
   statfs?: StatfsReader;
   stat?: StatReader;
+  /** The load of one thread averaged over a minute, as a worker reports its own. */
+  cpuLoad?: () => number;
   memory?: { totalBytes: number; freeBytes: number; processBytes: number; uptimeSeconds: number };
 }): Promise<SystemStatusViewModel> {
   const readStatfs: StatfsReader = options.statfs ?? statfs;
@@ -44,7 +46,9 @@ export async function collectSystemStatus(options: {
   const sharesFilesystem = artifactsMeasurement.device !== null && artifactsMeasurement.device === temporaryMeasurement.device;
   const workspaceScratchSharesFilesystem = artifactsMeasurement.device !== null
     && artifactsMeasurement.device === workspaceScratchMeasurement.device;
+  const cpuLoad = (options.cpuLoad ?? (() => (loadavg()[0] ?? 0) / Math.max(1, availableParallelism())))();
   return {
+    ...(Number.isFinite(cpuLoad) && cpuLoad >= 0 ? { cpuLoad } : {}),
     memory: { usedBytes: memory.totalBytes - memory.freeBytes, totalBytes: memory.totalBytes, processBytes: memory.processBytes },
     disk: diskMeasurement.status,
     storage: {

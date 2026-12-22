@@ -241,6 +241,7 @@ function draw(): void {
     olderDone: state.olderDone,
     recent: recent.page,
     viewData: viewData.data,
+    status: state.status,
     viewStatus: viewDataStatus(),
     outsideItem: outside.item,
     doneMatches: doneSearch.items,

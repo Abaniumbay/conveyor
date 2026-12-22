@@ -4,7 +4,7 @@ import { DashboardFeed } from "../../src/plugins/dashboard/feed";
 import { createWebAuth, hashPassword } from "../../src/web/auth";
 import { normalizeDashboard } from "../../src/web/model";
 import { createWebHandler } from "../../src/web/server";
-import type { DashboardPageSelection, DashboardViewModel, IssueCardViewModel, RecentActivityType, StageColumnViewModel, SystemStatusViewModel } from "../../src/web/types";
+import type { DashboardPageSelection, DashboardViewModel, IssueCardViewModel, RecentActivityType, StageColumnViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel } from "../../src/web/types";
 import { fakeCommandBus } from "../support/web-commands";
 
 const password = "correct horse";
@@ -204,6 +204,7 @@ function startDashboard(state: {
   approveManualGate?: () => Promise<void>;
   setBoardApprovalRequirement?: (required: boolean) => void;
   systemStatus?: () => SystemStatusViewModel;
+  workerPage?: (name: string) => WorkerPageViewModel | null;
 }) {
   const auth = createWebAuth({
     passwordHash: hashPassword(password, { salt: "0123456789abcdef" }),
@@ -253,7 +254,7 @@ function startDashboard(state: {
     getSteeringRun: () => null,
     getSteeringEvents: () => [],
     getIssueActivity: () => null,
-    getWorkerPage: () => null,
+    getWorkerPage: (name) => state.workerPage?.(name) ?? null,
     getIssueRunEvents: () => null,
     getIssueConversation: () => null,
     getIssueJourney: () => null,
@@ -2156,4 +2157,56 @@ describe("dashboard stop summary and full result", () => {
   test("the box and the Needs you list cause no horizontal scrolling at 360 px in the dark theme", async () => {
     await expectNoSidewaysScroll("dark");
   }, 30_000);
+});
+
+describe("a worker's load at 360 px", () => {
+  const GIB = 1024 ** 3;
+  const NAME = "w".repeat(62);
+  const reported = (index: number): WorkerLoadViewModel => ({
+    at: new Date(Date.parse("2026-12-22T12:00:00Z") - index * 3_600_000).toISOString(), cpuLoad: 0.3 + (index % 5) / 10,
+    memoryUsedBytes: (7 + (index % 3) / 10) * GIB, memoryTotalBytes: 8 * GIB, diskFreeBytes: 1023.9 * GIB, diskTotalBytes: 2000 * GIB,
+  });
+  const worker = { id: "w-1", name: NAME, presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 0, jobs: [], load: reported(0) };
+  const workerPage: WorkerPageViewModel = {
+    worker, steps: [], nextBefore: null, timeline: [], now: "2026-12-22T12:00:00Z",
+    history: { day: Array.from({ length: 24 }, (_, index) => reported(23 - index)), week: Array.from({ length: 7 }, (_, index) => reported((6 - index) * 24)) },
+  };
+
+  for (const scheme of ["light", "dark"] as const) {
+    test(`the System panel and the worker's page stay within the screen and keep their colours in the ${scheme} theme`, async () => {
+      const server = startDashboard({
+        dashboard: () => ({ ...dashboard("workers", []), workers: [worker] }), revision: () => "workers", workerPage: (name) => (name === NAME ? workerPage : null),
+      });
+      try {
+        browser = await chromium.launch({ headless: true });
+        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, colorScheme: scheme });
+        await signIn(page, server.port);
+        const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+        await page.locator("[data-server-status] summary").click();
+        await page.locator(".worker-coordinator").waitFor();
+        expect(await page.locator(".worker-list").getByText("Reported", { exact: false }).count()).toBe(1);
+        expect(await fits()).toBe(true);
+
+        await Promise.all([page.waitForURL(`**/workers/${NAME}`), page.locator(`.worker-list a[href="/workers/${NAME}"]`).click()]);
+        await page.locator(".load-table").first().waitFor();
+        expect(await page.locator(".load-table tbody tr").count()).toBe(31);
+        expect(await fits()).toBe(true);
+
+        const colours = await page.evaluate(() => {
+          const style = (element: Element, property: "backgroundColor" | "color") => getComputedStyle(element)[property];
+          const bar = document.querySelector(".load-table .report-bar")!;
+          const track = document.querySelector(".load-table .report-bar-track")!;
+          const cell = document.querySelector(".load-table td")!;
+          const wrap = document.querySelector(".report-table-wrap")!;
+          return { bar: style(bar, "backgroundColor"), track: style(track, "backgroundColor"), text: style(cell, "color"), panel: style(wrap, "backgroundColor") };
+        });
+        expect(colours.bar).not.toBe("rgba(0, 0, 0, 0)");
+        expect(colours.bar).not.toBe(colours.panel);
+        expect(colours.text).not.toBe(colours.panel);
+      } finally {
+        server.stop(true);
+      }
+    }, 60_000);
+  }
 });

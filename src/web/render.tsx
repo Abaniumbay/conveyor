@@ -8,6 +8,7 @@ import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
 import { formatDuration, reasonSummary } from "./format";
+import { CoordinatorLoad, LatestLoad, LoadHistory } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
 import type {
   DashboardView,
@@ -1694,10 +1695,15 @@ const timelineLabel = { connected: "Connected", lost: "Lost", drained: "Drained"
 /** A worker, the steps it ran and what happened to it, the newest first. */
 function WorkerPage({ page }: { page: WorkerPageViewModel }) {
   const { worker } = page;
+  const now = page.now ?? new Date().toISOString();
   return (
     <section class="worker-page" aria-label={`Worker ${worker.name}`}>
       <h2>{worker.name}</h2>
       <p class="worker-page-state">{worker.presence === "lost" ? "Not connected" : worker.presence === "draining" ? "Draining" : "Connected"} since <LocalTime value={worker.since} />{worker.architecture === null ? "" : ` · ${worker.architecture}`}</p>
+      <h3>Load</h3>
+      <LatestLoad load={worker.load} now={now} />
+      <LoadHistory title="Last 24 hours" rows={page.history?.day ?? []} />
+      <LoadHistory title="Last 7 days" rows={page.history?.week ?? []} />
       <h3>Steps it ran</h3>
       {page.steps.length === 0 ? <p>{worker.name} ran no steps yet.</p> : <ul class="worker-steps">{page.steps.map((step) => (
         <li key={step.id} class="worker-step" data-step={step.id}>
@@ -1726,10 +1732,12 @@ function Workers({ model }: { model: DashboardViewModel }) {
   if (!model.workers) return null;
   const presence = { connected: "Connected", draining: "Draining", lost: "Not connected" } as const;
   const canManage = canManageDashboard(model);
+  const now = model.now ?? new Date().toISOString();
   return (
     <section class="worker-list" aria-label="Workers">
       <h2>Workers</h2>
       <p class="worker-summary">{workersLine(model.workers)}</p>
+      <ul class="worker-machines"><li class="worker-coordinator"><strong>Coordinator</strong><CoordinatorLoad status={model.status} /></li></ul>
       {model.workers.length === 0 ? <p>No worker has joined.</p> : <ul>{model.workers.map((worker) => (
         <li key={worker.id}>
           <a href={workerHref(worker.name)}><strong>{worker.name}</strong></a>{" "}
@@ -1739,6 +1747,7 @@ function Workers({ model }: { model: DashboardViewModel }) {
             <button type="submit" class="action-button action-button--secondary" aria-label={`${worker.drained ? "Resume" : "Drain"} ${worker.name}`} title={worker.drained ? "Let it take jobs again" : "Let it finish its jobs and take no new ones"}>{worker.drained ? "Resume" : "Drain"}</button>
             <span role="status" data-form-status />
           </form>}
+          <LatestLoad load={worker.load} now={now} />
           {worker.jobs.length > 0 && <ul>{worker.jobs.map((job) => (
             <li key={job.id}>{job.repository}{job.issueNumber === null ? "" : ` #${job.issueNumber}`} · {job.stageId} · {job.stepId} since <LocalTime value={job.since} /></li>
           ))}</ul>}

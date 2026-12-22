@@ -39,4 +39,17 @@ describe("collectSystemStatus", () => {
     expect(status.storage.temporaryDirectory.sharesFilesystemWithArtifacts).toBe(true);
     expect(status.storage.workspaceScratch.sharesFilesystemWithArtifacts).toBe(true);
   });
+
+  test("reports the CPU load of the coordinator's machine: an injected reading as it is, the real one as a finite number [AC-3.3]", async () => {
+    const options = {
+      database: "/database", artifacts: "/artifacts", temporaryDirectory: "/temporary", workspaceScratch: "/workspaces",
+      statfs: async () => ({ blocks: 100, bsize: 1, bavail: 50 }) as never,
+      memory: { totalBytes: 16, freeBytes: 8, processBytes: 2, uptimeSeconds: 60 },
+    };
+    expect((await collectSystemStatus({ ...options, cpuLoad: () => 0.37 })).cpuLoad).toBe(0.37);
+    const measured = (await collectSystemStatus(options)).cpuLoad;
+    expect(Number.isFinite(measured)).toBe(true);
+    expect(measured).toBeGreaterThanOrEqual(0);
+    expect(await collectSystemStatus({ ...options, cpuLoad: () => Number.NaN })).not.toHaveProperty("cpuLoad");
+  });
 });
