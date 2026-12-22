@@ -125,3 +125,14 @@ describe("docs/configuration.md writableFolders", () => {
     expect(text).toMatch(/`readOnlyTools`, `gitExclude`, `writableFolders`, `toolchainPaths`/);
   });
 });
+
+describe("docs/configuration.md services", () => {
+  test("AC-D.1: documents the services shape, the step-then-stage rule, remote placement and the check errors", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const section = text.slice(text.indexOf("### Services"), text.indexOf("### Container image"));
+    for (const field of ["`repositories.<id>.services`", "`image`", "`ports`", "`environment`", "`readiness`", "`resources`", "`values`", "`settings.services`"]) expect(section).toContain(field);
+    expect(section).toMatch(/own `with\.settings\.services` when set[^.]*otherwise its native stage's/);
+    expect(section).toContain("must have the effective placement `remote`");
+    for (const error of ["undeclared service", "missing readiness check", "duplicate port", "reserved loopback port"]) expect(section).toContain(error);
+  });
+});

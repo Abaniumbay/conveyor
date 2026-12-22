@@ -10,6 +10,8 @@ import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
 import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
 import { remoteAgentObstacles, remoteObstacles, resolvePlacement, resolveRunAccess, resolveStepImage, type PlacedStep } from "../../config/run-access";
+import { resolveStepServices } from "../../config/services";
+import { DEFAULT_RELAY_PORT } from "../../isolation/run-network";
 import { comparePlans } from "../../tasks/compare-plans";
 import type { TaskRegistry } from "../../tasks/contract";
 import { createTaskRegistry } from "../../tasks/catalogue";
@@ -168,6 +170,35 @@ function agentPlacementErrors(config: ConveyorConfig): SandboxSetupError[] {
   });
 }
 
+/** The port of a `host:port` listen address. */
+function listenPort(listen: string): number {
+  return Number(listen.slice(listen.lastIndexOf(":") + 1));
+}
+
+/** The script and agent steps whose service list is not usable: an undeclared name, a clash of ports, a reserved port, or a placement other than remote. One error per step. */
+function serviceErrors(config: ConveyorConfig): SandboxSetupError[] {
+  const reserved = new Map([[listenPort(config.web.listen), "the MCP port"], [DEFAULT_RELAY_PORT, "the credential relay port"]]);
+  const steps = [...effectiveActions(config, "script.run"), ...effectiveActions(config, "agent.run")];
+  return steps.flatMap(({ repository, stage, action }) => {
+    const at = { repositoryId: repository, stageId: stage };
+    const step = action.task === "script.run" ? (action.with as PlacedStep) : undefined;
+    const names = resolveStepServices(config, at, step);
+    if (names.length === 0) return [];
+    const declared = config.repositories[repository]?.services ?? {};
+    const unknown = names.filter((name) => !(name in declared));
+    const known = names.filter((name) => name in declared);
+    const owners = new Map<number, string[]>();
+    for (const name of known) for (const port of declared[name]!.ports) owners.set(port, [...(owners.get(port) ?? []), name]);
+    const reasons = [
+      ...(unknown.length > 0 ? [`it lists services that repository ${repository} does not declare: ${unknown.join(", ")}`] : []),
+      ...(resolvePlacement(config, at, step).where === "remote" ? [] : [`it lists services (${names.join(", ")}), which need placement remote`]),
+      ...[...owners].filter(([, services]) => services.length > 1).map(([port, services]) => `the services ${services.join(" and ")} both use port ${port}`),
+      ...[...owners].flatMap(([port, services]) => (reserved.has(port) ? [`the service ${services.join(", ")} uses port ${port}, which is ${reserved.get(port)} of the run`] : [])),
+    ];
+    return reasons.length > 0 ? [{ repository, stage, step: action.id, reason: reasons.join("; ") }] : [];
+  });
+}
+
 /**
  * The sandboxed steps whose setup the launch would reject. No item or workspace exists at check time, so the
  * repository folder stands in for the working folder and the working-folder checks are skipped.
@@ -215,7 +246,10 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
       });
       return failure ? [{ repository, stage, step: action.id, reason: redactSecrets(failure.message, secrets) }] : [];
     });
-  return { checked, errors: [...errors, ...agentPlacementErrors(config).map((error) => ({ ...error, reason: redactSecrets(error.reason, secrets) }))] };
+  const own = serviceErrors(config);
+  const listed = (error: SandboxSetupError) => own.some(({ repository, stage, step }) => repository === error.repository && stage === error.stage && step === error.step);
+  const others = [...errors, ...agentPlacementErrors(config).map((error) => ({ ...error, reason: redactSecrets(error.reason, secrets) }))].filter((error) => !listed(error));
+  return { checked, errors: [...own, ...others] };
 }
 
 function scriptStepLines(steps: ScriptStepReport[], repositoryId: string): string[] {

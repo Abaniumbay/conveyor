@@ -709,6 +709,47 @@ Every level of the configuration may hold a `settings` block with the same keys 
 
 The same levels take `settings.mcpServers` (root, repository, stage, harness entry and agent; not a script step), merged in that order: see [MCP servers](#mcp-servers). They also take the lists `settings.writableRoots`, `settings.toolchainPaths` and `settings.httpsHosts`: see [Access lists](#access-lists).
 
+### Services
+
+A repository declares named services under `repositories.<id>.services`, and a native stage or a `script.run` step lists the ones it needs in `settings.services`. This is configuration only: `conveyor config check` validates it, and nothing starts a service yet. Later releases start each listed service in the run's own pod, so a run gets a fresh service and nothing is shared between runs (unlike `agentEgress.localServices`, which reaches long-running containers on the coordinator).
+
+```yaml
+repositories:
+  my-app:
+    services:
+      postgres:
+        image: { reference: docker.io/library/postgres:18 }
+        ports: [5432]                       # container ports, reached on 127.0.0.1:<port> by the run
+        environment: { POSTGRES_PASSWORD: test }
+        readiness: { command: [pg_isready, -h, 127.0.0.1], interval: 1s, timeout: 60s }
+        resources: { memory: 1GiB, cpus: 1 }   # optional
+        values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" }
+stages:
+  - id: implementation
+    settings: { services: [postgres] }
+    actions:
+      - { id: check, task: script.run, with: { script: check.sh, settings: { services: [postgres] } } }
+```
+
+- `image` (required): `reference`, and optionally `pull` and `platform` as in [Container image](#container-image).
+- `ports`: container ports (1 to 65535, none twice), reached by the run on `127.0.0.1:<port>`.
+- `environment`: variables set in the service's own container. `values`: variables passed into the run's environment by name. Both map names to strings and default to none.
+- `readiness` (required): `command`, a non-empty list run until it succeeds; `interval` (default `1s`); `timeout` (required), after which the service counts as failed.
+- `resources` (optional): `memory` and `cpus`, as in `settings.resources`.
+- Service names are letters, digits, `_` and `-`. `services` is a repository key; it is not a `settings` key of the root or the repository.
+
+**Which services a step uses.** A step's own `with.settings.services` when set (an empty list means none), otherwise its native stage's `settings.services`, otherwise none. The most specific level wins as a whole; lists are never merged. An `agent.run` step uses its stage's list.
+
+**Placement.** Services run only on workers, so a step that lists services must have the effective placement `remote` (`prefer-remote` and `local` do not qualify). This holds until every run can run on a worker.
+
+`conveyor config check` (and `conveyor doctor`) report one error per step, naming the repository, stage and step, for:
+
+- an **undeclared service**: the step lists a name its repository does not declare;
+- a **missing readiness check**: a declared service has no `readiness` (the configuration does not load, and the error names the service);
+- a **duplicate port**: two services in one step's effective list expose the same container port (the error names both services and the port);
+- a **reserved loopback port**: a service's port is one the run itself uses on loopback, the MCP port (the port of `web.listen`, default 7788) or the credential relay's port (3140); the error names the service and the port;
+- a **placement other than remote**: the step lists services and is not placed `remote`.
+
 ### Container image
 
 `settings.image` names the OCI image a sandboxed native `script.run` step or an agent run runs in (see [Agent runs](#agent-runs) for the latter): `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image and still runs directly on the host. A step with no image at any level has none either. A sandboxed step with an effective image runs in a container (see [Container launch](#container-launch)); a sandboxed step without one runs in Bubblewrap.

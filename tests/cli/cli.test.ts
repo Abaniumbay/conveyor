@@ -1628,6 +1628,154 @@ describe("config check for steps placed on a worker", () => {
   });
 });
 
+describe("config check for the services of steps", () => {
+  const DB = "{ image: { reference: example.com/db:1 }, readiness: { command: [ready], timeout: 30s }";
+  const SERVICES = `services: { postgres: ${DB}, ports: [5432] }, postgres2: ${DB}, ports: [5433, 5432] }, redisless: ${DB}, ports: [6379] } }\n`;
+  const workers = (ids: string[]) => `workers: { url: wss://workers.example.com/worker, machines: { pi: { repositories: [${ids.join(", ")}], labels: [fast] } } }\n`;
+  const IMAGE = "image: { reference: example.com/app:1 }";
+
+  const step = (id: string, settings: string, extra = "", image = true) => `{ id: ${id}, task: script.run, with: { script: check.sh, interpreter: [sh], recovery: replay-safe${extra}, settings: { ${image ? IMAGE : "environment: {}"}${settings} } } }`;
+  const stage = (actions: string[], settings = "") => `{ id: verify, concurrency: 1, ${settings ? `settings: { ${settings} }, ` : ""}actions: [${actions.join(", ")}], exit-gate: [{ task: item.criteriaDefined }] }`;
+  const remote = ", placement: remote";
+
+  async function check(stages: string[], options: { services?: string; repositories?: Record<string, string>; listen?: string } = {}) {
+    const repositories = options.repositories ?? { app: options.services ?? SERVICES };
+    const root = await nativeHome(stages, Object.fromEntries(Object.entries(repositories).map(([id, extra]) => [id, { folder: `/tmp/${id}`, extra }])));
+    await writeFile(path.join(root, "config/check.sh"), "");
+    const file = path.join(root, "config/conveyor.yaml");
+    await writeFile(file, `${workers(Object.keys(repositories))}${(await readFile(file, "utf8")).replace("listen: 127.0.0.1:7788", `listen: ${options.listen ?? "127.0.0.1:7788"}`)}`);
+    const json = await cli("config", "check", "--json", "--home", root);
+    const text = await cli("config", "check", "--home", root);
+    if (json.out === "") throw new Error(json.err);
+    const parsed = JSON.parse(json.out) as { valid: boolean; sandboxSetupErrors: { repository: string; stage: string; step: string; reason: string }[] };
+    return { code: json.code, textCode: text.code, err: text.err, valid: parsed.valid, errors: parsed.sandboxSetupErrors };
+  }
+  const list = (names: string) => `, services: [${names}]`;
+
+  test("AC-1.2: a declaration used by a remote step passes, and so does a home without services", async () => {
+    const result = await check([stage([step("check", remote)], "services: [postgres]")]);
+    expect(result).toMatchObject({ code: EXIT.ok, textCode: EXIT.ok, valid: true, errors: [] });
+    expect(await check([stage([step("check", remote)])], { services: "" })).toMatchObject({ code: EXIT.ok, errors: [] });
+  });
+
+  test("AC-3.1: an undeclared service, listed by the step or inherited, names the step and the service", async () => {
+    for (const stages of [[stage([step("check", remote + list("redis"))])], [stage([step("check", remote)], "services: [redis]")]]) {
+      const result = await check(stages);
+      expect(result.code).toBe(EXIT.config);
+      expect(result.errors).toEqual([{ repository: "app", stage: "verify", step: "check", reason: expect.stringContaining("redis") }]);
+      expect(result.err).toMatch(/Error: repository app, stage verify, step check: .*redis/);
+    }
+  });
+
+  test("AC-3.2: only the undeclared names are reported, and a repository without services reports all", async () => {
+    const result = await check([stage([step("check", remote + list("postgres, redis, kafka"))])]);
+    const [error] = result.errors;
+    expect(result.errors).toHaveLength(1);
+    expect(error!.reason).toContain("redis, kafka");
+    expect(error!.reason).not.toContain("postgres");
+    const none = await check([stage([step("check", remote + list("postgres"))])], { services: "" });
+    expect(none.code).toBe(EXIT.config);
+    expect(none.errors[0]!.reason).toContain("postgres");
+    expect((await check([stage([step("check", remote + list("postgres"))])])).code).toBe(EXIT.ok);
+  });
+
+  test("AC-3.3: a service declared by another repository does not count", async () => {
+    const result = await check([stage([step("check", remote)], "services: [postgres]")], { repositories: { a: SERVICES, b: "" } });
+    expect(result.code).toBe(EXIT.config);
+    expect(result.errors).toEqual([expect.objectContaining({ repository: "b", reason: expect.stringContaining("postgres") })]);
+  });
+
+  test("AC-4.1: a service without readiness fails the check naming it", async () => {
+    const noReadiness = `services: { postgres: { image: { reference: example.com/db:1 }, ports: [5432] }, mailpit: ${DB} } }\n`;
+    const root = await nativeHome([stage([step("check", remote)])], { app: { folder: "/tmp/app", extra: noReadiness } });
+    const text = await cli("config", "check", "--home", root);
+    const json = await cli("config", "check", "--json", "--home", root);
+    for (const result of [text, json]) {
+      expect(result.code).toBe(EXIT.config);
+      const message = result.err + result.out;
+      expect(message).toContain("postgres");
+      expect(message).toContain("readiness");
+      expect(message).not.toContain("mailpit");
+    }
+  });
+
+  test("AC-5.1: two services of one effective list with the same port are named with the port", async () => {
+    const result = await check([stage([step("check", remote + list("postgres, postgres2"))])]);
+    expect(result.code).toBe(EXIT.config);
+    expect(result.errors).toHaveLength(1);
+    const { reason } = result.errors[0]!;
+    expect(reason).toContain("postgres and postgres2");
+    expect(reason).toContain("5432");
+    expect(reason).not.toContain("5433");
+  });
+
+  test("AC-5.2: the clash is judged on the effective list", async () => {
+    expect(await check([stage([step("check", remote + list("postgres2"))], "services: [postgres]")])).toMatchObject({ code: EXIT.ok, errors: [] });
+    expect(await check([stage([step("a", remote + list("postgres")), step("b", remote + list("postgres2"))])])).toMatchObject({ code: EXIT.ok, errors: [] });
+    const inherited = await check([stage([step("check", remote)], "services: [postgres, postgres2]")]);
+    expect(inherited.code).toBe(EXIT.config);
+    expect(inherited.errors).toEqual([expect.objectContaining({ step: "check", reason: expect.stringMatching(/postgres and postgres2.*5432/) })]);
+  });
+
+  test("AC-6.1: a port of the MCP listener fails the check, wherever the listener is", async () => {
+    const api = (port: number) => `services: { api: ${DB}, ports: [${port}] } }\n`;
+    const stages = [stage([step("check", remote + list("api"))])];
+    const first = await check(stages, { services: api(7788) });
+    expect(first.code).toBe(EXIT.config);
+    expect(first.errors[0]!.reason).toMatch(/api.*7788/);
+    const moved = "127.0.0.1:9000";
+    const second = await check(stages, { services: api(9000), listen: moved });
+    expect(second.code).toBe(EXIT.config);
+    expect(second.errors[0]!.reason).toMatch(/api.*9000/);
+    expect(await check(stages, { services: api(7788), listen: moved })).toMatchObject({ code: EXIT.ok, errors: [] });
+  });
+
+  test("AC-6.2: the credential relay's port is reserved too", async () => {
+    const db = (port: number) => `services: { db: ${DB}, ports: [${port}] } }\n`;
+    const stages = [stage([step("check", remote + list("db"))])];
+    const result = await check(stages, { services: db(3140) });
+    expect(result.code).toBe(EXIT.config);
+    expect(result.errors[0]!.reason).toMatch(/db.*3140/);
+    expect(await check(stages, { services: db(5432) })).toMatchObject({ code: EXIT.ok });
+  });
+
+  test("AC-7.1: a step that lists services but is not placed remote is named", async () => {
+    const local = ", placement: local";
+    const cases: [string, string[]][] = [
+      ["no placement", [stage([step("check", list("postgres"))])]],
+      ["local over a remote repository", [stage([step("check", local + list("postgres"))])]],
+      ["inherited list, no placement", [stage([step("check", "")], "services: [postgres]")]],
+      ["prefer-remote", [stage([step("check", ", placement: prefer-remote" + list("postgres"))])]],
+    ];
+    for (const [name, stages] of cases) {
+      const result = await check(stages, { services: `settings: { placement: ${name.startsWith("local") ? "remote" : "local"} }\n${SERVICES}` });
+      expect([name, result.code]).toEqual([name, EXIT.config]);
+      expect(result.errors).toEqual([expect.objectContaining({ step: "check", reason: expect.stringMatching(/services.*placement remote/) })]);
+    }
+  });
+
+  test("AC-7.1: an agent step inherits the stage's list and needs remote placement", async () => {
+    const agent = "{ id: implement, task: agent.run, with: { agents: [kaveh] } }";
+    const result = await check([stage([agent], "services: [postgres], placement: local")]);
+    expect(result.code).toBe(EXIT.config);
+    expect(result.errors).toEqual([expect.objectContaining({ step: "implement", reason: expect.stringMatching(/services.*placement remote/) })]);
+  });
+
+  test("AC-7.2: remote placement passes from any level and a step without services is unaffected", async () => {
+    expect(await check([stage([step("check", `${remote}${list("postgres")}`)])])).toMatchObject({ code: EXIT.ok, errors: [] });
+    expect(await check([stage([step("check", "")], "services: [postgres]")], { services: `settings: { placement: remote }\n${SERVICES}` })).toMatchObject({ code: EXIT.ok, errors: [] });
+    expect(await check([stage([step("check", `, placement: { where: remote, labels: [fast] }${list("postgres")}`)])])).toMatchObject({ code: EXIT.ok, errors: [] });
+    expect(await check([stage([step("check", ", placement: local", ", sandbox: false", false)])])).toMatchObject({ code: EXIT.ok, errors: [] });
+  });
+
+  test("AC-7.3: each failing step has one error, even where the sandbox check is skipped", async () => {
+    const result = await check([stage([step("a", list("postgres"), ", sandbox: false"), step("b", ", placement: local" + list("postgres")), step("c", "", ", sandbox: false")])]);
+    expect(result.code).toBe(EXIT.config);
+    expect(result.errors.map((error) => error.step)).toEqual(["a", "b"]);
+    for (const error of result.errors) expect(Object.keys(error).sort()).toEqual(["reason", "repository", "stage", "step"]);
+  });
+});
+
 describe("config check for a pi agent placed on a worker", () => {
   const WORKERS = "workers: { url: wss://workers.example.com/worker, machines: { pi: { repositories: [app], labels: [] } } }\n";
   const REMOTE = "placement: remote, image: { reference: example.com/app:1 }";

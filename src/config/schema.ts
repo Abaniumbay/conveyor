@@ -15,6 +15,7 @@ import { accessSettingsShape, homePathSchema } from "./access-settings";
 import { imageSettingsSchema } from "./image-settings";
 import { placementSchema, workerLabelsSchema } from "./placement";
 import { cpusSchema, memorySchema, resourcesSchema } from "./resources";
+import { serviceListSchema, servicesSchema } from "./service-settings";
 import { packageCacheSettingsSchema } from "./package-cache-settings";
 import { parseDuration } from "./duration";
 import { EVENT_CLASSES } from "../events/catalogue";
@@ -182,6 +183,12 @@ export type McpServers = z.infer<typeof mcpServersSchema>;
 /** A `settings` block below the root: repositories and native stages. */
 const levelSettingsSchema = z
   .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), image: imageSettingsSchema.optional(), placement: placementSchema.optional(), resources: resourcesSchema.optional(), ...accessSettingsShape })
+  .strict()
+  .prefault({});
+
+/** A native stage's `settings`: the level settings and the services its steps use. */
+const stageSettingsSchema = z
+  .object({ ...levelSettingsSchema.unwrap().shape, services: serviceListSchema.optional() })
   .strict()
   .prefault({});
 
@@ -716,7 +723,7 @@ export const nativeStageSchema = z
     concurrency: z.number().int().positive(),
     retries: z.number().int().nonnegative().default(2),
     /** Settings for the stage's runs: `environment`, added to the repository's. */
-    settings: levelSettingsSchema,
+    settings: stageSettingsSchema,
     childrenStartAt: identifierSchema.optional(),
     actions: z.array(taskEntrySchema),
     "exit-gate": z.array(taskEntrySchema).min(1),
@@ -871,6 +878,8 @@ const repositorySchema = z
       })
       .strict()
       .optional(),
+    /** The services the repository's steps may list in `settings.services`; each run starts its own. */
+    services: servicesSchema.optional(),
     agentEgress: agentEgressSchema.optional(),
     agentToolchainPaths: agentToolchainPathsSchema.optional(),
     /** Settings for the repository's runs: `environment`, added to the root's. */
