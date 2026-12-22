@@ -5,7 +5,8 @@ import path from "node:path";
 import type net from "node:net";
 
 import { resolvePathEnvironment } from "../core/paths";
-import { agentContainerLaunch, ContainerSetupError, prepareAgentContainer, startAgentHolder, validateAgentMounts, type AgentContainer } from "./agent-container";
+import { agentContainerLaunch, ContainerSetupError, prepareAgentContainer, startAgentHolder, startAgentPod, validateAgentMounts, type AgentContainer } from "./agent-container";
+import { removePod } from "./container-launch";
 import { startCredentialRelay, type RelayAllowance } from "./credential-relay";
 import { startTcpRelay } from "./tcp-relay";
 
@@ -159,14 +160,20 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   };
   let launch: ReturnType<typeof agentContainerLaunch> | undefined;
   let holder: Awaited<ReturnType<typeof startAgentHolder>> | undefined;
+  let podStarted = false;
   if (container && prepared) {
     const { forwards } = runPortPlan(portOptions);
     try {
       // Every forwarded socket is live before the holder is asked to reach it.
       const missing = forwards.find((forward) => !existsSync(forward.socket));
       if (missing) throw new ContainerSetupError(`the loopback port ${missing.port} is forwarded to ${missing.socket}, which does not exist`);
+      if (container.pod) {
+        podStarted = true;
+        await startAgentPod(container, prepared);
+      }
       holder = await startAgentHolder({ container, prepared, directory, forwards });
     } catch (error) {
+      if (podStarted) await removePod(prepared.executable, container.pod!, prepared.env, container.graceMs).catch(() => undefined);
       await Promise.all(proxies.map((proxy) => proxy.close()));
       throw error;
     }
