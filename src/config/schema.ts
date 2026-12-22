@@ -219,6 +219,8 @@ const settingsSchema = z
     maxReturns: z.number().int().nonnegative().default(5),
     /** Input tokens (cached included) above which a finished agent run posts a warning; the run is never stopped. */
     agentRunTokenWarning: z.number().int().positive().default(15_000_000),
+    /** Children whose dependsOn chain is longer than this get a conversation warning; it never blocks. */
+    dependencyChainWarning: z.number().int().positive().default(3),
     taskDefaults: z
       .object({
         wait: z

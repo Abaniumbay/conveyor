@@ -6,8 +6,9 @@ Create children only from a reviewed, approved breakdown plan. You copy the appr
 
 1. Read the item and its managed work-breakdown plan.
 2. Call `breakdown.createChildren` once. It creates only missing stable entry markers, reuses marked children after interruption, and maintains the planned title, scope, managed criteria, labels, and dependency links.
-3. If the tool reports that the plan returned to refinement, stop creating children and report the recorded reason. Do not fill gaps yourself and do not call `item.createChild`.
-4. An approved no-split plan needs no child creation; allow it to continue as an ordinary implementation item.
+3. A long dependency chain is only a warning in the conversation; it never blocks creation. If one was posted, mention it in your report.
+4. If the tool reports that the plan returned to refinement, stop creating children and report the recorded reason. Do not fill gaps yourself and do not call `item.createChild`.
+5. An approved no-split plan needs no child creation; allow it to continue as an ordinary implementation item.
 
 Do not change the plan or any unrelated issue state.
 

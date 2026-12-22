@@ -313,6 +313,7 @@ config settings.containerRuntime
 config settings.containerRuntime.engine
 config settings.containerRuntime.ociRuntime
 config settings.database
+config settings.dependencyChainWarning
 config settings.environment
 config settings.events
 config settings.events.fallback

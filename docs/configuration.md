@@ -790,6 +790,7 @@ settings:
   reconcileInterval: 5m
   maxReturns: 5
   agentRunTokenWarning: 15000000   # warn (never stop) when one agent run uses more input tokens
+  dependencyChainWarning: 3        # a chain of children longer than this posts a conversation warning (never blocks)
   history:
     contextSummaryBytes: 65536       # most one item's stored context may take; closed review history is compacted first, and a context still over it stops the item as error on the first failed save, naming the largest key (raise this value to continue)
   retries:
@@ -1028,6 +1029,8 @@ repositories:
           actions:
             deployScript: { with: { script: /srv/conveyor/stages/deploy-example.ts, recovery: reconcile } }
 ```
+
+`dependencyChainWarning` is the longest chain of children, each depending on the one before, that goes unremarked. A split plan (`breakdown.setPlan`) or a child created with `item.createChild` that makes a longer chain posts one warning in the item's conversation asking whether a foundation item or a stable interface would let the children start together. The warning never blocks the item or fails a gate; only dependencies between the item's own children count.
 
 `item.dependenciesMet` releases dependents earlier with `with: { after: <stage> }` (for example `after: merge`): a blocker counts once it has moved past that stage of its own pipeline. The default, with no `after`, is closed or done. A blocker whose pipeline has no stage with that name counts only when closed or done. A blocker sent back to `after` or earlier is waited for again at the next check; a dependent already past the check is not stopped. See [tasks.md](tasks.md#dependencies-released-at-a-stage).
 

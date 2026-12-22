@@ -235,6 +235,21 @@ repositories:
     expect(JSON.stringify(short.error?.issues)).toContain("at least 24h");
   });
 
+  test("AC-4.3 dependencyChainWarning defaults to 3, accepts a positive integer and rejects 0 and 2.5", () => {
+    const parse = (extra: object) => configSchema.safeParse({
+      settings: { database: "/d", logs: "/l", workspaces: "/w", artifacts: "/a", ...extra },
+      labels: { enrollment: "delivery", stageTemplate: "delivery:{stage}", states: { done: "delivery:done" }, metadata: { closable: "delivery:closable", orderTemplate: "delivery:order:{number}" } },
+    });
+    const limit = (result: ReturnType<typeof parse>) => (result.success ? result.data.settings.dependencyChainWarning : null);
+    expect(limit(parse({}))).toBe(3);
+    expect(limit(parse({ dependencyChainWarning: 2 }))).toBe(2);
+    for (const bad of [0, 2.5]) {
+      const rejected = parse({ dependencyChainWarning: bad });
+      expect(rejected.success).toBe(false);
+      expect(JSON.stringify(rejected.error?.issues)).toContain("dependencyChainWarning");
+    }
+  });
+
   test("rejects the removed allowedHumanLogins provider setting", async () => {
     const directory = await temporaryDirectory();
     await writeFile(
