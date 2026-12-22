@@ -25,6 +25,8 @@ export interface ResolvedMcpServer {
   gitExclude?: string[];
   /** Directories the run's sandbox shows read-only because this server needs them; absent when none. */
   toolchainPaths?: string[];
+  /** Worktree folders the server may write in the run, also in a read-only worktree; absent when none. */
+  writableFolders?: string[];
 }
 
 /** One level's `mcpServers` and where it is written in the configuration. */
@@ -83,7 +85,7 @@ function mergeMcpLayers(
       orphans.push({ server: name, path: [...from, name] });
       continue;
     }
-    const { command, args, env, startupTimeoutSec, gitExclude, toolchainPaths } = fields;
+    const { command, args, env, startupTimeoutSec, gitExclude, toolchainPaths, writableFolders } = fields;
     // A server runs with the agent's grant: a read-only agent gets only the read-only list, and no server without one.
     if (readOnly && fields.readOnlyTools === undefined) {
       withheld.push(name);
@@ -98,6 +100,7 @@ function mergeMcpLayers(
       ...(enabledTools ? { enabledTools } : {}),
       ...(gitExclude && gitExclude.length > 0 ? { gitExclude } : {}),
       ...(toolchainPaths && toolchainPaths.length > 0 ? { toolchainPaths } : {}),
+      ...(writableFolders && writableFolders.length > 0 ? { writableFolders } : {}),
     };
   }
   return { servers, orphans, withheld };
