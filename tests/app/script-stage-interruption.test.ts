@@ -32,6 +32,7 @@ test("records an interrupted deploy before a SIGTERM-responsive descendant can h
       'import { writeFile } from "node:fs/promises";',
       'const child = Bun.spawn(["sh", "-c", "sleep 2"]);',
       'await writeFile("script-ready", String(child.pid));',
+      'setInterval(() => {}, 1 << 30);',
       'await new Promise<never>(() => {});',
     ].join("\n"),
   });
@@ -65,6 +66,7 @@ describeSandbox("a sandboxed deploy script", () => {
         `spawn("sleep 300; : ${token}-a");`,
         `spawn("trap '' TERM; sleep 300; : ${token}-b");`,
         'writeFileSync("script-ready", readlinkSync("/proc/self/ns/pid"));',
+        'setInterval(() => {}, 1 << 30);',
         'await new Promise<never>(() => {});',
       ].join("\n"),
     });

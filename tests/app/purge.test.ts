@@ -17,6 +17,7 @@ afterEach(async () => { await world?.close(); world = null; });
 const HANGING_DEPLOY = [
   'import { writeFile } from "node:fs/promises";',
   'await writeFile("script-ready", String(process.pid));',
+  'setInterval(() => {}, 1 << 30);',
   'await new Promise<never>(() => {});',
 ].join("\n");
 
