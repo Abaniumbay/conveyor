@@ -57,6 +57,40 @@ describeSandbox("codexHarness", () => {
     expect(resumed).toContain("sess-1");
   });
 
+  test("a persisted run outside a Git checkout skips the trusted-directory check", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-harness-trust-"));
+    directories.push(directory);
+    const executable = path.join(directory, "fake-codex");
+    const artifactsDirectory = path.join(directory, "a");
+    const capture = path.join(artifactsDirectory, "capture.json");
+    await mkdir(path.join(directory, "workspace"));
+    await mkdir(artifactsDirectory);
+    await writeFile(executable, `#!/usr/bin/env bun
+      const args = process.argv.slice(2);
+      await Bun.write(process.env.CAPTURE!, JSON.stringify(args));
+      if (!args.includes("--skip-git-repo-check")) {
+        console.error("Not inside a trusted directory and --skip-git-repo-check was not specified.");
+        process.exit(1);
+      }
+      await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({
+        version: 1, outcome: "success", status: "done", summary: "ok", reason: null, metrics: {}, artifacts: []
+      }));
+      console.log(JSON.stringify({ type: "thread.started", thread_id: "t-3" }));
+    `);
+    await chmod(executable, 0o755);
+
+    const result = await codexHarness.run({
+      command: executable, workspace: path.join(directory, "workspace"), artifactsDirectory,
+      prompt: "go", sandbox: "read-only", automaticApprovals: false,
+      mcp: { command: "bun", args: [] }, env: { ...defaultRunVariables(), CAPTURE: capture },
+    });
+    expect(result.stageResult.outcome).toBe("success");
+    const args = JSON.parse(await readFile(capture, "utf8")) as string[];
+    expect(args).toContain("--skip-git-repo-check");
+    expect(args).not.toContain("--ephemeral");
+    expect(args[1]).not.toBe("resume");
+  });
+
   test("runs legacy producers ephemeral, legacy checks against the check schema and the Operator without one", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-harness-legacy-"));
     directories.push(directory);

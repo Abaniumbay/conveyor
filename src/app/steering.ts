@@ -305,7 +305,7 @@ export class Steering {
     const timeoutMs = this.#deps.stopSummaryTimeoutMs;
     const started = performance.now();
     store.createRun({
-      id: runId, issueId: null, stageId: "steering", attempt: 1, kind: "steering", status: "running",
+      id: runId, issueId, stageId: "steering", attempt: 1, kind: "steering", status: "running",
       configHash: config.hash, startedAt: new Date().toISOString(),
     });
     store.appendRunEvent(runId, "operator.stopSummary", { issueId, stopId });

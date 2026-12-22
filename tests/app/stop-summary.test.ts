@@ -6,6 +6,7 @@ import path from "node:path";
 import { ConveyorService } from "../../src/app/service";
 import type { ConveyorConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
+import { dashboardViews } from "../support/dashboard";
 import type { Harness, HarnessRunInput } from "../../src/harness/types";
 import { codexProfile } from "../../src/plugins/codex/profile";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
@@ -145,6 +146,26 @@ describe("stop-summary Operator run", () => {
     expect(events[0]!.payload).toMatchObject({ issueId: "item", stopId: "stop-1", kind: "failed", reason: "agent crashed" });
     expect(f.store.currentStopSummary("item")).toBeNull();
     expect(snapshot(f.store)).toEqual(before);
+    await f.service.close();
+  });
+
+  test("a failed run is listed in the item's Activity, and a running one is not a step of the item", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const f = await fixture({ run: async () => { await gate; throw new Error("Codex exited with code 1: unavailable"); } });
+    f.stop("stop-1");
+    await f.store.events().settled();
+    for (let attempt = 0; attempt < 100 && f.calls.length === 0; attempt++) await Bun.sleep(10);
+    const during = dashboardViews(f.service).issueActivity("item")!;
+    expect(during.runs).toHaveLength(1);
+    expect(during.runs[0]).toMatchObject({ kind: "steering", status: "running" });
+    expect(f.store.listActiveIssueRuns()).toEqual([]);
+    release();
+    await f.service.waitForStopSummaryRuns();
+    const after = dashboardViews(f.service).issueActivity("item")!;
+    expect(after.runs).toHaveLength(1);
+    expect(after.runs[0]).toMatchObject({ id: during.runs[0]!.id, status: "failed", result: { reason: "Codex exited with code 1: unavailable" } });
+    expect(after.runs[0]!.events.some((event) => event.type === "operator.stopSummaryFailed")).toBe(true);
     await f.service.close();
   });
 

@@ -154,7 +154,7 @@ describeSandbox("runCodex", () => {
     expect(resumed.prompt).toBe("The answer is 42");
     expect(resumed.args.slice(0, 2)).toEqual(["exec", "resume"]);
     expect(resumed.args.slice(-2)).toEqual(["sess-9", "-"]);
-    for (const rejected of ["-C", "--color", "--sandbox", "--approve-for-me", "--ephemeral"]) {
+    for (const rejected of ["-C", "--color", "--sandbox", "--approve-for-me", "--ephemeral", "--skip-git-repo-check"]) {
       expect(resumed.args).not.toContain(rejected);
     }
     expect(resumed.args).toContain('sandbox_mode="danger-full-access"');
@@ -167,6 +167,48 @@ describeSandbox("runCodex", () => {
     const persisted = await capture();
     expect(persisted.args).not.toContain("--ephemeral");
     expect(persisted.args[1]).not.toBe("resume");
+  });
+
+  const TRUST_CHECKING_FAKE = `
+      const args = process.argv.slice(2);
+      await Bun.write(process.env.CAPTURE!, JSON.stringify({ args }));
+      if (!args.includes("--skip-git-repo-check")) {
+        console.error("Not inside a trusted directory and --skip-git-repo-check was not specified.");
+        process.exit(1);
+      }
+      await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({
+        version: 1, outcome: "success", status: "done", summary: "ok", reason: null, metrics: {}, artifacts: []
+      }));
+      console.log(JSON.stringify({ type: "thread.started", thread_id: "thread-1" }));
+    `;
+
+  test("a fresh run outside a Git checkout skips the trusted-directory check", async () => {
+    const files = await fixture(TRUST_CHECKING_FAKE);
+    expect(await Bun.file(path.join(files.workspace, ".git")).exists()).toBe(false);
+    const result = await runCodex({
+      command: files.executable, workspace: files.workspace, artifactsDirectory: files.artifacts,
+      prompt: "go", sandbox: "read-only", automaticApprovals: false, persistSession: false,
+      mcp: { command: "bun", args: ["mcp.ts"] }, env: { ...defaultRunVariables(), CAPTURE: files.capture },
+    });
+    expect(result.stageResult.outcome).toBe("success");
+    const { args } = JSON.parse(await readFile(files.capture, "utf8")) as { args: string[] };
+    expect(args.filter((arg) => arg === "--skip-git-repo-check")).toHaveLength(1);
+    expect(args.slice(0, 4)).toEqual(["exec", "--json", "--color", "never"]);
+    expect(args[args.indexOf("-C") + 1]).toBe(files.workspace);
+  });
+
+  test("a fresh run inside a Git checkout still works with the flag", async () => {
+    const files = await fixture(TRUST_CHECKING_FAKE);
+    const init = Bun.spawnSync(["git", "init", "-q", files.workspace]);
+    expect(init.exitCode).toBe(0);
+    const result = await runCodex({
+      command: files.executable, workspace: files.workspace, artifactsDirectory: files.artifacts,
+      prompt: "go", sandbox: "read-only", automaticApprovals: false,
+      mcp: { command: "bun", args: ["mcp.ts"] }, env: { ...defaultRunVariables(), CAPTURE: files.capture },
+    });
+    expect(result.stageResult.outcome).toBe("success");
+    const { args } = JSON.parse(await readFile(files.capture, "utf8")) as { args: string[] };
+    expect(args).toContain("--skip-git-repo-check");
   });
 
   test("network and writable roots become Codex sandbox overrides, on new and resumed runs alike", async () => {

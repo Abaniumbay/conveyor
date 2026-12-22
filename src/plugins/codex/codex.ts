@@ -298,7 +298,8 @@ function buildArguments(input: CodexRunInput, outputFile: string, schemaFile: st
   if (input.resumeSessionId) return resumeArguments(input, input.resumeSessionId, outputFile, schemaFile, extra);
   const args = ["exec", "--json", "--color", "never"];
   if (!input.persistSession) args.push("--ephemeral");
-  args.push("-C", input.workspace, "--output-schema", schemaFile, "-o", outputFile);
+  // The workspace is often not a Git checkout (stop summaries run in an empty scratch folder).
+  args.push("--skip-git-repo-check", "-C", input.workspace, "--output-schema", schemaFile, "-o", outputFile);
   args.push("--sandbox", CODEX_SANDBOX_MODE);
   if (input.model) args.push("--model", input.model);
   if (input.effort) {
