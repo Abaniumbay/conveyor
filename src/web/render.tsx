@@ -8,7 +8,7 @@ import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
 import { formatDuration, reasonSummary } from "./format";
-import { CoordinatorLoad, LatestLoad, LoadHistory } from "./worker-load";
+import { CoordinatorRow, LatestLoad, WorkerLoadSections } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
 import type {
   DashboardView,
@@ -1695,16 +1695,11 @@ const timelineLabel = { connected: "Connected", lost: "Lost", drained: "Drained"
 /** A worker, the steps it ran and what happened to it, the newest first. */
 function WorkerPage({ page, clock }: { page: WorkerPageViewModel; clock?: string | undefined }) {
   const { worker } = page;
-  // The live coordinator clock keeps the age moving between reads of the page.
-  const now = clock ?? page.now ?? new Date().toISOString();
   return (
     <section class="worker-page" aria-label={`Worker ${worker.name}`}>
       <h2>{worker.name}</h2>
       <p class="worker-page-state">{worker.presence === "lost" ? "Not connected" : worker.presence === "draining" ? "Draining" : "Connected"} since <LocalTime value={worker.since} />{worker.architecture === null ? "" : ` · ${worker.architecture}`}</p>
-      <h3>Load</h3>
-      <LatestLoad load={worker.load} now={now} />
-      <LoadHistory title="Last 24 hours" rows={page.history?.day ?? []} />
-      <LoadHistory title="Last 7 days" rows={page.history?.week ?? []} />
+      <WorkerLoadSections load={worker.load} now={clock ?? page.now} history={page.history} />
       <h3>Steps it ran</h3>
       {page.steps.length === 0 ? <p>{worker.name} ran no steps yet.</p> : <ul class="worker-steps">{page.steps.map((step) => (
         <li key={step.id} class="worker-step" data-step={step.id}>
@@ -1732,23 +1727,19 @@ function WorkerPage({ page, clock }: { page: WorkerPageViewModel; clock?: string
 function Workers({ model }: { model: DashboardViewModel }) {
   if (!model.workers) return null;
   const presence = { connected: "Connected", draining: "Draining", lost: "Not connected" } as const;
-  const canManage = canManageDashboard(model);
-  const now = model.now ?? new Date().toISOString();
   return (
     <section class="worker-list" aria-label="Workers">
-      <h2>Workers</h2>
-      <p class="worker-summary">{workersLine(model.workers)}</p>
-      <ul class="worker-machines"><li class="worker-host"><strong>Coordinator</strong><CoordinatorLoad status={model.status} /></li></ul>
+      <CoordinatorRow status={model.status} summary={workersLine(model.workers)} />
       {model.workers.length === 0 ? <p>No worker has joined.</p> : <ul>{model.workers.map((worker) => (
         <li key={worker.id}>
           <a href={workerHref(worker.name)}><strong>{worker.name}</strong></a>{" "}
           <span>{presence[worker.presence]} since <LocalTime value={worker.since} />{worker.slots === null ? "" : ` · ${worker.jobs.length} of ${worker.slots} jobs · ${worker.architecture}`}{worker.accepts ? "" : " · accepts no repository yet"}{worker.drained ? " · takes no new jobs" : ""}</span>
-          {canManage && <form method="post" action={`/workers/${encodeURIComponent(worker.name)}/${worker.drained ? "resume" : "drain"}`} data-worker-drain>
+          {canManageDashboard(model) && <form method="post" action={`/workers/${encodeURIComponent(worker.name)}/${worker.drained ? "resume" : "drain"}`} data-worker-drain>
             <input type="hidden" name="csrf" value={model.csrfToken} />
             <button type="submit" class="action-button action-button--secondary" aria-label={`${worker.drained ? "Resume" : "Drain"} ${worker.name}`} title={worker.drained ? "Let it take jobs again" : "Let it finish its jobs and take no new ones"}>{worker.drained ? "Resume" : "Drain"}</button>
             <span role="status" data-form-status />
           </form>}
-          <LatestLoad load={worker.load} now={now} />
+          <LatestLoad load={worker.load} now={model.now} />
           {worker.jobs.length > 0 && <ul>{worker.jobs.map((job) => (
             <li key={job.id}>{job.repository}{job.issueNumber === null ? "" : ` #${job.issueNumber}`} · {job.stageId} · {job.stepId} since <LocalTime value={job.since} /></li>
           ))}</ul>}

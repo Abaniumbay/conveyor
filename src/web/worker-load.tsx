@@ -20,12 +20,12 @@ function Figures({ cpu, memory, disk }: { cpu: string | null; memory: string; di
 }
 
 /** A worker's newest report with its age; a worker that never reported says so, never zeros. */
-export function LatestLoad({ load, now }: { load: WorkerLoadViewModel | null | undefined; now: string }) {
+export function LatestLoad({ load, now }: { load: WorkerLoadViewModel | null | undefined; now: string | undefined }) {
   if (!load) return <p class="load-none">{NO_VALUES}</p>;
   return (
     <div class="load-latest">
       <Figures cpu={formatCpuLoad(load.cpuLoad)} memory={formatBytes(load.memoryUsedBytes)} disk={formatBytes(load.diskFreeBytes)} />
-      <span class="load-age">Reported {formatAge(load.at, now)}</span>
+      <span class="load-age">Reported {formatAge(load.at, now ?? new Date().toISOString())}</span>
     </div>
   );
 }
@@ -68,4 +68,21 @@ export function LoadHistory({ title, rows }: { title: string; rows: readonly Wor
       )}
     </section>
   );
+}
+
+/** The Load part of a worker's page: its latest report and the two periods. */
+export function WorkerLoadSections({ load, now, history }: { load: WorkerLoadViewModel | null | undefined; now: string | undefined; history: { day: readonly WorkerLoadViewModel[]; week: readonly WorkerLoadViewModel[] } | null | undefined }) {
+  return (
+    <>
+      <h3>Load</h3>
+      <LatestLoad load={load} now={now} />
+      <LoadHistory title="Last 24 hours" rows={history?.day ?? []} />
+      <LoadHistory title="Last 7 days" rows={history?.week ?? []} />
+    </>
+  );
+}
+
+/** The workers' summary and the coordinator's row, listed before the workers. */
+export function CoordinatorRow({ status, summary }: { status: SystemStatusViewModel | null | undefined; summary: string }) {
+  return <><h2>Workers</h2><p class="worker-summary">{summary}</p><ul class="worker-machines"><li class="worker-host"><strong>Coordinator</strong><CoordinatorLoad status={status} /></li></ul></>;
 }

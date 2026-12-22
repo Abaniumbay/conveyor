@@ -160,6 +160,11 @@ export function runningWorkerJobs(model: DashboardModel, { repository, number }:
 }
 
 /** What the live model says of the worker whose page is shown: its identity and what it runs, so the page is read again when either changes. */
+/** The coordinator's status and clock when its status is known, otherwise this machine's clock. */
+function coordinatorClock(status: SystemStatusViewModel | null | undefined): { status: SystemStatusViewModel | null; now: string } {
+  return { status: status ?? null, now: status?.at ?? new Date().toISOString() };
+}
+
 export function workerStamp(selection: Pick<BoardSelection, "view" | "workerName">, model: DashboardModel): { id: string | null; stamp: string } {
   if (selection.view !== "worker") return { id: null, stamp: "" };
   const worker = (model.system.workers ?? []).find(({ name }) => name === selection.workerName);
@@ -243,8 +248,7 @@ export function boardViewModel(input: {
     totalUsage: model.system.totalUsage,
     harnessUsage: model.system.harnessUsage,
     ...(model.system.workers ? { workers: model.system.workers } : {}),
-    status: input.status ?? null,
-    now: input.status?.at ?? new Date().toISOString(),
+    ...coordinatorClock(input.status),
     draining: model.system.draining,
     updatedAt: model.system.updatedAt,
     revision: "",
