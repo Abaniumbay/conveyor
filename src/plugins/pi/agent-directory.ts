@@ -19,10 +19,6 @@ export const PI_AGENT_DIRECTORY = "PI_CODING_AGENT_DIR";
 const LOGIN_FILES = ["auth.json", "models.json"] as const;
 /** Where a run's private agent directory keeps its sessions (`--session-dir`). */
 const PRIVATE_SESSIONS = "sessions";
-/** The private sessions folder of a run whose sanitized home is `home`: pi's `--session-dir`, and what a worker returns. */
-export function privatePiSessions(home: string): string {
-  return path.join(privatePiAgentDirectory(home), PRIVATE_SESSIONS);
-}
 /** Whether a session file (`<timestamp>_<session id>.jsonl`) is the one of exactly this session; a timestamp holds no `_`. */
 function isSessionFile(file: string, sessionId: string): boolean {
   const name = path.basename(file);

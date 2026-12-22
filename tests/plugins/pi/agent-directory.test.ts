@@ -291,4 +291,14 @@ describe("a session whose id merely ends with the resumed one", () => {
     expect(existsSync(path.join(f.privateDirectory, "sessions"))
       ? await readdir(path.join(f.privateDirectory, "sessions")) : []).toEqual([]);
   });
+
+  test("does not replace the record of a session whose id merely ends with the resumed one", async () => {
+    const f = await fixture();
+    await f.prepare();
+    await mkdir(f.stored);
+    await writeFile(path.join(f.stored, "2026-11-13T10-00-00-000Z_x_s1.jsonl"), "old");
+    await writeFile(path.join(f.privateDirectory, "sessions", "2026-11-13T10-00-00-000Z_x_s1.jsonl"), "new");
+    await f.sync("s1");
+    expect(await readFile(path.join(f.stored, "2026-11-13T10-00-00-000Z_x_s1.jsonl"), "utf8")).toBe("old");
+  });
 });
