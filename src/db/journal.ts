@@ -451,6 +451,13 @@ export class ExecutionStore {
     return row ? toRecord(row) : null;
   }
 
+  /** Whether a step passed at a stage in any of the item's visits to it. */
+  hasPassed(issueId: string, stage: string, taskInstanceId: string): boolean {
+    return this.#db
+      .query("SELECT 1 FROM task_executions WHERE issue_id = ? AND stage = ? AND task_instance_id = ? AND state = 'completed' LIMIT 1")
+      .get(issueId, stage, taskInstanceId) !== null;
+  }
+
   /** The change head a gate task is parked on awaiting a person's approval, or null when it is not parked on one. */
   approvalHead(fields: IdempotencyFields): string | null {
     const row = this.#db.query("SELECT state, result_json FROM task_executions WHERE idempotency_key = ?")
