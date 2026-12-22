@@ -120,7 +120,7 @@ const mcpServerFieldsSchema = z
      */
     // As `toolchainPaths`: a value that is not a list becomes an invalid entry reported at this key.
     writableFolders: z
-      .preprocess((value) => (Array.isArray(value) ? value : [""]), z.array(z.string().min(1).superRefine(writableFolderIssue)))
+      .preprocess(listOrInvalidEntry, z.array(z.string().min(1).superRefine(writableFolderIssue)))
       .optional(),
     /**
      * Directories the server's command needs (its install, say), readable read-only inside the sandbox
@@ -134,6 +134,10 @@ const mcpServerFieldsSchema = z
   })
   .strict();
 export type McpServerFields = z.infer<typeof mcpServerFieldsSchema>;
+/** A value that is not a list, as a list with one invalid entry, so the error is reported at the field. */
+function listOrInvalidEntry(value: unknown): unknown {
+  return Array.isArray(value) ? value : [""];
+}
 /** Why a `writableFolders` entry cannot be a folder inside the worktree, as a custom issue message. */
 function writableFolderIssue(entry: string, context: z.RefinementCtx): void {
   if (path.posix.isAbsolute(entry) || path.win32.isAbsolute(entry)) {
