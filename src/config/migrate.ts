@@ -9,7 +9,7 @@ import { Scalar, stringify } from "yaml";
 import type { TaskRegistry } from "../tasks/contract";
 import { ConfigError } from "./errors";
 import { placeholderKey } from "./compose";
-import { loadConfig, readConfiguration, type ConveyorConfig } from "./load";
+import { dropRemovedKeys, loadConfig, readConfiguration, type ConveyorConfig } from "./load";
 import { STAGES_PIPELINE } from "./schema";
 import type { Plugin } from "../core/plugins";
 
@@ -168,12 +168,14 @@ export async function migrateConfiguration(
     }
   }
   const loadOptions = { ...(options.home ? { home: options.home } : {}), ...(options.plugins ? { plugins: options.plugins } : {}) };
-  const old = await loadConfig(from, options.registry, loadOptions);
+  const removed: string[] = [];
+  const old = await loadConfig(from, options.registry, { ...loadOptions, removedKeys: removed });
   // Placeholders mark exactly where each !secret was, so the references are restored by place.
   const source = await readConfiguration(from, { ...loadOptions, secretPlaceholders: true });
+  dropRemovedKeys(source.merged);
   const document = canonical(source.merged);
   if (options.preserveScriptHost) preserveScriptHost(document);
-  const notes: string[] = [];
+  const notes: string[] = removed.map((key) => `Removed ${key}: ${key.endsWith(".placement.labels") ? "placement labels" : key.endsWith(".repositories") ? "per-machine repository lists" : "machine labels"} no longer exist.`);
 
   // Instruction files move into the configuration; everything else (scripts, folders, state
   // paths) keeps its absolute path, so the compiled plans keep pointing to the same files.

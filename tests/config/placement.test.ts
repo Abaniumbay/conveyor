@@ -24,16 +24,38 @@ describe("settings.placement", () => {
     expect(resolvePlacement(stage, { ...AT, stageId: "review" }, {}).where).toBe("local");
   });
 
-  test("the long form names the labels a worker must have, and a more specific level replaces both", async () => {
-    const root = await load({ root: { placement: { where: "prefer-remote", labels: ["fast", "gpu"] } } });
-    expect(resolvePlacement(root, AT, {})).toEqual({ where: "prefer-remote", labels: ["fast", "gpu"] });
-    expect(resolvePlacement(root, AT, { settings: { placement: "remote" } })).toEqual({ where: "remote", labels: [] });
+  test("AC-3.1 the long form keeps only where, and labels were removed", async () => {
+    const message = await rejection({ root: { placement: { where: "prefer-remote", labels: ["fast", "gpu"] } } });
+    expect(message).toContain("settings.placement.labels");
+    expect(message).toContain("placement labels were removed");
+    expect(message).not.toContain("Invalid input");
   });
 
-  test("any other value is refused", async () => {
+  test("AC-3.2 every level that can set placement names its own path", async () => {
+    const placement = { where: "remote", labels: ["fast"] };
+    const step = { id: "check", task: "script.run", with: { script: "/opt/check.ts", recovery: "replay-safe", settings: { placement } } };
+    const messages = [
+      await rejection({ repositories: { repo: { settings: { placement } } } }),
+      await rejection({ stages: { implementation: { placement } } }),
+      await rejection({ actions: [step] }, { compile: true }),
+      await rejection({ root: { placement } }),
+    ];
+    for (const message of messages) {
+      expect(message).toContain("placement.labels");
+      expect(message).toContain("removed");
+    }
+    expect(messages[0]).toContain("repositories.repo.settings.placement.labels");
+    expect(messages[3]).toContain("settings.placement.labels");
+    expect(new Set(messages.map((message) => message.split("\n")[1])).size).toBe(4);
+  });
+
+  test("AC-3.3 the short values and the long form without labels still load; anything else is refused", async () => {
+    for (const where of ["local", "remote", "prefer-remote"] as const) {
+      expect(resolvePlacement(await load({ root: { placement: where } }), AT, {})).toEqual({ where });
+    }
+    expect(resolvePlacement(await load({ root: { placement: { where: "prefer-remote" } } }), AT, {})).toEqual({ where: "prefer-remote" });
     expect(await rejection({ root: { placement: "elsewhere" } })).toContain("placement");
-    expect(await rejection({ root: { placement: { where: "local", labels: ["fast"] } } })).toContain("placement");
-    expect(await rejection({ root: { placement: { where: "remote", labels: ["Not a label"] } } })).toContain("placement");
+    expect(await rejection({ root: { placement: { where: "local", labels: ["fast"] } } })).toContain("placement labels were removed");
   });
 
   test("a repository's local services keep its steps here", async () => {

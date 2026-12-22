@@ -755,7 +755,7 @@ stages:
 
 `settings.image` names the OCI image a sandboxed native `script.run` step or an agent run runs in (see [Agent runs](#agent-runs) for the latter): `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image and still runs directly on the host. A step with no image at any level has none either. A sandboxed step with an effective image runs in a container (see [Container launch](#container-launch)); a sandboxed step without one runs in Bubblewrap.
 
-`settings.placement` (`local`, the default, `remote` or `prefer-remote`) says where a containerized `script.run` step or agent run starts. `{ where: "remote" | "prefer-remote", labels: [..] }` also names labels the worker must have. It may be set at the root, a repository, a native stage and a step (`with.settings`); the most specific level wins as a whole. Agent runs take it from the root, the repository or the native stage. A `remote` step or agent runs on a [worker](workers.md#run-a-step-on-a-worker), waits while none fits, and never runs on this machine instead. It needs `workers` and an image, but no `settings.containerRuntime`. A `prefer-remote` one runs on this machine when no worker is free. `config check` reports each `remote` step and agent that cannot run on a worker, with the reason.
+`settings.placement` (`local`, the default, `remote` or `prefer-remote`) says where a containerized `script.run` step or agent run starts. `{ where: "remote" | "prefer-remote" }` means the same as the short value; the `labels` of that form were removed (`conveyor config migrate` removes them). It may be set at the root, a repository, a native stage and a step (`with.settings`); the most specific level wins as a whole. Agent runs take it from the root, the repository or the native stage. A `remote` step or agent runs on a [worker](workers.md#run-a-step-on-a-worker), waits while none fits, and never runs on this machine instead. It needs `workers` and an image, but no `settings.containerRuntime`. A `prefer-remote` one runs on this machine when no worker is free. `config check` reports each `remote` step and agent that cannot run on a worker, with the reason.
 
 `settings.resources` is `{ memory?: string, cpus?: number }`, for example `{ memory: 2GiB, cpus: 1.5 }`: what a containerized `script.run` step or agent run needs and may use at most. It is set at the same levels as `placement`, and the most specific level wins as a whole. The container gets these limits (`--memory` without extra swap, `--cpus`) here and on a worker. Without it there is no limit here. Bubblewrap and `sandbox: false` steps ignore it.
 
@@ -857,8 +857,8 @@ web:
 #   url: wss://workers.example.com/worker # required: the address workers dial
 #   heartbeat: 15s
 #   lease: 5m                             # how long an unreachable worker keeps its jobs; at least 6 heartbeats
-#   machines:                             # what each worker accepts, by name; one without an entry gets no jobs
-#     pi: { repositories: [my-app], publicRepositories: false, labels: [fast], slots: 2, memory: 4GiB, cpus: 2 }
+#   machines:                             # optional limits by the name a worker joined with; a worker needs no entry
+#     pi: { publicRepositories: false, slots: 2, memory: 4GiB, cpus: 2 }  # `labels` and `repositories` were removed
 
 providers:
   items:

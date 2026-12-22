@@ -1734,7 +1734,7 @@ function Workers({ model }: { model: DashboardViewModel }) {
       {model.workers.length === 0 ? <p>No worker has joined.</p> : <ul>{model.workers.map((worker) => (
         <li key={worker.id}>
           <a href={workerHref(worker.name)}><strong>{worker.name}</strong></a>{" "}
-          <span>{presence[worker.presence]} since <LocalTime value={worker.since} />{worker.slots === null ? "" : ` · ${worker.jobs.length} of ${worker.slots} jobs · ${worker.architecture}`}{worker.accepts ? "" : " · accepts no repository yet"}{worker.drained ? " · takes no new jobs" : ""}</span>
+          <span>{presence[worker.presence]} since <LocalTime value={worker.since} />{worker.slots === null ? "" : ` · ${worker.jobs.length} of ${worker.slots} jobs · ${worker.architecture}`}{worker.drained ? " · takes no new jobs" : ""}</span>
           {canManageDashboard(model) && <form method="post" action={`/workers/${encodeURIComponent(worker.name)}/${worker.drained ? "resume" : "drain"}`} data-worker-drain>
             <input type="hidden" name="csrf" value={model.csrfToken} />
             <button type="submit" class="action-button action-button--secondary" aria-label={`${worker.drained ? "Resume" : "Drain"} ${worker.name}`} title={worker.drained ? "Let it take jobs again" : "Let it finish its jobs and take no new ones"}>{worker.drained ? "Resume" : "Drain"}</button>

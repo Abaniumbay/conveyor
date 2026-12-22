@@ -29,8 +29,10 @@ export interface WorkerCoordinatorOptions {
   heartbeatMs: number;
   /** How long a silent worker keeps its jobs. */
   leaseMs: number;
-  /** What each worker accepts, by name; one that is not named accepts nothing. */
+  /** What the operator allows on each worker, by name; a worker that is not named has no limits and takes no public repository. */
   machines: Readonly<Record<string, MachineSettings>>;
+  /** The repositories that are configured: a worker keeps the caches of these and drops the others. */
+  repositories: () => Iterable<string>;
   visibility: (repositoryId: string) => WorkerNeeds["repository"]["visibility"];
   /** The release of this process, which every worker follows. */
   version: string;
@@ -361,7 +363,7 @@ export class WorkerCoordinator {
     for (const lease of active) if (!message.leases.includes(lease)) this.#endLease(worker.id, lease, "lost");
     this.#hear(socket, worker.id);
     this.#setPresence(worker, message.draining ? "draining" : "connected", message.facts);
-    this.#send(socket, { type: "welcome", version, heartbeatMs, leaseMs: Math.floor(leaseMs * WORKER_SHARE), keep, repositories: [...this.#machine(worker.name)?.repositories ?? []] });
+    this.#send(socket, { type: "welcome", version, heartbeatMs, leaseMs: Math.floor(leaseMs * WORKER_SHARE), keep, repositories: [...this.#options.repositories()] });
     for (const running of this.#running.values()) if (running.workerId === worker.id) for (const wake of [...running.changed]) wake();
   }
 

@@ -260,7 +260,7 @@ describe("account and admin views", () => {
 
 test("names the steps of one item that run on workers now", () => {
   const job = { stageId: "verify", stepId: "check", since: "2026-10-20T00:00:00Z" };
-  const worker = { presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 2 };
+  const worker = { presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, drained: false, leases: 2 };
   const live = model([item(1)]);
   expect(runningWorkerJobs(live, item(1))).toEqual([]);
   live.system = { ...live.system, workers: [
@@ -272,7 +272,7 @@ test("names the steps of one item that run on workers now", () => {
 
 test("a worker's page is read again when the worker, its presence or what it runs changes, and by identity, not name", () => {
   const selection = boardSelectionFromUrl(new URL("http://x/workers/pi"));
-  const worker = { id: "w1", name: "pi", load: null as WorkerLoadViewModel | null, presence: "connected" as "connected" | "lost", since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 1,
+  const worker = { id: "w1", name: "pi", load: null as WorkerLoadViewModel | null, presence: "connected" as "connected" | "lost", since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, drained: false, leases: 1,
     jobs: [{ id: "j1", repository: "repo", issueNumber: 1, stageId: "verify", stepId: "check", since: "2026-10-20T00:00:00Z" }] };
   const live = (...workers: (typeof worker)[]) => { const base = model([item(1)]); base.system = { ...base.system, workers }; return base; };
   const before = workerStamp(selection, live(worker));
@@ -295,7 +295,7 @@ test("the view's clock is the coordinator's time from the status, not the browse
 });
 
 test("a worker's problems reach the board view and are gone when the worker has none", () => {
-  const worker = { id: "w1", name: "pi", presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 0, jobs: [] };
+  const worker = { id: "w1", name: "pi", presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, drained: false, leases: 0, jobs: [] };
   const problem = { kind: "little-disk" as const, text: "Little disk space: free space on that machine." };
   const withWorkers = (...workers: (typeof worker & { problems?: (typeof problem)[] })[]) => { const base = model([item(1)]); base.system = { ...base.system, workers }; return boardViewModel({ model: base, account, csrfToken: "token", selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/")) }); };
   expect(withWorkers({ ...worker, problems: [problem] }).workers![0]!.problems).toEqual([problem]);

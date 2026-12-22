@@ -186,13 +186,13 @@ export function checkSandboxedScriptSetup(options: SetupOptions & { skipWorkingF
 function remotePlacement(options: SandboxedScriptOptions): RemotePlacement | undefined {
   const { config, repositoryId, stageId, item } = options;
   const step = { settings: options.step };
-  const { where, labels } = resolvePlacement(config, { repositoryId, stageId }, step);
+  const { where } = resolvePlacement(config, { repositoryId, stageId }, step);
   if (where === "local" || options.here) return undefined;
   const obstacles = remoteObstacles(config, { repositoryId, stageId }, step);
   if (!item?.branch) obstacles.push("the item has no worktree, and the repository folder never leaves this host");
   if (where === "prefer-remote" && obstacles.length > 0) return undefined;
   if (obstacles.length > 0 || !item?.branch) throw new Error(`the step cannot run on a worker: ${obstacles.join("; ")}`);
-  return { job: remoteJobId(repositoryId, item.id, stageId, item.stepId), repositoryId, itemId: item.id, stageId, stepId: item.stepId, labels, branch: item.branch, baseBranch: item.baseBranch };
+  return { job: remoteJobId(repositoryId, item.id, stageId, item.stepId), repositoryId, itemId: item.id, stageId, stepId: item.stepId, branch: item.branch, baseBranch: item.baseBranch };
 }
 
 /**

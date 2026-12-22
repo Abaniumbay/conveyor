@@ -306,7 +306,7 @@ describe("a pi agent on a worker", () => {
     // A label the worker's machine does not have.
     await waits(await world({ ...login, root: { placement: { where: "remote", labels: ["gpu"] } } }), "Waiting for a worker: no worker with the label gpu");
     // A machine that does not accept the repository.
-    await waits(await world({ ...login, connection: { machines: { pi: { repositories: ["other"], publicRepositories: false, labels: [] } } } }), "Waiting for a worker: no connected worker accepts the repository repo");
+    await waits(await world({ ...login, connection: { machines: { pi: { publicRepositories: false } } } }), "Waiting for a worker: no connected worker accepts the repository repo");
     // More CPUs or memory than the worker can enforce.
     await waits(await world({ ...login, root: { resources: { cpus: 5 } } }), "Waiting for a worker: no worker gives a job 5 CPUs");
     await waits(await world({ ...login, root: { resources: { memory: "9GiB" } } }), "Waiting for a worker: no worker gives a job 9216 MiB of memory");
@@ -565,7 +565,7 @@ async function contents(directory: string): Promise<Record<string, string>> {
   })));
 }
 
-const MACHINE = { repositories: ["repo"], publicRepositories: false, labels: [] };
+const MACHINE = { publicRepositories: false };
 const RECORD = "2026-11-13T10-00-00-000Z_s1.jsonl";
 const OTHER = "2026-11-13T10-00-00-000Z_other.jsonl";
 const ASKED = JSON.stringify({ version: 1, outcome: "failure", status: "needs-input", summary: "Asked", reason: "Which?" });

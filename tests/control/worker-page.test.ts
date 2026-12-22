@@ -24,7 +24,7 @@ async function world(options: { endpoint?: boolean } = {}) {
   const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
   store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: root, configHash: "h" });
   store.upsertIssue({ id: ITEM, repositoryId: "repo", sourceNumber: 31, sourceUrl: "https://example.com/31", title: "Runs on workers", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-12-20T00:00:00Z" });
-  const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url: "ws://127.0.0.1:1/worker", heartbeatMs: 2_000, leaseMs: 60_000, machines: {}, visibility: () => "private", version: BUILD.version });
+  const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url: "ws://127.0.0.1:1/worker", heartbeatMs: 2_000, leaseMs: 60_000, machines: {}, repositories: () => ["repo"], visibility: () => "private", version: BUILD.version });
   // The worker routes read only the store and the command bus.
   const sources: Pick<ControlSources, "store" | "commands"> = { store, commands: new CommandBus(store.events()) };
   const handler = createControlHandler(sources as ControlSources, { home: root, supervised: false } as ControlInfo, { workers });
@@ -80,7 +80,7 @@ describe("GET /v1/workers/<name>", () => {
     const { status, text } = await w.get("/v1/workers/pi");
     expect(status).toBe(200);
     const body = JSON.parse(text) as { worker: Record<string, unknown>; steps: Array<{ id: string; kind: string; outcome: string }>; nextBefore: string | null };
-    expect(Object.keys(body.worker).sort()).toEqual(["accepts", "architecture", "drained", "id", "jobs", "leases", "name", "presence", "problems", "since", "slots"]);
+    expect(Object.keys(body.worker).sort()).toEqual(["architecture", "drained", "id", "jobs", "leases", "name", "presence", "problems", "since", "slots"]);
     expect(body.worker).toMatchObject({ id: pi.id, name: "pi", presence: "lost", leases: 1, jobs: [], drained: false });
     expect(body.steps.map(({ id, kind, outcome }) => [id, kind, outcome])).toEqual([
       [third, "script", "lost"], [agent, "agent", "done"], [interrupted, "script", "interrupted"], [second, "script", "failed"], [first, "script", "done"],

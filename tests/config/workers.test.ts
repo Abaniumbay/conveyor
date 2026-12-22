@@ -35,15 +35,50 @@ describe("the worker endpoint", () => {
     expect(await workers({ url })).toEqual({ listen: "127.0.0.1:7789", url, heartbeatMs: 15_000, leaseMs: 300_000, machines: {} });
   });
 
-  test("a worker that is named accepts nothing until it is told to", async () => {
-    expect((await workers({ url, machines: { pi: {} } }))?.machines).toEqual({ pi: { repositories: [], publicRepositories: false, labels: [] } });
-    expect((await workers({ url, machines: { pi: { labels: ["arm"], slots: 1, memory: "1GiB", cpus: 2 } } }))?.machines.pi).toMatchObject({ labels: ["arm"], slots: 1, memory: 1024 ** 3, cpus: 2 });
+  test("AC-1.3 a named worker needs no key, and only publicRepositories, slots, memory and cpus are left", async () => {
+    expect((await workers({ url, machines: { pi: {} } }))?.machines).toEqual({ pi: { publicRepositories: false } });
+    const machine = (await workers({ url, machines: { pi: { publicRepositories: true, slots: 1, memory: "1GiB", cpus: 2 } } }))?.machines.pi;
+    expect(machine).toEqual({ publicRepositories: true, slots: 1, memory: 1024 ** 3, cpus: 2 });
+    expect(machine).not.toHaveProperty("labels");
+    expect(machine).not.toHaveProperty("repositories");
+    expect((await workers({ url }))?.machines).toEqual({});
   });
 
-  test("an unknown repository, an unreadable amount of memory and an unknown key are refused", async () => {
-    await expect(workers({ url, machines: { pi: { repositories: ["missing"] } } })).rejects.toThrow('unknown repository "missing"');
-    await expect(workers({ url, machines: { pi: { memory: "4 gigabytes" } } })).rejects.toThrow("such as 512MiB or 4GiB");
-    await expect(workers({ url, machines: { pi: { repository: "app" } } })).rejects.toThrow();
+  test("AC-1.1 machine labels were removed", async () => {
+    const error = await workers({ url, machines: { pi: { labels: ["arm"] } } }).then(() => "", (thrown: Error) => thrown.message);
+    expect(error).toContain("workers.machines.pi.labels");
+    expect(error).toContain("machine labels were removed");
+    expect(error).not.toContain("Unrecognized key");
+  });
+
+  test("AC-1.2 the path names the machine that sets labels, also an empty list beside valid keys", async () => {
+    const error = await workers({ url, machines: { arm: { slots: 1, labels: [] }, pi: { publicRepositories: true } } }).then(() => "", (thrown: Error) => thrown.message);
+    expect(error).toContain("workers.machines.arm.labels");
+    expect(error).not.toContain("workers.machines.pi");
+  });
+
+  test("AC-2.1 per-machine repository lists were removed, and a listed name is no longer checked", async () => {
+    for (const repositories of [["repo"], ["missing"]]) {
+      const error = await workers({ url, machines: { pi: { repositories } } }).then(() => "", (thrown: Error) => thrown.message);
+      expect(error).toContain("workers.machines.pi.repositories");
+      expect(error).toContain("per-machine repository lists were removed");
+      expect(error).not.toContain("unknown repository");
+    }
+  });
+
+  test("AC-2.2 an empty list is refused too, and both removed keys are reported", async () => {
+    const error = await workers({ url, machines: { pi: { repositories: [], labels: ["x"] } } }).then(() => "", (thrown: Error) => thrown.message);
+    expect(error).toContain("workers.machines.pi.repositories");
+    expect(error).toContain("workers.machines.pi.labels");
+  });
+
+  test("AC-2.3 an unknown key and an unreadable amount of memory are still refused, as before", async () => {
+    const unknown = await workers({ url, machines: { pi: { repository: "app" } } }).then(() => "", (thrown: Error) => thrown.message);
+    expect(unknown).toContain("repository");
+    expect(unknown).not.toContain("removed");
+    const memory = await workers({ url, machines: { pi: { memory: "4 gigabytes" } } }).then(() => "", (thrown: Error) => thrown.message);
+    expect(memory).toContain("such as 512MiB or 4GiB");
+    expect(memory).not.toContain("removed");
   });
 
   test("an unencrypted address, another path, a short lease and an unknown key are refused", async () => {

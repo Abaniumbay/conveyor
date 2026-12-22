@@ -84,8 +84,6 @@ export interface RemotePlacement {
   itemId: string;
   stageId: string;
   stepId: string;
-  /** The labels the worker must have. */
-  labels: readonly string[];
   branch: string;
   baseBranch: string;
 }

@@ -616,3 +616,62 @@ test("the host preservation option cannot use the beside-source writer", async (
   expect(result.err).toContain("--preserve-script-host cannot be combined with --stages");
   expect(await snapshot(f.src)).toEqual(before);
 });
+
+const WORKERS_URL = "wss://workers.example.com/worker";
+
+test("AC-4.1 removes machine labels, machine repositories and placement labels, names each path, and the result loads", async () => {
+  const f = await fixture();
+  const { pipelines, repositories } = await pipelineFixture(f);
+  const labelled = { ...pipelines.main.stages[0]!, settings: { placement: { where: "prefer-remote", labels: ["big"] } } };
+  await writeConfig(f, {
+    pipelines: { ...pipelines, main: { stages: [labelled, pipelines.main.stages[1]!] } },
+    settings: { ...f.core.settings, placement: { where: "prefer-remote", labels: ["fast"] } },
+    workers: { url: WORKERS_URL, machines: { pi: { repositories: ["app"], labels: ["fast"], slots: 2 } } },
+  }, { ...repositories, app: { ...repositories.app, settings: { placement: { where: "prefer-remote", labels: ["app"] } } } });
+  const source = await f.cli("config", "check", "--config", f.file);
+  expect(source.code).not.toBe(EXIT.ok);
+  const result = await f.migrate();
+  expect(result.code, result.err).toBe(EXIT.ok);
+  const output = `${result.out}\n${result.err}`;
+  for (const removed of ["workers.machines.pi.labels", "workers.machines.pi.repositories", "settings.placement.labels", "repositories.app.settings.placement.labels", "pipelines.main.stages.0.settings.placement.labels"]) {
+    expect(output).toContain(removed);
+  }
+  const written = await readFile(f.entrypoint(f.target), "utf8");
+  expect(written).not.toContain("labels: [");
+  expect(written).not.toMatch(/^\s+(- )?(fast|big)\s*$/m);
+  expect(written).not.toContain("repositories:\n        - app");
+  const shown = await f.show();
+  expect(shown.workers?.machines).toEqual({ pi: { publicRepositories: false, slots: 2 } });
+  expect(shown.settings.placement).toEqual({ where: "prefer-remote" });
+  expect((await f.check()).valid).toBe(true);
+});
+
+test("AC-4.2 a configuration without removed keys migrates without a removed path", async () => {
+  const f = await fixture();
+  const { pipelines, repositories } = await pipelineFixture(f);
+  await writeConfig(f, {
+    pipelines, settings: { ...f.core.settings, placement: "prefer-remote" },
+    workers: { url: WORKERS_URL, machines: { pi: { publicRepositories: true, slots: 1 } } },
+  }, repositories);
+  const result = await f.migrate();
+  expect(result.code, result.err).toBe(EXIT.ok);
+  expect(`${result.out}\n${result.err}`).not.toContain("Removed");
+  const shown = await f.show();
+  expect(shown.workers?.machines).toEqual({ pi: { publicRepositories: true, slots: 1 } });
+  expect(shown.settings.placement).toBe("prefer-remote");
+});
+
+test("AC-4.3 removes placement labels from a file the configuration includes and names its path", async () => {
+  const f = await fixture();
+  const { pipelines } = await pipelineFixture(f);
+  await mkdir(path.join(f.src, "repositories"), { recursive: true });
+  await writeFile(path.join(f.src, "repositories/app.yaml"), stringify({ ...f.repository("app", "main"), settings: { placement: { where: "prefer-remote", labels: ["big"] } } }));
+  await writeFile(f.file, `${stringify({ ...f.core, pipelines })}repositories: !include_dir_named repositories/\n`);
+  const result = await f.migrate();
+  expect(result.code, result.err).toBe(EXIT.ok);
+  expect(`${result.out}\n${result.err}`).toContain("repositories.app.settings.placement.labels");
+  const file = await readFile(path.join(f.target, "repositories/app.yaml"), "utf8");
+  expect(file).not.toContain("labels");
+  expect(file).toContain("prefer-remote");
+  expect((await f.check()).valid).toBe(true);
+});

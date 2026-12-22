@@ -46,7 +46,7 @@ async function finish(job: WorkerJob): Promise<void> {
 /** What a placed job asks of its worker. */
 export const jobRequest = (remote: RemotePlacement, image: ImageSettings, needs: Pick<JobRequest, "memory" | "cpus" | "harness" | "commands">): JobRequest => ({
   id: remote.job, origin: { repositoryId: remote.repositoryId, itemId: remote.itemId, stageId: remote.stageId, stepId: remote.stepId },
-  labels: remote.labels, ...needs,
+  ...needs,
   architecture: image.platform === undefined ? undefined : image.platform === "linux/arm64" ? "arm64" : "x64",
 });
 

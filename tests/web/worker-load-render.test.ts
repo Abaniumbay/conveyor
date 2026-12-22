@@ -20,7 +20,7 @@ const load = (overrides: Partial<WorkerLoadViewModel> = {}): WorkerLoadViewModel
   at: minutesAgo(2), cpuLoad: 0.42, memoryUsedBytes: 3 * GIB, memoryTotalBytes: 8 * GIB, diskFreeBytes: 120 * GIB, diskTotalBytes: 200 * GIB, ...overrides,
 });
 const worker = (name: string, latest: WorkerLoadViewModel | null | undefined, id = `w-${name}`): WorkerViewModel => ({
-  id, name, presence: "connected", since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 0, jobs: [],
+  id, name, presence: "connected", since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, drained: false, leases: 0, jobs: [],
   ...(latest === undefined ? {} : { load: latest }),
 });
 const status = (overrides: Partial<SystemStatusViewModel> = {}): SystemStatusViewModel => ({
