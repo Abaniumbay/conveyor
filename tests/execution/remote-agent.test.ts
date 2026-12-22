@@ -17,6 +17,7 @@ import type { TaskDeps } from "../../src/tasks/deps";
 import { cliGit } from "../../src/workspace/git";
 import { mountsOf } from "../support/fake-container-engine";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
+import { agentSpecSchema, PREPARE_AGENT } from "../../src/worker/job-protocol";
 import { until } from "../support/worker-world";
 
 setDefaultTimeout(60_000);
@@ -537,6 +538,28 @@ describe("the writable folders of an MCP server on a worker", () => {
     expect(git(w.workspace, "status", "--porcelain")).toBe("");
     expect(git(w.workspace, "log", "-1", "--format=%s")).toBe("initial");
     expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  /** The job spec line the worker received for an agent run. */
+  const received = async (streams: { label: string; bytes: Promise<Buffer> }[]) => {
+    const prepare = (await Promise.all(streams.map(async ({ label, bytes }) => ({ label, text: (await bytes).toString("latin1") })))).find(({ label }) => label === PREPARE_AGENT);
+    expect(prepare).toBeDefined();
+    return JSON.parse(prepare!.text.split("\n")[0]!) as Record<string, unknown>;
+  };
+
+  test("AC-7.2: the job spec names the folders only when the run has some, and a spec without them still parses", async () => {
+    const streams: { label: string; bytes: Promise<Buffer> }[] = [];
+    const none = await world({ onStream: (label, bytes) => streams.push({ label, bytes }) });
+    expect((await none.run(claudeResult())).status).toBe("pass");
+    const without = await received(streams);
+    expect("writableFolders" in without).toBe(false);
+    expect(agentSpecSchema.parse(without).writableFolders).toEqual([]);
+
+    const sent: { label: string; bytes: Promise<Buffer> }[] = [];
+    const some = await world({ mcpServers: docs(), onStream: (label, bytes) => sent.push({ label, bytes }) });
+    await some.podman.imageHas("docs-server");
+    expect((await some.run(`${write(some)}; ${claudeResult()}`)).status).toBe("pass");
+    expect((await received(sent)).writableFolders).toEqual([".serena/cache"]);
   });
 
   test("AC-7.2: a workspace-write run gets the folder too", async () => {
