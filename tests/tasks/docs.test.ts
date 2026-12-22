@@ -99,6 +99,12 @@ describe("docs/tasks.md", () => {
     expect(specification).toContain("The implementation exit gate runs `change.criterionTestsVerified` after the change is ensured and before it waits for CI");
     expect(specification).toContain("Review entry runs the source verification again as a safety net if the change moved");
     expect(specification).toContain("`change.criterionTestsPassed` runs after `ci.passed`");
+    expect(configuration).toContain("{ id: baseTests, task: change.baseTestsRun }");
+    expect(configuration).toContain("{ id: baseTestsFailed, task: change.baseTestsFailed }");
+    expect(specification).toContain("runs the base-run act `change.baseTestsRun` after `change.ensure`");
+    expect(specification).toContain("the exit gate runs `change.baseTestsFailed` after `change.criterionTestsVerified`");
+    expect(specification).toContain("lists the already-satisfied criteria as skipped with their reason");
+    expect(specification).toContain("passes with a result saying the base run is not configured");
     expect(specification).toContain("Reviewers approve each non-manual criterion as soon as they trace it to code and credible test evidence");
   });
 

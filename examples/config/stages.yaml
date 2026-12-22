@@ -59,11 +59,13 @@
     - id: ensureChange
       task: change.ensure
       with: { closingReference: true, criteriaChecklist: true }
+    - { id: baseTests, task: change.baseTestsRun }
     - { id: startCi, task: ci.start, when: ci.enabled }
   exit-gate:
     - { id: pushed, task: workspace.pushed }
     - { id: criteriaSynced, task: change.criteriaInSync }
     - { id: criterionTests, task: change.criterionTestsVerified }
+    - { id: baseTestsFailed, task: change.baseTestsFailed }
     - id: ciDefined
       task: ci.defined
       when: ci.required

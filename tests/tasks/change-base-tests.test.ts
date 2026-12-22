@@ -544,3 +544,36 @@ exit 2
     expect(w.entries()).toEqual([]);
   });
 });
+
+describeSandbox("change.baseTestsRun leaves out criteria recorded as already satisfied on the base", () => {
+  const satisfied = (criterionId: string, ...tests: Array<[string, string]>): CriterionTestEvidence => ({ ...link(criterionId, ...tests), baseSatisfiedReason: "Existing validation already rejects this input" });
+
+  test("AC-4.1: the command and the record are given only the tests of the criterion not recorded as satisfied", async () => {
+    const w = await world({
+      evidence: [satisfied("AC-1", ["tests/a.test.ts", "adds numbers"]), link("AC-2", ["tests/b.test.ts", "subtracts"])],
+      plan: { report: OK_REPORT },
+    });
+    const result = await w.run();
+    expect(result.status).toBe("pass");
+    expect(w.entries().map((entry) => entry.request.tests)).toEqual([[{ file: "tests/b.test.ts", name: "subtracts" }]]);
+    expect(ran(result).tests).toEqual([{ criterionId: "AC-2", file: "tests/b.test.ts", name: "subtracts" }]);
+  });
+
+  test("AC-4.2: a criterion without the reason, and one whose reason was cleared by re-recording, are still given", async () => {
+    const w = await world({
+      evidence: [satisfied("AC-1", ["tests/a.test.ts", "adds numbers"]), link("AC-2", ["tests/b.test.ts", "subtracts"]), satisfied("AC-3", ["tests/c.test.ts", "clears"])],
+      plan: { report: OK_REPORT },
+    });
+    w.store.replaceCriterionTestEvidence(ITEM, [satisfied("AC-1", ["tests/a.test.ts", "adds numbers"]), link("AC-2", ["tests/b.test.ts", "subtracts"]), link("AC-3", ["tests/c.test.ts", "clears"])]);
+    await w.run();
+    expect(w.entries().map((entry) => entry.request.tests)).toEqual([[{ file: "tests/b.test.ts", name: "subtracts" }, { file: "tests/c.test.ts", name: "clears" }]]);
+  });
+
+  test("AC-4.3: when every criterion is recorded as satisfied nothing runs and the act records an empty run", async () => {
+    const w = await world({ evidence: [satisfied("AC-1", ["tests/a.test.ts", "adds numbers"])], plan: { report: OK_REPORT } });
+    const result = await w.run();
+    expect(result.status).toBe("pass");
+    expect(w.entries()).toEqual([]);
+    expect(ran(result)).toMatchObject({ headSha: w.head, tests: [], cases: [] });
+  });
+});

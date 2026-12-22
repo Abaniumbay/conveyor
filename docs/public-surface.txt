@@ -795,6 +795,7 @@ task breakdown.planComplete
 task breakdown.reviewPlan
 task breakdown.reviewed
 task breakdown.setPlan
+task change.baseTestsFailed
 task change.baseTestsRun
 task change.checkCriterion
 task change.comment
