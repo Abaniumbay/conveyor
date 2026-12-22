@@ -84,6 +84,31 @@ interface ClaudeUsage {
   output_tokens?: number;
 }
 
+/** Sums usage over a run's `assistant` messages, each message id once. State lives in the instance, one per run. */
+class MessageUsage {
+  seen = false;
+  private readonly counted = new Set<string>();
+  private input = 0;
+  private cached = 0;
+  private output = 0;
+
+  add(event: ClaudeEvent): void {
+    const id = event.message?.id;
+    const reported = event.message?.usage;
+    if (event.type !== "assistant" || !id || !reported || this.counted.has(id)) return;
+    this.counted.add(id);
+    const cacheRead = reported.cache_read_input_tokens ?? 0;
+    this.seen = true;
+    this.cached += cacheRead;
+    this.input += (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + cacheRead;
+    this.output += reported.output_tokens ?? 0;
+  }
+
+  totals(): { inputTokens: number; cachedTokens: number; outputTokens: number } {
+    return { inputTokens: this.input, cachedTokens: this.cached, outputTokens: this.output };
+  }
+}
+
 const USAGE_LIMIT_PATTERN = /usage limit|rate limit|limit reached|too many requests|\b429\b|quota|overloaded/i;
 /** The built-in tools a read-only agent gets; edits and writes are not among them. */
 const READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "Bash"];
@@ -339,22 +364,12 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     const bashToolUses = new Set<string>();
     // Claude Code's final `result` usage covers only part of a long run, so usage is summed over the run's model
     // messages instead. One message arrives as several events (one per content block): count each id once.
-    const countedMessages = new Set<string>();
-    const messageUsage = { input: 0, cached: 0, output: 0, seen: false };
+    const messageUsage = new MessageUsage();
     const stdoutPromise = consumeJsonLines(child.stdout, (event) => {
       input.onEvent?.(event);
       if (event.session_id) sessionId = event.session_id;
       if (event.type === "result") result = event;
-      const messageId = event.message?.id;
-      const reportedUsage = event.message?.usage;
-      if (event.type === "assistant" && messageId && reportedUsage && !countedMessages.has(messageId)) {
-        countedMessages.add(messageId);
-        const cacheRead = reportedUsage.cache_read_input_tokens ?? 0;
-        messageUsage.seen = true;
-        messageUsage.cached += cacheRead;
-        messageUsage.input += (reportedUsage.input_tokens ?? 0) + (reportedUsage.cache_creation_input_tokens ?? 0) + cacheRead;
-        messageUsage.output += reportedUsage.output_tokens ?? 0;
-      }
+      messageUsage.add(event);
       sandboxError ??= bashSandboxError(event, bashToolUses);
     });
     const stderrPromise = new Response(child.stderr).text();
@@ -404,11 +419,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     usage.cachedTokens = reported.cache_read_input_tokens ?? 0;
     usage.inputTokens = (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + usage.cachedTokens;
     usage.outputTokens = reported.output_tokens ?? 0;
-    if (messageUsage.seen) {
-      usage.cachedTokens = messageUsage.cached;
-      usage.inputTokens = messageUsage.input;
-      usage.outputTokens = messageUsage.output;
-    }
+    if (messageUsage.seen) Object.assign(usage, messageUsage.totals());
     const value = parsed.data;
     const artifacts = await preserveClaudeCodeHomeArtifacts(artifactsDirectory, preparedHome, value.artifacts);
     const cleanupError = await clearPrivateHome();
