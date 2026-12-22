@@ -80,6 +80,71 @@ async function removeTrackedReport(folder: string, report: string): Promise<void
   await rm(file, { recursive: true, force: true });
 }
 
+type BaseTestsSettings = NonNullable<TaskDeps["config"]["repositories"][string]["settings"]["baseTests"]>;
+
+interface CommandRun {
+  deps: Deps;
+  instance: TaskArgs<Record<string, never>, unknown, Deps>["instance"];
+  record: ReturnType<typeof recordStep>;
+  settings: BaseTestsSettings;
+  copy: { folder: string };
+  repositoryFolder: string;
+  itemId: string;
+  tests: Array<{ name: string; file: string }>;
+}
+
+/** Starts the command confined in the copy. A setup failure never runs it on the host and records no result. */
+async function startCommand({ deps, instance, record, settings, copy, repositoryFolder, itemId }: CommandRun) {
+  const variables = scriptRunVariables(deps.config, { runId: instance.idempotencyKey, repositoryId: deps.repository.id, itemId, stageId: instance.stage, step: undefined });
+  const script = path.resolve(resolveFilesystemPath(deps.config.root), settings.command);
+  try {
+    // `here`: the copy exists on this host only, so the step is never placed on a worker.
+    return await record.backend.script(await confinedScriptJob({
+      config: deps.config, repositoryId: deps.repository.id, repositoryFolder, workspace: copy.folder,
+      stageId: instance.stage, instanceKey: `${instance.id}\0${instance.idempotencyKey}`,
+      script, interpreter: settings.interpreter, readableFiles: undefined, step: undefined,
+      env: variables, signal: deps.signal, here: true,
+    }));
+  } catch (error) {
+    throw new InfrastructureError(`change.baseTestsRun: cannot start ${settings.command} in the sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+}
+
+/** The exit status of a command that failed to complete cleanly, when that is an outcome; any other failure is thrown. */
+function exitStatusOf(error: unknown, signal: AbortSignal | undefined, command: string, container: { engine: string } | undefined): number {
+  if (signal?.aborted) throw error;
+  if (error instanceof ExecutionLostError) throw new InfrastructureError(`change.baseTestsRun: ${error.message}`, { cause: error });
+  if (container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
+    throw new InfrastructureError(`change.baseTestsRun: the ${container.engine} container for ${command} could not start (exit ${error.exitCode})`, { cause: error });
+  }
+  if (!(error instanceof RunnerProcessError) || error.exitCode === null) {
+    throw container ? new InfrastructureError(`change.baseTestsRun: the ${container.engine} container for ${command} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error }) : error;
+  }
+  return error.exitCode;
+}
+
+/** Runs the command once and returns its exit status; failing tests make it exit non-zero, which is an outcome, read from the report. */
+async function runCommand(run: CommandRun): Promise<number> {
+  const { deps, settings, tests } = run;
+  const prepared = await startCommand(run);
+  const { container } = prepared;
+  let exitCode = 0;
+  try {
+    const request = { tests: tests.map(({ file, name }) => ({ file, name })), report: settings.report };
+    await collectProcess(prepared.start(JSON.stringify(request)), { interruptGraceMs: deps.config.settings.interruptGraceMs ?? 10_000, signal: deps.signal });
+  } catch (error) {
+    exitCode = exitStatusOf(error, deps.signal, settings.command, container);
+  } finally {
+    try {
+      await prepared.close();
+    } catch (error) {
+      if (container) log.warn("Container cleanup failed after a base-test step", { script: settings.command }, error);
+      else throw error;
+    }
+  }
+  return exitCode;
+}
+
 const run: TaskDefinition<Record<string, never>, unknown, Deps> = {
   name: "change.baseTestsRun",
   kind: "act",
@@ -126,45 +191,7 @@ const run: TaskDefinition<Record<string, never>, unknown, Deps> = {
         // A report file tracked in the repository is not the command's output.
         // The copy's content is repository-controlled: a tracked symlink on the way must not lead the removal out of the copy.
         await removeTrackedReport(copy.folder, settings.report);
-        const variables = scriptRunVariables(deps.config, { runId: instance.idempotencyKey, repositoryId: deps.repository.id, itemId: String(issue.id), stageId: instance.stage, step: undefined });
-        const script = path.resolve(resolveFilesystemPath(deps.config.root), settings.command);
-        let prepared;
-        try {
-          // `here`: the copy exists on this host only, so the step is never placed on a worker.
-          prepared = await record.backend.script(await confinedScriptJob({
-            config: deps.config, repositoryId: deps.repository.id, repositoryFolder, workspace: copy.folder,
-            stageId: instance.stage, instanceKey: `${instance.id}\0${instance.idempotencyKey}`,
-            script, interpreter: settings.interpreter, readableFiles: undefined, step: undefined,
-            env: variables, signal: deps.signal, here: true,
-          }));
-        } catch (error) {
-          // A setup failure never runs the command on the host and records no result.
-          throw new InfrastructureError(`change.baseTestsRun: cannot start ${settings.command} in the sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-        }
-        const { container } = prepared;
-        let exitCode = 0;
-        try {
-          const request = { tests: tests.map(({ file, name }) => ({ file, name })), report: settings.report };
-          await collectProcess(prepared.start(JSON.stringify(request)), { interruptGraceMs: deps.config.settings.interruptGraceMs ?? 10_000, signal: deps.signal });
-        } catch (error) {
-          if (deps.signal?.aborted) throw error;
-          if (error instanceof ExecutionLostError) throw new InfrastructureError(`change.baseTestsRun: ${error.message}`, { cause: error });
-          if (container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
-            throw new InfrastructureError(`change.baseTestsRun: the ${container.engine} container for ${settings.command} could not start (exit ${error.exitCode})`, { cause: error });
-          }
-          // Failing tests make the command exit non-zero: that is an outcome, read from the report.
-          if (!(error instanceof RunnerProcessError) || error.exitCode === null) {
-            throw container ? new InfrastructureError(`change.baseTestsRun: the ${container.engine} container for ${settings.command} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error }) : error;
-          }
-          exitCode = error.exitCode;
-        } finally {
-          try {
-            await prepared.close();
-          } catch (error) {
-            if (container) log.warn("Container cleanup failed after a base-test step", { script: settings.command }, error);
-            else throw error;
-          }
-        }
+        const exitCode = await runCommand({ deps, instance, record, settings, copy, repositoryFolder, itemId: String(issue.id), tests });
         const exited = exitCode === 0 ? "" : ` (the command exited ${exitCode})`;
         const read = await readReport(copy.folder, settings.report);
         if ("missing" in read) return fail(`${SETTING}: the command wrote no JUnit report at ${settings.report}${exited}`);
