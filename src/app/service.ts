@@ -138,8 +138,6 @@ const SCHEDULING_EVENTS: readonly EventType[] = [
   "task.woken", "worker.released", "item.requeued", "gate.requirementChanged", "gate.boardApprovalChanged", "command.accepted",
   // Its item holds no runner of this host while the job is on the worker.
   "worker.leaseGranted",
-  // A blocker's stage or state can release a dependent held at selection, whatever made the change.
-  "item.stageChanged", "item.updated",
 ];
 /** How often the GitHub request counts are logged, and the window they cover. */
 const GITHUB_CALL_SUMMARY_MS = 60 * 60_000;
@@ -1096,6 +1094,12 @@ export class ConveyorService {
       }
     });
     for (const type of SCHEDULING_EVENTS) this.events.subscribe(type, "schedule", () => this.#scheduler.requestSchedule());
+    // A blocker's stage or state can release a dependent held at selection, whatever made the change.
+    for (const type of ["item.stageChanged", "item.updated"] as const) {
+      this.events.subscribe(type, "schedule dependents of a blocker", (event) => {
+        if (event.issueId && this.store.listDependents(event.issueId).length > 0) this.#scheduler.requestSchedule();
+      });
+    }
     this.events.subscribe("criterion.approvalChanged", "refresh criterion approval status", (event) => {
       if (event.issueId) this.refreshStatusComments([event.issueId]);
     });
