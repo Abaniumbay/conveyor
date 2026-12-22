@@ -231,6 +231,8 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
         }
         if (failures.length > 0) throw failures[0];
       })();
+      // A close that failed is tried again by the next call (the job's stop), so a pod the engine could not remove is not left.
+      closed.catch(() => { closed = undefined; });
       return closed;
     },
   };

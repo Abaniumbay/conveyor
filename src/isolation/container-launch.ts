@@ -2,6 +2,7 @@
 // field (mounts, network, environment, user), so a feature that extends the launch adds to the specification
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
+import { createHash } from "node:crypto";
 import type { ContainerEngine } from "./image-preparation";
 import { PROXY_VARIABLES } from "./sandbox";
 
@@ -198,6 +199,12 @@ const ABSENT_POD = /no such pod|no pod with (name or )?id/i;
 
 /** How the name of a run's pod starts. */
 export const POD_PREFIX = "conveyor-pod-";
+
+/** The name of the pod of one run: the run's key and a suffix that tells two starts of it apart. */
+export const podName = (key: string, suffix: string): string => `${POD_PREFIX}${key}-${suffix}`;
+
+/** The part of a worker job's id that its pod name carries. */
+export const jobPodKey = (job: string): string => createHash("sha256").update(job).digest("hex").slice(0, 12);
 
 /**
  * Creates the pod a run's containers live in. It shares no namespace, so it has no network of its own: each container

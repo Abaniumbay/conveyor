@@ -7,7 +7,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ImageSettings } from "../config/image-settings";
-import { assertDockerIdentityMapped, CONTAINER_WORKSPACE, createPod, POD_PREFIX, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount, type ContainerVolume } from "./container-launch";
+import { assertDockerIdentityMapped, CONTAINER_WORKSPACE, createPod, podName, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount, type ContainerVolume } from "./container-launch";
 import { startContainerNetwork } from "./container-network";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { prepareCacheVolume } from "./package-cache";
@@ -181,7 +181,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     if (job.pod) {
       if (runtime.engine !== "podman") throw new Error("a pod needs podman");
       // Named before it is created: a pod that fails half-way is still removed.
-      pod = `${POD_PREFIX}${job.key}-${suffix}`;
+      pod = podName(job.key, suffix);
       await createPod(executable, pod, runtime.owner, env, graceMs);
     }
     const environment = withoutInheritedProxies(runtime.engine, {

@@ -4,6 +4,7 @@ import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Harness } from "../../src/harness/types";
+import { jobPodKey, podName } from "../../src/isolation/container-launch";
 import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { runClaudeCode } from "../../src/plugins/claude-code/claude-code";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
@@ -11,6 +12,7 @@ import { claudeSessionProblem } from "../../src/plugins/claude-code/sessions";
 import { runCodex } from "../../src/plugins/codex/codex";
 import { codexSessionProblem } from "../../src/plugins/codex/home";
 import { codexProfile } from "../../src/plugins/codex/profile";
+import { remoteJobId } from "../../src/tasks/agent-placement";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
@@ -303,7 +305,7 @@ describe("the pod of an agent run on a worker", () => {
     await w.noted("ready");
     const [pod] = await w.podman.pods();
     expect(await w.podman.pods()).toHaveLength(1);
-    expect(pod).toStartWith("conveyor-pod-");
+    expect(pod).toStartWith(podName(jobPodKey(remoteJobId("repo", "i1", "implementation", "implement")), ""));
     const calls = await w.podman.calls();
     const creates = calls.filter((call) => call[0] === "pod" && call[1] === "create");
     expect(creates).toEqual([["pod", "create", "--name", pod!, "--label", expect.stringContaining(w.identity.workerId), "--share", "none"]]);
@@ -331,6 +333,7 @@ describe("the pod of an agent run on a worker", () => {
     for (let round = 0; round < 2; round++) expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
     const names = (await podCalls(w, "create")).map((call) => flag(call, "--name"));
     expect(new Set(names).size).toBe(2);
+    for (const name of names) expect(name).toStartWith(podName(jobPodKey(remoteJobId("repo", "i1", "implementation", "implement")), ""));
     expect((await podCalls(w, "rm")).map((call) => call.at(-1))).toEqual(names);
     expect(await w.leftovers()).toEqual(NOTHING);
   });
@@ -371,6 +374,9 @@ describe("the pod of an agent run on a worker", () => {
     expect((await w.leftovers()).pods).toHaveLength(1);
     expect((await w.leftovers()).leases).toBe(1);
     await w.podman.healthy();
+    // The job's own stop tries again, and now the pod goes.
+    for (let tries = 0; tries < 100 && (await w.leftovers()).pods.length > 0; tries++) await Bun.sleep(100);
+    expect(await w.leftovers()).toEqual(NOTHING);
   });
 
   test("a run that times out leaves no pod", async () => {
@@ -400,7 +406,7 @@ describe("the pod of an agent run on a worker", () => {
     w.cut();
     expect((await running).message).toContain("was lost");
     w.restore();
-    for (let wait = 0; wait < 100 && ((await w.podman.pods()).length > 0 || (await w.podman.containers()).length > 0); wait++) await Bun.sleep(50);
+    for (let wait = 0; wait < 100 && JSON.stringify(await w.leftovers()) !== JSON.stringify(NOTHING); wait++) await Bun.sleep(50);
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 });
