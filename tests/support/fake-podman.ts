@@ -5,19 +5,8 @@ import path from "node:path";
 import { BRIDGE_READY } from "../../src/isolation/bridge";
 import { hostPlatform } from "../../src/isolation/image-preparation";
 
-/**
- * A stand-in for podman that runs the command on this machine, with the mounts' paths put in place. As with the real
- * one, a container outlives a client that is killed and goes only with `rm`.
- */
-const PROGRAM = (directory: string) => `#!${process.execPath}
-import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-const directory = ${JSON.stringify(directory)};
-const containers = directory + "/containers/";
-const pods = directory + "/pods/";
-const argv = process.argv.slice(2);
-appendFileSync(directory + "/calls.log", JSON.stringify(argv) + "\\n");
-const [command, ...rest] = argv;
-// Commands made to fail: { "<command words>": { code, message, times } }; times counts the failures, absent fails every time.
+/** The parts of the program that need nothing from the test: which commands fail, pods, and the lists of images and volumes. */
+const FAILING = `// Commands made to fail: { "<command words>": { code, message, times } }; times counts the failures, absent fails every time.
 if (existsSync(directory + "/failing.json")) {
   const failing = JSON.parse(readFileSync(directory + "/failing.json", "utf8"));
   for (const [key, failure] of Object.entries(failing)) {
@@ -31,9 +20,8 @@ if (existsSync(directory + "/failing.json")) {
     process.exit(failure.code);
   }
 }
-const read = (file) => JSON.parse(readFileSync(file, "utf8"));
-const killed = (file) => { try { const { pid } = read(file); if (pid) process.kill(-pid, "SIGKILL"); } catch {} };
-if (command === "pod") {
+`;
+const PODS = `if (command === "pod") {
   const [action] = rest;
   const name = rest.at(-1);
   if (action === "create") {
@@ -60,7 +48,8 @@ if (command === "pod") {
   }
   process.exit(2);
 }
-// What the engine keeps, by kind and name; without a list, every image exists.
+`;
+const KEPT = `// What the engine keeps, by kind and name; without a list, every image exists.
 const kept = existsSync(directory + "/kept.json") ? JSON.parse(readFileSync(directory + "/kept.json", "utf8")) : null;
 if ((command === "image" || command === "volume") && kept) {
   const name = rest.at(-1);
@@ -76,7 +65,24 @@ if ((command === "image" || command === "volume") && kept) {
   console.log(rest[rest.indexOf("--format") + 1].replace(/{{\\.(\\w+)}}/g, (_, field) => found[field]));
   process.exit(0);
 }
-if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); }
+`;
+
+/**
+ * A stand-in for podman that runs the command on this machine, with the mounts' paths put in place. As with the real
+ * one, a container outlives a client that is killed and goes only with `rm`.
+ */
+const PROGRAM = (directory: string) => `#!${process.execPath}
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+const directory = ${JSON.stringify(directory)};
+const containers = directory + "/containers/";
+const pods = directory + "/pods/";
+const argv = process.argv.slice(2);
+appendFileSync(directory + "/calls.log", JSON.stringify(argv) + "\\n");
+const [command, ...rest] = argv;
+${FAILING}
+const read = (file) => JSON.parse(readFileSync(file, "utf8"));
+const killed = (file) => { try { const { pid } = read(file); if (pid) process.kill(-pid, "SIGKILL"); } catch {} };
+${PODS}${KEPT}if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); }
 if (command === "--version") { console.log("podman version 5.0.0"); process.exit(0); }
 if (command === "info") { console.log(readFileSync(directory + "/info.json", "utf8")); process.exit(0); }
 if (command === "ps") {
