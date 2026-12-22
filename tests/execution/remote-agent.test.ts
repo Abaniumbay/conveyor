@@ -135,6 +135,11 @@ async function withOrigin(w: Awaited<ReturnType<typeof world>>) {
 }
 
 /** What the configuration allows on a worker. */
+interface Streamed {
+  label: string;
+  bytes: Promise<Buffer>;
+}
+
 const MACHINE = { repositories: ["repo"], publicRepositories: false, labels: [] };
 
 const failure = async (promise: Promise<unknown>) => promise.then(() => { throw new Error("it did not fail"); }, (error: Error) => error);
@@ -520,7 +525,7 @@ describe("the writable folders of an MCP server on a worker", () => {
   // The script fails when the write does, and keeps a copy of the file to show it existed while the job ran.
   const write = (w: { seen: string }) => `cat > /dev/null; echo x > "$HOME/../writable-0/index" || exit 3; cp "$HOME/../writable-0/index" ${w.seen}/written || exit 3; cat .git/info/exclude > ${w.seen}/exclude`;
   /** Every file the worker holds whose path runs through a folder of the setting, or is named like the job's backing folder. */
-  const folderFiles = async (w: Awaited<ReturnType<typeof world>>) => Object.keys(await contents(path.join(w.base, "worker"))).filter((file) => /writable-\d|\.serena\/cache/.test(file));
+  const folderFiles = async (w: Awaited<ReturnType<typeof world>>) => Object.keys(await contents(path.join(w.base, "worker"))).filter((file) => file.includes("writable-") || file.includes(".serena/cache"));
 
   test("AC-7.1 / AC-7.2 / AC-8.1: a read-only run mounts the folder read-write over its read-only working folder, backed by the job, and nothing else", async () => {
     const w = await world({ mcpServers: docs() });
@@ -541,21 +546,21 @@ describe("the writable folders of an MCP server on a worker", () => {
   });
 
   /** The job spec line the worker received for an agent run. */
-  const received = async (streams: { label: string; bytes: Promise<Buffer> }[]) => {
+  const received = async (streams: Streamed[]) => {
     const prepare = (await Promise.all(streams.map(async ({ label, bytes }) => ({ label, text: (await bytes).toString("latin1") })))).find(({ label }) => label === PREPARE_AGENT);
     expect(prepare).toBeDefined();
     return JSON.parse(prepare!.text.split("\n")[0]!) as Record<string, unknown>;
   };
 
   test("AC-7.2: the job spec names the folders only when the run has some, and a spec without them still parses", async () => {
-    const streams: { label: string; bytes: Promise<Buffer> }[] = [];
+    const streams: Streamed[] = [];
     const none = await world({ onStream: (label, bytes) => streams.push({ label, bytes }) });
     expect((await none.run(claudeResult())).status).toBe("pass");
     const without = await received(streams);
     expect("writableFolders" in without).toBe(false);
     expect(agentSpecSchema.parse(without).writableFolders).toEqual([]);
 
-    const sent: { label: string; bytes: Promise<Buffer> }[] = [];
+    const sent: Streamed[] = [];
     const some = await world({ mcpServers: docs(), onStream: (label, bytes) => sent.push({ label, bytes }) });
     await some.podman.imageHas("docs-server");
     expect((await some.run(`${write(some)}; ${claudeResult()}`)).status).toBe("pass");
