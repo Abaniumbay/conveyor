@@ -930,6 +930,7 @@ task-input change.dismissFinding findingId
 task-input change.dismissFinding reason
 task-input change.listFindings state
 task-input change.recordCriterionTests criteria
+task-input change.recordCriterionTests criteria[].baseSatisfied
 task-input change.recordCriterionTests criteria[].criterionId
 task-input change.recordCriterionTests criteria[].manual
 task-input change.recordCriterionTests criteria[].tests

@@ -252,7 +252,7 @@ describe("dashboard application", () => {
   }, 30_000);
 
   test("shows the test plan beside the criteria in a browser", async () => {
-    const criterion = (id: string, text: string) => ({ id, text, approved: false, manual: false, tests: [] });
+    const criterion = (id: string, text: string) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [] });
     const app = startApp({ issue: {
       acceptanceCriteria: [criterion("AC-1", "First criterion"), criterion("AC-2", "Second criterion")],
       testPlan: {
@@ -288,7 +288,7 @@ describe("dashboard application", () => {
   }, 30_000);
 
   test("shows no test plan section for an item without a plan in a browser", async () => {
-    const app = startApp({ issue: { acceptanceCriteria: [{ id: "AC-1", text: "First criterion", approved: false, manual: false, tests: [] }], testPlan: null } });
+    const app = startApp({ issue: { acceptanceCriteria: [{ id: "AC-1", text: "First criterion", approved: false, manual: false, baseSatisfiedReason: null, tests: [] }], testPlan: null } });
     try {
       browser = await chromium.launch();
       const page = await browser.newPage();

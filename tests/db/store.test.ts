@@ -61,7 +61,7 @@ describe("ConveyorStore", () => {
 
     expect(store.pragma("journal_mode")).toEqual([{ journal_mode: "wal" }]);
     expect(store.pragma("foreign_keys")).toEqual([{ foreign_keys: 1 }]);
-    expect(store.schemaVersion()).toBe(59);
+    expect(store.schemaVersion()).toBe(60);
 
     store.close();
   });
@@ -110,11 +110,11 @@ describe("ConveyorStore", () => {
     workers.createEnrollment("pi", "hash", new Date(Date.now() + 60_000).toISOString());
     const { id } = workers.join("hash", "key")!;
     workers.grantLease(id, "job-1", { repositoryId: "repo", itemId: "issue", stageId: "implementation", stepId: "implement" });
-    store.sqlite().exec("DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; ALTER TABLE workers DROP COLUMN release_at; DELETE FROM schema_migrations WHERE version >= 56;");
+    store.sqlite().exec("DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; ALTER TABLE workers DROP COLUMN release_at; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 56;");
     store.close();
 
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(59);
+    expect(store.schemaVersion()).toBe(60);
     // The load table is back, the worker kept its row and has no load.
     expect(store.workers().get(id)).toMatchObject({ name: "pi", load: null });
     expect(store.workers().recordLoad(id, { cpuLoad: 1, memoryUsedBytes: 1, memoryTotalBytes: 2, diskFreeBytes: 1, diskTotalBytes: 2 }, new Date().toISOString())).toBe(true);
@@ -161,7 +161,7 @@ describe("ConveyorStore", () => {
       ${UNDO_EVENT_CLASSES}
       ALTER TABLE findings DROP COLUMN criterion_ids_json;
       ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations;
-      DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version >= 41;
+      DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 41;
       INSERT INTO findings(id, issue_id, run_id, provider_key, author, source, head_sha, state, path, line, url, body, created_at)
       VALUES ('finding', 'issue', NULL, NULL, 'reviewer', 'agent', 'head', 'open', NULL, NULL, '', 'Existing finding', '2026-10-20T00:00:00.000Z');
     `);
@@ -179,7 +179,7 @@ describe("ConveyorStore", () => {
     let store = await ConveyorStore.open(database);
     store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: "repository", configHash: "config-hash" });
     store.upsertIssue({ id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.test/1", title: "Paused title", body: "Paused body", sourceState: "open", labels: ["conveyor:refinement"], sourceUpdatedAt: "2026-10-16T00:00:00.000Z" });
-    store.sqlite().exec(LEGACY_MANUAL_GATE_REQUIREMENTS + "DROP TABLE ci_gate_observations; DROP TABLE ci_failure_windows; DROP INDEX issues_recovery_candidates_idx; ALTER TABLE issues DROP COLUMN projection_changed_at; DROP TABLE github_mirror; DROP TABLE repository_pauses; DROP TABLE board_approvals; DROP TABLE item_board_approval_requirements; DROP TABLE wait_subscriptions; DROP TABLE event_consumers; DROP TABLE events; DROP INDEX dependencies_blocker_idx; DROP TABLE terminal_home_reclamation_failures; DROP TABLE repository_trust_statuses; ALTER TABLE issues DROP COLUMN accepted_text_at; ALTER TABLE findings DROP COLUMN criterion_ids_json; ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations; DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version >= 27;");
+    store.sqlite().exec(LEGACY_MANUAL_GATE_REQUIREMENTS + "DROP TABLE ci_gate_observations; DROP TABLE ci_failure_windows; DROP INDEX issues_recovery_candidates_idx; ALTER TABLE issues DROP COLUMN projection_changed_at; DROP TABLE github_mirror; DROP TABLE repository_pauses; DROP TABLE board_approvals; DROP TABLE item_board_approval_requirements; DROP TABLE wait_subscriptions; DROP TABLE event_consumers; DROP TABLE events; DROP INDEX dependencies_blocker_idx; DROP TABLE terminal_home_reclamation_failures; DROP TABLE repository_trust_statuses; ALTER TABLE issues DROP COLUMN accepted_text_at; ALTER TABLE findings DROP COLUMN criterion_ids_json; ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations; DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 27;");
     store.close();
 
     store = await ConveyorStore.open(database);
@@ -207,7 +207,7 @@ describe("ConveyorStore", () => {
       DROP TABLE item_board_approval_requirements;
       ALTER TABLE findings DROP COLUMN criterion_ids_json;
       ALTER TABLE findings DROP COLUMN type; DROP TABLE pending_pause_relabels; DROP TABLE pending_purges; DROP TABLE purged_generations;
-      DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version >= 33;
+      DROP INDEX source_events_received_at_idx; DROP TABLE review_thread_evidence; DROP TABLE review_thread_imports; DROP TABLE operator_mcp_tokens; DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 33;
       INSERT INTO item_manual_gate_requirements(issue_id, stage_id, gate_id, changed_at) VALUES
         ('issue', 'implementation', 'ci.passed', '2026-10-16T00:00:00.000Z'),
         ('issue', 'implementation', 'change.findingsResolved', '2026-10-17T00:00:00.000Z'),
@@ -397,19 +397,61 @@ describe("ConveyorStore", () => {
     store.upsertRepository({ id: "repo", configName: "sample", source: "github", address: "owner/sample", folder: "workspace/sample", configHash: "hash" });
     store.upsertIssue({ id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "Evidence", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00.000Z" });
     store.replaceCriterionTestEvidence("issue", [
-      { criterionId: "a", manual: false, tests: [{ name: "keeps A", file: "tests/a.test.ts", line: 3, description: "A behavior" }], recordedHead: "record-a", sourceLinkHead: "record-a", recordedAt: "2026-01-01T00:00:00.000Z" },
-      { criterionId: "m", manual: true, tests: [], recordedHead: "record-m", sourceLinkHead: "record-m", recordedAt: "2026-01-01T00:00:00.000Z" },
+      { criterionId: "a", manual: false, tests: [{ name: "keeps A", file: "tests/a.test.ts", line: 3, description: "A behavior" }], baseSatisfiedReason: null, recordedHead: "record-a", sourceLinkHead: "record-a", recordedAt: "2026-01-01T00:00:00.000Z" },
+      { criterionId: "m", manual: true, tests: [], baseSatisfiedReason: null, recordedHead: "record-m", sourceLinkHead: "record-m", recordedAt: "2026-01-01T00:00:00.000Z" },
     ]);
-    store.replaceCriterionTestEvidence("issue", [{ criterionId: "a", manual: false, tests: [{ name: "replaces A", file: "tests/a.test.ts" }], recordedHead: "record-b", sourceLinkHead: "record-b", recordedAt: "2026-01-02T00:00:00.000Z" }]);
+    store.replaceCriterionTestEvidence("issue", [{ criterionId: "a", manual: false, tests: [{ name: "replaces A", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "record-b", sourceLinkHead: "record-b", recordedAt: "2026-01-02T00:00:00.000Z" }]);
     store.refreshCriterionTestEvidence("issue", "verified", new Map([["a", [8]]]));
     store.close();
 
     const restarted = await ConveyorStore.open(database);
     expect(restarted.criterionTestEvidence("issue")).toEqual([
-      { criterionId: "a", manual: false, tests: [{ name: "replaces A", file: "tests/a.test.ts", line: 8 }], recordedHead: "record-b", sourceLinkHead: "verified", recordedAt: "2026-01-02T00:00:00.000Z" },
-      { criterionId: "m", manual: true, tests: [], recordedHead: "record-m", sourceLinkHead: "record-m", recordedAt: "2026-01-01T00:00:00.000Z" },
+      { criterionId: "a", manual: false, tests: [{ name: "replaces A", file: "tests/a.test.ts", line: 8 }], baseSatisfiedReason: null, recordedHead: "record-b", sourceLinkHead: "verified", recordedAt: "2026-01-02T00:00:00.000Z" },
+      { criterionId: "m", manual: true, tests: [], baseSatisfiedReason: null, recordedHead: "record-m", sourceLinkHead: "record-m", recordedAt: "2026-01-01T00:00:00.000Z" },
     ]);
     restarted.close();
+  });
+
+  test("persists the already-satisfied-on-base reason per criterion across a restart and clears it on replace", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-base-satisfied-"));
+    temporaryDirectories.push(directory);
+    const database = path.join(directory, "conveyor.sqlite");
+    const store = await ConveyorStore.open(database);
+    store.upsertRepository({ id: "repo", configName: "sample", source: "github", address: "owner/sample", folder: "workspace/sample", configHash: "hash" });
+    store.upsertIssue({ id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "Evidence", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00.000Z" });
+    const at = "2026-01-01T00:00:00.000Z";
+    store.replaceCriterionTestEvidence("issue", [
+      { criterionId: "a", manual: false, tests: [{ name: "keeps A", file: "tests/a.test.ts" }], baseSatisfiedReason: "Pure refactor; already true on main", recordedHead: null, sourceLinkHead: null, recordedAt: at },
+      { criterionId: "b", manual: false, tests: [{ name: "keeps B", file: "tests/b.test.ts" }], baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: null, recordedAt: at },
+      { criterionId: "m", manual: true, tests: [], baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: null, recordedAt: at },
+      { criterionId: "c", manual: false, tests: [{ name: "keeps C", file: "tests/c.test.ts" }], baseSatisfiedReason: "Old reason", recordedHead: null, sourceLinkHead: null, recordedAt: at },
+    ]);
+    store.replaceCriterionTestEvidence("issue", [{ criterionId: "c", manual: false, tests: [{ name: "keeps C", file: "tests/c.test.ts" }], baseSatisfiedReason: null, recordedHead: "h", sourceLinkHead: "h", recordedAt: at }]);
+    store.refreshCriterionTestEvidence("issue", "verified", new Map([["c", [8]]]));
+    store.close();
+
+    const restarted = await ConveyorStore.open(database);
+    const evidence = restarted.criterionTestEvidence("issue");
+    expect(evidence.map((entry) => [entry.criterionId, entry.baseSatisfiedReason])).toEqual([["a", "Pure refactor; already true on main"], ["b", null], ["c", null], ["m", null]]);
+    expect(evidence[0]!.tests).toEqual([{ name: "keeps A", file: "tests/a.test.ts" }]);
+    expect(evidence[2]).toMatchObject({ tests: [{ name: "keeps C", file: "tests/c.test.ts", line: 8 }], sourceLinkHead: "verified" });
+    restarted.close();
+  });
+
+  test("evidence recorded before the reason column reads back with no reason", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-base-satisfied-migration-"));
+    temporaryDirectories.push(directory);
+    const database = path.join(directory, "conveyor.sqlite");
+    let store = await ConveyorStore.open(database);
+    store.upsertRepository({ id: "repo", configName: "sample", source: "github", address: "owner/sample", folder: "workspace/sample", configHash: "hash" });
+    store.upsertIssue({ id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "Evidence", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00.000Z" });
+    store.replaceCriterionTestEvidence("issue", [{ criterionId: "a", manual: false, tests: [{ name: "old", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "h", sourceLinkHead: "h", recordedAt: "2026-01-01T00:00:00.000Z" }]);
+    store.sqlite().exec("ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 60;");
+    store.close();
+    store = await ConveyorStore.open(database);
+    expect(store.schemaVersion()).toBe(60);
+    expect(store.criterionTestEvidence("issue")).toMatchObject([{ criterionId: "a", baseSatisfiedReason: null, tests: [{ name: "old", file: "tests/a.test.ts" }] }]);
+    store.close();
   });
 
   test("persists unverified criterion test evidence across a restart", async () => {
@@ -419,11 +461,11 @@ describe("ConveyorStore", () => {
     const store = await ConveyorStore.open(database);
     store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: "workspace", configHash: "h" });
     store.upsertIssue({ id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "Evidence", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00.000Z" });
-    store.replaceCriterionTestEvidence("issue", [{ criterionId: "a", manual: false, tests: [{ name: "keeps unverified", file: "tests/a.test.ts" }], recordedHead: null, sourceLinkHead: null, recordedAt: "2026-01-01T00:00:00.000Z" }]);
+    store.replaceCriterionTestEvidence("issue", [{ criterionId: "a", manual: false, tests: [{ name: "keeps unverified", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: null, recordedAt: "2026-01-01T00:00:00.000Z" }]);
     store.close();
 
     const restarted = await ConveyorStore.open(database);
-    expect(restarted.criterionTestEvidence("issue")).toEqual([{ criterionId: "a", manual: false, tests: [{ name: "keeps unverified", file: "tests/a.test.ts" }], recordedHead: null, sourceLinkHead: null, recordedAt: "2026-01-01T00:00:00.000Z" }]);
+    expect(restarted.criterionTestEvidence("issue")).toEqual([{ criterionId: "a", manual: false, tests: [{ name: "keeps unverified", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: null, recordedAt: "2026-01-01T00:00:00.000Z" }]);
     restarted.close();
   });
 
@@ -943,6 +985,7 @@ describe("ConveyorStore", () => {
       {
         criterionId: "AC-1",
         manual: false,
+        baseSatisfiedReason: null,
         tests: [{ name: "shows evidence", file: "tests/evidence.test.ts", line: 5 }],
         recordedHead: "recorded-head",
         sourceLinkHead: "recorded-head",

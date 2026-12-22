@@ -245,7 +245,7 @@ describe("run, conversation and review events", () => {
   });
   test("criterion test evidence", async () => {
     const { store, types } = await world();
-    expect(types(() => store.replaceCriterionTestEvidence(ISSUE, [{ criterionId: "c1", manual: true, tests: [], recordedHead: "abc", sourceLinkHead: "abc", recordedAt: "2026-10-17T00:00:00Z" }]))).toEqual(["criterion.testsRecorded"]);
+    expect(types(() => store.replaceCriterionTestEvidence(ISSUE, [{ criterionId: "c1", manual: true, tests: [], baseSatisfiedReason: null, recordedHead: "abc", sourceLinkHead: "abc", recordedAt: "2026-10-17T00:00:00Z" }]))).toEqual(["criterion.testsRecorded"]);
   });
 });
 

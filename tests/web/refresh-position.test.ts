@@ -1134,8 +1134,8 @@ describe("dashboard live refresh position", () => {
     let revision = "criterion-evidence-1";
     const initial = issue("target", 20, "Target item");
     initial.acceptanceCriteria = [
-      { id: "AC-1", text: "Evidence criterion", approved: false, manual: false, tests: [] },
-      { id: "AC-2", text: "Manual criterion", approved: false, manual: true, tests: [] },
+      { id: "AC-1", text: "Evidence criterion", approved: false, manual: false, baseSatisfiedReason: null, tests: [] },
+      { id: "AC-2", text: "Manual criterion", approved: false, manual: true, baseSatisfiedReason: null, tests: [] },
     ];
     let currentDashboard = dashboard(revision, [initial]);
     const server = startDashboard({ dashboard: () => currentDashboard, revision: () => revision });
@@ -1156,14 +1156,14 @@ describe("dashboard live refresh position", () => {
       const refreshed = issue("target", 20, "Target item");
       refreshed.acceptanceCriteria = [
         {
-          id: "AC-1", text: "Evidence criterion", approved: true, manual: false,
+          id: "AC-1", text: "Evidence criterion", approved: true, manual: false, baseSatisfiedReason: null,
           tests: [{
             name: "refreshes evidence", file: "tests/web/refresh-position.test.ts", line: 579,
             description: "Uses the verified source revision.",
             sourceUrl: "https://example.com/owner/repo/blob/verified-head/tests/web/refresh-position.test.ts#L579",
           }],
         },
-        { id: "AC-2", text: "Manual criterion", approved: false, manual: true, tests: [] },
+        { id: "AC-2", text: "Manual criterion", approved: false, manual: true, baseSatisfiedReason: null, tests: [] },
       ];
       revision = "criterion-evidence-2";
       currentDashboard = dashboard(revision, [refreshed]);
@@ -1260,7 +1260,7 @@ describe("dashboard live refresh position", () => {
     const alpha = {
       ...issue("alpha-card", 245, "Find the alpha item"), repository: "alpha", labels: ["backend"],
       issueType: "Feature", issueFields: [{ name: "Effort", value: "Large" }], searchActors: [{ type: "agent" as const, name: "Ada Lovelace", title: null }],
-      acceptanceCriteria: [{ id: "private-criterion", text: "Private criterion text", approved: false, manual: false, tests: [] }], needsAttention: true, tone: "danger" as const,
+      acceptanceCriteria: [{ id: "private-criterion", text: "Private criterion text", approved: false, manual: false, baseSatisfiedReason: null, tests: [] }], needsAttention: true, tone: "danger" as const,
     };
     const beta = { ...issue("beta-card", 246, "Keep the beta item"), repository: "beta", working: true };
     const family = {

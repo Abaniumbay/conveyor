@@ -29,7 +29,7 @@ type CriterionInput = z.output<typeof criterionInput>;
 const oneLine = z.string().refine((value) => value.trim().length > 0 && !/[\r\n]/.test(value), "must be non-empty and one line");
 const repositoryFile = safeRepositoryPath;
 const linkedTest = z.object({ name: oneLine, file: repositoryFile, line: z.number().int().positive().optional(), description: oneLine.optional(), caseId: oneLine.optional() }).strict();
-const criterionEvidence = z.union([z.object({ criterionId: z.string().min(1), tests: z.array(linkedTest).min(1) }).strict(), z.object({ criterionId: z.string().min(1), manual: z.literal(true) }).strict()]);
+const criterionEvidence = z.union([z.object({ criterionId: z.string().min(1), tests: z.array(linkedTest).min(1), baseSatisfied: oneLine.optional() }).strict(), z.object({ criterionId: z.string().min(1), manual: z.literal(true) }).strict()]);
 const recordEvidenceInput = z.object({ headSha: z.string().min(1).optional(), criteria: z.array(criterionEvidence).min(1).superRefine((entries, context) => { const seen = new Set<string>(); entries.forEach((entry, index) => { if (seen.has(entry.criterionId)) context.addIssue({ code: z.ZodIssueCode.custom, path: [index, "criterionId"], message: "criterion ids must be unique" }); seen.add(entry.criterionId); }); }) }).strict();
 type RecordEvidenceInput = z.output<typeof recordEvidenceInput>;
 
@@ -226,7 +226,8 @@ function render(deps: Deps, headSha: string | null, host?: CriteriaHost): { mark
             : location;
           return `${test.name} (${linkedLocation}${test.description ? ` — ${test.description}` : ""})`;
         }).join("; ")}` : "no tests linked";
-        return { id, text, completed: isCriterionApprovedAt(approvals, { id, text }, headSha), detail };
+        const detailWithReason = recorded?.baseSatisfiedReason ? `${detail}; already satisfied on base: ${recorded.baseSatisfiedReason}` : detail;
+        return { id, text, completed: isCriterionApprovedAt(approvals, { id, text }, headSha), detail: detailWithReason };
       })),
     };
   } catch (error) {
@@ -312,7 +313,7 @@ export const uncheckCriterion = criterionTool(
 export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, Deps> = {
   name: "change.recordCriterionTests",
   kind: "tool",
-  description: "Records tests whose name appears in its file as written, optionally qualified by its class, or a permitted manual designation for item criteria. Before a pull request exists this is an unverified claim; the review gate verifies every linked test at the pull request head. With a pull request, headSha must be its current head and the managed checklist is refreshed.",
+  description: "Records tests whose name appears in its file as written, optionally qualified by its class, or a permitted manual designation for item criteria. A tests entry may carry baseSatisfied, a one-line reason the criterion is already satisfied on the base branch (so no test can fail there); it is shown to reviewers and replaced with the entry. Before a pull request exists this is an unverified claim; the review gate verifies every linked test at the pull request head. With a pull request, headSha must be its current head and the managed checklist is refreshed.",
   reads: [], writes: [], invalidates: ["change"], mutating: true, journal: false,
   input: recordEvidenceInput,
   async run({ deps, input }: TaskArgs<unknown, RecordEvidenceInput, Deps>) {
@@ -337,6 +338,7 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
         if (test.caseId !== undefined) recorded.caseId = test.caseId;
         return recorded;
       }) : [],
+      baseSatisfiedReason: "baseSatisfied" in entry ? entry.baseSatisfied ?? null : null,
       recordedHead: headSha, sourceLinkHead: headSha, recordedAt: new Date().toISOString(),
     }));
     const stored = deps.store.getCurrentPullRequest(deps.issueId);

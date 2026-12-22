@@ -100,6 +100,8 @@ export interface CriterionTestEvidence {
   criterionId: string;
   manual: boolean;
   tests: Array<{ name: string; file: string; line?: number; description?: string; caseId?: string }>;
+  /** Why the criterion is already satisfied on the base branch (exempts it from the base-branch check); null when not claimed. */
+  baseSatisfiedReason: string | null;
   recordedHead: string | null;
   sourceLinkHead: string | null;
   recordedAt: string;
@@ -569,19 +571,19 @@ export class ConveyorStore {
 
   criterionTestEvidence(issueId: string): CriterionTestEvidence[] {
     const rows = this.#database.query(`
-      SELECT e.criterion_id AS criterionId, e.manual AS manual, e.recorded_head_sha AS recordedHead,
+      SELECT e.criterion_id AS criterionId, e.manual AS manual, e.base_satisfied_reason AS baseSatisfiedReason, e.recorded_head_sha AS recordedHead,
              e.source_link_head_sha AS sourceLinkHead, e.recorded_at AS recordedAt,
              t.ordinal AS ordinal, t.name AS name, t.file AS file, t.line AS line, t.description AS description, t.case_id AS caseId
         FROM criterion_test_evidence e
         LEFT JOIN criterion_test_evidence_tests t ON t.issue_id = e.issue_id AND t.criterion_id = e.criterion_id
        WHERE e.issue_id = ?
        ORDER BY e.criterion_id, t.ordinal
-    `).all(issueId) as Array<{ criterionId: string; manual: number; recordedHead: string | null; sourceLinkHead: string | null; recordedAt: string; ordinal: number | null; name: string | null; file: string | null; line: number | null; description: string | null; caseId: string | null }>;
+    `).all(issueId) as Array<{ criterionId: string; manual: number; baseSatisfiedReason: string | null; recordedHead: string | null; sourceLinkHead: string | null; recordedAt: string; ordinal: number | null; name: string | null; file: string | null; line: number | null; description: string | null; caseId: string | null }>;
     const evidence = new Map<string, CriterionTestEvidence>();
     for (const row of rows) {
       let entry = evidence.get(row.criterionId);
       if (!entry) {
-        entry = { criterionId: row.criterionId, manual: row.manual === 1, tests: [], recordedHead: row.recordedHead, sourceLinkHead: row.sourceLinkHead, recordedAt: row.recordedAt };
+        entry = { criterionId: row.criterionId, manual: row.manual === 1, tests: [], baseSatisfiedReason: row.baseSatisfiedReason, recordedHead: row.recordedHead, sourceLinkHead: row.sourceLinkHead, recordedAt: row.recordedAt };
         evidence.set(row.criterionId, entry);
       }
       if (row.name !== null && row.file !== null) {
@@ -599,12 +601,12 @@ export class ConveyorStore {
     const replace = this.#database.transaction(() => {
       const deleteTests = this.#database.query("DELETE FROM criterion_test_evidence_tests WHERE issue_id = ? AND criterion_id = ?");
       const deleteEvidence = this.#database.query("DELETE FROM criterion_test_evidence WHERE issue_id = ? AND criterion_id = ?");
-      const insertEvidence = this.#database.query("INSERT INTO criterion_test_evidence (issue_id, criterion_id, manual, recorded_head_sha, source_link_head_sha, recorded_at) VALUES (?, ?, ?, ?, ?, ?)");
+      const insertEvidence = this.#database.query("INSERT INTO criterion_test_evidence (issue_id, criterion_id, manual, base_satisfied_reason, recorded_head_sha, source_link_head_sha, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
       const insertTest = this.#database.query("INSERT INTO criterion_test_evidence_tests (issue_id, criterion_id, ordinal, name, file, line, description, case_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
       for (const entry of entries) {
         deleteTests.run(issueId, entry.criterionId);
         deleteEvidence.run(issueId, entry.criterionId);
-        insertEvidence.run(issueId, entry.criterionId, entry.manual ? 1 : 0, entry.recordedHead, entry.sourceLinkHead, entry.recordedAt);
+        insertEvidence.run(issueId, entry.criterionId, entry.manual ? 1 : 0, entry.baseSatisfiedReason, entry.recordedHead, entry.sourceLinkHead, entry.recordedAt);
         entry.tests.forEach((test, ordinal) => insertTest.run(issueId, entry.criterionId, ordinal, test.name, test.file, test.line ?? null, test.description ?? null, test.caseId ?? null));
       }
       if (entries.length > 0) this.#events.append("criterion.testsRecorded", { criteria: entries.map((entry) => entry.criterionId) }, { issueId });

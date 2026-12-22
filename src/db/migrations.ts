@@ -1330,4 +1330,11 @@ export const migrations: readonly Migration[] = [
       UPDATE workers SET release_at = presence_at WHERE facts_json IS NOT NULL;
     `,
   },
+  {
+    version: 60,
+    sql: `
+      -- Why a criterion is already satisfied on the base branch (user-written, one line); none for evidence from before.
+      ALTER TABLE criterion_test_evidence ADD COLUMN base_satisfied_reason TEXT;
+    `,
+  },
 ];

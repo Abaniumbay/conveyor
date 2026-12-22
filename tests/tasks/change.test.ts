@@ -364,12 +364,12 @@ describe("change checks", () => {
       reports: async () => [{ runId: "run", artifactId: "artifact", path: "result.xml", content: `<testsuite><testcase classname="suite.a" name="passes"/><testcase classname="suite.b" name="passes"/><testcase name="skipped"><skipped/></testcase><testcase name="failed"><failure/></testcase><testcase name="errored"><error/></testcase></testsuite>` }],
     }) as never };
     w.store.replaceCriterionTestEvidence("i1", [
-      { criterionId: "pass", manual: false, tests: [{ name: "suite.a#passes", file: "tests/a.test.ts" }], recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
-      { criterionId: "missing", manual: false, tests: [{ name: "missing", file: "tests/a.test.ts" }], recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
-      { criterionId: "ambiguous", manual: false, tests: [{ name: "passes", file: "tests/a.test.ts" }], recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
-      { criterionId: "skipped", manual: false, tests: [{ name: "skipped", file: "tests/a.test.ts" }], recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
-      { criterionId: "failed", manual: false, tests: [{ name: "failed", file: "tests/a.test.ts" }], recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
-      { criterionId: "errored", manual: false, tests: [{ name: "errored", file: "tests/a.test.ts" }], recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
+      { criterionId: "pass", manual: false, tests: [{ name: "suite.a#passes", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
+      { criterionId: "missing", manual: false, tests: [{ name: "missing", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
+      { criterionId: "ambiguous", manual: false, tests: [{ name: "passes", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
+      { criterionId: "skipped", manual: false, tests: [{ name: "skipped", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
+      { criterionId: "failed", manual: false, tests: [{ name: "failed", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
+      { criterionId: "errored", manual: false, tests: [{ name: "errored", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" },
     ]);
     const result = await run("change.criterionTestsPassed", { context: ctx({
       item: { criteria: ["pass", "missing", "ambiguous", "skipped", "failed", "errored", "manual"].map((id) => ({ id, text: id, manual: id === "manual" })) } as never,
@@ -391,8 +391,8 @@ describe("change checks", () => {
     }) as never };
     const at = "2026-10-21T00:00:00.000Z";
     w.store.replaceCriterionTestEvidence("i1", [
-      { criterionId: "entity", manual: false, tests: [{ name: `shows each repository's "q" <x> & y`, file: "tests/a.test.ts" }], recordedHead: "head1", sourceLinkHead: "head1", recordedAt: at },
-      { criterionId: "dup", manual: false, tests: [{ name: "dup#twice", file: "tests/a.test.ts" }], recordedHead: "head1", sourceLinkHead: "head1", recordedAt: at },
+      { criterionId: "entity", manual: false, tests: [{ name: `shows each repository's "q" <x> & y`, file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: at },
+      { criterionId: "dup", manual: false, tests: [{ name: "dup#twice", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: at },
     ]);
     const result = await run("change.criterionTestsPassed", { context: ctx({
       item: { criteria: ["entity", "dup"].map((id) => ({ id, text: id, manual: false })) } as never,
@@ -506,7 +506,7 @@ describe("change tools", () => {
       { registry, deps: () => w.deps, liveHeadSha: async () => "head1", store: w.store },
     );
     expect(result).toEqual({ headSha: "head1" });
-    expect(w.store.criterionTestEvidence("i1")).toMatchObject([{ criterionId: "a", manual: false, recordedHead: "head1", sourceLinkHead: "head1", tests: [{ name: "does work", file: "tests/a.test.ts", line: 4, description: "covers behavior" }] }]);
+    expect(w.store.criterionTestEvidence("i1")).toMatchObject([{ criterionId: "a", manual: false, baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", tests: [{ name: "does work", file: "tests/a.test.ts", line: 4, description: "covers behavior" }] }]);
     expect(lastChecklist(w)).toContain("tests: does work ([tests/a.test.ts:4](https://example.com/head1/tests/a.test.ts#L4) — covers behavior)");
     const reviewerView = await run("change.get", { context: {}, deps: w.deps, input: {} }) as Pass;
     expect((reviewerView.output as { criteria: Array<{ id: string }> }).criteria.find((criterion) => criterion.id === "a")).toMatchObject({ id: "a", tests: [{ name: "does work", file: "tests/a.test.ts", line: 4, description: "covers behavior" }], recordedHead: "head1", sourceLinkHead: "head1" });
@@ -540,6 +540,117 @@ describe("change tools", () => {
     }
   });
 
+  describe("recordCriterionTests already-satisfied-on-base reason", () => {
+    const grant = { runId: "run1", stageId: "implementation", issueScoped: true, actor: null, tasks: new Set(["change.recordCriterionTests"]) };
+    const record = (w: Awaited<ReturnType<typeof world>>, criteria: unknown[], withHead = true) => dispatchTool(
+      { name: "change.recordCriterionTests", input: withHead ? { headSha: "head1", criteria } : { criteria }, actor: { id: "kaveh" } as never, grant },
+      { registry, deps: () => w.deps, liveHeadSha: async () => (withHead ? "head1" : null), store: w.store },
+    );
+    const reasonOf = (w: Awaited<ReturnType<typeof world>>, id: string) => w.store.criterionTestEvidence("i1").find((entry) => entry.criterionId === id)?.baseSatisfiedReason;
+
+    test("AC-1.2 stores the reason for that criterion only, before and after a pull request exists", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      expect(await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }], baseSatisfied: "Documentation only; already true on main" }, { criterionId: "b", tests: [{ name: "other", file: "tests/b.test.ts" }] }])).toEqual({ headSha: "head1" });
+      expect(w.store.criterionTestEvidence("i1")).toMatchObject([
+        { criterionId: "a", baseSatisfiedReason: "Documentation only; already true on main", tests: [{ name: "does work", file: "tests/a.test.ts" }] },
+        { criterionId: "b", baseSatisfiedReason: null },
+      ]);
+      const early = await world({}, false, BODY);
+      expect(await record(early, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }], baseSatisfied: "Pure refactor" }], false)).toEqual({ headSha: null });
+      expect(reasonOf(early, "a")).toBe("Pure refactor");
+    });
+
+    test("AC-1.3 rejects the reason on a manual entry and records nothing from the batch", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      await expect(record(w, [{ criterionId: "m", manual: true, baseSatisfied: "already true" }])).rejects.toBeInstanceOf(TaskInputError);
+      await expect(record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }] }, { criterionId: "m", manual: true, baseSatisfied: "already true" }])).rejects.toBeInstanceOf(TaskInputError);
+      expect(w.store.criterionTestEvidence("i1")).toEqual([]);
+    });
+
+    test("AC-1.4 never puts the reason in an event payload", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }], baseSatisfied: "SECRET-REASON-TEXT" }]);
+      const recorded = w.store.sqlite().query("SELECT payload_json AS payload FROM events WHERE type = 'criterion.testsRecorded'").all() as Array<{ payload: string }>;
+      expect(recorded.map((event) => JSON.parse(event.payload))).toEqual([{ criteria: ["a"] }]);
+      const all = w.store.sqlite().query("SELECT payload_json AS payload FROM events").all() as Array<{ payload: string }>;
+      expect(JSON.stringify(all)).not.toContain("SECRET-REASON-TEXT");
+    });
+
+    test("AC-1.5 the description tells implementers about the opt-out", () => {
+      const description = registry.require("change.recordCriterionTests").description;
+      expect(description).toContain("already satisfied");
+      expect(description).toContain("baseSatisfied");
+      expect(description).toContain("name appears in its file as written, optionally qualified by its class");
+    });
+
+    test("AC-2.1 an empty or whitespace reason fails and leaves the stored evidence identical", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      await record(w, [{ criterionId: "a", tests: [{ name: "original", file: "tests/original.test.ts" }], baseSatisfied: "Original reason" }]);
+      const snapshot = w.store.criterionTestEvidence("i1");
+      for (const baseSatisfied of ["", "   ", "\t"]) {
+        await expect(record(w, [{ criterionId: "a", tests: [{ name: "replacement", file: "tests/a.test.ts" }], baseSatisfied }])).rejects.toBeInstanceOf(TaskInputError);
+        expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
+      }
+      expect(snapshot[0]!.baseSatisfiedReason).toBe("Original reason");
+    });
+
+    test("AC-2.2 an invalid or multi-line reason before any pull request records nothing", async () => {
+      const w = await world({}, false, BODY);
+      for (const baseSatisfied of ["  ", "two\nlines"]) {
+        await expect(record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }], baseSatisfied }], false)).rejects.toBeInstanceOf(TaskInputError);
+      }
+      expect(w.store.criterionTestEvidence("i1")).toEqual([]);
+    });
+
+    test("AC-2.3 one invalid reason fails the whole batch", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }] }]);
+      const snapshot = w.store.criterionTestEvidence("i1");
+      await expect(record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }], baseSatisfied: "Valid" }, { criterionId: "b", tests: [{ name: "other", file: "tests/b.test.ts" }], baseSatisfied: " " }])).rejects.toBeInstanceOf(TaskInputError);
+      expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
+      expect(reasonOf(w, "a")).toBeNull();
+    });
+
+    test("AC-3.1 re-recording without the reason clears it, also from the checklist", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }], baseSatisfied: "Compat guarantee; already true on main" }]);
+      expect(reasonOf(w, "a")).toBe("Compat guarantee; already true on main");
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }] }]);
+      expect(w.store.criterionTestEvidence("i1")).toMatchObject([{ criterionId: "a", baseSatisfiedReason: null, tests: [{ name: "does work" }] }]);
+      expect(lastChecklist(w)).not.toContain("Compat guarantee; already true on main");
+    });
+
+    test("AC-3.2 clearing is per criterion", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }], baseSatisfied: "Reason A" }, { criterionId: "b", tests: [{ name: "other", file: "tests/b.test.ts" }], baseSatisfied: "Reason B" }]);
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }] }]);
+      expect(reasonOf(w, "a")).toBeNull();
+      expect(reasonOf(w, "b")).toBe("Reason B");
+      expect(w.store.criterionTestEvidence("i1").find((entry) => entry.criterionId === "b")!.tests).toEqual([{ name: "other", file: "tests/b.test.ts" }]);
+    });
+
+    test("AC-5.1 the checklist line shows the reason next to the linked tests", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts", line: 4, description: "covers behavior" }], baseSatisfied: "Compat guarantee; already true on main" }, { criterionId: "b", tests: [{ name: "other", file: "tests/b.test.ts" }] }]);
+      const a = checklistEntry(w, "a");
+      const b = checklistEntry(w, "b");
+      expect(a).toContain("Compat guarantee; already true on main");
+      expect(a).toContain("tests: does work ([tests/a.test.ts:4](https://example.com/head1/tests/a.test.ts#L4) — covers behavior)");
+      expect(b).not.toContain("already true on main");
+    });
+
+    test("AC-5.2 an approval re-render keeps the reason and re-recording removes it", async () => {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      w.store.replaceCriterionTestEvidence("i1", [{ criterionId: "a", manual: false, tests: [{ name: "does work", file: "tests/a.test.ts" }], baseSatisfiedReason: "Refactor only", recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-10-21T00:00:00.000Z" }]);
+      await approve(w, "a");
+      const line = () => checklistEntry(w, "a");
+      expect(line().startsWith("- [x]")).toBe(true);
+      expect(line()).toContain("Refactor only");
+      await record(w, [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }] }]);
+      expect(line()).not.toContain("Refactor only");
+    });
+  });
+
   test("recordCriterionTests records unverified evidence before a change exists without reading source", async () => {
     const w = await world({}, false, BODY);
     const result = await dispatchTool(
@@ -548,8 +659,8 @@ describe("change tools", () => {
     );
     expect(result).toEqual({ headSha: null });
     expect(w.store.criterionTestEvidence("i1")).toMatchObject([
-      { criterionId: "a", manual: false, tests: [{ name: "does work", file: "tests/a.test.ts" }], recordedHead: null, sourceLinkHead: null },
-      { criterionId: "m", manual: true, tests: [], recordedHead: null, sourceLinkHead: null },
+      { criterionId: "a", manual: false, tests: [{ name: "does work", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: null },
+      { criterionId: "m", manual: true, tests: [], baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: null },
     ]);
     expect(w.host.calls).toEqual([]);
   });
@@ -560,7 +671,7 @@ describe("change tools", () => {
       { headSha: "stale", criteria: [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }] }] },
     ]) {
       const w = await world({ body: PR_BODY }, true, BODY);
-      w.store.replaceCriterionTestEvidence("i1", [{ criterionId: "a", manual: false, tests: [{ name: "original", file: "tests/original.test.ts" }], recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-01-01T00:00:00Z" }]);
+      w.store.replaceCriterionTestEvidence("i1", [{ criterionId: "a", manual: false, tests: [{ name: "original", file: "tests/original.test.ts" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-01-01T00:00:00Z" }]);
       const result = await run("change.recordCriterionTests", { context: {}, deps: w.deps, input }) as Fail;
       expect(result.status).toBe("fail");
       expect(w.store.criterionTestEvidence("i1")).toMatchObject([{ criterionId: "a", tests: [{ name: "original", file: "tests/original.test.ts" }] }]);
@@ -957,6 +1068,9 @@ const BODY = [
 const PR_BODY = "Human intro\n";
 const lastChecklist = (w: Awaited<ReturnType<typeof world>>) =>
   (w.host.calls.filter(([n]) => n === "checklist").at(-1)?.[1] as { markdown: string }).markdown;
+/** One criterion's checklist entry: its line and the detail line under it. */
+const checklistEntry = (w: Awaited<ReturnType<typeof world>>, id: string) =>
+  lastChecklist(w).split(/\n(?=- \[)/).find((entry) => entry.includes(`conveyor:criterion:${id} -->`))!;
 const approve = (w: Awaited<ReturnType<typeof world>>, criterionId: string, headSha = "head1") =>
   run("change.checkCriterion", { context: {}, deps: { ...w.deps, run: { id: "run1", actor: { id: "reviewer-1" } } }, input: { criterionId, headSha }, actor: "reviewer-1" });
 
