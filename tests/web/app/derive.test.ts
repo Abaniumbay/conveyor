@@ -282,3 +282,9 @@ test("a worker's page is read again when the worker, its presence or what it run
   expect(workerStamp(selection, live({ ...worker, name: "other" }))).toEqual({ id: null, stamp: "" });
   expect(workerStamp(boardSelectionFromUrl(new URL("http://x/board")), live(worker))).toEqual({ id: null, stamp: "" });
 });
+
+test("the view's clock is the coordinator's time from the status, not the browser's (#919)", () => {
+  const status = { at: "2020-01-01T00:00:00.000Z", memory: { usedBytes: 1, totalBytes: 2, processBytes: 1 }, disk: { available: false }, storage: { artifacts: { available: false }, temporaryDirectory: { available: false }, workspaceScratch: { available: false } }, uptimeSeconds: 1 } as never;
+  const view = boardViewModel({ model: model([]), account, csrfToken: "token", selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/")), status });
+  expect(view.now).toBe("2020-01-01T00:00:00.000Z");
+});

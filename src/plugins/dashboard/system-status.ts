@@ -19,6 +19,8 @@ export async function collectSystemStatus(options: {
   stat?: StatReader;
   /** The load of one thread averaged over a minute, as a worker reports its own. */
   cpuLoad?: () => number;
+  /** The coordinator's clock, as an ISO time. */
+  now?: () => string;
   memory?: { totalBytes: number; freeBytes: number; processBytes: number; uptimeSeconds: number };
 }): Promise<SystemStatusViewModel> {
   const readStatfs: StatfsReader = options.statfs ?? statfs;
@@ -48,6 +50,7 @@ export async function collectSystemStatus(options: {
     && artifactsMeasurement.device === workspaceScratchMeasurement.device;
   const cpuLoad = (options.cpuLoad ?? (() => (loadavg()[0] ?? 0) / Math.max(1, availableParallelism())))();
   return {
+    ...(options.now ? { at: options.now() } : {}),
     ...(Number.isFinite(cpuLoad) && cpuLoad >= 0 ? { cpuLoad } : {}),
     memory: { usedBytes: memory.totalBytes - memory.freeBytes, totalBytes: memory.totalBytes, processBytes: memory.processBytes },
     disk: diskMeasurement.status,

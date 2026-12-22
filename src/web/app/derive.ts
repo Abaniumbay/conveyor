@@ -244,7 +244,7 @@ export function boardViewModel(input: {
     harnessUsage: model.system.harnessUsage,
     ...(model.system.workers ? { workers: model.system.workers } : {}),
     status: input.status ?? null,
-    now: new Date().toISOString(),
+    now: input.status?.at ?? new Date().toISOString(),
     draining: model.system.draining,
     updatedAt: model.system.updatedAt,
     revision: "",

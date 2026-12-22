@@ -121,6 +121,11 @@ export class DashboardViews {
     this.#config = sources.config;
   }
 
+  /** Changes whenever a worker's newest load report does, so open dashboards can be refreshed. */
+  loadSignature(): string {
+    return this.#store.workers().list().map((worker) => `${worker.id}@${worker.load?.at ?? ""}`).join("|");
+  }
+
   #workers(): WorkerViewModel[] {
     const machines = this.#config.workers?.machines;
     return this.#store.workers().list().map((worker) => ({ ...workerView(this.#store, machines, worker), load: worker.load }));
@@ -1299,6 +1304,7 @@ export class DashboardViews {
   /** Memory, disks and uptime of the server. */
   async systemStatus(): Promise<SystemStatusViewModel> {
     return collectSystemStatus({
+      now: () => new Date().toISOString(),
       database: this.#config.settings.database,
       artifacts: this.#config.settings.artifacts,
       temporaryDirectory: tmpdir(),

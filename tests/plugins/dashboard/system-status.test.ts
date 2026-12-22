@@ -52,4 +52,13 @@ describe("collectSystemStatus", () => {
     expect(measured).toBeGreaterThanOrEqual(0);
     expect(await collectSystemStatus({ ...options, cpuLoad: () => Number.NaN })).not.toHaveProperty("cpuLoad");
   });
+
+  test("stamps the status with the coordinator's own time so report ages follow it (#919)", async () => {
+    const options = {
+      database: "/database", artifacts: "/artifacts", temporaryDirectory: "/temporary", workspaceScratch: "/workspaces",
+      statfs: async () => ({ blocks: 100, bsize: 1, bavail: 50 }) as never,
+      memory: { totalBytes: 16, freeBytes: 8, processBytes: 2, uptimeSeconds: 60 },
+    };
+    expect((await collectSystemStatus({ ...options, now: () => "2026-12-22T10:00:00.000Z" })).at).toBe("2026-12-22T10:00:00.000Z");
+  });
 });

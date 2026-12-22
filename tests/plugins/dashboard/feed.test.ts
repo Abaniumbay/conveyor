@@ -178,3 +178,25 @@ describe("changesDashboard", () => {
     }
   });
 });
+
+describe("a change that raises no event (#919)", () => {
+  test("a changed signature on a status read rebuilds the model and sends a patch", async () => {
+    let signature = "a";
+    const state = { items: [item(1)] };
+    const feed = new DashboardFeed({
+      build: () => model(state.items), settleMs: 5, maxWaitMs: 20, statusIntervalMs: 10,
+      status: async () => ({ memory: { usedBytes: 1, totalBytes: 2, processBytes: 1 }, disk: { available: false }, storage: { artifacts: { available: false }, temporaryDirectory: { available: false }, workspaceScratch: { available: false } }, uptimeSeconds: 1 }),
+      signature: () => signature,
+    });
+    feed.snapshot();
+    const messages: DashboardFeedMessage[] = [];
+    const subscription = feed.subscribe((message) => messages.push(message));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    state.items = [item(1, "Changed")];
+    signature = "b";
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    subscription.unsubscribe();
+    feed.close();
+    expect(messages.some((message) => message.kind === "patch")).toBe(true);
+  });
+});

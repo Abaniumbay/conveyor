@@ -220,6 +220,8 @@ export interface FilesystemStatusViewModel {
 }
 
 export interface SystemStatusViewModel {
+  /** The coordinator's time when the status was read; ages of load reports are counted from it. */
+  at?: string;
   /** The coordinator machine's CPU load: the load of one thread averaged over a minute, 1 being a fully used machine. */
   cpuLoad?: number;
   memory: { usedBytes: number; totalBytes: number; processBytes: number };
