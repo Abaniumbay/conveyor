@@ -391,7 +391,7 @@ describeSandbox("runCodex", () => {
       await new Response(Bun.stdin.stream()).text();
       const id = args[args.length - 2];
       const saved = await Bun.file(process.env.CODEX_HOME + "/sessions/2026/rollout-" + id + ".jsonl").text();
-      let reviewer = JSON.parse(saved.split("\n")[0]).approvals_reviewer;
+      let reviewer = JSON.parse(saved.split("\\n")[0]).approvals_reviewer;
       args.forEach((arg, index) => { if (args[index - 1] === "-c" && arg.startsWith("approvals_reviewer=")) reviewer = JSON.parse(arg.slice("approvals_reviewer=".length)); });
       if (reviewer === "user") {
         console.error(${JSON.stringify("WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.")});
