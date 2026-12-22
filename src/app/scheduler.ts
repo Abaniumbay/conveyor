@@ -248,15 +248,16 @@ export class Scheduler {
   }
 
   /** The dependent's pipeline as the scheduler reads it: its stage ids in order and the stage and `after` of its item.dependenciesMet step. */
-  #dependencyCheck(repositoryId: string): { stages: string[]; stageId: string; after: string } | undefined {
+  #dependencyCheck(repositoryId: string): { stages: string[]; stageId: string; after: string; childStartId: string | undefined } | undefined {
     const { config } = this.#deps;
     const plan = (config.plans ?? []).find((candidate) => candidate.repositoryId === repositoryId);
     // A compiled plan carries repository overrides; a config without plans (legacy or mixed pipelines) is read as written.
     const pipeline = config.repositories[repositoryId]?.pipeline;
     const stages = plan
-      ? plan.stages.map((stage) => ({ id: stage.id, entries: [...stage.actions, ...stage.exitGate].map((task) => ({ task: task.task, after: task.with.after })) }))
+      ? plan.stages.map((stage) => ({ id: stage.id, childrenStartAt: stage.childrenStartAt, entries: [...stage.actions, ...stage.exitGate].map((task) => ({ task: task.task, after: task.with.after })) }))
       : (pipeline === undefined ? [] : config.pipelines[pipeline]?.stages ?? []).map((stage) => ({
         id: stage.id,
+        childrenStartAt: stage.childrenStartAt,
         entries: isNativeStage(stage)
           ? [...stage.actions, ...stage.exitGate].map((entry) => ({ task: entry.task, after: (entry.with as { after?: unknown } | undefined)?.after }))
           : [],
@@ -264,7 +265,11 @@ export class Scheduler {
     for (const stage of stages) {
       for (const entry of stage.entries) {
         if (entry.task === DEPENDENCIES_TASK && typeof entry.after === "string") {
-          return { stages: stages.map((candidate) => candidate.id), stageId: stage.id, after: entry.after };
+          const ids = stages.map((candidate) => candidate.id);
+          const splitter = stages.find((candidate) => candidate.childrenStartAt);
+          const splitIndex = splitter ? ids.indexOf(splitter.id) : -1;
+          const childStartId = !splitter ? undefined : splitter.childrenStartAt === "next" ? ids[splitIndex + 1] : (splitter.childrenStartAt ?? undefined);
+          return { stages: ids, stageId: stage.id, after: entry.after, childStartId };
         }
       }
     }
@@ -273,12 +278,17 @@ export class Scheduler {
 
   /**
    * Whether a blocker no longer holds the dependent at `stageId`. A dependent past the stage of its
-   * dependenciesMet step has passed the check, so a blocker sent back later does not stop it.
+   * dependenciesMet step has passed the check, so a blocker sent back later does not stop it. An item
+   * still at the stage children start at never ran the check itself (a child starts there): it stays held.
    */
   #dependencyMet(dependent: StoredIssue, stageId: string | null, blocker: StoredIssue | null): boolean {
     const { config } = this.#deps;
     const check = this.#dependencyCheck(dependent.repositoryId);
-    if (check && stageId !== null && check.stages.indexOf(stageId) > check.stages.indexOf(check.stageId)) return true;
+    if (check && stageId !== null) {
+      const index = check.stages.indexOf(stageId);
+      const startIndex = check.childStartId !== undefined ? check.stages.indexOf(check.childStartId) : -1;
+      if (index > check.stages.indexOf(check.stageId) && index > startIndex) return true;
+    }
     return dependencyResolved(blocker, check?.after, (repositoryId) => {
       const pipeline = config.repositories[repositoryId]?.pipeline;
       return pipeline === undefined ? null : config.pipelines[pipeline]?.stages.map((stage) => stage.id) ?? null;

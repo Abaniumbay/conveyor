@@ -138,6 +138,8 @@ const SCHEDULING_EVENTS: readonly EventType[] = [
   "task.woken", "worker.released", "item.requeued", "gate.requirementChanged", "gate.boardApprovalChanged", "command.accepted",
   // Its item holds no runner of this host while the job is on the worker.
   "worker.leaseGranted",
+  // A blocker's stage or state can release a dependent held at selection, whatever made the change.
+  "item.stageChanged", "item.updated",
 ];
 /** How often the GitHub request counts are logged, and the window they cover. */
 const GITHUB_CALL_SUMMARY_MS = 60 * 60_000;

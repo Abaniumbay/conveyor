@@ -16,6 +16,7 @@
     - { id: breakdownPlan, task: breakdown.planComplete }
     - id: dependencies
       task: item.dependenciesMet
+      with: { after: merge }
       wait: { timeout: unlimited, poll: 5m }
 
 - id: refinement-review

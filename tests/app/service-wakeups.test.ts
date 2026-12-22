@@ -921,9 +921,10 @@ describe("steps on workers", () => {
 });
 
 describe("gate-only executions", () => {
-  async function gateOnlySetup(gate: "ci" | "script", cursor: "exit-gate" | "none" | "script-pending") {
+  async function gateOnlySetup(gate: "ci" | "script", cursor: "exit-gate" | "none" | "script-pending", runners = 2) {
     const { config, first } = await setup(false, false, gate);
-    config.settings.runners = 2;
+    // Set before the setup's projection events request their scheduling pass.
+    config.settings.runners = runners;
     config.repositories.repo!.concurrency = 1;
     addRunningHolder(first.store, config);
     first.store.setStageState({ issueId: "holder", stageId: "implementation", status: "running", feedbackCycle: 0, configHash: config.hash });
@@ -946,8 +947,7 @@ describe("gate-only executions", () => {
   });
 
   test("a gate-only execution is not admitted when the global runner limit is reached", async () => {
-    const { config, first } = await gateOnlySetup("ci", "exit-gate");
-    config.settings.runners = 1;
+    const { first } = await gateOnlySetup("ci", "exit-gate", 1);
     schedule(first.service);
     expect(first.executed).toEqual([]);
     await first.service.close();
