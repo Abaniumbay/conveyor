@@ -314,8 +314,10 @@ stays the source of truth: the copy saves requests and is never trusted past its
 - **Waits** for something GitHub reports by webhook (CI finishing, a new pull request head, a blocker
   closing) name those events and run again within seconds of one. When none comes they look again
   after their `settings.events.fallback`, from the copy.
-- **Nothing is read periodically.** A repository without a managed webhook (polling) is still read in
-  full every `settings.reconcileInterval`, and its waits poll at their `wait.poll`.
+- **Nothing is read periodically**, except an item that advanced and still waits for GitHub to show
+  its new stage label: it is read afresh every `settings.reconcileInterval`, so a label delivery that
+  came too early or was lost does not hold it. A repository without a managed webhook (polling) is
+  still read in full every `settings.reconcileInterval`, and its waits poll at their `wait.poll`.
 
 How long each kind of data is used before it is read again:
 
