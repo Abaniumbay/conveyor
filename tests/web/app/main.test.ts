@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page, type Route } from "playwright";
 
 import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { createWebAuth, hashPassword } from "../../../src/web/auth";
 import { normalizeDashboard } from "../../../src/web/model";
 import { createWebHandler } from "../../../src/web/server";
-import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel } from "../../../src/web/types";
+import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, WorkerStepViewModel } from "../../../src/web/types";
 import { dashboardViews } from "../../support/dashboard";
 import { deliveryWorld } from "../../support/delivery-world";
 import { fakeCommandBus } from "../../support/web-commands";
@@ -73,7 +73,7 @@ const reportTotals = {
 
 function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean } = {}) {
   const role = options.role ?? "superuser";
-  const state = { title: "Before", workerJobRuns: true, workerDrained: false };
+  const state = { title: "Before", workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
   const drains: string[] = [];
   const reclassified: unknown[][] = [];
   const dismissed: unknown[][] = [];
@@ -84,7 +84,8 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
   const passwordHash = hashPassword(password, { salt: "0123456789abcdef" });
   const account = { id: "operator", username: "operator", role, avatar: "🐼", sessionVersion: 1 };
   const workers = (): Pick<DashboardViewModel, "workers"> => ({ workers: [{
-    id: "w-1", name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: state.workerDrained,
+    id: state.workerId, name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: state.workerDrained,
+    leases: state.workerJobRuns ? 1 : 0,
     jobs: state.workerJobRuns ? [{ id: "job-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", since: "2026-10-20T12:00:00Z" }] : [],
   }] });
   const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, options.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, options.issue), ...(options.workers ? workers() : {}) }), settleMs: 5, maxWaitMs: 20 });
@@ -140,6 +141,19 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     getSteeringRun: () => null,
     getSteeringEvents: () => [],
     getIssueActivity: (issueId) => options.activity && issueId === "github:sample/repo#20" ? { ...options.activity, issueId } : null,
+    getWorkerPage: (name, before) => {
+      if (!options.workers || name !== "a-worker-with-a-rather-long-name") return null;
+      const long = "a-repository-with-a-very-long-identifier-name";
+      const step = (id: string, extra: Partial<WorkerStepViewModel> = {}): WorkerStepViewModel => ({
+        id, repository: long, issueNumber: 20, stageId: "verify", stepId: "a-step-with-a-rather-long-identifier-name", kind: "script",
+        startedAt: "2026-10-20T10:00:00Z", finishedAt: "2026-10-20T10:01:30Z", durationMs: 90_000, outcome: "done", ...extra,
+      });
+      const worker = workers().workers![0]!;
+      if (state.workerId !== "w-1") return { worker, steps: [], nextBefore: null };
+      return before === "step-3"
+        ? { worker, steps: [step("step-4"), step("step-5", { outcome: "failed" }), step("step-6", { outcome: "interrupted" })], nextBefore: null }
+        : { worker, steps: [step("step-1", state.workerStepEnded ? {} : { finishedAt: null, durationMs: null, outcome: null }), step("step-2", { outcome: "lost" }), step("step-3")], nextBefore: "step-3" };
+    },
     getIssueRunEvents: () => null,
     getIssueConversation: (issueId) => options.conversation && issueId === "github:sample/repo#20" ? { ...options.conversation, issueId } : null,
     getIssueJourney: (issueId) => issueId === "github:sample/repo#20"
@@ -159,6 +173,18 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     reclassified,
     dismissed,
     drains,
+    /** The step the worker ran ends, and it runs nothing now. */
+    endWorkerStep() {
+      state.workerStepEnded = true;
+      state.workerJobRuns = false;
+      feed.invalidate();
+    },
+    /** The worker is revoked and another enrolled under its name. */
+    replaceWorker() {
+      state.workerId = "w-2";
+      state.workerJobRuns = false;
+      feed.invalidate();
+    },
     rename(title: string) {
       state.title = title;
       feed.invalidate();
@@ -363,6 +389,102 @@ describe("dashboard application", () => {
       expect(await worker.textContent()).not.toContain("takes no new jobs");
       expect(app.drains).toEqual(["drain a-worker-with-a-rather-long-name", "resume a-worker-with-a-rather-long-name"]);
       expect(await page.evaluate(() => document.documentElement.dataset.sameDocument)).toBe("yes");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("a worker's page opens from the System panel, lists its steps, pages to older ones and fits 360 px in light and dark", async () => {
+    const app = startApp({ workers: true });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
+      await signIn(page, app.url);
+      await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
+      const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      for (const scheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.goto(`${app.url}/board`);
+        await page.locator("[data-server-status] > summary").click();
+        expect(await page.locator(".worker-summary").textContent()).toBe("1 of 1 workers connected, 1 of 2 slots in use");
+        expect(await overflow()).toBeLessThanOrEqual(0);
+        await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
+        await page.locator(".worker-list a", { hasText: "a-worker-with-a-rather-long-name" }).click();
+        await page.locator(".worker-page .worker-step").first().waitFor();
+        expect(new URL(page.url()).pathname).toBe("/workers/a-worker-with-a-rather-long-name");
+        expect(await page.evaluate(() => document.documentElement.dataset.sameDocument)).toBe("yes");
+        expect(await page.locator(".worker-page h2").textContent()).toBe("a-worker-with-a-rather-long-name");
+        const stepIds = () => page.locator(".worker-step").evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-step")));
+        const newer = await stepIds();
+        expect(newer).toEqual(["step-1", "step-2", "step-3"]);
+        const first = await page.locator(".worker-step").first().textContent();
+        expect(first).toContain("running");
+        expect(await page.locator(".worker-step").nth(1).textContent()).toContain("lost with the worker");
+        expect(await overflow()).toBeLessThanOrEqual(0);
+
+        await page.getByRole("link", { name: "Older steps" }).click();
+        await page.locator('[data-step="step-4"]').waitFor();
+        const ids = await stepIds();
+        expect(ids).toEqual(["step-4", "step-5", "step-6"]);
+        expect(new Set([...newer, ...ids]).size).toBe(6);
+        expect(await page.getByRole("link", { name: "Older steps" }).count()).toBe(0);
+        expect(await overflow()).toBeLessThanOrEqual(0);
+      }
+    } finally {
+      app.stop();
+    }
+  }, 60_000);
+
+  test("an open worker page follows the worker: a step that ends is shown as ended, and a worker enrolled under the name does not show the old one's steps", async () => {
+    const app = startApp({ workers: true });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/workers/a-worker-with-a-rather-long-name`);
+      const first = page.locator('[data-step="step-1"]');
+      await first.waitFor();
+      expect(await first.textContent()).toContain("running");
+      app.endWorkerStep();
+      await page.waitForFunction(() => !document.querySelector('[data-step="step-1"]')?.textContent?.includes("running"));
+      expect(await first.textContent()).toContain("done");
+      app.replaceWorker();
+      await page.getByText("ran no steps yet").waitFor();
+      expect(await page.locator(".worker-step").count()).toBe(0);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("a delayed answer for an earlier visit never replaces the page of the current one", async () => {
+    const app = startApp({ workers: true });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/board`);
+      const held = Promise.withResolvers<Route>();
+      const workerRequests = "**/api/v1/workers/**";
+      await page.route(workerRequests, held.resolve, { times: 1 });
+      await page.locator("[data-server-status] > summary").click();
+      const workerLink = page.locator(".worker-list a", { hasText: "a-worker-with-a-rather-long-name" });
+      const firstRequest = page.waitForRequest(workerRequests, { timeout: 10_000 });
+      await Promise.all([firstRequest, workerLink.click()]);
+      const firstRoute = await held.promise;
+      await page.goBack();
+      // The board draw clears the first visit's data URL before the second visit requests it again.
+      await page.locator('body[data-dashboard-view="board"]').waitFor({ timeout: 10_000 });
+      await page.locator("[data-server-status] > summary").click();
+      await workerLink.click();
+      await page.locator('[data-step="step-1"]').waitFor({ timeout: 10_000 });
+      const late = {
+        worker: { id: "w-1", name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 1, jobs: [] },
+        steps: [{ id: "late-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", kind: "script", startedAt: "2026-10-20T09:00:00Z", finishedAt: null, durationMs: null, outcome: null }],
+        nextBefore: null,
+      };
+      await firstRoute.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(late) });
+      await Bun.sleep(300);
+      expect(await page.locator(".worker-step").evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-step")))).toEqual(["step-1", "step-2", "step-3"]);
     } finally {
       app.stop();
     }

@@ -20,7 +20,7 @@ import { themeInitScript } from "./styles";
 import { SUPERUSER_ENTITIES, type DashboardFeedListener, type DashboardFeedSubscription, type DashboardItem, type DashboardModel, type DashboardPatch } from "./model";
 import { dashboardAppBundle } from "./app-bundle";
 import { dashboardAppShell } from "./app-shell";
-import type { AgentProfileViewModel, DashboardPageSelection, RecentActivityViewModel, SteeringViewModel, DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRunEventsViewModel, ReportPeriod, ReportViewModel, SystemStatusViewModel } from "./types";
+import type { AgentProfileViewModel, DashboardPageSelection, RecentActivityViewModel, SteeringViewModel, DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRunEventsViewModel, ReportPeriod, ReportViewModel, SystemStatusViewModel, WorkerPageViewModel } from "./types";
 
 export type WebAuthApi = ReturnType<typeof createWebAuth>;
 export type BacklogDirection = "up" | "down";
@@ -67,6 +67,7 @@ export interface WebHandlerDependencies {
     createdAt: string;
   }> | Promise<Array<{ sequence: number; type: string; text: string; createdAt: string }>>;
   getIssueActivity: (issueId: string, before?: string) => IssueActivityViewModel | null | Promise<IssueActivityViewModel | null>;
+  getWorkerPage: (name: string, before?: string) => WorkerPageViewModel | null | Promise<WorkerPageViewModel | null>;
   getIssueRunEvents: (issueId: string, runId: string, before?: number) => IssueRunEventsViewModel | null | Promise<IssueRunEventsViewModel | null>;
   getIssueConversation: (issueId: string) => IssueConversationViewModel | null | Promise<IssueConversationViewModel | null>;
   getIssueJourney: (issueId: string) => IssueJourneyViewModel | null | Promise<IssueJourneyViewModel | null>;
@@ -84,7 +85,7 @@ export interface WebHandlerDependencies {
 /** The dashboard's reads: what the dashboard plugin serves to these routes. */
 export type DashboardReads = Pick<WebHandlerDependencies,
   | "getIssueDetails" | "getDashboardSnapshot" | "subscribeDashboardFeed" | "getDashboardFeedStatus" | "getDashboardDone"
-  | "getRecentActivity" | "getSteeringView" | "getSteeringRun" | "getSteeringEvents" | "getIssueActivity" | "getIssueRunEvents"
+  | "getRecentActivity" | "getSteeringView" | "getSteeringRun" | "getSteeringEvents" | "getIssueActivity" | "getWorkerPage" | "getIssueRunEvents"
   | "getIssueConversation" | "getIssueJourney"
 >;
 
@@ -385,6 +386,7 @@ const DASHBOARD_PATHS = new Set(["/", "/board", "/graph", "/recent", "/attention
 function isDashboardPath(path: string): boolean {
   return DASHBOARD_PATHS.has(path)
     || /^\/(team|reports|repositories)\/[^/]{1,200}$/.test(path)
+    || /^\/workers\/[a-z0-9-]{1,63}$/.test(path)
     || /^\/operator\/runs\/[A-Za-z0-9-]{1,100}$/.test(path)
     || /^\/issues\/[^/]{1,200}\/[1-9]\d*(?:\/(conversation|journey|logs))?$/.test(path);
 }
@@ -903,7 +905,10 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       const methodError = requireMethod(request, "GET");
       if (methodError) return methodError;
       const currentSession = session(request);
-      if (!currentSession) return redirect(path === "/" && !url.search ? "/login" : `/login?returnTo=${encodeURIComponent(`${path}${url.search}`)}`);
+      if (!currentSession) {
+        const login = path === "/" && !url.search ? "/login" : `/login?returnTo=${encodeURIComponent(`${path}${url.search}`)}`;
+        return path.startsWith("/workers/") ? response(null, 302, "text/plain; charset=utf-8", { location: login }) : redirect(login);
+      }
       if (path === "/accounts" && currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
       try {
         const bundle = await dashboardAppBundle();
@@ -1249,6 +1254,21 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
         return activity ? json(activity) : text("Issue not found", 404);
       } catch {
         return json({ error: "activity unavailable" }, 503);
+      }
+    }
+
+    const workerPage = /^\/api\/v1\/workers\/([a-z0-9-]{1,63})$/.exec(path);
+    if (workerPage) {
+      const methodError = requireMethod(request, "GET");
+      if (methodError) return methodError;
+      if (!session(request)) return json({ error: "unauthorized" }, 401);
+      const before = url.searchParams.get("before");
+      if (before !== null && !/^[A-Za-z0-9-]{1,100}$/.test(before)) return text("Invalid step cursor", 400);
+      try {
+        const page = await dependencies.getWorkerPage(workerPage[1]!, before ?? undefined);
+        return page ? json(page) : text("Worker not found", 404);
+      } catch {
+        return json({ error: "worker unavailable" }, 503);
       }
     }
 

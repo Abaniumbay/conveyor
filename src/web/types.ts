@@ -335,7 +335,7 @@ export interface DashboardPageSelection {
   recentCursor?: { occurredAt: string; id: string | null } | null;
 }
 
-export type DashboardView = "board" | "graph" | "recent" | "attention" | "agent" | "team" | "reports" | "repositories" | "repository" | "about" | "accounts" | "profile" | "notifications";
+export type DashboardView = "board" | "graph" | "recent" | "attention" | "agent" | "team" | "reports" | "repositories" | "repository" | "about" | "accounts" | "profile" | "notifications" | "worker";
 
 /** An item in the relationship graph. Context nodes are non-current items reached from a current item. */
 export interface GraphNodeViewModel {
@@ -554,6 +554,8 @@ export interface DashboardViewModel {
   accounts?: readonly DashboardAccountViewModel[];
   /** Browser-push categories, loaded only for the Notifications view. */
   notifications?: NotificationPreferencesViewModel;
+  /** A worker and the steps it ran, loaded only for a worker's page. */
+  workerPage?: WorkerPageViewModel;
   csrfToken: string;
   account?: DashboardAccountViewModel;
   /** The running server's build, for About. */
@@ -570,11 +572,36 @@ export interface WorkerViewModel {
   since: string;
   architecture: string | null;
   jobs: readonly WorkerJobViewModel[];
+  /** Every active lease it holds, including those whose origin is gone: each takes a slot. */
+  leases: number;
   slots: number | null;
   /** The configuration lets it run the steps of at least one repository. */
   accepts: boolean;
   /** An operator lets it take no new jobs. */
   drained: boolean;
+}
+
+/** A step a worker ran, for the worker's page. */
+export interface WorkerStepViewModel {
+  id: string;
+  repository: string | null;
+  issueNumber: number | null;
+  stageId: string;
+  stepId: string | null;
+  kind: "agent" | "script";
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  /** Null while it runs; `lost` is a worker lost together with the step. */
+  outcome: "done" | "failed" | "interrupted" | "lost" | null;
+}
+
+/** A worker's page: the worker and a page of the steps it ran, the newest first. */
+export interface WorkerPageViewModel {
+  worker: WorkerViewModel;
+  steps: readonly WorkerStepViewModel[];
+  /** The step id the next older page follows; null on the last page. */
+  nextBefore: string | null;
 }
 
 /** A step that runs on a worker now. */

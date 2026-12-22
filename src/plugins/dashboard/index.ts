@@ -49,6 +49,7 @@ export function createDashboard({ events, sources }: PresentationOptions): Dashb
       getSteeringRun: (runId) => views.getSteeringRun(runId),
       getSteeringEvents: (runId, after) => views.getSteeringEvents(runId, after),
       getIssueActivity: (issueId, before) => views.issueActivity(issueId, before),
+      getWorkerPage: (name, before) => views.workerPage(name, before),
       getIssueRunEvents: (issueId, runId, before) => views.issueRunEvents(issueId, runId, before),
       getIssueConversation: (issueId) => views.issueConversation(issueId),
       getIssueJourney: (issueId) => views.issueJourney(issueId),

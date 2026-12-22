@@ -1125,6 +1125,15 @@ async function main(): Promise<void> {
       "Ship a reliable dashboard overview",
     ]);
     await expectReachableElement(page.locator("[data-sticky-filter-summary]"), "Sticky filter summary");
+    // The Workers section of the connection popover, and the demo worker's own page (#924).
+    await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
+    await stabilize(page);
+    await page.locator(".server-status > summary").click();
+    await page.locator(".worker-list", { hasText: DEMO_WORKER }).waitFor({ state: "visible", timeout: 10_000 });
+    await expectText(page, "Workers");
+    // Only the Workers section: the System block above it shows the live memory, disk and uptime of the host.
+    await page.locator(".worker-list").screenshot({ path: path.join(OUTPUT_DIRECTORY, "board-workers.png") });
+    await capture(page, baseUrl, "worker", `/workers/${DEMO_WORKER}`, [DEMO_WORKER, "Steps it ran"]);
     await capture(page, baseUrl, "graph", "/graph?stage=review", ["Workflow graph"]);
     await page.locator(".graph-svg").waitFor({ state: "visible", timeout: 10_000 });
     await capture(page, baseUrl, "repositories", "/repositories", [

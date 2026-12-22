@@ -253,6 +253,7 @@ function startDashboard(state: {
     getSteeringRun: () => null,
     getSteeringEvents: () => [],
     getIssueActivity: () => null,
+    getWorkerPage: () => null,
     getIssueRunEvents: () => null,
     getIssueConversation: () => null,
     getIssueJourney: () => null,

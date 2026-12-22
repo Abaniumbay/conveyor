@@ -5,9 +5,9 @@ import { render } from "preact";
 
 import { DashboardBody, LiveDetailsContext, prepareDashboardRender, viewTitle, type LiveDetails } from "../render";
 import { olderDoneSchema, type DashboardItem } from "../model";
-import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel } from "../types";
+import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
 import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
-import { boardSelectionFromUrl, boardViewModel, itemTabOf, runningWorkerJobs, selectedItem, viewDataUrl, type BoardSelection, type ViewData } from "./derive";
+import { boardSelectionFromUrl, boardViewModel, itemTabOf, runningWorkerJobs, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
 import { ActivityPanel, ConversationPanel, JourneyPanel } from "./details";
 import { LiveStore } from "./store";
 
@@ -75,10 +75,21 @@ function syncRecent(view: string, seq: number): void {
 }
 
 /** What the shown view loaded for itself (Team, Reports, Operator, …), by the address it was loaded for. */
-const viewData: { url: string | null; data: ViewData | null; failed: boolean; stale: boolean } = { url: null, data: null, failed: false, stale: false };
+const viewData: { url: string | null; data: ViewData | null; failed: boolean; stale: boolean; request: number; stamp: string } = { url: null, data: null, failed: false, stale: false, request: 0, stamp: "" };
 
-function syncViewData(url: string | null): void {
+/** A worker's page is read again when the worker, or what it runs, changed; the page of another worker is never kept. */
+function followWorker(url: string | null, live: { id: string | null; stamp: string }): void {
+  if (url === null || url !== viewData.url) return;
+  const shown = viewData.data?.workerPage?.worker.id;
+  if (shown !== undefined && shown !== live.id) viewData.data = null;
+  if (live.stamp !== viewData.stamp) viewData.stale = true;
+}
+
+function syncViewData(url: string | null, stamp = ""): void {
   if (url === viewData.url && !viewData.stale) return;
+  const request = viewData.request + 1;
+  viewData.request = request;
+  viewData.stamp = stamp;
   // Reading the shown address again keeps its data on the page until the new data arrives.
   if (url !== viewData.url || viewData.failed) viewData.data = null;
   viewData.url = url;
@@ -87,7 +98,7 @@ function syncViewData(url: string | null): void {
   stopSteering();
   if (url === null) return;
   const failed = () => {
-    if (viewData.url !== url) return;
+    if (viewData.request !== request) return;
     viewData.data = {};
     viewData.failed = true;
     schedule();
@@ -100,10 +111,11 @@ function syncViewData(url: string | null): void {
   void fetch(url, { headers: { accept: "application/json" }, cache: "no-store" })
     .then(async (response) => {
       if (response.status === 401) return location.assign(`/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`);
-      if (viewData.url !== url) return;
+      if (viewData.request !== request) return;
       const body: unknown = await response.json().catch(() => null);
+      if (viewData.request !== request) return;
       if (!response.ok || !body || typeof body !== "object") return failed();
-      viewData.data = body as ViewData;
+      viewData.data = url.startsWith("/api/v1/workers/") ? { workerPage: body as WorkerPageViewModel } : body as ViewData;
       followSteering();
       schedule();
     })
@@ -215,7 +227,10 @@ function draw(): void {
   const from: unknown = history.state?.from;
   const selection = boardSelectionFromUrl(new URL(location.href), typeof from === "string" ? from : null);
   syncRecent(selection.view, state.seq);
-  syncViewData(viewDataUrl(selection, location.search));
+  const dataUrl = viewDataUrl(selection, location.search);
+  const live = workerStamp(selection, state.model);
+  followWorker(dataUrl, live);
+  syncViewData(dataUrl, live.stamp);
   syncOutsideItem(selection);
   syncDoneSearch(selection);
   const model = boardViewModel({

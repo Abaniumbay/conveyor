@@ -3,9 +3,11 @@
 import type { DashboardItem, DashboardModel } from "../model";
 import type { DashboardAccountViewModel, DashboardViewModel, GraphViewModel, IssueCardViewModel, RecentActivityViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
 
+const WORKER_PATH = /^\/workers\/([a-z0-9-]{1,63})$/;
+
 /** The dashboard's views. */
 export type AppView = "board" | "graph" | "recent" | "attention" | "repositories" | "repository"
-  | "team" | "reports" | "agent" | "accounts" | "profile" | "notifications" | "about";
+  | "team" | "reports" | "agent" | "accounts" | "profile" | "notifications" | "about" | "worker";
 
 /** The views whose own data is loaded from `/api/v1/views/<name>` when they are shown. */
 export const VIEW_DATA: Partial<Record<AppView, string>> = {
@@ -13,7 +15,7 @@ export const VIEW_DATA: Partial<Record<AppView, string>> = {
 };
 
 /** What a view loaded for itself, merged into the view model. */
-export type ViewData = Partial<Pick<DashboardViewModel, "team" | "report" | "steering" | "accounts" | "notifications" | "build">>;
+export type ViewData = Partial<Pick<DashboardViewModel, "team" | "report" | "steering" | "accounts" | "notifications" | "build" | "workerPage">>;
 
 /** What the address bar selects. */
 export interface BoardSelection {
@@ -26,6 +28,8 @@ export interface BoardSelection {
   agentId: string | null;
   /** The Operator run shown, or null for the latest. */
   runId: string | null;
+  /** The worker whose page is shown, by name. */
+  workerName: string | null;
   repositoryIds: readonly string[];
   q: string;
   state: string | null;
@@ -43,7 +47,7 @@ const ITEM_PATH = /^\/issues\/([^/]+)\/([1-9]\d*)(?:\/(conversation|journey|logs
 export function dashboardPath(pathname: string): string | null {
   if (pathname === "/" || pathname === "/board") return pathname;
   if (["/graph", "/recent", "/attention", "/repositories", "/team", "/reports", "/operator", "/accounts", "/profile", "/settings/notifications", "/about"].includes(pathname)) return pathname;
-  if (/^\/(team|reports|operator\/runs|repositories)\/[^/]+$/.test(pathname) || ITEM_PATH.test(pathname)) return pathname;
+  if (/^\/(team|reports|operator\/runs|repositories)\/[^/]+$/.test(pathname) || ITEM_PATH.test(pathname) || WORKER_PATH.test(pathname)) return pathname;
   return null;
 }
 
@@ -58,7 +62,7 @@ export function itemTabOf(pathname: string): "summary" | "conversation" | "journ
   return tab === "logs" ? "activity" : tab === "conversation" || tab === "journey" ? tab : "summary";
 }
 
-type ViewRoute = { view: AppView; repositoryId: string | null; agentId: string | null; runId: string | null };
+type ViewRoute = { view: AppView; repositoryId: string | null; agentId: string | null; runId: string | null; workerName: string | null };
 
 const decoded = (value: string | undefined): string | null => {
   try { return value === undefined ? null : decodeURIComponent(value); } catch { return null; }
@@ -66,7 +70,7 @@ const decoded = (value: string | undefined): string | null => {
 
 function viewOf(pathname: string): ViewRoute {
   const path = pathname.replace(/\/+$/, "") || "/";
-  const route = (view: AppView, extra: Partial<ViewRoute> = {}): ViewRoute => ({ view, repositoryId: null, agentId: null, runId: null, ...extra });
+  const route = (view: AppView, extra: Partial<ViewRoute> = {}): ViewRoute => ({ view, repositoryId: null, agentId: null, runId: null, workerName: null, ...extra });
   const simple: Record<string, AppView> = {
     "/graph": "graph", "/recent": "recent", "/attention": "attention", "/repositories": "repositories",
     "/team": "team", "/reports": "reports", "/operator": "agent", "/accounts": "accounts",
@@ -83,6 +87,8 @@ function viewOf(pathname: string): ViewRoute {
   if (agent) return route("team", { agentId: decoded(agent[1]) });
   const report = /^\/reports\/([^/]+)$/.exec(path);
   if (report) return route("reports", { repositoryId: decoded(report[1]) });
+  const worker = WORKER_PATH.exec(path);
+  if (worker) return route("worker", { workerName: worker[1]! });
   const run = /^\/operator\/runs\/([A-Za-z0-9-]{1,100})$/.exec(path);
   if (run) return route("agent", { runId: run[1]! });
   return route("board");
@@ -90,6 +96,11 @@ function viewOf(pathname: string): ViewRoute {
 
 /** The query that loads a view's own data, or null for a view that has none. */
 export function viewDataUrl(selection: BoardSelection, search: string): string | null {
+  if (selection.view === "worker") {
+    if (!selection.workerName) return null;
+    const before = new URLSearchParams(search).get("before");
+    return `/api/v1/workers/${selection.workerName}${before ? `?before=${encodeURIComponent(before)}` : ""}`;
+  }
   const name = VIEW_DATA[selection.view];
   if (!name) return null;
   const query = new URLSearchParams();
@@ -148,6 +159,15 @@ export function runningWorkerJobs(model: DashboardModel, { repository, number }:
   return (model.system.workers ?? []).flatMap(({ jobs }) => jobs.filter((job) => job.repository === repository && job.issueNumber === number).map(({ id }) => id));
 }
 
+/** What the live model says of the worker whose page is shown: its identity and what it runs, so the page is read again when either changes. */
+export function workerStamp(selection: Pick<BoardSelection, "view" | "workerName">, model: DashboardModel): { id: string | null; stamp: string } {
+  if (selection.view !== "worker") return { id: null, stamp: "" };
+  const worker = (model.system.workers ?? []).find(({ name }) => name === selection.workerName);
+  return worker
+    ? { id: worker.id, stamp: [worker.id, worker.presence, worker.leases, ...worker.jobs.map(({ id }) => id)].join("|") }
+    : { id: null, stamp: "" };
+}
+
 /** The item the address opens, among the items the browser holds. */
 export function selectedItem(selection: BoardSelection, items: readonly DashboardItem[]): DashboardItem | null {
   const issue = selection.issue;
@@ -157,6 +177,11 @@ export function selectedItem(selection: BoardSelection, items: readonly Dashboar
 function card(item: DashboardItem, csrfToken: string): IssueCardViewModel {
   const { placement: _placement, column: _column, order: _order, needsYou: _needsYou, conversation: _conversation, ...rest } = item;
   return { ...rest, csrfToken };
+}
+
+/** The load status of the shown view, when that view loads data of its own. */
+function viewStatusOf(selection: BoardSelection, status: "loading" | "failed" | null | undefined): Pick<DashboardViewModel, "viewStatus"> | Record<string, never> {
+  return status && (VIEW_DATA[selection.view] || viewDataUrl(selection, "")) ? { viewStatus: status } : {};
 }
 
 /** The board for this account and selection. */
@@ -255,7 +280,7 @@ export function boardViewModel(input: {
     account,
     ...(input.viewData ?? {}),
     ...(input.viewData?.steering ? {} : { steering: { ...model.system.steering, selected: null } }),
-    ...(input.viewStatus && VIEW_DATA[selection.view] ? { viewStatus: input.viewStatus } : {}),
+    ...viewStatusOf(selection, input.viewStatus),
   };
 }
 

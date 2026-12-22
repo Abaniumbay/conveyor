@@ -2105,7 +2105,7 @@ test("shows tests linked when evidence exists without current-head approval", ()
 });
 
 describe("draining a worker from the System panel", () => {
-  const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, jobs: [] };
+  const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, leases: 0, jobs: [] };
   const workers = [{ ...worker, name: "pi", drained: false }, { ...worker, id: "w2", name: "arm", drained: true }];
 
   test("a superuser drains a worker and resumes a drained one", () => {
@@ -2239,9 +2239,9 @@ describe("parent details", () => {
   });
 
   test("the System panel lists the workers, their presence and their jobs, with names as text", () => {
-    const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false,
+    const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 1,
       jobs: [{ id: "j1", repository: "app", issueNumber: 7, stageId: "verify", stepId: "<i>check</i>", since: "2026-12-20T10:05:00Z" }] };
-    const html = renderDashboard({ ...dashboard, workers: [{ ...worker, name: "pi" }, { ...worker, id: "w2", name: "<b>x</b>", presence: "lost", architecture: null, slots: null, accepts: false, drained: false, jobs: [] }] });
+    const html = renderDashboard({ ...dashboard, workers: [{ ...worker, name: "pi" }, { ...worker, id: "w2", name: "<b>x</b>", presence: "lost", architecture: null, slots: null, accepts: false, drained: false, leases: 0, jobs: [] }] });
     expect(html).toContain("<h2>Workers</h2>");
     expect(html).toContain("<strong>pi</strong>");
     expect(html).toContain("1 of 2 jobs · arm64");

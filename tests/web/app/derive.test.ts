@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemTabOf, runningWorkerJobs, viewDataUrl } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemTabOf, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 
 function item(number: number, overrides: Partial<DashboardItem> = {}): DashboardItem {
@@ -104,7 +104,7 @@ describe("boardViewModel", () => {
 describe("boardSelectionFromUrl", () => {
   test("reads the filters and the Done limit", () => {
     expect(boardSelectionFromUrl(new URL("https://conveyor.example.com/?repo=a&repo=b&q=fix&state=running&doneLimit=40"))).toEqual({
-      view: "board", repositoryId: null, graphStage: null, agentId: null, runId: null, repositoryIds: ["a", "b"], q: "fix", state: "running", issue: null, doneLimit: 40,
+      view: "board", repositoryId: null, graphStage: null, agentId: null, runId: null, workerName: null, repositoryIds: ["a", "b"], q: "fix", state: "running", issue: null, doneLimit: 40,
     });
   });
 
@@ -231,6 +231,18 @@ describe("account and admin views", () => {
     expect(viewDataUrl(selection("/"), "")).toBeNull();
   });
 
+  test("a worker's page is a view of its own that loads the worker's data, from the page the address names", () => {
+    const worker = selection("/workers/pi");
+    expect(worker.view).not.toBe("board");
+    expect(worker).toMatchObject({ view: "worker", workerName: "pi" });
+    expect(viewDataUrl(worker, "")).toBe("/api/v1/workers/pi");
+    expect(viewDataUrl(worker, "?before=step-9")).toBe("/api/v1/workers/pi?before=step-9");
+    expect(dashboardPath("/workers/pi")).toBe("/workers/pi");
+    expect(dashboardPath("/workers/pi/drain")).toBeNull();
+    expect(() => selection("/workers/%E0%A4%A")).not.toThrow();
+    expect(selection("/workers/%E0%A4%A").view).toBe("board");
+  });
+
   test("puts the loaded data into the view", () => {
     const view = boardViewModel({ model: model([]), account, csrfToken: "token", selection: selection("/settings/notifications"), viewData: { notifications: { questions: true, stopped: false, done: true } } });
     expect(view).toMatchObject({ view: "notifications", notifications: { questions: true, stopped: false, done: true } });
@@ -247,7 +259,7 @@ describe("account and admin views", () => {
 
 test("names the steps of one item that run on workers now", () => {
   const job = { stageId: "verify", stepId: "check", since: "2026-10-20T00:00:00Z" };
-  const worker = { presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false };
+  const worker = { presence: "connected" as const, since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 2 };
   const live = model([item(1)]);
   expect(runningWorkerJobs(live, item(1))).toEqual([]);
   live.system = { ...live.system, workers: [
@@ -255,4 +267,18 @@ test("names the steps of one item that run on workers now", () => {
     { ...worker, id: "b", name: "b", jobs: [{ ...job, id: "other-repository", repository: "else", issueNumber: 1 }, { ...job, id: "also-mine", repository: "repo", issueNumber: 1 }] },
   ] };
   expect(runningWorkerJobs(live, item(1))).toEqual(["mine", "also-mine"]);
+});
+
+test("a worker's page is read again when the worker, its presence or what it runs changes, and by identity, not name", () => {
+  const selection = boardSelectionFromUrl(new URL("http://x/workers/pi"));
+  const worker = { id: "w1", name: "pi", presence: "connected" as "connected" | "lost", since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 1,
+    jobs: [{ id: "j1", repository: "repo", issueNumber: 1, stageId: "verify", stepId: "check", since: "2026-10-20T00:00:00Z" }] };
+  const live = (...workers: (typeof worker)[]) => { const base = model([item(1)]); base.system = { ...base.system, workers }; return base; };
+  const before = workerStamp(selection, live(worker));
+  expect(before.id).toBe("w1");
+  expect(workerStamp(selection, live({ ...worker, jobs: [], leases: 0 })).stamp).not.toBe(before.stamp);
+  expect(workerStamp(selection, live({ ...worker, presence: "lost" })).stamp).not.toBe(before.stamp);
+  expect(workerStamp(selection, live({ ...worker, id: "w2" })).stamp).not.toBe(before.stamp);
+  expect(workerStamp(selection, live({ ...worker, name: "other" }))).toEqual({ id: null, stamp: "" });
+  expect(workerStamp(boardSelectionFromUrl(new URL("http://x/board")), live(worker))).toEqual({ id: null, stamp: "" });
 });

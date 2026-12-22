@@ -102,6 +102,7 @@ interface CallLog {
   mcp: unknown[][];
   steering: unknown[][];
   issueActivity: unknown[][];
+  workerPage: unknown[][];
   issueRunEvents: unknown[][];
   issueConversation: unknown[][];
   issueJourney: unknown[][];
@@ -120,7 +121,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes",
     secureCookies: false,
   });
-  const calls: CallLog = { answers: [], reorders: [], moves: [], webhooks: [], mcp: [], steering: [], issueActivity: [], issueRunEvents: [], issueConversation: [], issueJourney: [], messages: [], retries: [], resumes: [], pauses: [], dismissals: [], boardApprovals: [], manualApprovals: [] };
+  const calls: CallLog = { answers: [], reorders: [], moves: [], webhooks: [], mcp: [], steering: [], issueActivity: [], workerPage: [], issueRunEvents: [], issueConversation: [], issueJourney: [], messages: [], retries: [], resumes: [], pauses: [], dismissals: [], boardApprovals: [], manualApprovals: [] };
   const dependencies = {
     auth,
     username: "operator",
@@ -153,6 +154,10 @@ function setup(overrides: Record<string, unknown> = {}) {
         }],
         nextRunBefore: null,
       };
+    },
+    getWorkerPage: async (...args: unknown[]) => {
+      calls.workerPage.push(args);
+      return args[0] === "ghost" ? null : { worker: { id: "w-1", name: String(args[0]), presence: "connected" }, steps: [], nextBefore: null };
     },
     getIssueRunEvents: async (...args: unknown[]) => {
       calls.issueRunEvents.push(args);
@@ -879,6 +884,46 @@ describe("createWebHandler", () => {
     const events = await handler(new Request("http://localhost/api/issues/github%3Aowner%2Frepo%231/activity/runs/run-2/events?before=2", { headers: { cookie } }));
     expect(events.status).toBe(200);
     expect(calls.issueRunEvents).toEqual([["github:owner/repo#1", "run-2", 2]]);
+  });
+
+  test("serves the worker's page address as the application, and its data to a signed-in session only", async () => {
+    const { handler, calls } = setup();
+    const anonymous = await handler(new Request("http://localhost/workers/pi", { redirect: "manual" }));
+    expect(anonymous.status).toBe(302);
+    expect(anonymous.headers.get("location")).toBe("/login?returnTo=%2Fworkers%2Fpi");
+    const { cookie } = await login(handler);
+    const shell = await (await handler(new Request("http://localhost/", { headers: { cookie } }))).text();
+    const page = await handler(new Request("http://localhost/workers/pi", { headers: { cookie } }));
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    expect(await page.text()).toBe(shell);
+    expect((await handler(new Request("http://localhost/workers/pi", { method: "POST", headers: { cookie } }))).status).toBe(405);
+    expect((await handler(new Request("http://localhost/workers/Bad_Name", { headers: { cookie } }))).status).not.toBe(200);
+
+    expect(await (await handler(new Request("http://localhost/api/v1/workers/pi"))).json()).toEqual({ error: "unauthorized" });
+    expect((await handler(new Request("http://localhost/api/v1/workers/pi"))).status).toBe(401);
+    expect(calls.workerPage).toEqual([]);
+    const data = await handler(new Request("http://localhost/api/v1/workers/pi", { headers: { cookie } }));
+    expect(data.status).toBe(200);
+    expect(data.headers.get("cache-control")).toBe("no-store");
+    expect(await data.json()).toMatchObject({ worker: { name: "pi" }, steps: [], nextBefore: null });
+    expect(calls.workerPage).toEqual([["pi", undefined]]);
+    expect((await handler(new Request("http://localhost/api/v1/workers/ghost", { headers: { cookie } }))).status).toBe(404);
+    expect((await handler(new Request("http://localhost/api/v1/workers/pi", { method: "POST", headers: { cookie } }))).status).toBe(405);
+    expect((await handler(new Request("http://localhost/api/v1/workers/Bad_Name", { headers: { cookie } }))).status).toBe(404);
+  });
+
+  test("refuses a malformed step cursor on the worker's page data and passes a valid one on", async () => {
+    const { handler, calls } = setup();
+    const { cookie } = await login(handler);
+    for (const before of ["a%2Fb", "x".repeat(101)]) {
+      const response = await handler(new Request(`http://localhost/api/v1/workers/pi?before=${before}`, { headers: { cookie } }));
+      expect(response.status).toBe(400);
+      expect(await response.text()).toBe("Invalid step cursor");
+    }
+    expect(calls.workerPage).toEqual([]);
+    expect((await handler(new Request("http://localhost/api/v1/workers/pi?before=step-9", { headers: { cookie } }))).status).toBe(200);
+    expect(calls.workerPage).toEqual([["pi", "step-9"]]);
   });
 
   test("serves an authenticated issue journey", async () => {
