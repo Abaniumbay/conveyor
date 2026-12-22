@@ -777,7 +777,7 @@ repositories:
 
 ### Base-test run
 
-`repositories.<id>.settings.baseTests` is `{ command, report, interpreter?, testFiles? }` (strict: unknown keys are errors). Only a repository sets it. It tells the task `change.baseTestsRun` how to run an item's linked criterion tests against the base branch's production code, so a later check can tell a test that passes without the change.
+`repositories.<id>.settings.baseTests` is `{ command, report, interpreter?, testFiles? }` (strict: unknown keys are errors). Only a repository sets it. It tells the task `change.baseTestsRun` how to run an item's linked criterion tests against the base branch's production code, so the implementation exit gate's `change.baseTestsFailed` can tell a test that passes without the change. The packaged pipeline runs the act after `change.ensure` and the check after `change.criterionTestsVerified`; the check fails, naming criterion, test and file, for each linked test that matches exactly one passed case, skips criteria recorded as already satisfied on the base branch (listing them with their reason), and passes with `not configured` when the repository has no `settings.baseTests`.
 
 - `command` is a script, resolved from the configuration folder like a `script.run` script. It runs with `interpreter` (default `bun run`; `[]` executes the script itself).
 - `report` is where the command writes its JUnit XML report, relative to the base copy (no leading `/`, no `.` or `..` segments).
@@ -1019,11 +1019,13 @@ stages:
       - { id: workspace, task: workspace.ensure }
       - { id: implement, task: agent.run, with: { agent: implementer } }
       - { id: ensureChange, task: change.ensure, with: { closingReference: true, criteriaChecklist: true } }
+      - { id: baseTests, task: change.baseTestsRun }
       - { id: startCi, task: ci.start, when: ci.enabled }
     exit-gate:
       - { id: pushed, task: workspace.pushed }
       - { id: criteriaSynced, task: change.criteriaInSync }
       - { id: criterionTests, task: change.criterionTestsVerified }
+      - { id: baseTestsFailed, task: change.baseTestsFailed }
       - { id: ciDefined, task: ci.defined, when: ci.required, onFail: { stop: blocked } }
       - { id: ciGate, task: ci.passed, when: ci.required, wait: { timeout: 3h, poll: 1m } }
       - { id: criterionTestReports, task: change.criterionTestsPassed, when: ci.required, onFail: { return: implementation } }

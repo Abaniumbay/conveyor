@@ -74,7 +74,7 @@ function similarJunitCases(test: string, cases: JunitCase[]): string {
   return names.length > 0 ? ` Similar report cases: ${names.map((name) => `"${name}"`).join(", ")}.` : " No similar report cases were found.";
 }
 
-function matchJunitCase(link: string, cases: JunitCase[]): JunitCase[] {
+export function matchJunitCase(link: string, cases: JunitCase[]): JunitCase[] {
   const hash = link.indexOf("#");
   if (hash < 0) return cases.filter((test) => test.name === link);
   const suite = link.slice(0, hash);

@@ -204,6 +204,11 @@ export async function deliveryWorld(options: {
   ciRunsFor?: (head: string, heads: readonly string[]) => CiRun[] | undefined;
   /** The quality report the provider serves for a head (`null`: none; `heads` as above). */
   qualityReport?: (head: string, heads: readonly string[]) => string | null;
+  /**
+   * Configure the repository's `settings.baseTests` with a stub command that reports the linked test `feature` as passed on the
+   * base unless `feature.txt` (kept at its change-head content in the copy) says `fails-on-base`, in which case it reports it failed.
+   */
+  baseTests?: boolean;
   /** The JUnit report the provider serves for a head, in place of the one with the linked test. */
   junitReport?: (head: string) => string;
   /** Implementation runs after the first push a new head, as a fix after a return does: all of them, or those the function accepts (by run number). */
@@ -247,6 +252,18 @@ export async function deliveryWorld(options: {
       verify: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
     },
   };
+  if (options.baseTests) {
+    const command = path.join(root, "base-tests.ts");
+    await writeFile(command, [
+      `import { readFileSync, writeFileSync, mkdirSync } from "node:fs";`,
+      `const request = JSON.parse(await Bun.stdin.text());`,
+      `const outcome = readFileSync("feature.txt", "utf8").includes("fails-on-base") ? "<failure/>" : "";`,
+      `mkdirSync(request.report.split("/").slice(0, -1).join("/") || ".", { recursive: true });`,
+      `writeFileSync(request.report, \`<testsuite><testcase name="feature">\${outcome}</testcase></testsuite>\`);`,
+      "",
+    ].join("\n"));
+    repository.settings = { ...repository.settings, baseTests: { command, report: "reports/junit.xml", testFiles: ["feature.txt"] } };
+  }
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeFile(entrypoint, [
     stringify({

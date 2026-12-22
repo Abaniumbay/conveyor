@@ -49,8 +49,10 @@ describe("reference configuration", () => {
     expect((quality.exitGate[0] as { with?: unknown }).with ?? {}).toEqual({});
 
     const implementation = byId("implementation");
-    expect(implementation.exitGate.map((task) => task.id)).toEqual(["pushed", "criteriaSynced", "criterionTests", "ciDefined", "ciGate", "criterionTestReports"]);
+    expect(implementation.exitGate.map((task) => task.id)).toEqual(["pushed", "criteriaSynced", "criterionTests", "baseTestsFailed", "ciDefined", "ciGate", "criterionTestReports"]);
     expect(implementation.exitGate.find((task) => task.id === "ciGate")).toMatchObject({ task: "ci.passed", wait: { timeoutMs: 3 * 3_600_000, pollMs: 60_000 } });
+    expect(implementation.actions.find((task) => task.id === "baseTests")).toMatchObject({ task: "change.baseTestsRun", kind: "act" });
+    expect(implementation.exitGate.find((task) => task.id === "baseTestsFailed")).toMatchObject({ task: "change.baseTestsFailed", kind: "check", onFail: null });
     expect(implementation.exitGate.find((task) => task.id === "criterionTestReports")).toMatchObject({ task: "change.criterionTestsPassed" });
     expect(byId("review").actions.map((task) => task.id)).toEqual(["ciSettled", "criterionTests", "review"]);
 
@@ -208,9 +210,9 @@ describe("reference configuration", () => {
     expect(config.repositories.service!.ci.provider).toBe("actions");
     expect(config.repositories.service!.ci.junit).toEqual({ artifact: "junit-test-results", path: "**/junit.xml" });
     const { actions, gate, reviewActions, review } = gates("service");
-    expect(actions).toEqual(["workspace", "implement", "ensureChange", "startCi"]);
+    expect(actions).toEqual(["workspace", "implement", "ensureChange", "baseTests", "startCi"]);
     expect(actions).toContain("startCi");
-    expect(gate).toEqual(["pushed", "criteriaSynced", "criterionTests", "ciDefined", "ciGate", "criterionTestReports"]);
+    expect(gate).toEqual(["pushed", "criteriaSynced", "criterionTests", "baseTestsFailed", "ciDefined", "ciGate", "criterionTestReports"]);
     const implementation = config.plans[0]!.stages.find((stage) => stage.id === "implementation")!;
     expect(implementation.exitGate.find((task) => task.id === "criterionTests")).toMatchObject({
       task: "change.criterionTestsVerified", kind: "check", onFail: null,

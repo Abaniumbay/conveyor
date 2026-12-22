@@ -14,8 +14,9 @@ import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { log } from "../log/logger";
 import { transferGit } from "../workspace/transfer";
 import { BaseCopyError, prepareBaseCopy } from "../workspace/base-copy";
-import { junitCases } from "./change-criteria";
-import type { BaseTestsRecord } from "./context";
+import { junitCases, matchJunitCase } from "./change-criteria";
+import type { BaseTestsRecord, ChangeContext } from "./context";
+import type { CodeHost } from "../codehost/types";
 import { defineGroup, fail, InfrastructureError, pass, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 import { confinedScriptJob } from "./script-sandbox";
@@ -32,12 +33,13 @@ const ENGINE_FAILURES = [125, 126, 127];
 const MAX_REPORT_BYTES = 64 * 1024 * 1024;
 const SETTING = "settings.baseTests";
 
-/** The linked tests of the non-manual criteria, each (file, name) once, in criterion order then link order. */
+/** The linked tests of the non-manual criteria that are not recorded as already satisfied on the base, each (file, name) once, in criterion order then link order. */
 function linkedTests(evidence: ReturnType<Deps["store"]["criterionTestEvidence"]>): Array<{ criterionId: string; name: string; file: string }> {
   const seen = new Set<string>();
   const tests: Array<{ criterionId: string; name: string; file: string }> = [];
   for (const entry of evidence) {
-    if (entry.manual) continue;
+    // A criterion recorded as already satisfied on the base branch has no test that can fail there.
+    if (entry.manual || entry.baseSatisfiedReason) continue;
     for (const test of entry.tests) {
       const key = JSON.stringify([test.file, test.name]);
       if (seen.has(key)) continue;
@@ -214,4 +216,54 @@ const run: TaskDefinition<Record<string, never>, unknown, Deps> = {
   },
 };
 
-export const changeBaseTestsGroup = defineGroup<BaseTestsDeps>("change", [run]);
+/** What the base-test check uses: the repository setting, the stored evidence and the live change head. */
+export interface BaseTestsFailedDeps extends Pick<TaskDeps, "config" | "repository" | "issueId"> {
+  store: Pick<TaskStore, "criterionTestEvidence">;
+  codeHost?: Pick<CodeHost, "getChange"> | null;
+}
+
+const failed: TaskDefinition<unknown, unknown, BaseTestsFailedDeps> = {
+  name: "change.baseTestsFailed",
+  kind: "check",
+  description:
+    "Fails when a linked test of a non-manual criterion passes against the base branch's production code, so it cannot prove the change. It reads the run `change.baseTestsRun` recorded and decides deterministically: a linked test passes on the base only when it matches exactly one JUnit case (by `name` or `classname#name`, case-sensitively) whose outcome is `passed`; a failed, errored, skipped, ambiguous or absent case counts as failing there. The failure lists every passing-on-base test as criterion id, test name and file. A criterion recorded as already satisfied on the base branch is skipped and listed with its reason. A run recorded for another head than the live change head, or no recorded run, fails; a repository without `settings.baseTests` passes and the result says the base run is not configured. It carries no route, so the stage's default gate retry returns the message to implementation.",
+  observesExternal: true,
+  reads: ["change", "baseTests"],
+  writes: [],
+  invalidates: [],
+  async run({ context, deps }: TaskArgs<unknown, unknown, BaseTestsFailedDeps>): Promise<TaskResult> {
+    if (!deps.config.repositories[deps.repository.id]?.settings.baseTests) return pass({ baseRun: "not configured" });
+    const change: ChangeContext | null | undefined = context.change;
+    if (!change) return fail("No change request exists yet");
+    const host = deps.codeHost;
+    if (!host) throw new Error(`no code host configured for ${deps.issueId}`);
+    const live = await host.getChange({ address: deps.repository.address, id: change.ref.id });
+    const recorded = context.baseTests;
+    if (!recorded || recorded.status !== "ran") return fail(`No base run is recorded for head ${live.headSha}; run change.baseTestsRun for it`);
+    if (recorded.headSha !== live.headSha || change.headSha !== live.headSha) {
+      return fail(`The base run was recorded for head ${recorded.headSha} but the change head is ${live.headSha}; run change.baseTestsRun for the current head`);
+    }
+    const cases = recorded.cases.map(({ name, classname, outcome }) => ({ name, suite: classname, outcome }));
+    const skipped: Array<{ criterionId: string; reason: string }> = [];
+    const passing: Array<{ criterionId: string; name: string; file: string }> = [];
+    for (const entry of deps.store.criterionTestEvidence(deps.issueId)) {
+      if (entry.manual) continue;
+      if (entry.baseSatisfiedReason) {
+        skipped.push({ criterionId: entry.criterionId, reason: entry.baseSatisfiedReason });
+        continue;
+      }
+      for (const test of entry.tests) {
+        const matches = matchJunitCase(test.name, cases);
+        if (matches.length === 1 && matches[0]!.outcome === "passed") passing.push({ criterionId: entry.criterionId, name: test.name, file: test.file });
+      }
+    }
+    const skippedText = skipped.length > 0 ? ` Skipped as already satisfied on the base branch: ${skipped.map((entry) => `${entry.criterionId} (${entry.reason})`).join("; ")}.` : "";
+    if (passing.length > 0) {
+      const list = passing.map((test) => `${test.criterionId}: "${test.name}" in ${test.file}`).join("; ");
+      return fail(`These linked tests pass on the base branch's production code, so they do not prove the change: ${list}. Make each one fail without the change.${skippedText}`, { details: { passing, skipped } });
+    }
+    return pass({ baseRun: "recorded", headSha: live.headSha, skipped });
+  },
+};
+
+export const changeBaseTestsGroup = defineGroup<BaseTestsDeps & BaseTestsFailedDeps>("change", [run, failed]);
