@@ -12,6 +12,9 @@ import { WORKER_PROTOCOL_VERSION } from "../../../src/worker/protocol";
 import type { RuntimeIssueContext, ScopedMcpFactory } from "../../../src/app/runtime";
 import type { ConveyorConfig } from "../../../src/config/load";
 import { ConveyorStore } from "../../../src/db/store";
+import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
+import { DASHBOARD_SNAPSHOT_SELECTION } from "../../../src/plugins/dashboard/views";
+import { applyDashboardPatch, normalizeDashboard } from "../../../src/web/model";
 import { ReviewFindings } from "../../../src/db/review-findings";
 import { ItemTodos } from "../../../src/db/todos";
 import { ConsoleSink, type LogRecord, log } from "../../../src/log/logger";
@@ -3431,5 +3434,165 @@ describe("the machine of each run and step in an item's activity", () => {
       expect(html).toContain("2 of 2 workers connected, 2 of 4 slots in use");
       w.store.close();
     });
+  });
+});
+
+describe("the load of each worker on the dashboard and on its page", () => {
+  const sample = (cpuLoad: number, used: number, free: number) => ({ cpuLoad, memoryUsedBytes: used, memoryTotalBytes: 8 * 1024 ** 3, diskFreeBytes: free, diskTotalBytes: 200 * 1024 ** 3 });
+  const GIB = 1024 ** 3;
+  const HOUR = 3_600_000;
+  const NOW = new Date();
+  const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+
+  async function world() {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-load-"));
+    temporaryDirectories.push(root);
+    const config = dashboardResumeConfig(root);
+    Object.assign(config, { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: {} } });
+    const store = await ConveyorStore.open(config.settings.database);
+    const service = new ConveyorService(config, store, {} as never);
+    let joined = 0;
+    const join = (name: string) => {
+      joined += 1;
+      store.workers().createEnrollment(name, `hash-${joined}`, new Date(Date.now() + 60_000).toISOString());
+      return store.workers().join(`hash-${joined}`, `key-${joined}`)!;
+    };
+    const views = dashboardViews(service);
+    const page = (name: string) => views.workerPage(name, undefined, NOW)!;
+    /** The worker's page as the browser draws it. */
+    const html = (name: string) => renderDashboard({ ...views.dashboard("csrf"), view: "worker", workerPage: page(name), now: NOW.toISOString() });
+    return { store, join, views, page, html };
+  }
+
+  test("each worker carries its newest report and the time of it; a worker without reports carries none [AC-1.2, AC-2.3]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    w.join("old");
+    w.store.workers().recordLoad(pi.id, sample(0.2, 2 * GIB, 100 * GIB), ago(10 * 60_000));
+    w.store.workers().recordLoad(pi.id, sample(0.5, 3 * GIB, 120 * GIB), ago(2 * 60_000));
+    const workers = w.views.dashboard("csrf").workers!;
+    expect(workers.find(({ name }) => name === "pi")!.load).toMatchObject({ at: ago(2 * 60_000), cpuLoad: 0.5, memoryUsedBytes: 3 * GIB, diskFreeBytes: 120 * GIB });
+    expect(workers.find(({ name }) => name === "old")!.load).toBeNull();
+    w.store.close();
+  });
+
+  test("the 24 hour series holds a report 23 h 59 min old and not one 24 h 1 min old [AC-5.2]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    w.store.workers().recordLoad(pi.id, sample(0.3, GIB, GIB), ago(23 * HOUR + 59 * 60_000));
+    w.store.workers().recordLoad(pi.id, sample(0.9, 7 * GIB, 7 * GIB), ago(24 * HOUR + 60_000));
+    const { day } = w.page("pi").history!;
+    expect(day.map(({ cpuLoad }) => cpuLoad)).toEqual([0.3]);
+    w.store.close();
+  });
+
+  test("the 7 day series holds a report 6 d 23 h old and not one 7 d 1 h old [AC-6.2]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    w.store.workers().recordLoad(pi.id, sample(0.4, GIB, GIB), ago(6 * 24 * HOUR + 23 * HOUR));
+    w.store.workers().recordLoad(pi.id, sample(0.8, GIB, GIB), ago(7 * 24 * HOUR + HOUR));
+    expect(w.page("pi").history!.week.map(({ cpuLoad }) => cpuLoad)).toEqual([0.4]);
+    w.store.close();
+  });
+
+  test("the page lists the last 24 hours and the last 7 days apart, each as a table with plain bars [AC-5.1, AC-6.1]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    for (const [age, cpu] of [[3 * HOUR, 0.1], [2 * HOUR, 0.2], [HOUR, 0.3], [30 * HOUR, 0.4], [3 * 24 * HOUR, 0.5], [6 * 24 * HOUR, 0.6], [8 * 24 * HOUR, 0.7]] as const) {
+      w.store.workers().recordLoad(pi.id, sample(cpu, 2 * GIB, 100 * GIB), ago(age));
+    }
+    expect(w.page("pi").history!.day).toHaveLength(3);
+    expect(w.page("pi").history!.week).toHaveLength(4);
+    const html = w.html("pi");
+    const day = html.slice(html.indexOf('aria-label="Last 24 hours"'), html.indexOf('aria-label="Last 7 days"'));
+    const week = html.slice(html.indexOf('aria-label="Last 7 days"'), html.indexOf("<h3>Steps it ran"));
+    expect(day.match(/<th scope="row"/g)).toHaveLength(3);
+    expect(week.match(/<th scope="row"/g)).toHaveLength(4);
+    expect(day).toContain('<span class="report-bar" style="width:');
+    expect(day).not.toMatch(/<svg|<canvas|<script/);
+    expect(week).toContain("50%");
+    expect(week).not.toContain("70%");
+    expect(day).not.toContain("40%");
+    w.store.close();
+  });
+
+  test("the page counts the age of a report from the live clock, not from when it was read [AC-4.1]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    w.store.workers().recordLoad(pi.id, sample(0.5, GIB, GIB), ago(60_000));
+    const later = new Date(NOW.getTime() + 2 * HOUR).toISOString();
+    const html = renderDashboard({ ...w.views.dashboard("csrf"), view: "worker", workerPage: w.page("pi"), now: later });
+    expect(html).toContain("Reported 2 h ago");
+    expect(html).not.toContain("Reported 1 min ago");
+    w.store.close();
+  });
+
+  test("a worker with no reports shows no values and empty periods; a worker with only recent reports shows them in both [AC-4.2, AC-5.3, AC-6.3]", async () => {
+    const w = await world();
+    w.join("old");
+    const empty = w.html("old");
+    expect(empty).toContain("No values known");
+    expect(empty.match(/No values in this period/g)).toHaveLength(2);
+    expect(empty).not.toContain("Reported");
+    expect(empty).not.toContain('class="report-bar"');
+    const pi = w.join("pi");
+    w.store.workers().recordLoad(pi.id, sample(0, 0, 100 * GIB), ago(30 * 60_000));
+    const recent = w.html("pi");
+    expect(recent).not.toContain("No values in this period");
+    expect(recent).toContain("Reported 30 min ago");
+    expect(recent).not.toMatch(/NaN|Infinity|undefined/);
+    expect(recent.match(/width:([\d.]+)%/g)!.every((width) => Number.parseFloat(width.slice(6)) <= 100)).toBe(true);
+    w.store.close();
+  });
+
+  test("a report the store rejects never reaches the page, and reports of one period are averaged [AC-7.2]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -5, 1e308]) {
+      expect(w.store.workers().recordLoad(pi.id, sample(bad, GIB, GIB), ago(HOUR))).toBe(false);
+      expect(w.store.workers().recordLoad(pi.id, sample(0.1, bad, GIB), ago(HOUR))).toBe(false);
+      expect(w.store.workers().recordLoad(pi.id, sample(0.1, GIB, bad), ago(HOUR))).toBe(false);
+    }
+    expect(w.page("pi").history).toEqual({ day: [], week: [] });
+    w.store.workers().recordLoad(pi.id, sample(0.2, 2 * GIB, 10 * GIB), ago(30 * 60_000));
+    w.store.workers().recordLoad(pi.id, sample(0.4, 4 * GIB, 20 * GIB), ago(20 * 60_000));
+    expect(w.page("pi").history!.day).toMatchObject([{ memoryUsedBytes: 3 * GIB, diskFreeBytes: 15 * GIB }]);
+    expect(w.page("pi").history!.day[0]!.cpuLoad).toBeCloseTo(0.3);
+    w.store.close();
+  });
+  test("the load signature follows the newest report of any worker and ignores older ones [AC-1.2]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    const empty = w.views.loadSignature();
+    w.store.workers().recordLoad(pi.id, sample(0.5, GIB, GIB), ago(2 * 60_000));
+    const first = w.views.loadSignature();
+    expect(first).not.toBe(empty);
+    w.store.workers().recordLoad(pi.id, sample(0.1, GIB, GIB), ago(10 * 60_000));
+    expect(w.views.loadSignature()).toBe(first);
+    w.store.workers().recordLoad(pi.id, sample(0.7, GIB, GIB), ago(60_000));
+    expect(w.views.loadSignature()).not.toBe(first);
+    w.store.close();
+  });
+
+  test("a load report recorded while a dashboard listens reaches it as a patch with the new load [AC-1.2]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    const feed = new DashboardFeed({
+      build: () => normalizeDashboard(w.views.dashboard("", { ...DASHBOARD_SNAPSHOT_SELECTION })),
+      status: () => w.views.systemStatus(),
+      signature: () => w.views.loadSignature(),
+      settleMs: 5, maxWaitMs: 20, statusIntervalMs: 10,
+    });
+    const model = feed.snapshot().model;
+    const loadOf = () => model.system.workers!.find(({ name }) => name === "pi")!.load;
+    expect(loadOf()).toBeNull();
+    const subscription = feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
+    await Bun.sleep(40);
+    w.store.workers().recordLoad(pi.id, sample(0.6, 3 * GIB, 120 * GIB), ago(60_000));
+    await Bun.sleep(150);
+    subscription.unsubscribe();
+    feed.close();
+    expect(loadOf()).toMatchObject({ at: ago(60_000), cpuLoad: 0.6, memoryUsedBytes: 3 * GIB });
+    w.store.close();
   });
 });

@@ -21,6 +21,8 @@ export interface DashboardFeedOptions {
   build: () => DashboardModel;
   /** Reads the server status (memory, disks) sent alongside the model. */
   status?: () => Promise<SystemStatusViewModel>;
+  /** A short text that changes when something the model shows changes without an event (a worker's load report); checked on each status read. */
+  signature?: () => string;
   /** How long a burst of changes may keep arriving before the model is rebuilt. */
   settleMs?: number;
   /** The longest a change waits for its burst to end. */
@@ -32,7 +34,7 @@ export interface DashboardFeedOptions {
 }
 
 export class DashboardFeed {
-  readonly #options: Required<Omit<DashboardFeedOptions, "status">> & Pick<DashboardFeedOptions, "status">;
+  readonly #options: Required<Omit<DashboardFeedOptions, "status" | "signature">> & Pick<DashboardFeedOptions, "status" | "signature">;
   readonly #listeners = new Set<DashboardFeedListener>();
   #model: DashboardModel | null = null;
   #dirty = true;
@@ -42,6 +44,7 @@ export class DashboardFeed {
   #dirtySince: number | null = null;
   #statusTimer: ReturnType<typeof setTimeout> | null = null;
   #status: SystemStatusViewModel | null = null;
+  #signature: string | null = null;
   #builds = 0;
 
   constructor(options: DashboardFeedOptions) {
@@ -151,6 +154,12 @@ export class DashboardFeed {
     const tick = async () => {
       let delay = this.#options.statusIntervalMs;
       try {
+        const signature = this.#options.signature?.();
+        if (signature !== undefined && signature !== this.#signature) {
+          const first = this.#signature === null;
+          this.#signature = signature;
+          if (!first) this.invalidate();
+        }
         const status = await read();
         if (JSON.stringify(status) !== JSON.stringify(this.#status)) {
           this.#status = status;

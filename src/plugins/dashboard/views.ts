@@ -20,7 +20,7 @@ import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
+import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
 import { workerWaitMissing } from "../../tasks/worker-wait";
 import { collectSystemStatus } from "./system-status";
 
@@ -87,6 +87,29 @@ function todosView(items: readonly TodoItem[]): IssueTodosViewModel | null {
 }
 
 /** Builds the dashboard's view models from what it reads; it holds no state of its own. */
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** Reports averaged over periods counted back from `now`, oldest first; a period without a report is left out. `at` is the period's start. */
+function loadBuckets(reports: readonly WorkerLoadViewModel[], now: number, bucketMs: number, buckets: number): WorkerLoadViewModel[] {
+  const periods = new Map<number, WorkerLoadViewModel[]>();
+  for (const report of reports) {
+    const values = [report.cpuLoad, report.memoryUsedBytes, report.memoryTotalBytes, report.diskFreeBytes, report.diskTotalBytes];
+    if (!values.every((value) => Number.isFinite(value) && value >= 0)) continue;
+    const index = Math.min(buckets - 1, Math.max(0, Math.floor((now - Date.parse(report.at)) / bucketMs)));
+    periods.set(index, [...(periods.get(index) ?? []), report]);
+  }
+  const mean = (members: readonly WorkerLoadViewModel[], pick: (report: WorkerLoadViewModel) => number) => members.reduce((sum, report) => sum + pick(report), 0) / members.length;
+  return [...periods].sort(([a], [b]) => b - a).map(([index, members]) => ({
+    at: new Date(now - (index + 1) * bucketMs).toISOString(),
+    cpuLoad: mean(members, (report) => report.cpuLoad),
+    memoryUsedBytes: Math.round(mean(members, (report) => report.memoryUsedBytes)),
+    memoryTotalBytes: members[members.length - 1]!.memoryTotalBytes,
+    diskFreeBytes: Math.round(mean(members, (report) => report.diskFreeBytes)),
+    diskTotalBytes: members[members.length - 1]!.diskTotalBytes,
+  }));
+}
+
 export class DashboardViews {
   readonly #sources: DashboardSources;
   readonly #store: DashboardStore;
@@ -98,9 +121,14 @@ export class DashboardViews {
     this.#config = sources.config;
   }
 
+  /** Changes whenever a worker's newest load report does, so open dashboards can be refreshed. */
+  loadSignature(): string {
+    return this.#store.workers().list().map((worker) => `${worker.id}@${worker.load?.at ?? ""}`).join("|");
+  }
+
   #workers(): WorkerViewModel[] {
     const machines = this.#config.workers?.machines;
-    return this.#store.workers().list().map((worker) => workerView(this.#store, machines, worker));
+    return this.#store.workers().list().map((worker) => ({ ...workerView(this.#store, machines, worker), load: worker.load }));
   }
 
   /** Matches the event stream revision to displayed repository facts, excluding volatile report timestamps. */
@@ -1173,10 +1201,16 @@ export class DashboardViews {
   }
 
   /** A worker, by the name it has among the workers that were not revoked, and a page of the steps it ran, the newest first. */
-  workerPage(name: string, before?: string): WorkerPageViewModel | null {
+  workerPage(name: string, before?: string, now: Date = new Date()): WorkerPageViewModel | null {
     if (!this.#config.workers) return null;
     const worker = this.#workers().find((candidate) => candidate.name === name);
-    return worker ? { worker, ...workerSteps(this.#store, worker.id, before), timeline: this.#store.workers().timeline(worker.id) } : null;
+    if (!worker) return null;
+    const history = (windowMs: number, bucketMs: number) => loadBuckets(this.#store.workers().loadHistory(worker.id, { from: new Date(now.getTime() - windowMs).toISOString(), to: now.toISOString() }), now.getTime(), bucketMs, windowMs / bucketMs);
+    return {
+      worker, ...workerSteps(this.#store, worker.id, before), timeline: this.#store.workers().timeline(worker.id),
+      history: { day: history(DAY_MS, HOUR_MS), week: history(7 * DAY_MS, DAY_MS) },
+      now: now.toISOString(),
+    };
   }
 
   /** One page of an item's runs, newest first, each with its latest events. */
@@ -1270,6 +1304,7 @@ export class DashboardViews {
   /** Memory, disks and uptime of the server. */
   async systemStatus(): Promise<SystemStatusViewModel> {
     return collectSystemStatus({
+      now: () => new Date().toISOString(),
       database: this.#config.settings.database,
       artifacts: this.#config.settings.artifacts,
       temporaryDirectory: tmpdir(),

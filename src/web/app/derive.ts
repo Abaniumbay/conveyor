@@ -160,11 +160,16 @@ export function runningWorkerJobs(model: DashboardModel, { repository, number }:
 }
 
 /** What the live model says of the worker whose page is shown: its identity and what it runs, so the page is read again when either changes. */
+/** The coordinator's status and clock when its status is known, otherwise this machine's clock. */
+function coordinatorClock(status: SystemStatusViewModel | null | undefined): { status: SystemStatusViewModel | null; now: string } {
+  return { status: status ?? null, now: status?.at ?? new Date().toISOString() };
+}
+
 export function workerStamp(selection: Pick<BoardSelection, "view" | "workerName">, model: DashboardModel): { id: string | null; stamp: string } {
   if (selection.view !== "worker") return { id: null, stamp: "" };
   const worker = (model.system.workers ?? []).find(({ name }) => name === selection.workerName);
   return worker
-    ? { id: worker.id, stamp: [worker.id, worker.presence, worker.leases, ...worker.jobs.map(({ id }) => id)].join("|") }
+    ? { id: worker.id, stamp: [worker.id, worker.presence, worker.leases, worker.load?.at ?? "", ...worker.jobs.map(({ id }) => id)].join("|") }
     : { id: null, stamp: "" };
 }
 
@@ -196,6 +201,8 @@ export function boardViewModel(input: {
   recent?: RecentActivityViewModel | null;
   /** The data the shown view loaded for itself. */
   viewData?: ViewData | null;
+  /** The coordinator's own status, once read. */
+  status?: SystemStatusViewModel | null;
   /** Whether the shown view's own data is still loading or could not be loaded. */
   viewStatus?: "loading" | "failed" | null;
   /** The open item when the live model does not hold it (finished long ago), loaded on its own. */
@@ -241,6 +248,7 @@ export function boardViewModel(input: {
     totalUsage: model.system.totalUsage,
     harnessUsage: model.system.harnessUsage,
     ...(model.system.workers ? { workers: model.system.workers } : {}),
+    ...coordinatorClock(input.status),
     draining: model.system.draining,
     updatedAt: model.system.updatedAt,
     revision: "",
