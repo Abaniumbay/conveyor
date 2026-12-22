@@ -41,6 +41,7 @@ export function markLoaded(context: TaskContext, key: SnapshotKey): void {
 export function captureOutput(context: TaskContext, task: { id: string; writes: string[] }, output: unknown): void {
   if (output === undefined) return;
   if (task.writes.includes("legacy")) context.legacy = output as NonNullable<TaskContext["legacy"]>;
+  if (task.writes.includes("baseTests")) context.baseTests = output as NonNullable<TaskContext["baseTests"]>;
   if (task.writes.includes("agent")) context.agent = output as NonNullable<TaskContext["agent"]>;
   if (task.writes.includes("script")) {
     const results = { ...context.script?.results, [task.id]: output } as NonNullable<TaskContext["script"]>["results"];

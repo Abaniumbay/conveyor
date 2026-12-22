@@ -15,6 +15,7 @@ import { accessSettingsShape, homePathSchema } from "./access-settings";
 import { imageSettingsSchema } from "./image-settings";
 import { placementSchema, workerLabelsSchema } from "./placement";
 import { cpusSchema, memorySchema, resourcesSchema } from "./resources";
+import { baseTestsSettingsSchema } from "./base-tests-settings";
 import { serviceListSchema, servicesSchema } from "./service-settings";
 import { packageCacheSettingsSchema } from "./package-cache-settings";
 import { parseDuration } from "./duration";
@@ -192,9 +193,9 @@ const stageSettingsSchema = z
   .strict()
   .prefault({});
 
-/** A repository's `settings`: the level settings and its own package cache. */
+/** A repository's `settings`: the level settings, its own package cache and its base-test run. */
 const repositorySettingsSchema = z
-  .object({ ...levelSettingsSchema.unwrap().shape, packageCache: packageCacheSettingsSchema.optional() })
+  .object({ ...levelSettingsSchema.unwrap().shape, packageCache: packageCacheSettingsSchema.optional(), baseTests: baseTestsSettingsSchema.optional() })
   .strict()
   .prefault({});
 
