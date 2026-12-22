@@ -197,12 +197,6 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   // scratch directory in tests and installations; the run's explicit writable mounts must win.
   // Its parent directories are otherwise only empty mount targets, so siblings stay invisible.
   addPath(workspace, writable.has(workspace), true);
-  // Over the working folder, so a read-only one stays read-only everywhere else.
-  if (options.writableFolders?.length) {
-    for (const { source, target } of writableFolderMounts({ workspace, scratch, folders: options.writableFolders, sources: options.writableFolderSources, unprepared: options.unprepared })) {
-      if (existsSync(source) && existsSync(target)) mounts.push("--bind", source, target);
-    }
-  }
   addPath(artifacts, true, true);
   addPath(home, true, true);
   addPath(scratch, true, true);
@@ -241,6 +235,13 @@ export function agentFilesystemPlan(options: AgentFilesystemOptions): AgentFiles
   // Packed refs, configuration and exclude rules resolve names like `main` and `origin/main`; they stay read-only.
   for (const gitFile of git.files) if (!sharedGit || !gitFile.startsWith(`${sharedGit}/`)) addPath(gitFile, false, false, Boolean(rules));
   for (const writablePath of writable) addPath(writablePath, true, true);
+  // Over the working folder and its writable grants, so a read-only one stays read-only everywhere else and a
+  // folder backed by a private directory is not shadowed by a writable working folder.
+  if (options.writableFolders?.length) {
+    for (const { source, target } of writableFolderMounts({ workspace, scratch, folders: options.writableFolders, sources: options.writableFolderSources, unprepared: options.unprepared })) {
+      if (existsSync(source) && existsSync(target)) mounts.push("--bind", source, target);
+    }
+  }
   for (const readable of options.readable ?? []) addPath(readable, false);
   for (const hidden of options.hidden ?? []) {
     const target = path.join(resolveFilesystemPath(path.dirname(hidden)), path.basename(hidden));
