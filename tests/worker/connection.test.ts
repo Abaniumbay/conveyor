@@ -776,6 +776,18 @@ describe("a stop that cannot finish", () => {
     expect(() => next.take(jobRequest("a"))).toThrow("an earlier attempt has not ended yet");
   });
 
+  test("AC-7.6: revoking the worker lifts the block, so the job can start on another worker", async () => {
+    const w = await stuck();
+    const { job } = w.take("a", w.fail);
+    job.stop();
+    await job.ended;
+    const other = w.start(await joinCoordinator(w.url, w.enroll("arm")), w.clientOptions);
+    await other.connected();
+    expect(() => w.coordinator.take(jobRequest("a"))).toThrow("an earlier attempt has not ended yet");
+    expect(w.coordinator.revoke(w.identity.workerId)).toBe(true);
+    expect(w.coordinator.take(jobRequest("a")).worker).toBe("arm");
+  });
+
   test("AC-7.4: a normal release and a worker that died never block the same job", async () => {
     const w = await stuck();
     const { job } = w.take("job-1", () => undefined);

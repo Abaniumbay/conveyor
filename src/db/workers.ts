@@ -132,6 +132,8 @@ export class Workers {
   revoke(id: string): boolean {
     return this.#db.transaction(() => {
       if (this.#db.query("UPDATE workers SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(now(), id).changes === 0) return false;
+      // A revoked worker can never report again, so nobody could confirm that its abandoned workloads stopped.
+      this.#db.query("UPDATE worker_leases SET unconfirmed = 0 WHERE worker_id = ? AND unconfirmed = 1").run(id);
       eventLog(this.#db).append("worker.revoked", { workerId: id });
       return true;
     })();
