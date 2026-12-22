@@ -104,6 +104,10 @@ describeSandbox("runCodex", () => {
 
     expect(result.stageResult).toMatchObject({ status: "done", summary: "implemented" });
     expect(result.sessionId).toBe("thread-123");
+    const launched = (JSON.parse(await readFile(files.capture, "utf8")) as { args: string[] }).args;
+    expect(launched.filter((arg) => arg === 'approval_policy="never"')).toHaveLength(1);
+    expect(launched.filter((arg) => arg.startsWith("approvals_reviewer="))).toEqual(['approvals_reviewer="auto_review"']);
+    expect(launched).not.toContain("--full-auto");
     expect(result.usage).toEqual({
       inputTokens: 100,
       outputTokens: 25,
@@ -361,6 +365,83 @@ describeSandbox("runCodex", () => {
       expect(error).toBeInstanceOf(CodexRunnerError);
       expect(error).toMatchObject({ kind: "usage-limit", exitCode: 1 });
     }
+  });
+
+  const APPROVAL_WARNING = "WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.";
+  const REFRESH_NOISE = "ERROR codex_login::auth::manager: Failed to refresh token status=401 Unauthorized";
+
+  test("approval settings follow the harness: none without automaticApprovals, fresh or resumed", async () => {
+    for (const resumeSessionId of [undefined, "sess-9"]) {
+      const files = await fixture(`
+        const args = process.argv.slice(2);
+        await new Response(Bun.stdin.stream()).text();
+        await Bun.write(process.env.CAPTURE, JSON.stringify({ args }));
+        await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({ version: 1, outcome: "success", status: "done", summary: "ok", reason: null, metrics: {}, artifacts: [] }));
+      `);
+      await runCodex({ ...runInput(files), automaticApprovals: false, ...(resumeSessionId ? { resumeSessionId, persistSession: true } : {}), env: { ...defaultRunVariables(), CAPTURE: files.capture } });
+      const args = (JSON.parse(await readFile(files.capture, "utf8")) as { args: string[] }).args;
+      expect(args.some((arg) => arg.startsWith("approval_policy="))).toBe(false);
+    }
+  });
+
+  describe("resuming a thread saved with a human approval reviewer", () => {
+    // The fake honours the saved record unless the launch overrides the reviewer, like Codex.
+    const honouring = `
+      const args = process.argv.slice(2);
+      await new Response(Bun.stdin.stream()).text();
+      const id = args[args.length - 2];
+      const saved = await Bun.file(process.env.CODEX_HOME + "/sessions/2026/rollout-" + id + ".jsonl").text();
+      let reviewer = JSON.parse(saved.split("\n")[0]).approvals_reviewer;
+      args.forEach((arg, index) => { if (args[index - 1] === "-c" && arg.startsWith("approvals_reviewer=")) reviewer = JSON.parse(arg.slice("approvals_reviewer=".length)); });
+      if (reviewer === "user") {
+        console.error(${JSON.stringify("WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.")});
+        process.exit(1);
+      }
+      await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({ version: 1, outcome: "success", status: "done", summary: "ok", reason: null, metrics: {}, artifacts: [] }));
+      console.log(JSON.stringify({ type: "thread.started", thread_id: id }));
+    `;
+    async function resumed(automaticApprovals: boolean) {
+      const files = await fixture(honouring);
+      const home = path.join(files.directory, "codex-home");
+      await mkdir(path.join(home, "sessions", "2026"), { recursive: true });
+      await writeFile(path.join(home, "sessions", "2026", "rollout-sess-human.jsonl"), `${JSON.stringify({ approvals_reviewer: "user" })}\n`);
+      return runCodex({ ...runInput(files), automaticApprovals, resumeSessionId: "sess-human", persistSession: true, env: { ...defaultRunVariables(), CODEX_HOME: home } });
+    }
+
+    test("continues without asking when automaticApprovals is true", async () => {
+      const result = await resumed(true);
+      expect(result.stageResult.status).toBe("done");
+      expect(result.sessionId).toBe("sess-human");
+    });
+
+    test("is rejected for approval when automaticApprovals is false", async () => {
+      await expect(resumed(false)).rejects.toMatchObject({ kind: "process", message: expect.stringContaining("configured to ask a human for approval") });
+    });
+  });
+
+  const failing = (stdout: string, stderr: string) => `
+    await new Response(Bun.stdin.stream()).text();
+    console.error(${JSON.stringify(stderr)});
+    ${stdout ? `console.log(${JSON.stringify(stdout)});` : ""}
+    process.exit(1);
+  `;
+  const limitEvent = (text: string) => `${JSON.stringify({ type: "error", message: text })}\n${JSON.stringify({ type: "turn.failed", error: { message: text } })}`;
+  const LIMIT = "You've hit your usage limit. Upgrade to Pro, or try again at Dec 22nd, 2026 9:30 PM.";
+
+  test("a usage-limit exit stays a usage-limit failure beside the 401 and the approval warning, in stdout or stderr, and names the reset", async () => {
+    const noise = `${REFRESH_NOISE}\n${"x".repeat(5000)}\n${APPROVAL_WARNING}`;
+    for (const [stdout, stderr] of [[limitEvent(LIMIT), noise], [limitEvent(LIMIT), `${REFRESH_NOISE}\n${APPROVAL_WARNING}`], ["", `${noise}\n${LIMIT}`]] as const) {
+      const files = await fixture(failing(stdout, stderr));
+      const error = await runCodex(runInput(files)).catch((caught) => caught);
+      expect(error).toBeInstanceOf(CodexRunnerError);
+      expect(error).toMatchObject({ kind: "usage-limit", exitCode: 1 });
+      expect(error.message).toContain("Dec 22nd, 2026 9:30 PM");
+    }
+  });
+
+  test("the 401 and the approval warning alone are a process failure, not a usage limit", async () => {
+    const files = await fixture(failing("", `${REFRESH_NOISE}\n${APPROVAL_WARNING}`));
+    await expect(runCodex(runInput(files))).rejects.toMatchObject({ kind: "process" });
   });
 
   const runInput = (files: Awaited<ReturnType<typeof fixture>>) => ({

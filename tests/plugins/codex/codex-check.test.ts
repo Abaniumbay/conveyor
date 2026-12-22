@@ -147,6 +147,8 @@ describeSandbox("runCodexCheck", () => {
     };
     expect(invocation.prompt).toBe("Evaluate the current issue and workspace.");
     expect(invocation.args).toContain("--json");
+    expect(invocation.args.filter((arg) => arg === 'approval_policy="never"')).toHaveLength(1);
+    expect(invocation.args.filter((arg) => arg.startsWith("approvals_reviewer="))).toEqual(['approvals_reviewer="auto_review"']);
     expect(invocation.args).toContain("--output-schema");
     expect(invocation.args).not.toContain("--approve-for-me");
     expect(invocation.args).not.toContain("--full-auto");

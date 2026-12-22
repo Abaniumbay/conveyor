@@ -120,12 +120,35 @@ describeWrapped("Codex sandbox selection", () => {
     const args = await launch("run", "read-only", false, true);
     expect(args).toContain('sandbox_mode="danger-full-access"');
     expect(args).not.toContain('sandbox_mode="read-only"');
-    expect(args).not.toContain('approvals_reviewer="auto_review"');
   });
 
   test("legacy check without agentEgress disables Codex's own sandbox", async () => {
     const args = await launch("check", "workspace-write", false);
     expect(sandboxFlag(args)).toBe("danger-full-access");
     expect(args).not.toContain("--approve-for-me");
+  });
+
+  const reviewers = (args: string[]) => args.flatMap((arg, index) => (args[index - 1] === "-c" && arg.startsWith("approvals_reviewer=") ? [arg] : []));
+  const policies = (args: string[]) => args.filter((arg, index) => args[index - 1] === "-c" && arg.startsWith("approval_policy="));
+
+  for (const sandbox of ["read-only", "workspace-write", "danger-full-access"] as const) {
+    for (const egress of [true, false]) {
+      for (const resume of [false, true]) {
+        test(`never asks for approval: ${sandbox}, egress ${egress}, ${resume ? "resumed" : "fresh"}`, async () => {
+          const args = await launch("run", sandbox, egress, resume);
+          expect(policies(args)).toEqual(['approval_policy="never"']);
+          expect(reviewers(args)).toHaveLength(1);
+          expect(reviewers(args)[0]).not.toBe('approvals_reviewer="user"');
+        });
+      }
+    }
+  }
+
+  test("a legacy check never asks for approval either, with the same values as a run", async () => {
+    const run = await launch("run", "read-only", true);
+    const check = await launch("check", "read-only", true);
+    expect(policies(check)).toEqual(policies(run));
+    expect(reviewers(check)).toEqual(reviewers(run));
+    expect(policies(check)).toHaveLength(1);
   });
 });

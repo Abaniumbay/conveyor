@@ -16,7 +16,7 @@ export const codexRunnerSchema = z
 
 const CODEX_CONFIG_KEY = /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/;
 /** Codex settings Conveyor derives from the agent's other fields; an agent's settings must not override them. */
-const CONVEYOR_CODEX_KEYS = /^(mcp_servers|sandbox_mode|sandbox_workspace_write|approvals_reviewer|model_reasoning_effort|web_search)(\.|$)/;
+const CONVEYOR_CODEX_KEYS = /^(mcp_servers|sandbox_mode|sandbox_workspace_write|approval_policy|approvals_reviewer|model_reasoning_effort|web_search)(\.|$)/;
 
 /** A Codex agent's `harnessSettings`: extra Codex settings, passed as `-c key=value`. */
 export const codexAgentSettingsSchema = harnessSettingsSchema.superRefine((settings, context) => {
@@ -28,3 +28,11 @@ export const codexAgentSettingsSchema = harnessSettingsSchema.superRefine((setti
     }
   }
 });
+
+/**
+ * `-c` overrides that keep a Codex run from ever stopping for approval. Passed on every launch (fresh
+ * or resumed): a resumed thread keeps the reviewer it was saved with, and `codex exec` rejects a human's.
+ */
+export function approvalArguments(automaticApprovals: boolean): string[] {
+  return automaticApprovals ? ["-c", 'approval_policy="never"', "-c", 'approvals_reviewer="auto_review"'] : [];
+}

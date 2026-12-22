@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { CodexRunnerError } from "../../src/plugins/codex/codex";
 import { InfrastructureError } from "../../src/tasks/contract";
 import { IssueExecutor } from "../../src/app/issue-executor";
 import { ConveyorService } from "../../src/app/service";
@@ -157,6 +158,59 @@ describe("infrastructure failures", () => {
       await world.step();
       expect(world.labelWrites.at(-1)).toContain("conveyor:error");
       expect(world.store.listConversationMessages("issue").at(-1)!.message).toContain("failed attempts: runner crashed");
+    } finally {
+      await world.close();
+    }
+  });
+
+  const usageLimit = new CodexRunnerError(
+    "Codex exited with code 1: WARNING: This thread is configured to ask a human for approval.\nYou've hit your usage limit. Try again at Dec 22nd, 2026 9:30 PM.",
+    "usage-limit", 1, "",
+  );
+  const retries = (usageLimitAttempts: number | "unlimited", infrastructureAttempts: number) => ({
+    retries: { infrastructureAttempts, usageLimitAttempts, minBackoff: "1s", maxBackoff: "4s" },
+  });
+
+  test("a Codex usage-limit failure is retried under usageLimitAttempts, not infrastructureAttempts, and names the reset time", async () => {
+    const world = await deliveryWorld({ agentFailure: usageLimit, settings: retries(2, 0) });
+    try {
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        await world.step();
+        const warning = world.store.getIssue("issue")!.warning ?? "";
+        expect(warning).toContain("will retry in");
+        expect(warning).toContain("Dec 22nd, 2026 9:30 PM");
+        expect(world.labelWrites).toEqual([]);
+        world.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+      }
+      await world.step();
+      expect(world.labelWrites.at(-1)).toContain("conveyor:error");
+      expect(world.store.listConversationMessages("issue").at(-1)!.message).toContain("failed attempts");
+    } finally {
+      await world.close();
+    }
+  });
+
+  test("a Codex process failure is not a usage limit: it stops at once when infrastructureAttempts is 0", async () => {
+    const failure = new CodexRunnerError("Codex exited with code 1: WARNING: This thread is configured to ask a human for approval.", "process", 1, "");
+    const world = await deliveryWorld({ agentFailure: failure, settings: retries(2, 0) });
+    try {
+      await world.step();
+      expect(world.labelWrites.at(-1)).toContain("conveyor:error");
+      expect(world.store.getIssue("issue")!.warning ?? "").not.toContain("will retry");
+    } finally {
+      await world.close();
+    }
+  });
+
+  test("unlimited usageLimitAttempts keeps retrying past infrastructureAttempts", async () => {
+    const world = await deliveryWorld({ agentFailure: usageLimit, settings: retries("unlimited", 1) });
+    try {
+      for (let attempt = 1; attempt <= 4; attempt += 1) {
+        await world.step();
+        expect(world.store.getIssue("issue")!.warning).toContain("will retry in");
+        expect(world.labelWrites).toEqual([]);
+        world.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+      }
     } finally {
       await world.close();
     }

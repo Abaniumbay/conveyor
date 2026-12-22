@@ -64,6 +64,8 @@ describe("runCodexSteering", () => {
     const invocation = JSON.parse(await readFile(capture, "utf8")) as { args: string[]; prompt: string; tmpdir: string; home: string };
     expect(invocation.prompt).toBe("Make the requested UI change");
     expect(invocation.args).not.toContain("--approve-for-me");
+    expect(invocation.args.filter((arg) => arg === 'approval_policy="never"')).toHaveLength(1);
+    expect(invocation.args.filter((arg) => arg.startsWith("approvals_reviewer="))).toEqual(['approvals_reviewer="auto_review"']);
     expect(invocation.args[invocation.args.indexOf("--sandbox") + 1]).toBe("danger-full-access");
     expect(invocation.args).toContain("--skip-git-repo-check");
     expect(invocation.args).not.toContain("--output-schema");

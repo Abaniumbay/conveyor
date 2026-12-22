@@ -1,3 +1,4 @@
+import { approvalArguments } from "./config";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -128,6 +129,7 @@ function buildArguments(input: CodexCheckInput, outputFile: string, schemaFile: 
     "--ephemeral",
     "--sandbox",
     "danger-full-access",
+    ...approvalArguments(input.automaticApprovals),
     "-C",
     input.workspace,
     "--output-schema",
