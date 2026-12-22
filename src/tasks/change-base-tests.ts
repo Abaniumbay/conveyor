@@ -222,6 +222,28 @@ export interface BaseTestsFailedDeps extends Pick<TaskDeps, "config" | "reposito
   codeHost?: Pick<CodeHost, "getChange"> | null;
 }
 
+/** Splits the non-manual criteria into those skipped as already satisfied on the base and the linked tests that pass there. */
+function passingOnBase(
+  evidence: ReturnType<TaskStore["criterionTestEvidence"]>,
+  recordedCases: Extract<BaseTestsRecord, { status: "ran" }>["cases"],
+): { skipped: Array<{ criterionId: string; reason: string }>; passing: Array<{ criterionId: string; name: string; file: string }> } {
+  const cases = recordedCases.map(({ name, classname, outcome }) => ({ name, suite: classname, outcome }));
+  const skipped: Array<{ criterionId: string; reason: string }> = [];
+  const passing: Array<{ criterionId: string; name: string; file: string }> = [];
+  for (const entry of evidence) {
+    if (entry.manual) continue;
+    if (entry.baseSatisfiedReason) {
+      skipped.push({ criterionId: entry.criterionId, reason: entry.baseSatisfiedReason });
+      continue;
+    }
+    for (const test of entry.tests) {
+      const matches = matchJunitCase(test.name, cases);
+      if (matches.length === 1 && matches[0]!.outcome === "passed") passing.push({ criterionId: entry.criterionId, name: test.name, file: test.file });
+    }
+  }
+  return { skipped, passing };
+}
+
 const failed: TaskDefinition<unknown, unknown, BaseTestsFailedDeps> = {
   name: "change.baseTestsFailed",
   kind: "check",
@@ -243,20 +265,7 @@ const failed: TaskDefinition<unknown, unknown, BaseTestsFailedDeps> = {
     if (recorded.headSha !== live.headSha || change.headSha !== live.headSha) {
       return fail(`The base run was recorded for head ${recorded.headSha} but the change head is ${live.headSha}; run change.baseTestsRun for the current head`);
     }
-    const cases = recorded.cases.map(({ name, classname, outcome }) => ({ name, suite: classname, outcome }));
-    const skipped: Array<{ criterionId: string; reason: string }> = [];
-    const passing: Array<{ criterionId: string; name: string; file: string }> = [];
-    for (const entry of deps.store.criterionTestEvidence(deps.issueId)) {
-      if (entry.manual) continue;
-      if (entry.baseSatisfiedReason) {
-        skipped.push({ criterionId: entry.criterionId, reason: entry.baseSatisfiedReason });
-        continue;
-      }
-      for (const test of entry.tests) {
-        const matches = matchJunitCase(test.name, cases);
-        if (matches.length === 1 && matches[0]!.outcome === "passed") passing.push({ criterionId: entry.criterionId, name: test.name, file: test.file });
-      }
-    }
+    const { skipped, passing } = passingOnBase(deps.store.criterionTestEvidence(deps.issueId), recorded.cases);
     const skippedText = skipped.length > 0 ? ` Skipped as already satisfied on the base branch: ${skipped.map((entry) => `${entry.criterionId} (${entry.reason})`).join("; ")}.` : "";
     if (passing.length > 0) {
       const list = passing.map((test) => `${test.criterionId}: "${test.name}" in ${test.file}`).join("; ");
