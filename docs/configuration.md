@@ -28,6 +28,7 @@ Contents:
 - [Settings and run environments](#settings-and-run-environments)
 - [Reference](#reference)
   - [Repository concurrency](#repository-concurrency)
+  - [Children waiting in planning](#children-waiting-in-planning)
   - [Repository in-progress limit](#repository-in-progress-limit)
   - [Installation stages, overrides and skip](#installation-stages-overrides-and-skip)
   - [Manual exit-gate approval](#manual-exit-gate-approval)
@@ -1086,6 +1087,23 @@ The packaged review exit gate and the merge stage both run `change.reviewThreads
 ### Repository concurrency
 
 A repository's `concurrency` limits only the executions that start an agent or script process. A stage execution whose agent and script steps are all recorded done for the current stage epoch, so that only `check` tasks remain (for example an item waiting for its `ci.passed` gate), takes no repository permit: it is re-checked even while other items hold every repository slot. It still counts toward `settings.runners`. As soon as such an execution would start an agent or script again (for example a failing CI gate that retries the producer), it waits for a repository permit like any other run.
+
+### Children waiting in planning
+
+The children that the work-breakdown stage creates enter the stage its `childrenStartAt` names (the packaged default is the next one, planning). Conveyor enrols them in the queue as soon as the stage that created them ends, so a child without blockers, its own or an inherited one, does not wait for `settings.reconcileInterval` or for a webhook delivery. It waits only when one of three limits is full, and each limit counts the runs that hold a slot, not the items that wait:
+
+- the planning stage's `concurrency` (the packaged value is `2`, so a third child waits while two others plan);
+- `settings.runners`, the number of runs the installation starts at once;
+- the repository's `concurrency` (see [Repository concurrency](#repository-concurrency)).
+
+The board and the item's status name the limit that is full and the items that hold it, for example `planning slots 2/2 busy: #12, #13`, `global runner slots 4/4 busy: …` or `my-app slots 1/1 busy: …`. Raising a limit is a change the owner makes in the configuration; Conveyor never changes it, and the packaged planning `concurrency` stays at its value until the owner changes it.
+
+Two other things hold a child, and the board says so:
+
+- An unmet blocker of the child, or of its parent or a grandparent. An item waits for every unmet blocker of its ancestors, and its status reads `Waiting: parent #N is blocked by #M` (`ancestor` for a grandparent or higher). A child with a sibling blocker reads `Waiting for dependencies: #M`.
+- The queue order. A new child is ranked after every item already queued, so when the limits are full, items queued earlier take a freed slot first, and the children of one parent take it in the order of the plan.
+
+A child that has no blocker and is not held by a full limit starts planning at once.
 
 ### Repository in-progress limit
 

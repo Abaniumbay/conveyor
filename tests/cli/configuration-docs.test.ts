@@ -136,3 +136,45 @@ describe("docs/configuration.md services", () => {
     for (const error of ["undeclared service", "missing readiness check", "duplicate port", "reserved loopback port"]) expect(section).toContain(error);
   });
 });
+
+describe("docs/configuration.md children waiting in planning", () => {
+  const read = () => readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+  const section = (text: string) => {
+    const start = text.search(/^### .*[Cc]hildren.*planning.*$/m);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const rest = text.slice(start + 4);
+    const end = rest.search(/^#{1,3} /m);
+    return text.slice(start, end < 0 ? undefined : start + 4 + end);
+  };
+
+  test("AC-2.1: a section on children in planning names the three controlling settings and sits in the contents", async () => {
+    const text = await read();
+    const body = section(text);
+    expect(body).toContain("the planning stage's `concurrency`");
+    expect(body).toContain("`settings.runners`");
+    expect(body).toContain("the repository's `concurrency`");
+    expect(body).toContain("It waits only when one of three limits is full");
+    const heading = /^### (.*)$/m.exec(body)![1]!;
+    const anchor = heading.toLowerCase().replace(/[^a-z0-9 -]/g, "").replace(/ /g, "-");
+    expect(text).toContain(`- [${heading}](#${anchor})`);
+    expect(text).toContain("  - [Repository concurrency](#repository-concurrency)");
+  });
+
+  test("AC-2.2: it names every cause, with the scheduler's own wording, and says the owner changes the limits", async () => {
+    const text = await read();
+    const body = section(text);
+    const scheduler = await readFile(path.join(import.meta.dir, "../../src/app/scheduler.ts"), "utf8");
+    // The phrases the board shows are taken from the scheduler's status code.
+    expect(scheduler).toContain("is blocked by");
+    expect(scheduler).toContain("busy:");
+    expect(scheduler).toContain("slots");
+    expect(body).toContain("is blocked by");
+    expect(body).toMatch(/slots \d+\/\d+ busy/);
+    expect(body).toContain("`settings.reconcileInterval`");
+    expect(body).toMatch(/parent/);
+    expect(body).toMatch(/queue/);
+    expect(body).toContain("Raising a limit is a change the owner makes in the configuration; Conveyor never changes it");
+    const headings = new Set([...text.matchAll(/^#{1,6} (.*)$/gm)].map((match) => match[1]!.toLowerCase().replace(/[^a-z0-9 -]/g, "").replace(/ /g, "-")));
+    for (const link of body.matchAll(/\]\(#([^)]+)\)/g)) expect(headings.has(link[1]!)).toBe(true);
+  });
+});
