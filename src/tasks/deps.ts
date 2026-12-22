@@ -19,6 +19,7 @@ import type { RuntimeDeliveryState, ScopedMcpFactory } from "../app/runtime";
 import type { ExecutionBackend } from "../execution/types";
 import type { Harness } from "../harness/types";
 import type { CiProvider } from "../app/ci-provider";
+import type { ImageRegistry, PackageRegistry } from "../registry/types";
 import type { AgentActor } from "./agent-support";
 
 export interface TaskDeps {
@@ -35,6 +36,10 @@ export interface TaskDeps {
   workspaces: WorkspaceLifecycleManager;
   /** The repository's code host (the change group); null when none is configured. */
   codeHost?: CodeHost | null;
+  /** Package registries by plugin type (the release group). */
+  packageRegistries?: Record<string, PackageRegistry>;
+  /** Image registries by the host an image reference names (the release group). */
+  imageRegistries?: Record<string, ImageRegistry>;
   /** The CI provider (the ci group); resolved lazily so repositories with CI disabled never need one. */
   ci?: {
     provider: () => CiProvider;

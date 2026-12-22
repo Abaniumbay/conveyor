@@ -9,7 +9,8 @@ import { githubActions } from "./github/ci";
 import { githubCode } from "./github/code";
 import { githubItemsPlugin } from "./github/items";
 import { piPlugin } from "./pi";
+import { registryPlugins } from "./registry";
 
 export { githubItems } from "./github/items";
 
-export const PLUGINS: readonly Plugin[] = [githubItemsPlugin, githubCode, githubActions, codexPlugin, claudeCodePlugin, piPlugin, dashboardPlugin];
+export const PLUGINS: readonly Plugin[] = [githubItemsPlugin, githubCode, githubActions, codexPlugin, claudeCodePlugin, piPlugin, ...registryPlugins, dashboardPlugin];

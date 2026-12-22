@@ -47,6 +47,19 @@ describe("PluginRegistry", () => {
     expect(() => new PluginRegistry(plugins, pluginContext(config()))).toThrow('two harness plugins have the type "codex"');
   });
 
+  test("returns every package registry by plugin type, with no configuration of its own", () => {
+    const npm = { latestVersions: async () => ({ found: true as const, versions: [] }) };
+    const registry = new PluginRegistry([{ role: "packages", type: "npm", create: () => npm }, harnessPlugin("codex", "a")], pluginContext(config()));
+    expect(registry.packageRegistries()).toEqual({ npm });
+  });
+
+  test("returns every image registry by the host it answers for, apart from the package registries", () => {
+    const hub = { digests: async () => ({ found: false as const, reason: "image-not-found" as const }) };
+    const registry = new PluginRegistry([{ role: "images", type: "docker.io", create: () => hub }, harnessPlugin("codex", "a")], pluginContext(config()));
+    expect(registry.imageRegistries()).toEqual({ "docker.io": hub });
+    expect(registry.packageRegistries()).toEqual({});
+  });
+
   test("returns every harness by runner type", () => {
     const registry = new PluginRegistry([
       harnessPlugin("codex", "codex"),

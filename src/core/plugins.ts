@@ -1,5 +1,5 @@
 // The plugin contract (#670). A plugin implements one role (item source, code host, CI, agent harness,
-// presentation) for one configuration `type` and hands the core only that role's port. Plugins of one provider share
+// package or image registry, presentation) for one configuration `type` and hands the core only that role's port. Plugins of one provider share
 // resources (an API client, its cache and call meter) through the context, never by importing each
 // other. The composition root registers the plugins (src/plugins/index.ts) and builds them here.
 
@@ -15,6 +15,7 @@ import type { EventBus } from "../events/bus";
 import type { Observation } from "../events/catalogue";
 import type { HarnessDoctorCheck, HarnessDoctorInput } from "../harness/doctor";
 import type { Harness, HarnessProfile } from "../harness/types";
+import type { ImageRegistry, PackageRegistry } from "../registry/types";
 import type { DashboardReads } from "../web/server";
 
 /** What a plugin receives when it is built. */
@@ -134,6 +135,20 @@ export interface HarnessPlugin {
   create(context: PluginContext): Harness;
 }
 
+/** A public package registry. Always available: it takes no configuration, and no repository selects it. */
+export interface PackagesPlugin {
+  readonly role: "packages";
+  readonly type: string;
+  create(context: PluginContext): PackageRegistry;
+}
+
+/** A public container image registry, by the host its image references name. Always available, like a package registry. */
+export interface ImagesPlugin {
+  readonly role: "images";
+  readonly type: string;
+  create(context: PluginContext): ImageRegistry;
+}
+
 /** What a presentation plugin is built from: the committed changes, and what it may read. */
 export interface PresentationOptions {
   events: EventBus;
@@ -152,7 +167,7 @@ export interface PresentationPlugin {
   create(context: PluginContext, options: PresentationOptions): PresentationModule;
 }
 
-export type Plugin = ItemsPlugin | CodePlugin | CiPlugin | HarnessPlugin | PresentationPlugin;
+export type Plugin = ItemsPlugin | CodePlugin | CiPlugin | HarnessPlugin | PackagesPlugin | ImagesPlugin | PresentationPlugin;
 
 /** The CI type a repository uses when it names no CI provider. */
 export const DEFAULT_CI_TYPE = "github-actions";
@@ -209,6 +224,24 @@ export class PluginRegistry {
       if (plugin.role === "harness") harnesses[plugin.type] = plugin.create(this.context);
     }
     return harnesses;
+  }
+
+  /** Every package registry by plugin type. */
+  packageRegistries(): Record<string, PackageRegistry> {
+    const registries: Record<string, PackageRegistry> = {};
+    for (const plugin of this.#plugins.values()) {
+      if (plugin.role === "packages") registries[plugin.type] = plugin.create(this.context);
+    }
+    return registries;
+  }
+
+  /** Every image registry by the host it answers for. */
+  imageRegistries(): Record<string, ImageRegistry> {
+    const registries: Record<string, ImageRegistry> = {};
+    for (const plugin of this.#plugins.values()) {
+      if (plugin.role === "images") registries[plugin.type] = plugin.create(this.context);
+    }
+    return registries;
   }
 
   /**

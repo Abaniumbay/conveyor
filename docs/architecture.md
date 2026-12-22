@@ -98,6 +98,8 @@ the rule new code follows; the current state is tracked by the boundary test.
 | Code host | `CodeHost` (`src/codehost/types.ts`) | GitHub pull requests |
 | CI | `CiProvider` (`src/app/ci-provider.ts`) | GitHub Actions |
 | Agent harness | `Harness` and its `HarnessProfile` (`src/harness/types.ts`); legacy checks and the Operator are optional harness runs | Codex (also legacy stages, checks and the Operator), Claude Code, pi (agent runs only) |
+| Package registry | `PackageRegistry` (`src/registry/types.ts`); always available, without configuration | npm, PyPI, crates.io, pub.dev, Espressif's component registry (`src/plugins/registry/`) |
+| Image registry | `ImageRegistry` (`src/registry/types.ts`); always available, without configuration | Docker Hub, ghcr.io (`src/plugins/registry/`) |
 | Execution | `ExecutionBackend` (`src/execution/types.ts`): an `AgentJob` or `ScriptJob` in, a process to stream, await and stop out | The local backend (`src/execution/local.ts`) |
 | Presentation | `DashboardSources` (`src/app/dashboard-sources.ts`) in, `DashboardReads` (`src/web/server.ts`) out; the other web routes take `WebSources` (`src/app/web-sources.ts`) and the control socket, release coordinator and operator MCP take `ControlSources` (`src/app/control-sources.ts`), all assembled by the composition root (`src/cli/commands/serve.ts`) | The web dashboard |
 | Storage | Per-domain store ports (`src/db/ports.ts`): items, journal, evidence, events, run logs, conversations, provider cache, webhook deliveries, accounts, reports; `ConveyorStore` implements them all | SQLite |
@@ -105,7 +107,7 @@ the rule new code follows; the current state is tracked by the boundary test.
 - **Plugins** live in their own folders (`src/plugins/<provider>/<role>/`) and are selected by
   configuration `type` per role, so a repository can combine, for example, items from one provider
   with code and CI from another. The contract and registry are in `src/core/plugins.ts`; the code
-  host, CI, harness and presentation (the dashboard) roles are plugins today, and the item source
+  host, CI, harness, package registry, image registry and presentation (the dashboard) roles are plugins today, and the item source
   becomes one with its ports.
   `src/plugins/index.ts` lists them and the composition root (`src/cli/commands/serve.ts`) is the
   only place that registers them. Plugins of one provider share a client through the plugin
@@ -188,7 +190,7 @@ Tools are the registry's `tool` tasks, named in camelCase:
 - `change.*`: `get`, `setMetadata`, `checkCriterion`, `uncheckCriterion`, `comment`, `resolveFinding`, `listFindings`
 - `ci.getLogs`, `conversation.get`
 - `todo.*`: `get`, `set`, `update`
-- `release.*`: `latest`, `listLookups`
+- `release.*`: `latest`, `listLookups`. `latest` looks up a GitHub repository, a package on npm, PyPI, crates.io, pub.dev or Espressif's component registry, or the digests of an image tag on Docker Hub or ghcr.io; the service asks the registry itself, so no registry host belongs in an agent's `httpsHosts` for it
 - `agent.*`: `askQuestion`, `reportProgress`, `reportRationale`, `reportBlocker`, `reportResult`, `reportMilestone`, `recordArtifact`
 
 `agents.<id>.tasks` is the exact grant (default: every grantable tool); `change.dismissFinding` can never be granted to an agent. The legacy snake_case names remain accepted as aliases in grants (`tools:` is normalised to `tasks`; using both is an error) and in calls:
