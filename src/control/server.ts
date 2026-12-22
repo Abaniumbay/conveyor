@@ -11,6 +11,8 @@ import path from "node:path";
 import { buildFindingReport, parseSince } from "../app/finding-report";
 import { workerSteps, workerView } from "../app/worker-page";
 import { itemTransitions } from "../app/item-history";
+import { COORDINATOR_MACHINE, runningMachines } from "../app/running-machines";
+import type { StepExecution } from "../db/step-executions";
 import type { ControlSources } from "../app/control-sources";
 import { CommandForbiddenError, CommandInputError, CommandUnavailableError, type CommandActor } from "../commands/bus";
 import type { CommandInput } from "../commands/registry";
@@ -84,10 +86,39 @@ function githubOutageStatus(sources: ControlSources): { since: string; waiting: 
   return outage ? { since: outage.since, waiting: outage.waitingItems.length } : null;
 }
 
+/** The machine of a CLI payload: nothing is said without a workers endpoint or a recorded machine. */
+type CliMachine = { kind: "coordinator" } | { kind: "worker"; name: string } | null;
+
+function executionMachine(sources: ControlSources, execution: StepExecution | null): CliMachine {
+  if (!sources.config.workers || !execution?.machine) return null;
+  return execution.machine.kind === "worker" ? { kind: "worker", name: execution.machine.name } : { kind: "coordinator" };
+}
+
+/** All of an item's agent runs and script steps, oldest first, with where each ran (from the durable step record). */
+function itemRuns(sources: ControlSources, issueId: string) {
+  const executions = sources.store.stepExecutions();
+  const entries = [
+    ...sources.store.listIssueRuns(issueId).map((run) => ({
+      id: run.id, stageId: run.stageId, stepId: null as string | null, kind: "agent", startedAt: run.startedAt, finishedAt: run.finishedAt,
+      execution: executions.ofRun(run.id),
+    })),
+    ...executions.ofItem(issueId).filter((execution) => execution.kind === "script").map((execution) => ({
+      id: execution.id, stageId: execution.stageId, stepId: execution.stepId, kind: "script", startedAt: execution.startedAt, finishedAt: execution.finishedAt,
+      execution,
+    })),
+  ].sort((left, right) => (left.startedAt < right.startedAt ? -1 : left.startedAt > right.startedAt ? 1 : left.id < right.id ? -1 : 1));
+  return entries.map(({ execution, ...entry }) => ({ ...entry, finishedAt: entry.finishedAt ?? execution?.finishedAt ?? null, outcome: execution?.outcome ?? null, machine: executionMachine(sources, execution) }));
+}
+
 /** The status payload `GET /v1/status` and the operator MCP `conveyor_status` tool both return. */
 export function status(sources: ControlSources, info: ControlInfo) {
   const work = sources.activeWork();
   const issues = sources.store.listIssues().filter((issue) => issue.projectedState !== "unlisted");
+  // Only with workers configured is a running entry said to run somewhere; read from the live leases and cursor.
+  const machines = sources.config.workers ? runningMachines(work.items.map((item) => ({ id: item.issueId, issueId: item.issueId, stageId: item.stageId })), sources.store.workers(), (issueId, stageId) => {
+    const cursor = sources.store.executions().getCursor(issueId);
+    return cursor?.stage === stageId ? cursor.taskInstanceId : null;
+  }) : null;
   return {
     version: BUILD,
     pid: process.pid,
@@ -100,7 +131,7 @@ export function status(sources: ControlSources, info: ControlInfo) {
     draining: sources.draining(),
     githubOutage: githubOutageStatus(sources),
     runners: { limit: sources.config.settings.runners, busy: work.items.length },
-    active: work.items.map((item) => ({ item: itemReference(sources, item.issueId), stage: item.stageId })),
+    active: work.items.map((item) => ({ item: itemReference(sources, item.issueId), stage: item.stageId, ...(machines ? { machine: machines.get(item.issueId) === COORDINATOR_MACHINE ? { kind: "coordinator" } : { kind: "worker", name: machines.get(item.issueId)! } } : {}) })),
     steering: work.steering,
     stopped: issues
       .filter((issue) => STOPPED.has(issue.projectedState ?? ""))
@@ -278,11 +309,17 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         const [, method, reference, action] = itemRoute;
         const issueId = resolveItem(sources, decodeURIComponent(reference!));
         if (method === "GET" && !action) return json(item(sources, issueId));
-        if (method === "GET" && action === "history") return json({ item: itemReference(sources, issueId), transitions: itemTransitions(sources.config, sources.store, issueId) ?? [] });
+        if (method === "GET" && action === "history") return json({ item: itemReference(sources, issueId), transitions: itemTransitions(sources.config, sources.store, issueId) ?? [], runs: itemRuns(sources, issueId) });
         if (method === "GET" && action === "logs") {
           const after = Number(url.searchParams.get("after") ?? "0");
           if (!Number.isSafeInteger(after) || after < 0) throw new ControlError("after must be an event id", 400);
-          return json({ item: itemReference(sources, issueId), events: sources.store.listIssueRunEventsAfter(issueId, after, 500) });
+          const machines = new Map<string, CliMachine>();
+          const machineOfRun = (runId: string) => {
+            if (!machines.has(runId)) machines.set(runId, executionMachine(sources, sources.store.stepExecutions().ofRun(runId)));
+            return machines.get(runId)!;
+          };
+          const events = sources.store.listIssueRunEventsAfter(issueId, after, 500).map((event) => ({ ...event, machine: machineOfRun(event.runId) }));
+          return json({ item: itemReference(sources, issueId), events });
         }
         if (method === "POST" && action === "retry") {
           const note = (await body(request)).note;
