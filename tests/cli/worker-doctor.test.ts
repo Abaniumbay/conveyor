@@ -112,4 +112,60 @@ describe("conveyor worker doctor", () => {
     // The coordinator's date has whole seconds and may lag a little.
     expect(problems).toEqual([expect.stringMatching(/^warn Clock: (59|60)\d seconds away .* → sudo timedatectl set-ntp true$/)]);
   });
+
+  describe("on the coordinator's machine", () => {
+    const NAMES = ["Account", "Coordinator's home", "Podman", "User namespaces", "Lingering", "Memory limit", "CPU limit", "Disk space for code", "Disk space for images", "Harnesses", "Upgrades", "Connection", "Clock"];
+    /** The unit of a coordinator that runs as `user` with its home in a folder of this test with `mode`. */
+    async function coordinator(w: Awaited<ReturnType<typeof world>>, user: string, mode: number | null) {
+      const units = path.join(w.home, "units");
+      const coordinatorHome = path.join(w.home, "coordinator");
+      await mkdir(units, { recursive: true });
+      if (mode !== null) { await mkdir(coordinatorHome); await chmod(coordinatorHome, mode); }
+      cleanups.push(() => chmod(coordinatorHome, 0o755).catch(() => undefined));
+      await writeFile(path.join(units, "conveyor.service"), `[Service]\nUser=${user}\nEnvironment=CONVEYOR_HOME=${coordinatorHome}\n`);
+      systemd.unitDirectory = units;
+      return coordinatorHome;
+    }
+    const check = (checks: { name: string }[]) => checks.find(({ name }) => name === "Coordinator's home");
+
+    test("fails and names the folder when the account can read the coordinator's home", async () => {
+      const w = await world();
+      const folder = await coordinator(w, "svc", 0o755);
+      const { code, checks } = await w.doctor();
+      expect(check(checks)).toMatchObject({ status: "fail", detail: expect.stringContaining(folder), fix: `sudo chmod 700 ${folder}` });
+      expect(code).toBe(EXIT.failure);
+    });
+
+    test.skipIf(process.getuid?.() === 0)("is ok when the account cannot read it", async () => {
+      const w = await world();
+      await coordinator(w, "svc", 0o000);
+      const { code, checks } = await w.doctor();
+      expect(check(checks)).toMatchObject({ status: "ok" });
+      expect(checks.map(({ name }) => name)).toEqual(NAMES);
+      expect(code).toBe(EXIT.ok);
+    });
+
+    test("fails for a worker that runs as the coordinator's own account", async () => {
+      const w = await world();
+      const folder = await coordinator(w, "pi", 0o700);
+      const { checks } = await w.doctor();
+      expect(check(checks)).toMatchObject({ status: "fail", detail: expect.stringContaining(folder) });
+    });
+
+    test("has no such check without a coordinator service", async () => {
+      const w = await world();
+      systemd.unitDirectory = path.join(w.home, "no-units");
+      const { code, checks } = await w.doctor();
+      expect(checks.map(({ name }) => name)).toEqual(NAMES.filter((name) => name !== "Coordinator's home"));
+      expect(code).toBe(EXIT.ok);
+    });
+
+    test("does not fail or call a missing home readable", async () => {
+      const w = await world();
+      await coordinator(w, "svc", null);
+      const { code, checks } = await w.doctor();
+      expect(check(checks)).toBeUndefined();
+      expect(code).toBe(EXIT.ok);
+    });
+  });
 });

@@ -68,6 +68,21 @@ A public repository's changes can come from anyone, so it needs `publicRepositor
 
 `conveyor worker revoke pi` ends its connection at once; it can never connect again with that key. To bring the machine back, delete its `worker.json` and enroll it again.
 
+## A worker on the coordinator's machine
+
+The coordinator's own machine needs a worker too, and that worker must run under **its own account**, a separate account from the coordinator's, never the account that runs `conveyor serve`. Then it never sees the coordinator's logins: the harness credentials, the GitHub token and the Conveyor home. It connects directly to the address in `workers.listen`, so it needs no reverse proxy. `conveyor worker install` refuses the coordinator's own account, and `conveyor doctor` on the coordinator fails until a worker of this machine is connected.
+
+Here the coordinator runs as `conveyor` and the worker as `worker1`; use your own names.
+
+1. Create the account, and let its services run without a login: `sudo adduser --disabled-password --gecos "" worker1`, then `sudo loginctl enable-linger worker1`. Install rootless Podman as in "Add a machine" (`sudo apt install podman uidmap git curl`).
+2. Keep the coordinator's home closed to it: `chmod 700 /srv/conveyor` (the coordinator's `CONVEYOR_HOME`, readable only by `conveyor`).
+3. Install Conveyor as `worker1`, without `sudo` (step 3 of "Add a machine"). Its prefix must belong to `worker1`, so the worker can follow the coordinator's release.
+4. On the coordinator, run `conveyor worker enroll worker1`. It prints a token and a `wss://` address.
+5. As `worker1` (`sudo -iu worker1`), join the listener directly with the `ws://127.0.0.1` form of `workers.listen`, and enter the token: `conveyor worker join ws://127.0.0.1:7789/worker`. A local `ws://` address is the only unencrypted one a worker accepts.
+6. Run `conveyor worker doctor` as `worker1`. On the coordinator's machine it also checks that `worker1` cannot read the coordinator's Conveyor home.
+7. Install the service: `sudo ~/.local/bin/conveyor worker install --account worker1 --slots 2`.
+8. Allow it in `workers.machines` as in "Add a machine", and restart Conveyor. Then `conveyor doctor` on the coordinator reports `own worker` as ok.
+
 ## Operate a worker
 
 **Health.** `conveyor worker doctor` on the worker checks its account, Podman, user namespaces, lingering, the memory and CPU limits, disk space, the harnesses, whether it can upgrade itself, the connection and the clock. It changes nothing, and you can run it beside a running worker. It exits with 1 when the worker cannot work.

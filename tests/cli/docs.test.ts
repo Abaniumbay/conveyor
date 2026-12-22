@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -17,5 +18,18 @@ describe("docs/cli.md", () => {
     }
     expect(text).not.toContain("check-config");
     expect(text).toContain("| 5 | The service refused the request");
+  });
+});
+
+describe("docs/workers.md", () => {
+  test("has a section that sets up a worker on the coordinator's machine, under its own account, without the reverse proxy", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/workers.md"), "utf8");
+    const heading = /^## (A worker on the coordinator's machine)$/m.exec(text);
+    expect(heading).not.toBeNull();
+    const section = text.slice(heading!.index + heading![0].length).split(/^## /m)[0]!;
+    for (const part of ["sudo ~/.local/bin/conveyor worker install", "its own account", "separate account", "conveyor worker join ws://127.0.0.1:7789/worker", "no reverse proxy", "conveyor worker doctor", "workers.listen"]) expect(section).toContain(part);
+    expect(text).toContain("listen: 127.0.0.1:7789");
+    // The doctor's fix points at this very section.
+    expect(readFileSync(path.join(import.meta.dir, "../../src/cli/commands/doctor.ts"), "utf8")).toContain("docs/workers.md#a-worker-on-the-coordinators-machine");
   });
 });

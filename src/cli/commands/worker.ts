@@ -13,6 +13,7 @@ import { joinCoordinator, WorkerClient, WorkerRefusedError, type WorkerIdentity,
 import { ReleaseFollower } from "../../worker/follower";
 import { hashEnrollmentToken, newEnrollmentToken } from "../../worker/identity";
 import { sampleLoad } from "../../worker/load";
+import { machineIdentity } from "../../worker/machine";
 import { jobSocketPath, WorkerJobs } from "../../worker/jobs";
 import { WorkerRepositories } from "../../worker/repositories";
 import { WorkerStorage, storageLimits } from "../../worker/storage";
@@ -215,7 +216,7 @@ export async function installedHarnesses(): Promise<Record<string, string>> {
 
 async function describeMachine(slots: number): Promise<WorkerFacts> {
   if (process.arch !== "arm64" && process.arch !== "x64") throw new CliError(`a worker cannot run on ${process.arch}`, EXIT.failure);
-  const [podman, harnesses] = await Promise.all([versionOf("podman"), installedHarnesses()]);
+  const [podman, harnesses, machine] = await Promise.all([versionOf("podman"), installedHarnesses(), machineIdentity()]);
   return {
     protocol: WORKER_PROTOCOL_VERSION,
     version: BUILD.version,
@@ -224,6 +225,7 @@ async function describeMachine(slots: number): Promise<WorkerFacts> {
     engine: podman ? { name: "podman", version: podman } : null,
     ...(podman ? await enforceable() : {}),
     harnesses,
+    ...(machine ? { machine } : {}),
   };
 }
 

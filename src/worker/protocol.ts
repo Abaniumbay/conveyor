@@ -50,6 +50,8 @@ export const workerFactsSchema = z.object({
   engine: z.object({ name: text(40), version: text(100) }).strict().nullable(),
   /** The installed harnesses and their versions, by harness type. */
   harnesses: z.record(text(40), text(100)),
+  /** A hash of the machine's id, so the coordinator can tell its own machine's worker; absent from older releases. For `conveyor doctor` only. */
+  machine: z.string().regex(/^[0-9a-f]{16,64}$/).optional(),
 }).strict();
 export type WorkerFacts = z.output<typeof workerFactsSchema>;
 

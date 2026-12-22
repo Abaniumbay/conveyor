@@ -6,7 +6,7 @@ import path from "node:path";
 import { ConsoleSink, log, type LogRecord } from "../../src/log/logger";
 import { joinCoordinator, WorkerRefusedError } from "../../src/worker/client";
 import { newEnrollmentToken, newWorkerKey } from "../../src/worker/identity";
-import { coordinatorUrl, WORKER_PATH, WORKER_PROTOCOL_VERSION } from "../../src/worker/protocol";
+import { coordinatorUrl, parseControl, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema } from "../../src/worker/protocol";
 import type { MachineSettings } from "../../src/worker/selection";
 import { jobRequest, until, WORKER_FACTS as FACTS, workerWorld } from "../support/worker-world";
 
@@ -164,6 +164,22 @@ describe("connecting", () => {
     const w = await world();
     const identity = await joinCoordinator(w.url, w.enroll());
     await expect(w.start(identity, { facts: { ...FACTS, protocol: WORKER_PROTOCOL_VERSION + 1 } }).ended).rejects.toMatchObject({ code: "protocol", message: expect.stringContaining("upgrade Conveyor on the coordinator") });
+  });
+
+  test("the machine identity is an optional fact: with it and without it a worker connects, and a malformed one is a protocol violation", async () => {
+    const w = await world();
+    const machine = "0123456789abcdef0123456789abcdef";
+    const newer = await joinCoordinator(w.url, w.enroll("pi"));
+    const older = await joinCoordinator(w.url, w.enroll("arm"));
+    const a = w.start(newer, { facts: { ...FACTS, machine } });
+    const b = w.start(older, { facts: FACTS });
+    await Promise.all([a.connected(), b.connected()]);
+    expect(w.store.workers().get(newer.workerId)!.facts).toEqual({ ...FACTS, machine });
+    expect(w.store.workers().get(older.workerId)!.facts).toEqual(FACTS);
+    expect(w.store.workers().get(older.workerId)!.facts).not.toHaveProperty("machine");
+    expect(w.store.workers().list().find(({ id }) => id === newer.workerId)!.facts?.machine).toBe(machine);
+    const hello = (value: unknown) => JSON.stringify({ type: "hello", workerId: "w", signature: "s", draining: false, leases: [], facts: { ...FACTS, machine: value } });
+    for (const bad of ["", "x".repeat(65), "not hex!", 7]) expect(() => parseControl(workerMessageSchema, hello(bad))).toThrow(WorkerProtocolError);
   });
 
   test("the endpoint serves nothing but the worker protocol", async () => {

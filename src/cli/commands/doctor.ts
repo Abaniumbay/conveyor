@@ -25,6 +25,7 @@ import { printJson, type Command, type CommandContext } from "../command";
 import { inspectSandboxedScriptSteps } from "./config";
 import { control, serviceRunning } from "../control-client";
 import { autoUpgradeSummary } from "./service";
+import { machineIdentity } from "../../worker/machine";
 import { filesystemPressure, filesystemPressureDetail, type FilesystemMeasure, type FilesystemPressure } from "../filesystem-pressure";
 import { DOCKER_IDENTITY_FIX, dockerIdentityProblem } from "../../isolation/container-launch";
 import { hostPlatform, prepareImage } from "../../isolation/image-preparation";
@@ -57,6 +58,27 @@ export interface DoctorRuntime {
   findTool?: ToolFinder;
   /** How long the container engine may take to answer `info`, in milliseconds. */
   containerProbeTimeoutMs?: number;
+  /** The workers the running coordinator lists; empty when it does not answer. Without it the own-worker check is left out. */
+  workers?: () => Promise<readonly ListedWorkerMachine[]>;
+}
+
+/** What `conveyor doctor` reads of a listed worker. */
+export interface ListedWorkerMachine { name: string; presence: string; facts: { machine?: string | undefined } | null }
+
+const WORKER_DOCS = "docs/workers.md#a-worker-on-the-coordinators-machine";
+
+/** Whether a worker runs on this machine: a connected worker that reports this machine's identity. */
+async function ownWorkerCheck(workers: readonly ListedWorkerMachine[]): Promise<DoctorCheck> {
+  const name = "own worker";
+  const own = await machineIdentity();
+  const here = own ? workers.filter((worker) => worker.presence === "connected" && worker.facts?.machine === own) : [];
+  if (here.length > 0) return { name, status: "ok", detail: `${here.map((worker) => worker.name).join(", ")} runs on this machine` };
+  const others = workers.filter((worker) => worker.presence === "connected").length;
+  return {
+    name, status: "fail",
+    detail: `no worker runs on this machine${others > 0 ? ` (${others} connected from other machines)` : ""}, so its own jobs have no separate account to run under`,
+    fix: `set up a worker beside the coordinator under its own account: ${WORKER_DOCS}`,
+  };
 }
 
 interface AgentSandboxConfig {
@@ -349,6 +371,7 @@ export async function doctorReport(
     if (await portAvailable(hostname, port)) checks.push({ name: "listen", status: "ok", detail: `${config.web.listen} is free` });
     else if (await serviceRunning()) checks.push({ name: "listen", status: "ok", detail: `${config.web.listen} is served by the running Conveyor` });
     else checks.push({ name: "listen", status: "fail", detail: `${config.web.listen} is in use by another process`, fix: "stop that process or change web.listen" });
+    if (config.workers && runtime.workers) checks.push(await ownWorkerCheck(await runtime.workers().catch(() => [])));
   }
   return { checks, filesystems };
 }
@@ -661,7 +684,9 @@ export const doctor: Command = {
   name: "doctor",
   summary: "check the home, configuration, repository trust safeguards and external prerequisites, with fixes",
   async run(context) {
-    const { checks, filesystems } = await doctorReport(context.paths.home, context.paths.config, () => serviceRunning(context));
+    const { checks, filesystems } = await doctorReport(context.paths.home, context.paths.config, () => serviceRunning(context), undefined, undefined, {
+      workers: () => control<ListedWorkerMachine[]>(context, "GET", "/v1/workers"),
+    });
     const calls = await control<GitHubCallReport>(context, "GET", "/v1/github-calls").catch(() => null);
     if (calls) checks.push(githubCallCheck(calls));
     checks.push({ name: "Auto-upgrade", status: "ok", detail: await autoUpgradeSummary() });
