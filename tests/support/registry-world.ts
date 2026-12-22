@@ -17,7 +17,7 @@ import type { TaskDeps } from "../../src/tasks/deps";
 export const REGISTRY_NOW = "2026-12-21T12:00:00.000Z";
 
 /** The document a registry serves at a URL, or how it answers instead. */
-export type ScriptedAnswer = { json: unknown } | { respond: () => Response } | { error: Error };
+export type ScriptedAnswer = { json: unknown } | { respond: (headers: Record<string, string>) => Response } | { error: Error };
 
 /** Answers for the registries by exact URL; anything else is a 404. */
 export class ScriptedRegistries {
@@ -29,7 +29,7 @@ export class ScriptedRegistries {
     this.requests.push({ url, headers });
     const answer = this.answers[url] ?? { respond: () => new Response("Not found", { status: 404 }) };
     if ("error" in answer) throw answer.error;
-    return "respond" in answer ? answer.respond() : Response.json(answer.json);
+    return "respond" in answer ? answer.respond(headers) : Response.json(answer.json);
   };
 }
 
@@ -49,16 +49,18 @@ export async function registryWorld(answers: Record<string, ScriptedAnswer>) {
     body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z",
   });
   const registries = new ScriptedRegistries(answers);
-  const packageRegistries = registryPlugins({} as ConveyorConfig, registries).packageRegistries();
+  const plugins = registryPlugins({} as ConveyorConfig, registries);
+  const [packageRegistries, imageRegistries] = [plugins.packageRegistries(), plugins.imageRegistries()];
   const tasks = createTaskRegistry();
   const call = (name: string, input: unknown): Promise<TaskResult> => {
-    const deps = { store, issueId: "i1", packageRegistries, clock: () => new Date(REGISTRY_NOW), run: { id: "run-1", actor: null } } as unknown as TaskDeps;
+    const deps = { store, issueId: "i1", packageRegistries, imageRegistries, clock: () => new Date(REGISTRY_NOW), run: { id: "run-1", actor: null } } as unknown as TaskDeps;
     return runTask(tasks.require(name), { config: {}, context: {}, deps, input, actor: "kaveh", instance: { id: name, stage: "implementation", idempotencyKey: "k", resumed: false } });
   };
   const latest = (kind: string, name: string, options: Record<string, unknown> = {}) => call("release.latest", { source: { kind, name }, ...options });
   return {
     requests: registries.requests,
     latest,
+    image: (reference: string, platforms: string[] = ["linux/amd64"]) => call("release.latest", { source: { kind: "image", reference, platforms } }),
     /** The versions a successful lookup returns. */
     versions: async (...input: Parameters<typeof latest>) => (outputOf(await latest(...input)) as { versions: ReleaseVersion[] }).versions,
     lookups: async () => (outputOf(await call("release.listLookups", {})) as { lookups: ReleaseLookup[] }).lookups,

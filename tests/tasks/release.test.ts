@@ -233,7 +233,7 @@ describe("release.listLookups", () => {
 
 describe("release sources", () => {
   test("AC-C.1: the list holds each kind once, and the GitHub kind has its own input schema", () => {
-    expect(RELEASE_SOURCES.map((source) => source.kind)).toEqual(["github", "npm", "pypi", "crates", "pub", "espressif"]);
+    expect(RELEASE_SOURCES.map((source) => source.kind)).toEqual(["github", "npm", "pypi", "crates", "pub", "espressif", "image"]);
     const input = RELEASE_SOURCES[0].input;
     expect(input.safeParse(github).success).toBe(true);
     expect(input.safeParse({ kind: "github", repository: "x" }).success).toBe(false);
