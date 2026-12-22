@@ -1337,4 +1337,24 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE criterion_test_evidence ADD COLUMN base_satisfied_reason TEXT;
     `,
   },
+  {
+    version: 61,
+    sql: `
+      -- The release lookups agents asked for on an item. fetched_at is when the upstream answered, recorded_at when
+      -- the lookup was made. run_id has no reference: a lookup outlives its run.
+      CREATE TABLE release_lookups (
+        id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        run_id TEXT,
+        source_kind TEXT NOT NULL,
+        source_name TEXT NOT NULL,
+        source_json TEXT NOT NULL,
+        options_json TEXT NOT NULL,
+        fetched_at TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        versions_json TEXT NOT NULL
+      );
+      CREATE INDEX release_lookups_item ON release_lookups(issue_id, recorded_at DESC);
+    `,
+  },
 ];

@@ -10,6 +10,7 @@ import type {
   MergeChangeResult,
   MergeRefusal,
   ReviewArtifact,
+  ReleasesResult,
   ReviewThreadState,
 } from "../../../codehost/types";
 import { GitHubAdapter, GitHubTransportError } from "../shared/adapter";
@@ -115,6 +116,10 @@ export class GitHubCodeHost implements CodeHost {
   sourceFileUrl(input: { address: string; path: string; headSha: string; line?: number }): string {
     const line = input.line === undefined ? "" : `#L${input.line}`;
     return `https://github.com/${input.address}/blob/${input.headSha}/${input.path.split("/").map(encodeURIComponent).join("/")}${line}`;
+  }
+
+  listReleases(input: { repository: string; includePrereleases: boolean; count: number }): Promise<ReleasesResult> {
+    return this.github.listReleases(input.repository, input);
   }
 
   async findOpenChange(input: { address: string; branch: string }): Promise<ChangeRequest | null> {

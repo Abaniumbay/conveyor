@@ -41,8 +41,11 @@ export const DEFAULT_GITHUB_CACHE_LIFETIMES: GitHubCacheLifetimes = {
 
 type Kind = "issue" | "change" | "permission" | "checks" | "log" | "other";
 
-/** Reads that are never copied: they report on GitHub itself or on its deliveries, not on repository data. */
-const UNCACHED = [/^rate_limit/, /^repos\/[^/]+\/[^/]+\/hooks(?:\/|\?|$)/];
+/**
+ * Reads that are never copied: they report on GitHub itself or on its deliveries, not on repository
+ * data, or (releases and their tags) are recorded with the time GitHub answered.
+ */
+const UNCACHED = [/^rate_limit/, /^repos\/[^/]+\/[^/]+\/(?:hooks|releases|git\/ref\/tags|git\/tags)(?:\/|\?|$)/];
 
 type Json = Record<string, unknown>;
 

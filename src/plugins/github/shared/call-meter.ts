@@ -27,6 +27,7 @@ export function githubRoute(requestPath: string): string {
     .replace(/^repos\/[^/]+\/[^/]+/, "repos/:repo")
     .replace(/\/contents\/.*$/, "/contents/:path")
     .replace(/\/git\/refs\/heads\/.*$/, "/git/refs/heads/:ref")
+    .replace(/\/git\/ref\/tags\/.*$/, "/git/ref/tags/:ref")
     .replace(/\/labels\/[^/]+$/, "/labels/:name")
     .replace(/\/collaborators\/[^/]+\//, "/collaborators/:login/")
     .replace(/^orgs\/[^/]+/, "orgs/:org")

@@ -3,6 +3,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto
 import { z } from "zod";
 
 import type { GitHubCacheLifetimes, GitHubMirrorStorage } from "./read-cache";
+import type { CodeHostRelease, ReleasesResult } from "../../../codehost/types";
 import type { ItemSourceClient } from "../../../source/client";
 import type { PullRequestReference, SourceEventActor, SourceIssue, SourceIssueProvenance } from "../../../source/types";
 import type { IssueFieldDataType, IssueFieldDefinition, ResolvedFieldValue } from "../../../source/item-metadata";
@@ -392,6 +393,22 @@ function labelName(label: GitHubLabel | string): string {
 }
 
 /** A transport that keeps cached reads, and can be told what a delivery changed. */
+/** How many releases one request lists: GitHub's maximum. */
+const RELEASE_PAGE = 100;
+/** How many annotated tags may point to one another before a tag counts as leading nowhere. */
+const MAX_TAG_DEPTH = 10;
+
+const releaseSchema = z.object({
+  tag_name: z.string().min(1),
+  html_url: z.string().min(1),
+  published_at: z.string().nullable(),
+  draft: z.boolean(),
+  prerelease: z.boolean(),
+});
+type GitHubRelease = z.output<typeof releaseSchema>;
+
+const tagTargetSchema = z.object({ object: z.object({ type: z.string(), sha: z.string().min(1) }) });
+
 interface CachingTransport extends GitHubTransport {
   applyDelivery(eventType: string, payload: unknown): void;
   forgetRepository(address: string): void;
@@ -1054,6 +1071,60 @@ export class GitHubAdapter implements ItemSourceClient {
     } catch (error) {
       // GitHub answers 422 "Reference does not exist" (or 404) for a branch that is already gone.
       if (error instanceof GitHubTransportError && /HTTP 404|HTTP 422/.test(error.stderr)) return false;
+      throw error;
+    }
+  }
+
+  /** The newest published releases of any repository GitHub shows Conveyor, with each tag peeled to its commit. */
+  async listReleases(address: string, options: { includePrereleases: boolean; count: number }): Promise<ReleasesResult> {
+    const releases: GitHubRelease[] = [];
+    if (options.count === 1 && !options.includePrereleases) {
+      const marked = await this.absent(() => this.transport.request<unknown>({ method: "GET", path: `repos/${address}/releases/latest` }));
+      if (marked !== null) releases.push(releaseSchema.parse(marked));
+    }
+    let published = 0;
+    // GitHub lists the newest releases first, so the first page with enough of them ends the reading.
+    for (let page = 1; releases.length < options.count; page += 1) {
+      const listed = await this.absent(() => this.transport.request<unknown>({ method: "GET", path: `repos/${address}/releases?per_page=${RELEASE_PAGE}&page=${page}` }));
+      // Only a repository GitHub does not show has no listing; one without releases has an empty one.
+      if (listed === null) return { found: false, reason: "repository-not-found" };
+      const rows = z.array(releaseSchema).parse(listed);
+      const visible = rows.filter((release) => !release.draft && release.published_at !== null);
+      published += visible.length;
+      releases.push(...visible.filter((release) => options.includePrereleases || !release.prerelease));
+      if (rows.length < RELEASE_PAGE) break;
+    }
+    if (releases.length === 0) return { found: false, reason: published === 0 ? "no-releases" : "no-stable-release" };
+
+    const newest = releases
+      .sort((left, right) => Date.parse(right.published_at ?? "") - Date.parse(left.published_at ?? ""))
+      .slice(0, options.count);
+    const found: CodeHostRelease[] = [];
+    for (const release of newest) {
+      const commitSha = await this.tagCommit(address, release.tag_name);
+      if (commitSha === null || release.published_at === null) return { found: false, reason: "unresolved-tag", tag: release.tag_name };
+      found.push({ tag: release.tag_name, commitSha, url: release.html_url, publishedAt: release.published_at });
+    }
+    return { found: true, releases: found };
+  }
+
+  /** The commit a tag leads to through any annotated tags, or null when it leads to none. */
+  private async tagCommit(address: string, tag: string): Promise<string | null> {
+    const read = async (path: string) => {
+      const answer = await this.absent(() => this.transport.request<unknown>({ method: "GET", path: `repos/${address}/git/${path}` }));
+      return answer === null ? null : tagTargetSchema.parse(answer).object;
+    };
+    let target = await read(`ref/tags/${tag.split("/").map(encodeURIComponent).join("/")}`);
+    for (let depth = 0; target?.type === "tag" && depth < MAX_TAG_DEPTH; depth += 1) target = await read(`tags/${target.sha}`);
+    return target?.type === "commit" ? target.sha : null;
+  }
+
+  /** Null when GitHub answers that the resource does not exist; every other failure is thrown. */
+  private async absent<T>(read: () => Promise<T>): Promise<T | null> {
+    try {
+      return await read();
+    } catch (error) {
+      if (error instanceof GitHubTransportError && /HTTP 404/.test(`${error.stderr} ${error.message}`)) return null;
       throw error;
     }
   }

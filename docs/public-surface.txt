@@ -539,6 +539,7 @@ event notifications.unsubscribed
 event operatorMcpToken.created
 event operatorMcpToken.revoked
 event question.asked
+event release.lookedUp
 event repository.healthChanged
 event repository.onboarded
 event repository.paused
@@ -689,6 +690,9 @@ event-field notifications.unsubscribed accountId
 event-field operatorMcpToken.created tokenId
 event-field operatorMcpToken.revoked tokenId
 event-field question.asked questionId
+event-field release.lookedUp kind
+event-field release.lookedUp lookupId
+event-field release.lookedUp name
 event-field repository.healthChanged check
 event-field repository.healthChanged healthy
 event-field repository.onboarded address
@@ -865,6 +869,8 @@ task operator.recordStopSummary
 task operator.reportStoppedItemOutcome
 task operator.retryItem
 task operator.retryStoppedItem
+task release.latest
+task release.listLookups
 task script.run
 task script.succeeded
 task todo.get
@@ -1044,6 +1050,11 @@ task-input operator.retryItem note
 task-input operator.retryStoppedItem evidence
 task-input operator.retryStoppedItem itemId
 task-input operator.retryStoppedItem note
+task-input release.latest count
+task-input release.latest includePrereleases
+task-input release.latest source
+task-input release.latest source.kind
+task-input release.latest source.repository
 task-input todo.set items
 task-input todo.set items[].id
 task-input todo.set items[].note
