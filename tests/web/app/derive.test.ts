@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemTabOf, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
+import type { WorkerLoadViewModel } from "../../../src/web/types";
 
 function item(number: number, overrides: Partial<DashboardItem> = {}): DashboardItem {
   return {
@@ -271,13 +272,17 @@ test("names the steps of one item that run on workers now", () => {
 
 test("a worker's page is read again when the worker, its presence or what it runs changes, and by identity, not name", () => {
   const selection = boardSelectionFromUrl(new URL("http://x/workers/pi"));
-  const worker = { id: "w1", name: "pi", presence: "connected" as "connected" | "lost", since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 1,
+  const worker = { id: "w1", name: "pi", load: null as WorkerLoadViewModel | null, presence: "connected" as "connected" | "lost", since: "2026-10-20T00:00:00Z", architecture: "arm64", slots: 2, accepts: true, drained: false, leases: 1,
     jobs: [{ id: "j1", repository: "repo", issueNumber: 1, stageId: "verify", stepId: "check", since: "2026-10-20T00:00:00Z" }] };
   const live = (...workers: (typeof worker)[]) => { const base = model([item(1)]); base.system = { ...base.system, workers }; return base; };
   const before = workerStamp(selection, live(worker));
   expect(before.id).toBe("w1");
   expect(workerStamp(selection, live({ ...worker, jobs: [], leases: 0 })).stamp).not.toBe(before.stamp);
   expect(workerStamp(selection, live({ ...worker, presence: "lost" })).stamp).not.toBe(before.stamp);
+  expect(workerStamp(selection, live({ ...worker, load: null })).stamp).toBe(before.stamp);
+  const load = { at: "2026-10-20T00:01:00Z", cpuLoad: 0.5, memoryUsedBytes: 1, memoryTotalBytes: 2, diskFreeBytes: 1, diskTotalBytes: 2 };
+  expect(workerStamp(selection, live({ ...worker, load })).stamp).not.toBe(before.stamp);
+  expect(workerStamp(selection, live({ ...worker, load: { ...load, at: "2026-10-20T00:02:00Z" } })).stamp).not.toBe(workerStamp(selection, live({ ...worker, load })).stamp);
   expect(workerStamp(selection, live({ ...worker, id: "w2" })).stamp).not.toBe(before.stamp);
   expect(workerStamp(selection, live({ ...worker, name: "other" }))).toEqual({ id: null, stamp: "" });
   expect(workerStamp(boardSelectionFromUrl(new URL("http://x/board")), live(worker))).toEqual({ id: null, stamp: "" });

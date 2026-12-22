@@ -1693,9 +1693,10 @@ const stepEnding = { done: "done", failed: "failed", interrupted: "interrupted",
 const timelineLabel = { connected: "Connected", lost: "Lost", drained: "Drained", resumed: "Resumed" } as const;
 
 /** A worker, the steps it ran and what happened to it, the newest first. */
-function WorkerPage({ page }: { page: WorkerPageViewModel }) {
+function WorkerPage({ page, clock }: { page: WorkerPageViewModel; clock?: string | undefined }) {
   const { worker } = page;
-  const now = page.now ?? new Date().toISOString();
+  // The live coordinator clock keeps the age moving between reads of the page.
+  const now = clock ?? page.now ?? new Date().toISOString();
   return (
     <section class="worker-page" aria-label={`Worker ${worker.name}`}>
       <h2>{worker.name}</h2>
@@ -1884,7 +1885,7 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
   else if (model.view === "reports" && model.report) content = <Reports report={model.report} />;
   else if (model.view === "repositories") content = <Repositories model={model} />;
   else if (model.view === "repository") content = <RepositoryDetail model={model} />;
-  else if (model.view === "worker" && model.workerPage) content = <WorkerPage page={model.workerPage} />;
+  else if (model.view === "worker" && model.workerPage) content = <WorkerPage page={model.workerPage} clock={model.now} />;
   else if (model.view === "about") content = <About {...(model.build ? { build: model.build } : {})} />;
   else if (model.view === "accounts") content = <Accounts accounts={model.accounts ?? []} csrfToken={model.csrfToken} />;
   else if (model.view === "profile" && model.account) content = <Profile account={model.account} csrfToken={model.csrfToken} />;

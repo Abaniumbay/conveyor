@@ -12,6 +12,9 @@ import { WORKER_PROTOCOL_VERSION } from "../../../src/worker/protocol";
 import type { RuntimeIssueContext, ScopedMcpFactory } from "../../../src/app/runtime";
 import type { ConveyorConfig } from "../../../src/config/load";
 import { ConveyorStore } from "../../../src/db/store";
+import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
+import { DASHBOARD_SNAPSHOT_SELECTION } from "../../../src/plugins/dashboard/views";
+import { applyDashboardPatch, normalizeDashboard } from "../../../src/web/model";
 import { ReviewFindings } from "../../../src/db/review-findings";
 import { ItemTodos } from "../../../src/db/todos";
 import { ConsoleSink, type LogRecord, log } from "../../../src/log/logger";
@@ -3513,6 +3516,17 @@ describe("the load of each worker on the dashboard and on its page", () => {
     w.store.close();
   });
 
+  test("the page counts the age of a report from the live clock, not from when it was read [AC-4.1]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    w.store.workers().recordLoad(pi.id, sample(0.5, GIB, GIB), ago(60_000));
+    const later = new Date(NOW.getTime() + 2 * HOUR).toISOString();
+    const html = renderDashboard({ ...w.views.dashboard("csrf"), view: "worker", workerPage: w.page("pi"), now: later });
+    expect(html).toContain("Reported 2 h ago");
+    expect(html).not.toContain("Reported 1 min ago");
+    w.store.close();
+  });
+
   test("a worker with no reports shows no values and empty periods; a worker with only recent reports shows them in both [AC-4.2, AC-5.3, AC-6.3]", async () => {
     const w = await world();
     w.join("old");
@@ -3544,6 +3558,41 @@ describe("the load of each worker on the dashboard and on its page", () => {
     w.store.workers().recordLoad(pi.id, sample(0.4, 4 * GIB, 20 * GIB), ago(20 * 60_000));
     expect(w.page("pi").history!.day).toMatchObject([{ memoryUsedBytes: 3 * GIB, diskFreeBytes: 15 * GIB }]);
     expect(w.page("pi").history!.day[0]!.cpuLoad).toBeCloseTo(0.3);
+    w.store.close();
+  });
+  test("the load signature follows the newest report of any worker and ignores older ones [AC-1.2]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    const empty = w.views.loadSignature();
+    w.store.workers().recordLoad(pi.id, sample(0.5, GIB, GIB), ago(2 * 60_000));
+    const first = w.views.loadSignature();
+    expect(first).not.toBe(empty);
+    w.store.workers().recordLoad(pi.id, sample(0.1, GIB, GIB), ago(10 * 60_000));
+    expect(w.views.loadSignature()).toBe(first);
+    w.store.workers().recordLoad(pi.id, sample(0.7, GIB, GIB), ago(60_000));
+    expect(w.views.loadSignature()).not.toBe(first);
+    w.store.close();
+  });
+
+  test("a load report recorded while a dashboard listens reaches it as a patch with the new load [AC-1.2]", async () => {
+    const w = await world();
+    const pi = w.join("pi");
+    const feed = new DashboardFeed({
+      build: () => normalizeDashboard(w.views.dashboard("", { ...DASHBOARD_SNAPSHOT_SELECTION })),
+      status: () => w.views.systemStatus(),
+      signature: () => w.views.loadSignature(),
+      settleMs: 5, maxWaitMs: 20, statusIntervalMs: 10,
+    });
+    const model = feed.snapshot().model;
+    const loadOf = () => model.system.workers!.find(({ name }) => name === "pi")!.load;
+    expect(loadOf()).toBeNull();
+    const subscription = feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
+    await Bun.sleep(40);
+    w.store.workers().recordLoad(pi.id, sample(0.6, 3 * GIB, 120 * GIB), ago(60_000));
+    await Bun.sleep(150);
+    subscription.unsubscribe();
+    feed.close();
+    expect(loadOf()).toMatchObject({ at: ago(60_000), cpuLoad: 0.6, memoryUsedBytes: 3 * GIB });
     w.store.close();
   });
 });

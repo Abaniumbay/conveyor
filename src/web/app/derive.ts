@@ -164,7 +164,7 @@ export function workerStamp(selection: Pick<BoardSelection, "view" | "workerName
   if (selection.view !== "worker") return { id: null, stamp: "" };
   const worker = (model.system.workers ?? []).find(({ name }) => name === selection.workerName);
   return worker
-    ? { id: worker.id, stamp: [worker.id, worker.presence, worker.leases, ...worker.jobs.map(({ id }) => id)].join("|") }
+    ? { id: worker.id, stamp: [worker.id, worker.presence, worker.leases, worker.load?.at ?? "", ...worker.jobs.map(({ id }) => id)].join("|") }
     : { id: null, stamp: "" };
 }
 
