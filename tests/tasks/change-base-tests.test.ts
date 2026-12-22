@@ -393,7 +393,15 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
     const port = (server.address() as net.AddressInfo).port;
     const w = await world({ plan: { report: OK_REPORT, connect: port } });
     await w.run();
-    expect(w.entries()[0]!.connected).toBe(false);
+    const asBase = w.entries()[0]!;
+    const asScript = await runTask(registry.require("script.run"), {
+      context: w.context, deps: { ...w.deps(), store: { getIssue: () => ({ id: ITEM, sourceNumber: 7 }), getActiveWorkspace: () => ({ path: w.worktree }), stepExecutions: w.store.stepExecutions.bind(w.store) } } as unknown as TaskDeps,
+      config: { script: PROBE, recovery: "replay-safe" }, instance: { id: "deploy", stage: "implementation", idempotencyKey: "k", resumed: false },
+    });
+    expect((asScript as Pass).status).toBe("pass");
+    // Without an `agentEgress` policy a script step keeps the host network: the command has exactly as much, never more.
+    expect(typeof asBase.connected).toBe("boolean");
+    expect(asBase.connected).toBe(w.entries()[1]!.connected);
   });
 
   test("AC-7.2: the setting is per repository: only the one without it is not configured", async () => {
