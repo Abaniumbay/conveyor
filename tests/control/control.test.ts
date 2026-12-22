@@ -777,3 +777,134 @@ describe("operating through the CLI", () => {
     expect((await cli("status")).out).toContain("(apply config change: runners 10)");
   });
 });
+
+describe("items that wait too long for their source", () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+  async function waiting() {
+    const world = await running();
+    const { store, config } = world;
+    const enter = (number: number, status: string, stageId = "implementation") =>
+      store.setStageState({ issueId: `issue-${number}`, stageId, status, feedbackCycle: 0, configHash: config.hash });
+    /** Adds `app:<number>`, active at implementation, with its stage state entered `minutes` ago; returns that time. */
+    const add = (number: number, minutes: number | null, options: { status?: string; stageId?: string; state?: string } = {}): string => {
+      const id = `issue-${number}`;
+      store.upsertIssue({
+        id, repositoryId: "app", sourceNumber: number, sourceUrl: `https://example.com/issues/${number}`, title: `Item ${number}`, body: "",
+        sourceState: "open", sourceStateReason: null, labels: ["conveyor", "conveyor:implementation"], sourceUpdatedAt: "2026-10-01T00:00:00Z",
+      });
+      store.setQueueRank(id, number);
+      store.setIssueProjection(id, { stage: "implementation", state: options.state ?? "active", warning: null });
+      enter(number, options.status ?? "awaiting-source", options.stageId);
+      if (minutes === null) return store.getStageState(id)!.updatedAt;
+      const since = minutesAgo(minutes);
+      store.sqlite().query("UPDATE stage_states SET updated_at = ? WHERE issue_id = ?").run(since, id);
+      return since;
+    };
+    const section = async () => {
+      const lines = (await world.cli("status")).out.split("\n");
+      const start = lines.findIndex((line) => line.startsWith("Awaiting source:"));
+      const rest = lines.slice(start + 1);
+      return { lines, heading: lines[start], entries: rest.slice(0, rest.findIndex((line) => !line.startsWith("  "))) };
+    };
+    const service = async () => (JSON.parse((await world.cli("status", "--json")).out) as {
+      service: { awaitingSource: Array<{ item: string; title: string; stage: string; since: string }>; stopped: Array<{ item: string }> };
+    }).service;
+    return { ...world, add, enter, section, service };
+  }
+
+  test("AC-1.1: status lists an item awaiting its source for 16 minutes in a section of its own", async () => {
+    const { add, section } = await waiting();
+    const since = add(3, 16);
+    const { lines, heading, entries } = await section();
+    expect(heading).toBe("Awaiting source: 1");
+    expect(entries).toEqual([`  app:3 implementation since ${since}: Item 3`]);
+    const stopped = lines.indexOf("Stopped items: 2");
+    expect(stopped).toBeGreaterThan(-1);
+    expect(lines.slice(stopped + 1, stopped + 3)).toEqual([
+      "  app:1 implementation blocked: The agent needs the API key rotated",
+      "  app:2 implementation blocked: The agent needs the API key rotated",
+    ]);
+  });
+
+  test("AC-1.2: each waiting item is listed with its own time and the stage it waits for, not the one it left", async () => {
+    const { add, section } = await waiting();
+    const third = add(3, 20);
+    const fourth = add(4, 40, { stageId: "review" });
+    const { heading, entries } = await section();
+    expect(heading).toBe("Awaiting source: 2");
+    expect(entries).toEqual([`  app:3 implementation since ${third}: Item 3`, `  app:4 review since ${fourth}: Item 4`]);
+  });
+
+  test("AC-1.3: other old stage states, and items nobody expects to move, are not listed", async () => {
+    const { add, section, service } = await waiting();
+    for (const [index, status] of ["ready", "running", "waiting-in-flight", "error"].entries()) add(index + 3, 120, { status });
+    for (const [index, state] of ["unlisted", "paused", "closed", "done", "completed"].entries()) add(index + 7, 120, { state });
+    const { heading, entries } = await section();
+    expect(heading).toBe("Awaiting source: 0");
+    expect(entries).toEqual([]);
+    expect((await service()).awaitingSource).toEqual([]);
+  });
+
+  test("AC-2.1: an item awaiting its source for 14 minutes, or since just now, is not listed", async () => {
+    const { add, section } = await waiting();
+    add(3, 14);
+    add(4, null);
+    const { lines, heading, entries } = await section();
+    expect(heading).toBe("Awaiting source: 0");
+    expect(entries).toEqual([]);
+    expect(lines).toContain("Stopped items: 2");
+    expect(lines.join("\n")).not.toMatch(/app:[34]/);
+  });
+
+  test("AC-2.2: of items at 14 and 16 minutes only the second is listed", async () => {
+    const { add, section } = await waiting();
+    add(3, 14);
+    const since = add(4, 16);
+    const { heading, entries } = await section();
+    expect(heading).toBe("Awaiting source: 1");
+    expect(entries).toEqual([`  app:4 implementation since ${since}: Item 4`]);
+  });
+
+  test("AC-2.3: an item that leaves awaiting-source stops being listed", async () => {
+    const { add, enter, section } = await waiting();
+    add(3, 30);
+    expect((await section()).heading).toBe("Awaiting source: 1");
+    enter(3, "ready");
+    expect((await section()).heading).toBe("Awaiting source: 0");
+  });
+
+  test("AC-3.1: status --json carries each long wait with its item, stage and entry time", async () => {
+    const { add, service } = await waiting();
+    const third = add(3, 20);
+    const fourth = add(4, 40, { stageId: "review" });
+    add(5, 5);
+    const { awaitingSource, stopped } = await service();
+    expect(awaitingSource).toEqual([
+      { item: "app:3", title: "Item 3", stage: "implementation", since: third },
+      { item: "app:4", title: "Item 4", stage: "review", since: fourth },
+    ]);
+    expect(stopped.map(({ item }) => item)).toEqual(["app:1", "app:2"]);
+  });
+
+  test("AC-3.2: with nothing waiting, status --json has an empty list", async () => {
+    const { service } = await waiting();
+    expect((await service()).awaitingSource).toEqual([]);
+  });
+
+  test("AC-3.3: GET /v1/status, which the operator MCP shares, carries the list", async () => {
+    const { add, socket } = await waiting();
+    const since = add(3, 20);
+    const payload = await (await fetch("http://x/v1/status", { unix: socket })).json() as { awaitingSource: unknown };
+    expect(payload.awaitingSource).toEqual([{ item: "app:3", title: "Item 3", stage: "implementation", since }]);
+  });
+
+  test("AC-6.3: the reported entry time is unchanged after the same state is written again", async () => {
+    const { add, enter, service } = await waiting();
+    const since = add(3, 20);
+    expect((await service()).awaitingSource).toMatchObject([{ item: "app:3", since }]);
+    enter(3, "awaiting-source");
+    enter(3, "awaiting-source");
+    expect((await service()).awaitingSource).toMatchObject([{ item: "app:3", since }]);
+  });
+});

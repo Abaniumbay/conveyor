@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 
 import type { DashboardSources, DashboardStore } from "../../app/dashboard-sources";
+import { awaitsSourceTooLong, longSourceWait } from "../../app/awaiting-source";
 import { workerSteps, workerView } from "../../app/worker-page";
 import { workerProblems } from "../../app/worker-problems";
 import { githubOutageLine } from "../../app/github-outage";
@@ -21,7 +22,7 @@ import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
+import type { AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
 import { workerWaitMissing } from "../../tasks/worker-wait";
 import { collectSystemStatus } from "./system-status";
 
@@ -82,6 +83,11 @@ function withMissing<T extends { reason: string }>(waiting: T | null, enabled: b
   return waiting && missing !== null ? { ...waiting, missing } : waiting;
 }
 
+/** Whether an item needs a person: it stopped, asks for an answer or approval, or waited too long for its source. */
+function attention(state: string, asked: boolean, awaitingSource: AwaitingSourceViewModel | null): Pick<IssueCardViewModel, "awaitingSource" | "needsAttention"> {
+  return { awaitingSource, needsAttention: asked || awaitingSource !== null || STOPPED_ISSUE_STATES.has(state) };
+}
+
 function todosView(items: readonly TodoItem[]): IssueTodosViewModel | null {
   const summary = summarizeTodos(items);
   return summary ? { ...summary, items } : null;
@@ -122,7 +128,17 @@ export class DashboardViews {
     this.#config = sources.config;
   }
 
-  /** Changes whenever a worker's newest load report or its problems do, so open dashboards can be refreshed. */
+  /**
+   * Changes with what the model shows but no event reports, so open dashboards can be refreshed: a
+   * worker's newest load report or problems, and an item whose wait for its source became too long.
+   */
+  liveSignature(): string {
+    const now = Date.now();
+    const waits = this.#store.listStageStates("awaiting-source").filter((state) => awaitsSourceTooLong(state, now));
+    return `${this.loadSignature()}|awaiting-source:${waits.map((state) => `${state.issueId}@${state.updatedAt}`).join(",")}`;
+  }
+
+  /** Changes whenever a worker's newest load report or its problems do. */
   loadSignature(): string {
     const machines = this.#config.workers?.machines;
     return this.#store.workers().list().map((worker) => `${worker.id}@${worker.load?.at ?? ""}:${workerProblems(this.#store, machines, worker).map(({ kind }) => kind).join(",")}`).join("|");
@@ -377,9 +393,7 @@ export class DashboardViews {
         children,
         dependencies,
         working: activeIssueIds.has(issue.id),
-        needsAttention: questionIssueIds.has(issue.id) || manualWaiting !== null || [
-          "blocked", "error", "needs-input", "needs-intervention", "rejected",
-        ].includes(projectedState),
+        ...attention(projectedState, questionIssueIds.has(issue.id) || manualWaiting !== null, longSourceWait(issue, state, renderedAt)),
         retryable,
         retryTargetStage: retryable ? this.#sources.retryTargetStage(issue.id) : null,
         paused: projectedState === "paused",
@@ -801,7 +815,8 @@ export class DashboardViews {
       questions,
       needsYou: workflowIssues
         .filter((issue) => ["blocked", "error", "needs-input", "needs-intervention", "rejected"].includes(issue.projectedState ?? "") ||
-          this.#sources.manualGateViews(issue).some((gate) => gate.waiting))
+          this.#sources.manualGateViews(issue).some((gate) => gate.waiting) ||
+          longSourceWait(issue, stageStateFor(issue.id), renderedAt) !== null)
         .filter(awaitsOwner)
         .map((issue) => card(issue)),
       systemWarnings: [
@@ -1188,8 +1203,7 @@ export class DashboardViews {
       children,
       dependencies,
       working: activeIssueIds.has(issue.id),
-      needsAttention: questionIssueIds.has(issue.id) || manualWaiting !== null ||
-        ["blocked", "error", "needs-input", "needs-intervention", "rejected"].includes(projectedState),
+      ...attention(projectedState, questionIssueIds.has(issue.id) || manualWaiting !== null, longSourceWait(issue, state, Date.now())),
       retryable,
       retryTargetStage: retryable ? this.#sources.retryTargetStage(issue.id) : null,
       paused: projectedState === "paused",

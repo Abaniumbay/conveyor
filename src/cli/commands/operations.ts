@@ -38,6 +38,8 @@ interface StatusPayload {
   active: Array<{ item: string; stage: string; machine?: Machine | null }>;
   steering: number;
   stopped: Array<{ item: string; title: string; stage: string | null; state: string | null; reason: string | null }>;
+  /** Absent from a service older than this command. */
+  awaitingSource?: Array<{ item: string; title: string; stage: string; since: string }>;
   openQuestions: number;
 }
 
@@ -82,6 +84,11 @@ export async function statusFilesystems(
   measureFilesystem?: FilesystemMeasure,
 ): Promise<FilesystemPressure[]> {
   return filesystemPressure({ artifacts: paths.artifacts, temporary: paths.temporary ?? tmpdir() }, measureFilesystem);
+}
+
+/** The status section of items whose source has not shown their stage for too long; a service older than this command sends none. */
+function awaitingSourceLines(entries: StatusPayload["awaitingSource"] = []): string[] {
+  return [`Awaiting source: ${entries.length}`, ...entries.map((entry) => `  ${entry.item} ${entry.stage} since ${entry.since}: ${entry.title}`)];
 }
 
 export const status: Command = {
@@ -135,6 +142,7 @@ export const status: Command = {
         `Stopped items: ${service.stopped.length}`,
         // The full reason can hold whole CI log excerpts; `conveyor item show` prints it.
         ...service.stopped.map((entry) => `  ${entry.item} ${entry.stage ?? "-"} ${entry.state}: ${entry.reason ? reasonSummary(entry.reason, 200) : entry.title}`),
+        ...awaitingSourceLines(service.awaitingSource),
         `Open questions: ${service.openQuestions}${service.openQuestions ? " (conveyor questions list)" : ""}`,
       );
     }
