@@ -6,7 +6,11 @@ import { parse, stringify } from "yaml";
 
 import { loadConfig, type ConveyorConfig } from "../../src/config/load";
 import { BUILTIN_FILES } from "../../src/config/builtin";
+import { isHarnessRunner } from "../../src/config/schema";
 import { PLUGINS } from "../../src/plugins";
+import { CLAUDE_CONTROL_PLANE_HOSTS } from "../../src/plugins/claude-code/launch";
+import { CODEX_CONTROL_PLANE_HOSTS } from "../../src/plugins/codex/launch";
+import { PI_PROVIDER_CONTROL_PLANE_HOSTS } from "../../src/plugins/pi/launch";
 import { FINDING_TYPES } from "../../src/engine/finding-types";
 import { referenceConfigDirectory, referenceConfigEntrypoint, referenceYamlFiles } from "./reference-fixture";
 
@@ -445,6 +449,110 @@ describe("reference configuration", () => {
       for (const type of FINDING_TYPES) expect(text).toMatch(new RegExp(`^- \`${type}\`: .+\\.$`, "m"));
       expect(text).toMatch(/unsure[^\n]*choose `general`/);
     }
+  });
+});
+
+const RELEASE_TOOLS = ["release.latest", "release.listLookups"];
+
+/** Hosts that publish releases, packages or images: only Conveyor's own lookups may read version facts from them. */
+const RELEASE_HOSTS = [
+  "github.com", "githubusercontent.com", "ghcr.io", "npmjs.org", "npmjs.com", "pypi.org", "pythonhosted.org", "crates.io", "rubygems.org", "nuget.org",
+  "docker.io", "docker.com", "quay.io", "gcr.io", "pkg.dev", "mcr.microsoft.com", "proxy.golang.org", "repo.maven.apache.org", "pub.dev",
+];
+
+/** The host itself or any subdomain, also when it is given as a wildcard (`*.github.com`) or with a port. */
+function isReleaseHost(host: string): boolean {
+  const name = host.toLowerCase().replace(/^\*?\./, "").replace(/:\d+$/, "");
+  return RELEASE_HOSTS.some((forbidden) => name === forbidden || name.endsWith(`.${forbidden}`));
+}
+
+/** Every value under a key that names egress hosts, wherever it sits in the loaded configuration. */
+function configuredHosts(value: unknown): string[] {
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, child]) => (key === "httpsHosts" || key === "controlPlaneHosts") && Array.isArray(child)
+    ? child.map((entry) => typeof entry === "string" ? entry : JSON.stringify(entry))
+    : configuredHosts(child));
+}
+
+function paragraphs(file: string): string[] {
+  return BUILTIN_FILES[file]!.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+
+describe("reference release lookups", () => {
+  test("AC-1.1: the packaged implementers can look up releases and list the lookups", async () => {
+    const config = await loadReference();
+    for (const agent of ["kaveh", "jamshid"]) {
+      const tasks = config.agents[agent]!.tasks!;
+      for (const tool of RELEASE_TOOLS) expect(tasks.filter((task) => task === tool)).toEqual([tool]);
+      expect(tasks).toEqual(expect.arrayContaining(["change.recordCriterionTests", "change.resolveFinding", "workspace.push"]));
+    }
+  });
+
+  test("AC-2.1: the packaged reviewers can look up releases and list the lookups", async () => {
+    const config = await loadReference();
+    for (const agent of ["shaghayegh", "shirin"]) {
+      const tasks = config.agents[agent]!.tasks!;
+      for (const tool of RELEASE_TOOLS) expect(tasks.filter((task) => task === tool)).toEqual([tool]);
+      expect(tasks).toEqual(expect.arrayContaining(["change.checkCriterion", "change.uncheckCriterion", "change.comment", "change.resolveFinding"]));
+    }
+  });
+
+  test("AC-2.2: no other packaged agent gets the release tools", async () => {
+    const config = await loadReference();
+    const granted = Object.entries(config.agents).filter(([, agent]) => agent.tasks === undefined || agent.tasks.some((task) => task.startsWith("release."))).map(([id]) => id);
+    expect(granted.sort()).toEqual(["jamshid", "kaveh", "shaghayegh", "shirin"]);
+    for (const agent of ["darya", "parisa", "roya", "tara", "omid"]) expect(config.agents[agent]!.tasks).toBeDefined();
+  });
+
+  test("AC-3.1: the implementer instructions take version facts from release.latest, not from web search", async () => {
+    const config = await loadReference();
+    expect(path.basename(config.agents.kaveh!.instructions!)).toBe("kaveh.md");
+    expect(config.agents.jamshid!.instructions).toBe(config.agents.kaveh!.instructions);
+
+    const rule = paragraphs("instructions/kaveh.md").find((line) => line.includes("`release.latest`"))!;
+    expect(rule).toMatch(/version facts[^.]*from `release\.latest`, not from web search/i);
+    for (const fact of ["latest release", "tag", "commit SHA", "package version", "image digest"]) expect(rule).toContain(fact);
+  });
+
+  test("AC-4.1: the implementer instructions reject web search alone as evidence and say where to cite the lookup", () => {
+    const rule = paragraphs("instructions/kaveh.md").find((line) => /web search alone (isn't|is not) evidence/.test(line))!;
+    expect(rule).toBeDefined();
+    expect(rule).toMatch(/cite[^.]*`lookups`[^.]*`change\.recordCriterionTests`[^.]*`change\.resolveFinding`/i);
+  });
+
+  test("AC-5.1: the reviewer instructions check version facts against the recorded lookups", () => {
+    const rule = paragraphs("instructions/reviewer.md").find((line) => line.includes("`release.listLookups`"))!;
+    expect(rule).toBeDefined();
+    expect(rule).toMatch(/version facts[^.]*recorded lookups[^.]*`release\.listLookups`/i);
+    expect(rule).toMatch(/web search alone (isn't|is not) evidence/);
+  });
+
+  test("AC-6.1: no packaged agent or harness reaches a code host, package registry or image registry itself", async () => {
+    const config = await loadReference();
+    const hosts = [
+      ...configuredHosts(config.agents),
+      ...configuredHosts(config.runners),
+      ...PLUGINS.flatMap((plugin) => plugin.role !== "harness" ? [] : [
+        ...plugin.profile.controlPlaneHosts,
+        ...Object.values(config.runners).filter(isHarnessRunner).filter((runner) => runner.type === plugin.type).flatMap((runner) => plugin.profile.controlPlaneHostsFor?.(runner) ?? []),
+      ]),
+      ...CODEX_CONTROL_PLANE_HOSTS,
+      ...CLAUDE_CONTROL_PLANE_HOSTS,
+      ...Object.values(PI_PROVIDER_CONTROL_PLANE_HOSTS).flat(),
+    ];
+    expect(hosts).toEqual(expect.arrayContaining(["api.anthropic.com", "api.openai.com"]));
+    expect(hosts.filter(isReleaseHost)).toEqual([]);
+  });
+
+  test("AC-6.2: the host check tells release hosts from others", () => {
+    for (const host of ["github.com", "api.github.com", "*.github.com", "ghcr.io", "registry.npmjs.org", "pypi.org", "registry-1.docker.io", "api.github.com:443"]) expect([host, isReleaseHost(host)]).toEqual([host, true]);
+    for (const host of ["api.anthropic.com", "chatgpt.com", "example.com", "notgithub.com"]) expect([host, isReleaseHost(host)]).toEqual([host, false]);
+    expect(configuredHosts({ a: { settings: { httpsHosts: ["api.github.com"] } }, b: [{ controlPlaneHosts: ["ghcr.io"] }] })).toEqual(["api.github.com", "ghcr.io"]);
+  });
+
+  test("AC-6.3: the agents with the release tools get no extra hosts", async () => {
+    const config = await loadReference();
+    for (const agent of ["kaveh", "jamshid", "shaghayegh", "shirin"]) expect([agent, configuredHosts(config.agents[agent])]).toEqual([agent, []]);
   });
 });
 
