@@ -1538,8 +1538,14 @@ export class ConveyorService {
       } else if (!signal.aborted) {
         // An interrupted run leaves the reconcile to whoever stopped it: that one may hold the repository
         // lock while it waits for this run to end.
-        // The item's own step changed its state; nothing else in the repository did.
-        await this.reconcileRepository(issue.repositoryId, { only: [issue.sourceNumber] });
+        // The item's own step changed its state, and so did the children it created (work breakdown):
+        // those have no queue rank until the reconciler enrols them, and without it they would
+        // wait for the reconcile timer or a webhook before the scheduler could see them.
+        const unenrolled = this.store.listChildren(issue.id).flatMap((child) => {
+          const stored = this.store.getIssue(child.issueId);
+          return stored && stored.queueRank === null ? [stored.sourceNumber] : [];
+        });
+        await this.reconcileRepository(issue.repositoryId, { only: [issue.sourceNumber, ...unenrolled] });
         await this.updateStatusComment(issue.id);
       }
     } catch (error) {
