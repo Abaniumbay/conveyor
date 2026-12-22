@@ -53,6 +53,33 @@ export const workerFactsSchema = z.object({
 }).strict();
 export type WorkerFacts = z.output<typeof workerFactsSchema>;
 
+/** A worker reports its load at most this often; a faster client is held to it, and the coordinator keeps one report per this time. */
+export const WORKER_LOAD_INTERVAL_MS = 60_000;
+/** Reports older than this are removed from the coordinator's database. */
+export const LOAD_RETENTION_MS = 7 * 24 * 3_600_000;
+/** The most reports stored per worker: one per interval over the whole retention, both ends included. */
+export const LOAD_MAX_SAMPLES = LOAD_RETENTION_MS / WORKER_LOAD_INTERVAL_MS + 1;
+/** The load of one CPU thread averaged over a minute; 1 is a fully used machine. Larger values are an overload. */
+export const MAX_CPU_LOAD = 1_000;
+/** The most bytes a memory or disk figure may state (1 PiB). */
+export const MAX_LOAD_BYTES = 2 ** 50;
+
+const loadBytes = z.number().int().min(0).max(MAX_LOAD_BYTES);
+const loadShape = {
+  cpuLoad: z.number().min(0).max(MAX_CPU_LOAD),
+  memoryUsedBytes: loadBytes,
+  memoryTotalBytes: loadBytes,
+  diskFreeBytes: loadBytes,
+  diskTotalBytes: loadBytes,
+};
+type LoadFigures = { memoryUsedBytes: number; memoryTotalBytes: number; diskFreeBytes: number; diskTotalBytes: number };
+const withinTotals = (load: LoadFigures) => load.memoryUsedBytes <= load.memoryTotalBytes && load.diskFreeBytes <= load.diskTotalBytes;
+const ONLY_WITHIN_TOTALS = "memory in use and free disk cannot exceed their totals";
+
+/** What a worker reports about its machine; for display only. Nothing here may reach a decision of the coordinator. */
+export const loadSampleSchema = z.object(loadShape).strict().refine(withinTotals, ONLY_WITHIN_TOTALS);
+export type LoadSample = z.output<typeof loadSampleSchema>;
+
 /** What one line of a worker's log may take. */
 export const MAX_LOG_MESSAGE = 500;
 export const MAX_LOG_DETAILS = 4_000;
@@ -66,6 +93,8 @@ export const workerMessageSchema = z.discriminatedUnion("type", [
   /** The job of this lease ended, or was stopped, and nothing of it runs here any more. */
   z.object({ type: z.literal("released"), leaseId: id }).strict(),
   /** A warning or an error of the worker itself, for the coordinator's log; `at` is when it happened. */
+  /** How busy the machine is; the coordinator stamps it with its own clock. */
+  z.object({ type: z.literal("load"), ...loadShape }).strict().refine(withinTotals, ONLY_WITHIN_TOTALS),
   z.object({ type: z.literal("log"), level: z.enum(["warn", "error"]), at: z.iso.datetime(), message: text(MAX_LOG_MESSAGE), details: z.string().max(MAX_LOG_DETAILS) }).strict(),
 ]);
 export type WorkerMessage = z.output<typeof workerMessageSchema>;

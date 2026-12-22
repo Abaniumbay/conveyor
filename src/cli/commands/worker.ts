@@ -12,6 +12,7 @@ import { BUILD } from "../../version";
 import { joinCoordinator, WorkerClient, WorkerRefusedError, type WorkerIdentity, type WorkerLogLine } from "../../worker/client";
 import { ReleaseFollower } from "../../worker/follower";
 import { hashEnrollmentToken, newEnrollmentToken } from "../../worker/identity";
+import { sampleLoad } from "../../worker/load";
 import { jobSocketPath, WorkerJobs } from "../../worker/jobs";
 import { WorkerRepositories } from "../../worker/repositories";
 import { WorkerStorage, storageLimits } from "../../worker/storage";
@@ -267,6 +268,7 @@ export const worker: Command = {
     const prefix = process.env.INVOCATION_ID ? await systemd.prefix() : null;
     const client: WorkerClient = new WorkerClient({
       identity, facts: await describeMachine(slots),
+      loadSampler: () => sampleLoad(folder),
       onVersion: prefix ? (version) => follower?.follow(version) : undefined,
       onConnected: ({ repositories }) => {
         context.out("Connected to the coordinator.");

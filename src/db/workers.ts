@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 
-import { workerFactsSchema, type WorkerFacts } from "../worker/protocol";
+import { LOAD_RETENTION_MS, loadSampleSchema, WORKER_LOAD_INTERVAL_MS, workerFactsSchema, type LoadSample, type WorkerFacts } from "../worker/protocol";
 import { eventLog } from "./event-log";
 
 export type WorkerPresence = "connected" | "draining" | "lost";
@@ -21,6 +21,13 @@ export interface WorkerRecord {
   drainedAt: string | null;
   /** What it said at its last handshake; null before the first. */
   facts: WorkerFacts | null;
+  /** The latest report of its machine's load; null when it never sent one. For display only. */
+  load: WorkerLoad | null;
+}
+
+/** One report of a worker's load, with the coordinator's time of receipt. */
+export interface WorkerLoad extends LoadSample {
+  at: string;
 }
 
 /** The step a job runs. */
@@ -42,7 +49,16 @@ export interface WorkerLease {
 interface WorkerRow {
   id: string; name: string; public_key: string; joined_at: string; revoked_at: string | null;
   presence: WorkerPresence; presence_at: string; drained_at: string | null; facts_json: string | null;
+  load_at: string | null; cpu_load: number | null; memory_used: number | null; memory_total: number | null; disk_free: number | null; disk_total: number | null;
 }
+interface LoadRow { at: string; cpu_load: number; memory_used: number; memory_total: number; disk_free: number; disk_total: number }
+
+/** Every worker with its newest load report. */
+const WORKERS = `SELECT w.*, l.at AS load_at, l.cpu_load, l.memory_used, l.memory_total, l.disk_free, l.disk_total FROM workers w
+  LEFT JOIN worker_load l ON l.worker_id = w.id AND l.at = (SELECT MAX(at) FROM worker_load WHERE worker_id = w.id)`;
+const loadOf = (row: LoadRow): WorkerLoad => ({
+  at: row.at, cpuLoad: row.cpu_load, memoryUsedBytes: row.memory_used, memoryTotalBytes: row.memory_total, diskFreeBytes: row.disk_free, diskTotalBytes: row.disk_total,
+});
 interface LeaseRow {
   id: string; worker_id: string; job_id: string; granted_at: string;
   repository_id: string | null; item_id: string | null; stage_id: string | null; step_id: string | null;
@@ -51,6 +67,7 @@ interface LeaseRow {
 const workerOf = (row: WorkerRow): WorkerRecord => ({
   id: row.id, name: row.name, publicKey: row.public_key, joinedAt: row.joined_at, revokedAt: row.revoked_at,
   presence: row.presence, presenceAt: row.presence_at, drainedAt: row.drained_at, facts: row.facts_json ? workerFactsSchema.parse(JSON.parse(row.facts_json)) : null,
+  load: row.load_at === null ? null : loadOf({ at: row.load_at, cpu_load: row.cpu_load!, memory_used: row.memory_used!, memory_total: row.memory_total!, disk_free: row.disk_free!, disk_total: row.disk_total! }),
 });
 const leaseOf = (row: LeaseRow): WorkerLease => ({
   id: row.id, workerId: row.worker_id, jobId: row.job_id, grantedAt: row.granted_at,
@@ -94,13 +111,13 @@ export class Workers {
   }
 
   get(id: string): WorkerRecord | null {
-    const row = this.#db.query("SELECT * FROM workers WHERE id = ?").get(id) as WorkerRow | null;
+    const row = this.#db.query(`${WORKERS} WHERE w.id = ?`).get(id) as WorkerRow | null;
     return row && workerOf(row);
   }
 
   /** Every worker that was not revoked, by name. */
   list(): WorkerRecord[] {
-    return (this.#db.query("SELECT * FROM workers WHERE revoked_at IS NULL ORDER BY name").all() as WorkerRow[]).map(workerOf);
+    return (this.#db.query(`${WORKERS} WHERE w.revoked_at IS NULL ORDER BY w.name`).all() as WorkerRow[]).map(workerOf);
   }
 
   /** Revokes a worker for good; false when it does not exist or was already revoked. Its leases end when they run out. */
@@ -130,6 +147,33 @@ export class Workers {
       const changed = this.#db.query("UPDATE workers SET presence = ?, presence_at = ? WHERE id = ? AND presence <> ?").run(presence, now(), id, presence);
       if (changed.changes > 0) eventLog(this.#db).append("worker.presenceChanged", { workerId: id, presence });
     })();
+  }
+
+  /**
+   * Stores a load report taken at `at` (an ISO time of the coordinator's clock); false when it is invalid or the worker
+   * already has one within a minute of it. Reports older than a week are removed, those of every worker.
+   */
+  recordLoad(workerId: string, sample: LoadSample, at: string): boolean {
+    const parsed = loadSampleSchema.safeParse(sample);
+    const time = new Date(at).getTime();
+    if (!parsed.success || Number.isNaN(time)) return false;
+    const stamp = new Date(time).toISOString();
+    return this.#db.transaction(() => {
+      this.#db.query("DELETE FROM worker_load WHERE at < ?").run(new Date(Date.now() - LOAD_RETENTION_MS).toISOString());
+      const near = this.#db.query("SELECT 1 FROM worker_load WHERE worker_id = ? AND at > ? AND at < ?")
+        .get(workerId, new Date(time - WORKER_LOAD_INTERVAL_MS).toISOString(), new Date(time + WORKER_LOAD_INTERVAL_MS).toISOString());
+      if (near) return false;
+      const { cpuLoad, memoryUsedBytes, memoryTotalBytes, diskFreeBytes, diskTotalBytes } = parsed.data;
+      this.#db.query("INSERT INTO worker_load (worker_id, at, cpu_load, memory_used, memory_total, disk_free, disk_total) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(workerId, stamp, cpuLoad, memoryUsedBytes, memoryTotalBytes, diskFreeBytes, diskTotalBytes);
+      return true;
+    })();
+  }
+
+  /** The load reports of a worker from `from` to `to` (ISO times, both included), oldest first. */
+  loadHistory(workerId: string, range: { from: string; to: string }): WorkerLoad[] {
+    const rows = this.#db.query("SELECT * FROM worker_load WHERE worker_id = ? AND at >= ? AND at <= ? ORDER BY at").all(workerId, range.from, range.to) as LoadRow[];
+    return rows.map(loadOf);
   }
 
   /** Gives a worker a job; null when another lease on the job is still active. */

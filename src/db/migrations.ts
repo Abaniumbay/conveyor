@@ -1286,4 +1286,21 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX step_executions_run ON step_executions(run_id);
     `,
   },
+  {
+    version: 57,
+    sql: `
+      -- What each worker reported about its machine's load, for display: at most one per worker and minute, for a week.
+      CREATE TABLE worker_load (
+        worker_id TEXT NOT NULL REFERENCES workers(id),
+        at TEXT NOT NULL,
+        cpu_load REAL NOT NULL,
+        memory_used INTEGER NOT NULL,
+        memory_total INTEGER NOT NULL,
+        disk_free INTEGER NOT NULL,
+        disk_total INTEGER NOT NULL,
+        PRIMARY KEY (worker_id, at)
+      );
+      CREATE INDEX worker_load_at ON worker_load(at);
+    `,
+  },
 ];

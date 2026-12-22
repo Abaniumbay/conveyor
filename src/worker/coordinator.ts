@@ -311,6 +311,10 @@ export class WorkerCoordinator {
     this.#hear(socket, worker.id);
     if (message.type === "released") this.#endLease(worker.id, message.leaseId, "released");
     else if (message.type === "log") this.#log(socket, worker.name, message);
+    else if (message.type === "load") {
+      const { type: _type, ...sample } = message;
+      this.#options.workers.recordLoad(worker.id, sample, new Date().toISOString());
+    }
     else {
       this.#options.workers.setPresence(worker.id, message.draining ? "draining" : "connected");
       this.#send(socket, { type: "renewed", sequence: message.sequence, jobs: this.#options.workers.activeLeases(worker.id).length });

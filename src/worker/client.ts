@@ -4,7 +4,7 @@
 import { log } from "../log/logger";
 import { newWorkerKey, signProof, type WorkerKey } from "./identity";
 import { ConnectionLostError, Multiplexer, type MultiplexedStream } from "./multiplexer";
-import { coordinatorMessageSchema, coordinatorUrl, MISSED_HEARTBEATS, parseControl, WorkerProtocolError, type CoordinatorMessage, type WorkerFacts, type WorkerMessage } from "./protocol";
+import { coordinatorMessageSchema, coordinatorUrl, loadSampleSchema, MISSED_HEARTBEATS, parseControl, WORKER_LOAD_INTERVAL_MS, WorkerProtocolError, type LoadSample, type CoordinatorMessage, type WorkerFacts, type WorkerMessage } from "./protocol";
 
 const CONNECT_MS = 15_000;
 
@@ -105,6 +105,10 @@ export interface WorkerClientOptions {
   onConnected?: (welcome: Welcome) => void;
   /** The pauses between attempts to reconnect, the last one repeated. */
   retryMs?: readonly number[];
+  /** Measures the machine for the load reports; without it none is sent. Returns null when it cannot measure. */
+  loadSampler?: () => LoadSample | null | Promise<LoadSample | null>;
+  /** The pause between load reports; never below `WORKER_LOAD_INTERVAL_MS`. */
+  loadIntervalMs?: number;
 }
 
 interface Held {
@@ -243,6 +247,7 @@ export class WorkerClient {
     let refused: WorkerRefusedError | null = null;
     let silence: ReturnType<typeof setTimeout> | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let loadReport: ReturnType<typeof setInterval> | undefined;
     let limitSilence = (): void => undefined;
     const sent = new Map<number, { steady: number; wall: number; draining: boolean }>();
     const ended = Promise.withResolvers<void>();
@@ -273,6 +278,11 @@ export class WorkerClient {
           limitSilence();
           heartbeat = setInterval(beat, message.heartbeatMs);
           if (this.#current) this.#current.welcomed = true;
+          if (this.#options.loadSampler) {
+            const report = () => void this.#reportLoad(session);
+            report();
+            loadReport = setInterval(report, Math.max(WORKER_LOAD_INTERVAL_MS, this.#options.loadIntervalMs ?? 0));
+          }
           for (const wake of [...this.#waiting]) wake();
           this.#sendLines();
           this.#options.onConnected?.({ repositories: message.repositories });
@@ -314,11 +324,24 @@ export class WorkerClient {
     } finally {
       clearTimeout(silence);
       clearInterval(heartbeat);
+      clearInterval(loadReport);
       this.#current = null;
       multiplexer.close(new ConnectionLostError("the connection to the coordinator was lost"));
     }
     if (refused) throw refused;
     return welcomed;
+  }
+
+  /** Sends one load report on this connection; nothing when the machine cannot be measured. */
+  async #reportLoad(session: Session): Promise<void> {
+    try {
+      const sample = await this.#options.loadSampler?.();
+      // What the coordinator would refuse closes the connection, so it is not sent.
+      const valid = loadSampleSchema.safeParse(sample);
+      if (valid.success && this.#current?.session === session) session.send({ type: "load", ...valid.data });
+    } catch (error) {
+      log.warn("The machine's load could not be measured", { reason: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   /**
