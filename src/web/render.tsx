@@ -8,7 +8,7 @@ import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
 import { formatDuration, reasonSummary } from "./format";
-import { CoordinatorRow, LatestLoad, WorkerLoadSections } from "./worker-load";
+import { CoordinatorRow, LatestLoad, Problems, WorkerLoadSections } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
 import type {
   DashboardView,
@@ -1740,6 +1740,7 @@ function Workers({ model }: { model: DashboardViewModel }) {
             <span role="status" data-form-status />
           </form>}
           <LatestLoad load={worker.load} now={model.now} />
+          <Problems problems={worker.problems} />
           {worker.jobs.length > 0 && <ul>{worker.jobs.map((job) => (
             <li key={job.id}>{job.repository}{job.issueNumber === null ? "" : ` #${job.issueNumber}`} · {job.stageId} · {job.stepId} since <LocalTime value={job.since} /></li>
           ))}</ul>}

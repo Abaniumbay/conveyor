@@ -94,6 +94,18 @@ It looks at images and package caches when it starts and at most once an hour af
 
 A worker that is newer than its coordinator is a temporary exception. Both speak the same protocol version, so the handshake succeeds, but an older coordinator does not know the `load` message and closes the connection when the first report arrives. This ends by itself: the worker follows the coordinator's release (see **Upgrades**) and installs the older one.
 
+**Problems.** The System panel and `conveyor worker list` name what is wrong with a machine, each in a short sentence that says what to do (`worker list --json` has them as `problems`, each with a `kind` and its `text`). A problem is worked out when it is read and goes as soon as its condition no longer holds, also when time alone ends it. It only decides what is shown: it never changes which worker runs a job, nor leases, selection or drains.
+
+| Problem | Condition | What to do |
+| --- | --- | --- |
+| Little disk space | The latest report has free disk below 15% of the disk's size. | Free space on that machine. |
+| Little memory | The latest report has memory in use above 90% of the total. | Lower its slots or add memory. |
+| Unstable connection | The worker was lost 3 or more times within the last hour. | Check that machine's network and service. |
+| Different release | The release it reports has differed from the coordinator's for more than 30 minutes. | Check its upgrade: run `conveyor worker doctor` on that machine. |
+| Configured worker lost | It is named under `workers.machines` and has been lost for more than 5 minutes. | Start it, or remove it from the configuration. |
+
+The coordinator's own disk space and memory in the System panel use the same two thresholds. A worker that never reported has no disk or memory problem. A release counts as different from the moment the coordinator saw the worker report it; for a worker from before that was recorded, from its last change of connection.
+
 **Remove a machine.** Run `conveyor worker revoke pi` on the coordinator. On the machine, run `sudo systemctl disable --now conveyor-worker`, then delete `/etc/systemd/system/conveyor-worker.service`, `<home>/worker.json` and `<home>/worker`.
 
 ## Run a step on a worker

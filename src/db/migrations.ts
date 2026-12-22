@@ -1321,4 +1321,13 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX step_executions_started ON step_executions(started_at);
     `,
   },
+  {
+    version: 59,
+    sql: `
+      -- Since when a worker reports the release it reports now: set when a handshake brings another one (or the first),
+      -- kept while it reports the same. Workers from before count from their last change of presence.
+      ALTER TABLE workers ADD COLUMN release_at TEXT;
+      UPDATE workers SET release_at = presence_at WHERE facts_json IS NOT NULL;
+    `,
+  },
 ];

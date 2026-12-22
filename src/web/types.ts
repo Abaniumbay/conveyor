@@ -589,6 +589,14 @@ export interface WorkerViewModel {
   drained: boolean;
   /** Its newest report of its machine's load; null or absent when it never sent one. */
   load?: WorkerLoadViewModel | null;
+  /** What is wrong with it now and what to do, built by Conveyor; absent or empty when nothing is. */
+  problems?: readonly WorkerProblemViewModel[];
+}
+
+/** One problem of a machine: its kind and the sentence that says what to do. */
+export interface WorkerProblemViewModel {
+  kind: "little-disk" | "little-memory" | "unstable-connection" | "different-release" | "configured-lost";
+  text: string;
 }
 
 /** One report of a machine's load, or the average of the reports of a period (then `at` starts the period). */
