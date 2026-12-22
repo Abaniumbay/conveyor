@@ -63,7 +63,7 @@ async function fixture(fakeSource: string, reason = "CI failed") {
     runners: { codex: { type: "codex", command: executable, sandbox: "workspace-write", automaticApprovals: true } },
     labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" }, metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" } },
     agents: { operator: { runner: "codex", model: "model", effort: "high", instructions, workspaceAccess: "read-only", tasks: ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.retryItem", "operator.moveBacklogItem", "operator.retryStoppedItem", "operator.answerItemQuestion", "operator.reportStoppedItemOutcome", "operator.recordStopSummary"] } },
-    pipelines: { default: { stages: [{ id: "implementation" }] } },
+    pipelines: { default: { stages: [{ id: "implementation", actions: [], exitGate: [], concurrency: 1 }] } },
     repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
     sources: { github: { type: "github" } }, checks: {}, ci: {},
   } as unknown as ConveyorConfig;
