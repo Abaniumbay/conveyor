@@ -99,7 +99,7 @@ function itemRuns(sources: ControlSources, issueId: string) {
   const executions = sources.store.stepExecutions();
   const entries = [
     ...sources.store.listIssueRuns(issueId).map((run) => ({
-      id: run.id, stageId: run.stageId, stepId: null as string | null, kind: run.kind, startedAt: run.startedAt, finishedAt: run.finishedAt,
+      id: run.id, stageId: run.stageId, stepId: null as string | null, kind: "agent", startedAt: run.startedAt, finishedAt: run.finishedAt,
       execution: executions.ofRun(run.id),
     })),
     ...executions.ofItem(issueId).filter((execution) => execution.kind === "script").map((execution) => ({

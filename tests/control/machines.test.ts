@@ -13,7 +13,7 @@ afterEach(async () => { for (const stop of stops.splice(0)) await stop(); });
 
 /** A fixture served over a real control socket, with `cli(...)` running the command line against it. */
 async function served(options: { workers?: boolean; active?: Array<{ number: number; stageId: string }> } = {}) {
-  const t = await fixture({ workers: options.workers });
+  const t = await fixture(options.workers === undefined ? {} : { workers: options.workers });
   const home = await shortTemporaryDirectory("conveyor-machines-", { socketPath: "run/control.sock" });
   const sources = t.service.controlSources();
   const active = options.active;
@@ -139,7 +139,7 @@ describe("item history", () => {
     expect(json.runs.map((entry) => entry.machine)).toEqual([{ kind: "worker", name: "pi" }, { kind: "coordinator" }, { kind: "worker", name: "alpha" }]);
     for (const entry of json.runs) expect(Object.keys(entry).sort()).toEqual(["finishedAt", "id", "kind", "machine", "outcome", "stageId", "startedAt", "stepId"]);
     expect(json.runs.find((entry) => entry.kind === "script")).toMatchObject({ stepId: "runScript", outcome: "failed" });
-    expect(json.runs.find((entry) => entry.id === "run-a")).toMatchObject({ stepId: null, kind: "producer", outcome: "done" });
+    expect(json.runs.find((entry) => entry.id === "run-a")).toMatchObject({ stepId: null, kind: "agent", outcome: "done" });
   });
 
   test("AC-2.2 transitions are unchanged, with and without runs", async () => {
