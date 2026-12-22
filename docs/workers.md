@@ -84,6 +84,10 @@ It looks at images and package caches when it starts and at most once an hour af
 
 **Logs.** A worker's warnings and errors appear in the coordinator's log as `On a worker: …`, with the worker's name, also those from before it was connected. More than 60 in a minute are dropped. Its whole log is on the machine: `journalctl -u conveyor-worker`.
 
+**Load.** A connected worker reports how busy its machine is: the CPU load (the one-minute load average per CPU thread), the memory in use and in total, and the free and total space of the disk that holds its folder. It reports right after it connects and then at most one report per minute; a worker never reports faster, whatever it is configured to. The coordinator stamps each report with its own time and keeps at most one per worker and minute, and removes reports older than 7 days, of every worker, also of one that was revoked or lost. A worker therefore has at most 10081 reports stored. A report with a value that is negative, not a number, beyond its bound or with more memory in use or free disk than the total is refused, and the connection of the worker that sent it is closed. `conveyor worker list --json` shows each worker's latest report as `load` with the time `at`, and `null` for a worker that never reported, also one of an older release. The values are for display only: they never influence which worker runs a job, nor leases or any other decision. The coordinator sends nothing back.
+
+A worker that is newer than its coordinator is a temporary exception. Both speak the same protocol version, so the handshake succeeds, but an older coordinator does not know the `load` message and closes the connection when the first report arrives. This ends by itself: the worker follows the coordinator's release (see **Upgrades**) and installs the older one.
+
 **Remove a machine.** Run `conveyor worker revoke pi` on the coordinator. On the machine, run `sudo systemctl disable --now conveyor-worker`, then delete `/etc/systemd/system/conveyor-worker.service`, `<home>/worker.json` and `<home>/worker`.
 
 ## Run a step on a worker

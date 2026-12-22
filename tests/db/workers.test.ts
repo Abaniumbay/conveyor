@@ -103,3 +103,67 @@ describe("the steps of a worker", () => {
     store.close();
   });
 });
+
+describe("the load reports of a worker", () => {
+  const SAMPLE = { cpuLoad: 0.5, memoryUsedBytes: 4e9, memoryTotalBytes: 8e9, diskFreeBytes: 50e9, diskTotalBytes: 100e9 };
+  const DAY = 24 * 3_600_000;
+  const rows = (store: Awaited<ReturnType<typeof open>>["store"], workerId?: string) =>
+    (store.sqlite().query("SELECT at FROM worker_load WHERE (?1 IS NULL OR worker_id = ?1) ORDER BY at").all(workerId ?? null) as { at: string }[]).map((row) => row.at);
+  const iso = (time: number) => new Date(time).toISOString();
+
+  test("AC-5.1: reports older than 7 days are deleted from the table, those inside are kept", async () => {
+    const { store, join } = await open();
+    const { id } = join("a", "key-a");
+    const now = Date.now();
+    const times = [now - 8 * DAY, now - 7 * DAY - 60_000, now - 6 * DAY - 23 * 3_600_000, now - 3_600_000];
+    for (const time of times) store.workers().recordLoad(id, SAMPLE, iso(time));
+    expect(rows(store)).toEqual([iso(times[2]!), iso(times[3]!)]);
+    expect(store.workers().loadHistory(id, { from: iso(now - 30 * DAY), to: iso(now) }).map((load) => load.at)).toEqual([iso(times[2]!), iso(times[3]!)]);
+    store.close();
+  });
+
+  test("AC-5.2: the old reports of a worker that stopped reporting are removed when another one reports", async () => {
+    const { store, join } = await open();
+    const a = join("a", "key-a");
+    const b = join("b", "key-b");
+    const now = Date.now();
+    store.workers().recordLoad(a.id, SAMPLE, iso(now - 8 * DAY));
+    expect(rows(store, a.id)).toHaveLength(1);
+    store.workers().revoke(a.id);
+    store.workers().recordLoad(b.id, SAMPLE, iso(now));
+    expect(rows(store, a.id)).toEqual([]);
+    expect(rows(store, b.id)).toEqual([iso(now)]);
+    store.close();
+  });
+
+  test("AC-6.1: at most one report per minute is stored however fast a worker reports", async () => {
+    const { store, join } = await open();
+    const { id } = join("a", "key-a");
+    const start = Date.now() - 3_600_000;
+    for (let i = 0; i <= 120; i += 1) store.workers().recordLoad(id, { ...SAMPLE, cpuLoad: i }, iso(start + i * 5_000));
+    const stored = rows(store, id).map(Date.parse);
+    expect(stored.length).toBeLessThanOrEqual(11);
+    for (let i = 1; i < stored.length; i += 1) expect(stored[i]! - stored[i - 1]!).toBeGreaterThanOrEqual(60_000);
+    const latest = store.workers().get(id)!.load!;
+    expect(latest.at).toBe(iso(stored.at(-1)!));
+    expect(latest.cpuLoad).toBe(120);
+    store.close();
+  });
+
+  test("AC-8.2: the history is by worker and time range, oldest first, both ends included", async () => {
+    const { store, join } = await open();
+    const a = join("a", "key-a");
+    const b = join("b", "key-b");
+    const start = Date.now() - 2 * 3_600_000;
+    for (let i = 0; i < 30; i += 1) {
+      store.workers().recordLoad(a.id, { ...SAMPLE, cpuLoad: i }, iso(start + i * 120_000));
+      store.workers().recordLoad(b.id, { ...SAMPLE, cpuLoad: 100 + i }, iso(start + i * 120_000));
+    }
+    const middle = store.workers().loadHistory(a.id, { from: iso(start + 10 * 120_000), to: iso(start + 12 * 120_000) });
+    expect(middle).toEqual([10, 11, 12].map((i) => ({ at: iso(start + i * 120_000), ...SAMPLE, cpuLoad: i })));
+    expect(store.workers().loadHistory(a.id, { from: iso(start + 1_000), to: iso(start + 100_000) })).toEqual([]);
+    expect(store.workers().loadHistory(b.id, { from: iso(start), to: iso(start) })).toEqual([{ at: iso(start), ...SAMPLE, cpuLoad: 100 }]);
+    expect(store.workers().loadHistory("unknown", { from: iso(start), to: iso(start + 3_600_000) })).toEqual([]);
+    store.close();
+  });
+});

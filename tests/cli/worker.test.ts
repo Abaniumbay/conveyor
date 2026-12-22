@@ -12,10 +12,12 @@ import { ConveyorStore } from "../../src/db/store";
 import { log, type LogRecord } from "../../src/log/logger";
 import { currentVersion, stageRelease } from "../../src/release/install";
 import { BUILD } from "../../src/version";
+import { joinCoordinator, WorkerClient } from "../../src/worker/client";
 import { WorkerCoordinator } from "../../src/worker/coordinator";
 import { fakePodman } from "../support/fake-podman";
 import { fakeRelease } from "../support/fake-release";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { WORKER_FACTS } from "../support/worker-world";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -118,6 +120,55 @@ describe("conveyor worker", () => {
     expect((await podman.calls()).filter(([command]) => command === "info")).toHaveLength(1);
     await cli(w.home, "worker", "revoke", "pi");
     await running;
+  });
+
+  describe("the load of a worker", () => {
+    const SAMPLE = { cpuLoad: 0.5, memoryUsedBytes: 4e9, memoryTotalBytes: 8e9, diskFreeBytes: 50e9, diskTotalBytes: 100e9 };
+    type Listed = { name: string; load: unknown; [key: string]: unknown };
+
+    /** A worker that joined by the CLI's own enrollment and is connected by a client with this sampler. */
+    async function connect(w: Awaited<ReturnType<typeof world>>, name: string, loadSampler: (() => typeof SAMPLE | null) | null) {
+      const identity = await joinCoordinator(w.url, (await w.enroll(name)).token);
+      if (!loadSampler) return identity;
+      const stop = new AbortController();
+      const client = new WorkerClient({ identity, facts: WORKER_FACTS, retryMs: [5], loadSampler });
+      const ended = client.run(stop.signal);
+      cleanups.push(async () => { stop.abort(); await ended.catch(() => undefined); });
+      while (w.store.workers().get(identity.workerId)!.presence !== "connected") await Bun.sleep(5);
+      return identity;
+    }
+    const listed = async (home: string) => JSON.parse((await cli(home, "worker", "list", "--json")).out) as Listed[];
+
+    test("AC-8.1, AC-8.3: the list shows each worker's latest load and when it was reported, and its text keeps working", async () => {
+      const w = await world();
+      const pi = await connect(w, "pi", () => SAMPLE);
+      await connect(w, "arm", null);
+      while (w.store.workers().get(pi.workerId)!.load === null) await Bun.sleep(5);
+      const before = (await listed(w.home)).find((worker) => worker.name === "pi")!;
+      expect(before.load).toEqual({ at: expect.any(String), ...SAMPLE });
+      expect(new Date((before.load as { at: string }).at).toISOString()).toBe((before.load as { at: string }).at);
+      expect((await listed(w.home)).find((worker) => worker.name === "arm")!.load).toBeNull();
+      expect(Object.keys(before).sort()).toEqual(["drainedAt", "facts", "id", "jobs", "joinedAt", "load", "name", "presence", "presenceAt"].sort());
+
+      const later = new Date(Date.parse((before.load as { at: string }).at) + 120_000).toISOString();
+      expect(w.store.workers().recordLoad(pi.workerId, { ...SAMPLE, cpuLoad: 0.9 }, later)).toBe(true);
+      expect((await listed(w.home)).find((worker) => worker.name === "pi")!.load).toEqual({ at: later, ...SAMPLE, cpuLoad: 0.9 });
+
+      const text = await cli(w.home, "worker", "list");
+      expect(text.code).toBe(EXIT.ok);
+      expect(text.out).toMatch(/^arm .*never connected/m);
+      expect(text.out).toMatch(/^pi {2}connected since /m);
+      expect(text.out).not.toMatch(/undefined|NaN/);
+    });
+
+    test("AC-3.2: a worker that reports nothing is listed with load null, never zeros", async () => {
+      const w = await world();
+      await connect(w, "pi", () => null);
+      await Bun.sleep(300);
+      const [worker] = await listed(w.home);
+      expect(worker).toHaveProperty("load", null);
+      expect(JSON.stringify(worker)).not.toMatch(/cpuLoad|memoryUsedBytes|diskFreeBytes/);
+    });
   });
 
   /** A worker with only the programs named here (and the fake engine) on its PATH: the harnesses it reports are the ones it finds. */
