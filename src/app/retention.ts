@@ -87,6 +87,12 @@ export async function pruneInBatches(deleteBatch: (limit: number) => number): Pr
   }
 }
 
+/** Stored webhook deliveries retention removes (or, on a dry run, would remove); the redelivery window is already applied to `cutoff`. */
+async function retainWebhookDeliveries(store: DeliveryLogStore, cutoff: Date, dryRun: boolean): Promise<number> {
+  const before = cutoff.toISOString();
+  return dryRun ? store.countSourceEventsBefore(before) : pruneInBatches((limit) => store.pruneSourceEventsBatch(before, limit));
+}
+
 export async function applyRetention(input: {
   store: RunLogStore & DeliveryLogStore & EventStore;
   artifacts: string;
@@ -196,10 +202,7 @@ export async function applyRetention(input: {
     report.eventLog.events = input.store.events().prune("", tracesBefore);
   }
   if (input.webhookDeliveriesMs !== undefined && input.webhookDeliveriesMs !== null) {
-    // A delivery stays recognizable for the whole redelivery window, whatever period is asked for.
-    const before = new Date(now.getTime() - Math.max(input.webhookDeliveriesMs, REDELIVERY_WINDOW_MS)).toISOString();
-    if (dryRun) report.webhookDeliveries.deliveries = input.store.countSourceEventsBefore(before);
-    else report.webhookDeliveries.deliveries = await pruneInBatches((limit) => input.store.pruneSourceEventsBatch(before, limit));
+    report.webhookDeliveries.deliveries = await retainWebhookDeliveries(input.store, new Date(now.getTime() - Math.max(input.webhookDeliveriesMs, REDELIVERY_WINDOW_MS)), dryRun);
   }
   return report;
 }
