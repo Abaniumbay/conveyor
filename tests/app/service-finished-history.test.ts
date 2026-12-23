@@ -65,7 +65,7 @@ describe("the routine reconcile and tick over a large finished backlog", () => {
     const statements = await record(w, () => w.service.reconcileAll());
     expect(w.store.getIssue("issue")).toMatchObject({ sourceState: "open", projectedStage: "implementation", projectedState: "active" });
     expect(finishedIdsRead(statements, finished)).toEqual([]);
-    w.service.schedule();
+    await w.service.tick();
     await until(() => planned(w, "implementation").length > 0, "the reopened item to run at implementation");
     expect(w.store.getIssue("issue")?.projectedState).toBe("active");
   });
