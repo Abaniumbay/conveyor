@@ -17,7 +17,7 @@ import type { ConveyorConfig } from "../../config/load";
 import { isNativeStage } from "../../config/schema";
 import { STOPPED_ISSUE_STATES } from "../../core/issue-state";
 import { boardStageOrder } from "../../core/pipeline";
-import { stopHeadline, type StoredIssue } from "../../db/store";
+import { stopHeadline, type FinishedIssueCountQuery, type StoredIssue } from "../../db/store";
 import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
@@ -189,8 +189,75 @@ export class DashboardViews {
         windows,
       }];
     });
-    const listedIssues = this.#store.listIssues();
-    const issues = listedIssues.filter((issue) => issue.projectedState !== "unlisted");
+    const stages = boardStageOrder(Object.values(this.#config.pipelines));
+    const actorsForStage = (stageId: string, pipelineId?: string): StageActorViewModel[] => {
+      const actors: StageActorViewModel[] = [];
+      const addAgent = (agentId: string) => {
+        const agent = this.#config.agents[agentId];
+        actors.push({
+          type: "agent",
+          name: agent?.name ?? displayName(agentId),
+          title: agent?.title ?? "AI agent",
+        });
+      };
+      for (const [id, pipeline] of Object.entries(this.#config.pipelines)) {
+        if (pipelineId && id !== pipelineId) continue;
+        const stage = pipeline.stages.find((candidate) => candidate.id === stageId);
+        if (!stage) continue;
+        if (isNativeStage(stage)) {
+          const agentIds = stage.actions.flatMap((task) => {
+            if (task.task !== "agent.run") return [];
+            const single = task.with?.agent;
+            const listed = task.with?.agents;
+            return [
+              ...(typeof single === "string" ? [single] : []),
+              ...(Array.isArray(listed) ? listed.filter((value): value is string => typeof value === "string") : []),
+            ];
+          });
+          if (agentIds.length === 0) actors.push({ type: "script", name: "Script", title: null });
+          else agentIds.forEach(addAgent);
+          continue;
+        }
+        if (stage.run.type !== "agent") {
+          actors.push({ type: "script", name: "Script", title: null });
+          continue;
+        }
+        addAgent(stage.run.agent);
+      }
+      return [...new Map(actors.map((actor) => [
+        `${actor.type}:${actor.name}:${actor.title ?? ""}`,
+        actor,
+      ])).values()];
+    };
+    const filterRepositories = new Set(pagination.repositoryIds ?? []);
+    const filterWords = (pagination.q ?? "").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    // The board's live items, plus the newest finished items the Done lane can show: history is
+    // read through SQLite's indexes, so a repository's years of finished items are never loaded.
+    const finishedQuery: FinishedIssueCountQuery = {
+      repositoryIds: [...filterRepositories],
+      words: filterWords,
+      workflows: Object.entries(this.#config.repositories).map(([repositoryId, repository]) => ({
+        repositoryId,
+        stages,
+        sourceStageLabels: (this.#config.pipelines[repository.pipeline]?.stages ?? []).map((stage) =>
+          this.#config.labels.stageTemplate.replace("{stage}", stage.id),
+        ),
+      })),
+      stageActors: Object.entries(this.#config.repositories).flatMap(([repositoryId, repository]) =>
+        (this.#config.pipelines[repository.pipeline]?.stages ?? []).map((stage) => ({
+          repositoryId,
+          stageId: stage.id,
+          text: actorsForStage(stage.id, repository.pipeline)
+            .flatMap((actor) => [actor.name, actor.title ?? ""])
+            .join(" ")
+            .toLocaleLowerCase(),
+        })),
+      ),
+    };
+    const issues = [...new Map([
+      ...this.#store.listBoardIssues(finishedQuery.workflows),
+      ...this.#store.listFinishedIssues(finishedQuery, pagination.doneLimit),
+    ].map((issue) => [issue.id, issue])).values()];
     const repositoryColors = new Map(Object.keys(this.#config.repositories).map((repositoryId, index) =>
       [repositoryId, (index % 8) + 1],
     ));
@@ -203,7 +270,18 @@ export class DashboardViews {
     }) : null;
     const issueMachines = new Map(activeRuns.flatMap((run) => (machines?.has(run.id) ? [[run.issueId, machines.get(run.id)!] as const] : [])));
     const byId = new Map(issues.map((issue) => [issue.id, issue]));
-    const listedById = new Map(listedIssues.map((issue) => [issue.id, issue]));
+    // An item the board does not hold (a finished dependency, child or parent of a current card) is
+    // read on demand, once, instead of listing history.
+    const related = new Map<string, StoredIssue | null>(issues.map((issue) => [issue.id, issue]));
+    const relatedIssue = (issueId: string): StoredIssue | null => {
+      if (!related.has(issueId)) related.set(issueId, this.#store.getIssue(issueId));
+      return related.get(issueId) ?? null;
+    };
+    const listedById = { get: (issueId: string) => relatedIssue(issueId) ?? undefined, has: (issueId: string) => relatedIssue(issueId) !== null };
+    const boardIssue = (issueId: string): StoredIssue | undefined => {
+      const issue = relatedIssue(issueId);
+      return issue && issue.projectedState !== "unlisted" ? issue : undefined;
+    };
     const openQuestions = this.#store.listOpenQuestions().filter((question) => byId.has(question.issueId));
     const questionIssueIds = new Set(openQuestions.map((question) => question.issueId));
     const relation = (issue: StoredIssue): IssueRelationViewModel => ({
@@ -288,7 +366,7 @@ export class DashboardViews {
       if (!costsByIssue.has(issueId)) costsByIssue.set(issueId, this.#store.costSummary({ issueId }));
       return costsByIssue.get(issueId)!;
     };
-    const liveStatus = this.#sources.liveStatusReader(listedIssues, {
+    const liveStatus = this.#sources.liveStatusReader(issues, {
       stageState: stageStateFor,
       dependencies: dependenciesFor,
       children: childrenFor,
@@ -302,7 +380,7 @@ export class DashboardViews {
       const cost = costFor(issue.id);
       const children = childrenFor(issue.id)
         .flatMap(({ issueId }) => {
-          const child = byId.get(issueId);
+          const child = boardIssue(issueId);
           return child ? [childRelation(child)] : [];
         });
       const dependencies = dependenciesFor(issue.id)
@@ -311,10 +389,10 @@ export class DashboardViews {
           return dependency ? [withProgress(dependency, relation(dependency))] : [];
         });
       const projectedState = options.state ?? issue.projectedState ?? issue.sourceState;
-      const parent = issue.parentId ? byId.get(issue.parentId) : null;
+      const parent = issue.parentId ? boardIssue(issue.parentId) : null;
       const siblings = parent
         ? childrenFor(parent.id).flatMap(({ issueId }) => {
-            const sibling = byId.get(issueId);
+            const sibling = boardIssue(issueId);
             return sibling ? [rollupRelation(sibling)] : [];
           })
         : [];
@@ -415,49 +493,9 @@ export class DashboardViews {
         if (stage.icon && !stageIcons.has(stage.id)) stageIcons.set(stage.id, stage.icon);
       }
     }
-    const stages = boardStageOrder(Object.values(this.#config.pipelines));
     const recent = pagination.view === "recent"
       ? this.#recentActivity(pagination, repositoryColors)
       : undefined;
-    const actorsForStage = (stageId: string, pipelineId?: string): StageActorViewModel[] => {
-      const actors: StageActorViewModel[] = [];
-      const addAgent = (agentId: string) => {
-        const agent = this.#config.agents[agentId];
-        actors.push({
-          type: "agent",
-          name: agent?.name ?? displayName(agentId),
-          title: agent?.title ?? "AI agent",
-        });
-      };
-      for (const [id, pipeline] of Object.entries(this.#config.pipelines)) {
-        if (pipelineId && id !== pipelineId) continue;
-        const stage = pipeline.stages.find((candidate) => candidate.id === stageId);
-        if (!stage) continue;
-        if (isNativeStage(stage)) {
-          const agentIds = stage.actions.flatMap((task) => {
-            if (task.task !== "agent.run") return [];
-            const single = task.with?.agent;
-            const listed = task.with?.agents;
-            return [
-              ...(typeof single === "string" ? [single] : []),
-              ...(Array.isArray(listed) ? listed.filter((value): value is string => typeof value === "string") : []),
-            ];
-          });
-          if (agentIds.length === 0) actors.push({ type: "script", name: "Script", title: null });
-          else agentIds.forEach(addAgent);
-          continue;
-        }
-        if (stage.run.type !== "agent") {
-          actors.push({ type: "script", name: "Script", title: null });
-          continue;
-        }
-        addAgent(stage.run.agent);
-      }
-      return [...new Map(actors.map((actor) => [
-        `${actor.type}:${actor.name}:${actor.title ?? ""}`,
-        actor,
-      ])).values()];
-    };
     const configuredStages = new Set(stages);
     const sourceStages = (issue: StoredIssue): string[] => {
       const repository = this.#config.repositories[issue.repositoryId];
@@ -480,8 +518,6 @@ export class DashboardViews {
       .filter((issue) => childrenFor(issue.id).length > 0)
       .filter((issue) => this.#sources.isRollupSatisfied(issue.id))
       .map((issue) => issue.id));
-    const filterRepositories = new Set(pagination.repositoryIds ?? []);
-    const filterWords = (pagination.q ?? "").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     /** Deliberately excludes long issue bodies and acceptance criteria. */
     const matchesBoardText = (issue: StoredIssue): boolean => {
       if (filterWords.length === 0) return true;
@@ -512,29 +548,10 @@ export class DashboardViews {
         left.repositoryId.localeCompare(right.repositoryId) ||
         right.sourceNumber - left.sourceNumber
       );
-    // This is a database count over the Done predicate, not a count of the already materialized
-    // list. Keep the card projection below limited even when a repository has years of history.
-    const doneTotal = this.#store.countFinishedIssues({
-      repositoryIds: [...filterRepositories],
-      words: filterWords,
-      workflows: Object.entries(this.#config.repositories).map(([repositoryId, repository]) => ({
-        repositoryId,
-        stages,
-        sourceStageLabels: (this.#config.pipelines[repository.pipeline]?.stages ?? []).map((stage) =>
-          this.#config.labels.stageTemplate.replace("{stage}", stage.id),
-        ),
-      })),
-      stageActors: Object.entries(this.#config.repositories).flatMap(([repositoryId, repository]) =>
-        (this.#config.pipelines[repository.pipeline]?.stages ?? []).map((stage) => ({
-          repositoryId,
-          stageId: stage.id,
-          text: actorsForStage(stage.id, repository.pipeline)
-            .flatMap((actor) => [actor.name, actor.title ?? ""])
-            .join(" ")
-            .toLocaleLowerCase(),
-        })),
-      ),
-    });
+    // The source-closed part of the total is a database count, not a count of the materialized list.
+    // The finished roll-up parents still open at the source are all in `issues`.
+    const doneTotal = this.#store.countFinishedIssues(finishedQuery) +
+      issues.filter((issue) => issue.sourceState !== "closed" && finishedRollupIds.has(issue.id) && matchesDoneFilter(issue)).length;
     const workflowIssues = issues.filter((issue) =>
       !finishedRollupIds.has(issue.id) && (issue.sourceState !== "closed" || remainsInWorkflow(issue))
     );
@@ -720,7 +737,7 @@ export class DashboardViews {
     const total = this.#store.costSummary();
     const stageCosts = this.#store.costSummaryByStage();
     const steering = this.steeringView(pagination.runId);
-    const repositorySummaries = this.#sources.repositorySummaries(listedIssues);
+    const repositorySummaries = this.#sources.repositorySummaries(issues);
     const degradedRepositories = repositorySummaries.repositories.filter((repository) => repository.health === "degraded").length;
     const unassociatedWarnings = this.#sources.repositoryErrors().filter(([repository]) => !this.#config.repositories[repository]).map(([repository, message]) => `${repository}: ${message}`);
     const drain = this.#sources.drain();

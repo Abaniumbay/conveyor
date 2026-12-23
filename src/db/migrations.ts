@@ -1401,4 +1401,19 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX github_mirror_updated_idx ON github_mirror(updated_at);
     `,
   },
+  {
+    version: 66,
+    sql: `
+      -- The dashboard reads a bounded window of finished items: the newest finished items in order (done window),
+      -- the closed items still in a workflow stage, and the items in a given projected state.
+      CREATE INDEX IF NOT EXISTS issues_done_window_idx ON issues(source_state, source_updated_at DESC, repository_id, source_number DESC);
+      CREATE INDEX IF NOT EXISTS issues_closed_workflow_idx ON issues(source_state, repository_id, projected_stage, projected_state);
+      CREATE INDEX IF NOT EXISTS issues_projected_state_idx ON issues(projected_state, source_state, repository_id);
+      -- A parent's children, the running steps and the Operator's recent runs, without reading the whole table.
+      CREATE INDEX IF NOT EXISTS issue_relationships_parent_idx ON issue_relationships(parent_id, sibling_order, child_id);
+      CREATE INDEX IF NOT EXISTS runs_running_idx ON runs(kind) WHERE status = 'running';
+      CREATE INDEX IF NOT EXISTS stage_states_running_idx ON stage_states(issue_id) WHERE status = 'running';
+      CREATE INDEX IF NOT EXISTS runs_kind_started_idx ON runs(kind, started_at DESC, id DESC);
+    `,
+  },
 ];

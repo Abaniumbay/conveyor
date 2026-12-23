@@ -46,6 +46,17 @@ try {
   const web = dashboard.reads;
   // Warm the runtime and SQLite statement caches without including that setup in the result.
   dashboard.views.dashboard("benchmark");
+  // Observe the issue records the store hands out while the snapshot is built: history must not be loaded.
+  const materialized = new Set<string>();
+  const observe = <Name extends "listIssues" | "listBoardIssues" | "listFinishedIssues" | "getIssue">(name: Name) => {
+    const read = (store[name] as (...args: never[]) => unknown).bind(store);
+    (store as unknown as Record<string, unknown>)[name] = (...args: never[]) => {
+      const result = read(...args);
+      for (const issue of Array.isArray(result) ? result : result ? [result] : []) materialized.add((issue as { id: string }).id);
+      return result;
+    };
+  };
+  (["listIssues", "listBoardIssues", "listFinishedIssues", "getIssue"] as const).forEach(observe);
   const started = performance.now();
   const { model } = web.getDashboardSnapshot!();
   const buildMs = performance.now() - started;
@@ -54,6 +65,12 @@ try {
   const done = items.filter((item) => item.placement === "done").length;
   if (model.system.doneTotal !== 350 || items.length !== 110 || done !== 50) {
     throw new Error(`model content changed: expected 350 Done items, 110 in the model and 50 of them finished, got ${model.system.doneTotal}, ${items.length} and ${done}`);
+  }
+
+  // At most the Done window and the live items are read from a history of 350 finished items.
+  const finishedRead = [...materialized].filter((id) => Number(id.slice("benchmark-".length)) <= 350).length;
+  if (finishedRead > 50 || materialized.size > 50 + 60) {
+    throw new Error(`history was materialized: ${finishedRead} finished and ${materialized.size} issue records read, expected at most 50 finished and 110 in all`);
   }
 
   // A change is built and diffed once, however many dashboards are open: each receives the same patch.

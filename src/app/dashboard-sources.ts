@@ -14,7 +14,8 @@ import type { RepositorySummaries } from "./repository-summary";
 export type DashboardStore =
   & Pick<ItemStore,
     | "getIssue" | "listIssues" | "repositoryPause" | "listDependencies" | "listDependents" | "listChildren"
-    | "getActiveWorkspace" | "hasMergedPullRequest" | "countFinishedIssues" | "listRecentActivity">
+    | "getActiveWorkspace" | "hasMergedPullRequest" | "countFinishedIssues" | "listRecentActivity"
+    | "listFinishedIssues" | "listBoardIssues" | "countDoneIssuesByRepository" | "projectedStateOf" | "listIssuesWithSkippedReviews">
   & Pick<JournalStore, "executions" | "getStageState" | "listStageStates" | "currentStopSummary" | "listStageTransitions">
   & Pick<EvidenceStore, "todos" | "listIndicators" | "findings">
   & Pick<RunLogStore,

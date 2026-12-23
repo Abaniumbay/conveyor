@@ -609,6 +609,7 @@ describe("ConveyorService dashboard", () => {
       }
       const service = new ConveyorService(config, store, {} as never);
       const listIssues = spyOn(store, "listIssues");
+      const listBoardIssues = spyOn(store, "listBoardIssues");
       const getIssue = spyOn(store, "getIssue");
       const getStageState = spyOn(store, "getStageState");
       const listChildren = spyOn(store, "listChildren");
@@ -618,6 +619,7 @@ describe("ConveyorService dashboard", () => {
       expect(dashboardViews(service).dashboard("csrf").stages.flatMap((stage) => stage.issues)).toHaveLength(count);
       const calls = {
         listIssues: listIssues.mock.calls.length,
+        boardListings: listBoardIssues.mock.calls.length,
         getIssue: getIssue.mock.calls.map(([issueId]) => issueId),
         getStageState: getStageState.mock.calls.map(([issueId]) => issueId),
         listChildren: listChildren.mock.calls.map(([issueId]) => issueId),
@@ -640,7 +642,9 @@ describe("ConveyorService dashboard", () => {
       return { calls, detailCalls };
     };
     const { calls, detailCalls } = await listings(12);
-    expect(calls.listIssues).toBe(1);
+    // History is never listed: one read of the live items and the Done window shared by the whole build.
+    expect(calls.listIssues).toBe(0);
+    expect(calls.boardListings).toBe(1);
     expect(calls.getIssue).toHaveLength(0);
     expect(calls.stageCostQueries).toBe(0);
     expect(calls.groupedCostQueries).toBe(1);
