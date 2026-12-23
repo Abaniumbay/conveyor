@@ -13,7 +13,7 @@ import type { Route } from "../tasks/contract";
 
 import { accessSettingsShape, homePathSchema } from "./access-settings";
 import { imageSettingsSchema } from "./image-settings";
-import { placementSchema } from "./placement";
+import { removedPlacementSchema } from "./removed-placement";
 import { cpusSchema, memorySchema, resourcesSchema } from "./resources";
 import { baseTestsSettingsSchema } from "./base-tests-settings";
 import { serviceListSchema, servicesSchema } from "./service-settings";
@@ -183,7 +183,7 @@ export type McpServers = z.infer<typeof mcpServersSchema>;
 
 /** A `settings` block below the root: repositories and native stages. */
 const levelSettingsSchema = z
-  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), image: imageSettingsSchema.optional(), placement: placementSchema.optional(), resources: resourcesSchema.optional(), ...accessSettingsShape })
+  .object({ environment: environmentSettingsSchema.default({}), mcpServers: mcpServersSchema.optional(), image: imageSettingsSchema.optional(), placement: removedPlacementSchema.optional(), resources: resourcesSchema.optional(), ...accessSettingsShape })
   .strict()
   .prefault({});
 
@@ -207,8 +207,8 @@ const settingsSchema = z
     mcpServers: mcpServersSchema.optional(),
     /** The container image of sandboxed script steps; the repository, stage and step may name another. */
     image: imageSettingsSchema.optional(),
-    /** Where script steps run; the repository, stage and step may say otherwise. */
-    placement: placementSchema.optional(),
+    /** Removed: every run goes to a worker. */
+    placement: removedPlacementSchema.optional(),
     /** The memory and CPUs of a containerized script step; the repository, stage and step may say otherwise. */
     resources: resourcesSchema.optional(),
     /** The engine that runs container images; only the root names it, and it has no default. */

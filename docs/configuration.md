@@ -513,9 +513,8 @@ stage's and the step's own `settings.environment`, plus the service's `HOME` and
 
 ### Container launch
 
-A sandboxed native `script.run` step with an effective image runs in a container started from that image by
-`settings.containerRuntime` (`docker` or rootless `podman`) instead of in Bubblewrap, for both `apply` and `observe`.
-A step without an effective image keeps the Bubblewrap launch, and `sandbox: false` still runs on the host.
+A sandboxed native `script.run` step runs on a worker, in a rootless Podman container started from its effective image, for
+both `apply` and `observe`. A step without an effective image is a configuration error, and `sandbox: false` still runs on the host.
 
 - The image is prepared first (see `settings.containerRuntime` below). The container then starts with `--platform` set to
   the host platform and `--pull never`, so preparation is the only pull; the image's entrypoint is cleared so the
@@ -562,11 +561,9 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
 
 #### Agent runs
 
-An agent run (`agent.run`) whose effective image is set starts its harness in a container from that image instead of in
-Bubblewrap, for Claude Code, Codex and pi alike. The effective image is the most specific `settings.image` of the root, the
+An agent run (`agent.run`) whose effective image is set starts its harness in a container from that image on a worker, for Claude Code, Codex and pi alike. The effective image is the most specific `settings.image` of the root, the
 repository and the native stage the agent runs in, as a whole object, resolved as for a script step; an image set for another
-repository or stage does not apply. Without one the run keeps the Bubblewrap launch, even when `settings.containerRuntime` is
-configured. The run's `settings.retries` apply to every failure below.
+repository or stage does not apply. Without one the run is a configuration error. The run's `settings.retries` apply to every failure below.
 
 - **The harness binary comes from the host.** The image is not required to contain the harness. The harness executable (with
   its standalone release directory when that layout applies, such as Codex's), the Conveyor MCP command and each configured MCP
@@ -606,9 +603,9 @@ configured. The run's `settings.retries` apply to every failure below.
 - **Existing installations.** Setting `settings.image` at the root, a repository or a stage now also applies to agent runs, which used
   to ignore it. Scope the image to the script steps that need it (a native stage), or use an image with the libraries the host
   harness needs (glibc, Bash, Node for pi), before upgrading.
-- **Placement and limits.** `settings.placement` can send the run to a [worker](workers.md#run-an-agent-on-a-worker), which has
-  its own harness installation and gets neither a login nor any path of this host. `settings.resources` limits its container,
-  here too.
+- **Workers and limits.** Every agent run goes to a [worker](workers.md#run-an-agent-on-a-worker) and needs an effective
+  `settings.image`: the worker has its own harness installation and gets neither a login nor any path of this host.
+  `settings.resources` limits its container.
 - **Failures.** An image that cannot be prepared, a missing `settings.containerRuntime`, a root service, a run network that cannot
   be set up, a harness that cannot be made available and a container that cannot start (exit 125, 126 or 127 with no output) are
   infrastructure errors retried under `settings.retries`. The run never falls back to Bubblewrap, the host or another agent. The
@@ -777,7 +774,7 @@ stages:
 
 **What a job asks of a worker.** The memory and CPUs a job asks for are those of the step (or agent run) plus those of each listed service's `resources`, so a job that fits alone but not with its services waits. The step's container still gets only its own limits.
 
-**Placement.** Services run only on workers, so a step that lists services must have the effective placement `remote` (`prefer-remote` and `local` do not qualify). This holds until every run can run on a worker.
+**Workers.** Every agent run and sandboxed script step goes to a worker, so any step that lists services gets them.
 
 `conveyor config check` (and `conveyor doctor`) report one error per step, naming the repository, stage and step, for:
 
@@ -785,17 +782,14 @@ stages:
 - a **missing readiness check**: a declared service has no `readiness` (the configuration does not load, and the error names the service);
 - a **duplicate port**: two services in one step's effective list expose the same container port (the error names both services and the port);
 - a **reserved loopback port**: a service's port is one the run itself uses on loopback, the MCP port (the port of `web.listen`, default 7788) or the credential relay's port (3140); the error names the service and the port;
-- a **placement other than remote**: the step lists services and is not placed `remote`.
 
 ### Container image
 
-`settings.image` names the OCI image a sandboxed native `script.run` step or an agent run runs in (see [Agent runs](#agent-runs) for the latter): `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image and still runs directly on the host. A step with no image at any level has none either. A sandboxed step with an effective image runs in a container (see [Container launch](#container-launch)); a sandboxed step without one runs in Bubblewrap.
+`settings.image` names the OCI image a sandboxed native `script.run` step or an agent run runs in (see [Agent runs](#agent-runs) for the latter): `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image, needs none, and runs directly on the host. Every other `script.run` step and every `agent.run` step goes to a [worker](workers.md#run-a-step-on-a-worker) and needs an effective `settings.image`: without one `conveyor config check` fails with an error that names the step and the levels where the image can be set. The packaged defaults set none; `conveyor init` writes a root `settings.image` with a placeholder reference that you replace. A run waits while no worker fits and never starts on this machine, in a container or in Bubblewrap. The check also reports each step that cannot run on a worker, with the reason: `settings.toolchainPaths` or, for a script step, `settings.writableRoots` naming paths of this host, or an agent's MCP server with `toolchainPaths`. `settings.placement` was removed: a configuration that sets it fails to load, saying that every run now goes to a worker, and `conveyor config migrate` removes it.
 
-`settings.placement` (`local`, the default, `remote` or `prefer-remote`) says where a containerized `script.run` step or agent run starts. `{ where: "remote" | "prefer-remote" }` means the same as the short value; the `labels` of that form were removed (`conveyor config migrate` removes them). It may be set at the root, a repository, a native stage and a step (`with.settings`); the most specific level wins as a whole. Agent runs take it from the root, the repository or the native stage. A `remote` step or agent runs on a [worker](workers.md#run-a-step-on-a-worker), waits while none fits, and never runs on this machine instead. It needs `workers` and an image, but no `settings.containerRuntime`. A `prefer-remote` one runs on this machine when no worker is free. `config check` reports each `remote` step and agent that cannot run on a worker, with the reason.
+`settings.resources` is `{ memory?: string, cpus?: number }`, for example `{ memory: 2GiB, cpus: 1.5 }`: what a containerized `script.run` step or agent run needs and may use at most. It is set at the root, a repository, a native stage and a step, and the most specific level wins as a whole. The container gets these limits (`--memory` without extra swap, `--cpus`) on the worker. Without it there is no limit. `sandbox: false` steps ignore it.
 
-`settings.resources` is `{ memory?: string, cpus?: number }`, for example `{ memory: 2GiB, cpus: 1.5 }`: what a containerized `script.run` step or agent run needs and may use at most. It is set at the same levels as `placement`, and the most specific level wins as a whole. The container gets these limits (`--memory` without extra swap, `--cpus`) here and on a worker. Without it there is no limit here. Bubblewrap and `sandbox: false` steps ignore it.
-
-`settings.containerRuntime` names the engine that will run container images: `{ engine: "docker" | "podman", ociRuntime?: string }`. It exists only in the root `settings`. `ociRuntime` (for example `runsc`) is passed to the engine as its OCI runtime (`--runtime`); no OCI runtime is a default. There is no default engine: `config check` reports an error when a level sets `settings.image` and the root sets no `settings.containerRuntime`. Before a container starts, the image is prepared for the host platform (`linux/amd64` on x64, `linux/arm64` on arm64): a required `platform` that differs from the host fails first, `pull: missing` pulls only when the image is not present for the host platform, `pull: always` always pulls, and a missing runtime executable or a failed pull is a setup failure. Nothing falls back to Bubblewrap or the host.
+`settings.containerRuntime` names the engine that will run container images: `{ engine: "docker" | "podman", ociRuntime?: string }`. It exists only in the root `settings`. `ociRuntime` (for example `runsc`) is passed to the engine as its OCI runtime (`--runtime`); no OCI runtime is a default. Agent runs and sandboxed script steps do not use it: they run on workers, which use their own Podman. Before a container starts, the image is prepared for the machine's platform (`linux/amd64` on x64, `linux/arm64` on arm64): a required `platform` that differs from the host fails first, `pull: missing` pulls only when the image is not present for the host platform, `pull: always` always pulls, and a missing runtime executable or a failed pull is a setup failure. Nothing falls back to Bubblewrap or the host.
 
 ### Package cache
 

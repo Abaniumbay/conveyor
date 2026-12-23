@@ -164,7 +164,7 @@ function dropRemovedLocalServices(merged: unknown): string[] {
 }
 
 function removedNotes(removed: readonly string[]): string[] {
-  return removed.map((key) => key.endsWith(".agentEgress.localServices") ? `Removed ${key}: declare the services the repository's runs need as repository \`services\`; each run starts its own.` : `Removed ${key}: ${key.endsWith(".placement.labels") ? "placement labels" : key.endsWith(".repositories") ? "per-machine repository lists" : "machine labels"} no longer exist.`);
+  return removed.map((key) => key.endsWith(".agentEgress.localServices") ? `Removed ${key}: declare the services the repository's runs need as repository \`services\`; each run starts its own.` : key.endsWith(".placement") ? `Removed ${key}: every run now goes to a worker.` : `Removed ${key}: ${key.endsWith(".repositories") ? "per-machine repository lists" : "machine labels"} no longer exist.`);
 }
 
 export async function migrateConfiguration(

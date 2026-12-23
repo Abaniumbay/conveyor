@@ -288,8 +288,7 @@ async function runAgent(
   }
 
   const stageId = instance.stage;
-  // The run's effective image and placement decide where its harness starts: in a container from it, here or on a worker,
-  // else in Bubblewrap. A run that has to wait for a worker is not one yet.
+  // The run's harness starts in a container of its effective image on a worker. A run that has to wait for a worker is not one yet.
   let container: ReturnType<typeof agentContainer>;
   try {
     container = agentContainer(deps, { stageId, stepId: instance.id, agentId, branch: workspace.branch, harness: { type: runner.type, profile: harness.profile } });

@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { PlacementSetting } from "../../src/config/placement";
 import { localBackend } from "../../src/execution/local";
 import { placedBackend } from "../../src/execution/remote";
 import { PLUGINS } from "../../src/cli/plugins";
@@ -101,8 +100,22 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   const identity = options.noWorker ? null : await joinCoordinator(connection.url, connection.enroll());
   const worker = identity ? await startWorker(identity) : null;
   let coordinator = connection.coordinator;
-  const execution = placedBackend(localBackend, () => coordinator);
-  const run = (body: string | { path: string }, step: { placement?: PlacementSetting; resumed?: boolean; recovery?: string; signal?: AbortSignal; key?: string; step?: Record<string, unknown>; settings?: Record<string, unknown> } = {}) => (async () => {
+  /** What the coordinator itself starts: only `sandbox: false` steps may; a container, Bubblewrap or an agent here fails the test and is counted. */
+  const startedHere: string[] = [];
+  const here: typeof localBackend = {
+    ...localBackend,
+    async script(job) {
+      if (job.confinement === "host") return localBackend.script(job);
+      startedHere.push(`script ${job.confinement}`);
+      throw new Error(`a ${job.confinement} script step started on the coordinator`);
+    },
+    async agent() {
+      startedHere.push("agent");
+      throw new Error("an agent run started on the coordinator");
+    },
+  };
+  const execution = placedBackend(here, () => coordinator);
+  const run = (body: string | { path: string }, step: { resumed?: boolean; recovery?: string; signal?: AbortSignal; key?: string; step?: Record<string, unknown>; settings?: Record<string, unknown> } = {}) => (async () => {
     const script = typeof body === "string" ? path.join(scripts, "job.sh") : body.path;
     if (typeof body === "string") await writeFile(script, `${body}\n`);
     return runTask(registry.require("script.run"), {
@@ -111,13 +124,13 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
         store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), stepExecutions: () => connection.store.stepExecutions(), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: BRANCH }) },
         config, repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1", execution, ...(step.signal ? { signal: step.signal } : {}),
       } as never,
-      config: { recovery: step.recovery ?? "replay-safe", script, interpreter: ["sh"], ...step.step, settings: { placement: step.placement ?? "remote", ...step.settings } },
+      config: { recovery: step.recovery ?? "replay-safe", script, interpreter: ["sh"], ...step.step, settings: { ...step.settings } },
       instance: { id: step.key ?? "check", stage: "implementation", idempotencyKey: "key-1", resumed: step.resumed ?? false },
     });
   })();
   const listing = async (directory: string) => (existsSync(directory) ? await readdir(directory) : []);
   return {
-    ...connection, base, seen, repository, workspace, scripts, podman, config, run, startWorker, execution, identity: identity!, worker: worker!,
+    ...connection, startedHere, base, seen, repository, workspace, scripts, podman, config, run, startWorker, execution, identity: identity!, worker: worker!,
     /** Another machine in place of the first one, which goes away: nothing on the first can help a later run. */
     replaceWorker: async () => {
       worker!.stop.abort();

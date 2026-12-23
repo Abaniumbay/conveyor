@@ -63,10 +63,11 @@ describe("docs/configuration.md upgrading note", () => {
 });
 
 describe("docs/configuration.md container runtime", () => {
-  test("AC-8.4: documents settings.containerRuntime and the missing-runtime error", async () => {
+  test("AC-8.4: documents settings.containerRuntime, which a run no longer needs", async () => {
     const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
     for (const part of ["`settings.containerRuntime`", "docker", "podman", "ociRuntime"]) expect(text).toContain(part);
-    expect(text).toContain("`config check` reports an error when a level sets `settings.image` and the root sets no `settings.containerRuntime`");
+    expect(text).toContain("Agent runs and sandboxed script steps do not use it: they run on workers");
+    expect(text).not.toContain("the root sets no `settings.containerRuntime`");
   });
 });
 
@@ -127,12 +128,13 @@ describe("docs/configuration.md writableFolders", () => {
 });
 
 describe("docs/configuration.md services", () => {
-  test("AC-D.1: documents the services shape, the step-then-stage rule, remote placement and the check errors", async () => {
+  test("AC-D.1: documents the services shape, the step-then-stage rule and the check errors, with no placement rule", async () => {
     const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
     const section = text.slice(text.indexOf("### Services"), text.indexOf("### Container image"));
     for (const field of ["`repositories.<id>.services`", "`image`", "`ports`", "`environment`", "`readiness`", "`resources`", "`values`", "`settings.services`"]) expect(section).toContain(field);
     expect(section).toMatch(/own `with\.settings\.services` when set[^.]*otherwise its native stage's/);
-    expect(section).toContain("must have the effective placement `remote`");
+    expect(section).not.toContain("must have the effective placement `remote`");
+    expect(section).not.toContain("placement");
     for (const error of ["undeclared service", "missing readiness check", "duplicate port", "reserved loopback port"]) expect(section).toContain(error);
   });
 });

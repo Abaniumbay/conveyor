@@ -59,6 +59,14 @@ async function initialisedHome(): Promise<string> {
   return home;
 }
 
+/** Makes the packaged script steps of a home run directly on the host: lists of paths of this host are an error for a step on a worker. */
+async function hostScripts(home: string): Promise<void> {
+  const stages = (await readFile(path.join(EXAMPLES, "stages.yaml"), "utf8")).replaceAll("./stages/", `${EXAMPLES}/stages/`).replaceAll("with: { script:", "with: { sandbox: false, script:");
+  await writeFile(path.join(home, "config/stages.yaml"), stages);
+  const entrypoint = path.join(home, "config/conveyor.yaml");
+  await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("stages: !include builtin:stages.yaml", "stages: !include stages.yaml"));
+}
+
 async function mode(file: string): Promise<number> {
   return (await stat(file)).mode & 0o777;
 }
@@ -151,6 +159,31 @@ describe("conveyor init", () => {
     expect(check.out).toStartWith("Configuration is valid");
   });
 
+  test("AC-8.1: a fresh configuration passes the check, with an image for every packaged agent and script step and no placement", async () => {
+    const home = await initialisedHome();
+    await writeFile(path.join(home, "config/repositories/app.yaml"), "items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: /tmp/app\n");
+    const check = await cli("config", "check", "--json", "--home", home);
+    expect(check.code).toBe(EXIT.ok);
+    const report = JSON.parse(check.out) as { valid: boolean; sandboxSetupErrors: unknown[]; images: { step: string }[] };
+    expect(report.valid).toBe(true);
+    expect(report.sandboxSetupErrors).toEqual([]);
+    expect(report.images.map(({ step }) => step)).toEqual(expect.arrayContaining(["deployScript", "verifyScript"]));
+    const shown = JSON.parse((await cli("config", "show", "--json", "--home", home)).out) as { settings: { image: { reference: string }; placement?: unknown } };
+    expect(shown.settings.image.reference).not.toBe("");
+    expect(shown.settings.placement).toBeUndefined();
+  });
+
+  test("AC-8.3: running init again keeps the root image and any edit to it", async () => {
+    const home = await initialisedHome();
+    const config = path.join(home, "config/conveyor.yaml");
+    const edited = (await readFile(config, "utf8")).replace("example.com/conveyor/work:latest", "registry.example.com/mine:7");
+    await writeFile(config, edited);
+    const again = await cli("init", "--home", home, "--json");
+    expect(again.code).toBe(0);
+    expect(await readFile(config, "utf8")).toBe(edited);
+    expect((await cli("config", "check", "--home", home)).code).toBe(EXIT.ok);
+  });
+
   test("is safe to repeat: keeps existing files and accounts, and only adds secrets.yaml to an existing .gitignore", async () => {
     const home = await initialisedHome();
     const config = path.join(home, "config/conveyor.yaml");
@@ -186,6 +219,18 @@ describe("conveyor init", () => {
 });
 
 describe("conveyor config", () => {
+  test("AC-1.4: check refuses a placement setting naming its path and the new rule, in text and in JSON", async () => {
+    const home = await initialisedHome();
+    const config = path.join(home, "config/conveyor.yaml");
+    await writeFile(config, (await readFile(config, "utf8")).replace("settings:\n", "settings:\n  placement: local\n"));
+    for (const argv of [["config", "check", "--home", home], ["config", "check", "--json", "--home", home]]) {
+      const result = await cli(...argv);
+      expect(result.code).toBe(EXIT.config);
+      expect(`${result.out}\n${result.err}`).toContain("settings.placement");
+      expect(`${result.out}\n${result.err}`).toContain("every run now goes to a worker");
+    }
+  });
+
   test("show prints the effective configuration with !secret values redacted", async () => {
     const home = await initialisedHome();
     const databaseUrl = "postgres://conveyor:password@127.0.0.1:5432/test";
@@ -250,6 +295,7 @@ agentEgress:
     /** The packaged agents with `agent` added to Kaveh's own keys; `repository` and `root` are the lists written elsewhere. */
     async function withLists(lists: { repository: string; agent: string; root?: string }): Promise<string> {
       const home = await initialisedHome();
+      await hostScripts(home);
       const entrypoint = path.join(home, "config/conveyor.yaml");
       const text = await readFile(entrypoint, "utf8");
       const agents = (await readFile(path.join(EXAMPLES, "agents.yaml"), "utf8"))
@@ -268,25 +314,26 @@ ${lists.repository}`);
       return home;
     }
 
-    test("AC-9.2: config check accepts the deprecated names and reports their warnings", async () => {
+    test("AC-9.2: config check reads the deprecated names, reports their warnings, and fails for the toolchain paths of this host", async () => {
       const home = await withLists({
         agent: "writableRoots: [/opt/cache]",
         repository: "agentToolchainPaths: { paths: [/opt/sdk] }\nagentEgress: { httpsHosts: [registry.example.com] }\n",
       });
       const plain = await cli("config", "check", "--home", home);
-      expect(plain.code).toBe(0);
+      expect(plain.code).toBe(EXIT.config);
       for (const warning of DEPRECATED) expect(plain.err).toContain(warning);
+      expect(plain.err).toContain("settings.toolchainPaths names paths of this host (/opt/sdk)");
       const json = await cli("config", "check", "--json", "--home", home);
-      expect(json.code).toBe(0);
+      expect(json.code).toBe(EXIT.config);
       const report = JSON.parse(json.out) as { valid: boolean; warnings: string[] };
-      expect(report.valid).toBe(true);
+      expect(report.valid).toBe(false);
       for (const warning of DEPRECATED) expect(report.warnings.some((text) => text.includes(warning))).toBe(true);
     });
 
     test("AC-9.2: config check accepts the settings keys at the root, a repository and an agent, without warnings about them", async () => {
       const home = await withLists({
         agent: "",
-        repository: "settings: { toolchainPaths: [/opt/sdk], httpsHosts: [registry.example.com] }\n",
+        repository: "settings: { httpsHosts: [registry.example.com] }\n",
         root: "  httpsHosts: [root.example.com]\n",
       });
       const result = await cli("config", "check", "--json", "--home", home);
@@ -311,6 +358,7 @@ ${lists.repository}`);
 
     async function homeWith(options: { repository: string; agent?: string; agentSettings?: string; root?: string; agents?: (text: string) => string }): Promise<string> {
       const home = await initialisedHome();
+      await hostScripts(home);
       const entrypoint = path.join(home, "config/conveyor.yaml");
       const agents = (await readFile(path.join(EXAMPLES, "agents.yaml"), "utf8"))
         .replaceAll("./instructions/", `${EXAMPLES}/instructions/`)
@@ -336,10 +384,17 @@ ${extra}`);
     }
 
     const LISTS = {
-      root: "  writableRoots: [/opt/root-cache]\n  toolchainPaths: [/opt/root-sdk]\n  httpsHosts: [root.example.com]\n",
-      repository: "agentToolchainPaths: { paths: [/opt/sdk] }\nagentEgress: { httpsHosts: [registry.example.com] }\nsettings: { writableRoots: [/opt/repo-cache, /opt/root-cache], toolchainPaths: [/opt/sdk2], httpsHosts: [root.example.com, extra.example.com] }\n",
+      root: "  writableRoots: [/opt/root-cache]\n  httpsHosts: [root.example.com]\n",
+      repository: "agentEgress: { httpsHosts: [registry.example.com] }\nsettings: { writableRoots: [/opt/repo-cache, /opt/root-cache], httpsHosts: [root.example.com, extra.example.com] }\n",
       agent: "writableRoots: [/opt/agent-cache]",
-      agentSettings: "    toolchainPaths: [/opt/agent-sdk]\n    httpsHosts: [agent.example.com]\n",
+      agentSettings: "    httpsHosts: [agent.example.com]\n",
+    };
+    /** Toolchain paths name paths of this host: a step on a worker cannot have them, so these lists make the check fail. */
+    const TOOLCHAINS = {
+      ...LISTS,
+      root: `${LISTS.root}  toolchainPaths: [/opt/root-sdk]\n`,
+      repository: `agentToolchainPaths: { paths: [/opt/sdk] }\n${LISTS.repository.replace("settings: { ", "settings: { toolchainPaths: [/opt/sdk2], ")}`,
+      agentSettings: `    toolchainPaths: [/opt/agent-sdk]\n${LISTS.agentSettings}`,
     };
 
     const srv = (name: string) => `${name}: { command: ${name} }`;
@@ -360,7 +415,7 @@ ${extra}`);
     async function twoStages(home: string, buildSettings: string): Promise<void> {
       const entrypoint = path.join(home, "config/conveyor.yaml");
       await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace(
-        "stages: !include builtin:stages.yaml",
+        /stages: !include (builtin:)?stages\.yaml/,
         `stages:
   - { id: build, concurrency: 1, ${buildSettings}actions: [{ id: write, task: agent.run, with: { agent: kaveh } }], exit-gate: [{ task: item.criteriaDefined }] }
   - { id: verify, concurrency: 1, actions: [{ id: write, task: agent.run, with: { agent: jamshid } }], exit-gate: [{ task: item.criteriaDefined }] }`,
@@ -463,7 +518,7 @@ ${extra}`);
       const home = await homeWith({ repository: "settings: { writableRoots: [/opt/repo-cache] }\n" });
       const entrypoint = path.join(home, "config/conveyor.yaml");
       await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace(
-        "stages: !include builtin:stages.yaml",
+        /stages: !include (builtin:)?stages\.yaml/,
         `stages:
   - { id: build, concurrency: 1, settings: { writableRoots: [/opt/build-cache] }, actions: [{ id: write, task: agent.run, with: { agent: kaveh } }], exit-gate: [{ task: item.criteriaDefined }] }
   - { id: verify, concurrency: 1, actions: [{ id: write, task: agent.run, with: { agent: jamshid } }], exit-gate: [{ task: item.criteriaDefined }] }`,
@@ -509,12 +564,14 @@ ${extra}`);
       expect(report).toContain("Repository service");
     });
 
-    test("AC-2.1: prints toolchain paths from every level, including the deprecated repository name", async () => {
-      const home = await homeWith(LISTS);
+    test("AC-2.1: toolchain paths from every level, including the deprecated repository name, are named in resolver order as an error for each run", async () => {
+      const home = await homeWith(TOOLCHAINS);
       const result = await cli("config", "check", "--home", home);
-      expect(block(result.out, "app", "implementation", "kaveh")).toContain("    toolchain paths: /opt/root-sdk, /opt/sdk, /opt/sdk2, /opt/agent-sdk");
-      const review = block(result.out, "app", "review", "shaghayegh");
-      expect(review).toContain("    toolchain paths: /opt/root-sdk, /opt/sdk, /opt/sdk2");
+      expect(result.code).toBe(EXIT.config);
+      const errors = result.err.split("\n");
+      expect(errors.find((line) => line.includes("stage implementation, step implement"))).toContain("the agent kaveh cannot run on a worker: settings.toolchainPaths names paths of this host (/opt/root-sdk, /opt/sdk, /opt/sdk2, /opt/agent-sdk)");
+      const review = errors.find((line) => line.includes("stage review, step review"))!;
+      expect(review).toContain("the agent shaghayegh cannot run on a worker: settings.toolchainPaths names paths of this host (/opt/root-sdk, /opt/sdk, /opt/sdk2)");
       expect(review).not.toContain("/opt/agent-sdk");
     });
 
@@ -543,7 +600,7 @@ ${extra}`);
       expect(lines.every((line) => line === "    https hosts: none")).toBe(true);
     });
 
-    const READ_ONLY_ROOTS = (text: string) => text.replace("\nshaghayegh:\n", "\nshaghayegh:\n  writableRoots: [/opt/agent-cache]\n").replace(/(\nshaghayegh:[\s\S]*?)    mcpServers: \{ serena: false \}/, "$1    toolchainPaths: [/opt/ro-sdk]\n    httpsHosts: [ro.example.com]\n    mcpServers: { serena: false }");
+    const READ_ONLY_ROOTS = (text: string) => text.replace("\nshaghayegh:\n", "\nshaghayegh:\n  writableRoots: [/opt/agent-cache]\n").replace(/(\nshaghayegh:[\s\S]*?)    mcpServers: \{ serena: false \}/, "$1    httpsHosts: [ro.example.com]\n    mcpServers: { serena: false }");
 
     test("AC-4.1: a read-only agent prints no writable roots, a workspace-write one still does", async () => {
       const home = await homeWith({ repository: "settings: { writableRoots: [/opt/repo-cache] }\n", root: "  writableRoots: [/opt/root-cache]\n", agents: READ_ONLY_ROOTS });
@@ -554,7 +611,6 @@ ${extra}`);
         expect(one).toContain("    writable roots: none");
         for (const root of ["/opt/root-cache", "/opt/repo-cache", "/opt/agent-cache"]) expect(one).not.toContain(root);
       }
-      expect(block(result.out, "app", "review", "shaghayegh")).toContain("toolchain paths: /opt/ro-sdk");
       expect(block(result.out, "app", "review", "shaghayegh")).toContain("https hosts: ro.example.com");
       expect(block(result.out, "app", "implementation", "kaveh")).toContain("writable roots: /opt/root-cache, /opt/repo-cache");
     });
@@ -699,6 +755,7 @@ ${extra}`;
     /** A home with an executable at <root>/<directory>/bin/engine, and the helpers to write servers around it. */
     async function setup(directory = "engine-mcp") {
       const home = await initialisedHome();
+      await hostScripts(home);
       const root = path.dirname(home);
       const binary = path.join(root, directory, "bin/engine");
       await mkdir(path.dirname(binary), { recursive: true });
@@ -732,16 +789,18 @@ ${extra}`;
       await w.repository("app", `agentToolchainPaths: { paths: [${path.join(w.root, "engine-mcp")}] }`);
       await w.repository("lib", "");
       const result = await w.check();
-      expect(result.code).toBe(EXIT.ok);
-      expect(result.lines.some((line) => line.includes("repository lib"))).toBe(true);
-      expect(result.lines.some((line) => line.includes("repository app"))).toBe(false);
+      // The repository's toolchain paths name paths of this host, which a run on a worker cannot have: the check fails for it, but it is not named as unreadable.
+      expect(result.code).toBe(EXIT.config);
+      const unreadable = result.lines.filter((line) => line.includes("not readable"));
+      expect(unreadable.some((line) => line.includes("repository lib"))).toBe(true);
+      expect(unreadable.some((line) => line.includes("repository app"))).toBe(false);
     });
 
     test("AC-5.3: only the stage that resolves the server is named", async () => {
       const w = await setup();
       const entrypoint = path.join(w.home, "config/conveyor.yaml");
       await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace(
-        "stages: !include builtin:stages.yaml",
+        /stages: !include (builtin:)?stages\.yaml/,
         `stages:\n  - { id: build, concurrency: 1, settings: { mcpServers: ${w.server()} }, actions: [{ id: write, task: agent.run, with: { agent: kaveh } }], exit-gate: [{ task: item.criteriaDefined }] }\n  - { id: verify, concurrency: 1, actions: [{ id: check, task: agent.run, with: { agent: shirin } }], exit-gate: [{ task: item.criteriaDefined }] }`,
       ));
       await w.repository("app", "");
@@ -764,7 +823,8 @@ ${extra}`;
         await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("settings:\n  runners: 1", `settings:\n  runners: 1\n  mcpServers: ${w.server()}`));
         await write(w);
         const result = await w.check();
-        expect({ label, code: result.code }).toEqual({ label, code: EXIT.ok });
+        // A toolchain path names a path of this host, which a run on a worker cannot have: that case fails the check, without an unreadable command.
+        expect({ label, code: result.code }).toEqual({ label, code: label === "a command in agentToolchainPaths" ? EXIT.config : EXIT.ok });
         expect({ label, lines: result.lines.filter((line) => line.includes("not readable")) }).toEqual({ label, lines: [] });
       }
     });
@@ -777,15 +837,17 @@ ${extra}`;
       expect(result.lines.some((line) => line.includes("repository app") && line.includes("stage refinement") && line.includes("not readable"))).toBe(true);
     });
 
+    const unreadable = (line: string) => line.includes("not readable");
+
     test("AC-6.1: a command inside the server's own toolchainPaths is not reported, and is without them", async () => {
       const w = await setup();
       await w.repository("app", `settings: { mcpServers: ${w.server({ toolchainPaths: [path.join(w.root, "engine-mcp")] })} }`);
       const covered = await w.check();
-      expect(covered.code).toBe(EXIT.ok);
-      expect(covered.text).toContain("Configuration is valid");
-      expect(covered.lines).toEqual([]);
+      // The server's own toolchainPaths name paths of this host: a run on a worker cannot have them, so the check fails, but it reports nothing unreadable.
+      expect(covered.code).toBe(EXIT.config);
+      expect(covered.lines.filter(unreadable)).toEqual([]);
       await w.repository("app", `settings: { mcpServers: ${w.server()} }`);
-      expect((await w.check()).lines.length).toBeGreaterThan(0);
+      expect((await w.check()).lines.filter(unreadable).length).toBeGreaterThan(0);
     });
 
     test("AC-6.2: nested commands and symlinked toolchain directories count as inside", async () => {
@@ -794,10 +856,10 @@ ${extra}`;
       await mkdir(path.dirname(nested), { recursive: true });
       await writeFile(nested, "#!/bin/sh\n", { mode: 0o755 });
       await w.repository("app", `settings: { mcpServers: { enginemcp: { command: ${nested}, readOnlyTools: ["lookup"], toolchainPaths: [${path.join(w.root, "engine-mcp")}] } } }`);
-      expect((await w.check()).lines).toEqual([]);
+      expect((await w.check()).lines.filter(unreadable)).toEqual([]);
       await symlink(path.join(w.root, "engine-mcp"), path.join(w.root, "engine-link"));
       await w.repository("app", `settings: { mcpServers: ${w.server({ toolchainPaths: [path.join(w.root, "engine-link")] })} }`);
-      expect((await w.check()).lines).toEqual([]);
+      expect((await w.check()).lines.filter(unreadable)).toEqual([]);
     });
   });
 
@@ -1589,44 +1651,54 @@ describe("config check native script steps", () => {
   });
 });
 
-describe("config check for steps placed on a worker", () => {
-  const WORKERS = "workers: { url: wss://workers.example.com/worker, machines: { pi: { slots: 1 } } }\n";
-  async function report(step: string, options: { workers?: string; interpreter?: string } = {}) {
+describe("config check for steps that go to a worker", () => {
+  async function report(step: string, options: { workers?: string; interpreter?: string; image?: string } = {}) {
     const root = await nativeHome([STAGE("verify", [`{ id: check, task: script.run, with: { script: check.sh, interpreter: [${options.interpreter ?? "sh"}], recovery: replay-safe${step} } }`])], { app: { folder: await temporary() } });
     await writeFile(path.join(root, "config/check.sh"), "");
     const file = path.join(root, "config/conveyor.yaml");
-    await writeFile(file, `${options.workers ?? WORKERS}${await readFile(file, "utf8")}`);
+    const text = (await readFile(file, "utf8")).replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, options.image ?? "");
+    await writeFile(file, `${options.workers ?? ""}${text}`);
     const json = await cli("config", "check", "--json", "--home", root);
-    return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: { step: string; reason: string }[] }).sandboxSetupErrors };
+    const parsed = JSON.parse(json.out) as { sandboxSetupErrors: { step: string; reason: string }[]; scriptSteps: unknown[] };
+    return { code: json.code, errors: parsed.sandboxSetupErrors, scriptSteps: parsed.scriptSteps };
   }
   const image = "image: { reference: example.com/app:1 }";
+  const outcome = async (...args: Parameters<typeof report>) => {
+    const { code, errors } = await report(...args);
+    return { code, errors };
+  };
 
-  test("an eligible step passes without a containerRuntime on this machine", async () => {
-    expect(await report(`, settings: { placement: remote, ${image} }`)).toEqual({ code: EXIT.ok, errors: [] });
+  test("AC-3.2: an eligible step passes without a containerRuntime and without a workers section", async () => {
+    expect(await outcome(`, settings: { ${image} }`)).toEqual({ code: EXIT.ok, errors: [] });
   });
 
   test("what only the image has is not looked for on this machine", async () => {
-    expect(await report(`, settings: { placement: remote, ${image}, environment: { PATH: /only/in/the/image } }`, { interpreter: "no-such-interpreter-892" })).toEqual({ code: EXIT.ok, errors: [] });
+    expect(await outcome(`, settings: { ${image}, environment: { PATH: /only/in/the/image } }`, { interpreter: "no-such-interpreter-892" })).toEqual({ code: EXIT.ok, errors: [] });
   });
 
-  test("each step that cannot run there is an error that names the step and the reason", async () => {
-    for (const [step, options, reason] of [
-      [", settings: { placement: remote }", {}, "it has no settings.image"],
-      [`, sandbox: false, settings: { placement: remote, ${image} }`, {}, "sandbox: false runs it directly on this host"],
-      [`, settings: { placement: remote, ${image}, toolchainPaths: [/opt/tool] }`, {}, "settings.toolchainPaths names paths of this host (/opt/tool)"],
-      [`, settings: { placement: remote, ${image}, writableRoots: [/opt/data] }`, {}, "settings.writableRoots names paths of this host (/opt/data)"],
-      [`, settings: { placement: remote, ${image} }`, { workers: "" }, "no worker can connect"],
+  test("AC-3.1 AC-3.4: each step that cannot run on a worker is an error that names the step and the reason, with no placement set", async () => {
+    for (const [step, reason] of [
+      ["", "it has no settings.image"],
+      [`, settings: { ${image}, toolchainPaths: [/opt/tool] }`, "settings.toolchainPaths names paths of this host (/opt/tool)"],
+      [`, settings: { ${image}, writableRoots: [/opt/data] }`, "settings.writableRoots names paths of this host (/opt/data)"],
     ] as const) {
-      const { code, errors } = await report(step, options);
-      expect(code).toBe(EXIT.config);
+      const { code, errors } = await outcome(step);
+      expect({ step, code }).toEqual({ step, code: EXIT.config });
       expect(errors).toEqual([expect.objectContaining({ step: "check", reason: expect.stringContaining(reason) })]);
     }
   });
 
-  test("AC-7.1 a worker needs no entry: a step placed remote passes without one, and a removed key makes the configuration invalid", async () => {
-    const step = `, settings: { placement: remote, ${image} }`;
-    expect(await report(step, { workers: "workers: { url: wss://workers.example.com/worker, machines: {} }\n" })).toEqual({ code: EXIT.ok, errors: [] });
-    expect(await report(step, { workers: "workers: { url: wss://workers.example.com/worker }\n" })).toEqual({ code: EXIT.ok, errors: [] });
+  test("AC-7.2: a step with sandbox: false needs no image and is only listed as host execution", async () => {
+    const result = await report(", sandbox: false");
+    expect(result.code).toBe(EXIT.ok);
+    expect(result.errors).toEqual([]);
+    expect(result.scriptSteps).toEqual([expect.objectContaining({ step: "check", hostExecution: "explicit" })]);
+  });
+
+  test("AC-7.1 a worker needs no entry, and a removed key makes the configuration invalid", async () => {
+    const step = `, settings: { ${image} }`;
+    expect(await outcome(step, { workers: "workers: { url: wss://workers.example.com/worker, machines: {} }\n" })).toEqual({ code: EXIT.ok, errors: [] });
+    expect(await outcome(step, { workers: "workers: { url: wss://workers.example.com/worker }\n" })).toEqual({ code: EXIT.ok, errors: [] });
     const labels = await cli("config", "check", "--json", "--home", await nativeHome([STAGE("verify", [])], { app: { folder: await temporary() } }).then(async (root) => {
       const file = path.join(root, "config/conveyor.yaml");
       await writeFile(file, `workers: { url: wss://workers.example.com/worker, machines: { pi: { labels: [fast] } } }\n${await readFile(file, "utf8")}`);
@@ -1636,43 +1708,54 @@ describe("config check for steps placed on a worker", () => {
     expect(`${labels.out}\n${labels.err}`).toContain("workers.machines.pi.labels");
   });
 
-  test("an agent step that no worker can run is an error with the agent and the reason", async () => {
-    const agentStep = async (settings: string, agents = "[kaveh]", machine = "{ slots: 1 }") => {
-      const stage = `{ id: implementation, concurrency: 1, settings: { ${settings} }, actions: [{ id: implement, task: agent.run, with: { agents: ${agents} } }], exit-gate: [{ id: ok, task: change.mergeable }] }`;
-      const root = await nativeHome([stage], { app: { folder: await temporary() } });
-      const file = path.join(root, "config/conveyor.yaml");
-      await writeFile(file, `workers: { url: wss://workers.example.com/worker, machines: { pi: ${machine} } }\n${await readFile(file, "utf8")}`);
-      const json = await cli("config", "check", "--json", "--home", root);
-      return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: unknown[] }).sandboxSetupErrors };
-    };
-    const remote = `placement: remote, ${image}`;
-    expect(await agentStep(remote)).toEqual({ code: EXIT.ok, errors: [] });
-    // Where it may also run here, nothing is wrong.
-    expect(await agentStep("placement: prefer-remote")).toEqual({ code: EXIT.ok, errors: [] });
-    const error = (reason: string) => ({ code: EXIT.config, errors: [{ repository: "app", stage: "implementation", step: "implement", reason }] });
-    expect(await agentStep("placement: remote")).toEqual(error("the agent kaveh cannot run on a worker: it has no settings.image, and a worker runs everything in containers"));
-    expect(await agentStep(`${remote}, toolchainPaths: [/opt/sdk]`)).toEqual(error("the agent kaveh cannot run on a worker: settings.toolchainPaths names paths of this host (/opt/sdk)"));
-    expect(await agentStep(`${remote}, mcpServers: { docs: { command: docs, toolchainPaths: [/opt/docs] } }`)).toEqual(error("the agent kaveh cannot run on a worker: the toolchainPaths of the MCP server docs name paths of this host (/opt/docs)"));
-    expect(await agentStep(remote, "[kaveh]", "{}")).toEqual({ code: EXIT.ok, errors: [] });
+  const agentStep = async (settings: string, agents = "[kaveh]", withoutRootImage = false) => {
+    const stage = `{ id: implementation, concurrency: 1, ${settings ? `settings: { ${settings} }, ` : ""}actions: [{ id: implement, task: agent.run, with: { agents: ${agents} } }], exit-gate: [{ id: ok, task: change.mergeable }] }`;
+    const root = await nativeHome([stage], { app: { folder: await temporary() } });
+    const file = path.join(root, "config/conveyor.yaml");
+    if (withoutRootImage) await writeFile(file, (await readFile(file, "utf8")).replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, ""));
+    const json = await cli("config", "check", "--json", "--home", root);
+    return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: unknown[] }).sandboxSetupErrors };
+  };
+  const error = (reason: string) => ({ code: EXIT.config, errors: [{ repository: "app", stage: "implementation", step: "implement", reason }] });
+
+  test("AC-4.1: an agent step with no effective image is one error naming the agent and settings.image, also with two agents", async () => {
+    const one = await agentStep("", "[kaveh]", true);
+    expect(one).toEqual(error(expect.stringContaining("the agent kaveh cannot run on a worker: it has no settings.image")));
+    expect(JSON.stringify(one)).toContain("settings.image");
+    const two = await agentStep("", "[kaveh, jamshid]", true);
+    expect(two.code).toBe(EXIT.config);
+    expect(two.errors).toHaveLength(1);
+    expect(JSON.stringify(two.errors)).toContain("the agent kaveh cannot run on a worker");
+    expect(JSON.stringify(two.errors)).toContain("the agent jamshid cannot run on a worker");
+  });
+
+  test("AC-4.2: an image at the root, a repository or a stage satisfies an agent step", async () => {
+    expect(await agentStep("")).toEqual({ code: EXIT.ok, errors: [] });
+    expect(await agentStep(image, "[kaveh]", true)).toEqual({ code: EXIT.ok, errors: [] });
+  });
+
+  test("AC-4.3: the reasons an agent cannot run on a worker are errors for every agent step; its writableRoots are caches and are not", async () => {
+    expect(await agentStep("toolchainPaths: [/opt/sdk]")).toEqual(error("the agent kaveh cannot run on a worker: settings.toolchainPaths names paths of this host (/opt/sdk)"));
+    expect(await agentStep("mcpServers: { docs: { command: docs, toolchainPaths: [/opt/docs] } }")).toEqual(error("the agent kaveh cannot run on a worker: the toolchainPaths of the MCP server docs name paths of this host (/opt/docs)"));
+    expect(await agentStep("writableRoots: [/opt/cache]")).toEqual({ code: EXIT.ok, errors: [] });
   });
 });
 
 describe("config check for the services of steps", () => {
   const DB = "{ image: { reference: example.com/db:1 }, readiness: { command: [ready], timeout: 30s }";
   const SERVICES = `services: { postgres: ${DB}, ports: [5432] }, postgres2: ${DB}, ports: [5433, 5432] }, redisless: ${DB}, ports: [6379] } }\n`;
-  const workers = () => `workers: { url: wss://workers.example.com/worker, machines: { pi: { slots: 1 } } }\n`;
   const IMAGE = "image: { reference: example.com/app:1 }";
 
   const step = (id: string, settings: string, extra = "", image = true) => `{ id: ${id}, task: script.run, with: { script: check.sh, interpreter: [sh], recovery: replay-safe${extra}, settings: { ${image ? IMAGE : "environment: {}"}${settings} } } }`;
   const stage = (actions: string[], settings = "") => `{ id: verify, concurrency: 1, ${settings ? `settings: { ${settings} }, ` : ""}actions: [${actions.join(", ")}], exit-gate: [{ task: item.criteriaDefined }] }`;
-  const remote = ", placement: remote";
+  const remote = "";
 
   async function check(stages: string[], options: { services?: string; repositories?: Record<string, string>; listen?: string } = {}) {
     const repositories = options.repositories ?? { app: options.services ?? SERVICES };
     const root = await nativeHome(stages, Object.fromEntries(Object.entries(repositories).map(([id, extra]) => [id, { folder: `/tmp/${id}`, extra }])));
     await writeFile(path.join(root, "config/check.sh"), "");
     const file = path.join(root, "config/conveyor.yaml");
-    await writeFile(file, `${workers()}${(await readFile(file, "utf8")).replace("listen: 127.0.0.1:7788", `listen: ${options.listen ?? "127.0.0.1:7788"}`)}`);
+    await writeFile(file, `${(await readFile(file, "utf8")).replace("listen: 127.0.0.1:7788", `listen: ${options.listen ?? "127.0.0.1:7788"}`)}`);
     const json = await cli("config", "check", "--json", "--home", root);
     const text = await cli("config", "check", "--home", root);
     if (json.out === "") throw new Error(json.err);
@@ -1681,7 +1764,7 @@ describe("config check for the services of steps", () => {
   }
   const list = (names: string) => `, services: [${names}]`;
 
-  test("AC-1.2: a declaration used by a remote step passes, and so does a home without services", async () => {
+  test("AC-1.2: a declaration used by a step passes, and so does a home without services", async () => {
     const result = await check([stage([step("check", remote)], "services: [postgres]")]);
     expect(result).toMatchObject({ code: EXIT.ok, textCode: EXIT.ok, valid: true, errors: [] });
     expect(await check([stage([step("check", remote)])], { services: "" })).toMatchObject({ code: EXIT.ok, errors: [] });
@@ -1768,46 +1851,35 @@ describe("config check for the services of steps", () => {
     expect(await check(stages, { services: db(5432) })).toMatchObject({ code: EXIT.ok });
   });
 
-  test("AC-7.1: a step that lists services but is not placed remote is named", async () => {
-    const local = ", placement: local";
+  test("AC-3.5: a step that lists services needs no placement, from any level, and says nothing about one", async () => {
     const cases: [string, string[]][] = [
-      ["no placement", [stage([step("check", list("postgres"))])]],
-      ["local over a remote repository", [stage([step("check", local + list("postgres"))])]],
-      ["inherited list, no placement", [stage([step("check", "")], "services: [postgres]")]],
-      ["prefer-remote", [stage([step("check", ", placement: prefer-remote" + list("postgres"))])]],
+      ["listed by the step", [stage([step("check", list("postgres"))])]],
+      ["inherited from the stage", [stage([step("check", "")], "services: [postgres]")]],
     ];
     for (const [name, stages] of cases) {
-      const result = await check(stages, { services: `settings: { placement: ${name.startsWith("local") ? "remote" : "local"} }\n${SERVICES}` });
-      expect([name, result.code]).toEqual([name, EXIT.config]);
-      expect(result.errors).toEqual([expect.objectContaining({ step: "check", reason: expect.stringMatching(/services.*placement remote/) })]);
+      const result = await check(stages);
+      expect([name, result.code, result.errors]).toEqual([name, EXIT.ok, []]);
+      expect(result.err).not.toContain("placement");
     }
-  });
-
-  test("AC-7.1: an agent step inherits the stage's list and needs remote placement", async () => {
     const agent = "{ id: implement, task: agent.run, with: { agents: [kaveh] } }";
-    const result = await check([stage([agent], "services: [postgres], placement: local")]);
-    expect(result.code).toBe(EXIT.config);
-    expect(result.errors).toEqual([expect.objectContaining({ step: "implement", reason: expect.stringMatching(/services.*placement remote/) })]);
+    expect(await check([stage([agent], "services: [postgres]")])).toMatchObject({ code: EXIT.ok, errors: [] });
   });
 
-  test("AC-7.2: remote placement passes from any level and a step without services is unaffected", async () => {
-    expect(await check([stage([step("check", `${remote}${list("postgres")}`)])])).toMatchObject({ code: EXIT.ok, errors: [] });
-    expect(await check([stage([step("check", "")], "services: [postgres]")], { services: `settings: { placement: remote }\n${SERVICES}` })).toMatchObject({ code: EXIT.ok, errors: [] });
-    expect(await check([stage([step("check", `, placement: { where: remote }${list("postgres")}`)])])).toMatchObject({ code: EXIT.ok, errors: [] });
-    expect(await check([stage([step("check", ", placement: local", ", sandbox: false", false)])])).toMatchObject({ code: EXIT.ok, errors: [] });
+  test("AC-3.5: a step with sandbox: false that lists services is not checked for the worker, and a step without services is unaffected", async () => {
+    expect(await check([stage([step("check", list("postgres"), ", sandbox: false", false)])])).toMatchObject({ code: EXIT.ok, errors: [] });
+    expect(await check([stage([step("check", "")])])).toMatchObject({ code: EXIT.ok, errors: [] });
   });
 
-  test("AC-7.3: each failing step has one error, even where the sandbox check is skipped", async () => {
-    const result = await check([stage([step("a", list("postgres"), ", sandbox: false"), step("b", ", placement: local" + list("postgres")), step("c", "", ", sandbox: false")])]);
+  test("AC-7.3: each failing step has one error", async () => {
+    const result = await check([stage([step("a", list("redis, postgres, postgres2")), step("b", list("kafka")), step("c", list("postgres"))])]);
     expect(result.code).toBe(EXIT.config);
     expect(result.errors.map((error) => error.step)).toEqual(["a", "b"]);
     for (const error of result.errors) expect(Object.keys(error).sort()).toEqual(["reason", "repository", "stage", "step"]);
   });
 });
 
-describe("config check for a pi agent placed on a worker", () => {
-  const WORKERS = "workers: { url: wss://workers.example.com/worker, machines: { pi: { slots: 1 } } }\n";
-  const REMOTE = "placement: remote, image: { reference: example.com/app:1 }";
+describe("config check for a pi agent that goes to a worker", () => {
+  const REMOTE = "image: { reference: example.com/app:1 }";
   const FAR = Date.now() + 10 * 365 * 86_400_000;
   const codex = (extra: Record<string, unknown> = {}) => ({ type: "oauth", access: "a.b.c", refresh: "r-test", expires: FAR, accountId: "acct-1", ...extra });
   interface Options {
@@ -1830,8 +1902,8 @@ describe("config check for a pi agent placed on a worker", () => {
     const runner = `{ type: pi, configDir: ${configDir}${options.provider ? `, provider: ${options.provider}` : ""}${options.environment ? `, settings: { environment: ${JSON.stringify(options.environment)} }` : ""} }`;
     const agent = `{ harness: pi, ${options.model ? `model: ${options.model}, ` : ""}instructions: ${path.join(root, "config/kaveh.md")}, access: workspace-write, network: true }`;
     await writeFile(path.join(root, "config/kaveh.md"), "Do it.");
-    const text = (await readFile(file, "utf8")).replace("harnesses: !include builtin:harnesses.yaml", `harnesses: { pi: ${runner} }`).replace("agents: !include builtin:agents.yaml", `agents: { kaveh: ${agent} }`).replace("settings:\n", options.runtime ? "settings:\n  containerRuntime: { engine: podman }\n" : "settings:\n");
-    await writeFile(file, `${options.workers ?? WORKERS}${text}`);
+    const text = (await readFile(file, "utf8")).replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, "").replace("harnesses: !include builtin:harnesses.yaml", `harnesses: { pi: ${runner} }`).replace("agents: !include builtin:agents.yaml", `agents: { kaveh: ${agent} }`).replace("settings:\n", options.runtime ? "settings:\n  containerRuntime: { engine: podman }\n" : "settings:\n");
+    await writeFile(file, `${options.workers ?? ""}${text}`);
     const json = await cli("config", "check", "--json", "--home", root);
     const plain = await cli("config", "check", "--home", root);
     return { code: json.code, errors: (JSON.parse(json.out) as { sandboxSetupErrors: { repository: string; stage: string; step: string; reason: string }[] }).sandboxSetupErrors, jsonOutput: `${json.out}\n${json.err}`, plainCode: plain.code, plainOutput: `${plain.out}\n${plain.err}`, output: `${json.out}\n${json.err}\n${plain.out}\n${plain.err}` };
@@ -1869,14 +1941,8 @@ describe("config check for a pi agent placed on a worker", () => {
 
   test("AC-1.5 the ordinary worker prerequisites stay in force for a routable login", async () => {
     const login = { provider: "openai", auth: { openai: { type: "api_key", key: "sk-test-openai" } } };
-    const image = await reasonOf({ ...login, settings: "placement: remote" });
-    expect(image).toContain("the agent kaveh cannot run on a worker: it has no settings.image, and a worker runs everything in containers");
-    const none = await check({ ...login, workers: "" });
-    expect(none.errors.map(({ reason }) => reason)).toEqual([expect.stringContaining("no worker can connect")]);
-    for (const { code, errors } of [none]) {
-      expect(code).toBe(EXIT.config);
-      expect(errors[0]!.reason).not.toContain("login");
-    }
+    const image = await reasonOf({ ...login, settings: "" });
+    expect(image).toContain("the agent kaveh cannot run on a worker: it has no settings.image");
     expect(image).not.toContain("login");
   });
 
@@ -1924,12 +1990,11 @@ describe("config check for a pi agent placed on a worker", () => {
     }
   });
 
-  test("AC-2.3 only required placement is rejected", async () => {
+  test("AC-2.3 an unroutable login is rejected whatever the coordinator has: every run goes to a worker", async () => {
     const auth = { google: { type: "api_key", key: "g-test" } };
-    for (const settings of ["placement: local", "", "placement: prefer-remote"]) {
-      const { code, errors } = await check({ provider: "google", auth, settings: `${settings}${settings ? ", " : ""}image: { reference: example.com/app:1 }`, runtime: true });
-      expect({ code, errors }).toEqual({ code: EXIT.ok, errors: [] });
-    }
+    const { code, errors } = await check({ provider: "google", auth, settings: "image: { reference: example.com/app:1 }", runtime: true });
+    expect(code).toBe(EXIT.config);
+    expect(errors).toEqual([expect.objectContaining({ step: "implement", reason: expect.stringContaining("the provider google cannot be routed") })]);
   });
 
   test("AC-2.4 a provider that pi would choose is reported as not determined", async () => {
@@ -2228,6 +2293,23 @@ describe("config check rejects a string sandbox", () => {
   });
 });
 
+describe("conveyor doctor script setup without an image", () => {
+  test("AC-3.7: a step with no image fails with a detail naming settings.image and a fix that never mentions placement", async () => {
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript")])], { app: { folder: await temporary() } });
+    const file = path.join(root, "config/conveyor.yaml");
+    await writeFile(file, (await readFile(file, "utf8")).replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, ""));
+    const runtime = { execute: async (argv: string[]) => ({ code: 0, output: argv.join(" ") }), findTool: (command: string) => command === "gh" ? null : `/usr/bin/${command}` };
+    const checks = await doctorChecks(root, file, async () => false, undefined, undefined, runtime);
+    const failing = checks.filter((check) => check.name.startsWith("script setup") && check.status === "fail");
+    expect(failing).toHaveLength(1);
+    expect(failing[0]!.name).toContain("app/verify/verifyScript");
+    expect(failing[0]!.detail).toContain("settings.image");
+    expect(failing[0]!.fix).toContain("settings.image");
+    expect(failing[0]!.fix).toContain("sandbox: false");
+    expect(failing[0]!.fix).not.toContain("placement");
+  });
+});
+
 describeSetup("conveyor doctor sandboxed script setup", () => {
   const BAD = "no-such-interpreter-849";
   const runtime = {
@@ -2340,7 +2422,7 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
   });
 });
 
-describe("config check container image needs a runtime", () => {
+describe("config check needs an image, not a container runtime", () => {
   const IMAGE = "image: { reference: example.com/app:1 }";
   const RUNTIME = "containerRuntime: { engine: docker }";
   type Place = "root" | "repository" | "stage" | "step";
@@ -2354,37 +2436,33 @@ describe("config check container image needs a runtime", () => {
     const root = await nativeHome([stage], { app: { folder: await temporary(), extra: places.includes("repository") ? `settings: { ${IMAGE} }\n` : "" } });
     const entry = path.join(root, "config/conveyor.yaml");
     const lines = [places.includes("root") ? IMAGE : "", runtime ?? ""].filter(Boolean);
-    if (lines.length > 0) await writeFile(entry, (await readFile(entry, "utf8")).replace("settings:\n", `settings:\n${lines.map((line) => `  ${line}\n`).join("")}`));
+    // The root image `init` writes is replaced by the one this home is about, or by none.
+    const text = (await readFile(entry, "utf8")).replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, "");
+    await writeFile(entry, text.replace("settings:\n", `settings:\n${lines.map((line) => `  ${line}\n`).join("")}`));
     return root;
   }
   const both = async (root: string) => ({ text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) });
 
-  test("AC-8.1 AC-8.3: an image at any level without a root containerRuntime exits 3 naming both settings", async () => {
-    for (const places of [...PLACES.map((place) => [place]), PLACES]) {
-      const { text, json } = await both(await imageHome(places));
-      expect(text.code).toBe(EXIT.config);
-      expect(json.code).toBe(EXIT.config);
-      expect(text.err).toContain("settings.image");
-      expect(text.err).toContain("settings.containerRuntime");
-      expect(text.out).not.toContain("Configuration is valid");
-      expect(text.err).not.toContain("    at ");
-      expect(JSON.parse(json.out).valid).toBe(false);
+  test("AC-3.2: an image set at any one level satisfies the check without a containerRuntime, and images lists the step with it", async () => {
+    for (const place of PLACES) {
+      const { text, json } = await both(await imageHome([place]));
+      expect({ place, code: text.code }).toEqual({ place, code: EXIT.ok });
+      expect(json.code).toBe(EXIT.ok);
+      const report = JSON.parse(json.out);
+      expect(report).toMatchObject({ valid: true, sandboxSetupErrors: [] });
+      expect(report.images).toEqual([expect.objectContaining({ step: "verifyScript", image: "example.com/app:1" })]);
     }
   }, 120_000);
 
-  test("AC-8.2 AC-8.3: with the root containerRuntime an image at any level passes; with neither it passes too", async () => {
-    for (const places of [...PLACES.map((place) => [place]), PLACES]) {
-      const { text, json } = await both(await imageHome(places, RUNTIME));
-      expect(text.code).toBe(EXIT.ok);
-      expect(text.out).toContain("Configuration is valid");
-      expect(json.code).toBe(EXIT.ok);
-      expect(JSON.parse(json.out)).toMatchObject({ valid: true, sandboxSetupErrors: [] });
-    }
-    const podman = await both(await imageHome(["step"], "containerRuntime: { engine: podman, ociRuntime: runsc }"));
-    expect(podman.text.code).toBe(EXIT.ok);
-    const neither = await both(await imageHome([]));
-    expect(neither.text.code).toBe(EXIT.ok);
-    expect(JSON.parse(neither.json.out).valid).toBe(true);
+  test("AC-3.1: with no image at any level the check fails naming the step, the setting and the levels, never a runtime", async () => {
+    const { text, json } = await both(await imageHome([]));
+    expect(text.code).toBe(EXIT.config);
+    expect(json.code).toBe(EXIT.config);
+    expect(text.err).toContain("Error: repository app, stage verify, step verifyScript:");
+    expect(text.err).toContain("settings.image");
+    for (const level of ["root", "repository", "stage", "step"]) expect(text.err).toContain(level);
+    for (const word of ["placement", "Bubblewrap", "containerRuntime"]) expect(text.err).not.toContain(word);
+    expect(JSON.parse(json.out).sandboxSetupErrors).toEqual([expect.objectContaining({ repository: "app", stage: "verify", step: "verifyScript", reason: expect.stringContaining("settings.image") })]);
   }, 120_000);
 
   test("AC-7.1: an engine that is neither docker nor podman exits 3 without a valid report", async () => {
@@ -2416,7 +2494,9 @@ describe("doctor container runtime and images", () => {
     const root = await nativeHome([stage], { app: { folder: await temporary(), extra: `${images.repository ? `settings: { image: ${images.repository} }\n` : ""}${repositoryExtra}` } });
     const lines = [images.root ? `image: ${images.root}` : "", engine ? `containerRuntime: { engine: ${engine} }` : ""].filter(Boolean);
     const entry = path.join(root, "config/conveyor.yaml");
-    if (lines.length > 0) await writeFile(entry, (await readFile(entry, "utf8")).replace("settings:\n", `settings:\n${lines.map((line) => `  ${line}\n`).join("")}`));
+    // The root image `init` writes is replaced by the one this home is about, or by none.
+    const text = (await readFile(entry, "utf8")).replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, "");
+    await writeFile(entry, text.replace("settings:\n", `settings:\n${lines.map((line) => `  ${line}\n`).join("")}`));
     return root;
   }
 
@@ -2598,19 +2678,11 @@ exit 2
     }
   }, 120_000);
 
-  test("an image without a root containerRuntime fails naming the reference, the host platform and the missing setting", async () => {
+  test("images without a root containerRuntime add no container check and never ask an engine: the workers prepare them", async () => {
     const root = await home({ root: REFERENCE, step: `{ reference: ${REF}, platform: ${OTHER} }` });
     const { log } = await fakes({ engines: { docker: "usable" } });
-    const checks = await container(root, "container image");
-    expect(checks).toHaveLength(1);
-    expect(checks[0]).toMatchObject({ name: `container image ${REF}`, status: "fail" });
-    for (const text of [OTHER, HOST, REF, "settings.containerRuntime"]) expect(checks[0]!.detail).toContain(text);
-    expect(checks[0]!.fix).toContain("settings.containerRuntime");
+    expect(await container(root, "container")).toEqual([]);
     expect(await log()).toEqual([]);
-    const only = await home({ root: REFERENCE });
-    const second = await fakes({ engines: { docker: "usable" } });
-    expect((await container(only, "container image")).map((check) => [check.name, check.status])).toEqual([[`container image ${REF}`, "fail"]]);
-    expect(await second.log()).toEqual([]);
   }, 120_000);
 
   test("a configured engine missing from PATH fails the image check with the host platform and an install fix", async () => {

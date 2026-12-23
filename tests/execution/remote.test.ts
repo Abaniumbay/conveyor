@@ -33,29 +33,25 @@ const resultOf = (result: TaskResult) => {
   return output;
 };
 
-describe("the same step here and on a worker", () => {
-  for (const [name, body] of [
-    ["a success with output and changes", `cat > request.json; echo "note $CONVEYOR_STAGE_ID $GREETING" >&2; echo new > added.txt; rm kept.txt; test -w "$HOME" && test -w "$TMPDIR" && ${OK}`],
-    ["a reported failure", `cat > /dev/null; printf '{"outcome":"failure","summary":"bad","reason":"two tests failed"}'`],
-    ["a temporary failure", "cat > /dev/null; echo later >&2; exit 75"],
-    ["a crash", "cat > /dev/null; echo broken >&2; exit 3"],
-    ["output that is not a result", "cat > /dev/null; echo hello"],
+describe("a step on a worker", () => {
+  const passed = { passed: true, recovery: "replay-safe" as const, externalOperationId: null, summary: "ok", reason: null, artifactUrl: null, outputTail: `{"outcome":"success","summary":"ok"}` };
+  for (const [name, body, expected] of [
+    ["a success with output and changes", `cat > request.json; echo "note $CONVEYOR_STAGE_ID $GREETING" >&2; echo new > added.txt; rm kept.txt; test -w "$HOME" && test -w "$TMPDIR" && ${OK}`, passed],
+    ["a reported failure", `cat > /dev/null; printf '{"outcome":"failure","summary":"bad","reason":"two tests failed"}'`, { ...passed, passed: false, summary: "bad", reason: "two tests failed", outputTail: `{"outcome":"failure","summary":"bad","reason":"two tests failed"}` }],
+    ["a temporary failure", "cat > /dev/null; echo later >&2; exit 75", { kind: "TransientScriptError", message: "script.run apply: /scripts/job.sh exited 75 (temporary failure): later" }],
+    ["a crash", "cat > /dev/null; echo broken >&2; exit 3", { kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" }],
+    ["output that is not a result", "cat > /dev/null; echo hello", { kind: "InfrastructureError", message: 'script.run apply output is not JSON: JSON Parse error: Unexpected identifier "hello"' }],
   ] as const) {
-    test(`${name} ends the same`, async () => {
-      const ends = [];
-      for (const placement of ["local", "remote"] as const) {
-        const w = await world({ root: { environment: { GREETING: "hi" } } });
-        const before = w.worker.client.leases().length;
-        const end = await w.run(body, { placement }).then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message.replaceAll(w.base, "") }));
-        const request = await readFile(path.join(w.workspace, "request.json"), "utf8").catch(() => "{}");
-        ends.push({ end, request: JSON.parse(request.replaceAll(w.base, "")), status: git(w.workspace, "status", "--porcelain") });
-        const leases = w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseGranted").length;
-        expect({ before, leases }).toEqual({ before: 0, leases: placement === "remote" ? 1 : 0 });
-        expect(await w.leftovers()).toEqual(NOTHING);
-        for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-        process.env.PATH = originalPath;
-      }
-      expect(ends[1]!).toEqual(ends[0]!);
+    test(`AC-5.1 ${name} ends on the worker and starts nothing on the coordinator`, async () => {
+      const w = await world({ root: { environment: { GREETING: "hi" } } });
+      const end = await w.run(body).then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message.replaceAll(w.base, "") }));
+      expect(end).toEqual(expected as typeof end);
+      const leases = w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseGranted").length;
+      expect(leases).toBe(1);
+      expect(w.onWorkers()).toHaveLength(1);
+      expect(w.startedHere).toEqual([]);
+      expect(git(w.workspace, "status", "--porcelain")).toBe(body.includes("request.json") ? "D kept.txt\n?? added.txt\n?? request.json" : "");
+      expect(await w.leftovers()).toEqual(NOTHING);
     });
   }
 
@@ -105,9 +101,26 @@ describe("the same step here and on a worker", () => {
     expect(variableArguments(argv!)).toEqual([]);
   });
 
-  test("a step that is not placed on a worker never reaches one", async () => {
-    const w = await world({ noWorker: true });
-    expect(resultOf(await w.run(`cat > /dev/null; ${OK}`, { placement: "local" })).passed).toBe(true);
+  test("AC-7.1 a step with sandbox: false and no image runs on the coordinator's host, with and without a worker", async () => {
+    for (const noWorker of [false, true]) {
+      const w = await world({ noWorker, root: { image: undefined } });
+      expect(resultOf(await w.run(`cat > /dev/null; echo $$ > ${w.seen}/pid; ${OK}`, { step: { sandbox: false } })).passed).toBe(true);
+      expect(Number(await readFile(`${w.seen}/pid`, "utf8"))).toBeGreaterThan(0);
+      expect(w.onWorkers()).toEqual([]);
+      expect(w.store.workers().activeLeases()).toEqual([]);
+      expect(await w.runs()).toEqual([]);
+      expect(w.executions()).toMatchObject([{ kind: "script", machine: { kind: "coordinator" }, outcome: "done" }]);
+    }
+  });
+
+  test("AC-3.6 a sandboxed step without an image fails before anything starts anywhere", async () => {
+    const w = await world({ root: { image: undefined } });
+    const error = await failure(w.run(OK));
+    expect(error.message).toContain("settings.image");
+    expect(w.startedHere).toEqual([]);
+    expect(w.onWorkers()).toEqual([]);
+    expect(await w.runs()).toEqual([]);
+    expect(w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseGranted")).toEqual([]);
   });
 });
 
@@ -237,26 +250,30 @@ describe("stopping", () => {
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
-  test("a step that prefers a worker runs here when its working folder holds a protected file", async () => {
+  test("AC-5.4 a step whose working folder holds a protected file fails and never runs here", async () => {
     const w = await world();
     const protectedFile = path.join(w.workspace, "service.log");
     await writeFile(protectedFile, "state");
     w.config.settings.logs = protectedFile;
     expect((await failure(w.run(OK))).message).toContain("its working folder holds protected files");
-    expect(resultOf(await w.run(OK, { placement: "prefer-remote" })).passed).toBe(true);
+    expect((await failure(w.run(OK))).message).toContain("cannot run on a worker");
+    expect(w.startedHere).toEqual([]);
     expect(w.onWorkers()).toEqual([]);
+    const bare = await world({ noWorkspace: true });
+    expect((await failure(bare.run(OK))).message).toContain("cannot run on a worker");
+    expect(bare.startedHere).toEqual([]);
   });
 
-  test("a step that prefers a worker never starts here while an earlier attempt may still run there", async () => {
+  test("a step never starts here while an earlier attempt may still run on a worker", async () => {
     const w = await world();
     const stop = new AbortController();
-    const step = failure(w.run(waiting(w), { placement: "prefer-remote", signal: stop.signal }));
+    const step = failure(w.run(waiting(w), { signal: stop.signal }));
     await started(w);
     w.cut();
     await until(() => w.presence(w.identity.workerId) === "lost");
     stop.abort();
     await step;
-    expect(await w.run(OK, { placement: "prefer-remote", resumed: true })).toMatchObject({ status: "pending", message: "Waiting for a worker: an earlier attempt has not ended yet on worker pi" });
+    expect(await w.run(OK, { resumed: true })).toMatchObject({ status: "pending", message: "Waiting for a worker: an earlier attempt has not ended yet on worker pi" });
     expect(await starts(w)).toBe(1);
   });
 
@@ -369,7 +386,7 @@ describe("the pod of a script step on a worker", () => {
     }
   });
 
-  test("a step placed here gets no pod", async () => {
+  test("a step with sandbox: false gets no pod", async () => {
     for (const options of [
       {},
       { agentEgress: { httpsHosts: ["registry.example.com"] } },
@@ -377,17 +394,14 @@ describe("the pod of a script step on a worker", () => {
       const w = await world(options);
       const before = (await w.podman.calls()).length;
       expect(
-        resultOf(await w.run(`cat > /dev/null; ${OK}`, { placement: "local" }))
+        resultOf(await w.run(`cat > /dev/null; ${OK}`, { step: { sandbox: false } }))
           .passed,
       ).toBe(true);
       const calls = (await w.podman.calls()).slice(before);
       expect(
         calls.filter((call) => call[0] === "pod" || call.includes("--pod")),
       ).toEqual([]);
-      const [run] = await w.runs();
-      expect(flag(run!, "--network")).toMatch(
-        options.agentEgress ? /^container:conveyor-net-/ : /^none$/,
-      );
+      expect(await w.runs()).toEqual([]);
     }
   });
 
@@ -586,7 +600,6 @@ describe("refusing", () => {
     for (const [options, settings, step, reason] of [
       [{}, { writableRoots: [host] }, {}, "settings.writableRoots names paths of this host"],
       [{}, { toolchainPaths: ["/opt/tool"] }, {}, "settings.toolchainPaths names paths of this host (/opt/tool)"],
-      [{}, {}, { sandbox: false }, "sandbox: false runs it directly on this host"],
       [{ noWorkspace: true }, {}, {}, "the item has no worktree"],
     ] as const) {
       const w = await world(options as RemoteWorldOptions);
@@ -595,38 +608,21 @@ describe("refusing", () => {
       expect(error.message).toContain("cannot run on a worker");
       expect(error.message).toContain(reason);
       expect(await w.runs()).toEqual([]);
+      expect(w.startedHere).toEqual([]);
     }
   });
 
-  test("without a worker the step waits without a deadline, names what is missing and looks again when a worker comes", async () => {
+  test("AC-5.3 without a worker the step waits, although the coordinator has a container runtime, without a deadline, names what is missing and looks again when a worker comes", async () => {
     const w = await world({ noWorker: true });
     expect(await w.run(OK)).toEqual({ status: "pending", message: "Waiting for a worker: no worker is connected", unlimited: true, after: 60_000, waitFor: { topics: ["workers"], kind: "default" } });
     expect(await w.runs()).toEqual([]);
-  });
-
-  test("a step that prefers a worker runs there when one is free and here when none is", async () => {
-    const w = await world({ connection: { machines: { pi: { publicRepositories: false } } } });
-    expect(resultOf(await w.run(OK, { placement: "prefer-remote" })).passed).toBe(true);
-    expect(w.onWorkers()).toHaveLength(1);
-    expect(resultOf(await w.run(OK, { placement: { where: "prefer-remote" } })).passed).toBe(true);
-    expect(w.onWorkers()).toHaveLength(2);
-    expect(await w.leftovers()).toEqual(NOTHING);
-  });
-
-  test("a step that prefers a worker but uses a path of this host runs here", async () => {
-    const w = await world();
-    const tools = path.join(w.base, "tools");
-    await mkdir(tools);
-    expect(resultOf(await w.run(OK, { placement: "prefer-remote", settings: { toolchainPaths: [tools] } })).passed).toBe(true);
-    expect(w.onWorkers()).toEqual([]);
+    expect(w.startedHere).toEqual([]);
   });
 
   test("AC-5.4 a private repository's run goes to a connected worker the configuration does not name", async () => {
     const w = await world({ connection: { machines: {} } });
-    for (const placement of ["remote", "prefer-remote"] as const) {
-      expect(resultOf(await w.run(OK, { placement })).passed).toBe(true);
-    }
-    expect(w.onWorkers()).toHaveLength(2);
+    expect(resultOf(await w.run(OK)).passed).toBe(true);
+    expect(w.onWorkers()).toHaveLength(1);
     expect(await w.cached()).toHaveLength(1);
   });
 
@@ -653,12 +649,12 @@ describe("refusing", () => {
     expect(allowed.onWorkers()).toHaveLength(1);
   });
 
-  test("the step's container gets the memory and CPUs it asks for, here and on a worker, and a worker that has less is not chosen", async () => {
+  test("the step's container gets the memory and CPUs it asks for on a worker, and a worker that has less is not chosen", async () => {
     const w = await world();
     const settings = { resources: { memory: "2GiB", cpus: 1.5 } };
-    for (const placement of ["remote", "local"] as const) expect(resultOf(await w.run(OK, { placement, settings })).passed).toBe(true);
+    expect(resultOf(await w.run(OK, { settings })).passed).toBe(true);
     const limits = (await w.runs()).map((call) => ["--memory", "--memory-swap", "--cpus"].map((flag) => call[call.indexOf(flag) + 1]));
-    expect(limits).toEqual([["2147483648b", "2147483648b", "1.5"], ["2147483648b", "2147483648b", "1.5"]]);
+    expect(limits).toEqual([["2147483648b", "2147483648b", "1.5"]]);
     expect(await w.run(OK, { settings: { resources: { memory: "9GiB" } } })).toMatchObject({ message: "Waiting for a worker: no worker gives a job 9216 MiB of memory" });
   });
 
@@ -723,6 +719,8 @@ describe("what the running steps hold of a worker", () => {
     const asked = { key: "key-2", settings: { resources: { memory: "4GiB" } } };
     expect(await w.run(OK, asked)).toEqual({ status: "pending", message: expect.stringContaining("Waiting for a worker: no worker gives a job 4096 MiB of memory"), unlimited: true, after: 60_000, waitFor: { topics: ["workers"], kind: "default" } });
     expect(await w.runs()).toHaveLength(1);
+    expect(w.startedHere).toEqual([]);
+    expect(w.executions()).toHaveLength(1);
     await writeFile(`${w.seen}/go`, "");
     expect(resultOf(await step).passed).toBe(true);
     await until(() => w.store.workers().activeLeases().length === 0);
@@ -809,15 +807,13 @@ describe("where a step ran, as it is recorded", () => {
     expect(w.executions().every(({ finishedAt }) => finishedAt !== null)).toBe(true);
   });
 
-  test("a step placed here, and one that prefers a worker when none is connected, are on the coordinator", async () => {
-    const local = await world();
-    expect(resultOf(await local.run(OK, { placement: "local" })).passed).toBe(true);
-    expect(local.executions()).toMatchObject([{ kind: "script", stageId: "implementation", stepId: "check", machine: { kind: "coordinator" }, outcome: "done" }]);
-    expect(local.executions()[0]).not.toHaveProperty("machine.workerId");
-
-    const none = await world({ noWorker: true });
-    expect(resultOf(await none.run(OK, { placement: "prefer-remote" })).passed).toBe(true);
-    expect(none.executions()).toMatchObject([{ kind: "script", machine: { kind: "coordinator" }, outcome: "done" }]);
+  test("a step with sandbox: false is on the coordinator, with a worker connected and without one", async () => {
+    for (const noWorker of [false, true]) {
+      const w = await world({ noWorker });
+      expect(resultOf(await w.run(OK, { step: { sandbox: false } })).passed).toBe(true);
+      expect(w.executions()).toMatchObject([{ kind: "script", stageId: "implementation", stepId: "check", machine: { kind: "coordinator" }, outcome: "done" }]);
+      expect(w.executions()[0]).not.toHaveProperty("machine.workerId");
+    }
   });
 
   test("a step that waits for a worker leaves no record", async () => {

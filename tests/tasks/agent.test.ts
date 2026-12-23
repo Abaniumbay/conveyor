@@ -74,7 +74,7 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
     settings: {
       database: path.join(root, "state", "db.sqlite"), logs: path.join(root, "state", "logs"),
       workspaces: path.join(root, "state", "workspaces"), artifacts: path.join(root, "artifacts"),
-      interruptGraceMs: 100, agentRunTokenWarning: 15_000_000,
+      interruptGraceMs: 100, agentRunTokenWarning: 15_000_000, image: { reference: "example.com/app:1" },
     },
     repositories: {
       repo: { folder: path.join(root, "repo-folder"), pipeline: "repo" },

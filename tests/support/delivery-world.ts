@@ -210,6 +210,8 @@ async function writeConfiguration(root: string, directory: string, repository: u
         database: path.join(root, "data/conveyor.sqlite"), logs: path.join(root, "data/logs"),
         workspaces: path.join(root, "data/worktrees"), artifacts: path.join(root, "data/artifacts"),
         ...(options.interruptGrace === undefined ? {} : { interruptGrace: options.interruptGrace }),
+        // Every agent run goes to a worker and needs an image; the harness here is a fake that never starts one.
+        image: { reference: "example.com/app:1" },
         ...options.settings,
       },
       ...(options.managedWebhook ? { web: { publicUrl: "https://conveyor.example.com" } } : {}),

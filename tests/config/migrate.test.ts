@@ -37,7 +37,7 @@ async function fixture() {
     return filename;
   };
   const core = {
-    settings: { database: path.join(root, "state.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "ws"), artifacts: path.join(root, "art") },
+    settings: { database: path.join(root, "state.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "ws"), artifacts: path.join(root, "art"), image: { reference: "example.com/work:1" } },
     labels: { stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
     sources: { github: { type: "github" } },
   };
@@ -47,7 +47,7 @@ async function fixture() {
   const entrypoint = (directory: string) => path.join(directory, "conveyor.yaml");
   async function configJson<T>(command: "check" | "show", input: string): Promise<T> {
     const result = await cli("config", command, "--json", "--config", input);
-    expect(result.code, result.err).toBe(EXIT.ok);
+    expect(result.code, result.err + result.out).toBe(EXIT.ok);
     return JSON.parse(result.out) as T;
   }
   return {
@@ -619,7 +619,7 @@ test("the host preservation option cannot use the beside-source writer", async (
 
 const WORKERS_URL = "wss://workers.example.com/worker";
 
-test("AC-4.1 removes machine labels, machine repositories and placement labels, names each path, and the result loads", async () => {
+test("AC-4.1 removes machine labels, machine repositories and placement, names each path, and the result loads", async () => {
   const f = await fixture();
   const { pipelines, repositories } = await pipelineFixture(f);
   const labelled = { ...pipelines.main.stages[0]!, settings: { placement: { where: "prefer-remote", labels: ["big"] } } };
@@ -633,24 +633,40 @@ test("AC-4.1 removes machine labels, machine repositories and placement labels, 
   const result = await f.migrate();
   expect(result.code, result.err).toBe(EXIT.ok);
   const output = `${result.out}\n${result.err}`;
-  for (const removed of ["workers.machines.pi.labels", "workers.machines.pi.repositories", "settings.placement.labels", "repositories.app.settings.placement.labels", "pipelines.main.stages.0.settings.placement.labels"]) {
-    expect(output).toContain(removed);
+  for (const removed of ["workers.machines.pi.labels", "workers.machines.pi.repositories", "settings.placement", "repositories.app.settings.placement", "pipelines.main.stages.0.settings.placement"]) {
+    expect(output).toContain(`Removed ${removed}`);
   }
+  expect(output.match(/Removed [^\n]*placement: every run now goes to a worker/g)).toHaveLength(3);
   const written = await readFile(f.entrypoint(f.target), "utf8");
+  expect(written).not.toContain("placement");
   expect(written).not.toContain("labels: [");
   expect(written).not.toMatch(/^\s+(- )?(fast|big)\s*$/m);
   expect(written).not.toContain("repositories:\n        - app");
   const shown = await f.show();
   expect(shown.workers?.machines).toEqual({ pi: { publicRepositories: false, slots: 2 } });
-  expect(shown.settings.placement).toEqual({ where: "prefer-remote" });
+  expect(JSON.stringify(shown)).not.toContain("placement");
   expect((await f.check()).valid).toBe(true);
 });
 
-test("AC-4.2 a configuration without removed keys migrates without a removed path", async () => {
+test("AC-2.1 removes the placement of a script step's own settings and names its path", async () => {
+  const f = await fixture();
+  const { pipelines, repositories } = await pipelineFixture(f);
+  const stepped = pipelines.main.stages.map((one) => ({ ...one, actions: one.actions.map((action) => ({ ...action, with: { ...action.with, settings: { placement: "remote" } } })) }));
+  await writeConfig(f, { pipelines: { ...pipelines, main: { stages: stepped } } }, repositories);
+  const source = await f.cli("config", "check", "--config", f.file);
+  expect(source.code).not.toBe(EXIT.ok);
+  const result = await f.migrate();
+  expect(result.code, result.err).toBe(EXIT.ok);
+  expect(`${result.out}\n${result.err}`).toMatch(/Removed pipelines\.main\.stages\.\d+\.actions\.\d+\.with\.settings\.placement: every run now goes to a worker/);
+  expect(await readFile(f.entrypoint(f.target), "utf8")).not.toContain("placement");
+  expect((await f.check()).valid).toBe(true);
+});
+
+test("AC-4.2 a configuration without placement migrates without a removed path and keeps an unrelated placement key", async () => {
   const f = await fixture();
   const { pipelines, repositories } = await pipelineFixture(f);
   await writeConfig(f, {
-    pipelines, settings: { ...f.core.settings, placement: "prefer-remote" },
+    pipelines, settings: { ...f.core.settings, environment: { placement: "keep" } },
     workers: { url: WORKERS_URL, machines: { pi: { publicRepositories: true, slots: 1 } } },
   }, repositories);
   const result = await f.migrate();
@@ -658,10 +674,10 @@ test("AC-4.2 a configuration without removed keys migrates without a removed pat
   expect(`${result.out}\n${result.err}`).not.toContain("Removed");
   const shown = await f.show();
   expect(shown.workers?.machines).toEqual({ pi: { publicRepositories: true, slots: 1 } });
-  expect(shown.settings.placement).toBe("prefer-remote");
+  expect(shown.settings.environment).toEqual({ placement: "keep" });
 });
 
-test("AC-4.3 removes placement labels from a file the configuration includes and names its path", async () => {
+test("AC-4.3 removes placement from a file the configuration includes and names its path", async () => {
   const f = await fixture();
   const { pipelines } = await pipelineFixture(f);
   await mkdir(path.join(f.src, "repositories"), { recursive: true });
@@ -669,10 +685,10 @@ test("AC-4.3 removes placement labels from a file the configuration includes and
   await writeFile(f.file, `${stringify({ ...f.core, pipelines })}repositories: !include_dir_named repositories/\n`);
   const result = await f.migrate();
   expect(result.code, result.err).toBe(EXIT.ok);
-  expect(`${result.out}\n${result.err}`).toContain("repositories.app.settings.placement.labels");
+  expect(`${result.out}\n${result.err}`).toContain("Removed repositories.app.settings.placement: every run now goes to a worker");
   const file = await readFile(path.join(f.target, "repositories/app.yaml"), "utf8");
+  expect(file).not.toContain("placement");
   expect(file).not.toContain("labels");
-  expect(file).toContain("prefer-remote");
   expect((await f.check()).valid).toBe(true);
 });
 

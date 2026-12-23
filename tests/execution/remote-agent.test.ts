@@ -54,21 +54,20 @@ async function contents(directory: string): Promise<Record<string, string>> {
 }
 
 interface Options extends RemoteWorldOptions {
-  placement?: unknown;
   mcpServers?: Record<string, unknown>;
   /** The harness's own timeout. */
   timeoutMs?: number;
 }
 
 /** The item's `agent.run` with the real runners, whose executables run a shell script each test gives. */
-async function world({ placement = "remote", mcpServers, timeoutMs, ...options }: Options = {}) {
+async function world({ mcpServers, timeoutMs, ...options }: Options = {}) {
   const w = await remoteWorld(cleanups, {
     harnesses: { "claude-code": "2.1.0", codex: "0.50.0" },
     ...options,
     agents: {
       kaveh: {}, reviewer: { extra: { workspaceAccess: "read-only" } }, codex: { harness: "codex" },
     },
-    root: { placement, ...(mcpServers ? { mcpServers } : {}), ...options.root },
+    root: { ...(mcpServers ? { mcpServers } : {}), ...options.root },
   });
   const dir = (name: string) => path.join(w.base, name);
   const [bin, claudeConfig, codexHome] = ["harness-bin", "claude-config", "codex-home"].map(dir) as [string, string, string];
@@ -542,13 +541,21 @@ describe("a worker that is away, lost or missing", () => {
     expect(machines()).toMatchObject([{ kind: "worker", name: "pi", steps: 1, avgWaitMs: 300_000 }]);
   });
 
-  test("an agent that prefers a worker runs here when none fits", async () => {
-    const w = await world({ placement: "prefer-remote", noWorker: true });
+  test("AC-6.3: with no worker connected an agent step waits, twice, and runs on the worker that joins; nothing starts here", async () => {
+    const start = Date.now();
+    const w = await world({ noWorker: true });
+    for (const minutes of [0, 1]) {
+      setSystemTime(new Date(start + minutes * 60_000));
+      expect(await w.run(`cat > /dev/null; ${claudeResult()}`)).toMatchObject({ status: "pending", message: expect.stringContaining("Waiting for a worker") });
+    }
+    setSystemTime();
+    expect(w.executions()).toEqual([]);
+    expect(w.startedHere).toEqual([]);
+    await w.startWorker(await joinCoordinator(w.url, w.enroll()));
     expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
-    expect(w.onWorkers()).toEqual([]);
-    // It ran on the coordinator, with no lease and no worker named.
-    expect(w.executions()).toMatchObject([{ kind: "agent", machine: { kind: "coordinator" }, outcome: "done" }]);
-    expect(w.store.workers().activeLeases()).toEqual([]);
+    expect(w.executions()).toHaveLength(1);
+    expect(w.onWorkers()).toHaveLength(1);
+    expect(w.startedHere).toEqual([]);
   });
 });
 
@@ -766,12 +773,11 @@ describe("a session that goes on elsewhere", () => {
   ].join("\n");
 
   for (const agent of ["kaveh", "codex"] as const) {
-    for (const place of ["another worker", "this host"] as const) {
+    for (const place of ["another worker"] as const) {
       test(`${agent === "kaveh" ? "Claude Code" : "Codex"}: a question asked on one worker is answered on ${place}, with the session and the uncommitted files`, async () => {
         const w = await world({ connection: { machines: { pi: MACHINE, other: MACHINE } } });
         await asked(w, agent);
         await w.replaceWorker();
-        if (place === "this host") w.config.settings.placement = "local";
         expect(await w.run(goesOn(w, agent), { agents: [agent], resumed: true })).toMatchObject({ status: "pass" });
         expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
         expect(await w.note("arguments")).toContain(agent === "kaveh" ? "--resume s1" : "resume");

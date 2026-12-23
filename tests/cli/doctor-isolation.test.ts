@@ -349,7 +349,7 @@ describe("doctor reports run access paths missing on the host", () => {
       return await doctorChecks(home, (config as unknown as { location: string }).location, async () => true, undefined, undefined, runtime);
     } finally { await rm(home, { recursive: true, force: true }); }
   };
-  const mentioning = (checks: Awaited<ReturnType<typeof checksOf>>, text: string) => checks.filter((c) => `${c.name} ${c.detail}`.includes(text));
+  const mentioning = (checks: Awaited<ReturnType<typeof checksOf>>, text: string) => checks.filter((c) => !c.name.startsWith("script setup") && `${c.name} ${c.detail}`.includes(text));
   const fresh = async () => realpath(await mkdtemp(path.join(tmpdir(), "conveyor-doctor-paths-")));
 
   test("AC-1.1: a missing toolchain path names the path and the repository", async () => {
