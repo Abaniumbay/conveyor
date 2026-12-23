@@ -6,6 +6,7 @@ import { RepositoryPausedError } from "../../src/core/repository-pause";
 import type { EventType, StoredEvent } from "../../src/events/catalogue";
 import type { SourceIssue } from "../../src/source/types";
 import { itemWorld, type ItemWorld } from "../support/item-world";
+import { finishedIdsRead, plansOf, recordStatements, rowsRead, seedFinishedHistory, unindexedScans } from "../support/finished-history";
 
 let opened: ItemWorld | null = null;
 afterEach(async () => { await opened?.close(); opened = null; });
@@ -17,9 +18,9 @@ async function setup(options: { webhook?: boolean } = {}) {
     purged: [] as string[], scheduled: 0, refreshed: [] as string[][], relationships: [] as Array<number[] | null>,
     forgotten: [] as number[][], interrupts: 0, resumedPurges: 0, labels: 0, registered: 0, created: [] as string[],
     recovered: [] as string[], scratch: 0, answers: 0, ciEvents: [] as string[], listings: [] as Array<string | undefined>,
-    order: [] as string[], issueReads: [] as string[],
+    order: [] as string[], issueReads: [] as string[], provenance: [] as number[],
   };
-  const failures = { issue: null as number | null, listing: null as Error | null, labels: null as Error | null, relationships: null as Error | null, relationshipDelay: 0 };
+  const failures = { issue: null as number | null, listing: null as Error | null, labels: null as Error | null, relationships: null as Error | null, relationshipDelay: 0, gone: new Set<number>() };
   const source = {
     ...world.items.client,
     listIssues: async (_address: string, listing?: { since?: string }) => {
@@ -30,10 +31,11 @@ async function setup(options: { webhook?: boolean } = {}) {
     getIssue: async (address: string, number: number) => {
       calls.issueReads.push(`read ${number}`);
       if (failures.issue === number) throw new Error("HTTP 502: Bad Gateway");
+      if (failures.gone.has(number)) throw Object.assign(new Error("HTTP 404: Not Found"), { issueGone: true });
       return world.items.client.getIssue(address, number);
     },
     forgetIssue: (_address: string, number: number) => { calls.issueReads.push(`forget ${number}`); },
-    getIssueProvenance: async () => ({ enrollment: { login: "maintainer" }, title: { login: "maintainer" }, body: { login: "maintainer" } }),
+    getIssueProvenance: async (_address: string, number: number) => (calls.provenance.push(number), { enrollment: { login: "maintainer" }, title: { login: "maintainer" }, body: { login: "maintainer" } }),
     ensureLabels: async () => {
       calls.labels += 1;
       if (failures.labels) throw failures.labels;
@@ -553,5 +555,141 @@ describe("relationship notifications", () => {
     sync.reactToObservation({ ...observation("itemSource.relationsChanged", { repository: "owner/other", numbers: [1] }), repositoryId: "other" });
     await sync.webhooksSettled();
     expect(calls.ciEvents).toEqual([]);
+  });
+});
+
+describe("reconciling over a large finished backlog (#966)", () => {
+  const FINISHED = 2000;
+  const addLive = (world: ItemWorld, ...numbers: number[]) => {
+    for (const number of numbers) {
+      world.items.add(number, ["conveyor", "conveyor:implementation"]);
+      const id = world.seed(number, { stage: "implementation", state: "active" });
+      world.store.setQueueRank(id, world.store.nextQueueRank());
+      world.store.setStageState({ issueId: id, stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+    }
+  };
+  /** The finished item the listing returns again: unchanged, as the listing overlap does. */
+  const listFinished = (world: ItemWorld, number: number) => {
+    const issue = world.items.add(number, ["conveyor", "conveyor:done"], "closed");
+    issue.updatedAt = "2026-01-01T00:00:00Z";
+    return issue;
+  };
+  const read = async (store: ItemWorld["store"], run: () => Promise<unknown>) => {
+    const recorder = recordStatements(store);
+    try { await run(); } finally { recorder.stop(); }
+    return recorder.statements;
+  };
+
+  /** A world whose source lists one changed live item and one unchanged finished item. */
+  async function changedWorld(finishedCount: number) {
+    const context = await setup({ webhook: true });
+    addLive(context.world, 1, 2, 3);
+    const finished = seedFinishedHistory(context.world.store, { count: finishedCount });
+    context.world.items.issues.clear();
+    addLive(context.world, 1);
+    context.world.items.issues.get(1)!.labels = ["conveyor", "conveyor:review"];
+    context.world.items.issues.get(1)!.updatedAt = "2026-11-01T00:00:00Z";
+    listFinished(context.world, 1000);
+    return { ...context, finished };
+  }
+
+  test("AC-2.1 an incremental pass reads only the listed issues from the store", async () => {
+    const { world, sync, calls, events, finished } = await changedWorld(FINISHED);
+    const statements = await read(world.store, () => sync.reconcileAll());
+    expect(calls.listings).toHaveLength(1);
+    expect(calls.listings[0]).toBeDefined();
+    expect(world.store.getIssueByNumber("repo", 1)).toMatchObject({ projectedStage: "review" });
+    expect(world.store.getStageState("issue-1")).toMatchObject({ stageId: "review", status: "ready" });
+    expect(finishedIdsRead(statements, finished)).toEqual(["issue-1000"]);
+    expect(events("repository.reconciled").at(-1)).toEqual({ issueNumbers: [1] });
+  });
+
+  test("AC-2.2 the cost of an incremental pass is the same with 50 or 2000 finished items", async () => {
+    const costs: Array<{ rows: number; statements: number }> = [];
+    for (const count of [50, FINISHED]) {
+      const { world, sync } = await changedWorld(count);
+      const statements = await read(world.store, () => sync.reconcileAll());
+      costs.push({ rows: rowsRead(statements), statements: statements.length });
+      await world.close();
+      opened = null;
+    }
+    expect(costs[1]).toEqual(costs[0]!);
+  });
+
+  test("AC-8.2 every read of an incremental pass is index-backed", async () => {
+    const { world, sync } = await changedWorld(FINISHED);
+    const statements = await read(world.store, () => sync.reconcileAll());
+    const plans = plansOf(world.store, statements);
+    const touched = (text: string) => plans.some((plan) => plan.sql.includes(text));
+    for (const text of ["FROM issues WHERE repository_id = ? AND source_number", "MAX(source_updated_at)", "FROM questions", "FROM stage_states"]) expect(touched(text)).toBe(true);
+    expect(unindexedScans(plans)).toEqual([]);
+  });
+
+  test("AC-2.6 an explicit sync lists everything, verifies every enrolled item and confirms what the listing omits", async () => {
+    const { world, sync, calls, failures } = await setup({ webhook: true });
+    addLive(world, 1, 2, 3, 7, 8);
+    seedFinishedHistory(world.store, { count: 50 });
+    world.items.issues.delete(7);
+    world.items.issues.delete(8);
+    failures.gone.add(7);
+    failures.issue = 8;
+    const result = await sync.syncRepository("repo");
+    expect(calls.listings).toEqual([undefined]);
+    expect(calls.relationships).toEqual([null]);
+    expect(calls.purged).toEqual(["issue-7"]);
+    expect(new Set(calls.provenance)).toEqual(new Set([1, 2, 3]));
+    expect(result.issues).toBe(world.store.listIssues("repo").length);
+    expect(result.issues).toBeGreaterThanOrEqual(55);
+  });
+
+  test("AC-5.3 after a restart the listing starts from the newest stored change over every item, finished ones included", async () => {
+    const { world, sync, calls } = await setup({ webhook: true });
+    addLive(world, 1, 2);
+    seedFinishedHistory(world.store, { count: FINISHED });
+    world.store.sqlite().query("UPDATE issues SET source_updated_at = '2026-10-17T00:00:00Z' WHERE id IN ('issue-1', 'issue-2')").run();
+    world.store.sqlite().query("UPDATE issues SET source_updated_at = '2026-10-18T00:00:00Z' WHERE id = 'issue-1500'").run();
+    world.items.issues.clear();
+    const reopened = world.items.add(1500, ["conveyor", "conveyor:implementation"]);
+    reopened.updatedAt = "2026-10-19T00:00:00Z";
+    await sync.reconcileAll();
+    expect(calls.listings).toEqual([new Date(Date.parse("2026-10-18T00:00:00Z") - 2 * 60_000).toISOString()]);
+    expect(world.store.getIssueByNumber("repo", 1500)).toMatchObject({ sourceState: "open", projectedState: "active", projectedStage: "implementation" });
+  });
+
+  const reopening = (number: number, updatedAt: string) => {
+    const actors = { enrollment: { login: "maintainer" }, title: "unchanged", body: "unchanged" } as const;
+    return observation("itemSource.itemChanged", {
+      repository: "owner/my-app", number, action: "reopened", pullRequest: false, actors,
+      item: { id: `issue-${number}`, number, url: `https://example.com/owner/my-app/issues/${number}`, title: `Finished ${number}`, body: "", state: "open", stateReason: null, labels: ["conveyor", "conveyor:implementation"], updatedAt },
+    });
+  };
+
+  test("AC-5.4 a reopening delivered by a webhook applies to a finished item by a targeted lookup and schedules it", async () => {
+    const { world, sync, calls } = await setup({ webhook: true });
+    const finished = seedFinishedHistory(world.store, { count: FINISHED, firstNumber: 5 });
+    const scheduled = calls.scheduled;
+    const statements = await read(world.store, async () => {
+      sync.reactToObservation(reopening(5, "2026-11-01T00:00:00Z"));
+      await sync.webhooksSettled();
+    });
+    expect(world.store.getIssueByNumber("repo", 5)).toMatchObject({ sourceState: "open", projectedState: "active", projectedStage: "implementation" });
+    expect(world.store.getStageState("issue-5")).toMatchObject({ stageId: "implementation", status: "ready" });
+    expect(calls.scheduled).toBeGreaterThan(scheduled);
+    expect(calls.issueReads).toEqual([]);
+    expect(calls.listings).toEqual([]);
+    expect(finishedIdsRead(statements, finished)).toEqual(["issue-5"]);
+  });
+
+  test("AC-5.5 an older or same-second delivery for a finished item does not reopen it", async () => {
+    const { world, sync, calls } = await setup({ webhook: true });
+    seedFinishedHistory(world.store, { count: 20, firstNumber: 5 });
+    const scheduled = calls.scheduled;
+    for (const updatedAt of ["2026-01-01T00:00:00Z", "2025-12-31T23:59:00Z"]) {
+      sync.reactToObservation(reopening(5, updatedAt));
+      await sync.webhooksSettled();
+    }
+    expect(world.store.getIssueByNumber("repo", 5)).toMatchObject({ sourceState: "closed", projectedState: "done" });
+    expect(world.store.getStageState("issue-5")?.status).toBe("ready");
+    expect(calls.scheduled).toBe(scheduled);
   });
 });
