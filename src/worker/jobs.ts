@@ -2,12 +2,13 @@
 // through the same launch as on the coordinator's host. Whatever ends a job (the coordinator, the lease, the worker's own stop), its
 // container, network and folders are gone before its lease is released.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, readdir, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
 import type { ExecutionBackend, ExecutionProcess, PreparedExecution } from "../execution/types";
-import { CONTAINER_WORKSPACE, removeOwnedContainers, type ContainerMount } from "../isolation/container-launch";
+import { CONTAINER_WORKSPACE, jobPodKey, podName, removeOwnedContainers, type ContainerMount } from "../isolation/container-launch";
+import { composeDocument, environmentNames } from "../isolation/pod-services";
 import type { ContainerScriptJob } from "../isolation/script-launch";
 import { log } from "../log/logger";
 import type { WorkerClient } from "./client";
@@ -191,7 +192,9 @@ export class WorkerJobs {
     job.prepared = prepared;
     await this.#options.storage.use(spec.job, uses);
     // Stopped meanwhile: the stop waits for this stream and then closes what was prepared.
-    await say(stream, { engine: prepared.container?.engine ?? "podman" });
+    const pod = typeof script.pod === "string" ? script.pod : "";
+    const compose = spec.services.length > 0 ? { compose: { pod, document: composeDocument({ name: pod, container: { image: spec.image.reference, environment: [...environmentNames({ ...spec.environment, HOME: "", TMPDIR: "" }, spec.services)] }, services: spec.services }) } } : {};
+    await say(stream, { engine: prepared.container?.engine ?? "podman", ...compose });
   }
 
   async #prepareAgent(stream: MultiplexedStream, incoming: Incoming, claim: (id: string) => Job): Promise<void> {
@@ -209,8 +212,9 @@ export class WorkerJobs {
     await receivePrivateFiles(incoming, roots);
     const harness = Object.hasOwn(harnesses, spec.harness) ? harnesses[spec.harness] : undefined;
     await storage.use(spec.job, { image: spec.image.reference });
+    const pod = podName(jobPodKey(spec.job), randomBytes(4).toString("hex"));
     const prepared = await prepareAgentRun({
-      spec, backend, owner, signal: job.stopped.signal,
+      spec, backend, owner, pod, signal: job.stopped.signal,
       harness: harness && Bun.which(harness, { PATH: process.env.PATH ?? "" }) ? harness : undefined,
       own: launches && Object.hasOwn(launches, spec.harness) ? launches[spec.harness] : undefined,
       open: (signal) => leases.open(ROUTE_REQUEST, signal),
@@ -220,7 +224,8 @@ export class WorkerJobs {
     if ("missing" in prepared) return say(stream, prepared);
     job.agent = { roots, writable: spec.writable };
     job.prepared = prepared;
-    await say(stream, { engine: prepared.container?.engine ?? "podman" });
+    const compose = spec.services.length > 0 ? { compose: { pod, document: composeDocument({ name: pod, container: { image: spec.image.reference, environment: environmentNames(spec.environment, spec.services) }, services: spec.services }) } } : {};
+    await say(stream, { engine: prepared.container?.engine ?? "podman", ...compose });
   }
 
   async #returnFiles(stream: MultiplexedStream, incoming: Incoming, claim: (id: string) => Job): Promise<void> {
@@ -271,7 +276,7 @@ export class WorkerJobs {
     grants.push({ source: objects, target: objects, readOnly: true });
     const scratch = path.join(directory, "run");
     return {
-      confinement: "container", pod: true, key: spec.key, folder, script, interpreter: spec.interpreter, grants, hidden: [], user, signal,
+      confinement: "container", pod: podName(spec.key, randomBytes(4).toString("hex")), services: spec.services, key: spec.key, folder, script, interpreter: spec.interpreter, grants, hidden: [], user, signal,
       directories: { directory: scratch, network: path.join(directory, "net"), home: path.join(scratch, "home"), scratch: path.join(scratch, "scratch") },
       egress: spec.httpsHosts ? { httpsHosts: spec.httpsHosts } : undefined,
       runtime: { engine: "podman", owner }, image: spec.image, environment: spec.environment,
@@ -319,6 +324,8 @@ export class WorkerJobs {
         output.finish({ exit });
       } catch (error) {
         process.kill();
+        // The coordinator only learns that the job did not end; the reason (a pod that stays) is kept here.
+        log.warn("A job could not be closed", {}, error);
         output.finish({ error: error instanceof Error ? error.message : String(error) });
       }
     })();

@@ -1337,4 +1337,22 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE criterion_test_evidence ADD COLUMN base_satisfied_reason TEXT;
     `,
   },
+  {
+    version: 61,
+    sql: `
+      -- A lease the worker gave up on without knowing its job stopped: the job may still run there, so no other lease
+      -- for the same job is granted until the worker comes back without it (it then removed what it started).
+      ALTER TABLE worker_leases ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX worker_leases_unconfirmed ON worker_leases(job_id) WHERE unconfirmed = 1;
+    `,
+  },
+  {
+    version: 62,
+    sql: `
+      -- The item a delivery reports on (itemChanged, not a change request), so retention keeps what an open item needs.
+      -- Deliveries from before name none and expire by age alone.
+      ALTER TABLE source_events ADD COLUMN repository_id TEXT;
+      ALTER TABLE source_events ADD COLUMN item_number INTEGER;
+    `,
+  },
 ];

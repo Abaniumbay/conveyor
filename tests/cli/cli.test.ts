@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as fsPromises from "node:fs/promises";
 import { chmod, cp, mkdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -21,6 +22,7 @@ import { ConveyorStore, databaseSchemaVersion, LATEST_SCHEMA_VERSION } from "../
 import { ConsoleSink, log } from "../../src/log/logger";
 import { verifyPassword } from "../../src/web/auth";
 import { referenceConfigDirectory } from "../config/reference-fixture";
+import { DIRECTORY_SIZE_PROGRAMS, isUnder, observeDirectoryWalks } from "../support/directory-walks";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 const LEGACY = path.resolve(import.meta.dir, "../fixtures/legacy-pipeline");
@@ -2933,5 +2935,169 @@ describeSetup("config check step images", () => {
     expect(report.sandboxSetupErrors.map((error) => error.step)).toEqual(["quiet"]);
     expect(report.images.map((entry) => entry.step)).toEqual(["verifyScript"]);
     expect(report.imageWarnings).toHaveLength(1);
+  });
+});
+
+describe("conveyor status disk reporting without walking directories", () => {
+  const STATE_DIRECTORIES = ["state", "logs", "artifacts", "worktrees", "backups"];
+  const populate = async (home: string) => {
+    for (const name of STATE_DIRECTORIES) await mkdir(path.join(home, name, "a/b/c"), { recursive: true });
+    for (const name of STATE_DIRECTORIES) await writeFile(path.join(home, name, "a/b/c/file"), "content");
+  };
+  const observe = async (options?: Parameters<typeof observeDirectoryWalks>[0]) => {
+    const walks = await observeDirectoryWalks(options);
+    cleanups.push(() => walks.restore());
+    return walks;
+  };
+  const noWalks = async (walks: Awaited<ReturnType<typeof observeDirectoryWalks>>, home: string) => {
+    expect(await walks.duRuns()).toEqual([]);
+    expect(walks.spawned.filter((program) => DIRECTORY_SIZE_PROGRAMS.includes(path.basename(program)))).toEqual([]);
+    expect(walks.listed.filter((listed) => isUnder(listed, STATE_DIRECTORIES.map((name) => path.join(home, name))))).toEqual([]);
+  };
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+
+  test("AC-2.1 AC-4.4: a stopped coordinator exits unavailable, walks nothing and reports every size unavailable", async () => {
+    const home = await initialisedHome();
+    await populate(home);
+    const walks = await observe();
+    const human = await cli("status", "--home", home);
+    const json = await cli("status", "--home", home, "--json");
+    expect(human.code).toBe(EXIT.unavailable);
+    expect(json.code).toBe(EXIT.unavailable);
+    expect(human.out).toContain("Service: not running");
+    expect(human.out).toContain("Disk: state unavailable, logs unavailable, artifacts unavailable, worktrees unavailable, backups unavailable");
+    expect(human.out).not.toMatch(/\b0 B\b/);
+    const parsed = JSON.parse(json.out) as { running: boolean; service: unknown; disk: unknown };
+    expect(parsed.running).toBe(false);
+    expect(parsed.service).toBeNull();
+    expect(parsed.disk).toEqual({});
+    await noWalks(walks, home);
+  });
+
+  test("AC-2.2: a stale control socket exits unavailable with its reason and walks nothing", async () => {
+    const home = await initialisedHome();
+    await populate(home);
+    const socket = path.join(home, "run/control.sock");
+    await mkdir(path.dirname(socket), { recursive: true });
+    // A process that binds the socket and is killed leaves the file behind with nothing listening.
+    const holder = Bun.spawn([process.execPath, "-e", `require("node:net").createServer().listen(process.argv[1], () => console.log("bound"))`, socket], { stdout: "pipe" });
+    await holder.stdout.getReader().read();
+    holder.kill("SIGKILL");
+    await holder.exited;
+    expect((await stat(socket)).isSocket()).toBe(true);
+    const walks = await observe();
+    const human = await cli("status", "--home", home);
+    const json = await cli("status", "--home", home, "--json");
+    expect(human.code).toBe(EXIT.unavailable);
+    expect(human.out).toMatch(/Service: not reachable: \S+/);
+    expect((JSON.parse(json.out) as { running: boolean }).running).toBe(false);
+    await noWalks(walks, home);
+  });
+
+  test("AC-2.3: a stopped coordinator does not wait on slow measurement", async () => {
+    const home = await initialisedHome();
+    const walks = await observe({ duScript: "sleep 10; echo '0 x'" });
+    const started = Date.now();
+    const result = await cli("status", "--home", home, "--json");
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(result.code).toBe(EXIT.unavailable);
+    expect(Array.isArray((JSON.parse(result.out) as { filesystems: unknown }).filesystems)).toBe(true);
+    expect(await walks.duRuns()).toEqual([]);
+  });
+
+  const stoppedStatus = async (home: string) => JSON.parse((await cli("status", "--home", home, "--json")).out) as {
+    filesystems: unknown[]; warnings: unknown[];
+  };
+  const statfsSpy = (bavail: { artifacts: number; temporary: number | Error }, home: string) => {
+    const spy = spyOn(fsPromises, "statfs").mockImplementation((async (location: string) => {
+      const value = location === path.join(home, "artifacts") ? bavail.artifacts : bavail.temporary;
+      if (value instanceof Error) throw value;
+      return { blocks: 100, bsize: 1, bavail: value } as never;
+    }) as never);
+    cleanups.push(async () => spy.mockRestore());
+  };
+
+  test("AC-6.1: a stopped coordinator still reports the artifacts filesystem warning from the counters", async () => {
+    const home = await initialisedHome();
+    const walks = await observe();
+    statfsSpy({ artifacts: 14, temporary: 15 }, home);
+    const json = await cli("status", "--home", home, "--json");
+    const human = await cli("status", "--home", home);
+    const parsed = JSON.parse(json.out) as { filesystems: unknown[]; warnings: unknown[] };
+    const artifacts = { name: "artifacts", location: path.join(home, "artifacts"), status: "warn", usedBytes: 86, totalBytes: 100, usedPercent: 86 };
+    expect(json.code).toBe(EXIT.unavailable);
+    expect(parsed.filesystems).toEqual([artifacts, { name: "temporary", location: tmpdir(), status: "ok", usedBytes: 85, totalBytes: 100, usedPercent: 85 }]);
+    expect(parsed.warnings).toEqual([artifacts]);
+    expect(human.out).toContain("Filesystem artifacts: WARNING ");
+    expect(await walks.duRuns()).toEqual([]);
+  });
+
+  test("AC-6.2: 85% used is ok, 86% warns and an unavailable measurement keeps its diagnostic", async () => {
+    const home = await initialisedHome();
+    statfsSpy({ artifacts: 15, temporary: 15 }, home);
+    const ok = await stoppedStatus(home);
+    expect((ok.filesystems as Array<{ status: string }>).map((filesystem) => filesystem.status)).toEqual(["ok", "ok"]);
+    expect(ok.warnings).toEqual([]);
+    cleanups.pop()!();
+    statfsSpy({ artifacts: 14, temporary: 14 }, home);
+    const warn = await stoppedStatus(home);
+    expect((warn.filesystems as Array<{ status: string }>).map((filesystem) => filesystem.status)).toEqual(["warn", "warn"]);
+    expect(warn.warnings).toHaveLength(2);
+    cleanups.pop()!();
+    statfsSpy({ artifacts: 14, temporary: new Error("temporary filesystem unavailable") }, home);
+    const mixed = await stoppedStatus(home);
+    expect(mixed.filesystems[1]).toMatchObject({ name: "temporary", status: "unavailable", diagnostic: "temporary filesystem unavailable" });
+    expect(mixed.warnings).toHaveLength(1);
+    expect(mixed.warnings[0]).toMatchObject({ name: "artifacts", status: "warn" });
+  });
+
+  const oldCoordinator = async (home: string, extra: Record<string, unknown> = {}) => serveControlSocket(path.join(home, "run/control.sock"), async () => Response.json({
+    version: { version: "1.0.0", commit: "development" }, pid: process.pid, home,
+    config: path.join(home, "config/conveyor.yaml"), logs: path.join(home, "logs"), database: path.join(home, "state/conveyor.sqlite"),
+    artifacts: path.join(home, "artifacts"), temporary: path.join(home, "tmp"),
+    dashboardUrl: "https://conveyor.example.com/", startedAt: "2026-01-01T00:00:00.000Z", supervised: false, configHash: "startup-test",
+    ready: false, startup: { state: "starting", repository: "app", phase: "reconciling" }, draining: null,
+    runners: { limit: 1, busy: 0 }, active: [], steering: 0, stopped: [], openQuestions: 0, ...extra,
+  }));
+
+  test("AC-4.5: a coordinator that sends no disk field shows unavailable sizes and nothing is walked", async () => {
+    const home = await initialisedHome();
+    await populate(home);
+    const walks = await observe();
+    const control = await oldCoordinator(home);
+    try {
+      const json = await cli("status", "--home", home, "--json");
+      const human = await cli("status", "--home", home);
+      expect(json.code).toBe(EXIT.ok);
+      expect(human.code).toBe(EXIT.ok);
+      const parsed = JSON.parse(json.out) as { disk: unknown; filesystems: Array<{ location: string }> };
+      expect(parsed.disk).toEqual({});
+      expect(parsed.filesystems.map((filesystem) => filesystem.location)).toEqual([path.join(home, "artifacts"), path.join(home, "tmp")]);
+      expect(human.out).toContain("Disk: state unavailable, logs unavailable, artifacts unavailable, worktrees unavailable, backups unavailable");
+      await noWalks(walks, home);
+    } finally {
+      await control.stop();
+    }
+  });
+
+  test("AC-6.3: a running coordinator's warnings are measured at the locations it supplies", async () => {
+    const home = await initialisedHome();
+    const supplied = { artifacts: path.join(home, "supplied-artifacts"), temporary: path.join(home, "supplied-tmp") };
+    const control = await oldCoordinator(home, supplied);
+    const spy = spyOn(fsPromises, "statfs").mockImplementation((async (location: string) => ({ blocks: 100, bsize: 1, bavail: location === supplied.artifacts ? 14 : 15 })) as never);
+    cleanups.push(async () => spy.mockRestore());
+    try {
+      const result = await cli("status", "--home", home, "--json");
+      const parsed = JSON.parse(result.out) as { filesystems: Array<{ location: string; status: string }>; warnings: unknown[]; disk: unknown };
+      expect(result.code).toBe(EXIT.ok);
+      expect(parsed.filesystems.map(({ location, status }) => ({ location, status }))).toEqual([
+        { location: supplied.artifacts, status: "warn" }, { location: supplied.temporary, status: "ok" },
+      ]);
+      expect(parsed.warnings).toHaveLength(1);
+      expect(parsed.disk).toEqual({});
+    } finally {
+      await control.stop();
+    }
   });
 });

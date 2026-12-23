@@ -50,7 +50,7 @@ export interface HolderOptions {
 export interface Holder {
   /** The container the run's container joins. */
   name: string;
-  /** Removes the holder; safe to call more than once. */
+  /** Removes the holder; safe to call more than once, and again after it failed. */
   close(): Promise<void>;
 }
 
@@ -96,7 +96,8 @@ export async function startHolder(options: HolderOptions): Promise<Holder> {
   const { engine } = options;
   const name = `${NETWORK_HOLDER_PREFIX}${randomBytes(6).toString("hex")}`;
   let holder: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined;
-  let closed: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
+  let closed = false;
   const closeHolder = async () => {
     try {
       holder?.stdin.end();
@@ -104,6 +105,14 @@ export async function startHolder(options: HolderOptions): Promise<Holder> {
     } finally {
       holder?.kill();
     }
+  };
+  // Calls at the same time share one removal; a failed one is never replayed, the next call removes afresh.
+  const close = (): Promise<void> => {
+    if (closed) return Promise.resolve();
+    return (closing ??= closeHolder().then(
+      () => { closed = true; },
+      (error: unknown) => { closing = undefined; throw error; },
+    ));
   };
   try {
     const spec = JSON.stringify({ forwards: options.forwards, command: [] });
@@ -136,9 +145,9 @@ export async function startHolder(options: HolderOptions): Promise<Holder> {
     } catch (error) {
       throw new Error(`the run network of the container could not be set up: the holder container ${name} ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
-    return { name, close: () => (closed ??= closeHolder()) };
+    return { name, close };
   } catch (error) {
-    await (closed ??= closeHolder()).catch(() => undefined);
+    await close().catch(() => undefined);
     throw error;
   }
 }
