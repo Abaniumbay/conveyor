@@ -175,7 +175,7 @@ export class WorkerCoordinator {
   #choose({ id, origin, ...needs }: JobRequest): { worker: Candidate; name: string } {
     const { workers, visibility } = this.#options;
     const { repositoryId } = origin;
-    const holder = workers.activeLeases().find((lease) => lease.jobId === id);
+    const holder = workers.activeLeases().find((lease) => lease.jobId === id) ?? workers.unconfirmedHolder(id);
     if (holder) throw new NoWorkerError(`an earlier attempt has not ended yet on worker ${workers.get(holder.workerId)?.name ?? holder.workerId}`, true);
     const names = new Map<string, string>();
     const candidates = workers.list().flatMap(({ id: workerId, name, presence, drainedAt, facts }): Candidate[] => {
@@ -335,6 +335,7 @@ export class WorkerCoordinator {
     if (this.#connected.get(worker.id) !== socket) return;
     this.#hear(socket, worker.id);
     if (message.type === "released") this.#endLease(worker.id, message.leaseId, "released");
+    else if (message.type === "lost") this.#endLease(worker.id, message.leaseId, "lost", true);
     else if (message.type === "log") this.#log(socket, worker.name, message);
     else if (message.type === "load") {
       const { type: _type, ...sample } = message;
@@ -383,8 +384,10 @@ export class WorkerCoordinator {
     const active = new Set(workers.activeLeases(worker.id).map((lease) => lease.id));
     // A job of the coordinator's last process has nobody waiting for it: the worker ends it and says so.
     const keep = message.leases.filter((lease) => active.has(lease) && this.#running.get(lease)?.wanted);
-    // A job the coordinator gave it that it no longer runs died with the worker's last process.
-    for (const lease of active) if (!message.leases.includes(lease)) this.#endLease(worker.id, lease, "lost");
+    // The jobs it still gives up are not known to have stopped; a process that does not report them removed what it started.
+    workers.confirmStopped(worker.id, message.abandoned);
+    // A job the coordinator gave it that it no longer runs died with the worker's last process, or was given up.
+    for (const lease of active) if (!message.leases.includes(lease)) this.#endLease(worker.id, lease, "lost", message.abandoned.includes(lease));
     this.#hear(socket, worker.id);
     this.#setPresence(worker, message.draining ? "draining" : "connected", message.facts);
     this.#send(socket, { type: "welcome", version, heartbeatMs, leaseMs: Math.floor(leaseMs * WORKER_SHARE), keep, repositories: [...this.#options.repositories()] });
@@ -428,8 +431,8 @@ export class WorkerCoordinator {
     }
   }
 
-  #endLease(workerId: string, leaseId: string, outcome: "released" | "lost"): boolean {
-    const ended = this.#options.workers.endLease(workerId, leaseId, outcome);
+  #endLease(workerId: string, leaseId: string, outcome: "released" | "lost", unconfirmed = false): boolean {
+    const ended = this.#options.workers.endLease(workerId, leaseId, outcome, unconfirmed);
     const running = ended ? this.#running.get(leaseId) : undefined;
     if (running) {
       this.#running.delete(leaseId);

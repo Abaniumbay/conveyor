@@ -186,11 +186,18 @@ const ABSENT = /no such (container|object)|no container with (name or )?id/i;
 /** Removes the container by name and confirms it: an already removed container is fine, a failed or hung removal throws. */
 export async function removeContainer(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
   let last = "";
+  let hung = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await Bun.sleep(100);
     const removed = await runEngine(executable, removeContainerArgv(engine, name), env, timeoutMs);
     if (removed.code === 0 || (removed.code !== null && ABSENT.test(removed.stderr))) return;
+    hung = removed.timedOut;
     last = removed.timedOut ? `no answer within ${timeoutMs}ms` : removed.stderr.trim() || `exit ${removed.code}`;
+  }
+  // A removal that never answers may have done its work: only the engine saying the container is absent proves it.
+  if (hung) {
+    const found = await runEngine(executable, ["inspect", "--type", "container", name], env, timeoutMs);
+    if (found.code !== null && found.code !== 0 && ABSENT.test(found.stderr)) return;
   }
   throw new Error(`container ${name} could not be removed: ${last}`);
 }
