@@ -345,3 +345,46 @@ describe("buildReport after context history retention", () => {
     expect(rows()).toEqual(tablesBefore);
   });
 });
+
+describe("buildReport beyond the live Done window", () => {
+  const DAYS = 24 * H;
+  /** A source-closed item delivered `daysAgo` days before NOW. */
+  const deliver = (store: Awaited<ReturnType<typeof world>>, number: number, daysAgo: number, updatedDaysAgo = daysAgo) => {
+    const id = `d${number}`;
+    store.upsertIssue({ id, repositoryId: "alpha", sourceNumber: number, sourceUrl: `https://x/${number}`, title: `Item ${number}`, body: "", sourceState: "closed", labels: ["conveyor"], sourceUpdatedAt: new Date(NOW.getTime() - updatedDaysAgo * DAYS).toISOString() });
+    store.setIssueProjection(id, { stage: null, state: "done", warning: null });
+    const finishedAt = new Date(NOW.getTime() - daysAgo * DAYS).toISOString();
+    store.sqlite().query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES (?, ?, 'cleanup', 'cleanup', 'completed', ?, ?, 'advance')")
+      .run(`dt${number}`, id, finishedAt, finishedAt);
+    return finishedAt;
+  };
+
+  test("AC-7.1 a historical period counts every delivered item, including those outside the newest 50", async () => {
+    const store = await world();
+    const baseline = { all: buildReport({ store, config, period: "all", repository: null, now: NOW }).totals.delivered, "12m": buildReport({ store, config, period: "12m", repository: null, now: NOW }).totals.delivered };
+    const finishedAt: string[] = [];
+    for (let index = 0; index < 60; index += 1) finishedAt.push(deliver(store, 100 + index, 1 + index * 5));
+    const oldest = finishedAt[59]!;
+    for (const period of ["all", "12m"] as const) {
+      const all = buildReport({ store, config, period, repository: null, now: NOW });
+      const drilled = buildReport({ store, config, period, repository: "alpha", now: NOW });
+      expect(all.totals.delivered).toBe(baseline[period] + 60);
+      expect(all.byMonth.some((row) => row.month === oldest.slice(0, 7))).toBe(true);
+      expect(drilled.items.some((item) => item.number === 159)).toBe(true);
+      expect(drilled.items.filter((item) => item.number >= 100 && item.state === "done")).toHaveLength(60);
+    }
+  });
+
+  test("AC-7.2 the period filters by delivery time, not by when the source last updated the item", async () => {
+    const store = await world();
+    // Both were updated at the source long ago, out of any recent Done window.
+    deliver(store, 200, 5, 400);
+    deliver(store, 201, 200, 400);
+    const recent = buildReport({ store, config, period: "30d", repository: "alpha", now: NOW });
+    const all = buildReport({ store, config, period: "all", repository: "alpha", now: NOW });
+    const numbers = (report: typeof all) => report.items.filter((item) => item.number >= 200).map((item) => item.number).sort();
+    expect(numbers(recent)).toEqual([200]);
+    expect(numbers(all)).toEqual([200, 201]);
+    expect(all.totals.delivered - recent.totals.delivered).toBe(1);
+  });
+});

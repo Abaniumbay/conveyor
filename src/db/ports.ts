@@ -11,6 +11,7 @@ export type ItemStore = Pick<ConveyorStore,
   | "repositoryPause" | "pauseRepository" | "resumeRepository" | "listPendingPauseRelabels" | "completePauseRelabel"
   | "upsertIssue" | "setIssueMetadata" | "setIssueProjection" | "getIssue" | "getIssueByNumber" | "insertPlaceholderIssue"
   | "listIssues" | "listCurrentIssues" | "listRecoveryCandidates" | "listRecentActivity" | "countFinishedIssues"
+  | "listFinishedIssues" | "listBoardIssues" | "countDoneIssuesByRepository" | "projectedStateOf" | "listIssuesWithSkippedReviews"
   | "replaceRelationships" | "listDependencies" | "listDependents" | "listChildren"
   | "activateEnrollment" | "getActiveEnrollment" | "getEnrollment" | "endActiveEnrollment"
   | "recordWorkspace" | "getActiveWorkspace" | "listActiveWorkspaces" | "markWorkspaceRemoved"

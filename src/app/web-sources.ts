@@ -14,7 +14,7 @@ import { buildAgentProfiles } from "./agent-profiles";
 import { buildReport } from "./reports";
 
 /** The store reads and writes the web routes make: accounts and push, item routes, session events and reports. */
-export type WebStore = Pick<ItemStore, "getIssue" | "listIssues"> & AccountStore & EventStore & ReportStore;
+export type WebStore = Pick<ItemStore, "getIssue" | "getIssueByNumber"> & AccountStore & EventStore & ReportStore;
 
 /** Everything the web routes take from the service besides the dashboard's reads: changes go through `commands`. */
 export interface WebSources {
@@ -63,7 +63,7 @@ export function webDependencies(
     getIssueRoute: (reference) => {
       const issue = "id" in reference
         ? store.getIssue(reference.id)
-        : store.listIssues(reference.repository).find((candidate) => candidate.sourceNumber === reference.number) ?? null;
+        : store.getIssueByNumber(reference.repository, reference.number);
       if (!issue) return null;
       return { id: issue.id, repository: issue.repositoryId, number: issue.sourceNumber };
     },
