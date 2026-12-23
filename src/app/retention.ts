@@ -155,8 +155,7 @@ export async function applyRetention(input: {
     const failure = `${runId}: ${error instanceof Error ? error.message : String(error)}`;
     if (dryRun || input.store.recordTerminalHomeReclamationFailure(runId)) report.homes.failures.push(failure);
   };
-  const artifactEntries = await listArtifactEntries(input.artifacts, report.homes.failures);
-  for (const runId of artifactEntries) {
+  for (const runId of await listArtifactEntries(input.artifacts, report.homes.failures)) {
     const run = input.store.getRun(runId);
     if (!run || run.status === "running" || run.finishedAt === null) continue;
     const selected = runHome(input.artifacts, run.id);
@@ -229,9 +228,7 @@ export async function applyRetention(input: {
   } else if (!dryRun) {
     report.eventLog.events = input.store.events().prune("", tracesBefore);
   }
-  if (input.webhookDeliveriesMs !== undefined && input.webhookDeliveriesMs !== null) {
-    report.webhookDeliveries.deliveries = await retainWebhookDeliveries(input.store, new Date(now.getTime() - Math.max(input.webhookDeliveriesMs, REDELIVERY_WINDOW_MS)), dryRun);
-  }
+  if (input.webhookDeliveriesMs !== undefined && input.webhookDeliveriesMs !== null) report.webhookDeliveries.deliveries = await retainWebhookDeliveries(input.store, new Date(now.getTime() - Math.max(input.webhookDeliveriesMs, REDELIVERY_WINDOW_MS)), dryRun);
   report.contextHistory.versions = await retainContextHistory(input.store, input.policy.contextHistoryMs, now, dryRun);
   report.githubMirror.entries = await retainGithubMirror(input.store, input.githubMirrorMs, now, dryRun);
   return report;
