@@ -1414,6 +1414,15 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS runs_running_idx ON runs(kind) WHERE status = 'running';
       CREATE INDEX IF NOT EXISTS stage_states_running_idx ON stage_states(issue_id) WHERE status = 'running';
       CREATE INDEX IF NOT EXISTS runs_kind_started_idx ON runs(kind, started_at DESC, id DESC);
+      -- The dashboard revision and the usage totals summarize whole tables: covering indexes let them count and take the
+      -- newest change from an index instead of the rows.
+      CREATE INDEX IF NOT EXISTS issues_updated_idx ON issues(updated_at);
+      CREATE INDEX IF NOT EXISTS stage_states_updated_idx ON stage_states(updated_at);
+      CREATE INDEX IF NOT EXISTS runs_changed_idx ON runs(COALESCE(finished_at, started_at));
+      CREATE INDEX IF NOT EXISTS questions_changed_idx ON questions(COALESCE(answered_at, created_at));
+      CREATE INDEX IF NOT EXISTS item_todos_updated_idx ON item_todos(updated_at);
+      CREATE INDEX IF NOT EXISTS item_indicators_changed_idx ON item_indicators(changed_at);
+      CREATE INDEX IF NOT EXISTS usage_cost_entries_totals_idx ON usage_cost_entries(run_id, amount, duration_ms, input_tokens, output_tokens, cached_tokens, source);
     `,
   },
 ];

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import type { DashboardPatch } from "../../../src/web/model";
 import { dashboardOf, dashboardViews } from "../../support/dashboard";
@@ -164,6 +164,27 @@ describe("history reads during a live rebuild", () => {
     expect(perRebuild[0]).toEqual(perRebuild[1]!);
     expect(perRebuild[1]![2]!).toBeLessThanOrEqual(perRebuild[1]![0]!);
     expect(perRebuild[1]![0]!).toBeLessThanOrEqual(50 + 1 + 2);
+  });
+
+  test("AC-2.2 the repository deliveries read does not grow with the number of delivered finished items", async () => {
+    const lookups: number[] = [];
+    for (const count of [60, 300]) {
+      const w = await world();
+      w.finished(count);
+      w.live(900);
+      for (let number = 1; number <= count; number += 1) {
+        w.store.sqlite().query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES (?, ?, 'implementation', 'implementation', 'completed', ?, ?, 'advance')")
+          .run(`delivery-${number}`, idOf("alpha", number), dayAt(number), dayAt(number));
+      }
+      w.snapshot();
+      const spy = spyOn(w.store, "projectedStateOf");
+      w.feed().invalidate();
+      w.feed().flush();
+      lookups.push(spy.mock.calls.length);
+      spy.mockRestore();
+    }
+    expect(lookups[1]!).toBe(lookups[0]!);
+    expect(lookups[1]!).toBeLessThanOrEqual(10 + 2);
   });
 
   test("AC-2.3 a current item still describes its old finished dependency and child, and no other old item is read", async () => {

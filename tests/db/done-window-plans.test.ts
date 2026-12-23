@@ -55,14 +55,11 @@ const plan = (w: Awaited<ReturnType<typeof history>>, statement: Statement): str
 
 /**
  * Statements this item does not make indexed, by name: the Workers and System paths (#924, #919), the awaiting-source
- * attention rule (#961), the Reports queries including the per-machine one (#921), the event-stream revision that
- * summarizes every table, and the all-time usage totals, which are aggregates over runs rather than reads of items.
+ * attention rule (#961), and the Reports queries including the per-machine one (#921).
  */
 const EXCLUDED: Array<{ name: string; pattern: RegExp }> = [
   { name: "Workers and System (#924, #919)", pattern: /\b(workers?|worker_load|worker_leases|step_worker_waits|step_executions|harness_quota_events)\b/i },
   { name: "Reports (#921)", pattern: /pending_since IS NOT NULL|FROM findings f JOIN issues i|r\.kind <> 'steering' AND r\.stage_id|FROM issues\s*$/ },
-  { name: "event-stream revision", pattern: /^\s*SELECT 'issues' AS source/ },
-  { name: "all-time usage totals", pattern: /usage_cost_entries/ },
   { name: "SQLite internals", pattern: /sqlite_master|pragma/i },
 ];
 const bareScan = (detail: string) => /^SCAN (?!CONSTANT)(\w+)( AS \w+)?$/i.test(detail.trim()) || /^SCAN (?!CONSTANT)\w+ AS \w+$/i.test(detail.trim());
@@ -84,6 +81,8 @@ describe("persisted-data queries of the live dashboard and its history paths", (
     }
     const selects = observed.seen.filter(({ sql }) => /^\s*(SELECT|WITH)/i.test(sql) && !EXCLUDED.some(({ pattern }) => pattern.test(sql)));
     expect(selects.length).toBeGreaterThan(10);
+    expect(selects.some(({ sql }) => /^\s*SELECT 'issues' AS source/.test(sql))).toBe(true);
+    expect(selects.some(({ sql }) => /usage_cost_entries/.test(sql))).toBe(true);
     const scans = selects.flatMap((statement) => plan(w, statement).filter(bareScan).map((detail) => `${detail}: ${statement.sql.replace(/\s+/g, " ").slice(0, 160)}`));
     expect([...new Set(scans)]).toEqual([]);
   });
