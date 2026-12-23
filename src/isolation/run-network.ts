@@ -173,9 +173,13 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
       }
       holder = await startAgentHolder({ container, prepared, directory, forwards });
     } catch (error) {
-      if (podStarted) await removePod(prepared.executable, container.pod!, prepared.env, container.graceMs).catch(() => undefined);
+      let leftover: unknown;
+      if (podStarted) await removePod(prepared.executable, container.pod!, prepared.env, container.graceMs).catch((failed) => (leftover = failed));
       await Promise.all(proxies.map((proxy) => proxy.close()));
-      throw error;
+      if (leftover === undefined) throw error;
+      // The pod stays and nothing retries it: say so next to the reason the setup failed.
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new ContainerSetupError(`${reason}; ${leftover instanceof Error ? leftover.message : String(leftover)}`, { cause: error });
     }
     launch = agentContainerLaunch({ container, prepared, holder, directory, forwarded: forwards.map((forward) => forward.socket) });
   }

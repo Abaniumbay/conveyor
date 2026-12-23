@@ -364,6 +364,17 @@ describe("the pod of an agent run on a worker", () => {
     }
   });
 
+  test("a setup failure whose pod cannot be removed names the pod and the engine's reason", async () => {
+    const w = await world();
+    await w.podman.failing("run holder", { code: 125, message: "the engine refused" });
+    await w.podman.failing("pod rm", { code: 2, message: "device busy" });
+    const error = await failure(w.run(claudeResult()));
+    expect(error.message).toContain("the engine refused");
+    expect(error.message).toContain("device busy");
+    expect(error.message).toContain("could not be removed");
+    await w.podman.healthy();
+  });
+
   test("a harness the engine refuses to start leaves no pod", async () => {
     const w = await world();
     await w.podman.failing("run --pod", { code: 125, message: "image not known" });
@@ -387,7 +398,7 @@ describe("the pod of an agent run on a worker", () => {
     expect((await w.leftovers()).leases).toBe(1);
     await w.podman.healthy();
     // The job's own stop tries again, and now the pod goes.
-    for (let tries = 0; tries < 100 && (await w.leftovers()).pods.length > 0; tries++) await Bun.sleep(100);
+    for (let tries = 0; tries < 100 && (await w.leftovers()).leases > 0; tries++) await Bun.sleep(100);
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
