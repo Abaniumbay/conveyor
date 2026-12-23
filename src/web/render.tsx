@@ -1217,7 +1217,8 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
             <span class="andon andon--stop" aria-hidden="true" />
             <div>
               <h3><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
-              <p>{issue.stopSummary ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : null) ?? issue.activity ?? `${issue.state.replaceAll("-", " ")} needs intervention`}</p>
+              {needsYouReason(issue) !== null && <p>{needsYouReason(issue)}</p>}
+              {issue.awaitingSource && <p>Waiting for the source to show stage {issue.awaitingSource.stage} since <LocalTime value={issue.awaitingSource.since} /></p>}
             </div>
             <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>
           </li>
@@ -1268,6 +1269,13 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
       </div></div>
     </section>
   );
+}
+
+/** Why a listed item needs a person; null when its wait for the source, shown on its own line, is all there is to say. */
+function needsYouReason(issue: IssueCardViewModel): string | null {
+  const reason = issue.stopSummary ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : null);
+  if (reason !== null || issue.awaitingSource) return reason;
+  return issue.activity ?? `${issue.state.replaceAll("-", " ")} needs intervention`;
 }
 
 function needsYouItems(model: DashboardViewModel) {

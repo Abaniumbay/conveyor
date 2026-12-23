@@ -1674,6 +1674,48 @@ describe("ConveyorStore", () => {
   });
 });
 
+describe("when an item entered awaiting-source", () => {
+  const V = "2026-10-01T08:00:00.000Z";
+  async function waiting() {
+    const store = await openStore();
+    store.upsertRepository({ id: "app", configName: "app", source: "github", address: "owner/app", folder: "/tmp/app", configHash: "h" });
+    store.upsertIssue({
+      id: "i", repositoryId: "app", sourceNumber: 1, sourceUrl: "https://example.com/issues/1", title: "Item", body: "",
+      sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: V,
+    });
+    const write = (stageId: string, status: string) => store.setStageState({ issueId: "i", stageId, status, feedbackCycle: 0, configHash: "h" });
+    const backdate = () => store.sqlite().query("UPDATE stage_states SET updated_at = ? WHERE issue_id = 'i'").run(V);
+    write("implementation", "awaiting-source");
+    backdate();
+    return { store, write, backdate, since: () => store.getStageState("i")!.updatedAt };
+  }
+
+  test("AC-6.1: repeating the same awaiting-source write keeps the entry time", async () => {
+    const { store, write, since } = await waiting();
+    for (let repeat = 0; repeat < 3; repeat += 1) {
+      write("implementation", "awaiting-source");
+      expect(since()).toBe(V);
+      expect(store.listStageStates("awaiting-source")).toEqual([
+        { issueId: "i", stageId: "implementation", status: "awaiting-source", feedbackCycle: 0, configHash: "h", updatedAt: V },
+      ]);
+    }
+    store.close();
+  });
+
+  test("AC-6.2: another stage, or leaving and entering again, starts a new entry time", async () => {
+    const { store, write, backdate, since } = await waiting();
+    write("review", "awaiting-source");
+    expect(since() > V).toBe(true);
+    backdate();
+    write("review", "ready");
+    expect(store.listStageStates("awaiting-source")).toEqual([]);
+    backdate();
+    write("review", "awaiting-source");
+    expect(since() > V).toBe(true);
+    store.close();
+  });
+});
+
 describe("listCurrentIssues", () => {
   test("selects in-workflow visible issues in queue order and is the complement of the Done count", async () => {
     const store = await openStore();
