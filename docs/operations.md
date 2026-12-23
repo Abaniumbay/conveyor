@@ -305,6 +305,49 @@ without a matching installed unit. For other commands, run them as the account (
 conveyor status`) or pass `--home`. Add `--json` for scripts. Exit code 4 means the service is not
 running, and 5 means it refused the request (the reason is printed).
 
+## Performance baseline
+
+Use this procedure to record a repeatable baseline of the coordinator's CPU, memory, database size and
+command latency. It is documentation only: it uses the existing `conveyor status` and `conveyor board`
+commands, with no extra flag, and standard Linux tools.
+
+**Where to run it.** Use production only together with the coordinator operator, or else a
+representative pre-merge environment with equivalent load and historical data. Publish only sanitized
+results: no hostnames, paths, account names, item titles, addresses or tokens. Use placeholders.
+
+**1. Record the conditions first.** The record must contain:
+
+- **Revision:** the version and commit printed by `conveyor status`.
+- **Sampling window:** start time, end time and duration (at least 30 minutes under normal load).
+- **Workload and concurrency:** items in flight, and the runner limit and busy count from `conveyor status`.
+- **Cleanup state:** when `conveyor cleanup` or retention last ran, and whether either was run before measuring.
+- **Filesystem and database:** filesystem type and free space for the home, the database size from step 2, and its journal mode.
+
+**2. Measure the SQLite footprint before any retention, `conveyor cleanup`, compaction or checkpoint
+runs.** Take the size of `state/conveyor.sqlite` under the home, of `state/conveyor.sqlite-wal`, and
+of `state/conveyor.sqlite-shm` if you report it separately, each in bytes (`stat -c %s`). Report each
+file and their explicit sum in bytes. Do not run any cleanup before this is recorded.
+
+**3. Identify the coordinator process.** Read the `pid` that `conveyor status` prints. Measure that
+process alone. Its child processes (agent runs, git, test commands) are measured separately or
+excluded: take `utime` and `stime` (fields 14 and 15) from `/proc/<pid>/stat` and never add `cutime`
+or `cstime`, which are cumulative child times. Read resident memory from `VmRSS` in
+`/proc/<pid>/status`. `pidstat -p <pid>` is an equivalent source.
+
+**4. Collect over the window.**
+
+- Sample resident memory every 10 seconds for the whole window and keep the series with its timestamps.
+- Sample `utime` + `stime` every 10 seconds and report CPU seconds per wall-clock minute over the interval.
+- Capture a CPU profile of the coordinator process only, for example with `perf record -p <pid> -g`
+  (or the runtime's own profiler), and report the largest consumers ranked by share of coordinator CPU time.
+
+**5. Measure latency end to end.** Latency is measured end to end through the running service's
+`run/control.sock`, by timing the real CLI invocation, not by calling internal functions. Run
+`conveyor status` 30 times and `conveyor board` 30 times, the same count for both, one after another
+while the workload runs. Report the median and the p95 of each in milliseconds, with the sample
+count and the number of items on the board. Compute p95 by nearest-rank: sort the 30 samples and take
+the value at rank ceil(0.95 × 30) = 29.
+
 ## Logs and disk use
 
 - **Service logs:** startup, shutdown, configuration problems, scheduling, and provider and
