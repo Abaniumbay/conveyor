@@ -179,6 +179,12 @@ The harness runs in a container on the worker, in a Podman pod of its own named 
 - **MCP servers.** Each server in `settings.mcpServers` starts inside the container. Its command must be on the worker's `PATH` or in the image. When a worker and the image both lack it, the item says so and that worker is passed over for this image until it connects again.
 - **Cache folders.** An agent's `writableRoots` exist only on the coordinator. On a worker it gets an empty folder at each of these paths, so variables such as `npm_config_cache` stay valid. The folders go with the job: each run downloads its packages again.
 
+## Services in the pod
+
+A step or an agent run whose effective `settings.services` lists [services](configuration.md#services) gets them in its pod. The worker starts each service from its image (pulled as the step's image is) with its environment and resources, then runs its readiness command until it passes or its timeout ends, and only then starts the step's container or the agent's harness. All of them share one loopback, so the run reaches a service on `127.0.0.1:<port>`: the pod's own network, which has nothing but loopback, or, for a run with a run network, the holder's, with no other route. Nothing is published. A service that does not start or does not become ready fails the step as a setup failure naming the service, and the pod is removed with everything in it. The services' connection values are set in the run's environment, and the agent's own commands see them too.
+
+What a job asks of a worker is its own memory and CPUs plus those of its services (the job's count while it runs, and what the choice of a worker compares); the step's container still gets only its own limits. The coordinator keeps the pod's setup as a compose-style file, `pods/<pod>.yaml` below `settings.artifacts`, with the images, ports and variable names of the run's container and each service, and no values.
+
 ## What cannot run on a worker
 
 `conveyor config check` names each such step and the reason:
