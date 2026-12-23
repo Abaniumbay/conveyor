@@ -202,6 +202,7 @@ settings:
     artifacts: 30d          # per-run artifact directories; default unlimited
     webhookDeliveries: 7d   # stored webhook payloads; default 7d, minimum 24h
     contextHistory: 30d     # superseded context versions of finished items; default 30d
+    githubMirror: 30d       # cached GitHub reads owned only by finished work; default 30d
 ```
 
 The retention settings apply to run events and non-home per-run artifacts of finished runs whose
@@ -236,6 +237,17 @@ the execution journals, the stage epochs and the source state are never touched.
 history, so their results for a period do not change. Each pass deletes at most 1,000 versions per transaction,
 like the webhook delivery pass, and `conveyor cleanup` reports the count (or, with `--dry-run`, what it would
 delete). It is independent of every other retention field.
+`githubMirror` bounds how long a cached GitHub read (`github_mirror`) owned only by finished work is
+kept after it was last written (default `30d`; it is independent of the other retention settings and
+of `history.contextSummaryBytes`). An entry is owned by an item or pull request when its key says so
+(`issues/<n>…`, `pulls/<n>…`) or when Conveyor recorded which pull requests read it (a commit's check
+runs, a job log). It is deleted only when every owner is finished: its issue is closed on GitHub (a local
+`done` state does not count), no pull request of it is open and no question is pending; a pull request
+also has to be merged or closed. Listings, GraphQL reads, permissions, other reads, entries of unknown
+repositories, items or pull requests, and entries written before provenance existed are always kept.
+A read after deletion goes to GitHub like any other miss. `conveyor cleanup` reports how many cached
+GitHub entries it deleted (or, with `--dry-run`, would delete); deletion is in batches of at most 1,000
+rows per transaction. Reports do not read the mirror and are unchanged.
 
 ## Periodic Operator checks
 

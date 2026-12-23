@@ -260,10 +260,12 @@ const settingsSchema = z
           .prefault("7d"),
         /** How long a finished item's superseded context versions are kept; its highest version always stays. */
         contextHistory: durationSchema.prefault("30d"),
+        /** How long cached GitHub reads owned only by finished work are kept after they were last written. */
+        githubMirror: durationSchema.prefault("30d"),
       })
       .strict()
       .prefault({})
-      .transform(({ runHistory, artifacts, webhookDeliveries, contextHistory }) => ({ runHistoryMs: runHistory, artifactsMs: artifacts, webhookDeliveriesMs: webhookDeliveries, contextHistoryMs: contextHistory })),
+      .transform(({ runHistory, artifacts, webhookDeliveries, contextHistory, githubMirror }) => ({ runHistoryMs: runHistory, artifactsMs: artifacts, webhookDeliveriesMs: webhookDeliveries, contextHistoryMs: contextHistory, githubMirrorMs: githubMirror })),
     /** The event log: how long it keeps events, and where else it delivers them. */
     events: z
       .object({

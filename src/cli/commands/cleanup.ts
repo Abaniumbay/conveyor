@@ -35,7 +35,7 @@ export const cleanup: Command = {
       const config = await loadCommandConfig(context, null);
       const store = await ConveyorStore.open(config.settings.database, { migrateExisting: false });
       try {
-        report = await applyRetention({ store, artifacts: config.settings.artifacts, dryRun, policy: { ...config.settings.retention, ...overrides }, eventsMs: config.settings.events.retentionMs, webhookDeliveriesMs: config.settings.retention.webhookDeliveriesMs });
+        report = await applyRetention({ store, artifacts: config.settings.artifacts, dryRun, policy: { ...config.settings.retention, ...overrides }, eventsMs: config.settings.events.retentionMs, webhookDeliveriesMs: config.settings.retention.webhookDeliveriesMs, githubMirrorMs: config.settings.retention.githubMirrorMs });
       } finally {
         store.close();
       }
@@ -49,6 +49,7 @@ export const cleanup: Command = {
       `${verb} ${report.eventLog.events} recorded event${report.eventLog.events === 1 ? "" : "s"} past the event log's retention.`,
       `${verb} ${report.webhookDeliveries.deliveries} stored webhook deliver${report.webhookDeliveries.deliveries === 1 ? "y" : "ies"} past the webhook retention.`,
       `${verb} ${report.contextHistory.versions} superseded context version${report.contextHistory.versions === 1 ? "" : "s"} of finished items past the context history retention.`,
+      `${verb} ${report.githubMirror.entries} cached GitHub entr${report.githubMirror.entries === 1 ? "y" : "ies"} past the mirror retention.`,
       ...(report.homes.failures.length > 0 ? [`Could not delete ${report.homes.failures.length} run home${report.homes.failures.length === 1 ? "" : "s"}: ${report.homes.failures.join("; ")}`] : []),
     ].join("\n"));
   },

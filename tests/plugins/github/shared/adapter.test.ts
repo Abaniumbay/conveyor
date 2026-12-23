@@ -774,7 +774,7 @@ describe("GitHubAdapter", () => {
     });
     expect(transport.requests).toEqual([
       { method: "GET", path: "repos/owner/repo/pulls/18" },
-      { method: "GET", path: "repos/owner/repo/commits/abc123/check-runs?per_page=100" },
+      { method: "GET", path: "repos/owner/repo/commits/abc123/check-runs?per_page=100", owners: ["change:18"] },
     ]);
   });
 

@@ -132,9 +132,14 @@ export class GitHubReadCache implements GitHubTransport {
       return result;
     }
     const held = this.#storage.get(key);
-    if (held && held.version === GITHUB_MIRROR_VERSION && Date.now() - held.at < lifetimeOf(held, this.#lifetimes)) return structuredClone(held.value) as T;
+    if (held && held.version === GITHUB_MIRROR_VERSION && Date.now() - held.at < lifetimeOf(held, this.#lifetimes)) {
+      // Another piece of work now uses this copy: it keeps the copy from being pruned as finished work's.
+      const owners = withOwners(held.owners, request.owners);
+      if (owners && owners.length !== (held.owners?.length ?? 0)) this.#storage.set(key, { ...held, owners });
+      return structuredClone(held.value) as T;
+    }
     const value = await this.inner.request<T>(request);
-    return this.#storeRead(key, value, held) as T;
+    return this.#storeRead(key, value, held, withOwners(held?.owners, request.owners)) as T;
   }
 
   /** Applies what a verified webhook delivery says about the repository's data. */
@@ -300,19 +305,19 @@ export class GitHubReadCache implements GitHubTransport {
     this.#store(key, value);
   }
 
-  #store(key: string, value: unknown): void {
+  #store(key: string, value: unknown, owners?: string[]): void {
     if (value === undefined) this.#storage.delete(key);
-    else this.#storage.set(key, { kind: kindOf(key), version: GITHUB_MIRROR_VERSION, value, at: Date.now() });
+    else this.#storage.set(key, { kind: kindOf(key), version: GITHUB_MIRROR_VERSION, value, at: Date.now(), ...(owners ? { owners } : {}) });
   }
 
   /** Stores a completed read without replaying labels that a concurrent write has already patched. */
-  #storeRead(key: string, value: unknown, beforeRead: GitHubMirrorEntry | null): unknown {
+  #storeRead(key: string, value: unknown, beforeRead: GitHubMirrorEntry | null, owners?: string[]): unknown {
     const current = this.#storage.get(key);
     if (
       beforeRead === null || current === beforeRead || resource(key).match(/\/issues$/) === null
       || !Array.isArray(value) || !Array.isArray(beforeRead.value) || !Array.isArray(current?.value)
     ) {
-      this.#store(key, value);
+      this.#store(key, value, owners);
       return value;
     }
     const beforeByNumber = new Map(beforeRead.value.filter(isObject).map((issue) => [issue.number, issue]));
@@ -324,7 +329,7 @@ export class GitHubReadCache implements GitHubTransport {
       if (!before || !patched || JSON.stringify(before.labels) === JSON.stringify(patched.labels)) return issue;
       return { ...issue, labels: patched.labels };
     });
-    this.#store(key, protectedLabels);
+    this.#store(key, protectedLabels, owners);
     return protectedLabels;
   }
 
@@ -418,6 +423,12 @@ export class GitHubReadCache implements GitHubTransport {
       this.#drop(repository + rest);
     }
   }
+}
+
+/** The owners a copy has after one more piece of work reads it. */
+function withOwners(held: string[] | undefined, named: string[] | undefined): string[] | undefined {
+  if (!named || named.length === 0) return held;
+  return [...new Set([...(held ?? []), ...named])];
 }
 
 /** The key of a read, or null for a write. */

@@ -34,7 +34,7 @@ async function service(options: { webhooks?: boolean; deliveries?: () => Deliver
     hash: "h", root,
     settings: {
       artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "worktrees"), runners: 1, labelPrefix: "conveyor",
-      retention: { runHistoryMs: null, artifactsMs: null, webhookDeliveriesMs: 7 * 86_400_000 },
+      retention: { runHistoryMs: null, artifactsMs: null, webhookDeliveriesMs: 7 * 86_400_000, githubMirrorMs: 90 * 86_400_000 },
       events: { retentionMs: null, sinks: [], fallbackMs: FALLBACK },
     },
     web: options.webhooks === false ? {} : { publicUrl: "https://conveyor.example.com" },
@@ -248,6 +248,19 @@ describe("missed deliveries", () => {
     expect(report.webhookDeliveries).toEqual({ deliveries: 1 });
     expect(store.hasSourceEvent("github", "stale")).toBe(false);
     expect(store.hasSourceEvent("github", "fresh")).toBe(true);
+    store.close();
+  });
+
+  test("the service's retention pass applies the configured GitHub mirror retention", async () => {
+    const { conveyor, store } = await service();
+    store.upsertRepository({ id: "app", configName: "app", source: "github", address: "owner/app", folder: "/f", configHash: "h" });
+    store.upsertIssue({ id: "i7", repositoryId: "app", sourceNumber: 7, sourceUrl: "u", title: "t", body: "", sourceState: "closed", sourceStateReason: null, labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+    const put = (key: string, days: number) => store.githubMirror().set(key, { kind: "issue", version: 1, value: {}, at: Date.now() - days * 86_400_000 });
+    put("repos/owner/app/issues/7/comments", 40);
+    put("repos/owner/app/issues/7/events", 100);
+    expect((await conveyor.applyRetention()).githubMirror).toEqual({ entries: 1 });
+    expect(store.githubMirror().get("repos/owner/app/issues/7/comments")).not.toBeNull();
+    expect(store.githubMirror().get("repos/owner/app/issues/7/events")).toBeNull();
     store.close();
   });
 
