@@ -110,7 +110,6 @@ process.stdout.write(${JSON.stringify(piEvents("sess-1", [assistant(JSON.stringi
 `;
 
 interface Options extends RemoteWorldOptions {
-  placement?: unknown;
   /** The runner's provider. */
   provider?: string;
   /** The service's `auth.json`; absent: none. */
@@ -132,14 +131,14 @@ interface Options extends RemoteWorldOptions {
 }
 
 /** The item's `agent.run` with the real pi harness; the coordinator has no pi, the worker has a fake one. */
-async function world({ placement = "remote", provider = "openai", auth, environment, credentialVariables = [], model, command = "/nonexistent/pi", title = "Fix it", script, ...options }: Options = {}) {
+async function world({ provider = "openai", auth, environment, credentialVariables = [], model, command = "/nonexistent/pi", title = "Fix it", script, ...options }: Options = {}) {
   const upstream: RelayUpstream = await startRelayUpstream(await throwawayCertificate(), options.tokenEndpoint ? (body) => options.tokenEndpoint!(body) : undefined);
   cleanups.push(() => upstream.close());
   const w = await remoteWorld(cleanups, {
     harnesses: { "claude-code": "2.1.0", pi: "1.5.2" },
     ...options,
     agents: { kaveh: {}, other: {} },
-    root: { placement, ...(options.noImage ? { image: undefined } : {}), ...options.root },
+    root: { ...(options.noImage ? { image: undefined } : {}), ...options.root },
   });
   const dir = (name: string) => path.join(w.base, name);
   const [configDir, installed, scratchHome] = ["pi-config", "pi-installed", "state/artifacts"].map(dir) as [string, string, string];
@@ -256,21 +255,6 @@ describe("a pi agent on a worker with an unroutable login", () => {
     expect(await w.agentRuns()).toEqual([]);
   });
 
-  test("AC-3.3 a pi agent that prefers a worker falls back to the coordinator, whose container setup refuses the unroutable stored login", async () => {
-    const w = await world({ placement: "prefer-remote", provider: "google", auth: google, command: "installed" });
-    const error = await failure(w.run({ provider: "google", requests: [] }));
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect((error as Error & { cause?: unknown }).cause).toBeInstanceOf(ContainerSetupError);
-    expect(error.message).toContain("google");
-    expect(error.message).toContain("run pi without an image");
-    expect(error.message).not.toContain("g-real-key");
-    expect(w.executions()).toMatchObject([{ kind: "agent", machine: { kind: "coordinator" } }]);
-    expect(w.onWorkers()).toEqual([]);
-    expect(grants(w)).toBe(0);
-    expect(await w.agentRuns()).toEqual([]);
-    expect(await w.starts()).toBe(0);
-    expect(w.store.workers().activeLeases()).toEqual([]);
-  });
 });
 
 describe("a pi agent on a worker", () => {
@@ -299,7 +283,7 @@ describe("a pi agent on a worker", () => {
     const unimaged = await world({ ...login, noImage: true });
     const error = await failure(unimaged.run({ provider: "openai", requests: [] }));
     expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error.message).toContain("the agent kaveh cannot run on a worker: it has no settings.image, and a worker runs everything in containers");
+    expect(error.message).toContain("the agent kaveh cannot run on a worker: it has no settings.image, and every run goes to a worker");
     expect(grants(unimaged)).toBe(0);
     expect(await unimaged.starts()).toBe(0);
     expect(await unimaged.agentRuns()).toEqual([]);
@@ -623,11 +607,10 @@ describe("a pi session that goes on elsewhere", () => {
   const seen = (w: World, name: string) => readFile(path.join(w.seen, name), "utf8");
   const machines = (w: World) => w.onWorkers().map(({ machine }) => (machine?.kind === "worker" ? machine.name : "")).sort();
 
-  /** The first run, on `place`: it writes the record, asks "Which?" and the owner answers. */
-  async function asked(w: World, place: "local" | "remote", extra: Record<string, unknown> = {}) {
+  /** The first run: it writes the record, asks "Which?" and the owner answers. */
+  async function asked(w: World, extra: Record<string, unknown> = {}) {
     const marker = nonce();
     await mode(w, { nonce: marker, ...extra });
-    w.config.settings.placement = place;
     const running = w.run(scenario);
     while (!existsSync(path.join(w.seen, "asking"))) await Bun.sleep(20);
     const question = w.store.openQuestion({ issueId: "i1", runId: w.runsOf().at(-1)!.id, prompt: "Which?", reason: "need it", options: [] });
@@ -636,8 +619,7 @@ describe("a pi session that goes on elsewhere", () => {
     w.store.answerQuestion(question.id, "web", { answer: "That one" });
     return `{"turn":1,"nonce":"${marker}"}\n`;
   }
-  const answered = async (w: World, place: "local" | "remote") => {
-    w.config.settings.placement = place;
+  const answered = async (w: World) => {
     return w.run(scenario, { resumed: true });
   };
   const notResumed = (w: World) => {
@@ -656,44 +638,21 @@ describe("a pi session that goes on elsewhere", () => {
     expect(args[args.indexOf("--session") + 1]).toMatch(/_s1\.jsonl$/);
   };
 
-  test("AC-1.1 AC-4.1 a question asked here is answered on a worker, whose pi reads the record written before it and gets the answer", async () => {
-    const w = await world(LOGIN);
-    const first = await asked(w, "local");
-    expect((await answered(w, "remote")).status).toBe("pass");
-    expect(machines(w)).toEqual(["pi"]);
-    expect(await seen(w, "read")).toBe(first);
-    expect(first).toContain("nonce-");
-    const args = (await seen(w, "arguments")).split("\n");
-    expect(args[args.indexOf("--session") + 1]).toContain(path.join("home", ".pi", "agent", "sessions"));
-    await hearsAnswer(w);
-    notResumed(w);
-  });
-
   test("AC-1.2 what the resumed pi appended comes back and replaces the record, in one file", async () => {
     const w = await world(LOGIN);
-    const first = await asked(w, "local");
-    expect((await answered(w, "remote")).status).toBe("pass");
+    const first = await asked(w);
+    expect((await answered(w)).status).toBe("pass");
     expect(await contents(stored(w))).toEqual({ [RECORD]: `${first}{"turn":2}\n` });
     expect(await piSessionProblem({ sessionId: "s1", env: { PI_CODING_AGENT_DIR: w.configDir } })).toBeNull();
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
-  test("AC-2.1 AC-4.2 a question asked on a worker is answered here, by a pi that reads the worker's record and gets the answer", async () => {
-    const w = await world(LOGIN);
-    const first = await asked(w, "remote");
-    expect(machines(w)).toEqual(["pi"]);
-    expect((await answered(w, "local")).status).toBe("pass");
-    expect(await seen(w, "read")).toBe(first);
-    await hearsAnswer(w);
-    expect(machines(w)).toEqual(["pi"]);
-  });
-
   test("AC-2.2 the coordinator holds the worker's session as a resumable record and treats it as one", async () => {
     const w = await world(LOGIN);
-    const first = await asked(w, "remote");
+    const first = await asked(w);
     expect(await contents(stored(w))).toEqual({ [RECORD]: first });
     expect(await piSessionProblem({ sessionId: "s1", env: { PI_CODING_AGENT_DIR: w.configDir } })).toBeNull();
-    expect((await answered(w, "local")).status).toBe("pass");
+    expect((await answered(w)).status).toBe("pass");
     notResumed(w);
   });
 
@@ -701,7 +660,7 @@ describe("a pi session that goes on elsewhere", () => {
     const w = await world(LOGIN);
     await writeFile(w.servicePi("settings.json"), "{}");
     const before = await contents(w.configDir);
-    const first = await asked(w, "remote", { strays: true });
+    const first = await asked(w, { strays: true });
     const after = await contents(w.configDir);
     const outside = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).filter(([name]) => !name.startsWith("conveyor-sessions")));
     expect(outside(after)).toEqual(outside(before));
@@ -713,9 +672,9 @@ describe("a pi session that goes on elsewhere", () => {
 
   test("AC-3.1 AC-4.3 a question asked on one worker is answered on another, whose pi reads the first one's record and gets the answer", async () => {
     const w = await world({ ...LOGIN, connection: { machines: { pi: MACHINE, other: MACHINE } } });
-    const first = await asked(w, "remote");
+    const first = await asked(w);
     await w.replaceWorker();
-    expect((await answered(w, "remote")).status).toBe("pass");
+    expect((await answered(w)).status).toBe("pass");
     expect(machines(w)).toEqual(["other", "pi"]);
     expect(await seen(w, "read")).toBe(first);
     await hearsAnswer(w);
@@ -733,9 +692,9 @@ describe("a pi session that goes on elsewhere", () => {
 
   test("AC-5.1 a worker resuming a session is given only that session's record", async () => {
     const w = await world(LOGIN);
-    const first = await asked(w, "local", { walk: true });
+    const first = await asked(w, { walk: true });
     await seeded(w);
-    expect((await answered(w, "remote")).status).toBe("pass");
+    expect((await answered(w)).status).toBe("pass");
     expect(await seen(w, "sessions")).toBe(`${RECORD}\n`);
     expect(await seen(w, "read")).toBe(first);
     const tree = await seen(w, "tree.json");
@@ -745,10 +704,10 @@ describe("a pi session that goes on elsewhere", () => {
 
   test("AC-5.2 a worker cannot replace another session's record, while the resumed one is updated", async () => {
     const w = await world(LOGIN);
-    const first = await asked(w, "local", { forge: true });
+    const first = await asked(w, { forge: true });
     await seeded(w);
     const login = await readFile(w.servicePi("auth.json"), "utf8");
-    expect((await answered(w, "remote")).status).toBe("pass");
+    expect((await answered(w)).status).toBe("pass");
     const files = await contents(stored(w));
     expect(files[OTHER]).toBe("private-other");
     expect(files[RECORD]).toBe(`${first}{"turn":2}\n`);
@@ -758,9 +717,9 @@ describe("a pi session that goes on elsewhere", () => {
 
   test("AC-5.3 a newer record whose id merely ends with the resumed one is not taken for it", async () => {
     const w = await world(LOGIN);
-    const first = await asked(w, "local");
+    const first = await asked(w);
     await writeFile(path.join(stored(w), "2027-01-01T00-00-00-000Z_x_s1.jsonl"), "other-session");
-    expect((await answered(w, "remote")).status).toBe("pass");
+    expect((await answered(w)).status).toBe("pass");
     expect(await seen(w, "sessions")).toBe(`${RECORD}\n`);
     expect(await seen(w, "read")).toBe(first);
   });
@@ -772,7 +731,6 @@ describe("a pi session that goes on elsewhere", () => {
     for (const [name, text] of Object.entries(before)) await writeFile(path.join(stored(w), name), text);
     const marker = nonce();
     await mode(w, { nonce: marker, record: "2026-11-13T10-00-00-000Z_fresh.jsonl", done: true });
-    w.config.settings.placement = "remote";
     expect((await w.run(scenario)).status).toBe("pass");
     expect(await seen(w, "sessions")).toBe("");
     expect(await seen(w, "arguments")).not.toContain("--session\n");
