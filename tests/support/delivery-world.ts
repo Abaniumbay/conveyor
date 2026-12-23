@@ -198,6 +198,30 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
   return stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
 }
 
+/** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
+async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
+  interruptGrace?: string; settings?: Record<string, unknown>; managedWebhook?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean;
+}): Promise<string> {
+  const ownStages = options.ciGateStage || options.checkOnlyStageBefore ? await stagesWith(options) : null;
+  const entrypoint = path.join(directory, "conveyor.yaml");
+  await writeFile(entrypoint, [
+    stringify({
+      settings: {
+        database: path.join(root, "data/conveyor.sqlite"), logs: path.join(root, "data/logs"),
+        workspaces: path.join(root, "data/worktrees"), artifacts: path.join(root, "data/artifacts"),
+        ...(options.interruptGrace === undefined ? {} : { interruptGrace: options.interruptGrace }),
+        ...options.settings,
+      },
+      ...(options.managedWebhook ? { web: { publicUrl: "https://conveyor.example.com" } } : {}),
+      repositories: { conveyor: repository },
+      ...(ownStages ? { stages: ownStages } : {}),
+    }),
+    ...["providers", "harnesses", "agents", ...(ownStages ? [] : ["stages"])].map((section) => `${section}: !include builtin:${section}.yaml`),
+    "",
+  ].join("\n"));
+  return entrypoint;
+}
+
 export async function deliveryWorld(options: {
   requireDescription?: boolean;
   pauseBeforeChangeEnsure?: boolean;
@@ -281,23 +305,7 @@ export async function deliveryWorld(options: {
       verify: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
     },
   };
-  const ownStages = options.ciGateStage || options.checkOnlyStageBefore ? await stagesWith(options) : null;
-  const entrypoint = path.join(directory, "conveyor.yaml");
-  await writeFile(entrypoint, [
-    stringify({
-      settings: {
-        database: path.join(root, "data/conveyor.sqlite"), logs: path.join(root, "data/logs"),
-        workspaces: path.join(root, "data/worktrees"), artifacts: path.join(root, "data/artifacts"),
-        ...(options.interruptGrace === undefined ? {} : { interruptGrace: options.interruptGrace }),
-        ...options.settings,
-      },
-      ...(options.managedWebhook ? { web: { publicUrl: "https://conveyor.example.com" } } : {}),
-      repositories: { conveyor: repository },
-      ...(ownStages ? { stages: ownStages } : {}),
-    }),
-    ...["providers", "harnesses", "agents", ...(ownStages ? [] : ["stages"])].map((section) => `${section}: !include builtin:${section}.yaml`),
-    "",
-  ].join("\n"));
+  const entrypoint = await writeConfiguration(root, directory, repository, options);
   const config = await loadConfig(entrypoint, undefined, { home: root });
   const store = await ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
   store.upsertRepository({ id: "conveyor", configName: "conveyor", source: "github", address: "owner/conveyor", folder, configHash: config.hash });
