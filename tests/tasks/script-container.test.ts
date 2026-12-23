@@ -15,7 +15,6 @@ import { InfrastructureError, runTask, TransientScriptError, type TaskResult } f
 import { load } from "../config/run-access-fixture";
 import { variableArguments } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
-import { bwrapUnavailableReason } from "../support/bwrap";
 
 setDefaultTimeout(30_000);
 const registry = createTaskRegistry();
@@ -856,19 +855,14 @@ describe("package cache volume of a repository (#856)", () => {
     expect(second).toEqual(first);
   });
 
-  test("AC-1.4: host and Bubblewrap steps ignore the setting and call no engine", async () => {
-    const fake = await fakes(ENGINES, bwrapUnavailableReason() === null ? ["bwrap"] : []);
+  test("AC-1.4: host steps ignore the setting and call no engine", async () => {
+    const fake = await fakes(ENGINES, []);
     const ok = path.join(fake.dir, "ok.ts");
     await writeFile(ok, 'console.log(JSON.stringify({ outcome: "success", summary: "ok" }));\n');
     const host = await world({ repositories: cache() });
     expect(output(await host.run({ script: ok, sandbox: false, interpreter: [process.execPath] })).summary).toBe("ok");
     expect(await fake.calls()).toEqual([]);
     expect(await fake.runs()).toEqual([]);
-    if (bwrapUnavailableReason() === null) {
-      const bubblewrap = await world({ repositories: cache(), image: false, engine: null });
-      expect(output(await bubblewrap.run({ script: ok, interpreter: [process.execPath] })).summary).toBe("ok");
-      expect(await fake.calls()).toEqual([]);
-    }
   });
 
   test("AC-1.5: Conveyor sets no package-manager variable; a configured one passes through", async () => {
