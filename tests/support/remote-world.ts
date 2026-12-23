@@ -36,8 +36,8 @@ export interface RemoteWorldOptions {
   /** Without it, the harnesses the worker says it has. */
   harnesses?: Record<string, string>;
   agentEgress?: Record<string, unknown>;
-  /** The services the repository declares, by name. */
-  services?: Record<string, unknown>;
+  /** The services the repository declares, by name; a function is given the folder the step's scripts report in. */
+  services?: Record<string, unknown> | ((folders: { seen: string }) => Record<string, unknown>);
   /** The `settings` of the implementation stage. */
   stage?: Record<string, unknown>;
   connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "visibility">>;
@@ -73,7 +73,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   git(repository, "worktree", "add", "-q", "-b", BRANCH, workspace);
   const state = path.join(base, "state");
   const config = await load({
-    repositories: { repo: { extra: { ...(options.agentEgress ? { agentEgress: options.agentEgress } : {}), ...(options.services ? { services: options.services } : {}) } } },
+    repositories: { repo: { extra: { ...(options.agentEgress ? { agentEgress: options.agentEgress } : {}), ...(options.services ? { services: typeof options.services === "function" ? options.services({ seen }) : options.services } : {}) } } },
     ...(options.stage ? { stages: { implementation: options.stage } } : {}),
     ...(options.agents ? { agents: options.agents } : {}),
     root: {

@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { parse } from "yaml";
 
 import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, type TaskResult } from "../../src/tasks/contract";
@@ -145,5 +148,251 @@ describe("services of a script step on a worker", () => {
     const calls = await w.podman.calls();
     expect(calls.filter((call) => call[0] === "run")).toHaveLength(1);
     expect(calls.filter((call) => call[0] === "exec")).toEqual([]);
+  });
+
+  describe("readiness", () => {
+    const exec = (call: string[]) => call[0] === "exec";
+    const execs = async (w: World) => (await w.podman.calls()).filter(exec);
+    const gate = (seen: string, name: string) => ({ command: ["sh", "-c", `test -e ${seen}/${name}`], interval: "100ms", timeout: "20s" });
+    const starting = (w: World) => `cat > /dev/null; echo started >> ${w.seen}/starts; ${OK}`;
+    const using = { settings: { services: ["postgres"] } };
+
+    test("AC-3.1 the container starts only after the service's check passed, which is retried until then", async () => {
+      const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: gate(seen, "ready") }) }) });
+      const step = w.run(starting(w), using);
+      await Bun.sleep(1_000);
+      expect((await execs(w)).length).toBeGreaterThanOrEqual(3);
+      expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
+      expect(await w.runs()).toEqual([]);
+      expect(existsSync(`${w.seen}/starts`)).toBe(false);
+      await writeFile(`${w.seen}/ready`, "");
+      expect(resultOf(await step).passed).toBe(true);
+      const calls = await w.podman.calls();
+      const script = calls.findIndex((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-")));
+      expect(calls.findLastIndex(exec)).toBeLessThan(script);
+      expect(existsSync(`${w.seen}/starts`)).toBe(true);
+    });
+
+    test("AC-3.2 every service's check must pass: the slowest one gates the start", async () => {
+      const w = await world({ services: ({ seen }) => ({ postgres: service(), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025], readiness: gate(seen, "mail-ready") }) }) });
+      const step = w.run(starting(w), { settings: { services: ["postgres", "mailpit"] } });
+      await Bun.sleep(1_000);
+      expect((await execs(w)).some((call) => call[1]!.endsWith("-postgres"))).toBe(true);
+      expect(await w.runs()).toEqual([]);
+      expect(existsSync(`${w.seen}/starts`)).toBe(false);
+      await writeFile(`${w.seen}/mail-ready`, "");
+      expect(resultOf(await step).passed).toBe(true);
+      const calls = await w.podman.calls();
+      const script = calls.findIndex((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-")));
+      for (const name of ["postgres", "mailpit"]) expect(calls.findLastIndex((call) => exec(call) && call[1]!.endsWith(`-${name}`))).toBeLessThan(script);
+    });
+
+    test("AC-3.4 a step interrupted while it waits for a check never starts its container and leaves nothing", async () => {
+      const w = await world({ services: { postgres: service({ readiness: { command: ["false"], interval: "100ms", timeout: "60s" } }) } });
+      const stop = new AbortController();
+      const began = Date.now();
+      const step = failure(w.run(starting(w), { ...using, signal: stop.signal }));
+      while ((await execs(w)).length === 0) await Bun.sleep(20);
+      stop.abort();
+      expect((await step).message).toContain("interrupted");
+      await until(() => w.store.workers().activeLeases().length === 0);
+      expect(Date.now() - began).toBeLessThan(15_000);
+      expect(existsSync(`${w.seen}/starts`)).toBe(false);
+      expect(await w.runs()).toEqual([]);
+      expect(await w.leftovers()).toEqual(NOTHING);
+    });
+
+    const never = { image: { reference: "example.com/db:1" }, environment: { POSTGRES_PASSWORD: "pw-s3cret-1" }, values: { DATABASE_URL: "postgres://u:pw-s3cret-1@127.0.0.1:5432/db" }, readiness: { command: ["false"], interval: "200ms", timeout: "2s" } };
+
+    test("AC-4.1 a check that does not pass in time is a setup failure that names the service, never starts the script and leaves nothing", async () => {
+      const w = await world({ services: { postgres: service(never) } });
+      const error = await failure(w.run(starting(w), using));
+      expect(error).toBeInstanceOf(InfrastructureError);
+      expect(error.message).toContain("postgres");
+      expect(error.message).toContain("was not ready");
+      expect(error.message).not.toContain("pw-s3cret-1");
+      expect(error.message).not.toContain("postgres://");
+      expect(existsSync(`${w.seen}/starts`)).toBe(false);
+      expect(await w.runs()).toEqual([]);
+      expect((await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "rm")).toHaveLength(1);
+      expect(await w.leftovers()).toEqual(NOTHING);
+      expect(w.executions()).toMatchObject([{ outcome: "failed" }]);
+    });
+
+    test("AC-4.2 the message names the service that failed, not a healthy one", async () => {
+      const w = await world({ services: { postgres: service(), mailpit: service({ ...never, image: { reference: "example.com/mail:1" }, ports: [1025] }) } });
+      const error = await failure(w.run(starting(w), { settings: { services: ["postgres", "mailpit"] } }));
+      expect(error).toBeInstanceOf(InfrastructureError);
+      expect(error.message).toContain("mailpit");
+      expect(error.message).not.toContain("postgres");
+      expect(await w.leftovers()).toEqual(NOTHING);
+    });
+
+    test("AC-4.3 the limit is the service's own timeout, and the check is tried again at its interval until then", async () => {
+      const w = await world({ services: { postgres: service(never) } });
+      const began = Date.now();
+      await failure(w.run(starting(w), using));
+      const took = Date.now() - began;
+      expect(took).toBeGreaterThanOrEqual(2_000);
+      expect(took).toBeLessThan(10_000);
+      expect((await execs(w)).length).toBeGreaterThanOrEqual(3);
+      expect((await execs(w)).length).toBeLessThanOrEqual(12);
+    });
+
+    test("AC-4.4 a service the engine cannot start is a setup failure that names it, and leaves nothing", async () => {
+      const w = await world({ services: { postgres: service() } });
+      await w.podman.failing("run --pod service", { code: 125, message: "image not known" });
+      const error = await failure(w.run(starting(w), using));
+      expect(error).toBeInstanceOf(InfrastructureError);
+      expect(error.message).toContain("postgres");
+      expect(await w.runs()).toEqual([]);
+      expect(await w.leftovers()).toEqual(NOTHING);
+    });
+  });
+
+  describe("connection values", () => {
+    const report = (w: World) => `cat > /dev/null; printenv DATABASE_URL > ${w.seen}/db; printenv MAIL_HOST > ${w.seen}/mail; true; printf '{"outcome":"success","summary":"ok"}'`;
+    const services = { postgres: service({ values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" } }), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025], values: { MAIL_HOST: "127.0.0.1:1025" } }) };
+
+    test("AC-5.1 each value is set under its declared name, for a step that lists the service and for no other", async () => {
+      const listed = await world({ services });
+      expect(resultOf(await listed.run(report(listed), { settings: { services: ["postgres", "mailpit"] } })).passed).toBe(true);
+      expect(await readFile(`${listed.seen}/db`, "utf8")).toBe("postgres://postgres:test@127.0.0.1:5432/postgres\n");
+      expect(await readFile(`${listed.seen}/mail`, "utf8")).toBe("127.0.0.1:1025\n");
+      const plain = await world({ services });
+      await plain.run(report(plain), { settings: { services: [] } });
+      expect([await readFile(`${plain.seen}/db`, "utf8"), await readFile(`${plain.seen}/mail`, "utf8")]).toEqual(["", ""]);
+    });
+
+    test("AC-5.2 a value never enters the engine's arguments", async () => {
+      const w = await world({ services: { postgres: service({ values: { DATABASE_URL: "postgres://u:pw-s3cret-1@127.0.0.1:5432/db" } }) } });
+      expect(resultOf(await w.run(report(w), { settings: { services: ["postgres"] } })).passed).toBe(true);
+      expect(await readFile(`${w.seen}/db`, "utf8")).toContain("pw-s3cret-1");
+      expect(JSON.stringify(await w.podman.calls())).not.toContain("pw-s3cret-1");
+    });
+  });
+
+  describe("the compose-style file", () => {
+    const declared = {
+      postgres: service({ environment: { POSTGRES_PASSWORD: "pw-s3cret-1" }, values: { DATABASE_URL: "postgres://u:pw-s3cret-1@127.0.0.1:5432/db" } }),
+      mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025, 8025] }),
+    };
+    /** The files below the coordinator's artifacts that name the pod. */
+    const filesOf = async (w: World, pod: string) => {
+      const found: string[] = [];
+      for (const entry of await readdir(w.config.settings.artifacts, { recursive: true, withFileTypes: true })) {
+        const file = path.join(entry.parentPath, entry.name);
+        if (entry.isFile() && (await readFile(file, "utf8")).includes(pod)) found.push(file);
+      }
+      return found;
+    };
+    const podsOf = async (w: World) => (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "create").map((call) => flag(call, "--name")!);
+    const ran = async () => {
+      const w = await world({ services: declared });
+      const settings = { environment: { API_TOKEN: "tok-9f3" }, services: ["postgres", "mailpit"] };
+      expect(resultOf(await w.run(OK, { settings })).passed).toBe(true);
+      const [pod] = await podsOf(w);
+      const [file] = await filesOf(w, pod!);
+      return { w, pod: pod!, file: file!, files: await filesOf(w, pod!) };
+    };
+
+    test("AC-6.1 it names the pod and, for the run's container and each service, the image, ports and variable names", async () => {
+      const { pod, file, files, w } = await ran();
+      expect(files).toHaveLength(1);
+      const document = parse(await readFile(file, "utf8")) as { name: string; services: Record<string, { image: string; ports?: (string | number)[]; environment?: string[] | Record<string, unknown> }> };
+      const names = (entry: { environment?: string[] | Record<string, unknown> }) => (Array.isArray(entry.environment) ? entry.environment : Object.keys(entry.environment ?? {}));
+      expect(document.name).toBe(pod);
+      const { postgres, mailpit, ...others } = document.services;
+      expect(postgres!.image).toBe("example.com/db:1");
+      expect(postgres!.ports!.map(Number)).toEqual([5432]);
+      expect(names(postgres!)).toContain("POSTGRES_PASSWORD");
+      expect(mailpit!.image).toBe("example.com/mail:1");
+      expect(mailpit!.ports!.map(Number)).toEqual([1025, 8025]);
+      expect(names(mailpit!)).toEqual([]);
+      const [run, ...rest] = Object.values(others);
+      expect(rest).toEqual([]);
+      expect(run!.image).toBe("example.com/app:1");
+      expect(names(run!)).toContain("API_TOKEN");
+      expect(names(run!)).toContain("DATABASE_URL");
+      // The next attempt has a pod and a file of its own.
+      expect(resultOf(await w.run(OK, { key: "key-2", settings: { services: ["postgres"] } })).passed).toBe(true);
+      const second = (await podsOf(w)).find((name) => name !== pod)!;
+      expect(await filesOf(w, second)).toHaveLength(1);
+      expect(await filesOf(w, pod)).toHaveLength(1);
+    });
+
+    test("AC-6.2 it holds no environment value and no connection value", async () => {
+      const { file } = await ran();
+      const text = await readFile(file, "utf8");
+      for (const value of ["pw-s3cret-1", "tok-9f3", "postgres://", "127.0.0.1"]) expect(text).not.toContain(value);
+      expect(text).not.toMatch(/\w=\S/);
+      for (const name of ["POSTGRES_PASSWORD", "API_TOKEN", "DATABASE_URL"]) expect(text).toContain(name);
+    });
+  });
+
+  describe("what a job asks of a worker", () => {
+    const GiB = (count: number) => ({ resources: { memory: `${count}GiB` } });
+    const waiting = (w: World) => `cat > /dev/null; echo started >> ${w.seen}/starts; while [ ! -e ${w.seen}/go ]; do sleep 0.02; done; ${OK}`;
+    const holding = async (declared: Record<string, unknown>, holder: Record<string, unknown>) => {
+      const w = await world({ services: declared });
+      const step = w.run(waiting(w), { settings: holder });
+      await until(() => existsSync(`${w.seen}/starts`));
+      return { w, step, release: () => writeFile(`${w.seen}/go`, "") };
+    };
+    const waits = (reason: string) => ({ status: "pending", message: `Waiting for a worker: no worker gives a job ${reason}`, unlimited: true });
+
+    test("AC-7.1 a job that fits alone but not with its services waits, and starts nothing", async () => {
+      const w = await world({ services: { postgres: service(GiB(4)) } });
+      expect(await w.run(OK, { settings: { ...GiB(5), services: ["postgres"] } })).toMatchObject(waits("9216 MiB of memory"));
+      expect((await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "create")).toEqual([]);
+      expect(w.store.workers().activeLeases()).toHaveLength(0);
+      expect(resultOf(await w.run(OK, { settings: { ...GiB(5), services: [] } })).passed).toBe(true);
+    });
+
+    test("AC-7.2 a running job holds its services' memory, not only the step's", async () => {
+      const { w, step, release } = await holding({ postgres: service(GiB(2)) }, { ...GiB(3), services: ["postgres"] });
+      const asked = { key: "key-2", settings: GiB(4) };
+      expect(await w.run(OK, asked)).toMatchObject(waits("4096 MiB of memory"));
+      expect(await w.runs()).toHaveLength(1);
+      await release();
+      expect(resultOf(await step).passed).toBe(true);
+      await until(() => w.store.workers().activeLeases().length === 0);
+      expect(resultOf(await w.run(OK, asked)).passed).toBe(true);
+    });
+
+    test("AC-7.3 services add up, a step with no memory still asks for theirs, and a service without resources adds nothing", async () => {
+      const declared = { s1: service({ ...GiB(2), image: { reference: "example.com/s1:1" }, ports: [] }), s2: service({ ...GiB(3), image: { reference: "example.com/s2:1" }, ports: [] }), s3: service({ image: { reference: "example.com/s3:1" }, ports: [] }) };
+      const three = await holding(declared, GiB(3));
+      expect(await three.w.run(OK, { key: "key-2", settings: { ...GiB(1), services: ["s1", "s2", "s3"] } })).toMatchObject(waits("6144 MiB of memory"));
+      expect(await three.w.run(OK, { key: "key-3", settings: { ...GiB(1), services: ["s1", "s2"] } })).toMatchObject(waits("6144 MiB of memory"));
+      expect(resultOf(await three.w.run(OK, { key: "key-4", settings: { services: ["s1", "s2"] } })).passed).toBe(true);
+      await three.release();
+      await three.step;
+      const four = await holding(declared, GiB(4));
+      expect(await four.w.run(OK, { key: "key-2", settings: { services: ["s1", "s2"] } })).toMatchObject(waits("5120 MiB of memory"));
+      await four.release();
+      await four.step;
+      const alone = await world({ services: declared });
+      expect(resultOf(await alone.run(OK, { settings: { ...GiB(4), services: ["s2", "s3"] } })).passed).toBe(true);
+    });
+
+    test("AC-7.4 the CPUs of services are counted beside the memory", async () => {
+      const { w, step, release } = await holding({ postgres: service({ resources: { cpus: 2 } }) }, { resources: { cpus: 1 }, services: ["postgres"] });
+      expect(await w.run(OK, { key: "key-2", settings: { resources: { cpus: 2 } } })).toMatchObject({ status: "pending", message: "Waiting for a worker: no worker gives a job 2 CPUs" });
+      await release();
+      await step;
+      await until(() => w.store.workers().activeLeases().length === 0);
+      expect(resultOf(await w.run(OK, { key: "key-2", settings: { resources: { cpus: 2 } } })).passed).toBe(true);
+    });
+
+    test("AC-7.5 each container still gets its own limits, not the sum", async () => {
+      const w = await world({ services: { postgres: service({ resources: { memory: "1GiB", cpus: 1 } }), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025] }) } });
+      expect(resultOf(await w.run(OK, { settings: { resources: { memory: "2GiB", cpus: 1.5 }, services: ["postgres", "mailpit"] } })).passed).toBe(true);
+      const limits = (call: string[]) => ["--memory", "--memory-swap", "--cpus"].map((name) => (call.includes(name) ? flag(call, name) : undefined));
+      expect((await w.runs()).map(limits)).toEqual([["2147483648b", "2147483648b", "1.5"]]);
+      const [postgres, mailpit] = await runsOf(w, "conveyor-service-");
+      expect(limits(postgres!)).toEqual(["1073741824b", "1073741824b", "1"]);
+      expect(limits(mailpit!)).toEqual([undefined, undefined, undefined]);
+    });
   });
 });
