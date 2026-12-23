@@ -237,6 +237,15 @@ describe("run, conversation and review events", () => {
     const { store, types } = await world();
     expect(types(() => new ItemTodos(store.sqlite()).set(ISSUE, [{ id: "a", text: "A", status: "pending" }], null, "2026-10-17T00:00:00Z"))).toEqual(["todo.changed"]);
   });
+  test("a recorded release lookup", async () => {
+    const { store, types } = await world();
+    const lookup = {
+      runId: null, source: { kind: "github", repository: "owner/my-app" }, sourceName: "owner/my-app", options: { includePrereleases: false, count: 1 },
+      fetchedAt: "2026-12-21T00:00:00Z", recordedAt: "2026-12-21T00:00:00Z", versions: [{ tag: "v1", url: "https://example.com/v1" }],
+    };
+    expect(types(() => store.releaseLookups().record(ISSUE, lookup))).toEqual(["release.lookedUp"]);
+    expect(types(() => store.releaseLookups().list(ISSUE))).toEqual([]);
+  });
   test("a criterion approval and its withdrawal", async () => {
     const { store, types } = await world();
     const approvals = new CriterionApprovals(store.sqlite());

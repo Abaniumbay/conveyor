@@ -125,6 +125,9 @@ export const EVENT_CATALOGUE = {
     findingId: id, type: z.enum(FINDING_TYPES), change: z.enum(FINDING_CHANGES),
   }).strict()),
   "todo.changed": define("Gates and review", "An item's to-do list changed.", z.object({}).strict()),
+  "release.lookedUp": define("Gates and review", "A release lookup an agent asked for was answered and recorded on the item.", z.object({
+    lookupId: id, kind: id, name: id,
+  }).strict()),
   "criterion.approvalChanged": define("Gates and review", "A reviewer approved an acceptance criterion at a head, or withdrew the approval.", z.object({
     criterionId: id, approved: z.boolean(), headSha: sha.nullable(),
   }).strict()),

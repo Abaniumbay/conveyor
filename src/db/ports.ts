@@ -30,9 +30,9 @@ export type JournalStore = Pick<ConveyorStore,
   | "getSourceMutation" | "getSourceMutationByKey" | "getLatestSourceMutationByKeyPrefix"
 >;
 
-/** What gates read: findings, criterion approvals and test evidence, review threads, todos, indicators, manual gates and advisory CI. */
+/** What gates read: findings, criterion approvals and test evidence, review threads, todos, release lookups, indicators, manual gates and advisory CI. */
 export type EvidenceStore = Pick<ConveyorStore,
-  | "findings" | "criterionApprovals" | "reviewThreads" | "todos" | "manualGates" | "advisoryWatchStore"
+  | "findings" | "criterionApprovals" | "reviewThreads" | "todos" | "releaseLookups" | "manualGates" | "advisoryWatchStore"
   | "criterionTestEvidence" | "replaceCriterionTestEvidence" | "refreshCriterionTestEvidence"
   | "saveIndicator" | "listIndicators" | "clearIndicator" | "findIssueIdsByIndicatorHead"
 >;

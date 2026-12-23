@@ -84,6 +84,7 @@ Each event has:
 | `gate.boardApprovalChanged` | fact | A board approval was made required or optional for one stage. | `stageId`: string<br>`required`: boolean |
 | `gate.boardApproved` | fact | A person approved the board gate for one stage visit. | `stageId`: string<br>`stageEpoch`: integer<br>`attempt`: integer |
 | `gate.requirementChanged` | fact | A manual gate was made required or optional. | `stageId`: string<br>`gateId`: string<br>`required`: boolean |
+| `release.lookedUp` | fact | A release lookup an agent asked for was answered and recorded on the item. | `lookupId`: string<br>`kind`: string<br>`name`: string |
 | `todo.changed` | fact | An item's to-do list changed. | - |
 
 ### Changes and CI

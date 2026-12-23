@@ -188,6 +188,7 @@ Tools are the registry's `tool` tasks, named in camelCase:
 - `change.*`: `get`, `setMetadata`, `checkCriterion`, `uncheckCriterion`, `comment`, `resolveFinding`, `listFindings`
 - `ci.getLogs`, `conversation.get`
 - `todo.*`: `get`, `set`, `update`
+- `release.*`: `latest`, `listLookups`
 - `agent.*`: `askQuestion`, `reportProgress`, `reportRationale`, `reportBlocker`, `reportResult`, `reportMilestone`, `recordArtifact`
 
 `agents.<id>.tasks` is the exact grant (default: every grantable tool); `change.dismissFinding` can never be granted to an agent. The legacy snake_case names remain accepted as aliases in grants (`tools:` is normalised to `tasks`; using both is an error) and in calls:

@@ -11,6 +11,7 @@ import type { TaskDeps } from "./deps";
 import { itemGroup } from "./item";
 import { legacyGroup } from "./legacy";
 import { operatorGroup } from "./operator";
+import { releaseGroup } from "./release";
 import { scriptGroup } from "./script";
 import { todoGroup } from "./todo";
 import { workspaceGroup } from "./workspace";
@@ -32,6 +33,7 @@ const NATIVE_GROUPS: TaskGroup<TaskDeps>[] = [
   agentGroup,
   conversationGroup,
   todoGroup,
+  releaseGroup,
   scriptGroup,
   operatorGroup,
 ];

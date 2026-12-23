@@ -18,6 +18,7 @@ import { ReviewFindings } from "./review-findings";
 import { CriterionApprovals } from "./review-records";
 import { ReviewThreads } from "./review-threads";
 import { ItemTodos } from "./todos";
+import { ReleaseLookups } from "./release-lookups";
 import { StepExecutions, type StepExecution } from "./step-executions";
 import { Workers } from "./workers";
 
@@ -428,6 +429,7 @@ export class ConveyorStore {
   readonly #reviewThreads: ReviewThreads;
   readonly #manualGates: ManualGateApprovals;
   readonly #todos: ItemTodos;
+  readonly #releaseLookups: ReleaseLookups;
   readonly #workers: Workers;
   readonly #stepExecutions: StepExecutions;
   readonly #reports: ReportQueries;
@@ -444,6 +446,7 @@ export class ConveyorStore {
     this.#reviewThreads = new ReviewThreads(database);
     this.#manualGates = new ManualGateApprovals(database);
     this.#todos = new ItemTodos(database);
+    this.#releaseLookups = new ReleaseLookups(database);
     this.#workers = new Workers(database);
     this.#stepExecutions = new StepExecutions(database);
     this.#reports = new ReportQueries(database);
@@ -520,6 +523,11 @@ export class ConveyorStore {
   /** Each item's agent todo list. */
   todos(): ItemTodos {
     return this.#todos;
+  }
+
+  /** The release lookups recorded on each item. */
+  releaseLookups(): ReleaseLookups {
+    return this.#releaseLookups;
   }
 
   /** The workers of this installation: enrollment, identity, presence and leases. */
@@ -1153,7 +1161,7 @@ export class ConveyorStore {
 
   /**
    * Deletes everything held about a purged item once its workspaces are gone: the issue and, with it,
-   * stage state, journal, todos, questions and relationships, plus its runs and push events. The
+   * stage state, journal, todos, release lookups, questions and relationships, plus its runs and push events. The
    * event log keeps the item's events.
    */
   finishPurge(issueId: string): void {

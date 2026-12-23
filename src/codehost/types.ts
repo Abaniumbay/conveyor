@@ -90,7 +90,26 @@ export interface ReviewThreadState {
   comments: Array<{ counted: boolean; own: boolean }>;
 }
 
+/** A published release and the commit its tag points to. */
+export interface CodeHostRelease {
+  tag: string;
+  commitSha: string;
+  url: string;
+  publishedAt: string;
+}
+
+export type ReleasesResult =
+  | { found: true; releases: CodeHostRelease[] }
+  | { found: false; reason: "repository-not-found" | "no-releases" | "no-stable-release" }
+  /** A release's tag does not lead to a commit. */
+  | { found: false; reason: "unresolved-tag"; tag: string };
+
 export interface CodeHost {
+  /**
+   * The newest `count` releases of any repository on the host, newest first, never a draft. Without
+   * prereleases, a single one is the release the host marks as latest. Reads the host afresh.
+   */
+  listReleases?(input: { repository: string; includePrereleases: boolean; count: number }): Promise<ReleasesResult>;
   /** Finds the currently open change for a branch without creating another one. */
   findOpenChange?(input: { address: string; branch: string }): Promise<ChangeRequest | null>;
   /** Pushes the workspace branch; with `base`, first brings it up to date with that base branch. */
