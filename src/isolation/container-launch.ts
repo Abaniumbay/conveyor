@@ -274,7 +274,7 @@ const INSPECT_MS = 5_000;
 /**
  * Watches a Podman container's own pids accounting. The kernel counts the forks its pids controller rejected in the
  * cgroup's `pids.events` (`max N`) and the limit is its `pids.max`. `--rm` removes the container and its cgroup the moment
- * the command ends, so they are sampled while it runs, and once more when the watch is finished. A watch never fails the run.
+ * the command ends, so they are sampled while it runs, and once more when the watch is finished. A rejection that happens and ends the container between two samples is not seen. A watch never fails the run.
  */
 export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>): ProcessLimitWatch {
   const stopped = new AbortController();

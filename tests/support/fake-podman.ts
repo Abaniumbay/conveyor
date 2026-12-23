@@ -209,9 +209,10 @@ void (async () => { for await (const chunk of process.stdin) child.stdin.write(c
 await Promise.all([relay(child.stdout, Bun.stdout), relay(child.stderr, Bun.stderr)]);
 const code = await child.exited;
 if (pids) {
-  // The engine's watcher is given the time it needs to look; the cgroup then goes soon after the container, as it does.
+  // The engine's watcher is given the time it needs to look; the cgroup then goes with the container, as with --rm.
   for (let waited = 0; !existsSync(cgroup + "/inspected") && waited < 5000; waited += 20) await Bun.sleep(20);
-  Bun.spawn(["/bin/sh", "-c", 'sleep 2; rm -rf "$1"', "sh", cgroup], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" }).unref();
+  await Bun.sleep(300);
+  rmSync(cgroup, { recursive: true, force: true });
 }
 rmSync(containers + name, { force: true });
 process.exit(code);
