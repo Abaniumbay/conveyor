@@ -85,6 +85,25 @@ const CGROUPS = `if (command === "inspect") {
 }
 `;
 
+const CGROUP_SETUP = `// A run container of a test that made it reach its process limit: its cgroup holds the kernel's count of rejected forks.
+const cgroup = directory + "/cgroups/" + name;
+const pids = (name.startsWith("conveyor-agent-") || name.startsWith("conveyor-script-")) && existsSync(directory + "/pids.json") ? read(directory + "/pids.json") : null;
+if (pids) {
+  mkdirSync(cgroup, { recursive: true });
+  writeFileSync(cgroup + "/pids.events", "max " + pids.count + "\\n");
+  writeFileSync(cgroup + "/pids.max", pids.limit + "\\n");
+}
+`;
+
+const CGROUP_TEARDOWN = `const code = await child.exited;
+if (pids) {
+  // The engine's watcher is given the time it needs to look; the cgroup then goes with the container, as with --rm.
+  for (let waited = 0; !existsSync(cgroup + "/inspected") && waited < 5000; waited += 20) await Bun.sleep(20);
+  await Bun.sleep(300);
+  rmSync(cgroup, { recursive: true, force: true });
+}
+`;
+
 /** The part of the stand-in that runs a command in a container. */
 const EXEC_PROGRAM = `if (command === "exec") {
   // \`exec <container> <command>\` runs in a service container, with the environment it was given; \`exec --workdir <folder> <container> <command>\` in a run's.
@@ -196,25 +215,10 @@ const record = JSON.stringify({ pid: 0, owner, network, pod, mounts }).replace("
 const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
 const child = Bun.spawn(["/bin/sh", "-c", start, "sh", containers + name, record, ...rest.slice(at + 1).map(here)], { cwd: here(flags["--workdir"][0]), env: { PATH: process.env.PATH, ...env }, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 process.on("SIGTERM", () => child.kill("SIGTERM"));
-// A run container of a test that made it reach its process limit: its cgroup holds the kernel's count of rejected forks.
-const cgroup = directory + "/cgroups/" + name;
-const pids = (name.startsWith("conveyor-agent-") || name.startsWith("conveyor-script-")) && existsSync(directory + "/pids.json") ? read(directory + "/pids.json") : null;
-if (pids) {
-  mkdirSync(cgroup, { recursive: true });
-  writeFileSync(cgroup + "/pids.events", "max " + pids.count + "\\n");
-  writeFileSync(cgroup + "/pids.max", pids.limit + "\\n");
-}
-const relay = async (from, to) => { for await (const chunk of from) await Bun.write(to, chunk); };
+${CGROUP_SETUP}const relay = async (from, to) => { for await (const chunk of from) await Bun.write(to, chunk); };
 void (async () => { for await (const chunk of process.stdin) child.stdin.write(chunk); child.stdin.end(); })().catch(() => {});
 await Promise.all([relay(child.stdout, Bun.stdout), relay(child.stderr, Bun.stderr)]);
-const code = await child.exited;
-if (pids) {
-  // The engine's watcher is given the time it needs to look; the cgroup then goes with the container, as with --rm.
-  for (let waited = 0; !existsSync(cgroup + "/inspected") && waited < 5000; waited += 20) await Bun.sleep(20);
-  await Bun.sleep(300);
-  rmSync(cgroup, { recursive: true, force: true });
-}
-rmSync(containers + name, { force: true });
+${CGROUP_TEARDOWN}rmSync(containers + name, { force: true });
 process.exit(code);
 `;
 

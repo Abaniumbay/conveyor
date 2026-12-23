@@ -134,6 +134,10 @@ async function startPodAndHolder(options: {
   }
 }
 
+function containerOf(engine: string, launch: { watchProcessLimit: () => ProcessLimitWatch } | undefined): NonNullable<RunNetwork["container"]> {
+  return launch ? { engine, watchProcessLimit: launch.watchProcessLimit } : { engine };
+}
+
 async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Promise<RunNetwork> {
   const { directory, policy, container } = options;
   const dataSocket = path.join(directory, "data.sock");
@@ -195,7 +199,7 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   let closed: Promise<void> | undefined;
   return {
     ...(relay ? { relay } : {}),
-    ...(container ? { container: { engine: container.engine, ...(launch ? { watchProcessLimit: launch.watchProcessLimit } : {}) } } : {}),
+    ...(container ? { container: containerOf(container.engine, launch) } : {}),
     ...(launch ? { execute: launch.execute } : {}),
     commandEnvironment: runPortPlan(portOptions).dataEnv,
     wrap(env, build, filesystem) {
