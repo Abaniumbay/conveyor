@@ -14,7 +14,6 @@ import { ContextSizeError } from "../db/journal";
 import { ConveyorStore, type StoredIssue } from "../db/store";
 import { localBackend } from "../execution/local";
 import type { ExecutionBackend } from "../execution/types";
-import type { ImageRegistry, PackageRegistry } from "../registry/types";
 import type { Harness, SteeringRunInput, SteeringRunResult } from "../harness/types";
 import { DEFAULT_CI_TYPE, pluginContext, PluginRegistry, type WebhookReceipt } from "../core/plugins";
 import type { ItemSourceClient } from "../source/client";
@@ -216,8 +215,6 @@ export class ConveyorService {
   readonly #waitDispatcher: WaitDispatcher;
   readonly #waitListener: WaitEventListener | null;
   readonly #harnesses: Record<string, Harness>;
-  readonly #packageRegistries: Record<string, PackageRegistry>;
-  readonly #imageRegistries: Record<string, ImageRegistry>;
   readonly #execution: ExecutionBackend;
   readonly #plugins: PluginRegistry;
   readonly #manualGateApprovals: ManualGateApprovals;
@@ -348,8 +345,6 @@ export class ConveyorService {
     this.#sinks = sinks.map((sink) => new SinkRunner(store.events(), sink));
     this.workspaceManager = new WorkspaceManager(config.settings.workspaces);
     this.#harnesses = implementations.harnesses ?? this.#plugins.harnesses();
-    this.#packageRegistries = this.#plugins.packageRegistries();
-    this.#imageRegistries = this.#plugins.imageRegistries();
     this.#execution = implementations.execution ?? localBackend;
     this.#manualGateApprovals = store.manualGates();
     this.#sync = new RepositorySync({
@@ -1187,8 +1182,8 @@ export class ConveyorService {
       delivery: () => this.loadDeliveryState(issueId, repository.address),
       forgetChange: () => this.forgetChange(issueId, repository.address),
       codeHost: this.executionCodeHost(issueId, this.codeHostFor(repository.id)),
-      packageRegistries: this.#packageRegistries,
-      imageRegistries: this.#imageRegistries,
+      packageRegistries: this.#plugins.packageRegistries(),
+      imageRegistries: this.#plugins.imageRegistries(),
       ci: {
         provider: () => this.executionCiProvider(repository.id),
         watchAdvisory: (input) => {

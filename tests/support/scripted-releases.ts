@@ -41,6 +41,14 @@ export function annotated(tag: string, objects: string[], commit: string): NonNu
   };
 }
 
+/** One page of a list, by GitHub's `per_page` and `page` with their defaults. */
+function pageOf<T>(entries: readonly T[], query: string): T[] {
+  const parameters = new URLSearchParams(query);
+  const size = Number(parameters.get("per_page") ?? 30);
+  const page = Number(parameters.get("page") ?? 1);
+  return entries.slice((page - 1) * size, page * size);
+}
+
 export class ScriptedReleases implements GitHubTransport {
   readonly paths: string[] = [];
   /** Set to make every request fail this way. */
@@ -64,12 +72,7 @@ export class ScriptedReleases implements GitHubTransport {
       const stable = repository.releases.filter((entry) => !entry.draft && !entry.prerelease);
       return (repository.latest === undefined ? stable[0] : stable.find((entry) => entry.tag_name === repository.latest)) ?? null;
     }
-    if (rest.startsWith("releases?")) {
-      const query = new URLSearchParams(rest.slice("releases?".length));
-      const size = Number(query.get("per_page") ?? 30);
-      const page = Number(query.get("page") ?? 1);
-      return repository.releases.slice((page - 1) * size, page * size);
-    }
+    if (rest.startsWith("releases?")) return pageOf(repository.releases, rest.slice("releases?".length));
     if (rest.startsWith("git/ref/tags/")) {
       const tag = decodeURIComponent(rest.slice("git/ref/tags/".length));
       const scripted = repository.tags?.refs[tag];
