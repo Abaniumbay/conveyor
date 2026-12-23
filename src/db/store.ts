@@ -376,6 +376,30 @@ const CONVERSATION_MESSAGE_LIMIT = 4_000;
 /** Webhook deliveries deleted per statement. */
 const SOURCE_EVENT_PRUNE_BATCH = 1_000;
 
+/** The owners (`issue:<n>`, `change:<n>`) a cached read's key and recorded provenance name; null when none is provable or the provenance cannot be read. */
+function mirrorRowOwners(key: string, ownersJson: string | null): string[] | null {
+  const match = /^repos\/([^/]+)\/([^/]+)\/(issues|pulls)\/(\d+)(?:\/[^/]+)*$/.exec(key.split(" ")[0]!.replace(/[?#].*$/, ""));
+  const owners: string[] = match ? [`${match[3] === "issues" ? "issue" : "change"}:${match[4]}`] : [];
+  if (ownersJson !== null) {
+    let named: unknown;
+    try {
+      named = JSON.parse(ownersJson);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(named) || !named.every((owner) => typeof owner === "string")) return null;
+    owners.push(...named as string[]);
+  }
+  return owners.length === 0 ? null : owners;
+}
+
+/** Whether the work an owner names in `repo` is finished; an owner that is malformed or unknown is not. */
+function ownerFinished(owner: string, repo: string, finishedIssue: Map<string, boolean>, finishedChange: Map<string, boolean>): boolean {
+  const parsed = /^(issue|change):(\d+)$/.exec(owner);
+  if (!parsed) return false;
+  return parsed[1] === "issue" ? finishedIssue.get(`${repo}#${parsed[2]}`) === true : finishedChange.get(`${repo}!${parsed[2]}`) === true;
+}
+
 /** The repository a cached read's key names (`repos/<owner>/<repo>/…`), or undefined when Conveyor does not manage it. */
 function repositoryOfKey(key: string, repositories: ReadonlyMap<string, string>): string | undefined {
   const match = /^repos\/([^/]+)\/([^/?\s]+)\//.exec(key);
@@ -2432,29 +2456,12 @@ export class ConveyorStore {
     const keys: string[] = [];
     const rows = db.query("SELECT key, owners_json FROM github_mirror WHERE updated_at < ? ORDER BY key").iterate(before) as Iterable<{ key: string; owners_json: string | null }>;
     for (const row of rows) {
-      const match = /^repos\/([^/]+)\/([^/]+)\/(issues|pulls)\/(\d+)(?:\/[^/]+)*$/.exec(row.key.split(" ")[0]!.replace(/[?#].*$/, ""));
-      const owners: string[] = [];
-      let provable = true;
-      if (match) owners.push(`${match[3] === "issues" ? "issue" : "change"}:${match[4]}`);
-      if (row.owners_json !== null) {
-        try {
-          const named: unknown = JSON.parse(row.owners_json);
-          if (Array.isArray(named) && named.every((owner) => typeof owner === "string")) owners.push(...named as string[]);
-          else provable = false;
-        } catch {
-          provable = false;
-        }
-      }
-      if (!provable || owners.length === 0) continue;
+      const owners = mirrorRowOwners(row.key, row.owners_json);
+      if (owners === null) continue;
       // Provenance names work in the repository the key belongs to; a key without one cannot be attributed.
       const repo = repositoryOfKey(row.key, repositories);
       if (repo === undefined) continue;
-      const finished = owners.every((owner) => {
-        const parsed = /^(issue|change):(\d+)$/.exec(owner);
-        if (!parsed) return false;
-        return (parsed[1] === "issue" ? finishedIssue : finishedChange).get(`${repo}${parsed[1] === "issue" ? "#" : "!"}${parsed[2]}`) === true;
-      });
-      if (!finished) continue;
+      if (!owners.every((owner) => ownerFinished(owner, repo, finishedIssue, finishedChange))) continue;
       keys.push(row.key);
       if (keys.length >= limit) break;
     }

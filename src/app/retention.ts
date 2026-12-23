@@ -107,6 +107,13 @@ async function retainContextHistory(store: ContextHistoryStore, ageMs: number | 
   return dryRun ? executions.countExpiredContextHistory(before) : pruneInBatches((limit) => executions.pruneContextHistoryBatch(before, limit));
 }
 
+/** Cached GitHub reads owned only by finished work, last written `ageMs` or longer before `now`, that retention removes (or, on a dry run, would remove). */
+async function retainGithubMirror(store: MirrorStore, ageMs: number | null | undefined, now: Date, dryRun: boolean): Promise<number> {
+  if (ageMs === undefined || ageMs === null) return 0;
+  const before = new Date(now.getTime() - ageMs).toISOString();
+  return dryRun ? store.countGithubMirrorBefore(before) : pruneInBatches((limit) => store.pruneGithubMirrorBatch(before, limit));
+}
+
 async function listArtifactEntries(artifacts: string, failures: string[]): Promise<string[]> {
   try {
     return await readdir(artifacts);
@@ -226,9 +233,6 @@ export async function applyRetention(input: {
     report.webhookDeliveries.deliveries = await retainWebhookDeliveries(input.store, new Date(now.getTime() - Math.max(input.webhookDeliveriesMs, REDELIVERY_WINDOW_MS)), dryRun);
   }
   report.contextHistory.versions = await retainContextHistory(input.store, input.policy.contextHistoryMs, now, dryRun);
-  if (input.githubMirrorMs !== undefined && input.githubMirrorMs !== null) {
-    const before = new Date(now.getTime() - input.githubMirrorMs).toISOString();
-    report.githubMirror.entries = dryRun ? input.store.countGithubMirrorBefore(before) : await pruneInBatches((limit) => input.store.pruneGithubMirrorBatch(before, limit));
-  }
+  report.githubMirror.entries = await retainGithubMirror(input.store, input.githubMirrorMs, now, dryRun);
   return report;
 }

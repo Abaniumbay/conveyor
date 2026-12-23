@@ -145,6 +145,11 @@ const SCHEDULING_EVENTS: readonly EventType[] = [
 /** How often the GitHub request counts are logged, and the window they cover. */
 const GITHUB_CALL_SUMMARY_MS = 60 * 60_000;
 
+/** Whether a retention pass removed anything worth logging. */
+function prunedAnything(report: RetentionReport): boolean {
+  return report.runHistory.events > 0 || report.artifacts.directories > 0 || report.homes.directories > 0 || report.eventLog.events > 0 || report.webhookDeliveries.deliveries > 0 || report.contextHistory.versions > 0 || report.githubMirror.entries > 0;
+}
+
 /** True when the error, or anything in its cause chain, is a stage script's temporary failure. */
 function hasTransientScriptCause(error: unknown): boolean {
   for (let depth = 0; depth < 4 && error instanceof Error; depth += 1) {
@@ -648,7 +653,7 @@ export class ConveyorService {
       githubMirrorMs: this.config.settings.retention.githubMirrorMs ?? null,
       dryRun: options.dryRun === true,
     });
-    if (!report.dryRun && (report.runHistory.events > 0 || report.artifacts.directories > 0 || report.homes.directories > 0 || report.eventLog.events > 0 || report.webhookDeliveries.deliveries > 0 || report.contextHistory.versions > 0 || report.githubMirror.entries > 0)) {
+    if (!report.dryRun && prunedAnything(report)) {
       log.info("Pruned finished work past retention", { runs: report.runHistory.runs, events: report.runHistory.events, artifactDirectories: report.artifacts.directories, artifactBytes: report.artifacts.bytes, homes: report.homes.directories, homeBytes: report.homes.bytes, eventLog: report.eventLog.events, webhookDeliveries: report.webhookDeliveries.deliveries, contextHistory: report.contextHistory.versions, githubMirror: report.githubMirror.entries });
     }
     if (!report.dryRun && report.homes.failures.length > 0) {
