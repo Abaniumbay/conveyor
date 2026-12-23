@@ -97,7 +97,14 @@ async function world(levels: Levels = {}) {
     issueId: "i1", sourceGuidance: "GUIDE", signal: new AbortController().signal,
     harnesses: { "claude-code": harness },
     // Every run goes to a worker, which launches the job it is sent with the local backend; the job's launch is what these tests are about.
-    execution: { script: localBackend.script, agent: (job) => localBackend.agent({ ...job, container: job.container && { ...job.container, remote: undefined } }) } as ExecutionBackend,
+    // The worker puts the programs under /conveyor/bin; here the fixture's own program stands in for each.
+    execution: {
+      script: localBackend.script,
+      agent: (job) => localBackend.agent({
+        ...job, container: job.container && { ...job.container, remote: undefined },
+        filesystem: { ...job.filesystem, runtime: job.filesystem.runtime?.map((command) => (command.startsWith("/conveyor/bin/") ? mcp : command)) },
+      }),
+    } as ExecutionBackend,
     delivery: async () => ({ pullRequest: null, checks: [] }),
     // The lease the service makes: a private context file of the run in the artifacts, named by `--context`.
     mcp: { create: async ({ runId }: { runId: string }) => {
