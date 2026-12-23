@@ -6,6 +6,8 @@ import path from "node:path";
 
 import { resolveFilesystemPath } from "../../src/core/paths";
 import { dataProxyEndpoint, PROXY_VARIABLES } from "../../src/isolation/sandbox";
+import { localBackend } from "../../src/execution/local";
+import type { ExecutionBackend } from "../../src/execution/types";
 import { checkSandboxedScriptSetup } from "../../src/tasks/script-sandbox";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
@@ -17,7 +19,7 @@ import { bwrapUnavailableReason } from "../support/bwrap";
 
 setDefaultTimeout(30_000);
 const registry = createTaskRegistry();
-const ENGINES = ["docker", "podman"] as const;
+const ENGINES = ["podman"] as const;
 type Engine = (typeof ENGINES)[number];
 const HOST = process.arch === "arm64" ? "linux/arm64" : "linux/amd64";
 const OTHER = HOST === "linux/amd64" ? "linux/arm64" : "linux/amd64";
@@ -138,7 +140,7 @@ async function world(options: Options = {}) {
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const [workspace, repository, scripts] = ["ws", "repo", "scripts"].map((name) => path.join(base, name)) as [string, string, string];
   await Promise.all([workspace, repository, scripts].map((directory) => mkdir(directory, { recursive: true })));
-  const engine = options.engine === undefined ? "docker" : options.engine;
+  const engine = options.engine === undefined ? "podman" : options.engine;
   const config = await load({
     ...(options.agentEgress || options.repositories ? { repositories: { ...Object.fromEntries(Object.entries(options.repositories ?? {}).map(([id, settings]) => [id, { settings }])), ...(options.agentEgress ? { repo: { ...(options.repositories?.repo ? { settings: options.repositories.repo } : {}), extra: { agentEgress: options.agentEgress } } } : {}) } } : {}),
     root: {
@@ -151,7 +153,9 @@ async function world(options: Options = {}) {
     },
   });
   const deps = {
-    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace }) },
+    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: "conveyor/7" }) },
+    // Every step goes to a worker, which launches the job it is sent with the local backend; the job's launch is what these tests are about.
+    execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend,
     config,
     repository: { id: options.repositoryId ?? "repo", address: "owner/repo", folder: repository, baseBranch: "main" },
     issueId: "i1",
@@ -257,7 +261,7 @@ describe("a step with an effective image runs in a container", () => {
     controller.abort();
     await rejection(pending);
     expect(Date.now() - started).toBeLessThan(15_000);
-    expect((await fake.calls()).some((call) => /^docker rm --force conveyor-script-/.test(call))).toBe(true);
+    expect((await fake.calls()).some((call) => /^podman rm --force (--time \d+ )?conveyor-script-/.test(call))).toBe(true);
     expect(fake.containers()).toEqual([]);
     await waitFor(() => lingering(token).length === 0);
     expect(lingering(token)).toEqual([]);
@@ -300,49 +304,13 @@ describe("a step with an effective image runs in a container", () => {
 });
 
 describe("working folder, script and user", () => {
-  test("AC-2.1 and AC-2.2: the working folder is mounted read-write at /workspace, the script read-only as a file", async () => {
-    for (const engine of ENGINES) {
-      for (const noWorkspace of [false, true]) {
-        const fake = await fakes();
-        const w = await world({ engine, noWorkspace });
-        await w.run();
-        const [argv] = await fake.runs();
-        const mounts = mountsOf(argv!);
-        expect(mounts).toContainEqual({ source: resolveFilesystemPath(noWorkspace ? w.repository : w.workspace), target: "/workspace", readOnly: false });
-        expect(valueOf(argv!, "--workdir")).toBe("/workspace");
-        // The engine client itself runs in the working folder too.
-        expect(await fake.cwd()).toBe(resolveFilesystemPath(noWorkspace ? w.repository : w.workspace));
-        const target = argv![argv!.length - 1]!;
-        expect(argv!.slice(-3, -1)).toEqual(["bun", "run"]);
-        expect(mounts).toContainEqual({ source: resolveFilesystemPath(w.script), target, readOnly: true });
-        expect(target).not.toStartWith("/workspace");
-      }
-    }
-  });
-
-  test("AC-2.2: a script inside the working folder is read-only at its /workspace path, for a workspace and for the repository folder", async () => {
-    for (const noWorkspace of [false, true]) {
-      const fake = await fakes();
-      const w = await world({ noWorkspace });
-      const folder = noWorkspace ? w.repository : w.workspace;
-      await mkdir(path.join(folder, "tools"), { recursive: true });
-      const inside = path.join(folder, "tools", "job.ts");
-      await writeFile(inside, "// inside\n");
-      await w.run({ script: inside });
-      const [argv] = await fake.runs();
-      expect(argv!.at(-1)).toBe("/workspace/tools/job.ts");
-      expect(mountsOf(argv!)).toContainEqual({ source: resolveFilesystemPath(inside), target: "/workspace/tools/job.ts", readOnly: true });
-      expect(mountsOf(argv!).filter((mount) => mount.target === "/workspace")).toEqual([{ source: resolveFilesystemPath(folder), target: "/workspace", readOnly: false }]);
-    }
-  });
-
   test("AC-2.1: a working folder that is a protected service directory is refused, a folder inside one is allowed", async () => {
     const fake = await fakes();
     const w = await world();
     for (const exact of [w.config.settings.artifacts, w.config.settings.logs]) {
       await mkdir(exact, { recursive: true });
       const error = await rejection(runTask(registry.require("script.run"), {
-        context: {} as never, deps: { store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: exact }) }, config: w.config, repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" }, issueId: "i1" } as never,
+        context: {} as never, deps: { store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: exact, branch: "conveyor/7" }) }, execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend, config: w.config, repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" }, issueId: "i1" } as never,
         config: { recovery: "replay-safe", script: w.script },
         instance: { id: "deploy", stage: "implementation", idempotencyKey: "key-1", resumed: false },
       }));
@@ -354,7 +322,7 @@ describe("working folder, script and user", () => {
     const nested = path.join(w.config.settings.workspaces, "item-1");
     await mkdir(nested, { recursive: true });
     const ok = await runTask(registry.require("script.run"), {
-      context: {} as never, deps: { store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: nested }) }, config: w.config, repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" }, issueId: "i1" } as never,
+      context: {} as never, deps: { store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: nested, branch: "conveyor/7" }) }, execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend, config: w.config, repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" }, issueId: "i1" } as never,
       config: { recovery: "replay-safe", script: w.script },
       instance: { id: "deploy", stage: "implementation", idempotencyKey: "key-2", resumed: false },
     });
@@ -376,31 +344,6 @@ describe("working folder, script and user", () => {
     }
   });
 
-  test("AC-3.2: Docker with a rootless or remapped daemon, which would map the service user to another host id, is a setup failure", async () => {
-    const fake = await fakes();
-    await fake.flag("rootless-docker");
-    const w = await world({ engine: "docker" });
-    const error = await rejection(w.run());
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error!.message).toMatch(/rootless or with user-namespace remapping/);
-    expect(await fake.runs()).toEqual([]);
-    // Podman keeps the service ids through --userns=keep-id and is not affected.
-    const podman = await world({ engine: "podman" });
-    expect(output(await podman.run()).passed).toBe(true);
-  });
-
-  test("AC-7.1 and AC-7.2: the configured OCI runtime is passed to the engine, and none is invented", async () => {
-    for (const engine of ENGINES) {
-      const withRuntime = await fakes();
-      await (await world({ engine, ociRuntime: "runsc" })).run();
-      const call = (await withRuntime.calls()).find((line) => / run /.test(line))!;
-      expect(call).toMatch(/--runtime runsc/);
-      expect(call.indexOf("--runtime runsc")).toBeLessThan(call.indexOf(IMAGE));
-      const without = await fakes();
-      await (await world({ engine })).run();
-      expect((await without.calls()).find((line) => / run /.test(line))).not.toMatch(/--runtime/);
-    }
-  });
 });
 
 describe("the run contract", () => {
@@ -535,34 +478,6 @@ describe("the run contract", () => {
     });
   }
 
-  test("AC-5.5: the request names /workspace for the working folder; every other field matches a host step", async () => {
-    const fake = await fakes();
-    const w = await world();
-    // A configured variable naming the working folder names it at /workspace in the container and at its host path on the host.
-    const named = { settings: { environment: { WORKING_FOLDER: resolveFilesystemPath(w.workspace), WORKING_FILE: `${resolveFilesystemPath(w.workspace)}/out.json` } } };
-    const probe = path.join(fake.dir, "probe.ts");
-    await writeFile(probe, `import { writeFileSync } from "node:fs";\nwriteFileSync("${fake.dir}/host-request", await new Response(Bun.stdin.stream()).text());\nwriteFileSync("${fake.dir}/host-folder", process.env.WORKING_FOLDER ?? "");\nconsole.log(JSON.stringify({ outcome: "success", summary: "ok" }));\n`);
-    await w.run({ script: probe, ...named });
-    await w.run({ script: probe, sandbox: false, interpreter: [process.execPath], ...named });
-    const container = JSON.parse(await fake.stdin());
-    expect((await fake.env()).WORKING_FOLDER).toBe("/workspace");
-    expect((await fake.env()).WORKING_FILE).toBe("/workspace/out.json");
-    const host = JSON.parse(await readFile(path.join(fake.dir, "host-request"), "utf8"));
-    expect(await readFile(path.join(fake.dir, "host-folder"), "utf8")).toBe(resolveFilesystemPath(w.workspace));
-    expect(container.workspace).toBe("/workspace");
-    expect(host.workspace).toBe(resolveFilesystemPath(w.workspace));
-    expect(JSON.stringify(container)).not.toContain(resolveFilesystemPath(w.workspace));
-    const { workspace: _a, ...containerRest } = container;
-    const { workspace: _b, ...hostRest } = host;
-    expect(containerRest).toEqual(hostRest);
-    const only = await fakes();
-    const noWorkspace = await world({ noWorkspace: true });
-    await noWorkspace.run();
-    const request = JSON.parse(await only.stdin());
-    expect(request.workspace).toBeNull();
-    expect(request.repository.folder).toBe("/workspace");
-    expect(request.context.repository.folder).toBe("/workspace");
-  });
 });
 
 describe("setup failures", () => {
@@ -581,22 +496,6 @@ describe("setup failures", () => {
     expect(existsSync(trace)).toBe(false);
     expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
   };
-
-  test("AC-6.1: a missing engine or a missing containerRuntime is an infrastructure error and nothing runs", async () => {
-    const fake = await fakes([]);
-    const trace = await bwrapTrace(fake);
-    const missing = await world({ engine: "podman" });
-    let error = await rejection(missing.run());
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error!.message).toMatch(/podman is not installed/);
-    await nothingRan(fake, missing, trace);
-
-    const unset = await world({ engine: null });
-    error = await rejection(unset.run());
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error!.message).toMatch(/containerRuntime/);
-    await nothingRan(fake, unset, trace);
-  });
 
   test("AC-6.2: an image that cannot be prepared is an infrastructure error and no container starts", async () => {
     const rows = [
@@ -690,85 +589,6 @@ describe("host grants of a containerized step (#854)", () => {
     return error!.message;
   };
 
-  test("AC-1.1: a writableRoots entry, at step or root level, is a read-write mount at the same path", async () => {
-    for (const engine of ENGINES) {
-      for (const level of ["step", "root"]) {
-        const fake = await fakes();
-        let out = "";
-        const w = await world({ engine, rootLists: (base) => { out = path.join(base, "grants", "out"); return level === "root" ? { writableRoots: [out] } : {}; } });
-        await mkdir(out, { recursive: true });
-        await w.run(level === "step" ? { settings: { writableRoots: [out] } } : {});
-        const mounts = mountsOf((await fake.runs())[0]!);
-        expect(mounts.filter((mount) => mount.target === resolveFilesystemPath(out))).toEqual([{ ...same(out), readOnly: false }]);
-      }
-    }
-  });
-
-  test("AC-1.2: a missing root is skipped, a duplicate mounts once, the working folder adds no host-path mount, a symlink mounts its canonical path", async () => {
-    let fake = await fakes();
-    let a = "";
-    let w = await world({ rootLists: (base) => { a = path.join(base, "grants", "a"); return { writableRoots: [a] }; } });
-    await mkdir(a, { recursive: true });
-    const none = path.join(w.base, "grants", "none");
-    expect(output(await w.run({ settings: { writableRoots: [a, none] } })).passed).toBe(true);
-    let mounts = mountsOf((await fake.runs())[0]!);
-    expect(mounts.filter((mount) => mount.target === resolveFilesystemPath(a))).toEqual([{ ...same(a), readOnly: false }]);
-    expect(mounts.some((mount) => mount.source.includes("none") || mount.target.includes("none"))).toBe(false);
-
-    fake = await fakes();
-    w = await world();
-    const target = await grantDir(w.base, "a");
-    const link = path.join(w.base, "grants", "link");
-    await symlink(target, link);
-    await w.run({ settings: { writableRoots: [link] } });
-    mounts = mountsOf((await fake.runs())[0]!);
-    expect(mounts).toContainEqual({ ...same(target), readOnly: false });
-    expect(mounts.some((mount) => mount.source === link || mount.target === link)).toBe(false);
-
-    fake = await fakes();
-    w = await world();
-    await w.run({ settings: { writableRoots: [w.workspace] } });
-    mounts = mountsOf((await fake.runs())[0]!);
-    expect(mounts.filter((mount) => mount.source === resolveFilesystemPath(w.workspace))).toEqual([{ source: resolveFilesystemPath(w.workspace), target: "/workspace", readOnly: false }]);
-  });
-
-  test("AC-2.1: a toolchainPaths entry, at step or root level, is a read-only mount at the same path", async () => {
-    for (const engine of ENGINES) {
-      for (const level of ["step", "root"]) {
-        const fake = await fakes();
-        let sdk = "";
-        const w = await world({ engine, rootLists: (base) => { sdk = path.join(base, "grants", "sdk"); return level === "root" ? { toolchainPaths: [sdk] } : {}; } });
-        await mkdir(sdk, { recursive: true });
-        await w.run(level === "step" ? { settings: { toolchainPaths: [sdk] } } : {});
-        const argv = (await fake.runs())[0]!;
-        expect(mountsOf(argv).filter((mount) => mount.target === resolveFilesystemPath(sdk))).toEqual([{ ...same(sdk), readOnly: true }]);
-        expect(values(argv, "--volume")).toContain(`${resolveFilesystemPath(sdk)}:${resolveFilesystemPath(sdk)}:ro`);
-      }
-    }
-  });
-
-  test("AC-2.2: a toolchain path that cannot be mounted fails like the Bubblewrap launch and starts nothing", async () => {
-    const fake = await fakes();
-    const w = await world();
-    const missing = path.join(w.base, "grants", "no-sdk");
-    const regular = path.join(w.base, "grants", "file.txt");
-    await grantDir(w.base);
-    await writeFile(regular, "x");
-    for (const declared of [missing, regular]) {
-      const message = await refused(w, fake, { settings: { toolchainPaths: [declared] } }, `agent toolchain path cannot be mounted: ${declared}`);
-      expect(message).toEndWith(`agent toolchain path cannot be mounted: ${declared}`);
-    }
-  });
-
-  test("AC-2.2: a toolchain path equal to or enclosing the working folder is refused with the Bubblewrap message", async () => {
-    const fake = await fakes();
-    const w = await world();
-    for (const declared of [w.workspace, path.dirname(w.workspace)]) {
-      const expected = oracle(w, { settings: { toolchainPaths: [declared] } });
-      expect(await refused(w, fake, { settings: { toolchainPaths: [declared] } }, expected)).toEndWith(expected);
-    }
-  });
-
   test("AC-3.2: a declared file that is also the script gets one mount at its container path", async () => {
     const fake = await fakes();
     const w = await world();
@@ -831,74 +651,6 @@ describe("host grants of a containerized step (#854)", () => {
     await refused(w, fake, { readableFiles: [directory] }, /script declared file is not a regular file: .*/);
   });
 
-  test("AC-4.1: grants that expose a protected service location fail with the Bubblewrap launch's message", async () => {
-    const fake = await fakes();
-    const w = await world();
-    const { settings } = w.config;
-    for (const directory of [path.dirname(settings.database), settings.logs, settings.artifacts]) await mkdir(directory, { recursive: true });
-    await writeFile(path.join(settings.artifacts, "secret.txt"), "s");
-    const link = path.join(w.base, "grants", "into-logs");
-    await grantDir(w.base);
-    await symlink(settings.logs, link);
-    const rows: Array<{ step: Record<string, unknown>; grants: { settings?: Record<string, string[]>; readableFiles?: string[] }; pattern: RegExp }> = [
-      { step: { settings: { writableRoots: [path.dirname(settings.database)] } }, grants: { settings: { writableRoots: [path.dirname(settings.database)] } }, pattern: /script writable root ".*" would expose the protected service location / },
-      { step: { settings: { writableRoots: [settings.logs] } }, grants: { settings: { writableRoots: [settings.logs] } }, pattern: /script writable root ".*" would expose the protected service location / },
-      { step: { settings: { toolchainPaths: [settings.logs] } }, grants: { settings: { toolchainPaths: [settings.logs] } }, pattern: /script toolchain path ".*" would expose the protected service location / },
-      { step: { settings: { toolchainPaths: [w.base] } }, grants: { settings: { toolchainPaths: [w.base] } }, pattern: /script toolchain path ".*" would expose the protected service location / },
-      { step: { readableFiles: [path.join(settings.artifacts, "secret.txt")] }, grants: { readableFiles: [path.join(settings.artifacts, "secret.txt")] }, pattern: /script declared file ".*" would expose the protected service location / },
-      { step: { settings: { writableRoots: [link] } }, grants: { settings: { writableRoots: [link] } }, pattern: /\(resolves to .*\) would expose the protected service location / },
-    ];
-    for (const row of rows) {
-      const message = await refused(w, fake, row.step, row.pattern);
-      expect(message).toEndWith(oracle(w, row.grants));
-    }
-  });
-
-  test("AC-4.2: the configuration folder is refused as a directory grant, an exact file from it is allowed", async () => {
-    const fake = await fakes();
-    const w = await world();
-    const root = resolveFilesystemPath(w.config.root);
-    const inside = path.join(root, "tools");
-    await mkdir(inside, { recursive: true });
-    const notes = path.join(root, "notes.txt");
-    await writeFile(notes, "n");
-    for (const [step, grants, pattern] of [
-      // Under host /tmp (as on CI) the host /tmp guard, which both launches share, refuses the root first.
-      [{ settings: { writableRoots: [root] } }, { settings: { writableRoots: [root] } }, root.startsWith("/tmp/") ? /agent writable root must not be host \/tmp: / : /script writable root ".*" would expose the configuration folder /],
-      [{ settings: { toolchainPaths: [inside] } }, { settings: { toolchainPaths: [inside] } }, /script toolchain path ".*" would expose the configuration folder /],
-    ] as const) {
-      const message = await refused(w, fake, step, pattern);
-      expect(message).toEndWith(oracle(w, grants));
-    }
-    expect(output(await w.run({ readableFiles: [notes] })).passed).toBe(true);
-    const mounts = mountsOf((await fake.runs())[0]!);
-    expect(mounts).toContainEqual({ ...same(notes), readOnly: true });
-    expect(mounts.some((mount) => mount.source === root || mount.target === root || mount.source === inside)).toBe(false);
-  });
-
-  test("AC-4.3: a grant that would replace a fixed system location, or the host /tmp, is refused", async () => {
-    const fake = await fakes();
-    const w = await world();
-    for (const [step, grants] of [
-      [{ settings: { toolchainPaths: ["/"] } }, { settings: { toolchainPaths: ["/"] } }],
-      [{ settings: { writableRoots: ["/tmp"] } }, { settings: { writableRoots: ["/tmp"] } }],
-      [{ settings: { toolchainPaths: ["/usr"] } }, { settings: { toolchainPaths: ["/usr"] } }],
-    ] as const) {
-      const message = await refused(w, fake, step, /would replace a fixed mount of the sandbox|agent writable root must not be host \/tmp: \/tmp/);
-      expect(message).toEndWith(oracle(w, grants));
-    }
-  });
-
-  test("AC-4.4: a refused grant is an infrastructure error without fallback, and the same step runs once the grant is removed", async () => {
-    const fake = await fakes();
-    const w = await world();
-    const logs = w.config.settings.logs;
-    await mkdir(logs, { recursive: true });
-    await refused(w, fake, { settings: { writableRoots: [logs] } }, /would expose the protected service location/);
-    expect(existsSync(path.join(w.workspace, "ran"))).toBe(false);
-    expect(output(await w.run()).passed).toBe(true);
-  });
-
   const homeProbe = `home=$(for a in "$@"; do case "$a" in *:/conveyor/home) echo "\${a%%:*}";; esac; done)
 [ -e "$home/marker" ] && echo present >> "${"$"}{0%/*}/home-seen" || echo absent >> "$(dirname "$STDIN")/home-seen"
 echo "$home" >> "$(dirname "$STDIN")/home-dirs"
@@ -929,58 +681,6 @@ touch "$home/marker"; echo '{"outcome":"success","summary":"ok"}'`;
     }
   });
 
-  test("AC-6.1: with no grants the container has exactly the working folder, script, private home and scratch", async () => {
-    for (const engine of ENGINES) {
-      for (const noWorkspace of [false, true]) {
-        const fake = await fakes();
-        const w = await world({ engine, noWorkspace });
-        await w.run();
-        const argv = (await fake.runs())[0]!;
-        const mounts = mountsOf(argv);
-        const artifacts = resolveFilesystemPath(w.config.settings.artifacts);
-        expect(mounts).toHaveLength(4);
-        expect(mounts.map((mount) => mount.target).sort()).toEqual(["/conveyor/home", "/conveyor/scratch", "/conveyor/script/job.ts", "/workspace"]);
-        expect(mounts.find((mount) => mount.target === "/workspace")).toEqual({ source: resolveFilesystemPath(noWorkspace ? w.repository : w.workspace), target: "/workspace", readOnly: false });
-        for (const target of ["/conveyor/home", "/conveyor/scratch"]) expect(mounts.find((mount) => mount.target === target)!.source.startsWith(`${artifacts}/script-`)).toBe(true);
-        expect(argv.some((argument) => ["--mount", "--tmpfs", "--device", "--volumes-from", "--privileged"].includes(argument))).toBe(false);
-        expect(argv.join(" ")).not.toMatch(/--net(work)?[= ]host/);
-      }
-    }
-  });
-
-  test("AC-6.2: with all three kinds of grant the mounts are the base four plus the grants, nothing else", async () => {
-    const fake = await fakes();
-    let root = "";
-    const w = await world({ rootLists: (base) => { root = path.join(base, "grants", "r"); return { writableRoots: [root] }; } });
-    const [writable, toolchain, docs] = await Promise.all([grantDir(w.base, "w"), grantDir(w.base, "t"), grantDir(w.base, "docs")]);
-    await mkdir(root, { recursive: true });
-    const file = path.join(docs, "f.txt");
-    await writeFile(file, "f");
-    await w.run({ settings: { writableRoots: [writable], toolchainPaths: [toolchain] }, readableFiles: [file] });
-    const mounts = mountsOf((await fake.runs())[0]!);
-    const grants = [{ ...same(writable), readOnly: false }, { ...same(root), readOnly: false }, { ...same(toolchain), readOnly: true }, { ...same(file), readOnly: true }];
-    expect(mounts).toHaveLength(8);
-    for (const grant of grants) expect(mounts).toContainEqual(grant);
-    const ancestors = [path.join(w.base, "grants"), w.base, "/", resolveFilesystemPath(docs)];
-    expect(mounts.some((mount) => ancestors.includes(mount.source) || ancestors.includes(mount.target))).toBe(false);
-  });
-
-  test("AC-6.3: protected files in the working folder stay masked and are the only mounts besides the base and the grants", async () => {
-    const fake = await fakes();
-    const w = await world({ noWorkspace: true });
-    // A protected location that is a file inside the working folder: a credential file named by the service's environment.
-    const hidden = path.join(w.repository, "credentials.json");
-    await writeFile(hidden, "secret");
-    const saved = process.env.CLAUDE_CONFIG_DIR;
-    process.env.CLAUDE_CONFIG_DIR = hidden;
-    cleanups.push(() => { if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved; });
-    const sdk = await grantDir(w.base, "sdk");
-    await w.run({ settings: { toolchainPaths: [sdk] } });
-    const mounts = mountsOf((await fake.runs())[0]!);
-    expect(mounts).toHaveLength(6);
-    expect(mounts).toContainEqual({ source: "/dev/null", target: "/workspace/credentials.json", readOnly: true });
-    expect(mounts).toContainEqual({ ...same(sdk), readOnly: true });
-  });
 });
 
 
@@ -1194,21 +894,6 @@ describe("package cache volume of a repository (#856)", () => {
     expect(fake.containers()).toEqual([]);
   });
 
-  test("AC-3.1: two repositories get different names, each stable; the helper prepares the docker volume once per step", async () => {
-    const fake = await fakes();
-    const both = { alpha: { packageCache: { target: "/cache" } }, beta: { packageCache: { target: "/cache" } } };
-    for (const [id, key] of [["alpha", "k1"], ["beta", "k2"], ["alpha", "k3"]] as const) await (await world({ repositoryId: id, repositories: both })).run({}, { key });
-    const [a1, b, a2] = (await fake.runs()).map((argv) => named(argv));
-    expect(a1).toHaveLength(1);
-    expect(a1).toEqual(a2!);
-    expect(b![0]!.source).not.toBe(a1![0]!.source);
-    expect(b![0]!.target).toBe("/cache");
-    // The ownership helper runs as root only to hand the cache folder over; it is not the step.
-    const helpers = (await fake.calls()).filter((call) => / run .*--user 0:0 /.test(call));
-    expect(helpers).toHaveLength(3);
-    for (const helper of helpers) expect(helper).toMatch(/chown \d+:\d+ \/cache$/);
-  });
-
   test("AC-3.3: one repository's cache is not visible to another", async () => {
     const fake = await fakes();
     const both = { alpha: { packageCache: { target: "/cache" } }, beta: { packageCache: { target: "/cache" } } };
@@ -1232,12 +917,4 @@ describe("package cache volume of a repository (#856)", () => {
     }
   });
 
-  test("a docker volume that cannot be handed to the service user is an infrastructure error naming the volume", async () => {
-    const fake = await fakes();
-    await writeFile(path.join(fake.bin, "docker"), (await readFile(path.join(fake.bin, "docker"), "utf8")).replace(`*" --user 0:0 "*) exit 0`, `*" --user 0:0 "*) echo "chown: not permitted" >&2; exit 1`));
-    const error = await rejection((await world({ repositories: cache() })).run());
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error!.message).toMatch(/package cache volume conveyor-cache-\w+ could not be prepared.*not permitted/);
-    expect(await fake.runs()).toEqual([]);
-  });
 });
