@@ -20,7 +20,7 @@ import type { TaskDeps } from "../../src/tasks/deps";
 import { buildReport } from "../../src/app/reports";
 import { joinCoordinator } from "../../src/worker/client";
 import { cliGit } from "../../src/workspace/git";
-import { forwardsOf, mountsOf } from "../support/fake-container-engine";
+import { forwardsOf, mountsOf, variableArguments } from "../support/fake-container-engine";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
 import { agentSpecSchema, PREPARE_AGENT } from "../../src/worker/job-protocol";
 import { parse } from "yaml";
@@ -150,6 +150,13 @@ interface Streamed {
 
 /** What the configuration allows on a worker. */
 const MACHINE = { publicRepositories: false };
+
+/** The job spec line the worker received for an agent run, as it was sent. */
+const receivedLine = async (streams: Streamed[]) => {
+  const prepare = (await Promise.all(streams.map(async ({ label, bytes }) => ({ label, text: (await bytes).toString("latin1") })))).find(({ label }) => label === PREPARE_AGENT);
+  expect(prepare).toBeDefined();
+  return prepare!.text.split("\n")[0]!;
+};
 
 const flag = (call: readonly string[], name: string) => call[call.indexOf(name) + 1];
 const podCalls = async (w: Awaited<ReturnType<typeof world>>, action: string) => (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === action);
@@ -643,11 +650,7 @@ describe("the writable folders of an MCP server on a worker", () => {
   });
 
   /** The job spec line the worker received for an agent run. */
-  const received = async (streams: Streamed[]) => {
-    const prepare = (await Promise.all(streams.map(async ({ label, bytes }) => ({ label, text: (await bytes).toString("latin1") })))).find(({ label }) => label === PREPARE_AGENT);
-    expect(prepare).toBeDefined();
-    return JSON.parse(prepare!.text.split("\n")[0]!) as Record<string, unknown>;
-  };
+  const received = async (streams: Streamed[]) => JSON.parse(await receivedLine(streams)) as Record<string, unknown>;
 
   test("AC-7.2: the job spec names the folders only when the run has some, and a spec without them still parses", async () => {
     const streams: Streamed[] = [];
@@ -817,6 +820,91 @@ describe("a session that goes on elsewhere", () => {
     expect(await contents(stored(w, "kaveh"))).toEqual({ "s1.jsonl": '{"turn":1}\n' });
     expect((await w.run(goesOn(w, "kaveh"), { resumed: true })).status).toBe("pass");
     expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
+  });
+});
+
+describe("the PATH of an agent run on a worker (#992)", () => {
+  const SENTINEL = "/sentinel-992/host-bin";
+  const EXPLICIT = "/opt/image/bin:/opt/extra";
+
+  /** A world whose coordinator and worker (one process here) both have a folder on PATH that no image has. */
+  async function sentinelWorld(options: Options = {}) {
+    const streams: Streamed[] = [];
+    const w = await world({ ...options, onStream: (label, bytes) => streams.push({ label, bytes }) });
+    process.env.PATH = `${SENTINEL}:${process.env.PATH}`;
+    /** The engine's arguments and the variables of the one container a harness ran in. */
+    const container = async () => {
+      const runs = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+      expect(runs).toHaveLength(1);
+      const [argv] = runs as [string[]];
+      const environment = (await w.podman.environments())[argv[argv.indexOf("--name") + 1]!]!;
+      expect(variableArguments(argv)).toEqual([]);
+      expect(JSON.stringify([argv, environment])).not.toContain(SENTINEL);
+      return environment;
+    };
+    const spec = async () => {
+      const line = await receivedLine(streams);
+      expect(line).not.toContain(SENTINEL);
+      return agentSpecSchema.parse(JSON.parse(line));
+    };
+    return { ...w, container, spec };
+  }
+
+  test("AC-2.1: a Claude Code job names no PATH, and keeps its other variables", async () => {
+    const w = await sentinelWorld();
+    expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    const { environment } = await w.spec();
+    expect(environment).not.toHaveProperty("PATH");
+    expect(environment).toMatchObject({ HOME: expect.any(String), SHELL: expect.any(String), CONVEYOR_RUN_ID: w.runsOf()[0]!.id });
+  });
+
+  test("AC-2.2: a Codex job names no PATH", async () => {
+    const w = await sentinelWorld();
+    expect((await w.run(CODEX_RESULT, { agents: ["codex"] })).status).toBe("pass");
+    const spec = await w.spec();
+    expect(spec.environment).not.toHaveProperty("PATH");
+    expect(spec.environment).toMatchObject({ HOME: expect.any(String), CONVEYOR_RUN_ID: w.runsOf()[0]!.id });
+    expect(spec.arguments.length).toBeGreaterThan(0);
+  });
+
+  test("AC-3.1: the worker gives the run's container no PATH", async () => {
+    const w = await sentinelWorld();
+    expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    const environment = await w.container();
+    expect(environment).not.toHaveProperty("PATH");
+    expect(environment).toMatchObject({ HOME: expect.any(String), CLAUDE_CONFIG_DIR: expect.any(String), CONVEYOR_RUN_ID: w.runsOf()[0]!.id });
+  });
+
+  test("AC-3.1: the worker adds no PATH of its own to a job without one", async () => {
+    const w = await sentinelWorld();
+    await writeFile(w.dir("scenario.sh"), "cat > /dev/null; echo ran\n");
+    const [artifacts, home, scratch] = ["job", "job/home", "job-scratch"].map(w.dir) as [string, string, string];
+    await Promise.all([home, scratch].map((directory) => mkdir(directory, { recursive: true })));
+    const prepared = await w.execution.agent({
+      filesystem: { command: "claude", env: {}, workspace: w.workspace, artifacts, home, scratch },
+      directory: path.join(artifacts, "net"),
+      network: { httpsHosts: [], controlPlaneHosts: [] },
+      container: {
+        engine: "podman", image: { reference: "example.com/app:1", pull: "missing" }, graceMs: 2_000, stateLocations: [],
+        remote: { job: "a".repeat(32), repositoryId: "repo", itemId: "i1", stageId: "implementation", stepId: "implement", branch: BRANCH, baseBranch: "main", harness: "claude-code", emptyFolders: [], programs: {} },
+      },
+      launch: ({ command }) => ({ argv: [command], environment: { HOME: home, MARK: "from the job" } }),
+    });
+    const child = prepared.start("");
+    expect(await new Response(child.stdout).text()).toBe("ran\n");
+    expect(await child.exited).toBe(0);
+    await prepared.close();
+    const environment = await w.container();
+    expect(environment.MARK).toBe("from the job");
+    expect(environment).not.toHaveProperty("PATH");
+  });
+
+  test("AC-6.2: a PATH set to a value goes with the job and reaches the container as written", async () => {
+    const w = await sentinelWorld({ root: { environment: { PATH: EXPLICIT } } });
+    // The container's PATH holds nothing here, so the scenario only uses what its shell has built in.
+    expect((await w.run(`while read -r _; do :; done; ${claudeResult()}`)).status).toBe("pass");
+    expect((await w.spec()).environment.PATH).toBe(EXPLICIT);
+    expect((await w.container()).PATH).toBe(EXPLICIT);
   });
 });
 

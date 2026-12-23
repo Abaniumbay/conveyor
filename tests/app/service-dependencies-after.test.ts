@@ -113,6 +113,10 @@ test("AC-6.2 a dependent that passed the check keeps its stage and is not re-che
   await w.execute();
   expect(w.store.getStageState("issue")?.stageId).toBe("implementation");
 
+  // The pass and the move the scheduler looks for are on record.
+  expect(w.store.executions().hasPassed("issue", "refinement", "dependencies")).toBe(true);
+  expect(w.store.listStageTransitions("issue")).toMatchObject([{ fromStage: "refinement", toStage: "implementation", status: "completed" }]);
+
   // The source confirms the move, as its sync would, and then the blocker is sent back.
   w.store.setIssueProjection("issue", { stage: "implementation", state: "active", warning: null });
   w.store.setStageState({ issueId: "issue", stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: w.store.getStageState("issue")!.configHash });

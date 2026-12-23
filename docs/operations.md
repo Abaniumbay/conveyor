@@ -275,7 +275,7 @@ and the dashboard require a signed-in account.
 ## Day to day
 
 ```sh
-conveyor status                       # versions, paths, dashboard URL, health, capacity, stopped items, disk use
+conveyor status                       # versions, paths, dashboard URL, health, capacity, stopped items, long source waits, disk use
 conveyor board                        # every item with its stage and state
 conveyor item show conveyor:90        # its stage, live wait or queue reason, concrete blocker, and recovery actions
 conveyor item history conveyor:90     # stage transitions
@@ -393,6 +393,11 @@ or retention has deleted rows.
 - `conveyor item show <item>` explains why an item stopped, is waiting on dependencies, or is
   queued for capacity, and what can be done. Service-level failures (provider outages, crashes)
   appear in `conveyor logs --level warn`.
+- `conveyor status` lists an item under `Awaiting source` (and the dashboard under **Needs you**):
+  Conveyor moved it to that stage more than 15 minutes ago, and the source still does not show the
+  stage. The item looks active and holds its slot. Compare the issue's stage label on GitHub with the
+  stage in the list, and look for failed requests in `conveyor logs --level warn`. `--json` carries the
+  list as `service.awaitingSource`, each entry with `item`, `title`, `stage` and `since`.
 - An agent says an MCP server (for example the Serena code index) was unavailable: Conveyor starts every
   configured MCP server once at the start of the run and records a failure as an `mcp.failure` event in the
   run's technical log (server name, exit status, stderr tail), with one Conveyor note in the item's

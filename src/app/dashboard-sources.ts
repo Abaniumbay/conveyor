@@ -15,7 +15,7 @@ export type DashboardStore =
   & Pick<ItemStore,
     | "getIssue" | "listIssues" | "repositoryPause" | "listDependencies" | "listDependents" | "listChildren"
     | "getActiveWorkspace" | "hasMergedPullRequest" | "countFinishedIssues" | "listRecentActivity">
-  & Pick<JournalStore, "executions" | "getStageState" | "currentStopSummary" | "listStageTransitions">
+  & Pick<JournalStore, "executions" | "getStageState" | "listStageStates" | "currentStopSummary" | "listStageTransitions">
   & Pick<EvidenceStore, "todos" | "listIndicators" | "findings">
   & Pick<RunLogStore,
     | "listActiveIssueRuns" | "costSummary" | "costSummaryByStage" | "getRun" | "listRunsByKind" | "listRunEvents"

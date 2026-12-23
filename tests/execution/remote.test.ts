@@ -8,8 +8,9 @@ import { joinCoordinator } from "../../src/worker/client";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
-import { scriptSpecSchema } from "../../src/worker/job-protocol";
+import { PREPARE_JOB, scriptSpecSchema } from "../../src/worker/job-protocol";
 import { load } from "../config/run-access-fixture";
+import { variableArguments } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { BRANCH, git, NOTHING, OK, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
@@ -85,6 +86,23 @@ describe("the same step here and on a worker", () => {
     };
     expect(await networkOf({})).toEqual({ network: "none", holders: 0, proxy: "none" });
     expect(await networkOf({ deepWorker: true, agentEgress: { httpsHosts: ["registry.example.com"] } })).toEqual({ network: expect.stringMatching(/^container:conveyor-net-/), holders: 1, proxy: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/) });
+  });
+
+  test("AC-5.1: neither the coordinator's PATH nor the worker's reaches the container (#992)", async () => {
+    const sentinel = "/sentinel-992/host-bin";
+    const streams: { label: string; bytes: Promise<Buffer> }[] = [];
+    const w = await world({ onStream: (label, bytes) => streams.push({ label, bytes }) });
+    process.env.PATH = `${sentinel}:${process.env.PATH}`;
+    expect(resultOf(await w.run(`cat > /dev/null; ${OK}`)).passed).toBe(true);
+    const line = (await streams.find(({ label }) => label === PREPARE_JOB)!.bytes).toString("latin1").split("\n")[0]!;
+    expect(line).not.toContain(sentinel);
+    expect(scriptSpecSchema.parse(JSON.parse(line)).environment).not.toHaveProperty("PATH");
+    const [argv] = await w.runs();
+    const environment = (await w.podman.environments())[argv![argv!.indexOf("--name") + 1]!]!;
+    expect(environment).toMatchObject({ CONVEYOR_ITEM_ID: "i1", HOME: expect.any(String) });
+    expect(environment).not.toHaveProperty("PATH");
+    expect(JSON.stringify([argv, environment])).not.toContain(sentinel);
+    expect(variableArguments(argv!)).toEqual([]);
   });
 
   test("a step that is not placed on a worker never reaches one", async () => {
