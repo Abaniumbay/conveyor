@@ -35,6 +35,27 @@ export interface RunningStage {
   remote?: boolean;
 }
 
+/** A blocker of an item: its own (no ancestor, depth 0) or one an ancestor declares. */
+interface ItemDependency {
+  dependencyId: string;
+  ancestorId: string | null;
+  depth: number;
+}
+
+/** What deciding on an item's dependencies reads: the parent links and what counts of a blocker. */
+interface DependencyReads extends InheritanceReads {
+  issue: (issueId: string) => StoredIssue | null;
+}
+
+/** Where a pipeline checks dependencies with an `after` option. */
+interface DependencyCheck {
+  /** The pipeline's stage ids, in order. */
+  stages: string[];
+  stageId: string;
+  taskInstanceId: string;
+  after: string;
+}
+
 export interface SchedulerDeps {
   config: ConveyorConfig;
   /** In-progress limits read the whole item and journal ports. */
@@ -129,7 +150,7 @@ export class Scheduler {
       // Dependencies, an ancestor's included, can change after the candidates were built. An item
       // whose dependency is unmet waits here; it is neither launched nor stopped, and a later pass starts it.
       const reads = { dependencies: (id: string) => store.listDependencies(id), issue: (id: string) => store.getIssue(id) };
-      if (this.#allDependencies(issue.id, reads).some(({ dependencyId }) => !this.#dependencyMet(issue, candidate.stageId, store.getIssue(dependencyId)))) continue;
+      if (this.#unmetDependencies(issue, candidate.stageId, reads).length > 0) continue;
       // The retry marker is only an admission permit. Restore the executor's
       // ordinary ready state immediately before it claims the stage.
       const stage = store.getStageState(issue.id);
@@ -219,8 +240,7 @@ export class Scheduler {
       const state = stageState(issue.id);
       if (!state?.stageId || issue.queueRank === null) return [];
       const lightweight = this.#deps.isLightweightStage(issue.repositoryId, state.stageId);
-      const dependenciesSatisfied = this.#allDependencies(issue.id, { dependencies, issue: getIssue })
-        .every(({ dependencyId }) => this.#dependencyMet(issue, state.stageId, getIssue(dependencyId)));
+      const dependenciesSatisfied = this.#unmetDependencies(issue, state.stageId, { dependencies, issue: getIssue }).length === 0;
       return [{
         id: issue.id,
         repositoryId: issue.repositoryId,
@@ -247,29 +267,24 @@ export class Scheduler {
     });
   }
 
-  /** The dependent's pipeline as the scheduler reads it: its stage ids in order and the stage and `after` of its item.dependenciesMet step. */
-  #dependencyCheck(repositoryId: string): { stages: string[]; stageId: string; after: string; childStartId: string | undefined } | undefined {
+  /** The dependent's pipeline as the scheduler reads it: its stage ids in order and the stage, id and `after` of its item.dependenciesMet step. */
+  #dependencyCheck(repositoryId: string): DependencyCheck | undefined {
     const { config } = this.#deps;
     const plan = (config.plans ?? []).find((candidate) => candidate.repositoryId === repositoryId);
     // A compiled plan carries repository overrides; a config without plans (legacy or mixed pipelines) is read as written.
     const pipeline = config.repositories[repositoryId]?.pipeline;
     const stages = plan
-      ? plan.stages.map((stage) => ({ id: stage.id, childrenStartAt: stage.childrenStartAt, entries: [...stage.actions, ...stage.exitGate].map((task) => ({ task: task.task, after: task.with.after })) }))
+      ? plan.stages.map((stage) => ({ id: stage.id, entries: [...stage.actions, ...stage.exitGate].map((task) => ({ id: task.id, task: task.task, after: task.with.after })) }))
       : (pipeline === undefined ? [] : config.pipelines[pipeline]?.stages ?? []).map((stage) => ({
         id: stage.id,
-        childrenStartAt: stage.childrenStartAt,
         entries: isNativeStage(stage)
-          ? [...stage.actions, ...stage.exitGate].map((entry) => ({ task: entry.task, after: (entry.with as { after?: unknown } | undefined)?.after }))
+          ? [...stage.actions, ...stage.exitGate].map((entry) => ({ id: entry.id ?? entry.task, task: entry.task, after: (entry.with as { after?: unknown } | undefined)?.after }))
           : [],
       }));
     for (const stage of stages) {
       for (const entry of stage.entries) {
         if (entry.task === DEPENDENCIES_TASK && typeof entry.after === "string") {
-          const ids = stages.map((candidate) => candidate.id);
-          const splitter = stages.find((candidate) => candidate.childrenStartAt);
-          const splitIndex = splitter ? ids.indexOf(splitter.id) : -1;
-          const childStartId = !splitter ? undefined : splitter.childrenStartAt === "next" ? ids[splitIndex + 1] : (splitter.childrenStartAt ?? undefined);
-          return { stages: ids, stageId: stage.id, after: entry.after, childStartId };
+          return { stages: stages.map((candidate) => candidate.id), stageId: stage.id, taskInstanceId: entry.id, after: entry.after };
         }
       }
     }
@@ -277,27 +292,37 @@ export class Scheduler {
   }
 
   /**
-   * Whether a blocker no longer holds the dependent at `stageId`. A dependent past the stage of its
-   * dependenciesMet step has passed the check, so a blocker sent back later does not stop it. A child still at the stage children start at never ran the check itself (a child starts there): it stays held.
+   * The dependencies, an ancestor's included, that hold the dependent back at `stageId`. A blocker
+   * sent back later does not stop a dependent that passed its dependency check, so none do then.
    */
-  #dependencyMet(dependent: StoredIssue, stageId: string | null, blocker: StoredIssue | null): boolean {
+  #unmetDependencies(dependent: StoredIssue, stageId: string | null, reads: DependencyReads): ItemDependency[] {
+    const dependencies = this.#allDependencies(dependent.id, reads);
+    if (dependencies.length === 0) return [];
     const { config } = this.#deps;
     const check = this.#dependencyCheck(dependent.repositoryId);
-    if (check && stageId !== null) {
-      const index = check.stages.indexOf(stageId);
-      const startIndex = check.childStartId !== undefined ? check.stages.indexOf(check.childStartId) : -1;
-      // Only a child sitting exactly at its start stage never ran the check; every other later stage was reached through it.
-      const unchecked = dependent.parentId != null && index === startIndex;
-      if (index > check.stages.indexOf(check.stageId) && !unchecked) return true;
-    }
-    return dependencyResolved(blocker, check?.after, (repositoryId) => {
+    const unmet = dependencies.filter(({ dependencyId }) => !dependencyResolved(reads.issue(dependencyId), check?.after, (repositoryId) => {
       const pipeline = config.repositories[repositoryId]?.pipeline;
       return pipeline === undefined ? null : config.pipelines[pipeline]?.stages.map((stage) => stage.id) ?? null;
-    });
+    }));
+    // The records are read last: every scheduling pass comes here for every queued item, and few are past the check with an unmet blocker.
+    return unmet.length > 0 && check && this.#passedDependencyCheck(dependent.id, stageId, check) ? [] : unmet;
+  }
+
+  /**
+   * Whether an item after the check's stage passed the check: its step passed there, or the item
+   * moved out of that stage. A later stage alone proves nothing, since a child created there never ran the check.
+   */
+  #passedDependencyCheck(issueId: string, stageId: string | null, check: DependencyCheck): boolean {
+    if (stageId === null || check.stages.indexOf(stageId) <= check.stages.indexOf(check.stageId)) return false;
+    const { store } = this.#deps;
+    return store.executions().hasPassed(issueId, check.stageId, check.taskInstanceId)
+      || store.listStageTransitions(issueId).some((transition) =>
+        transition.status === "completed" && transition.fromStage === check.stageId &&
+        transition.toStage !== null && transition.toStage !== check.stageId);
   }
 
   /** An item's own dependencies, then those of every ancestor (nearest first): the ones that hold it back at selection. */
-  #allDependencies(issueId: string, reads: InheritanceReads): Array<{ dependencyId: string; ancestorId: string | null; depth: number }> {
+  #allDependencies(issueId: string, reads: InheritanceReads): ItemDependency[] {
     return [
       ...reads.dependencies(issueId).map((dependencyId) => ({ dependencyId, ancestorId: null, depth: 0 })),
       ...inheritedDependencies(issueId, reads),
@@ -417,10 +442,10 @@ export class Scheduler {
     const candidate = queue().candidates.find((item) => item.id === issue.id);
     if (!candidate || !candidate.eligible || candidate.rollupOnly) return null;
     if (!candidate.dependenciesSatisfied) {
-      const unmet = this.#allDependencies(issue.id, { dependencies: (id) => store.listDependencies(id), issue: (id) => store.getIssue(id) })
-        .flatMap((entry) => {
+      const unmet = this.#unmetDependencies(issue, candidate.stageId, { dependencies: (id) => store.listDependencies(id), issue: (id) => store.getIssue(id) })
+        .map((entry) => {
           const dependency = store.getIssue(entry.dependencyId);
-          return this.#dependencyMet(issue, candidate.stageId, dependency) ? [] : [{ ...entry, label: dependency ? `#${dependency.sourceNumber}` : entry.dependencyId }];
+          return { ...entry, label: dependency ? `#${dependency.sourceNumber}` : entry.dependencyId };
         });
       const own = unmet.filter((entry) => entry.ancestorId === null);
       // Ancestors come nearest first; the status names the nearest one that is waiting.

@@ -67,8 +67,16 @@ async function setup() {
     store.setQueueRank(id, store.nextQueueRank());
   };
   const move = (id: string, stage: string, state = "active") => store.setIssueProjection(id, { stage, state, warning: null });
+  /** Records that the item passed refinement, the stage with the dependency check, and moved on. */
+  const passRefinement = (id: string) => {
+    store.beginStageTransition({
+      id: `${id}:refined`, issueId: id, fromStage: "refinement", toStage: "refinement-review", kind: "advance", sourceMutationId: null,
+      detail: { reason: "Completed refinement", requiredFixes: [], resultStatus: null, actor: null },
+    });
+    store.completeStageTransition(`${id}:refined`);
+  };
   const satisfied = (id: string) => (service as unknown as { schedulerCandidates(): Array<{ id: string; dependenciesSatisfied: boolean }> }).schedulerCandidates().find((c) => c.id === id)?.dependenciesSatisfied;
-  return { config, store, service, launched, stages, add, move, satisfied };
+  return { config, store, service, launched, stages, add, move, passRefinement, satisfied };
 }
 
 describe("packaged stages release dependents at merge", () => {
@@ -110,15 +118,18 @@ describe("packaged stages release dependents at merge", () => {
     await w.service.close();
   });
 
-  test("AC-1.4 a dependent that moved on past planning is not stopped when its blocker is sent back", async () => {
+  test("AC-1.4 a dependent that passed its check is not stopped when its blocker is sent back; one that never ran it is", async () => {
     const w = await setup();
     w.add("blocker", "deploy", { ready: false });
-    w.add("child", "implementation", { parent: "root" });
-    w.store.replaceRelationships("child", { parentId: "root", siblingOrder: null }, ["blocker"]);
+    for (const id of ["refined", "created-later"]) {
+      w.add(id, "implementation", { parent: "root" });
+      w.store.replaceRelationships(id, { parentId: "root", siblingOrder: null }, ["blocker"]);
+    }
+    w.passRefinement("refined");
     w.move("blocker", "review");
     await w.service.eventsSettled();
-    expect(w.satisfied("child")).toBe(true);
-    expect(w.launched).toEqual(["child"]);
+    expect(w.satisfied("created-later")).toBe(false);
+    expect(w.launched).toEqual(["refined"]);
     await w.service.close();
   });
 
@@ -128,6 +139,7 @@ describe("packaged stages release dependents at merge", () => {
     for (const stage of ["refinement-review", "work-breakdown", "planning"]) {
       w.add(`item-${stage}`, stage);
       w.store.replaceRelationships(`item-${stage}`, null, ["blocker"]);
+      w.passRefinement(`item-${stage}`);
     }
     for (const stage of ["refinement-review", "work-breakdown", "planning"]) expect(w.satisfied(`item-${stage}`)).toBe(true);
     await w.service.close();
