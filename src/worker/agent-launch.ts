@@ -2,12 +2,13 @@
 // same local launch as on the coordinator's host. Its model requests and its calls of Conveyor's tools go back to the
 // coordinator, so nothing here ever holds a credential.
 
+import { randomBytes } from "node:crypto";
 import { chmod, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import type { ExecutionBackend, PreparedExecution } from "../execution/types";
 import { programPath } from "../isolation/agent-container";
-import { OWNER_LABEL, runEngine } from "../isolation/container-launch";
+import { jobPodKey, OWNER_LABEL, podName, runEngine } from "../isolation/container-launch";
 import { prepareImage } from "../isolation/image-preparation";
 import { writableFolderExcludes, writableFolderLaunch } from "../isolation/writable-folders";
 import { selfCommand } from "../self";
@@ -119,7 +120,7 @@ export async function prepareAgentRun(options: AgentLaunchOptions): Promise<Prep
       directory: network,
       network: { httpsHosts: spec.httpsHosts, controlPlaneHosts: spec.controlPlaneHosts, ...(mcp ? { mcp } : {}), ...(relay ? { relay } : {}) },
       // The worker names every mount itself; a service with state of its own does not run here.
-      container: { engine: "podman", image: spec.image, graceMs: spec.graceMs, stateLocations: [], signal, owner, resources: spec.resources, targets },
+      container: { engine: "podman", image: spec.image, graceMs: spec.graceMs, stateLocations: [], signal, owner, pod: podName(jobPodKey(spec.job), randomBytes(4).toString("hex")), resources: spec.resources, targets },
       stopDescendants: true,
       launch: ({ command }) => ({ argv: [...(own?.launched ?? [command]), ...spec.arguments], environment: spec.environment }),
     });

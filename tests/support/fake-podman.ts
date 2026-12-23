@@ -11,7 +11,7 @@ if (existsSync(directory + "/failing.json")) {
   const failing = JSON.parse(readFileSync(directory + "/failing.json", "utf8"));
   for (const [key, failure] of Object.entries(failing)) {
     const words = key.split(" ");
-    const matches = key === "pull " + argv.at(-1) ? command === "pull" : key === "run --pod" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-script-")) : argv.slice(0, words.length).join(" ") === key;
+    const matches = key === "pull " + argv.at(-1) ? command === "pull" : key === "run --pod" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-script-") || word.startsWith("conveyor-agent-")) : key === "run holder" ? command === "run" && argv.some((word) => word.startsWith("conveyor-net-")) : argv.slice(0, words.length).join(" ") === key;
     if (!matches) continue;
     if (failure.times !== undefined && failure.failed >= failure.times) continue;
     failure.failed = (failure.failed ?? 0) + 1;
@@ -183,7 +183,7 @@ export async function fakePodman(directory: string) {
       await writeFile(path.join(directory, "pods", name), JSON.stringify({ owner }));
       for (const member of members) await writeFile(path.join(directory, "containers", member), JSON.stringify({ pid: null, owner, network: null, pod: name }));
     },
-    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, `run --pod`, or `pull <image reference>` for one image. */
+    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, `run --pod` (a container of a pod), `run holder` (the run network's holder), or `pull <image reference>` for one image. */
     failing: (command: string, failure: { code?: number; message?: string; times?: number } = {}) => {
       const file = path.join(directory, "failing.json");
       const failures = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};

@@ -319,6 +319,8 @@ export class WorkerJobs {
         output.finish({ exit });
       } catch (error) {
         process.kill();
+        // The coordinator only learns that the job did not end; the reason (a pod that stays) is kept here.
+        log.warn("A job could not be closed", {}, error);
         output.finish({ error: error instanceof Error ? error.message : String(error) });
       }
     })();

@@ -19,7 +19,7 @@ import type { ImageSettings } from "../config/image-settings";
 import { resolveFilesystemPath } from "../core/paths";
 import { sourceCheckoutRuntime } from "../self";
 import { startHolder } from "./container-holder";
-import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, removeContainer, renderContainerArgv, renderEnvironmentFile, runEngine, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
+import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, createPod, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, runEngine, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { agentLaunchCommand, checkToolchainPath, linkedGitPaths, standaloneRelease, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
 import type { RemotePlacement } from "./script-launch";
@@ -53,6 +53,8 @@ export interface AgentContainer {
   targets?: ReadonlyMap<string, string> | undefined;
   /** Set: the run is placed on a worker, which gets a copy of the working folder. */
   remote?: RemoteAgentPlacement | undefined;
+  /** Set: the name of the Podman pod the harness's container runs in; it is created with the run network and removed with it. */
+  pod?: string | undefined;
 }
 
 /** Where a run on a worker finds Conveyor's command and those of its MCP servers. */
@@ -247,6 +249,16 @@ export async function startAgentHolder(options: {
   }
 }
 
+/** Creates the run's pod (see `AgentContainer.pod`). Throws {@link ContainerSetupError}; a pod that fails half-way is removed by the caller. */
+export async function startAgentPod(container: AgentContainer, prepared: PreparedContainer): Promise<void> {
+  try {
+    if (container.engine !== "podman") throw new Error("a pod needs podman");
+    await createPod(prepared.executable, container.pod!, container.owner, prepared.env, container.graceMs);
+  } catch (error) {
+    throw setup(error);
+  }
+}
+
 /** A text as the container sees it: the working folder is `/workspace`. */
 export function workspaceMapper(folder: string): (value: string) => string {
   const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -418,6 +430,7 @@ export function agentContainerLaunch(options: {
       owner: container.owner,
       resources: container.resources,
       name,
+      pod: container.pod,
       image: container.image.reference,
       platform: prepared.platform,
       workdir: CONTAINER_WORKSPACE,
@@ -447,6 +460,8 @@ export function agentContainerLaunch(options: {
     },
     async close() {
       try {
+        // The pod goes first, with what is in it; it was created before the container, so it is removed even when none started.
+        if (container.pod) await removePod(prepared.executable, container.pod, prepared.env, container.graceMs);
         if (name) await removeContainer(container.engine, prepared.executable, name, prepared.env, container.graceMs);
       } catch (error) {
         throw setup(error);
