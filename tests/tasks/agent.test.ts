@@ -1487,7 +1487,7 @@ describe("agent.run", () => {
   describe("return-to-planning", () => {
     const withPlanning = (w: World, stages: string[]) => {
       const config = w.deps.config as unknown as Record<string, unknown>;
-      config.repositories = { repo: { pipeline: "p" } };
+      config.repositories = { repo: { folder: path.join(w.root, "repo-folder"), pipeline: "p" } };
       config.pipelines = { p: { stages: stages.map((id) => ({ id })) } };
     };
     const returns = (reason: string | null) => ({ outcome: "failure" as const, status: "return-to-planning", summary: "Plan is wrong", reason });
@@ -1523,7 +1523,7 @@ describe("agent.run", () => {
   describe("return-to-refinement", () => {
     const withStages = (w: World, stages: string[]) => {
       Object.assign(w.deps.config, {
-        repositories: { repo: { pipeline: "p" } },
+        repositories: { repo: { folder: path.join(w.root, "repo-folder"), pipeline: "p" } },
         pipelines: { p: { stages: stages.map((id) => ({ id })) } },
       });
     };
