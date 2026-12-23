@@ -1433,6 +1433,7 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX stage_transitions_pending_idx ON stage_transitions(created_at, id) WHERE status = 'pending';
       CREATE INDEX enrollments_active_idx ON enrollments(issue_id) WHERE status = 'active';
       CREATE INDEX issues_source_updated_idx ON issues(repository_id, source_updated_at);
+      CREATE INDEX issue_relationships_child_idx ON issue_relationships(child_id);
       CREATE INDEX issues_live_idx ON issues(repository_id) WHERE NOT (source_state = 'closed' AND projected_state = 'done');
     `,
   },

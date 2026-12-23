@@ -1426,7 +1426,7 @@ export class ConveyorStore {
   listRecoveryCandidates(repositoryId: string, before: string): StoredIssue[] {
     const rows = this.#database
       .query(
-        `SELECT * FROM issues
+        `SELECT * FROM issues INDEXED BY issues_recovery_candidates_idx
          WHERE repository_id = ?
            AND projected_state IN ('blocked', 'closed', 'error', 'needs-input', 'needs-intervention', 'paused', 'rejected', 'stopped', 'waiting')
            AND projection_changed_at <= ?
@@ -2721,15 +2721,15 @@ export class ConveyorStore {
 
   /** Returns the newest mutation in a family of durable external operations. */
   getLatestSourceMutationByKeyPrefix(prefix: string): SourceMutation | null {
-    const escapedPrefix = prefix.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
+    // A key range, so the unique index on the key serves it (a LIKE cannot use it).
     const row = this.#database
       .query(
         `SELECT * FROM source_mutations
-         WHERE idempotency_key LIKE ? ESCAPE '\\'
+         WHERE idempotency_key >= ? AND idempotency_key < ?
          ORDER BY created_at DESC, id DESC
          LIMIT 1`,
       )
-      .get(`${escapedPrefix}%`) as Record<string, SQLQueryBindings> | null;
+      .get(prefix, `${prefix}\u{10FFFF}`) as Record<string, SQLQueryBindings> | null;
     return row ? this.mapSourceMutation(row) : null;
   }
 

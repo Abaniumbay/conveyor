@@ -101,8 +101,8 @@ export function finishedIdsRead(statements: readonly RecordedStatement[], ids: r
   return [...found].sort();
 }
 
-/** Tables that hold one row per repository; scanning them does not grow with items. */
-const SMALL_TABLES = new Set(["repositories", "repository_pauses", "repository_trust_statuses", "schema_migrations", "config_snapshots"]);
+/** Tables that hold one row per repository, or one per purge in progress; scanning them does not grow with finished items. */
+const SMALL_TABLES = new Set(["pending_purges", "repositories", "repository_pauses", "repository_trust_statuses", "schema_migrations", "config_snapshots"]);
 
 /** The EXPLAIN QUERY PLAN detail lines of each recorded read, with the statement they belong to. */
 export function plansOf(store: ConveyorStore, statements: readonly RecordedStatement[]): Array<{ sql: string; details: string[] }> {
@@ -110,7 +110,8 @@ export function plansOf(store: ConveyorStore, statements: readonly RecordedState
   const plans: Array<{ sql: string; details: string[] }> = [];
   for (const statement of statements) {
     if (!isRead(statement)) continue;
-    const key = `${statement.sql}\u0000${JSON.stringify(statement.params)}`;
+    // One plan per statement text: the bound values of the same statement do not change its plan.
+    const key = statement.sql;
     if (seen.has(key)) continue;
     seen.add(key);
     const rows = store.sqlite().query(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...(statement.params as never[])) as Array<{ detail: string }>;
