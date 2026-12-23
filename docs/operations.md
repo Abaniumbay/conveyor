@@ -344,6 +344,38 @@ while the workload runs. Report the median and the p95 of each in milliseconds, 
 count and the number of items on the board. Compute p95 by nearest-rank: sort the 30 samples and take
 the value at rank ceil(0.95 × 30) = 29.
 
+### Verifying performance under sustained load
+
+Use this to compare the coordinator against the recorded baseline after a change, over a long run. It
+reuses the baseline's tools and adds no flag.
+
+**Environment.** Run it in a representative pre-merge or staging environment. Use the operator when
+production access is necessary. Use the same workload mix, job placement, concurrency, sample count and
+collection method as the baseline, and record every operational difference that could confound the
+comparison (revision, hardware, runner limit, dashboards open, cleanup state, database size).
+
+**Run.** After warm-up, run for 24 hours with routine tick work, dashboard use and items completing over
+time.
+
+- **CPU:** sample `utime` + `stime` of the coordinator process (steps 3 and 4 above) at least hourly.
+  Coordinator CPU time per wall-clock minute is the delta of `utime` + `stime`, in seconds, divided by
+  the elapsed minutes. Report baseline and new values for the matched load.
+- **RSS:** sample `VmRSS` at least hourly. Compare the median of the final six hours with the median of
+  the initial six hours after warm-up. A rise above 10 percent is sustained growth: report it as such,
+  not as a pass. Show the hourly samples (at least 24).
+- **SQLite footprint:** run `conveyor cleanup`, then space reclamation as in
+  [Compacting the database](#compacting-the-database). Report the footprint in bytes after both: the
+  database file plus its `-wal` and `-shm` files, stating which are included.
+- **Latency:** time `conveyor status`, `conveyor board` and `conveyor board --all` end to end, with the
+  same sample count and collection method as the baseline. Report the median and p95 of each, with the
+  sample count.
+- **Bounded item cache:** the run alone does not show that finishing items leaves the coordinator's
+  retained finished-item records bounded. The independent proof is the regression test
+  `tests/app/finished-items-bounded.test.ts`; run it with `bun test tests/app/finished-items-bounded.test.ts`.
+
+Post the comparison, sanitized as above, on #956. Use placeholders such as `example.com` and
+`owner/my-app`.
+
 ## Logs and disk use
 
 - **Service logs:** startup, shutdown, configuration problems, scheduling, and provider and
