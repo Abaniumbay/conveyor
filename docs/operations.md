@@ -360,6 +360,27 @@ the value at rank ceil(0.95 × 30) = 29.
   closed or done (an item that lost its Conveyor labels is purged, rows and all). Every terminal run's private home is reclaimed independently of those
   settings, including for open, parked and stopped items; recorded results and run history remain.
 - `conveyor status` shows the disk use of state, logs, artifacts, worktrees and backups.
+- Deleting rows (`conveyor cleanup`, retention) makes database pages reusable but does not shrink
+  `~/.conveyor/state/conveyor.sqlite`; see [Compacting the database](#compacting-the-database).
+
+## Compacting the database
+
+`conveyor db vacuum` rewrites the SQLite file without its free pages and returns the space to the
+disk. It is offline maintenance: it refuses (exit code 5, "the service must be stopped") while the
+service runs or is still starting, and never takes a full vacuum under a running service. It prunes and
+migrates nothing and does not depend on `settings.retention`; it works on any existing installation,
+whatever the retention configuration, and is the step that returns the space after `conveyor cleanup`
+or retention has deleted rows.
+
+1. Stop the service: `sudo conveyor service stop --drain` (waits for running work first).
+2. Back up: copy `~/.conveyor/state/conveyor.sqlite` (and its `-wal` file, if present) somewhere safe;
+   `conveyor upgrade` also keeps backups in `~/.conveyor/backups/`.
+3. Check free disk space: compaction needs at least the database's current size, plus its `-wal` file,
+   free on the same disk (`conveyor status` shows the sizes).
+4. Run `conveyor db vacuum`. It prints the size before and after and verifies SQLite's integrity check.
+   If the database is missing, at another schema, corrupt or in use by another process it fails and
+   leaves the file as it was; restore from the backup if it reports a failed integrity check.
+5. Start the service again: `sudo conveyor service start`.
 
 ## Troubleshooting
 

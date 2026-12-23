@@ -33,3 +33,15 @@ describe("docs/workers.md", () => {
     expect(readFileSync(path.join(import.meta.dir, "../../src/cli/commands/doctor.ts"), "utf8")).toContain("docs/workers.md#a-worker-on-the-coordinators-machine");
   });
 });
+
+describe("docs/operations.md", () => {
+  test("AC-5.1 documents the preparation for conveyor db vacuum", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/operations.md"), "utf8");
+    const heading = /^## (Compacting the database)$/m.exec(text);
+    expect(heading).not.toBeNull();
+    const section = text.slice(heading!.index + heading![0].length).split(/^## /m)[0]!;
+    for (const part of ["`conveyor db vacuum`", "conveyor service stop --drain", "Back up", "~/.conveyor/backups/", "free", "`-wal`", "conveyor service start", "refuses", "settings.retention", "conveyor cleanup"]) expect(section).toContain(part);
+    const disk = text.slice(text.indexOf("## Logs and disk use")).split(/^## Troubleshooting/m)[0]!;
+    expect(disk).toContain("#compacting-the-database");
+  });
+});

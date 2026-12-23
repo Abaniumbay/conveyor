@@ -328,6 +328,12 @@ Run events and artifact directories follow the configured retention policy for r
 | `--run-history <duration>` | this time instead of settings.retention.runHistory |
 | `--artifacts <duration>` | this time instead of settings.retention.artifacts |
 
+### `conveyor db vacuum`
+
+Compact the database file offline to return free pages to the disk.
+
+Offline maintenance: the service must be stopped first (conveyor service stop), and the command refuses while it runs. Back up first (conveyor upgrade keeps backups; or copy state/conveyor.sqlite) and have free disk space of at least the database's size plus its -wal file. It prunes and migrates nothing and does not read settings.retention; run conveyor cleanup first to free rows, this returns the space. Start the service again with conveyor service start.
+
 ### `conveyor diagnostics export`
 
 Write a redacted diagnostics bundle for a bug report, with a manifest of what it holds.
