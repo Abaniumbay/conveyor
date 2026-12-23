@@ -132,6 +132,8 @@ export class Workers {
   revoke(id: string): boolean {
     return this.#db.transaction(() => {
       if (this.#db.query("UPDATE workers SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(now(), id).changes === 0) return false;
+      // A revoked worker can never report again, so nobody could confirm that its abandoned workloads stopped.
+      this.#db.query("UPDATE worker_leases SET unconfirmed = 0 WHERE worker_id = ? AND unconfirmed = 1").run(id);
       eventLog(this.#db).append("worker.revoked", { workerId: id });
       return true;
     })();
@@ -213,10 +215,10 @@ export class Workers {
     return rows.map(loadOf);
   }
 
-  /** Gives a worker a job; null when another lease on the job is still active. */
+  /** Gives a worker a job; null when another lease on the job is still active or ended without its job known to have stopped. */
   grantLease(workerId: string, jobId: string, origin: JobOrigin | null = null): WorkerLease | null {
     return this.#db.transaction(() => {
-      if (this.#db.query("SELECT 1 FROM worker_leases WHERE job_id = ? AND ended_at IS NULL").get(jobId)) return null;
+      if (this.#db.query("SELECT 1 FROM worker_leases WHERE job_id = ? AND (ended_at IS NULL OR unconfirmed = 1)").get(jobId)) return null;
       const lease: WorkerLease = { id: randomUUID(), workerId, jobId, grantedAt: now(), origin };
       this.#db.query("INSERT INTO worker_leases (id, worker_id, job_id, granted_at, repository_id, item_id, stage_id, step_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .run(lease.id, workerId, jobId, lease.grantedAt, origin?.repositoryId ?? null, origin?.itemId ?? null, origin?.stageId ?? null, origin?.stepId ?? null);
@@ -242,12 +244,27 @@ export class Workers {
     return (rows as LeaseRow[]).map(leaseOf);
   }
 
-  /** Ends a worker's active lease; false when it has none with this id. */
-  endLease(workerId: string, leaseId: string, outcome: "released" | "lost"): boolean {
+  /** The worker that gave up a lease of the job without knowing it stopped; null when there is none. */
+  unconfirmedHolder(jobId: string): { workerId: string } | null {
+    const row = this.#db.query("SELECT worker_id FROM worker_leases WHERE job_id = ? AND unconfirmed = 1 LIMIT 1").get(jobId) as { worker_id: string } | null;
+    return row && { workerId: row.worker_id };
+  }
+
+  /** The worker no longer gives up these leases: apart from `stillUnconfirmed`, those it gave up are known to have stopped. */
+  confirmStopped(workerId: string, stillUnconfirmed: readonly string[]): void {
+    const rows = this.#db.query("SELECT id FROM worker_leases WHERE worker_id = ? AND unconfirmed = 1").all(workerId) as { id: string }[];
+    for (const { id } of rows) if (!stillUnconfirmed.includes(id)) this.#db.query("UPDATE worker_leases SET unconfirmed = 0 WHERE id = ?").run(id);
+  }
+
+  /**
+   * Ends a worker's active lease; false when it has none with this id. A lost lease is `unconfirmed` when the worker gave
+   * it up without knowing that its job stopped.
+   */
+  endLease(workerId: string, leaseId: string, outcome: "released" | "lost", unconfirmed = false): boolean {
     return this.#db.transaction(() => {
       const row = this.#db.query("SELECT * FROM worker_leases WHERE id = ? AND worker_id = ? AND ended_at IS NULL").get(leaseId, workerId) as LeaseRow | null;
       if (!row) return false;
-      this.#db.query("UPDATE worker_leases SET ended_at = ?, outcome = ? WHERE id = ?").run(now(), outcome, leaseId);
+      this.#db.query("UPDATE worker_leases SET ended_at = ?, outcome = ?, unconfirmed = ? WHERE id = ?").run(now(), outcome, unconfirmed && outcome === "lost" ? 1 : 0, leaseId);
       eventLog(this.#db).append("worker.leaseEnded", { workerId, leaseId, jobId: row.job_id, outcome });
       return true;
     })();

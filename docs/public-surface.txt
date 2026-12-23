@@ -22,6 +22,7 @@ cli conveyor config check
 cli conveyor config compare
 cli conveyor config migrate
 cli conveyor config show
+cli conveyor db vacuum
 cli conveyor diagnostics export
 cli conveyor doctor
 cli conveyor events
@@ -70,6 +71,7 @@ cli-option --help
 cli-option --home
 cli-option --json
 cli-option conveyor admin reset-password --password-file
+cli-option conveyor board --all
 cli-option conveyor check-config --compare
 cli-option conveyor cleanup --artifacts
 cli-option conveyor cleanup --dry-run
@@ -388,6 +390,7 @@ config settings.resources.cpus
 config settings.resources.memory
 config settings.retention
 config settings.retention.artifacts
+config settings.retention.contextHistory
 config settings.retention.runHistory
 config settings.retention.webhookDeliveries
 config settings.retries

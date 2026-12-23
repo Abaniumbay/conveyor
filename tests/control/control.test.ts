@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/pr
 import net from "node:net";
 import path from "node:path";
 
+import { DiskSnapshot, DISK_SNAPSHOT_INTERVAL_MS, type DirectoryMeasure } from "../../src/app/disk-snapshot";
 import { ConveyorService } from "../../src/app/service";
 import { EXIT } from "../../src/cli/args";
 import { systemd } from "../../src/cli/commands/service";
@@ -18,6 +19,7 @@ import { CallMeter } from "../../src/source/calls";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { fakeCommandBus } from "../support/web-commands";
 import { dashboardViews, webDependenciesOf } from "../support/dashboard";
+import { DIRECTORY_SIZE_PROGRAMS, isUnder, observeDirectoryWalks } from "../support/directory-walks";
 
 const directories: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -35,7 +37,7 @@ async function running(options: {
   childCreationStage?: "implementation" | "refinement" | "work-breakdown";
   childCreationTask?: "item.createChild" | "breakdown.createChildren";
   includeChildImplementationStage?: boolean;
-  ciRetryRoute?: boolean;
+  ciRetryRoute?: boolean; diskSnapshot?: DiskSnapshot;
 } = {}) {
   const { rollup = false, childCreationStage = "implementation", childCreationTask, includeChildImplementationStage = false, ciRetryRoute = false } = options;
   const stoppedStage = ciRetryRoute ? "ci-gate" : childCreationStage;
@@ -52,7 +54,7 @@ async function running(options: {
   const store = await ConveyorStore.open(path.join(home, "state/conveyor.sqlite"));
   const config = {
     hash: "config-hash", root: home,
-    settings: { artifacts: path.join(home, "artifacts"), workspaces: path.join(home, "worktrees"), runners: 2, retries: { infrastructureAttempts: 0, usageLimitAttempts: 0, minBackoff: 1, maxBackoff: 1 }, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
+    settings: { artifacts: path.join(home, "artifacts"), workspaces: path.join(home, "worktrees"), runners: 2, retries: { infrastructureAttempts: 0, usageLimitAttempts: 0, minBackoff: 1, maxBackoff: 1 }, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null, contextHistoryMs: 90 * 86_400_000 } },
     web: { listen: "127.0.0.1:7788" }, sources: { github: { type: "github" } },
     labels: {
       enrollment: "conveyor", stageTemplate: "conveyor:{stage}",
@@ -132,7 +134,7 @@ async function running(options: {
     store.activateEnrollment("issue-1");
   }
   const calls = new CallMeter();
-  const service = new ConveyorService(config, store, github as never, { githubCalls: calls });
+  const service = new ConveyorService(config, store, github as never, { githubCalls: calls, diskSnapshot: options.diskSnapshot });
   // Most control tests keep admission drained; child-creation retries exercise the scheduler.
   if (!childCreationTask) service.drain("tests");
   const socket = path.join(home, "run/control.sock");
@@ -331,7 +333,8 @@ describe("operating through the CLI", () => {
       expect.objectContaining({ name: "artifacts", location: json.service.artifacts }),
       expect.objectContaining({ name: "temporary", location: json.service.temporary }),
     ]));
-    expect(Object.keys(json.disk)).toContain("state");
+    // Nothing has measured the state directories here, so no size is claimed.
+    expect(json.disk).toEqual({});
   });
 
   test("board and item show explain the stage, the concrete blocker and the recovery actions", async () => {
@@ -750,6 +753,28 @@ describe("operating through the CLI", () => {
     expect(records.filter((record) => record.level === "warn" && record.message === "Could not reclaim some terminal run homes")).toHaveLength(1);
   });
 
+  test("scheduled cleanup applies the configured context history retention and logs its count", async () => {
+    const { service, store } = await running();
+    const day = 86_400_000;
+    const records: LogRecord[] = [];
+    log.configure({ sinks: [{ write: (record) => records.push(record) }] });
+    for (const [id, number, age] of [["ctx-p", 901, 45 * day], ["ctx-q", 902, 100 * day]] as const) {
+      store.upsertIssue({ id, repositoryId: "app", sourceNumber: number, sourceUrl: `u/${number}`, title: id, body: "", sourceState: "closed", sourceStateReason: null, labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+      store.setIssueProjection(id, { stage: "review", state: "done", warning: null });
+      store.sqlite().query("UPDATE issues SET projection_changed_at = ? WHERE id = ?").run(new Date(Date.now() - age).toISOString(), id);
+      for (let version = 1; version <= 3; version += 1) {
+        store.executions().saveContext(id, { schemaVersion: 1, configHash: `h${version}` } as never, { stage: "review", taskInstanceId: `t${version}`, expectedEpoch: store.executions().stageEpoch(id) });
+      }
+    }
+    const count = (id: string) => (store.sqlite().query("SELECT COUNT(*) AS n FROM context_history WHERE issue_id = ?").get(id) as { n: number }).n;
+
+    expect((await service.applyRetention({ dryRun: true })).contextHistory).toEqual({ versions: 2 });
+    expect([count("ctx-p"), count("ctx-q")]).toEqual([3, 3]);
+    expect((await service.applyRetention()).contextHistory).toEqual({ versions: 2 });
+    expect([count("ctx-p"), count("ctx-q")]).toEqual([3, 1]);
+    expect(records.find((record) => record.message === "Pruned finished work past retention")).toMatchObject({ contextHistory: 2 });
+  });
+
   test("a drain stops admission and steering until it is lifted; the restart route needs systemd", async () => {
     const { cli, service, socket } = await running();
     expect(service.resumeAdmission()).toBe(true);
@@ -775,5 +800,305 @@ describe("operating through the CLI", () => {
     expect((await cli("service", "stop", "--drain", "--reason", "apply config change: runners 10")).code).toBe(EXIT.ok);
     expect(service.draining()).toMatchObject({ reason: "apply config change: runners 10" });
     expect((await cli("status")).out).toContain("(apply config change: runners 10)");
+  });
+});
+
+describe("status disk sizes from the coordinator's snapshot", () => {
+  const NAMES = ["state", "logs", "artifacts", "worktrees", "backups"];
+  /** A snapshot whose measurer answers from `sizes` (an Error rejects, a missing name is a missing directory) and whose next pass the test triggers. */
+  function snapshotOf(sizes: Record<string, number | Error> | (() => Promise<Record<string, number | Error>>)) {
+    const counts: Record<string, number> = {};
+    let fire: (() => void) | null = null;
+    let now = 1_000_000;
+    const measure: DirectoryMeasure = async (name) => {
+      counts[name] = (counts[name] ?? 0) + 1;
+      const answers = typeof sizes === "function" ? await sizes() : sizes;
+      const answer = answers[name];
+      if (answer instanceof Error) throw answer;
+      return answer ?? null;
+    };
+    const snapshot = new DiskSnapshot({
+      directories: Object.fromEntries(NAMES.map((name) => [name, `/${name}`])), measure,
+      now: () => now,
+      schedule: (run) => { fire = run; return () => { fire = null; }; },
+    });
+    return { snapshot, counts, nextPass: async () => { now += DISK_SNAPSHOT_INTERVAL_MS; fire!(); await Bun.sleep(20); } };
+  }
+  const started = async (snapshot: DiskSnapshot) => { snapshot.start(); cleanups.push(() => snapshot.stop()); await Bun.sleep(20); };
+  const walksObserved = async () => {
+    const walks = await observeDirectoryWalks();
+    cleanups.push(() => walks.restore());
+    return walks;
+  };
+
+  test("AC-3.1 AC-1.1 AC-1.2 AC-1.3: the last measured totals reach status; status itself walks nothing and never measures", async () => {
+    const sizes = { state: 4096, logs: 8192, artifacts: 1048576, worktrees: 2097152, backups: 512 };
+    const { snapshot, counts } = snapshotOf(sizes);
+    const { cli, home } = await running({ diskSnapshot: snapshot });
+    await started(snapshot);
+    for (const name of NAMES) await mkdir(path.join(home, name, "a/b/c"), { recursive: true });
+    const walks = await walksObserved();
+    const before = { ...counts };
+    const json = JSON.parse((await cli("status", "--json")).out) as { disk: unknown; filesystems: unknown[]; warnings: unknown[] };
+    const human = await cli("status");
+    expect(json.disk).toEqual(sizes);
+    expect(Array.isArray(json.filesystems) && Array.isArray(json.warnings)).toBe(true);
+    expect(human.out).toContain("Disk: state 4.0 KB, logs 8.0 KB, artifacts 1.0 MB, worktrees 2.0 MB, backups 512 B");
+    for (let run = 0; run < 20; run += 1) expect((await cli("status", ...(run % 2 ? ["--json"] : []))).code).toBe(0);
+    expect(counts).toEqual(before);
+    expect(await walks.duRuns()).toEqual([]);
+    expect(walks.spawned.filter((program) => DIRECTORY_SIZE_PROGRAMS.includes(path.basename(program)))).toEqual([]);
+    expect(walks.listed.filter((listed) => isUnder(listed, NAMES.map((name) => path.join(home, name))))).toEqual([]);
+  });
+
+  test("AC-4.1: while the first measurement is pending every size is unavailable and status is prompt", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const { snapshot } = snapshotOf(async () => { await gate; return {}; });
+    const { cli } = await running({ diskSnapshot: snapshot });
+    await started(snapshot);
+    cleanups.push(() => open());
+    const begin = Date.now();
+    const json = JSON.parse((await cli("status", "--json")).out) as { disk: unknown };
+    const human = await cli("status");
+    expect(Date.now() - begin).toBeLessThan(3000);
+    expect(human.code).toBe(0);
+    expect(json.disk).toEqual({});
+    expect(human.out).toContain("Disk: state unavailable, logs unavailable, artifacts unavailable, worktrees unavailable, backups unavailable");
+    expect(human.out).not.toContain("nothing yet");
+  });
+
+  test("AC-4.2 AC-4.3: unknown is decided per directory, and zero bytes is a known size", async () => {
+    const partial = snapshotOf({ state: 2048, logs: 1024, artifacts: new Error("x"), worktrees: new Error("x"), backups: new Error("x") });
+    const first = await running({ diskSnapshot: partial.snapshot });
+    await started(partial.snapshot);
+    expect((JSON.parse((await first.cli("status", "--json")).out) as { disk: unknown }).disk).toEqual({ state: 2048, logs: 1024 });
+    expect((await first.cli("status")).out).toContain("Disk: state 2.0 KB, logs 1.0 KB, artifacts unavailable, worktrees unavailable, backups unavailable");
+    const zero = snapshotOf({ state: 0 });
+    const second = await running({ diskSnapshot: zero.snapshot });
+    await started(zero.snapshot);
+    const json = JSON.parse((await second.cli("status", "--json")).out) as { disk: Record<string, number> };
+    expect(json.disk).toEqual({ state: 0 });
+    expect((await second.cli("status")).out).toContain("Disk: state 0 B, logs unavailable");
+  });
+
+  test("AC-3.3 AC-5.1: a failed later pass keeps the last good size, and capacity is never shown as a size", async () => {
+    let pass = 0;
+    const { snapshot, nextPass, counts } = snapshotOf(async () => (++pass <= 5 ? { state: 4096 } : { state: new Error("busy"), logs: 100 }));
+    const { cli, service } = await running({ diskSnapshot: snapshot });
+    await started(snapshot);
+    const disk = async () => JSON.parse((await cli("status", "--json")).out) as { disk: Record<string, number>; filesystems: Array<{ totalBytes?: number; usedBytes?: number }> };
+    expect((await disk()).disk).toEqual({ state: 4096 });
+    await nextPass();
+    const second = await disk();
+    expect(second.disk).toEqual({ state: 4096, logs: 100 });
+    const capacities = second.filesystems.flatMap((filesystem) => [filesystem.totalBytes, filesystem.usedBytes]);
+    for (const bytes of Object.values(second.disk)) expect(capacities).not.toContain(bytes);
+    // Fifty reads of the status route cause no further measurement.
+    const sources = service.controlSources();
+    const before = { ...counts };
+    for (let read = 0; read < 50; read += 1) sources.diskUsage();
+    for (let run = 0; run < 5; run += 1) await cli("status", "--json");
+    expect(counts).toEqual(before);
+  });
+
+  test("AC-7.2: the dashboard's system status neither measures nor shows directory sizes", async () => {
+    const { snapshot, counts } = snapshotOf({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
+    const { service, cli } = await running({ diskSnapshot: snapshot });
+    await started(snapshot);
+    const walks = await walksObserved();
+    const before = { ...counts };
+    const views = dashboardViews(service);
+    for (let call = 0; call < 10; call += 1) {
+      const system = await views.systemStatus();
+      // A capacity reading (or only `available: false` where the path cannot be read), never per-directory bytes.
+      for (const key of Object.keys(system.disk)) expect(["available", "availableBytes", "totalBytes", "usedBytes"]).toContain(key);
+      expect(JSON.stringify(system)).not.toMatch(/"(state|logs|worktrees|backups)"/);
+      await cli("status", "--json");
+    }
+    expect(counts).toEqual(before);
+    expect(await walks.duRuns()).toEqual([]);
+  });
+
+  test("AC-3.1 AC-5.5: the real service lifecycle starts the snapshot and close stops it", async () => {
+    const { snapshot, counts, nextPass } = snapshotOf({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
+    const { service, cli } = await running({ diskSnapshot: snapshot });
+    service.start();
+    await Bun.sleep(50);
+    expect(JSON.parse((await cli("status", "--json")).out).disk).toEqual({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
+    expect(Object.keys(service.controlSources().diskUsage()).sort()).toEqual([...NAMES].sort());
+    await service.close();
+    const before = { ...counts };
+    await expect(nextPass()).rejects.toBeDefined();
+    expect(counts).toEqual(before);
+  });
+});
+
+describe("board scope (#968)", () => {
+  type Row = { item: string; title: string; stage: string | null; state: string; warning: string | null; url: string };
+  interface Seed { n: number; closed?: boolean; reason?: string; labels?: string[]; stage?: string | null; state?: string | null; rank?: number | null }
+  async function world(seeds: Seed[], options: { children?: Array<[number, number]> } = {}) {
+    const w = await running();
+    for (const s of seeds) {
+      const id = `issue-${s.n}`;
+      w.store.upsertIssue({ id, repositoryId: "app", sourceNumber: s.n, sourceUrl: `https://example.com/${s.n}`, title: `Item ${s.n}`, body: "", sourceState: s.closed ? "closed" : "open", sourceStateReason: s.reason ?? null, labels: s.labels ?? ["conveyor"], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      w.store.setIssueProjection(id, { stage: s.stage ?? null, state: s.state ?? null, warning: s.n === 50 ? "careful" : null });
+      if (s.rank !== undefined && s.rank !== null) w.store.setQueueRank(id, s.rank);
+    }
+    for (const [child, parent] of options.children ?? []) w.store.replaceRelationships(`issue-${child}`, { parentId: `issue-${parent}`, siblingOrder: null }, []);
+    const handler = createControlHandler(w.service.controlSources(), { supervised: false } as never);
+    const get = async (query = "") => {
+      const response = await handler(new Request(`http://x/v1/board${query}`));
+      return { status: response.status, rows: (await response.json()) as Row[] };
+    };
+    const ids = async (query = "") => (await get(query)).rows.map((row) => row.item);
+    return { ...w, get, ids, handler };
+  }
+  const stage = ["conveyor", "conveyor:implementation"];
+  const seeds: Seed[] = [
+    { n: 10, labels: ["conveyor"], stage: "implementation", state: "active" },
+    { n: 11, labels: stage, stage: "implementation", state: "paused" },
+    { n: 12, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "active" },
+    { n: 13, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "blocked" },
+    { n: 14, closed: true, reason: "completed", labels: ["conveyor"], stage: "implementation", state: "active" },
+    { n: 20, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "done" },
+    { n: 21, closed: true, reason: "not_planned", labels: ["conveyor"], stage: null, state: "offboarded" },
+    { n: 22, closed: true, reason: "not_planned", labels: ["conveyor"], stage: "implementation", state: "blocked" },
+    { n: 23, closed: true, reason: "not_planned", labels: stage, stage: "retired", state: "blocked" },
+    { n: 24, closed: true, reason: "not_planned", labels: stage, stage: "implementation", state: "inconsistent" },
+    { n: 26, closed: true, reason: "not_planned", labels: ["conveyor"], stage: null, state: null },
+    { n: 30, labels: stage, stage: "implementation", state: "unlisted" },
+    { n: 31, closed: true, labels: stage, stage: "implementation", state: "unlisted" },
+    { n: 40, labels: stage, stage: "implementation", state: "completed" },
+    { n: 41, labels: stage, stage: "implementation", state: "active" },
+    { n: 42, labels: stage, stage: "implementation", state: null },
+    { n: 43, labels: stage, stage: "implementation", state: "active" },
+  ];
+  const current = ["app:1", "app:2", "app:10", "app:11", "app:12", "app:13", "app:14", "app:41", "app:42", "app:43"];
+  const history = ["app:20", "app:21", "app:22", "app:23", "app:24", "app:26", "app:40"];
+
+  test("the default board lists stopped, paused, backlog and source-closed in-workflow items and omits history and unlisted", async () => {
+    const { ids, cli } = await world(seeds, { children: [[41, 40], [43, 42]] });
+    const listed = await ids();
+    expect([...listed].sort()).toEqual([...current].sort());
+    expect(listed).not.toContain("app:30");
+    expect(listed).not.toContain("app:31");
+    const text = (await cli("board")).out;
+    expect(text).toMatch(/app:1\s+implementation\s+blocked\s+Item 1/);
+    expect(text).toMatch(/app:11\s+implementation\s+paused/);
+    expect(text).toMatch(/app:12\s+implementation\s+active/);
+    for (const item of history) expect(text).not.toContain(item);
+  });
+
+  test("a closed item with active state and no stage label stays; blocked with none or two labels leaves", async () => {
+    const { ids } = await world(seeds);
+    const listed = await ids();
+    expect(listed).toContain("app:14");
+    expect(listed).not.toContain("app:22");
+    expect(await ids("?all=1")).toEqual(expect.arrayContaining(["app:14", "app:22"]));
+  });
+
+  test("a running item reports running in the default view", async () => {
+    const w = await world(seeds);
+    const sources = w.service.controlSources();
+    const handler = createControlHandler({ ...sources, activeWork: () => ({ ...sources.activeWork(), items: [{ issueId: "issue-11", repositoryId: "app", stageId: "implementation" }] }) }, { supervised: false } as never);
+    const rows = (await (await handler(new Request("http://x/v1/board"))).json()) as Row[];
+    expect(rows.find((row) => row.item === "app:11")!.state).toBe("running");
+    expect(rows.find((row) => row.item === "app:10")!.state).toBe("active");
+  });
+
+  test("--all adds the retained history, keeps unlisted out, and the opt-in is strict", async () => {
+    const { ids, get, cli } = await world(seeds, { children: [[41, 40], [43, 42]] });
+    const all = await ids("?all=1");
+    expect([...all].sort()).toEqual([...current, ...history].sort());
+    expect(all).not.toContain("app:30");
+    expect(await ids()).not.toContain("app:20");
+    expect((await get("?all=yes")).status).toBe(400);
+    expect((await get("?all=")).status).toBe(400);
+    const text = await cli("board", "--all");
+    expect(text.code).toBe(0);
+    expect(text.out).toMatch(/app:20\s+implementation\s+done/);
+    expect(text.out).toMatch(/app:21\s+-\s+offboarded/);
+    expect(text.out).toMatch(/app:26\s+-\s+closed/);
+    const json = JSON.parse((await cli("board", "--all", "--json")).out) as Row[];
+    expect(json.map((row) => row.item)).toEqual(all);
+    expect(Array.isArray(json)).toBe(true);
+    for (const row of json) {
+      expect(Object.keys(row).sort()).toEqual(["item", "stage", "state", "title", "url", "warning"]);
+      expect(typeof row.state).toBe("string");
+    }
+    expect(json.find((row) => row.item === "app:26")!.state).toBe("closed");
+    expect(json.find((row) => row.item === "app:21")!.state).toBe("offboarded");
+    expect(text.out).toMatch(/app:12 +implementation +active +Item 12/);
+  });
+
+  test("prints No items. when nothing is current, and --all still lists the finished rows", async () => {
+    const w = await world([]);
+    for (const n of [1, 2]) {
+      const issue = w.store.getIssue(`issue-${n}`)!;
+      w.store.upsertIssue({ id: issue.id, repositoryId: "app", sourceNumber: n, sourceUrl: issue.sourceUrl, title: issue.title, body: "", sourceState: "closed", sourceStateReason: "completed", labels: ["conveyor"], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      w.store.setIssueProjection(issue.id, { stage: "implementation", state: "done", warning: null });
+    }
+    expect((await w.cli("board")).out).toContain("No items.");
+    expect((await w.cli("board", "--all")).out).toMatch(/app:1 +implementation +done +Item 1/);
+  });
+
+  test("an open parent with no projected state and a child stays on the default board", async () => {
+    const { ids } = await world(seeds, { children: [[41, 40], [43, 42]] });
+    expect(await ids()).toContain("app:42");
+  });
+
+  test("the default board and --all differ by exactly the dashboard's finished items", async () => {
+    const w = await world(seeds, { children: [[41, 40], [43, 42]] });
+    const finished = (await w.ids("?all=1")).filter((item) => !current.includes(item));
+    const done = dashboardViews(w.service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 50, runId: null, issueId: null }).done.totalIssues;
+    expect([...finished].sort()).toEqual([...history].sort());
+    expect(finished).toHaveLength(done);
+  });
+
+  test("keeps queue order with null ranks last and the row shape", async () => {
+    const w = await world([
+      { n: 60, labels: stage, stage: "implementation", state: "blocked", rank: 30 },
+      { n: 61, labels: stage, stage: "implementation", state: "blocked", rank: 10 },
+      { n: 62, labels: stage, stage: "implementation", state: "blocked" },
+      { n: 63, labels: stage, stage: "implementation", state: "blocked", rank: 20 },
+      { n: 64, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "done", rank: 5 },
+      { n: 65, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "done", rank: 15 },
+      { n: 50, labels: stage, stage: "implementation", state: "blocked", rank: 99 },
+    ]);
+    const { rows } = await w.get();
+    expect(rows.map((row) => row.item)).toEqual(["app:1", "app:2", "app:61", "app:63", "app:60", "app:50", "app:62"]);
+    for (const row of rows) expect(Object.keys(row).sort()).toEqual(["item", "stage", "state", "title", "url", "warning"]);
+    const all = (await w.get("?all=1")).rows.map((row) => row.item);
+    expect(all.indexOf("app:64")).toBeLessThan(all.indexOf("app:65"));
+    expect(all.indexOf("app:65")).toBeLessThan(all.indexOf("app:63"));
+    const text = (await w.cli("board", "--all")).out;
+    expect(text).toMatch(/app:50\s+implementation\s+blocked\s+Item 50\n\s+! careful/);
+  });
+
+  test("the default board does not load historical issue rows from SQLite", async () => {
+    const many: Seed[] = Array.from({ length: 500 }, (_, index) => ({ n: 1000 + index, closed: true, reason: index % 2 ? "completed" : "not_planned", labels: ["conveyor"], stage: index % 2 ? "implementation" : null, state: index % 2 ? "done" : "offboarded" }));
+    const w = await world(many);
+    const loaded: string[] = [];
+    const sources = w.service.controlSources();
+    const store = new Proxy(sources.store, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args);
+          if (property === "listIssues" || property === "listCurrentIssues") loaded.push(...(result as Array<{ id: string }>).map((issue) => issue.id));
+          if (property === "getIssue" && result) loaded.push((result as { id: string }).id);
+          return result;
+        };
+      },
+    });
+    const handler = createControlHandler({ ...sources, store }, { supervised: false } as never);
+    const ids = async (query = "") => ((await (await handler(new Request(`http://x/v1/board${query}`))).json()) as Row[]).map((row) => row.item);
+    expect(await ids()).toEqual(["app:1", "app:2"]);
+    expect(loaded.filter((id) => Number(id.replace("issue-", "")) >= 1000)).toEqual([]);
+    expect(loaded.length).toBe(2);
+    expect(await ids("?all=1")).toHaveLength(502);
+    expect(loaded.length).toBe(504);
   });
 });

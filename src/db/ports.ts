@@ -10,7 +10,7 @@ export type ItemStore = Pick<ConveyorStore,
   | "setRepositoryTrustStatus" | "repositoryTrustStatus"
   | "repositoryPause" | "pauseRepository" | "resumeRepository" | "listPendingPauseRelabels" | "completePauseRelabel"
   | "upsertIssue" | "setIssueMetadata" | "setIssueProjection" | "getIssue" | "getIssueByNumber" | "insertPlaceholderIssue"
-  | "listIssues" | "listRecoveryCandidates" | "listRecentActivity" | "countFinishedIssues"
+  | "listIssues" | "listCurrentIssues" | "listRecoveryCandidates" | "listRecentActivity" | "countFinishedIssues"
   | "replaceRelationships" | "listDependencies" | "listDependents" | "listChildren"
   | "activateEnrollment" | "getActiveEnrollment" | "getEnrollment" | "endActiveEnrollment"
   | "recordWorkspace" | "getActiveWorkspace" | "listActiveWorkspaces" | "markWorkspaceRemoved"
@@ -61,8 +61,11 @@ export type MirrorStore = Pick<ConveyorStore, "githubMirror">;
 
 /** Stored webhook deliveries. */
 export type DeliveryLogStore = Pick<ConveyorStore,
-  "recordSourceEvent" | "sourceEvent" | "hasSourceEvent" | "countSourceEventsBefore" | "pruneSourceEvents"
+  "recordSourceEvent" | "sourceEvent" | "hasSourceEvent" | "countSourceEventsBefore" | "pruneSourceEventsBatch"
 >;
+
+/** Execution context history, for retention. */
+export type ContextHistoryStore = Pick<ConveyorStore, "executions">;
 
 /** Dashboard accounts, push notifications and operator MCP tokens. */
 export type AccountStore = Pick<ConveyorStore,
