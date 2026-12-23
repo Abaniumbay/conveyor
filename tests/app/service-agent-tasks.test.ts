@@ -37,6 +37,7 @@ settings:
   logs: ${root}/logs
   workspaces: ${root}/workspaces
   artifacts: ${root}/artifacts
+  image: { reference: example.com/app:1 }
 web: {}
 sources: { github: { type: github } }
 runners: { codex: { type: codex } }
