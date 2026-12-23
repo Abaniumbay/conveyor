@@ -891,7 +891,15 @@ describe("a scheduling pass over a large finished backlog (#966)", () => {
   test("AC-1.3 every kind of live item is decided as without a backlog", async () => {
     const outcomes: Array<{ launched: string[]; decided: unknown }> = [];
     for (const count of [0, FINISHED]) {
-      const { world, scheduler, calls, running, ready, park } = await backlog({ runners: 10 }, count);
+      const { world, scheduler, calls, running, ready, park } = await backlog({
+        runners: 10,
+        extra: (root) => ({
+          repositories: {
+            repo: { source: "github", address: "owner/my-app", folder: root, pipeline: "default" },
+            elsewhere: { source: "github", address: "owner/other", folder: root, pipeline: "default" },
+          },
+        }),
+      }, count);
       const a = ready(1);
       const b = ready(2);
       world.store.setStageState({ issueId: b, stageId: "implementation", status: "retry-ready", feedbackCycle: 0, configHash: world.config.hash });
@@ -901,26 +909,40 @@ describe("a scheduling pass over a large finished backlog (#966)", () => {
       const f = ready(6);
       const child = ready(7);
       world.store.replaceRelationships(child, { parentId: f, siblingOrder: null }, []);
+      // The child and the blocker are live but have no step due, so only the items under test can start.
+      world.store.setStageState({ issueId: child, stageId: "implementation", status: "awaiting-source", feedbackCycle: 0, configHash: world.config.hash });
       const g = ready(8);
       const blocker = ready(9);
       world.store.replaceRelationships(g, null, [blocker]);
-      running.set("someone", { repositoryId: "repo", stageId: "review", lightweight: false, gateOnly: false });
+      world.store.setStageState({ issueId: blocker, stageId: "implementation", status: "awaiting-source", feedbackCycle: 0, configHash: world.config.hash });
       const i = ready(10);
       running.set(i, { repositoryId: "repo", stageId: "implementation", lightweight: false, gateOnly: false });
+      // H: ready, but in a second repository that is paused.
+      world.store.upsertRepository({ id: "elsewhere", configName: "elsewhere", source: "github", address: "owner/other", folder: world.root, configHash: world.config.hash });
+      world.store.upsertIssue({
+        id: "issue-11", repositoryId: "elsewhere", sourceNumber: 11, sourceUrl: "https://example.com/11", title: "Issue 11", body: "",
+        sourceState: "open", labels: ["conveyor", "conveyor:implementation"], sourceUpdatedAt: "2026-10-17T00:00:00Z",
+      });
+      world.store.setIssueProjection("issue-11", { stage: "implementation", state: "active", warning: null });
+      world.store.setQueueRank("issue-11", world.store.nextQueueRank());
+      world.store.setStageState({ issueId: "issue-11", stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+      world.store.pauseRepository("elsewhere", "maintainer", null);
       scheduler.schedule();
       outcomes.push({
         launched: calls.launched.map((id) => id.replace("issue-", "")),
         decided: world.store.events().read({ type: "scheduler.decided" }).map((event) => event.payload),
       });
-      expect([a, c, e, g].every((id) => id !== undefined)).toBe(true);
+      
       scheduler.close();
       await world.close();
       opened = null;
     }
+    // Hand-written: A, B and D start in queue order; C, E, F, G, H and I do not.
+    for (const outcome of outcomes) {
+      expect(outcome.launched).toEqual(["1", "2", "4"]);
+      expect(outcome.decided).toEqual([{ started: 3, waiting: 0, running: 1 }]);
+    }
     expect(outcomes[1]).toEqual(outcomes[0]!);
-    expect(outcomes[1]!.launched).toEqual(expect.arrayContaining(["1", "2", "4"]));
-    expect(outcomes[1]!.launched).not.toEqual(expect.arrayContaining(["3"]));
-    expect(outcomes[1]!.launched).not.toEqual(expect.arrayContaining(["5", "6", "8", "10"]));
   });
 
   test("AC-1.4 a finished item with a stale ready stage state and a rank is neither a candidate nor launched", async () => {

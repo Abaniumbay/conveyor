@@ -14,6 +14,7 @@ import { ConsoleSink, log } from "../../src/log/logger";
 import type { GitHubAdapter } from "../../src/plugins/github/shared/adapter";
 import { githubPlugins } from "../support/plugins";
 import { dashboardViews } from "../support/dashboard";
+import { finishedIdsRead, recordStatements, seedFinishedHistory } from "../support/finished-history";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -25,7 +26,7 @@ const run = (name: string, state: CiRun["state"], over: Partial<CiRun> = {}): Ci
   id: `id-${name}`, name, state, url: `https://ci/${name}`, canRerun: false, hasLog: false, startedAt: "2026-01-01T00:00:00Z", completedAt: null, ...over,
 });
 
-async function setup(ci = "", manual = false, reviewSettlement = false, laterNativeStage = false, legacyStage = false, followUps = false, entryApproval = false) {
+async function setup(ci = "", manual = false, reviewSettlement = false, laterNativeStage = false, legacyStage = false, followUps = false, entryApproval = false, managedWebhook = false) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-ci-indicator-"));
   directories.push(root);
   log.configure({ sinks: [] });
@@ -34,8 +35,8 @@ async function setup(ci = "", manual = false, reviewSettlement = false, laterNat
   await writeFile(path.join(root, "instructions.md"), "Work.");
   await writeFile(path.join(root, "config.yml"), `
 settings: { database: ${root}/db.sqlite, logs: ${root}/logs, workspaces: ${root}/workspaces, artifacts: ${root}/artifacts }
-web: {}
-sources: { github: { type: github, webhookSecret: hook-secret } }
+web: ${managedWebhook ? "{ publicUrl: https://conveyor.example.com }" : "{}"}
+sources: { github: { type: github, webhookSecret: hook-secret${managedWebhook ? ", autoConfigureWebhook: true" : ""} } }
 runners: { codex: { type: codex } }
 agents: { worker: { runner: codex, instructions: ./instructions.md } }
 checks: {}
@@ -330,6 +331,61 @@ test("a Follow-ups gate waits durably, notifies once, and records its acknowledg
   expect(dashboard().selectedIssue?.manualGates?.find((gate) => gate.kind === "follow-up")?.waiting).not.toBe(true);
   expect(w.store.sqlite().query("SELECT COUNT(*) AS count FROM manual_gate_approvals WHERE issue_id = 'issue' AND gate_id = 'followUps'").get()).toEqual({ count: 1 });
 
+  await w.service.close();
+});
+
+test("AC-2.3 AC-2.4 AC-8.2 a webhook-managed pass over a finished backlog keeps what the narrowed helpers do for live work", async () => {
+  const w = await setup("", false, false, false, false, true, false, true);
+  const configHash = w.store.getStageState("issue")!.configHash;
+  const finished = seedFinishedHistory(w.store, { count: 2000, repositoryId: "repo", stageId: "implementation", configHash });
+  // A live sibling with an open pull request, and a finished parent that still holds a live child.
+  w.store.upsertIssue({ id: "issue-2", repositoryId: "repo", sourceNumber: 2, sourceUrl: "u2", title: "G", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+  w.store.setIssueProjection("issue-2", { stage: "implementation", state: "active", warning: null });
+  w.store.activateEnrollment("issue-2");
+  w.store.upsertPullRequest({ issueId: "issue-2", id: "pr-9", number: 9, url: "https://x/pull/9", state: "open" });
+  w.store.upsertIssue({ id: "parent", repositoryId: "repo", sourceNumber: 3, sourceUrl: "u3", title: "P", body: "", sourceState: "closed", labels: ["conveyor", "conveyor:done"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+  w.store.setIssueProjection("parent", { stage: "implementation", state: "done", warning: null });
+  w.store.replaceRelationships("issue-2", { parentId: "parent", siblingOrder: 1 }, []);
+  const stored = w.store.getIssue("issue")!;
+  w.store.upsertIssue({ ...stored, body: "<!-- conveyor:follow-ups:start -->\nRemove this setting.\n<!-- conveyor:follow-ups:end -->" });
+  await w.internals.execute(w.store.getIssue("issue")!, new AbortController().signal);
+  expect(w.store.executions().getCursor("issue")).toMatchObject({ state: "pending", wakeAt: null });
+  // The live sibling is parked with a pending message that a reconcile must leave restored on it.
+  const journal = w.store.executions();
+  const siblingEpoch = journal.stageEpoch("issue-2");
+  const { record } = journal.planExecution({ itemId: "issue-2", stage: "implementation", stageEpoch: siblingEpoch, attempt: 1, list: "actions", taskInstanceId: "legacy.produce" });
+  journal.markPending(record.id, { wakeAt: null, deadlineAt: null, message: "Waiting for the release" }, siblingEpoch);
+  journal.saveCursor({
+    issueId: "issue-2", stage: "implementation", stageEpoch: siblingEpoch, attempt: 1, returns: 0, list: "actions",
+    taskInstanceId: "legacy.produce", state: "pending", feedback: null, pendingSince: "2026-01-01T00:00:00Z", wakeAt: null, deadlineAt: null,
+  }, siblingEpoch);
+  expect(w.store.getIssue("issue-2")?.warning).toBeNull();
+
+  const recorder = recordStatements(w.store);
+  try {
+    // (b) A reconcile restores the parked sibling's pending message.
+    w.state.sourceBody = w.store.getIssue("issue")!.body;
+    w.state.sourceUpdatedAt = "2026-01-02T00:00:00Z";
+    await w.service.reconcileAll();
+    expect(w.store.getIssue("issue-2")?.warning).toBe("Waiting for the release");
+    // (a) Clearing the note wakes the parked gate.
+    const epoch = w.store.executions().stageEpoch("issue");
+    w.state.sourceBody = "";
+    w.state.sourceUpdatedAt = "2026-01-03T00:00:00Z";
+    await w.service.reconcileAll();
+    expect(w.store.executions().stageEpoch("issue")).toBeGreaterThan(epoch);
+    expect(w.store.executions().getCursor("issue")).toBeNull();
+  } finally { recorder.stop(); }
+  const statements = recorder.statements;
+
+  expect(finishedIdsRead(statements, finished)).toEqual([]);
+  // The unlisted live sibling and the finished parent's link are untouched.
+  expect(w.store.getIssue("issue-2")).toMatchObject({ projectedStage: "implementation", projectedState: "active" });
+  expect(w.store.listChildren("parent").map((child) => child.issueId)).toEqual(["issue-2"]);
+  // The statements are not vacuous: the narrowed reads ran.
+  for (const part of ["stage_states", "FROM questions", "pending_purges", "MAX(source_updated_at)"]) {
+    expect(statements.some((statement) => statement.sql.includes(part))).toBe(true);
+  }
   await w.service.close();
 });
 
