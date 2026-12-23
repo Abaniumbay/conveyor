@@ -43,6 +43,11 @@ interface StatusPayload {
   openQuestions: number;
 }
 
+/** One size per directory, or "unavailable" for a directory with no measured size. */
+function diskSummary(names: string[], disk: Record<string, number>): string {
+  return names.map((name) => (disk[name] === undefined ? `${name} unavailable` : `${name} ${formatBytes(disk[name])}`)).join(", ");
+}
+
 export function formatBytes(bytes: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let value = bytes;
@@ -139,7 +144,7 @@ export const status: Command = {
       );
     }
     lines.push(`Auto-upgrade: ${await autoUpgradeSummary()}`);
-    lines.push(`Disk: ${Object.keys(paths).map((name) => (disk[name] === undefined ? `${name} unavailable` : `${name} ${formatBytes(disk[name])}`)).join(", ")}`);
+    lines.push(`Disk: ${diskSummary(Object.keys(paths), disk)}`);
     lines.push(...filesystems.map((filesystem) =>
       `Filesystem ${filesystem.name}: ${filesystem.status === "warn" ? "WARNING " : ""}${filesystemPressureDetail(filesystem)}`,
     ));

@@ -130,7 +130,7 @@ interface ServiceImplementations {
   /** The item source's listener for pull request and check events; none when the source has none. */
   waitEvents?: WaitEventListenerFactory;
   /** Measures the state directories in the background for `status`; none without one. */
-  diskSnapshot?: DiskSnapshot;
+  diskSnapshot?: DiskSnapshot | undefined;
 }
 
 const SOURCE_GUIDANCE = `GitHub is the source of truth. Use only Conveyor MCP tools for source mutations. Agents never close source issues; Conveyor itself closes only an active completed roll-up parent after its descendant-completion rule passes. Preserve human-authored body text, use managed sections for acceptance criteria, pull-request descriptions, and dependencies, and report blockers with a concrete reason.`;
@@ -238,8 +238,7 @@ export class ConveyorService {
     implementations: ServiceImplementations = {},
   ) {
     this.store = store;
-    this.#diskSnapshot = implementations.diskSnapshot ?? null;
-    this.itemSource = itemSource;
+    this.itemSource = itemSource; this.#diskSnapshot = implementations.diskSnapshot ?? null;
     this.#plugins = implementations.plugins ?? new PluginRegistry([], pluginContext(config));
     this.#webhooks = new WebhookSupervisor({
       config,

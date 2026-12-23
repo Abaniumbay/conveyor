@@ -37,8 +37,7 @@ async function running(options: {
   childCreationStage?: "implementation" | "refinement" | "work-breakdown";
   childCreationTask?: "item.createChild" | "breakdown.createChildren";
   includeChildImplementationStage?: boolean;
-  ciRetryRoute?: boolean;
-  diskSnapshot?: DiskSnapshot;
+  ciRetryRoute?: boolean; diskSnapshot?: DiskSnapshot;
 } = {}) {
   const { rollup = false, childCreationStage = "implementation", childCreationTask, includeChildImplementationStage = false, ciRetryRoute = false } = options;
   const stoppedStage = ciRetryRoute ? "ci-gate" : childCreationStage;
@@ -135,7 +134,7 @@ async function running(options: {
     store.activateEnrollment("issue-1");
   }
   const calls = new CallMeter();
-  const service = new ConveyorService(config, store, github as never, { githubCalls: calls, ...(options.diskSnapshot ? { diskSnapshot: options.diskSnapshot } : {}) });
+  const service = new ConveyorService(config, store, github as never, { githubCalls: calls, diskSnapshot: options.diskSnapshot });
   // Most control tests keep admission drained; child-creation retries exercise the scheduler.
   if (!childCreationTask) service.drain("tests");
   const socket = path.join(home, "run/control.sock");
