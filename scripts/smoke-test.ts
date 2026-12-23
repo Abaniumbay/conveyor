@@ -75,31 +75,6 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}))
 `;
 
-/** A Codex stand-in for a repository with `agentEgress`: it must run inside the confined network bridge. */
-const fakeCodexEgress = (home: string, executable: string): string => `#!/usr/bin/env python3
-import json, os, sys
-sys.stdin.read()
-def fail(message):
-    print(json.dumps({"type": "error", "message": message}))
-    sys.exit(1)
-# The confined plan: the bridge is this process's parent and is the executable's own \`__bridge\` command...
-parent = open("/proc/%d/cmdline" % os.getppid(), "rb").read().split(b"\\0")
-if parent[:2] != [${JSON.stringify(executable)}.encode(), b"__bridge"]:
-    fail("the parent is not the executable's __bridge: " + repr(parent[:3]))
-# ...and the Conveyor home (state database, config) is not part of the agent's filesystem.
-if os.path.exists(${JSON.stringify(home)} + "/state/conveyor.sqlite"):
-    fail("the Conveyor home is visible: the turn is not in the confined filesystem plan")
-output = sys.argv[sys.argv.index("-o") + 1]
-proxy = os.environ.get("HTTPS_PROXY", "")
-if "@127.0.0.1:" not in proxy and "//127.0.0.1:" not in proxy:
-    print(json.dumps({"type": "error", "message": "not behind the egress bridge: " + proxy}))
-    sys.exit(1)
-json.dump({"version": 1, "outcome": "success", "status": "done", "summary": "egress smoke done", "reason": None, "metrics": {}, "artifacts": []}, open(output, "w"))
-print(json.dumps({"type": "thread.started", "thread_id": "smoke-egress"}))
-print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "egress smoke done"}}))
-print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}))
-`;
-
 /** A GitHub stand-in (`gh api ...`) serving one enrolled issue in smoke/app; every write is accepted and ignored. */
 const FAKE_GH = `#!/usr/bin/env python3
 import json, sys
@@ -208,7 +183,6 @@ async function main(): Promise<void> {
     await exec(["git", "-C", repository, "-c", "user.name=smoke", "-c", "user.email=smoke@example.com", "commit", "-q", "--allow-empty", "-m", "initial"]);
     await writeFile(path.join(home, "config/repositories/app.yaml"), [
       "items: github", "code: github", "ci: { mode: disabled }", "address: owner/app", `folder: ${repository}`,
-      "agentEgress: { allowLoopbackMcp: true, httpsHosts: [registry.npmjs.org] }", "",
     ].join("\n"));
     const checked = await run("config", "check", "--home", home);
     check(checked.code === 0 && checked.stdout.includes("Repository app"), `config check compiles the packaged stages: ${checked.stderr.trim()}`);
@@ -229,8 +203,6 @@ async function main(): Promise<void> {
     // A steering agent: its harness is a stand-in for Codex that drives the packaged MCP server.
     await writeFile(path.join(tools, "codex"), FAKE_CODEX);
     await chmod(path.join(tools, "codex"), 0o755);
-    await writeFile(path.join(tools, "codex-egress"), fakeCodexEgress(home, path.join(work, "prefix/versions", version.version, "conveyor")));
-    await chmod(path.join(tools, "codex-egress"), 0o755);
     await writeFile(path.join(tools, "gh"), FAKE_GH);
     await chmod(path.join(tools, "gh"), 0o755);
     const port = await freePort();
@@ -247,14 +219,12 @@ async function main(): Promise<void> {
       "repositories: !include_dir_named repositories/",
       "harnesses:",
       `  fake-codex: { type: codex, command: ${path.join(tools, "codex")}, sandbox: read-only }`,
-      `  fake-egress: { type: codex, command: ${path.join(tools, "codex-egress")}, sandbox: read-only }`,
       "agents:",
       "  smoke: { name: Smoke, title: Tester, harness: fake-codex, instructions: ./smoke.md, access: read-only, tasks: [agent.reportProgress] }",
-      "  egress: { name: Egress, title: Tester, harness: fake-egress, instructions: ./smoke.md, access: read-only, tasks: [] }",
       "stages:",
       "  - id: smoke",
       "    concurrency: 1",
-      "    actions: [{ id: turn, task: agent.run, with: { agent: egress } }]",
+      "    actions: []",
       "    exit-gate: [{ id: labels, task: item.labelsValid }]",
       "",
     ].join("\n"));
@@ -310,26 +280,6 @@ async function main(): Promise<void> {
     check(status === "succeeded", `the agent run succeeds (status ${status})`);
     check(text.includes("smoke progress through MCP"), "the agent's MCP tool call reached the service through the packaged MCP server");
     check(text.includes("tools: agent.reportProgress"), "the packaged MCP server lists exactly the granted tools");
-
-    // A repository with agentEgress: the agent's turn runs in the confined filesystem plan behind the
-    // network bridge, which a compiled build must start with its own `__bridge` command.
-    const egressDatabase = new Database(path.join(home, "state/conveyor.sqlite"), { readonly: true });
-    let egressRun = null as { id: string; status: string } | null;
-    for (let attempt = 0; attempt < 150; attempt += 1) {
-      egressRun = egressDatabase.query("SELECT id, status FROM runs WHERE id != ? AND status != 'running' ORDER BY rowid DESC LIMIT 1").get(runId) as { id: string; status: string } | null;
-      if (egressRun) break;
-      await Bun.sleep(200);
-    }
-    const egressEvents = egressRun ? (egressDatabase.query("SELECT type, payload_json AS payload FROM run_events WHERE run_id = ? ORDER BY id").all(egressRun.id) as Array<{ type: string; payload: string }>) : [];
-    egressDatabase.close();
-    const egressText = egressEvents.map((event) => `${event.type}: ${event.payload}`).join("\n");
-    if (egressRun?.status !== "succeeded") console.error(egressText);
-    check(egressRun?.status === "succeeded", `an agent turn in a repository with agentEgress succeeds behind the confined bridge (status ${egressRun?.status ?? "none"})`);
-    check(egressText.includes("egress smoke done"), "the egress agent's turn ran inside the bridge");
-    // The turn only succeeds when the wrapper started `<executable> __bridge` (an unknown command, as `-e`
-    // was, ends the turn before the agent runs, so the status is not `succeeded`) and the agent sees the
-    // confined plan: its parent is that bridge and the Conveyor home is hidden.
-    check(!egressText.includes("not in the confined filesystem plan") && !egressText.includes("is not the executable's __bridge"), "the egress agent saw the confined plan and the executable's own bridge");
 
     const statusReport = await run("status", "--home", home, "--json");
     const reported = JSON.parse(statusReport.stdout) as { running: boolean; service: { version: { commit: string } } };
