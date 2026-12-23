@@ -122,6 +122,7 @@ describe("an older item's direct URL", () => {
     const child = idOf("alpha", 2);
     w.store.replaceRelationships(child, { parentId: parent, siblingOrder: 1 }, [idOf("alpha", 3)]);
     new ItemTodos(w.store.sqlite()).set(child, [{ id: "t1", text: "Write it", status: "done" }], "run-1", "2026-01-03T10:00:00Z");
+    w.store.findings().create({ issueId: child, runId: null, author: "reviewer", headSha: "abc123", path: "src/old.ts", line: 3, body: "Old finding", type: "bug", at: "2026-01-03T11:00:00Z" });
     w.add({ number: 900, state: "unlisted", day: 1 });
     return { w, child };
   }
@@ -140,7 +141,13 @@ describe("an older item's direct URL", () => {
       parent: { number: 1, title: "Item 1", satisfied: true },
       dependencies: [{ number: 3, title: "Item 3", satisfied: true }],
       todos: { finished: 1, total: 1 },
+      // A finished item has no manual gates to wait on; the card keeps the field rather than dropping it.
+      manualGates: [],
     });
+    const journey = await w.get(`/api/issues/${encodeURIComponent(child)}/journey`, cookie);
+    expect(journey.status).toBe(200);
+    expect(((await journey.json()) as { findings: Array<{ summary: string; location: string }> }).findings)
+      .toMatchObject([{ summary: "Old finding", location: "src/old.ts:3" }]);
     const page = await w.get("/issues/alpha/2", cookie);
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("data-app-skeleton");

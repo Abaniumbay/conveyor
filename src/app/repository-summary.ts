@@ -217,12 +217,7 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
         stage: issue.projectedStage,
         state: stateFor(issue, activeIssueIds, questionIssueIds, store),
       })),
-      deliveries: recordedDeliveries
-        .filter((delivery) => delivery.repository_id === id && (bounded
-          ? DONE_STATES.has(store.projectedStateOf(delivery.issue_id) ?? "")
-          : doneIssueIds.has(delivery.issue_id)))
-        .slice(0, 10)
-        .map((delivery) => ({ number: delivery.source_number, title: delivery.title, deliveredAt: delivery.delivered_at })),
+      deliveries: recentDeliveries(recordedDeliveries, id, (issueId) => bounded ? DONE_STATES.has(store.projectedStateOf(issueId) ?? "") : doneIssueIds.has(issueId)),
       skippedReviewItems: issuesWithHistory.flatMap((issue) => {
         const count = reviewFindings.skippedNative(issue.id).length;
         return count === 0 ? [] : [{ number: issue.sourceNumber, title: issue.title, count }];
@@ -273,4 +268,19 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       agentEgressHosts: [...(repository.agentEgress?.httpsHosts ?? [])],
     })),
   };
+}
+
+/** The repository's ten newest delivered items that are still done, stopping at the tenth so the reads do not grow with history. */
+function recentDeliveries<T extends { repository_id: string; issue_id: string; source_number: number; title: string; delivered_at: string }>(
+  deliveries: readonly T[],
+  repositoryId: string,
+  isDone: (issueId: string) => boolean,
+): Array<{ number: number; title: string; deliveredAt: string }> {
+  const recent: Array<{ number: number; title: string; deliveredAt: string }> = [];
+  for (const delivery of deliveries) {
+    if (recent.length >= 10) break;
+    if (delivery.repository_id !== repositoryId || !isDone(delivery.issue_id)) continue;
+    recent.push({ number: delivery.source_number, title: delivery.title, deliveredAt: delivery.delivered_at });
+  }
+  return recent;
 }
