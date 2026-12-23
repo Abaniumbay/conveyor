@@ -13,10 +13,11 @@ import type { ChangeContext } from "./context";
 import { fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 import { criteriaOf } from "./item";
+import { citedLookups, lookupIds, lookupText, unknownLookups } from "./release-citations";
 
 /** What the criterion tasks of the change group use: approvals, test evidence, the change and the CI provider's test reports. */
 export interface ChangeCriteriaDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "run"> {
-  store: Pick<TaskStore, "getIssue" | "getCurrentPullRequest" | "criterionApprovals" | "criterionTestEvidence" | "replaceCriterionTestEvidence" | "refreshCriterionTestEvidence">;
+  store: Pick<TaskStore, "getIssue" | "getCurrentPullRequest" | "criterionApprovals" | "criterionTestEvidence" | "replaceCriterionTestEvidence" | "refreshCriterionTestEvidence" | "releaseLookups">;
   codeHost?: Pick<CodeHost, "getChange" | "setChangeChecklist" | "sourceFileUrl" | "readFileAtRevision"> | null;
   ci?: Pick<NonNullable<TaskDeps["ci"]>, "provider">;
 }
@@ -29,7 +30,7 @@ type CriterionInput = z.output<typeof criterionInput>;
 const oneLine = z.string().refine((value) => value.trim().length > 0 && !/[\r\n]/.test(value), "must be non-empty and one line");
 const repositoryFile = safeRepositoryPath;
 const linkedTest = z.object({ name: oneLine, file: repositoryFile, line: z.number().int().positive().optional(), description: oneLine.optional(), caseId: oneLine.optional() }).strict();
-const criterionEvidence = z.union([z.object({ criterionId: z.string().min(1), tests: z.array(linkedTest).min(1), baseSatisfied: oneLine.optional() }).strict(), z.object({ criterionId: z.string().min(1), manual: z.literal(true) }).strict()]);
+const criterionEvidence = z.union([z.object({ criterionId: z.string().min(1), tests: z.array(linkedTest).min(1), baseSatisfied: oneLine.optional(), lookups: lookupIds.optional() }).strict(), z.object({ criterionId: z.string().min(1), manual: z.literal(true) }).strict()]);
 const recordEvidenceInput = z.object({ headSha: z.string().min(1).optional(), criteria: z.array(criterionEvidence).min(1).superRefine((entries, context) => { const seen = new Set<string>(); entries.forEach((entry, index) => { if (seen.has(entry.criterionId)) context.addIssue({ code: z.ZodIssueCode.custom, path: [index, "criterionId"], message: "criterion ids must be unique" }); seen.add(entry.criterionId); }); }) }).strict();
 type RecordEvidenceInput = z.output<typeof recordEvidenceInput>;
 
@@ -181,6 +182,7 @@ export function criteriaView(deps: Deps, body: string, headSha: string): ChangeC
       manual: recorded?.manual ?? false,
       criterionManual,
       tests: recorded?.tests ?? [],
+      ...(recorded?.lookups ? { lookups: recorded.lookups } : {}),
       recordedHead: recorded?.recordedHead ?? null,
       sourceLinkHead: recorded?.sourceLinkHead ?? null,
       projectedChecked: projected.get(id) ?? false,
@@ -227,7 +229,9 @@ function render(deps: Deps, headSha: string | null, host?: CriteriaHost): { mark
           return `${test.name} (${linkedLocation}${test.description ? ` — ${test.description}` : ""})`;
         }).join("; ")}` : "no tests linked";
         const detailWithReason = recorded?.baseSatisfiedReason ? `${detail}; already satisfied on base: ${recorded.baseSatisfiedReason}` : detail;
-        return { id, text, completed: isCriterionApprovedAt(approvals, { id, text }, headSha), detail: detailWithReason };
+        const lookups = citedLookups(deps.store, deps.issueId, recorded?.lookups ?? []).map(lookupText);
+        const detailWithLookups = lookups.length > 0 ? `${detailWithReason}; release lookups: ${lookups.join("; ")}` : detailWithReason;
+        return { id, text, completed: isCriterionApprovedAt(approvals, { id, text }, headSha), detail: detailWithLookups };
       })),
     };
   } catch (error) {
@@ -309,27 +313,32 @@ export const uncheckCriterion = criterionTool(
   (approvals, input, _reviewer, issueId) => approvals.withdraw(issueId, input.criterionId),
 );
 
+/** Why the entries cannot be recorded: each criterion, planned case and lookup they name must exist on the item. Null when all do. */
+function evidenceRefusal(deps: Deps, entries: RecordEvidenceInput["criteria"]): string | null {
+  const body = deps.store.getIssue(deps.issueId)?.body ?? "";
+  const known = new Map(criteriaOf(body).map((criterion) => [criterion.id, criterion]));
+  for (const entry of entries) {
+    const criterion = known.get(entry.criterionId);
+    if (!criterion) return `Unknown criterion "${entry.criterionId}"`;
+    if ("manual" in entry && !criterion.manual) return `Criterion "${entry.criterionId}" is not marked [Manual]`;
+  }
+  const planned = new Set((testPlanOf(body)?.cases ?? []).map((plannedCase) => plannedCase.id));
+  const tested = entries.flatMap((entry) => "tests" in entry ? [entry] : []);
+  const unplanned = tested.flatMap((entry) => entry.tests).find((test) => test.caseId !== undefined && !planned.has(test.caseId));
+  if (unplanned) return `Case "${unplanned.caseId}" is not in the test plan`;
+  return unknownLookups(deps.store, deps.issueId, tested.flatMap((entry) => entry.lookups ?? []));
+}
+
 /** Atomically replaces only the supplied criterion evidence entries. */
 export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, Deps> = {
   name: "change.recordCriterionTests",
   kind: "tool",
-  description: "Records tests whose name appears in its file as written, optionally qualified by its class, or a permitted manual designation for item criteria. A tests entry may carry baseSatisfied, a one-line reason the criterion is already satisfied on the base branch (so no test can fail there); it is shown to reviewers and replaced with the entry. Before a pull request exists this is an unverified claim; the review gate verifies every linked test at the pull request head. With a pull request, headSha must be its current head and the managed checklist is refreshed.",
+  description: "Records tests whose name appears in its file as written, optionally qualified by its class, or a permitted manual designation for item criteria. A tests entry may carry baseSatisfied, a one-line reason the criterion is already satisfied on the base branch (so no test can fail there); it is shown to reviewers and replaced with the entry. It may also carry lookups, the ids of release lookups (release.latest) that prove the criterion, such as a version pinned to the latest release: each id must be a lookup recorded on the item, the checklist names each one's source, version and URL, and recording the entry again without them removes them. Before a pull request exists this is an unverified claim; the review gate verifies every linked test at the pull request head. With a pull request, headSha must be its current head and the managed checklist is refreshed.",
   reads: [], writes: [], invalidates: ["change"], mutating: true, journal: false,
   input: recordEvidenceInput,
   async run({ deps, input }: TaskArgs<unknown, RecordEvidenceInput, Deps>) {
-    const known = new Map(criteriaOf(deps.store.getIssue(deps.issueId)?.body ?? "").map((criterion) => [criterion.id, criterion]));
-    for (const entry of input!.criteria) {
-      const criterion = known.get(entry.criterionId);
-      if (!criterion) return fail(`Unknown criterion "${entry.criterionId}"; no evidence was recorded`);
-      if ("manual" in entry && !criterion.manual) return fail(`Criterion "${entry.criterionId}" is not marked [Manual]; no evidence was recorded`);
-    }
-    const planned = new Set((testPlanOf(deps.store.getIssue(deps.issueId)?.body ?? "")?.cases ?? []).map((plannedCase) => plannedCase.id));
-    for (const entry of input!.criteria) {
-      if (!("tests" in entry)) continue;
-      for (const test of entry.tests) {
-        if (test.caseId !== undefined && !planned.has(test.caseId)) return fail(`Case "${test.caseId}" is not in the test plan; no evidence was recorded`);
-      }
-    }
+    const refusal = evidenceRefusal(deps, input!.criteria);
+    if (refusal) return fail(`${refusal}; no evidence was recorded`);
     const evidence = (headSha: string | null) => input!.criteria.map((entry) => ({
       criterionId: entry.criterionId, manual: "manual" in entry, tests: "tests" in entry ? entry.tests.map((test) => {
         const recorded: { name: string; file: string; line?: number; description?: string; caseId?: string } = { name: test.name, file: test.file };
@@ -339,6 +348,7 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
         return recorded;
       }) : [],
       baseSatisfiedReason: "baseSatisfied" in entry ? entry.baseSatisfied ?? null : null,
+      ...("tests" in entry && entry.lookups?.length ? { lookups: [...new Set(entry.lookups)] } : {}),
       recordedHead: headSha, sourceLinkHead: headSha, recordedAt: new Date().toISOString(),
     }));
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
