@@ -104,7 +104,8 @@ if (scenario.rewriteAuth) writeFileSync(directory + "/auth.json", scenario.rewri
 const tree = {};
 const walk = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { const file = path.join(dir, item.name); if (item.isDirectory()) walk(file); else if (item.isFile()) tree[path.relative(job, file)] = readFileSync(file, "utf8"); } };
 walk(job);
-writeFileSync(seen + "/capture.json", JSON.stringify({ args, stdin, env: { ...process.env }, directory, held, auth, models, settings, mcp: JSON.parse(read(directory + "/mcp.json") ?? "null"), responses, tool, tree, job }));
+const prefixFile = /^\\. '(.*)' \\|\\| exit 126$/.exec(settings?.shellCommandPrefix ?? "")?.[1];
+writeFileSync(seen + "/capture.json", JSON.stringify({ args, stdin, env: { ...process.env }, directory, held, auth, models, settings, commandEnvironment: read(prefixFile), mcp: JSON.parse(read(directory + "/mcp.json") ?? "null"), responses, tool, tree, job }));
 process.stdout.write(${JSON.stringify(piEvents("sess-1", [assistant(JSON.stringify(VALID_RESULT))]))} + "\\n");
 `;
 
@@ -203,7 +204,7 @@ async function world({ placement = "remote", provider = "openai", auth, environm
   const starts = async () => (await readFile(path.join(w.seen, "starts"), "utf8").catch(() => "")).split("\n").filter(Boolean).length;
   const capture = async () => JSON.parse(await readFile(path.join(w.seen, "capture.json"), "utf8")) as {
     args: string[]; stdin: string; env: Record<string, string>; directory: string; held: string | null; auth: Record<string, Record<string, unknown>>; models: { providers: Record<string, Record<string, unknown>> };
-    settings: Record<string, unknown>; mcp: { mcpServers: Record<string, { command: string; args: string[] }> }; responses: { status?: number; body?: string; error?: string }[]; tool: string | null; tree: Record<string, string>; job: string;
+    settings: Record<string, unknown>; commandEnvironment: string | null; mcp: { mcpServers: Record<string, { command: string; args: string[] }> }; responses: { status?: number; body?: string; error?: string }[]; tool: string | null; tree: Record<string, string>; job: string;
   };
   /** The calls of the fake podman that start the agent's container. */
   const agentRuns = async () => (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
@@ -779,5 +780,21 @@ describe("a pi session that goes on elsewhere", () => {
     expect(after[OTHER]).toBe("private-other");
     expect(after[RECORD]).toBe("turn-of-s1\n");
     expect(after["2026-11-13T10-00-00-000Z_fresh.jsonl"]).toContain(marker);
+  });
+});
+
+describe("services of a pi agent on a worker", () => {
+  test("AC-5.5 the file its commands source exports the connection values and still unsets the harness's variables", async () => {
+    const w = await world({
+      auth: { openai: { type: "api_key", key: "sk-real-openai" } },
+      services: { postgres: { image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "100ms", timeout: "5s" }, values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" } } },
+      stage: { services: ["postgres"] },
+    });
+    expect(await w.run({ provider: "openai", requests: [] })).toMatchObject(result);
+    const { commandEnvironment, env } = await w.capture();
+    expect(commandEnvironment).toContain("export DATABASE_URL='postgres://postgres:test@127.0.0.1:5432/postgres'");
+    expect(commandEnvironment).toMatch(/^unset .*PI_CODING_AGENT_DIR/m);
+    // The harness itself has them too.
+    expect(env.DATABASE_URL).toBe("postgres://postgres:test@127.0.0.1:5432/postgres");
   });
 });
