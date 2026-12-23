@@ -1189,6 +1189,7 @@ export class ConveyorService {
       forgetChange: () => this.forgetChange(issueId, repository.address),
       codeHost: this.executionCodeHost(issueId, this.codeHostFor(repository.id)),
       packageRegistries: this.#plugins.packageRegistries(),
+      imageRegistries: this.#plugins.imageRegistries(),
       ci: {
         provider: () => this.executionCiProvider(repository.id),
         watchAdvisory: (input) => {
