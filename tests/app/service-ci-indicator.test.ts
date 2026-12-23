@@ -26,7 +26,10 @@ const run = (name: string, state: CiRun["state"], over: Partial<CiRun> = {}): Ci
   id: `id-${name}`, name, state, url: `https://ci/${name}`, canRerun: false, hasLog: false, startedAt: "2026-01-01T00:00:00Z", completedAt: null, ...over,
 });
 
-async function setup(ci = "", manual = false, reviewSettlement = false, laterNativeStage = false, legacyStage = false, followUps = false, entryApproval = false, managedWebhook = false) {
+/** The config pieces that make the repository's webhook managed by Conveyor, for the one test that reads in changed mode. */
+const webhook = { managed: false, get web() { return this.managed ? "{ publicUrl: https://conveyor.example.com }" : "{}"; }, get source() { return this.managed ? ", autoConfigureWebhook: true" : ""; } };
+
+async function setup(ci = "", manual = false, reviewSettlement = false, laterNativeStage = false, legacyStage = false, followUps = false, entryApproval = false) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-ci-indicator-"));
   directories.push(root);
   log.configure({ sinks: [] });
@@ -35,8 +38,8 @@ async function setup(ci = "", manual = false, reviewSettlement = false, laterNat
   await writeFile(path.join(root, "instructions.md"), "Work.");
   await writeFile(path.join(root, "config.yml"), `
 settings: { database: ${root}/db.sqlite, logs: ${root}/logs, workspaces: ${root}/workspaces, artifacts: ${root}/artifacts }
-web: ${managedWebhook ? "{ publicUrl: https://conveyor.example.com }" : "{}"}
-sources: { github: { type: github, webhookSecret: hook-secret${managedWebhook ? ", autoConfigureWebhook: true" : ""} } }
+web: ${webhook.web}
+sources: { github: { type: github, webhookSecret: hook-secret${webhook.source} } }
 runners: { codex: { type: codex } }
 agents: { worker: { runner: codex, instructions: ./instructions.md } }
 checks: {}
@@ -335,7 +338,8 @@ test("a Follow-ups gate waits durably, notifies once, and records its acknowledg
 });
 
 test("AC-2.3 AC-2.4 AC-8.2 a webhook-managed pass over a finished backlog keeps what the narrowed helpers do for live work", async () => {
-  const w = await setup("", false, false, false, false, true, false, true);
+  webhook.managed = true;
+  const w = await setup("", false, false, false, false, true).finally(() => { webhook.managed = false; });
   const configHash = w.store.getStageState("issue")!.configHash;
   const finished = seedFinishedHistory(w.store, { count: 2000, repositoryId: "repo", stageId: "implementation", configHash });
   // A live sibling with an open pull request, and a finished parent that still holds a live child.
