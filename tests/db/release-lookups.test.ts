@@ -21,11 +21,11 @@ describe("release lookups", () => {
     expect(lookups.list("i")).toEqual([{ id, ...input }]);
   });
 
-  test("AC-6.3: migration 61 adds the table to an existing database, with an index for an item's list", () => {
+  test("AC-6.3: migration 63 adds the table to an existing database, with an index for an item's list", () => {
     const db = new Database(":memory:");
-    for (const migration of migrations.filter((entry) => entry.version < 61)) db.exec(migration.sql);
+    for (const migration of migrations.filter((entry) => entry.version < 63)) db.exec(migration.sql);
     expect(columns(db)).toEqual([]);
-    db.exec(migrations.find((entry) => entry.version === 61)!.sql);
+    db.exec(migrations.find((entry) => entry.version === 63)!.sql);
     expect(columns(db)).toEqual(expect.arrayContaining(["id", "issue_id", "run_id", "source_kind", "source_name", "options_json", "fetched_at", "recorded_at", "versions_json"]));
     const plan = db.query("EXPLAIN QUERY PLAN SELECT id FROM release_lookups WHERE issue_id = 'i' ORDER BY recorded_at DESC").all() as Array<{ detail: string }>;
     expect(plan.map((step) => step.detail).join()).toContain("release_lookups_item");
