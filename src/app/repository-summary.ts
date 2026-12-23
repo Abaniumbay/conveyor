@@ -196,7 +196,7 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       backlog: nonDone.filter((issue) => issue.projectedStage === null).length,
       stages: stages.map((stage) => ({
         id: stage.id,
-        name: stage.name ?? displayName(stage.id),
+        name: stageNameOf(stage),
         count: nonDone.filter((issue) => issue.projectedStage === stage.id).length,
       })),
       done: doneCountOf(id, doneIssueIds),
@@ -209,9 +209,7 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       deliveries: recentDeliveries(recordedDeliveries, id, isDoneIn(doneIssueIds)),
       skippedReviewItems: skippedReviewItemsOf(issuesWithHistory, reviewFindings),
       capacity: {
-        busy: new Set(activeRuns
-          .filter((run) => run.repository === id && !isLightweightRepositoryStage(config, run.repository, run.stageId))
-          .map((run) => run.issueId)).size,
+        busy: busyIssueCount(config, activeRuns, id),
         slots: repository.concurrency,
       },
       setup: {
@@ -243,6 +241,18 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       agentEgressHosts: [...(repository.agentEgress?.httpsHosts ?? [])],
     })),
   };
+}
+
+/** How many issues of the repository have an active run outside the lightweight stages. */
+function busyIssueCount(config: ConveyorConfig, runs: ReadonlyArray<{ repository: string; stageId: string; issueId: string }>, repositoryId: string): number {
+  return new Set(runs
+    .filter((run) => run.repository === repositoryId && !isLightweightRepositoryStage(config, run.repository, run.stageId))
+    .map((run) => run.issueId)).size;
+}
+
+/** A stage's configured name, or one derived from its id. */
+function stageNameOf(stage: { id: string; name?: string | undefined }): string {
+  return stage.name ?? displayName(stage.id);
 }
 
 /** Review artifacts skipped for each item, leaving out items with none. */
