@@ -35,9 +35,21 @@ const resultOf = (result: TaskResult) => {
 
 describe("a step on a worker", () => {
   const passed = { passed: true, recovery: "replay-safe" as const, externalOperationId: null, summary: "ok", reason: null, artifactUrl: null, outputTail: `{"outcome":"success","summary":"ok"}` };
+  test("AC-5.1 a success with output and changes ends on the worker and starts nothing on the coordinator", async () => {
+    const body = `cat > request.json; echo "note $CONVEYOR_STAGE_ID $GREETING" >&2; echo new > added.txt; rm kept.txt; test -w "$HOME" && test -w "$TMPDIR" && ${OK}`;
+    const w = await world({ root: { environment: { GREETING: "hi" } } });
+    const end = await w.run(body).then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message.replaceAll(w.base, "") }));
+    expect(end).toEqual(passed as typeof end);
+    const leases = w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseGranted").length;
+    expect(leases).toBe(1);
+    expect(w.onWorkers()).toHaveLength(1);
+    expect(w.startedHere).toEqual([]);
+    expect(git(w.workspace, "status", "--porcelain")).toBe("D kept.txt\n?? added.txt\n?? request.json");
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
   for (const [name, body, expected] of [
-    ["a success with output and changes", `cat > request.json; echo "note $CONVEYOR_STAGE_ID $GREETING" >&2; echo new > added.txt; rm kept.txt; test -w "$HOME" && test -w "$TMPDIR" && ${OK}`, passed],
-    ["a reported failure", `cat > /dev/null; printf '{"outcome":"failure","summary":"bad","reason":"two tests failed"}'`, { ...passed, passed: false, summary: "bad", reason: "two tests failed", outputTail: `{"outcome":"failure","summary":"bad","reason":"two tests failed"}` }],
+        ["a reported failure", `cat > /dev/null; printf '{"outcome":"failure","summary":"bad","reason":"two tests failed"}'`, { ...passed, passed: false, summary: "bad", reason: "two tests failed", outputTail: `{"outcome":"failure","summary":"bad","reason":"two tests failed"}` }],
     ["a temporary failure", "cat > /dev/null; echo later >&2; exit 75", { kind: "TransientScriptError", message: "script.run apply: /scripts/job.sh exited 75 (temporary failure): later" }],
     ["a crash", "cat > /dev/null; echo broken >&2; exit 3", { kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" }],
     ["output that is not a result", "cat > /dev/null; echo hello", { kind: "InfrastructureError", message: 'script.run apply output is not JSON: JSON Parse error: Unexpected identifier "hello"' }],
