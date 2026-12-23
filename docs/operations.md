@@ -359,7 +359,10 @@ the value at rank ceil(0.95 × 30) = 29.
   directory are pruned by `settings.retention` or `conveyor cleanup`, and only for items that are
   closed or done (an item that lost its Conveyor labels is purged, rows and all). Every terminal run's private home is reclaimed independently of those
   settings, including for open, parked and stopped items; recorded results and run history remain.
-- `conveyor status` shows the disk use of state, logs, artifacts, worktrees and backups.
+- `conveyor status` shows the disk use of state, logs, artifacts, worktrees and backups as last measured
+  by the running service in the background (at most every five minutes). A directory with no figure,
+  or any directory while the service is stopped or has not finished its first measurement, shows as
+  `unavailable`; status itself never walks the directories.
 - Deleting rows (`conveyor cleanup`, retention) makes database pages reusable but does not shrink
   `~/.conveyor/state/conveyor.sqlite`; see [Compacting the database](#compacting-the-database).
 

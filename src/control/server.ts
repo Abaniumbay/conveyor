@@ -126,6 +126,7 @@ export function status(sources: ControlSources, info: ControlInfo) {
     ...info,
     artifacts: sources.config.settings.artifacts,
     temporary: tmpdir(),
+    disk: sources.diskUsage(),
     configHash: sources.config.hash,
     ready: sources.isReady(),
     startup: sources.startupStatus(),

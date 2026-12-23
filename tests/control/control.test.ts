@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/pr
 import net from "node:net";
 import path from "node:path";
 
+import { DiskSnapshot, DISK_SNAPSHOT_INTERVAL_MS, type DirectoryMeasure } from "../../src/app/disk-snapshot";
 import { ConveyorService } from "../../src/app/service";
 import { EXIT } from "../../src/cli/args";
 import { systemd } from "../../src/cli/commands/service";
@@ -18,6 +19,7 @@ import { CallMeter } from "../../src/source/calls";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { fakeCommandBus } from "../support/web-commands";
 import { dashboardViews, webDependenciesOf } from "../support/dashboard";
+import { DIRECTORY_SIZE_PROGRAMS, isUnder, observeDirectoryWalks } from "../support/directory-walks";
 
 const directories: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -35,7 +37,7 @@ async function running(options: {
   childCreationStage?: "implementation" | "refinement" | "work-breakdown";
   childCreationTask?: "item.createChild" | "breakdown.createChildren";
   includeChildImplementationStage?: boolean;
-  ciRetryRoute?: boolean;
+  ciRetryRoute?: boolean; diskSnapshot?: DiskSnapshot;
 } = {}) {
   const { rollup = false, childCreationStage = "implementation", childCreationTask, includeChildImplementationStage = false, ciRetryRoute = false } = options;
   const stoppedStage = ciRetryRoute ? "ci-gate" : childCreationStage;
@@ -132,7 +134,7 @@ async function running(options: {
     store.activateEnrollment("issue-1");
   }
   const calls = new CallMeter();
-  const service = new ConveyorService(config, store, github as never, { githubCalls: calls });
+  const service = new ConveyorService(config, store, github as never, { githubCalls: calls, diskSnapshot: options.diskSnapshot });
   // Most control tests keep admission drained; child-creation retries exercise the scheduler.
   if (!childCreationTask) service.drain("tests");
   const socket = path.join(home, "run/control.sock");
@@ -331,7 +333,8 @@ describe("operating through the CLI", () => {
       expect.objectContaining({ name: "artifacts", location: json.service.artifacts }),
       expect.objectContaining({ name: "temporary", location: json.service.temporary }),
     ]));
-    expect(Object.keys(json.disk)).toContain("state");
+    // Nothing has measured the state directories here, so no size is claimed.
+    expect(json.disk).toEqual({});
   });
 
   test("board and item show explain the stage, the concrete blocker and the recovery actions", async () => {
@@ -775,5 +778,136 @@ describe("operating through the CLI", () => {
     expect((await cli("service", "stop", "--drain", "--reason", "apply config change: runners 10")).code).toBe(EXIT.ok);
     expect(service.draining()).toMatchObject({ reason: "apply config change: runners 10" });
     expect((await cli("status")).out).toContain("(apply config change: runners 10)");
+  });
+});
+
+describe("status disk sizes from the coordinator's snapshot", () => {
+  const NAMES = ["state", "logs", "artifacts", "worktrees", "backups"];
+  /** A snapshot whose measurer answers from `sizes` (an Error rejects, a missing name is a missing directory) and whose next pass the test triggers. */
+  function snapshotOf(sizes: Record<string, number | Error> | (() => Promise<Record<string, number | Error>>)) {
+    const counts: Record<string, number> = {};
+    let fire: (() => void) | null = null;
+    let now = 1_000_000;
+    const measure: DirectoryMeasure = async (name) => {
+      counts[name] = (counts[name] ?? 0) + 1;
+      const answers = typeof sizes === "function" ? await sizes() : sizes;
+      const answer = answers[name];
+      if (answer instanceof Error) throw answer;
+      return answer ?? null;
+    };
+    const snapshot = new DiskSnapshot({
+      directories: Object.fromEntries(NAMES.map((name) => [name, `/${name}`])), measure,
+      now: () => now,
+      schedule: (run) => { fire = run; return () => { fire = null; }; },
+    });
+    return { snapshot, counts, nextPass: async () => { now += DISK_SNAPSHOT_INTERVAL_MS; fire!(); await Bun.sleep(20); } };
+  }
+  const started = async (snapshot: DiskSnapshot) => { snapshot.start(); cleanups.push(() => snapshot.stop()); await Bun.sleep(20); };
+  const walksObserved = async () => {
+    const walks = await observeDirectoryWalks();
+    cleanups.push(() => walks.restore());
+    return walks;
+  };
+
+  test("AC-3.1 AC-1.1 AC-1.2 AC-1.3: the last measured totals reach status; status itself walks nothing and never measures", async () => {
+    const sizes = { state: 4096, logs: 8192, artifacts: 1048576, worktrees: 2097152, backups: 512 };
+    const { snapshot, counts } = snapshotOf(sizes);
+    const { cli, home } = await running({ diskSnapshot: snapshot });
+    await started(snapshot);
+    for (const name of NAMES) await mkdir(path.join(home, name, "a/b/c"), { recursive: true });
+    const walks = await walksObserved();
+    const before = { ...counts };
+    const json = JSON.parse((await cli("status", "--json")).out) as { disk: unknown; filesystems: unknown[]; warnings: unknown[] };
+    const human = await cli("status");
+    expect(json.disk).toEqual(sizes);
+    expect(Array.isArray(json.filesystems) && Array.isArray(json.warnings)).toBe(true);
+    expect(human.out).toContain("Disk: state 4.0 KB, logs 8.0 KB, artifacts 1.0 MB, worktrees 2.0 MB, backups 512 B");
+    for (let run = 0; run < 20; run += 1) expect((await cli("status", ...(run % 2 ? ["--json"] : []))).code).toBe(0);
+    expect(counts).toEqual(before);
+    expect(await walks.duRuns()).toEqual([]);
+    expect(walks.spawned.filter((program) => DIRECTORY_SIZE_PROGRAMS.includes(path.basename(program)))).toEqual([]);
+    expect(walks.listed.filter((listed) => isUnder(listed, NAMES.map((name) => path.join(home, name))))).toEqual([]);
+  });
+
+  test("AC-4.1: while the first measurement is pending every size is unavailable and status is prompt", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const { snapshot } = snapshotOf(async () => { await gate; return {}; });
+    const { cli } = await running({ diskSnapshot: snapshot });
+    await started(snapshot);
+    cleanups.push(() => open());
+    const begin = Date.now();
+    const json = JSON.parse((await cli("status", "--json")).out) as { disk: unknown };
+    const human = await cli("status");
+    expect(Date.now() - begin).toBeLessThan(3000);
+    expect(human.code).toBe(0);
+    expect(json.disk).toEqual({});
+    expect(human.out).toContain("Disk: state unavailable, logs unavailable, artifacts unavailable, worktrees unavailable, backups unavailable");
+    expect(human.out).not.toContain("nothing yet");
+  });
+
+  test("AC-4.2 AC-4.3: unknown is decided per directory, and zero bytes is a known size", async () => {
+    const partial = snapshotOf({ state: 2048, logs: 1024, artifacts: new Error("x"), worktrees: new Error("x"), backups: new Error("x") });
+    const first = await running({ diskSnapshot: partial.snapshot });
+    await started(partial.snapshot);
+    expect((JSON.parse((await first.cli("status", "--json")).out) as { disk: unknown }).disk).toEqual({ state: 2048, logs: 1024 });
+    expect((await first.cli("status")).out).toContain("Disk: state 2.0 KB, logs 1.0 KB, artifacts unavailable, worktrees unavailable, backups unavailable");
+    const zero = snapshotOf({ state: 0 });
+    const second = await running({ diskSnapshot: zero.snapshot });
+    await started(zero.snapshot);
+    const json = JSON.parse((await second.cli("status", "--json")).out) as { disk: Record<string, number> };
+    expect(json.disk).toEqual({ state: 0 });
+    expect((await second.cli("status")).out).toContain("Disk: state 0 B, logs unavailable");
+  });
+
+  test("AC-3.3 AC-5.1: a failed later pass keeps the last good size, and capacity is never shown as a size", async () => {
+    let pass = 0;
+    const { snapshot, nextPass, counts } = snapshotOf(async () => (++pass <= 5 ? { state: 4096 } : { state: new Error("busy"), logs: 100 }));
+    const { cli, service } = await running({ diskSnapshot: snapshot });
+    await started(snapshot);
+    const disk = async () => JSON.parse((await cli("status", "--json")).out) as { disk: Record<string, number>; filesystems: Array<{ totalBytes?: number; usedBytes?: number }> };
+    expect((await disk()).disk).toEqual({ state: 4096 });
+    await nextPass();
+    const second = await disk();
+    expect(second.disk).toEqual({ state: 4096, logs: 100 });
+    const capacities = second.filesystems.flatMap((filesystem) => [filesystem.totalBytes, filesystem.usedBytes]);
+    for (const bytes of Object.values(second.disk)) expect(capacities).not.toContain(bytes);
+    // Fifty reads of the status route cause no further measurement.
+    const sources = service.controlSources();
+    const before = { ...counts };
+    for (let read = 0; read < 50; read += 1) sources.diskUsage();
+    for (let run = 0; run < 5; run += 1) await cli("status", "--json");
+    expect(counts).toEqual(before);
+  });
+
+  test("AC-7.2: the dashboard's system status neither measures nor shows directory sizes", async () => {
+    const { snapshot, counts } = snapshotOf({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
+    const { service, cli } = await running({ diskSnapshot: snapshot });
+    await started(snapshot);
+    const walks = await walksObserved();
+    const before = { ...counts };
+    const views = dashboardViews(service);
+    for (let call = 0; call < 10; call += 1) {
+      const system = await views.systemStatus();
+      // A capacity reading (or only `available: false` where the path cannot be read), never per-directory bytes.
+      for (const key of Object.keys(system.disk)) expect(["available", "availableBytes", "totalBytes", "usedBytes"]).toContain(key);
+      expect(JSON.stringify(system)).not.toMatch(/"(state|logs|worktrees|backups)"/);
+      await cli("status", "--json");
+    }
+    expect(counts).toEqual(before);
+    expect(await walks.duRuns()).toEqual([]);
+  });
+
+  test("AC-3.1 AC-5.5: the real service lifecycle starts the snapshot and close stops it", async () => {
+    const { snapshot, counts, nextPass } = snapshotOf({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
+    const { service, cli } = await running({ diskSnapshot: snapshot });
+    service.start();
+    await Bun.sleep(50);
+    expect(JSON.parse((await cli("status", "--json")).out).disk).toEqual({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
+    expect(Object.keys(service.controlSources().diskUsage()).sort()).toEqual([...NAMES].sort());
+    await service.close();
+    const before = { ...counts };
+    await expect(nextPass()).rejects.toBeDefined();
+    expect(counts).toEqual(before);
   });
 });
