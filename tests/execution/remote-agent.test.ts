@@ -4,6 +4,7 @@ import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Harness } from "../../src/harness/types";
+import { log, type LogRecord } from "../../src/log/logger";
 import { jobPodKey, podName } from "../../src/isolation/container-launch";
 import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { runClaudeCode } from "../../src/plugins/claude-code/claude-code";
@@ -320,12 +321,18 @@ describe("the pod of an agent run on a worker", () => {
 
   test("the pod brings no network: the harness joins the holder, which forwards the relay and the MCP port", async () => {
     const w = await world();
-    expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    expect((await w.run(`cat > /dev/null; printf %s "$CONVEYOR_RELAY_URL" > ${w.seen}/relay-url; ${claudeResult()}`)).status).toBe("pass");
     const run = await harnessRun(w);
     expect(flag(run, "--network")).toStartWith("container:conveyor-net-");
     expect(run.join(" ")).not.toMatch(/--network[= ]host|--net=host|--publish/);
     const holder = (await w.podman.calls()).find((call) => call[0] === "run" && call.includes(flag(run, "--network")!.slice("container:".length)))!;
-    expect(forwardsOf(holder).length).toBeGreaterThanOrEqual(2);
+    // The harness reaches the model at the placeholder base URL; the holder forwards exactly that port to the relay socket.
+    const relayUrl = await readFile(path.join(w.seen, "relay-url"), "utf8");
+    const relayPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)/.exec(relayUrl)?.[1]);
+    expect(relayPort).toBeGreaterThan(0);
+    const forwards = forwardsOf(holder);
+    expect(forwards.filter((forward) => forward.socket.endsWith("/model.sock")).map((forward) => forward.port)).toEqual([relayPort]);
+    expect(forwards.filter((forward) => forward.socket.endsWith("/mcp.sock"))).toHaveLength(1);
   });
 
   test("two runs have two pods, and every pod removed is the run's own", async () => {
@@ -368,7 +375,12 @@ describe("the pod of an agent run on a worker", () => {
   test("a pod the engine cannot remove is reported with its reason, and the lease stays until it is gone", async () => {
     const w = await world();
     await w.podman.failing("pod rm", { code: 2, message: "device busy" });
-    const error = await failure(w.run(claudeResult()));
+    const records: LogRecord[] = [];
+    const detach = log.attach({ write: (record) => records.push(record) });
+    const error = await failure(w.run(claudeResult())).finally(detach);
+    // The worker keeps the reason where an operator can read it: the pod and what the engine said.
+    const [pod] = await w.podman.pods();
+    expect(records.some((record) => record.level === "warn" && String(record.error).includes(`pod ${pod} could not be removed`) && String(record.error).includes("device busy"))).toBe(true);
     // The run is not reported as ended cleanly: the worker did not confirm that its job is gone.
     expect(error.message).toContain("did not confirm that the job ended");
     expect((await w.leftovers()).pods).toHaveLength(1);
