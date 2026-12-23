@@ -200,6 +200,9 @@ describe("a step with an effective image runs in a container", () => {
       const started = calls.filter((call) => new RegExp(`^${engine}( --runtime \\S+)? run `).test(call));
       expect(started).toHaveLength(1);
       expect(started[0]).toContain(` ${IMAGE} `);
+      // AC-3.1: the init process is requested once, as an engine option before the image.
+      expect(started[0]!.match(/ --init /g)).toHaveLength(1);
+      expect(started[0]!.indexOf(" --init ")).toBeLessThan(started[0]!.indexOf(` ${IMAGE} `));
       expect(calls.some((call) => call.startsWith(`${other} `))).toBe(false);
     }
   });

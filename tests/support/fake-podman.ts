@@ -144,9 +144,11 @@ if (command === "rm") {
 const placed = (mounts) => (value) => { const mount = mounts.find(([, target]) => value === target || value.startsWith(target + "/")); return mount ? mount[0] + value.slice(mount[1].length) : value; };
 ${EXEC_PROGRAM}
 if (command !== "run") process.exit(2);
+// The doctor's probe of the init process: a container of an empty root folder.
+if (rest.includes("--rootfs")) process.exit(0);
 const flags = {}; let at = 0;
 for (; rest[at].startsWith("-"); at += 1) {
-  if (["--rm", "--interactive", "--detach"].includes(rest[at]) || rest[at].includes("=")) continue;
+  if (["--rm", "--interactive", "--detach", "--init"].includes(rest[at]) || rest[at].includes("=")) continue;
   (flags[rest[at]] ??= []).push(rest[at + 1]); at += 1;
 }
 if (!flags["--name"]) {

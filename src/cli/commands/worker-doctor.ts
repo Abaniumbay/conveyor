@@ -1,10 +1,10 @@
 // conveyor worker doctor: what this machine needs to run jobs for a coordinator, and how to add what is missing.
 
-import { access, constants, readFile, stat, statfs } from "node:fs/promises";
-import { userInfo } from "node:os";
+import { access, constants, mkdtemp, readFile, rm, stat, statfs } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser } from "../../isolation/container-launch";
+import { assertServiceUser, runEngine } from "../../isolation/container-launch";
 import { probeCoordinator } from "../../worker/client";
 import { coordinatorUrl } from "../../worker/protocol";
 import { EXIT } from "../args";
@@ -45,6 +45,23 @@ async function podmanCheck(version: string | null, info: PodmanInfo | Error): Pr
   if (Number.parseInt(version, 10) < 4) return check("fail", `${version} is too old`, "install Podman 4 or later");
   if (info instanceof Error) return check("fail", `${version} does not work for this account: ${info.message}`, "run podman info and solve what it reports");
   return check("ok", version);
+}
+
+/** Podman's `--init` needs an init binary on the host: a container of an empty root folder shows whether it can start with one, without an image. */
+async function initCheck(): Promise<DoctorCheck> {
+  const name = "Init process";
+  const folder = await mkdtemp(path.join(tmpdir(), "conveyor-init-"));
+  try {
+    const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    const { code, stderr } = await runEngine("podman", ["run", "--init", "--rm", "--rootfs", folder, "/conveyor-init-probe"], environment, 30_000);
+    // The probe's command does not exist: only a complaint about the init binary counts.
+    if (code !== 0 && /init|catatonit/i.test(stderr)) {
+      return { name, status: "fail", detail: `a container cannot be started with an init process: ${stderr.trim().slice(0, 300)}`, fix: "install an init binary: sudo apt install catatonit (Debian, Ubuntu, Raspberry Pi OS), or set init_path in containers.conf" };
+    }
+    return { name, status: "ok", detail: "a container can be started with an init process" };
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 }
 
 async function userNamespaceCheck({ name, uid }: ReturnType<typeof machine.user>): Promise<DoctorCheck> {
@@ -134,6 +151,7 @@ export async function workerChecks(home: string): Promise<DoctorCheck[]> {
     accountCheck(user),
     ...(await coordinatorHomeCheck(user)),
     await podmanCheck(version, info),
+    ...(works ? [await initCheck()] : []),
     await userNamespaceCheck(user),
     await lingeringCheck(user.name),
     ...(works ? await limitChecks(works) : []),

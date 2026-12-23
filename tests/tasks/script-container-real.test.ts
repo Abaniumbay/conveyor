@@ -9,6 +9,7 @@ import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { removeContainer, renderContainerArgv, runEngine } from "../../src/isolation/container-launch";
 import { packageCacheVolumeName } from "../../src/isolation/package-cache";
 import { hostPlatform } from "../../src/isolation/image-preparation";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
@@ -146,6 +147,53 @@ for (const engine of ENGINES) {
       const body = `[ -e "$HOME/marker" ] && state=present || state=absent\ntouch "$HOME/marker"\nprintf '{"outcome":"success","summary":"%s"}' "$state"`;
       expect((await runIn(engine, body)).summary).toBe("absent");
       expect((await runIn(engine, body)).summary).toBe("absent");
+    });
+  });
+}
+
+for (const engine of ENGINES) {
+  const reason = unusableReason(engine);
+  (reason ? describe.skip : describe)(`the init process of a real ${engine} container`, () => {
+    const environment = { ...(process.env as Record<string, string>) };
+    /** Runs `script` in a container rendered for the engine; `init` false removes the flag, to show what the flag changes. */
+    async function run(script: string, { init = true, name = `conveyor-init-${process.pid}-${Math.random().toString(36).slice(2, 8)}` } = {}) {
+      const base = await shortTemporaryDirectory("cv-init-", { visibleInSandbox: true });
+      cleanups.push(() => rm(base, { recursive: true, force: true }));
+      await writeFile(path.join(base, "env"), "");
+      const argv = renderContainerArgv({ engine, name, image: IMAGE, platform: hostPlatform(), workdir: "/", mounts: [], network: { mode: "none" }, environment: {}, environmentFile: path.join(base, "env"), user: { uid: process.getuid!(), gid: process.getgid!() }, command: ["sh", "-c", script] })
+        .filter((argument) => init || argument !== "--init");
+      cleanups.push(() => removeContainer(engine, engine, name, environment, 30_000).catch(() => undefined));
+      return { name, argv, result: () => runEngine(engine, argv, environment, 50_000) };
+    }
+
+    test(`AC-5.1: no zombie is left by 200 orphaned commands, and without the init process there are some`, async () => {
+      // Each orphan's parent exits at once; the one that reads /proc then counts the processes in state Z.
+      const script = `i=0; while [ $i -lt 200 ]; do (sh -c 'exit 0' &) ; i=$((i+1)); done; sleep 2; n=0; for s in /proc/[0-9]*/stat; do case "$(cat $s 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo zombies=$n`;
+      const withInit = await (await run(script)).result();
+      expect(withInit.stdout.trim()).toBe("zombies=0");
+      const without = await (await run(script, { init: false })).result();
+      expect(Number(without.stdout.trim().replace("zombies=", ""))).toBeGreaterThan(0);
+    });
+
+    test("AC-6.1: the exit code of the command is the container's exit code", async () => {
+      const result = await (await run("exit 3")).result();
+      expect(result.code).toBe(3);
+    });
+
+    test("AC-7.1: stopping a running container ends its command within the grace and leaves no container", async () => {
+      const { name, argv } = await run("sleep 300");
+      const child = Bun.spawn([engine, ...argv], { env: environment, stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+      for (let waited = 0; waited < 20_000; waited += 200) {
+        if (Bun.spawnSync([engine, "inspect", "--type", "container", name], { stdout: "ignore", stderr: "ignore" }).exitCode === 0) break;
+        await Bun.sleep(200);
+      }
+      const started = Date.now();
+      Bun.spawnSync([engine, "stop", "--time", "2", name], { stdout: "ignore", stderr: "ignore" });
+      await removeContainer(engine, engine, name, environment, 30_000);
+      await child.exited;
+      expect(Date.now() - started).toBeLessThan(2_000 + 5_000);
+      const left = Bun.spawnSync([engine, "ps", "--all", "--filter", `name=${name}`, "--format", "{{.Names}}"], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+      expect(left).toBe("");
     });
   });
 }

@@ -326,6 +326,21 @@ describe("the pod of an agent run on a worker", () => {
     expect(await podCalls(w, "rm")).toEqual([["pod", "rm", "--force", "--time", "0", pod!]]);
   });
 
+  test("AC-1.1 AC-1.2 AC-1.3: every agent container starts with the init process, as an engine option, and nothing else of the launch changes", async () => {
+    const w = await world();
+    expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    const runs = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+    expect(runs.length).toBeGreaterThan(0);
+    for (const run of runs) {
+      expect(run.filter((argument) => argument === "--init")).toHaveLength(1);
+      for (const kept of ["--rm", "--interactive", "--userns=keep-id", "--env-file"]) expect(run).toContain(kept);
+      expect(flag(run, "--name")).toStartWith("conveyor-agent-");
+      expect(run.indexOf("--init")).toBeLessThan(run.indexOf("--env-file"));
+    }
+    expect(flag(runs[0]!, "--network")).toStartWith("container:conveyor-net-");
+    expect(JSON.stringify(await w.podman.calls())).not.toContain(SECRET);
+  });
+
   test("the pod brings no network: the harness joins the holder, which forwards the relay and the MCP port", async () => {
     const w = await world();
     expect((await w.run(`cat > /dev/null; printf %s "$CONVEYOR_RELAY_URL" > ${w.seen}/relay-url; ${claudeResult()}`)).status).toBe("pass");

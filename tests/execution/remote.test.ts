@@ -82,6 +82,24 @@ describe("a step on a worker", () => {
     expect(mounts.find(([, target]) => target === "/workspace/tools/check.sh")?.[2]).toBe("ro");
   });
 
+  test("AC-2.1: a script step's container starts with the init process before the image, beside the pod and network options", async () => {
+    const w = await world({});
+    await w.run(`cat > /dev/null; ${OK}`);
+    const [argv] = await w.runs();
+    expect(argv!.filter((argument) => argument === "--init")).toHaveLength(1);
+    for (const kept of ["--rm", "--pod", "--network"]) expect(argv).toContain(kept);
+    expect(argv!.indexOf("--init")).toBeLessThan(argv!.indexOf("--env-file"));
+    expect(argv!.indexOf("--init")).toBeLessThan(argv!.indexOf("--name"));
+  });
+
+  test("AC-2.2: a crashed script step and one that ignores the stop request still start with the init process", async () => {
+    const w = await world({});
+    await w.run("cat > /dev/null; echo broken >&2; exit 3").catch(() => {});
+    for (const argv of await w.runs()) expect(argv).toContain("--init");
+    expect((await w.runs()).length).toBeGreaterThan(0);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
   test("without a network policy the container has no network; with one it joins a holder on the worker", async () => {
     const networkOf = async (options: RemoteWorldOptions) => {
       const w = await world(options);

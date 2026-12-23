@@ -30,7 +30,7 @@ async function world() {
   // Nothing of the machine the test runs on, which may have a real Podman.
   process.env.PATH = path.join(home, "nothing");
   const podman = path.join(home, "podman");
-  await fakePodman(podman);
+  const podmanControl = await fakePodman(podman);
   const info = (value: unknown) => writeFile(path.join(podman, "info.json"), JSON.stringify(value));
   await info(INFO);
   const claude = path.join(podman, "bin/claude");
@@ -60,7 +60,7 @@ async function world() {
     const { code, checks } = await doctor();
     return { code, problems: checks.filter(({ status }) => status !== "ok").map(({ name, status, detail, fix }) => `${status} ${name}: ${detail} → ${fix}`) };
   };
-  return { home, podman, info, claude, state, coordinator, identity, doctor, problems };
+  return { home, podman, podmanControl, info, claude, state, coordinator, identity, doctor, problems };
 }
 
 describe("conveyor worker doctor", () => {
@@ -71,7 +71,9 @@ describe("conveyor worker doctor", () => {
     const { code, checks } = await w.doctor();
     expect(checks.filter(({ status }) => status !== "ok")).toEqual([]);
     expect(code).toBe(EXIT.ok);
-    expect(checks.map(({ name }) => name)).toEqual(["Account", "Podman", "User namespaces", "Lingering", "Memory limit", "CPU limit", "Disk space for code", "Disk space for images", "Harnesses", "Upgrades", "Connection", "Clock"]);
+    expect(checks.map(({ name }) => name)).toEqual(["Account", "Podman", "Init process", "User namespaces", "Lingering", "Memory limit", "CPU limit", "Disk space for code", "Disk space for images", "Harnesses", "Upgrades", "Connection", "Clock"]);
+    expect(checks.find(({ name }) => name === "Init process")?.status).toBe("ok");
+    expect(await w.podmanControl.containers()).toEqual([]);
     expect(w.coordinator.presence(w.identity.workerId)).toBe("connected");
     expect(w.coordinator.store.events().read({ limit: 100 }).filter(({ type }) => type === "worker.presenceChanged")).toHaveLength(1);
   });
@@ -81,6 +83,7 @@ describe("conveyor worker doctor", () => {
     ["an ordinary account", (w) => { w.state.user = { name: "pi", uid: 0, gid: 0 }; w.state.files["/etc/subgid"] = "pi:1:65536"; }, EXIT.failure, [/^fail Account: .*root.* → run it under an ordinary account$/]],
     ["Podman", (w) => rm(path.join(w.podman, "bin/podman")), EXIT.failure, [/^fail Podman: not installed → .*apt install podman uidmap/]],
     ["a working Podman", (w) => rm(path.join(w.podman, "info.json")), EXIT.failure, [/^fail Podman: 5\.0\.0 does not work .* → run podman info/s]],
+    ["an init binary for Podman", async (w) => { await w.podmanControl.failing("run --init", { code: 125, message: "catatonit not found in $PATH" }); }, EXIT.failure, [/^fail Init process: a container cannot be started with an init process: Error: catatonit not found in \$PATH → install an init binary: sudo apt install catatonit .*init_path in containers\.conf$/]],
     ["subordinate ids", (w) => { w.state.files["/etc/subgid"] = "pi:100000:1000\n"; }, EXIT.failure, [/^fail User namespaces: .* in \/etc\/subgid → sudo usermod --add-subuids .* pi && podman system migrate/]],
     ["lingering", (w) => { w.state.lingering = false; }, EXIT.failure, [/^fail Lingering: .* → sudo loginctl enable-linger pi$/]],
     ["the kernel's memory controller", (w) => { w.state.files["/sys/fs/cgroup/cgroup.controllers"] = "cpu pids\n"; return w.info({ ...INFO, host: { ...INFO.host, cgroupControllers: ["cpu"] } }); }, EXIT.ok, [/^warn Memory limit: .*resources\.memory.* → add cgroup_enable=memory .*cmdline\.txt/]],
@@ -114,7 +117,7 @@ describe("conveyor worker doctor", () => {
   });
 
   describe("on the coordinator's machine", () => {
-    const NAMES = ["Account", "Coordinator's home", "Podman", "User namespaces", "Lingering", "Memory limit", "CPU limit", "Disk space for code", "Disk space for images", "Harnesses", "Upgrades", "Connection", "Clock"];
+    const NAMES = ["Account", "Coordinator's home", "Podman", "Init process", "User namespaces", "Lingering", "Memory limit", "CPU limit", "Disk space for code", "Disk space for images", "Harnesses", "Upgrades", "Connection", "Clock"];
     /** The unit of a coordinator that runs as `user` with its home in a folder of this test with `mode`. */
     async function coordinator(w: Awaited<ReturnType<typeof world>>, user: string, mode: number | null) {
       const units = path.join(w.home, "units");

@@ -100,6 +100,24 @@ describe("renderContainerArgv", () => {
     expect(() => renderContainerArgv({ ...base("docker"), mounts: [{ source: "/host/a:b", target: "/x", readOnly: false }] })).toThrow(/cannot contain/);
   });
 
+  test("AC-3.2: the init process is an engine option before the image, with an OCI runtime or a pod too", () => {
+    for (const engine of ["docker", "podman"] as const) {
+      for (const spec of [base(engine), { ...base(engine), ociRuntime: "crun" }, { ...base(engine), pod: "p1", owner: "w1" }]) {
+        const argv = renderContainerArgv(spec);
+        expect(argv.filter((argument) => argument === "--init")).toHaveLength(1);
+        expect(argv.indexOf("--init")).toBeLessThan(argv.indexOf(spec.image));
+      }
+    }
+  });
+
+  test("AC-3.3: the init flag is not part of the command", () => {
+    for (const engine of ["docker", "podman"] as const) {
+      const argv = renderContainerArgv(base(engine));
+      const command = argv.slice(argv.indexOf("example.com/app:1") + 1);
+      expect(command).toEqual(["bun", "run", "/conveyor/script/job.ts"]);
+    }
+  });
+
   test("the launch needs the local host-platform image, clears the entrypoint and forbids new privileges", () => {
     for (const engine of ["docker", "podman"] as const) {
       const argv = renderContainerArgv(base(engine));
