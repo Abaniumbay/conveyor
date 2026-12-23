@@ -154,12 +154,15 @@ export function status(sources: ControlSources, info: ControlInfo) {
 /** The default board's workflow definition, the same one the dashboard's Done lane uses. */
 function boardWorkflows(sources: ControlSources) {
   const stages = boardStageOrder(Object.values(sources.config.pipelines));
-  return Object.entries(sources.config.repositories).map(([repositoryId, repository]) => ({
-    repositoryId,
-    stages,
-    sourceStageLabels: (sources.config.pipelines[repository.pipeline]?.stages ?? []).map((stage) =>
-      sources.config.labels.stageTemplate.replace("{stage}", stage.id)),
-  }));
+  const workflows = [];
+  for (const [repositoryId, repository] of Object.entries(sources.config.repositories)) {
+    const sourceStageLabels = [];
+    for (const stage of sources.config.pipelines[repository.pipeline]?.stages ?? []) {
+      sourceStageLabels.push(sources.config.labels.stageTemplate.replace("{stage}", stage.id));
+    }
+    workflows.push({ repositoryId, stages, sourceStageLabels });
+  }
+  return workflows;
 }
 
 /** `?all=1` opts in to retained history; any other value is a 400 rather than silently all. */
