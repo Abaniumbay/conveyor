@@ -82,6 +82,26 @@ describe("a step on a worker", () => {
     expect(mounts.find(([, target]) => target === "/workspace/tools/check.sh")?.[2]).toBe("ro");
   });
 
+  test("AC-2.1: a script step's container starts with the init process before the image, beside the pod and network options", async () => {
+    const w = await world({});
+    await w.run(`cat > /dev/null; ${OK}`);
+    const [argv] = await w.runs();
+    expect(argv!.filter((argument) => argument === "--init")).toHaveLength(1);
+    for (const kept of ["--rm", "--pod", "--network"]) expect(argv).toContain(kept);
+    expect(argv!.indexOf("--init")).toBeLessThan(argv!.indexOf("--env-file"));
+    expect(argv!.indexOf("--init")).toBeLessThan(argv!.indexOf("--name"));
+  });
+
+  test("AC-2.2: a crashed script step is still an InfrastructureError, its container started with the init process and nothing is left", async () => {
+    const w = await world({});
+    const end = await w.run("cat > /dev/null; echo broken >&2; exit 3").then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message.replaceAll(w.base, "") }));
+    expect(end).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as typeof end);
+    const runs = await w.runs();
+    expect(runs.length).toBeGreaterThan(0);
+    for (const argv of runs) expect(argv.filter((argument) => argument === "--init")).toHaveLength(1);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
   test("without a network policy the container has no network; with one it joins a holder on the worker", async () => {
     const networkOf = async (options: RemoteWorldOptions) => {
       const w = await world(options);
@@ -190,6 +210,10 @@ describe("stopping", () => {
     expect((await step).message).toContain("interrupted");
     expect(Date.now() - before).toBeLessThan(10_000);
     expect(await w.leftovers()).toEqual(NOTHING);
+    // AC-2.2: the container that ignored the stop request was started with the init process.
+    const initRuns = await w.runs();
+    expect(initRuns.length).toBeGreaterThan(0);
+    for (const argv of initRuns) expect(argv.filter((argument) => argument === "--init")).toHaveLength(1);
     const removals = (await w.podman.calls()).filter(
       (call) => call[0] === "pod" && call[1] === "rm",
     );

@@ -9,8 +9,11 @@ import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { removeContainer, renderContainerArgv } from "../../src/isolation/container-launch";
 import { packageCacheVolumeName } from "../../src/isolation/package-cache";
 import { hostPlatform } from "../../src/isolation/image-preparation";
+import { ConveyorStore } from "../../src/db/store";
+import { RunnerProcessError } from "../../src/runner/json-process";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { runTask, type TaskResult } from "../../src/tasks/contract";
@@ -34,7 +37,10 @@ async function hostListener(host: string, reply = "") {
 const registry = createTaskRegistry();
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
+  // Every cleanup runs, even when an earlier one fails; the first failure is reported afterwards.
+  const failures: unknown[] = [];
+  for (const cleanup of cleanups.splice(0)) await cleanup().catch((error: unknown) => { failures.push(error); });
+  if (failures.length > 0) throw failures[0];
 });
 
 /** `grants` builds the step's extra configuration (access lists, declared files) from the run's base folder, where it may create its host paths. */
@@ -147,5 +153,206 @@ for (const engine of ENGINES) {
       expect((await runIn(engine, body)).summary).toBe("absent");
       expect((await runIn(engine, body)).summary).toBe("absent");
     });
+  });
+}
+
+for (const engine of ENGINES) {
+  const reason = unusableReason(engine);
+  (reason ? describe.skip : describe)(`the init process of a real ${engine} container`, () => {
+    const environment = { ...(process.env as Record<string, string>) };
+    /** Starts `script` in a container rendered for the engine, the client's output watched; `init` false passes `--init=false`, to show what the flag changes. */
+    async function launch(script: string, { init = true } = {}) {
+      const name = `conveyor-init-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+      const base = await shortTemporaryDirectory("cv-init-", { visibleInSandbox: true });
+      cleanups.push(() => rm(base, { recursive: true, force: true }));
+      await writeFile(path.join(base, "env"), "");
+      const argv = renderContainerArgv({ engine, name, image: IMAGE, platform: hostPlatform(), workdir: "/", mounts: [], network: { mode: "none" }, environment: {}, environmentFile: path.join(base, "env"), user: { uid: process.getuid!(), gid: process.getgid!() }, command: ["sh", "-c", script] })
+        // The control disables the init process explicitly: an engine configured to start one by default would otherwise keep it.
+        .map((argument) => (!init && argument === "--init" ? "--init=false" : argument));
+      cleanups.push(() => removeContainer(engine, engine, name, environment, 30_000).catch(() => undefined));
+      const child = Bun.spawn([engine, ...argv], { env: environment, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      cleanups.push(async () => { child.kill("SIGKILL"); });
+      const reader = child.stdout.getReader();
+      const decoder = new TextDecoder();
+      let output = "";
+      /** Waits until the command printed `marker`: it is running then. */
+      const printed = async (marker: string, waitMs = 30_000) => {
+        const end = Date.now() + waitMs;
+        while (!output.includes(marker)) {
+          const chunk = await Promise.race([reader.read(), Bun.sleep(Math.max(end - Date.now(), 1)).then(() => null)]);
+          if (chunk === null) throw new Error(`the command did not print "${marker}" within ${waitMs}ms: ${output}`);
+          if (chunk.done) throw new Error(`the container ended before it printed "${marker}": ${output}${await new Response(child.stderr).text()}`);
+          output += decoder.decode(chunk.value);
+        }
+      };
+      /** Everything the command printed, once the container has ended. */
+      const drained = async () => {
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) output += decoder.decode(chunk.value);
+        return output;
+      };
+      return { name, child, printed, drained, output: () => output };
+    }
+    /** The names of the container's engine that are left. */
+    const left = (name: string) => {
+      const found = Bun.spawnSync([engine, "ps", "--all", "--filter", `name=${name}`, "--format", "{{.Names}}"], { stdout: "pipe", stderr: "pipe" });
+      expect(found.exitCode).toBe(0);
+      return found.stdout.toString().trim();
+    };
+
+    /** Runs `cmd` in the running container; the output is all that is looked at. */
+    const inside = (name: string, cmd: string) => Bun.spawnSync([engine, "exec", name, "sh", "-c", cmd], { stdout: "pipe", stderr: "pipe" });
+
+    test("AC-5.1: no zombie is left by 200 orphaned commands, and without the init process there are some", async () => {
+      // The orphans wait at a barrier (/tmp/go) so that none ends while PID 1 is still the launching shell, which would reap what it adopted.
+      // Once PID 1 is a command that never waits (`sleep`) or an init process, the barrier opens: only an init process reaps what then ends.
+      const script = `i=0; while [ $i -lt 200 ]; do (sh -c 'while [ ! -e /tmp/go ]; do sleep 1; done; echo $$ >> /tmp/done' &); i=$((i+1)); done; echo spawned; exec sleep 60`;
+      const zombies = async (init: boolean) => {
+        const run = await launch(script, { init });
+        await run.printed("spawned");
+        let pid1 = "";
+        for (const end = Date.now() + 20_000; Date.now() < end; await Bun.sleep(200)) {
+          const found = inside(run.name, "cat /proc/1/comm");
+          pid1 = found.exitCode === 0 ? found.stdout.toString().trim() : "";
+          if (pid1 !== "" && pid1 !== "sh") break;
+        }
+        // Without the init process, PID 1 is the command that never waits for children; with it, the engine's init.
+        if (init) expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
+        else expect(pid1).toBe("sleep");
+        expect(inside(run.name, "touch /tmp/go").exitCode).toBe(0);
+        // Each of the 200 children records its id when it passes the barrier; the count is read once every one of them has ended (is gone or a zombie).
+        const count = `n=0; for s in /proc/[0-9]*/stat; do case "$(cat $s 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo zombies=$n`;
+        // One snapshot of the file gives both the distinct child ids and the states that are checked.
+        const ended = `snap=$(sort -u /tmp/done 2>/dev/null); live=0; started=0; for p in $snap; do started=$((started+1)); st=$(cat /proc/$p/stat 2>/dev/null) || continue; case "$st" in *") Z "*) ;; *) live=$((live+1));; esac; done; echo started=$started live=$live`;
+        let state: RegExpExecArray | null = null;
+        for (const end = Date.now() + 40_000; Date.now() < end; await Bun.sleep(500)) {
+          const found = inside(run.name, ended);
+          state = /started=\s*(\d+) live=(\d+)/.exec(found.stdout.toString());
+          if (state && Number(state[1]) === 200 && Number(state[2]) === 0) break;
+          state = null;
+        }
+        expect(state).not.toBeNull();
+        // A moment for the init process to reap the last of them.
+        await Bun.sleep(1_000);
+        const counted = inside(run.name, count);
+        expect(counted.exitCode).toBe(0);
+        const number = /^zombies=(\d+)$/m.exec(counted.stdout.toString());
+        expect(number).not.toBeNull();
+        await removeContainer(engine, engine, run.name, environment, 30_000);
+        return Number(number![1]);
+      };
+      expect(await zombies(true)).toBe(0);
+      expect(await zombies(false)).toBeGreaterThan(0);
+    });
+
+    test("AC-6.1: the exit code of the command is the container's exit code, with the engine's init process as PID 1", async () => {
+      const run = await launch("c=$(cat /proc/1/comm) || exit 4; echo pid1=$c; exit 3");
+      expect(await run.child.exited).toBe(3);
+      const output = await run.drained();
+      const pid1 = /^pid1=(\S+)$/m.exec(output)?.[1];
+      // The command is `sh`: PID 1 is the engine's init process, docker-init (tini) or catatonit, or what init_path names.
+      expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
+    });
+
+    for (const [what, command, resists] of [["a command", "exec sleep 300", false], ["a command that ignores the stop request", "trap '' TERM; while :; do sleep 1; done", true]] as const) {
+      test(`AC-7.1: interrupting a step that runs ${what} on this host ends it within the grace and leaves no container`, async () => {
+        // The path of the base tests of a change, through the public task: its production launch, supervision and cleanup.
+        const base = await shortTemporaryDirectory("cv-stop-", { visibleInSandbox: true });
+        cleanups.push(() => rm(base, { recursive: true, force: true }));
+        const at = (...parts: string[]) => path.join(base, ...parts);
+        const git = (cwd: string, ...args: string[]) => {
+          const out = Bun.spawnSync(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+          if (out.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${out.stderr.toString()}`);
+          return out.stdout.toString().trim();
+        };
+        const [origin, seed, worktree] = [at("origin.git"), at("seed"), at("state/workspaces/wt")];
+        git(base, "init", "-q", "--bare", "-b", "main", origin);
+        await mkdir(seed, { recursive: true });
+        git(seed, "init", "-q", "-b", "main");
+        await mkdir(path.join(seed, "tests"), { recursive: true });
+        await writeFile(path.join(seed, "tests/a.test.ts"), "base");
+        git(seed, "add", "-A"); git(seed, "commit", "-q", "-m", "base");
+        git(seed, "remote", "add", "origin", origin); git(seed, "push", "-q", "origin", "main");
+        await mkdir(path.dirname(worktree), { recursive: true });
+        git(base, "clone", "-q", origin, worktree);
+        git(worktree, "checkout", "-q", "-b", "feature");
+        await writeFile(path.join(worktree, "tests/a.test.ts"), "head");
+        git(worktree, "add", "-A"); git(worktree, "commit", "-q", "-m", "change"); git(worktree, "push", "-q", "origin", "feature");
+        const scripts = at("scripts");
+        await mkdir(scripts, { recursive: true });
+        const script = path.join(scripts, "job.sh");
+        await writeFile(script, `cat > /dev/null\n${command}\n`);
+        const config = await load({
+          root: { artifacts: at("state/artifacts"), database: at("state/db.sqlite"), logs: at("state/logs"), workspaces: at("state/workspaces"), image: { reference: IMAGE }, containerRuntime: { engine }, interruptGrace: "2s" },
+          repositories: { repo: { settings: { baseTests: { command: script, interpreter: ["sh"], report: "reports/junit.xml", testFiles: ["tests/**/*.test.ts"] } } } },
+        });
+        const store = await ConveyorStore.open(at("state/db.sqlite"));
+        cleanups.push(async () => { store.close(); });
+        const item = "github:owner/repo#7";
+        store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: seed, configHash: "h" });
+        store.upsertIssue({ id: item, repositoryId: "repo", sourceNumber: 7, sourceUrl: "https://example.com/7", title: "T", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-12-22T00:00:00Z" });
+        store.setIssueProjection(item, { stage: "implementation", state: "active", warning: null });
+        const enrollment = store.activateEnrollment(item);
+        store.recordWorkspace({ id: "w1", enrollmentId: enrollment.id, path: worktree, branch: "feature", status: "active" });
+        store.replaceCriterionTestEvidence(item, [{ criterionId: "AC-1", manual: false, tests: [{ file: "tests/a.test.ts", name: "t" }], baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: null, recordedAt: "2026-12-22T00:00:00Z" }]);
+
+        const containers = () => {
+          const found = Bun.spawnSync([engine, "ps", "--all", "--no-trunc", "--filter", "name=conveyor-script-", "--format", "{{.ID}}"], { stdout: "pipe", stderr: "pipe" });
+          expect(found.exitCode).toBe(0);
+          return found.stdout.toString().split("\n").filter(Boolean);
+        };
+        const before = new Set(containers());
+        /** This fixture's container: the one whose configuration names the fixture's own folder. */
+        const mine = (candidate: string) => {
+          const found = Bun.spawnSync([engine, "inspect", candidate], { stdout: "pipe", stderr: "pipe" });
+          return found.exitCode === 0 && found.stdout.toString().includes(base);
+        };
+        const stop = new AbortController();
+        const repository = { id: "repo", address: "owner/repo", folder: seed, baseBranch: "main" };
+        const task = runTask(registry.require("change.baseTestsRun"), {
+          context: { repository: { ...repository, ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 1, taskInstanceId: "base-tests" } } as never,
+          deps: { store, config, repository, issueId: item, signal: stop.signal } as never, config: {},
+          instance: { id: "base-tests", stage: "implementation", idempotencyKey: `stop-${process.pid}-${Date.now()}`, resumed: false },
+        }).then(() => null, (error: unknown) => error);
+        let id = "";
+        // Runs first (before the store is closed and the fixture deleted), whatever failed earlier: stop the task, wait for it within a bound, then remove every container of this fixture, captured or not.
+        cleanups.unshift(async () => {
+          stop.abort();
+          const settled = await Promise.race([task.then(() => true), Bun.sleep(30_000).then(() => false)]);
+          // The captured id is removed whether or not discovery works.
+          const known = id ? [id] : [];
+          let discovered: string[] = [];
+          try { discovered = containers().filter((found) => !before.has(found) && mine(found)); } catch { /* discovery failed: the captured id is still removed below */ }
+          for (const candidate of new Set([...known, ...discovered])) {
+            await removeContainer(engine, engine, candidate, environment, 30_000).catch(() => undefined);
+          }
+          if (!settled) throw new Error("the base-test task did not settle within 30s of the abort");
+        });
+        // Running: a new container exists, its PID 1 is the engine's init process and the workload (past its trap) is alive in it.
+        for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {
+          const fresh = containers().filter((candidate) => !before.has(candidate) && mine(candidate));
+          if (fresh.length === 1) id = fresh[0]!;
+          if (!id) continue;
+          const alive = Bun.spawnSync([engine, "exec", id, "sh", "-c", "cat /proc/1/comm; ps"], { stdout: "pipe", stderr: "pipe" });
+          if (alive.exitCode === 0 && /\bsleep\b/.test(alive.stdout.toString())) break;
+        }
+        expect(id).not.toBe("");
+        const inside = Bun.spawnSync([engine, "exec", id, "sh", "-c", "cat /proc/1/comm; ps"], { stdout: "pipe", stderr: "pipe" });
+        expect(inside.exitCode).toBe(0);
+        expect(inside.stdout.toString().split("\n")[0]).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
+        expect(inside.stdout.toString()).toMatch(/\bsleep\b/);
+        const started = Date.now();
+        stop.abort();
+        // From the abort to the end of the task, which includes its own cleanup of the container.
+        const error = await task;
+        const took = Date.now() - started;
+        // Checked before any fallback teardown: the production task itself left no container behind.
+        expect(containers()).not.toContain(id);
+        expect(error).toBeInstanceOf(RunnerProcessError);
+        expect((error as RunnerProcessError).message).toContain("process was interrupted");
+        expect(took).toBeLessThan(2_000 + 5_000);
+        // A workload that ignores the stop request lives until the grace is over.
+        if (resists) expect(took).toBeGreaterThanOrEqual(1_800);
+      });
+    }
   });
 }

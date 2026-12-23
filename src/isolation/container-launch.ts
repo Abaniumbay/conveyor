@@ -103,7 +103,7 @@ export function withoutInheritedProxies(engine: ContainerEngine, environment: Re
   return { ...Object.fromEntries(PROXY_VARIABLES.map((name) => [name, ""])), ...environment };
 }
 
-/** The engine's arguments (without the executable) that start the container, stdin attached, removed on exit. */
+/** The engine's arguments (without the executable) that start the container, stdin attached, removed on exit, with an init process as PID 1 that reaps orphans. */
 export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   assertServiceUser(spec.user);
   const global = spec.engine === "podman" && spec.ociRuntime ? ["--runtime", spec.ociRuntime] : [];
@@ -112,7 +112,7 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   const userns = spec.engine === "podman" ? ["--userns=keep-id", "--http-proxy=false"] : [];
   return [
     ...global,
-    "run", "--rm", "--interactive", "--name", spec.name, ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
+    "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
     ...runtime,
     ...userns, "--user", `${spec.user.uid}:${spec.user.gid}`,
     "--security-opt", "no-new-privileges",

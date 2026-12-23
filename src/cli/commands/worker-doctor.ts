@@ -1,10 +1,11 @@
 // conveyor worker doctor: what this machine needs to run jobs for a coordinator, and how to add what is missing.
 
-import { access, constants, readFile, stat, statfs } from "node:fs/promises";
-import { userInfo } from "node:os";
+import { randomUUID } from "node:crypto";
+import { access, constants, mkdtemp, readFile, rm, stat, statfs } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser } from "../../isolation/container-launch";
+import { assertServiceUser, removeContainer, runEngine } from "../../isolation/container-launch";
 import { probeCoordinator } from "../../worker/client";
 import { coordinatorUrl } from "../../worker/protocol";
 import { EXIT } from "../args";
@@ -45,6 +46,45 @@ async function podmanCheck(version: string | null, info: PodmanInfo | Error): Pr
   if (Number.parseInt(version, 10) < 4) return check("fail", `${version} is too old`, "install Podman 4 or later");
   if (info instanceof Error) return check("fail", `${version} does not work for this account: ${info.message}`, "run podman info and solve what it reports");
   return check("ok", version);
+}
+
+/** Podman's `--init` needs an init binary on the host: creating (not starting) a container of an empty root folder shows whether it can have one, without an image. */
+async function initCheck(): Promise<DoctorCheck> {
+  const name = "Init process";
+  const installInit = "install an init binary: sudo apt install catatonit (Debian, Ubuntu, Raspberry Pi OS), or set init_path in containers.conf";
+  const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  const container = `conveyor-doctor-${randomUUID()}`;
+  const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  let folder: string;
+  try {
+    folder = await mkdtemp(path.join(tmpdir(), "conveyor-init-"));
+  } catch (error) {
+    return { name, status: "fail", detail: `a container with an init process could not be tried: no temporary folder (${reason(error)})`, fix: "make TMPDIR name a folder this account can write to" };
+  }
+  let attempt: { code: number | null; stderr: string; timedOut: boolean } | Error;
+  try {
+    attempt = await runEngine("podman", ["create", "--init", "--name", container, "--rootfs", folder, "/conveyor-probe"], environment, 30_000);
+  } catch (error) {
+    attempt = error instanceof Error ? error : new Error(String(error));
+  }
+  try {
+    try {
+      // The client may have been killed or failed before it finished: the container is removed, and confirmed gone, whatever happened.
+      await removeContainer("podman", "podman", container, environment, 30_000);
+    } catch (error) {
+      return { name, status: "fail", detail: `the container of the init probe could not be removed: ${reason(error)}`, fix: `run podman rm --force ${container}` };
+    }
+    if (attempt instanceof Error) return { name, status: "fail", detail: `a container with an init process could not be tried: ${attempt.message}`, fix: "run podman create --init --rootfs <an empty folder> /probe and solve what it reports" };
+    const { code, stderr, timedOut } = attempt;
+    if (timedOut) return { name, status: "fail", detail: "creating a container with an init process took more than 30 seconds", fix: "run podman info and solve what it reports" };
+    if (code === 0) return { name, status: "ok", detail: "a container can be started with an init process" };
+    const message = stderr.trim().slice(0, 300);
+    return /catatonit|init binary|init_path|podman-init/i.test(stderr)
+      ? { name, status: "fail", detail: `a container cannot be started with an init process: ${message}`, fix: installInit }
+      : { name, status: "fail", detail: `a container with an init process could not be tried: ${message}`, fix: "run podman create --init --rootfs <an empty folder> /probe and solve what it reports" };
+  } finally {
+    await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 async function userNamespaceCheck({ name, uid }: ReturnType<typeof machine.user>): Promise<DoctorCheck> {
@@ -130,10 +170,12 @@ export async function workerChecks(home: string): Promise<DoctorCheck[]> {
   ]);
   const found = Object.entries(harnesses).map(([harness, number]) => `${harness} ${number}`);
   const works = info instanceof Error ? null : info;
+  const podman = await podmanCheck(version, info);
   return [
     accountCheck(user),
     ...(await coordinatorHomeCheck(user)),
-    await podmanCheck(version, info),
+    podman,
+    ...(works && podman.status === "ok" ? [await initCheck()] : []),
     await userNamespaceCheck(user),
     await lingeringCheck(user.name),
     ...(works ? await limitChecks(works) : []),

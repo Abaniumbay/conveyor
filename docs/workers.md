@@ -25,9 +25,11 @@ You need a 64-bit Linux machine (x64 or arm64) with systemd, and an ordinary acc
 1. Install rootless Podman, and let the account's services run without a login. On Debian, Ubuntu or Raspberry Pi OS:
 
    ```sh
-   sudo apt install podman uidmap git curl
+   sudo apt install podman uidmap git curl catatonit
    sudo loginctl enable-linger pi
    ```
+
+   The agent, script-step and run-network holder containers Conveyor starts run with Podman's init process (`--init`), so that commands a job leaves behind are reaped and do not use up the container's process limit. Podman needs an init binary for it: `catatonit`, or the one `init_path` names in `containers.conf`. Without it those launches fail; `conveyor worker doctor` checks it.
 
 2. Raspberry Pi OS only: let the kernel limit a container's memory. Add ` cgroup_enable=memory cgroup_memory=1` to the end of the one line in `/boot/firmware/cmdline.txt`, and restart the machine. Without it, a step that asks for memory never runs there.
 3. Install Conveyor as that account, without `sudo`, so that the worker can upgrade itself. Use the coordinator's version.
@@ -74,7 +76,7 @@ The coordinator's own machine needs a worker too, and that worker must run under
 
 Here the coordinator runs as `conveyor` and the worker as `worker1`; use your own names.
 
-1. Create the account, and let its services run without a login: `sudo adduser --disabled-password --gecos "" worker1`, then `sudo loginctl enable-linger worker1`. Install rootless Podman as in "Add a machine" (`sudo apt install podman uidmap git curl`).
+1. Create the account, and let its services run without a login: `sudo adduser --disabled-password --gecos "" worker1`, then `sudo loginctl enable-linger worker1`. Install rootless Podman as in "Add a machine" (`sudo apt install podman uidmap git curl catatonit`).
 2. Keep the coordinator's home closed to it: `chmod 700 /srv/conveyor` (the coordinator's `CONVEYOR_HOME`, readable only by `conveyor`).
 3. Install Conveyor as `worker1`, without `sudo` (step 3 of "Add a machine"). Its prefix must belong to `worker1`, so the worker can follow the coordinator's release.
 4. On the coordinator, run `conveyor worker enroll worker1`. It prints a token and a `wss://` address.
@@ -85,7 +87,7 @@ Here the coordinator runs as `conveyor` and the worker as `worker1`; use your ow
 
 ## Operate a worker
 
-**Health.** `conveyor worker doctor` on the worker checks its account, Podman, user namespaces, lingering, the memory and CPU limits, disk space, the harnesses, whether it can upgrade itself, the connection and the clock. It changes nothing, and you can run it beside a running worker. It exits with 1 when the worker cannot work.
+**Health.** `conveyor worker doctor` on the worker checks its account, Podman, that Podman can start a container with an init process, user namespaces, lingering, the memory and CPU limits, disk space, the harnesses, whether it can upgrade itself, the connection and the clock. It changes nothing, and you can run it beside a running worker. It exits with 1 when the worker cannot work.
 
 **Drain.** Before you work on a machine, run `conveyor worker drain pi` on the coordinator, or press **Drain** in the dashboard's System panel. Its running jobs finish and it gets no new ones. `conveyor worker resume pi` ends that. A drain stays until you resume it, also when either side restarts.
 

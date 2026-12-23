@@ -121,7 +121,7 @@ ${FAILING}
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
 const killed = (file) => { try { const { pid } = read(file); if (pid) process.kill(-pid, "SIGKILL"); } catch {} };
 ${PODS}${KEPT}if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); } if (command === "pull") process.exit(0);
-if (command === "--version") { console.log("podman version 5.0.0"); process.exit(0); }
+if (command === "--version") { console.log("podman version " + (existsSync(directory + "/version") ? readFileSync(directory + "/version", "utf8").trim() : "5.0.0")); process.exit(0); }
 if (command === "info") { console.log(readFileSync(directory + "/info.json", "utf8")); process.exit(0); }
 if (command === "ps") {
   const owner = rest[rest.indexOf("--filter") + 1].split("=").at(-1);
@@ -143,10 +143,15 @@ if (command === "rm") {
 }
 const placed = (mounts) => (value) => { const mount = mounts.find(([, target]) => value === target || value.startsWith(target + "/")); return mount ? mount[0] + value.slice(mount[1].length) : value; };
 ${EXEC_PROGRAM}
+// The doctor's probe of the init process: a container of an empty root folder is created, not started.
+if (command === "create" && rest.includes("--init") && rest.includes("--rootfs")) {
+  writeFileSync(containers + rest[rest.indexOf("--name") + 1], JSON.stringify({ pid: null, owner: null, network: null, pod: null, mounts: [] }));
+  process.exit(0);
+}
 if (command !== "run") process.exit(2);
 const flags = {}; let at = 0;
 for (; rest[at].startsWith("-"); at += 1) {
-  if (["--rm", "--interactive", "--detach"].includes(rest[at]) || rest[at].includes("=")) continue;
+  if (["--rm", "--interactive", "--detach", "--init"].includes(rest[at]) || rest[at].includes("=")) continue;
   (flags[rest[at]] ??= []).push(rest[at + 1]); at += 1;
 }
 if (!flags["--name"]) {

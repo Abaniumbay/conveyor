@@ -64,8 +64,8 @@ describe("a Claude Code run with an image starts in a container", () => {
       expect(inspected).toBeLessThan(calls.findIndex((call) => / run /.test(call)));
       const [full] = await w.fake.runs();
       const argv = full!.slice(full!.indexOf("--rm"));
-      expect(argv.slice(0, 3)).toEqual(["--rm", "--interactive", "--name"]);
-      expect(argv[3]).toMatch(/^conveyor-agent-/);
+      expect(argv.slice(0, 4)).toEqual(["--rm", "--interactive", "--init", "--name"]);
+      expect(argv[4]).toMatch(/^conveyor-agent-/);
       expect(valueOf(argv, "--platform")).toBe(HOST);
       expect(valueOf(argv, "--pull")).toBe("never");
       expect(valueOf(argv, "--entrypoint")).toBe("");
