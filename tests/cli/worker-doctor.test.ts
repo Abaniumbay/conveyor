@@ -81,7 +81,6 @@ describe("conveyor worker doctor", () => {
   /** What is taken away, and what doctor then says. */
   const missing: [string, (w: Awaited<ReturnType<typeof world>>) => unknown, typeof EXIT.ok | typeof EXIT.failure, RegExp[]][] = [
     ["an ordinary account", (w) => { w.state.user = { name: "pi", uid: 0, gid: 0 }; w.state.files["/etc/subgid"] = "pi:1:65536"; }, EXIT.failure, [/^fail Account: .*root.* → run it under an ordinary account$/]],
-    ["Podman", (w) => rm(path.join(w.podman, "bin/podman")), EXIT.failure, [/^fail Podman: not installed → .*apt install podman uidmap/]],
     ["subordinate ids", (w) => { w.state.files["/etc/subgid"] = "pi:100000:1000\n"; }, EXIT.failure, [/^fail User namespaces: .* in \/etc\/subgid → sudo usermod --add-subuids .* pi && podman system migrate/]],
     ["lingering", (w) => { w.state.lingering = false; }, EXIT.failure, [/^fail Lingering: .* → sudo loginctl enable-linger pi$/]],
     ["the kernel's memory controller", (w) => { w.state.files["/sys/fs/cgroup/cgroup.controllers"] = "cpu pids\n"; return w.info({ ...INFO, host: { ...INFO.host, cgroupControllers: ["cpu"] } }); }, EXIT.ok, [/^warn Memory limit: .*resources\.memory.* → add cgroup_enable=memory .*cmdline\.txt/]],
@@ -99,6 +98,14 @@ describe("conveyor worker doctor", () => {
     const found = await w.problems();
     expect(found.problems).toHaveLength(1);
     expect(found.problems[0]).toMatch(/^fail Podman: 5\.0\.0 does not work .* → run podman info/s);
+    expect(found.code).toBe(EXIT.failure);
+  });
+  test("without Podman it says so and how to add it", async () => {
+    const w = await world();
+    await rm(path.join(w.podman, "bin/podman"));
+    const found = await w.problems();
+    expect(found.problems).toHaveLength(1);
+    expect(found.problems[0]).toMatch(/^fail Podman: not installed → .*apt install podman uidmap/);
     expect(found.code).toBe(EXIT.failure);
   });
   test("without an init binary for Podman it says so and how to add it", async () => {

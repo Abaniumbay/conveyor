@@ -490,19 +490,19 @@ exit 2
     expect(runs[0]).toContain("prod=base");
     expect(existsSync(src)).toBe(false);
   });
-  for (const executable of ["docker", "podman"] as const) {
-    test(`AC-3.1: with ${executable} configured the base tests' run request has one --init before the image`, async () => {
-      const w = await world({ repository: { image: { reference: "example.com/app:1" } }, root: { containerRuntime: { engine: executable } } });
-      const calls = await engine(w, executable);
-      expect((await w.run()).status).toBe("pass");
-      const started = (await calls()).filter((line) => /^run /.test(line));
-      expect(started).toHaveLength(1);
-      const words = started[0]!.split(" ");
-      expect(words.filter((word) => word === "--init")).toHaveLength(1);
-      expect(words.indexOf("--init")).toBeLessThan(words.indexOf("example.com/app:1"));
-      for (const kept of ["--rm", "--entrypoint"]) expect(words).toContain(kept);
-    });
-  }
+  const initIn = async (executable: "docker" | "podman") => {
+    const w = await world({ repository: { image: { reference: "example.com/app:1" } }, root: { containerRuntime: { engine: executable } } });
+    const calls = await engine(w, executable);
+    expect((await w.run()).status).toBe("pass");
+    const started = (await calls()).filter((line) => /^run /.test(line));
+    expect(started).toHaveLength(1);
+    const words = started[0]!.split(" ");
+    expect(words.filter((word) => word === "--init")).toHaveLength(1);
+    expect(words.indexOf("--init")).toBeLessThan(words.indexOf("example.com/app:1"));
+    for (const kept of ["--rm", "--entrypoint"]) expect(words).toContain(kept);
+  };
+  test("AC-3.1: with docker configured the base tests' run request has one --init before the image", () => initIn("docker"));
+  test("AC-3.1: with podman configured the base tests' run request has one --init before the image", () => initIn("podman"));
 });
 
 describeSandbox("change.baseTestsRun leaves out criteria recorded as already satisfied on the base", () => {
