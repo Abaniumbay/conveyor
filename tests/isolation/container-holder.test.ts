@@ -1,0 +1,48 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { startHolder, type Holder } from "../../src/isolation/container-holder";
+import { ENGINES, fakeEngines, HOST, IMAGE } from "../support/fake-container-engine";
+import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+
+const cleanups: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+async function start(engine: (typeof ENGINES)[number]) {
+  const fake = await fakeEngines(cleanups, { bubblewrap: false });
+  const directory = await shortTemporaryDirectory("cv-hold-", { visibleInSandbox: true });
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(directory, { recursive: true });
+  const holder: Holder = await startHolder({
+    directory, forwards: [],
+    engine: { engine, executable: path.join(fake.bin, engine), env: { PATH: fake.bin }, image: IMAGE, platform: HOST, user: { uid: 1000, gid: 1000 }, timeoutMs: 300, readyTimeoutMs: 5_000 },
+  });
+  cleanups.push(() => holder.close().catch(() => undefined));
+  const removals = async () => (await fake.calls()).filter((call) => call.split(" ")[1] === "rm");
+  return { fake, holder, removals };
+}
+
+describe("startHolder", () => {
+  test("AC-1.4: closing a holder whose removal hangs but whose container is gone completes", async () => {
+    const { fake, holder } = await start("podman");
+    await rm(path.join(fake.dir, "containers", holder.name));
+    await fake.flag("rm-hangs");
+    await holder.close();
+  });
+
+  test("AC-5.1: a failed removal is attempted afresh by the next close, and a finished one is not repeated", async () => {
+    const { fake, holder, removals } = await start("podman");
+    await fake.flag("rm-fails");
+    await expect(holder.close()).rejects.toThrow("could not be removed");
+    const before = (await removals()).length;
+    await rm(path.join(fake.dir, "rm-fails"));
+    await holder.close();
+    const after = (await removals()).length;
+    expect(after).toBeGreaterThan(before);
+    expect((await removals()).at(-1)).toContain(holder.name);
+    expect(fake.containers()).not.toContain(holder.name);
+    await holder.close();
+    expect((await removals()).length).toBe(after);
+  });
+});

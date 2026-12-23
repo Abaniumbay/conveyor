@@ -1,13 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { readdirSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { removeContainer } from "../../src/isolation/container-launch";
+import { NoWorkerError } from "../../src/execution/types";
 import { ConsoleSink, log, type LogRecord } from "../../src/log/logger";
-import { joinCoordinator, WorkerRefusedError } from "../../src/worker/client";
-import { newEnrollmentToken, newWorkerKey } from "../../src/worker/identity";
+import { joinCoordinator, STOP_BUDGET_MS, STOP_LOG_PACE_MS, STOP_RETRY_MS, WorkerRefusedError, type WorkerClientOptions } from "../../src/worker/client";
+import { newEnrollmentToken, newWorkerKey, signProof } from "../../src/worker/identity";
 import { coordinatorUrl, parseControl, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema } from "../../src/worker/protocol";
 import type { MachineSettings } from "../../src/worker/selection";
+import { fakeEngines } from "../support/fake-container-engine";
 import { jobRequest, until, WORKER_FACTS as FACTS, workerWorld } from "../support/worker-world";
 
 const cleanups: (() => unknown)[] = [];
@@ -373,5 +377,432 @@ describe("choosing a worker", () => {
     expect(w.coordinator.take(jobRequest("b")).worker).toBe("arm");
     expect(w.coordinator.take(jobRequest("c")).worker).toBe("intel");
     expect(() => w.coordinator.take(jobRequest("d"))).toThrow("every worker that fits is busy");
+  });
+  test("a job goes to the worker with the most free slots, also when only the other one ran the repository", async () => {
+    const w = await world();
+    const connect = async (name: string, slots: number) => {
+      const identity = await joinCoordinator(w.url, w.enroll(name));
+      w.start(identity, { facts: { ...FACTS, slots } });
+      await until(() => w.presence(identity.workerId) === "connected");
+    };
+    await connect("intel", 2);
+    expect(w.coordinator.take(jobRequest("a")).worker).toBe("intel");
+    await connect("arm", 3);
+    expect(w.coordinator.take(jobRequest("b")).worker).toBe("arm");
+  });
+
+  describe("what the running jobs hold", () => {
+    const GIB = 1024 ** 3;
+    async function roomy(options: Parameters<typeof world>[0] = {}) {
+      const w = await world(options);
+      const identity = await joinCoordinator(w.url, w.enroll());
+      const worker = w.start(identity, { facts: { ...FACTS, slots: 3, memory: 4 * GIB, cpus: 4 } });
+      await worker.connected();
+      return { ...w, identity, worker };
+    }
+
+    test("the memory a granted job asked for is not given to the next one", async () => {
+      const w = await roomy();
+      const a = w.coordinator.take(jobRequest("a", { memory: 3 * GIB }));
+      expect(() => w.coordinator.take(jobRequest("b", { memory: 2 * GIB }))).toThrow("2048 MiB of memory");
+      expect(w.coordinator.take(jobRequest("c", { memory: GIB })).worker).toBe("pi");
+      expect(w.store.workers().activeLeases().map(({ id }) => id)).toContain(a.lease);
+    });
+
+    test("the memory is free again when the job is released", async () => {
+      const w = await roomy();
+      const a = w.coordinator.take(jobRequest("a", { memory: 3 * GIB }));
+      expect(() => w.coordinator.take(jobRequest("b", { memory: 2 * GIB }))).toThrow("of memory");
+      a.stop();
+      expect(await a.ended).toBe("released");
+      expect(w.coordinator.take(jobRequest("b", { memory: 2 * GIB })).worker).toBe("pi");
+    });
+
+    test("the memory is free again when the lease is lost", async () => {
+      const w = await roomy({ heartbeatMs: 150, leaseMs: 1_500 });
+      const a = w.coordinator.take(jobRequest("a", { memory: 3 * GIB }));
+      expect(() => w.coordinator.take(jobRequest("b", { memory: 2 * GIB }))).toThrow("of memory");
+      w.cut();
+      expect(await a.ended).toBe("lost");
+      w.restore();
+      await until(() => w.presence(w.identity.workerId) === "connected");
+      expect(w.coordinator.take(jobRequest("b", { memory: 2 * GIB })).worker).toBe("pi");
+    });
+
+    test("the CPUs a granted job asked for are not given to the next one, until it ended", async () => {
+      const w = await roomy();
+      const a = w.coordinator.take(jobRequest("a", { cpus: 3 }));
+      expect(() => w.coordinator.take(jobRequest("b", { cpus: 2 }))).toThrow("no worker gives a job 2 CPUs");
+      w.coordinator.take(jobRequest("c", { cpus: 1 }));
+      a.stop();
+      await a.ended;
+      expect(w.coordinator.take(jobRequest("b2", { cpus: 2 })).worker).toBe("pi");
+    });
+
+    test("an image the worker has no build of is not given to it, until it connects again", async () => {
+      const w = await roomy();
+      w.coordinator.take(jobRequest("a", { image: "app:1" })).unbuilt("app:1");
+      expect(() => w.coordinator.take(jobRequest("b", { image: "app:1" }))).toThrow("app:1");
+      expect(w.coordinator.take(jobRequest("c", { image: "app:2" })).worker).toBe("pi");
+      w.cut();
+      await until(() => w.presence(w.identity.workerId) === "lost");
+      w.restore();
+      await until(() => w.presence(w.identity.workerId) === "connected");
+      expect(w.coordinator.take(jobRequest("d", { image: "app:1" })).worker).toBe("pi");
+    });
+  });
+});
+
+describe("a stop that cannot finish", () => {
+  const RETRY = "A job could not be stopped";
+  const GAVE_UP = "The worker gave up stopping a job";
+
+  async function stuck(options: { slots?: number; client?: Partial<WorkerClientOptions>; world?: Parameters<typeof world>[0] } = {}) {
+    const w = await world(options.world);
+    const records: { at: number; record: LogRecord }[] = [];
+    log.configure({ sinks: [{ write: (record) => records.push({ at: performance.now(), record }) }] });
+    cleanups.push(() => log.configure({ sinks: [new ConsoleSink()] }));
+    const identity = await joinCoordinator(w.url, w.enroll());
+    const clientOptions = { facts: { ...FACTS, slots: options.slots ?? 1 }, stopBudgetMs: 600, stopRetryMs: 20, stopLogPaceMs: 200, ...options.client };
+    const worker = w.start(identity, clientOptions);
+    await worker.connected();
+    /** Takes a job whose stop is `stop`; `calls` are the times of its attempts. */
+    const take = (id: string, stop: (call: number) => void | Promise<void>) => {
+      const job = w.coordinator.take(jobRequest(id));
+      const calls: number[] = [];
+      worker.client.hold(job.lease, () => { calls.push(performance.now()); return stop(calls.length); });
+      return { job, calls };
+    };
+    const records_ = (lease: string, message?: string) => records.filter(({ record }) => record.lease === lease && (message === undefined || record.message === message));
+    const ended = (lease: string) => w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseEnded" && (event.payload as { leaseId: string }).leaseId === lease);
+    const fail = () => { throw new Error("busy"); };
+    return { ...w, identity, worker, take, records: records_, ended, fail, all: records, clientOptions };
+  }
+
+  test("AC-2.1, AC-3.1, AC-9.1: a stop that fails every time is given up within the budget and recorded as lost, with one terminal log line", async () => {
+    const w = await stuck();
+    const { job, calls } = w.take("job-1", w.fail);
+    job.stop();
+    expect(await job.ended).toBe("lost");
+    const first = calls[0]!;
+    expect(performance.now() - first).toBeLessThan(600 + 400);
+    expect(w.worker.client.leases()).toEqual([]);
+    const count = calls.length;
+    await Bun.sleep(300);
+    expect(calls.length).toBe(count);
+    expect(Math.max(...calls) - first).toBeLessThanOrEqual(600);
+    expect(w.store.workers().activeLeases()).toEqual([]);
+    expect(w.ended(job.lease).map((event) => event.payload)).toEqual([{ workerId: w.identity.workerId, leaseId: job.lease, jobId: "job-1", outcome: "lost" }]);
+    await Bun.sleep(600);
+    const gaveUp = w.records(job.lease, GAVE_UP);
+    expect(gaveUp).toHaveLength(1);
+    expect(gaveUp[0]!.record.level).toBe("error");
+    expect(w.records(job.lease).at(-1)).toBe(gaveUp[0]!);
+    expect(GAVE_UP).not.toBe(RETRY);
+  });
+
+  test("AC-2.2, AC-9.2: an attempt that never returns is cut off at the deadline, and what it does later changes nothing", async () => {
+    const w = await stuck();
+    let late = () => {};
+    const { job, calls } = w.take("job-1", () => new Promise<void>((resolve) => { late = resolve; }));
+    job.stop();
+    expect(await job.ended).toBe("lost");
+    expect(performance.now() - calls[0]!).toBeLessThan(600 + 400);
+    expect(w.worker.client.leases()).toEqual([]);
+    const before = w.all.length;
+    late();
+    await Bun.sleep(600);
+    expect(w.all.length).toBe(before);
+    expect(w.records(job.lease, GAVE_UP)).toHaveLength(1);
+    expect(w.ended(job.lease)).toHaveLength(1);
+  });
+
+  test("AC-2.3: a hung container engine does not keep the job past the budget, and nothing of it is left running", async () => {
+    const fake = await fakeEngines(cleanups, { bubblewrap: false });
+    await fake.flag("rm-hangs");
+    await mkdir(path.join(fake.dir, "containers"), { recursive: true });
+    await writeFile(path.join(fake.dir, "containers", "conveyor-net-aaaa"), "");
+    const w = await stuck({ client: { stopBudgetMs: 1_000 } });
+    const { job } = w.take("job-1", () => removeContainer("podman", path.join(fake.bin, "podman"), "conveyor-net-aaaa", { PATH: fake.bin }, 200));
+    job.stop();
+    expect(await job.ended).toBe("lost");
+    const rm = (await fake.calls()).findIndex((call) => call.split(" ")[1] === "rm");
+    expect(rm).toBeGreaterThanOrEqual(0);
+    expect(w.worker.client.leases()).toEqual([]);
+    // The removal in flight at the deadline ends by its own bound, and its engine process with it.
+    const lingering = () => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).filter((pid) => {
+      try { return readFileSync(`/proc/${pid}/environ`, "utf8").includes(`PATH=${fake.bin}`) && readFileSync(`/proc/${pid}/cmdline`, "utf8").startsWith("sleep"); } catch { return false; }
+    });
+    await until(() => lingering().length === 0);
+  });
+
+  test("AC-2.4, AC-9.3, AC-8.1: the defaults are bounded, and a stop that succeeds within the budget is not given up", async () => {
+    expect(STOP_BUDGET_MS).toBeGreaterThan(0);
+    expect(STOP_BUDGET_MS).toBeLessThanOrEqual(120_000);
+    expect(STOP_LOG_PACE_MS).toBeGreaterThanOrEqual(60_000);
+    expect(STOP_RETRY_MS).toBeGreaterThan(0);
+    const w = await stuck({ slots: 2, client: { stopBudgetMs: 1_000 } });
+    const flaky = w.take("job-1", (call) => { if (call < 3) throw new Error("busy"); });
+    const quick = w.take("job-2", () => undefined);
+    flaky.job.stop();
+    quick.job.stop();
+    expect(await flaky.job.ended).toBe("released");
+    expect(await quick.job.ended).toBe("released");
+    expect(flaky.calls).toHaveLength(3);
+    expect(quick.calls).toHaveLength(1);
+    await Bun.sleep(300);
+    expect(w.all.filter(({ record }) => record.message === GAVE_UP)).toEqual([]);
+  });
+
+  test("AC-8.1: a failing stop is logged at once and then no more than once per pace interval", async () => {
+    const w = await stuck({ client: { stopBudgetMs: 1_500, stopLogPaceMs: 300 } });
+    const { job, calls } = w.take("job-1", w.fail);
+    job.stop();
+    await job.ended;
+    const entries = w.records(job.lease, RETRY);
+    expect(calls.length).toBeGreaterThanOrEqual(40);
+    expect(entries.length).toBeGreaterThanOrEqual(3);
+    expect(entries.length).toBeLessThanOrEqual(6);
+    expect(entries[0]!.at - calls[0]!).toBeLessThan(100);
+    for (let index = 1; index < entries.length; index += 1) expect(entries[index]!.at - entries[index - 1]!.at).toBeGreaterThanOrEqual(290);
+  });
+
+  test("AC-8.2: the limit is per job", async () => {
+    const w = await stuck({ slots: 2, client: { stopBudgetMs: 1_000, stopLogPaceMs: 300 } });
+    const a = w.take("job-1", w.fail);
+    const b = w.take("job-2", w.fail);
+    a.job.stop();
+    b.job.stop();
+    await Promise.all([a.job.ended, b.job.ended]);
+    for (const { job } of [a, b]) {
+      const entries = w.records(job.lease, RETRY);
+      expect(entries.length).toBeGreaterThanOrEqual(2);
+      for (let index = 1; index < entries.length; index += 1) expect(entries[index]!.at - entries[index - 1]!.at).toBeGreaterThanOrEqual(290);
+    }
+  });
+
+  test("AC-8.3: a suppressed failure keeps its error, and a stop that recovers stops logging", async () => {
+    const w = await stuck({ client: { stopBudgetMs: 5_000, stopLogPaceMs: 5_000 } });
+    const message = "container conveyor-net-x could not be removed: no answer within 10000ms";
+    const { job } = w.take("job-1", (call) => { if (call <= 4) throw new Error(message); });
+    job.stop();
+    expect(await job.ended).toBe("released");
+    await Bun.sleep(200);
+    const entries = w.records(job.lease);
+    expect(entries.map(({ record }) => record.message)).toEqual([RETRY]);
+    expect(entries[0]!.record.error).toBe(message);
+  });
+
+  test("AC-3.2, AC-3.3: only the owner ends a lease as lost, and the message and protocol version are strict", async () => {
+    const w = await stuck();
+    const { job } = w.take("job-1", () => new Promise<void>(() => {}));
+    const other = await joinCoordinator(w.url, w.enroll("arm"));
+    const socket = new WebSocket(w.url);
+    const frames: { type: string; nonce?: string }[] = [];
+    const closed = Promise.withResolvers<number>();
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(String(data)) as { type: string; nonce?: string };
+      frames.push(message);
+      if (message.type === "challenge") {
+        socket.send(JSON.stringify({ type: "hello", workerId: other.workerId, facts: FACTS, draining: false, leases: [], abandoned: [], signature: signProof(other.privateKey, other.coordinator, message.nonce!, { hello: { workerId: other.workerId } }) }));
+      }
+    };
+    socket.onclose = (event) => closed.resolve(event.code);
+    cleanups.push(() => socket.close());
+    await until(() => frames.some((frame) => frame.type === "welcome"));
+    socket.send(JSON.stringify({ type: "lost", leaseId: job.lease }));
+    socket.send(JSON.stringify({ type: "lost", leaseId: crypto.randomUUID() }));
+    socket.send(JSON.stringify({ type: "heartbeat", sequence: 0, draining: false }));
+    await until(() => frames.some((frame) => frame.type === "renewed"));
+    expect(w.store.workers().activeLeases().map((lease) => lease.id)).toEqual([job.lease]);
+    expect(w.ended(job.lease)).toEqual([]);
+    expect(await Promise.race([closed.promise, Bun.sleep(100).then(() => "open")])).toBe("open");
+    socket.send(JSON.stringify({ type: "lost", leaseId: job.lease, extra: true }));
+    expect(await closed.promise).toBe(1002);
+    expect(() => parseControl(workerMessageSchema, JSON.stringify({ type: "lost", leaseId: "x", extra: 1 }))).toThrow(WorkerProtocolError);
+    const older = await joinCoordinator(w.url, w.enroll("intel"));
+    await expect(w.start(older, { facts: { ...FACTS, protocol: WORKER_PROTOCOL_VERSION - 1 } }).ended).rejects.toMatchObject({ code: "protocol", message: expect.stringContaining("upgrade Conveyor on the worker") });
+  });
+
+  test("AC-4.1, AC-7.1, AC-7.4: the slot of a lost stop is free again, but its job is not given out", async () => {
+    const w = await stuck();
+    const { job } = w.take("a", w.fail);
+    expect(() => w.coordinator.take(jobRequest("b"))).toThrow("every worker that fits is busy");
+    job.stop();
+    expect(await job.ended).toBe("lost");
+    expect(w.coordinator.accepts(w.identity.workerId)).toBe(true);
+    expect(w.coordinator.grant(w.identity.workerId, "a")).toBeNull();
+    for (const attempt of [() => w.coordinator.take(jobRequest("a")), () => w.coordinator.check(jobRequest("a"))]) {
+      expect(attempt).toThrow("an earlier attempt has not ended yet");
+      try { attempt(); } catch (error) { expect(error).toMatchObject({ earlierAttempt: true }); }
+    }
+    const next = w.coordinator.take(jobRequest("b"));
+    expect(next.worker).toBe("pi");
+    expect(next.lease).not.toBe(job.lease);
+    expect(w.store.workers().activeLeases().map((lease) => lease.id)).toEqual([next.lease]);
+  });
+
+  test("AC-4.2: a draining or disconnected worker gets nothing after its lease was lost", async () => {
+    const draining = await stuck();
+    const a = draining.take("a", draining.fail);
+    draining.worker.client.drain();
+    await until(() => draining.presence(draining.identity.workerId) === "draining");
+    a.job.stop();
+    await a.job.ended;
+    expect(() => draining.coordinator.take(jobRequest("b"))).toThrow(NoWorkerError);
+    expect(draining.coordinator.accepts(draining.identity.workerId)).toBe(false);
+
+    const cut = await stuck();
+    const b = cut.take("a", cut.fail);
+    b.job.stop();
+    await b.job.ended;
+    cut.cut();
+    await until(() => cut.presence(cut.identity.workerId) === "lost");
+    expect(() => cut.coordinator.take(jobRequest("b"))).toThrow(NoWorkerError);
+    expect(cut.coordinator.accepts(cut.identity.workerId)).toBe(false);
+  });
+
+  test("AC-4.3: only the slot of the lost lease is freed", async () => {
+    const w = await stuck({ slots: 2 });
+    w.take("job-1", () => undefined);
+    const stuckJob = w.take("job-2", w.fail);
+    stuckJob.job.stop();
+    await stuckJob.job.ended;
+    expect(w.coordinator.grant(w.identity.workerId, "job-3")).not.toBeNull();
+    expect(w.coordinator.grant(w.identity.workerId, "job-4")).toBeNull();
+  });
+
+  test("AC-5.2: a stop interrupted by a lost connection ends the lease after the worker reconnects", async () => {
+    const w = await stuck();
+    const gate = Promise.withResolvers<void>();
+    const { job, calls } = w.take("job-1", (call) => (call === 1 ? gate.promise : undefined));
+    job.stop();
+    await until(() => calls.length === 1);
+    w.cut();
+    await until(() => w.presence(w.identity.workerId) === "lost");
+    gate.reject(new Error("busy"));
+    await Bun.sleep(200);
+    w.restore();
+    await until(() => w.presence(w.identity.workerId) === "connected");
+    await until(() => w.store.workers().activeLeases().length === 0);
+    expect(w.ended(job.lease)).toHaveLength(1);
+    expect(w.worker.client.leases()).toEqual([]);
+    await job.ended;
+    expect(w.coordinator.take(jobRequest("job-1")).worker).toBe("pi");
+  });
+
+  test("AC-5.3: a stop that finished while disconnected is reported on reconnection as a normal end", async () => {
+    const w = await stuck();
+    const gate = Promise.withResolvers<void>();
+    const { job, calls } = w.take("job-1", () => gate.promise);
+    job.stop();
+    await until(() => calls.length === 1);
+    w.cut();
+    await until(() => w.presence(w.identity.workerId) === "lost");
+    // The worker notices the cut as well.
+    await Bun.sleep(100);
+    gate.resolve();
+    await until(() => w.worker.client.leases().length === 0);
+    w.restore();
+    expect(await job.ended).toBe("released");
+    expect(w.ended(job.lease)).toHaveLength(1);
+    expect(w.store.workers().activeLeases()).toEqual([]);
+    expect(w.coordinator.take(jobRequest("job-1")).worker).toBe("pi");
+    expect(w.all.filter(({ record }) => record.message === RETRY)).toEqual([]);
+  });
+
+  test("AC-6.1, AC-6.2, AC-9.2: a stop given up while offline is recorded as lost on reconnection, once", async () => {
+    const w = await stuck({ client: { stopBudgetMs: 500 } });
+    const { job, calls } = w.take("job-1", w.fail);
+    job.stop();
+    await until(() => calls.length >= 1);
+    w.cut();
+    await until(() => w.worker.client.leases().length === 0);
+    expect(w.store.workers().activeLeases()).toHaveLength(1);
+    const back = performance.now();
+    w.restore();
+    expect(await job.ended).toBe("lost");
+    expect(performance.now() - back).toBeLessThan(3_000);
+    expect(w.store.workers().activeLeases()).toEqual([]);
+    expect(w.ended(job.lease).map((event) => (event.payload as { outcome: string }).outcome)).toEqual(["lost"]);
+    expect(() => w.coordinator.take(jobRequest("job-1"))).toThrow("an earlier attempt has not ended yet");
+    w.cut();
+    await until(() => w.presence(w.identity.workerId) === "lost");
+    w.restore();
+    await until(() => w.presence(w.identity.workerId) === "connected");
+    await Bun.sleep(600);
+    expect(w.ended(job.lease)).toHaveLength(1);
+    expect(w.records(job.lease, GAVE_UP)).toHaveLength(1);
+  });
+
+  test("AC-6.3: a lease still within its budget when the worker reconnects is kept", async () => {
+    const w = await stuck({ client: { stopBudgetMs: 10_000 } });
+    let open = false;
+    const { job, calls } = w.take("job-1", () => { if (!open) throw new Error("busy"); });
+    job.stop();
+    await until(() => calls.length >= 1);
+    w.cut();
+    await until(() => w.presence(w.identity.workerId) === "lost");
+    w.restore();
+    await until(() => w.presence(w.identity.workerId) === "connected");
+    expect(w.store.workers().activeLeases().map((lease) => lease.id)).toEqual([job.lease]);
+    expect(w.worker.client.leases()).toEqual([job.lease]);
+    open = true;
+    expect(await job.ended).toBe("released");
+  });
+
+  test("AC-7.2: the block lifts when the worker restarts without the lease", async () => {
+    const w = await stuck();
+    const { job } = w.take("a", w.fail);
+    job.stop();
+    await job.ended;
+    expect(() => w.coordinator.take(jobRequest("a"))).toThrow("an earlier attempt has not ended yet");
+    w.worker.stop.abort();
+    await w.worker.ended;
+    const restarted = w.start(w.identity, w.clientOptions);
+    await restarted.connected();
+    const again = w.coordinator.take(jobRequest("a"));
+    expect(again.lease).not.toBe(job.lease);
+  });
+
+  test("AC-7.3: the block survives a restart of the coordinator", async () => {
+    const w = await stuck();
+    const { job } = w.take("a", w.fail);
+    job.stop();
+    await job.ended;
+    await w.coordinator.close();
+    const next = w.coordinate();
+    await until(() => w.presence(w.identity.workerId) === "connected");
+    expect(() => next.take(jobRequest("a"))).toThrow("an earlier attempt has not ended yet");
+  });
+
+  test("AC-7.6: revoking the worker lifts the block, so the job can start on another worker", async () => {
+    const w = await stuck();
+    const { job } = w.take("a", w.fail);
+    job.stop();
+    await job.ended;
+    const other = w.start(await joinCoordinator(w.url, w.enroll("arm")), w.clientOptions);
+    await other.connected();
+    expect(() => w.coordinator.take(jobRequest("a"))).toThrow("an earlier attempt has not ended yet");
+    expect(w.coordinator.revoke(w.identity.workerId)).toBe(true);
+    expect(w.coordinator.take(jobRequest("a")).worker).toBe("arm");
+  });
+
+  test("AC-7.4: a normal release and a worker that died never block the same job", async () => {
+    const w = await stuck();
+    const { job } = w.take("job-1", () => undefined);
+    job.stop();
+    expect(await job.ended).toBe("released");
+    const second = w.coordinator.take(jobRequest("job-1"));
+    w.worker.client.hold(second.lease, () => undefined);
+    w.cut();
+    await until(() => w.presence(w.identity.workerId) === "lost");
+    w.worker.stop.abort();
+    await w.worker.ended;
+    w.restore();
+    const restarted = w.start(w.identity, w.clientOptions);
+    await restarted.connected();
+    expect(w.store.workers().activeLeases()).toEqual([]);
+    expect(w.coordinator.take(jobRequest("job-1")).worker).toBe("pi");
   });
 });

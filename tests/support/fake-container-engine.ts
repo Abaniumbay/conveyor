@@ -16,7 +16,7 @@ export const CLAUDE_RESULT = JSON.stringify({ type: "result", session_id: "s1", 
  * A fake docker and podman. Every call is logged; `run` records its argv (one argument per line) and stdin, registers
  * its container by name and answers like `run.sh` says (default: a Claude Code result); a holder run (the run network)
  * is recorded apart and stays until its stdin closes. Switches are files in the directory: fail-pull, fail-inspect,
- * fail-network, slow-network, rm-fails, rm-hangs, rootless-docker, fail-run-once.
+ * fail-network, slow-network, rm-fails, rm-hangs, inspect-hangs, inspect-fails, rootless-docker, fail-run-once.
  */
 const script = (dir: string, engine: string) => `#!/bin/sh
 echo "${engine} $*" >> "${dir}/calls.log"
@@ -33,6 +33,13 @@ case "$1" in
     [ -f "${dir}/rm-hangs" ] && exec sleep 30
     [ -e "${dir}/containers/$1" ] || { echo "Error: No such container: $1" >&2; exit 1; }
     rm -f "${dir}/containers/$1"; exit 0 ;;
+  inspect)
+    [ -f "${dir}/inspect-hangs" ] && exec sleep 30
+    [ -f "${dir}/inspect-fails" ] && { echo "permission denied" >&2; exit 1; }
+    for last in "$@"; do :; done
+    [ -e "${dir}/containers/$last" ] && { echo "[]"; exit 0; }
+    if [ "${engine}" = "podman" ]; then echo "Error: no such object: \"$last\"" >&2; else echo "Error: No such container: $last" >&2; fi
+    exit 1 ;;
   run)
     previous=""; holder=""
     for argument in "$@"; do

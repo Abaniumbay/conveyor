@@ -201,6 +201,7 @@ settings:
     runHistory: 90d         # run events (agent transcripts, tool calls); default unlimited
     artifacts: 30d          # per-run artifact directories; default unlimited
     webhookDeliveries: 7d   # stored webhook payloads; default 7d, minimum 24h
+    contextHistory: 30d     # superseded context versions of finished items; default 30d
 ```
 
 The retention settings apply to run events and non-home per-run artifacts of finished runs whose
@@ -218,8 +219,23 @@ failing home still produces its own warning.
 
 `webhookDeliveries` bounds how long the payload of each received webhook delivery is kept (default
 `7d`). It cannot be shorter than 24 hours, the window in which Conveyor checks for missed deliveries;
-a shorter value is a configuration error. Older deliveries are deleted in bounded batches by the
-daily pass and by `conveyor cleanup`, which reports how many it deleted (or, with `--dry-run`, would delete).
+a shorter value is a configuration error, and no pass deletes a delivery received in the last 24 hours.
+Older deliveries are deleted by the daily pass and by `conveyor cleanup`, which reports how many it
+deleted (or, with `--dry-run`, would delete). A delivery about an item that is still open, has an open
+pull request or has an open question is kept; deliveries about finished items, and ones not tied to an item
+(including those stored before this was recorded), expire by age. Each pass deletes at most 1,000
+deliveries per transaction, commits, and lets queued work run before judging the remainder again, so an
+interrupted pass simply continues with the remaining rows next time.
+
+`contextHistory` bounds how long the superseded context versions of a finished item are kept (default
+`30d`; the clock starts when the item reached its terminal `done` state). An item is eligible only when it is
+closed at the source, has left active workflow, has no open pull request and has no pending question; a
+condition that turns false before a batch writes protects the item, because each batch judges eligibility again
+inside its own delete. The highest stored version of an eligible item is always kept, so the current context,
+the execution journals, the stage epochs and the source state are never touched. Reports do not read context
+history, so their results for a period do not change. Each pass deletes at most 1,000 versions per transaction,
+like the webhook delivery pass, and `conveyor cleanup` reports the count (or, with `--dry-run`, what it would
+delete). It is independent of every other retention field.
 
 ## Periodic Operator checks
 
@@ -314,8 +330,10 @@ stays the source of truth: the copy saves requests and is never trusted past its
 - **Waits** for something GitHub reports by webhook (CI finishing, a new pull request head, a blocker
   closing) name those events and run again within seconds of one. When none comes they look again
   after their `settings.events.fallback`, from the copy.
-- **Nothing is read periodically.** A repository without a managed webhook (polling) is still read in
-  full every `settings.reconcileInterval`, and its waits poll at their `wait.poll`.
+- **Nothing is read periodically**, except an item that advanced and still waits for GitHub to show
+  its new stage label: it is read afresh every `settings.reconcileInterval`, so a label delivery that
+  came too early or was lost does not hold it. A repository without a managed webhook (polling) is
+  still read in full every `settings.reconcileInterval`, and its waits poll at their `wait.poll`.
 
 How long each kind of data is used before it is read again:
 
@@ -713,7 +731,7 @@ The same levels take `settings.mcpServers` (root, repository, stage, harness ent
 
 ### Services
 
-A repository declares named services under `repositories.<id>.services`, and a native stage or a `script.run` step lists the ones it needs in `settings.services`. This is configuration only: `conveyor config check` validates it, and nothing starts a service yet. Later releases start each listed service in the run's own pod, so a run gets a fresh service and nothing is shared between runs (unlike `agentEgress.localServices`, which reaches long-running containers on the coordinator).
+A repository declares named services under `repositories.<id>.services`, and a native stage or a `script.run` step lists the ones it needs in `settings.services`. `conveyor config check` validates it. A run on a [worker](workers.md#services-in-the-pod) starts each listed service in its own pod, so a run gets a fresh service and nothing is shared between runs (unlike `agentEgress.localServices`, which reaches long-running containers on the coordinator).
 
 ```yaml
 repositories:
@@ -741,6 +759,12 @@ stages:
 - Service names are letters, digits, `_` and `-`. `services` is a repository key; it is not a `settings` key of the root or the repository.
 
 **Which services a step uses.** A step's own `with.settings.services` when set (an empty list means none), otherwise its native stage's `settings.services`, otherwise none. The most specific level wins as a whole; lists are never merged. An `agent.run` step uses its stage's list.
+
+**What a run does with them.** On the worker, each listed service starts from its image in the run's pod, with its `environment` and `resources`, next to the run's container. The run's commands (the script, or the agent's shell commands) reach it on `127.0.0.1:<port>`. The run's own container starts only after every service's `readiness` command has passed. A service whose check does not pass within its `timeout`, or that cannot start, fails the step as a setup failure whose message names the service; it is retried under `settings.retries`, nothing falls back to this machine or to a run without its services, and the pod is removed with everything in it. Each `values` entry is set in the run's environment under its declared name: for a script, and for an agent both in the harness and in the commands it runs. No port is published and nothing is privileged; the services add no route out beyond the run's own network policy.
+
+**What the coordinator keeps.** A run with services leaves a compose-style file, `pods/<pod name>.yaml` below `settings.artifacts`: the pod's name and, for the run's container (`run`) and each service, its image, ports and the *names* of its environment variables. It never holds a value of an environment variable or a connection value.
+
+**What a job asks of a worker.** The memory and CPUs a job asks for are those of the step (or agent run) plus those of each listed service's `resources`, so a job that fits alone but not with its services waits. The step's container still gets only its own limits.
 
 **Placement.** Services run only on workers, so a step that lists services must have the effective placement `remote` (`prefer-remote` and `local` do not qualify). This holds until every run can run on a worker.
 

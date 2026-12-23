@@ -65,7 +65,7 @@ test("migration 47 queues the rows of the removed missing and offboarded states;
   }
   // Offboarding had ended the enrollment of the first and marked its workspace stale.
   store.endActiveEnrollment("gone", "offboarded");
-  store.sqlite().exec(UNDO_EVENT_CLASSES + " DROP TABLE pending_purges; DROP TABLE purged_generations; DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 47;");
+  store.sqlite().exec(UNDO_EVENT_CLASSES + " DROP TABLE pending_purges; DROP TABLE purged_generations; DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals; DROP TABLE item_stop_summaries; ALTER TABLE criterion_test_evidence_tests DROP COLUMN case_id; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; ALTER TABLE source_events DROP COLUMN repository_id; ALTER TABLE source_events DROP COLUMN item_number; DELETE FROM schema_migrations WHERE version >= 47;");
   store.close();
   for (const { path: workspacePath } of worktrees.values()) expect(existsSync(workspacePath)).toBe(true);
 

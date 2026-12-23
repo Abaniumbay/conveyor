@@ -54,6 +54,8 @@ export interface AgentLaunchContext {
   command: string;
   /** The proxy variables for the commands the harness runs; empty without a network policy. */
   commandEnvironment: Record<string, string>;
+  /** Values for the harness's commands that must stay out of the engine's arguments (a service's connection values); a harness delivers them through a private file. */
+  privateEnvironment?: Record<string, string> | undefined;
   /** The credential relay's endpoint and placeholder, when the policy has one. */
   relay?: RunRelay | undefined;
 }
