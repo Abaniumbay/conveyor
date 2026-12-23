@@ -52,17 +52,30 @@ async function podmanCheck(version: string | null, info: PodmanInfo | Error): Pr
 async function initCheck(): Promise<DoctorCheck> {
   const name = "Init process";
   const installInit = "install an init binary: sudo apt install catatonit (Debian, Ubuntu, Raspberry Pi OS), or set init_path in containers.conf";
-  const folder = await mkdtemp(path.join(tmpdir(), "conveyor-init-"));
+  const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const container = `conveyor-doctor-${randomUUID()}`;
   const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  let folder: string;
   try {
-    const { code, stderr, timedOut } = await runEngine("podman", ["create", "--init", "--name", container, "--rootfs", folder, "/conveyor-probe"], environment, 30_000);
+    folder = await mkdtemp(path.join(tmpdir(), "conveyor-init-"));
+  } catch (error) {
+    return { name, status: "fail", detail: `a container with an init process could not be tried: no temporary folder (${reason(error)})`, fix: "make TMPDIR name a folder this account can write to" };
+  }
+  let attempt: { code: number | null; stderr: string; timedOut: boolean } | Error;
+  try {
+    attempt = await runEngine("podman", ["create", "--init", "--name", container, "--rootfs", folder, "/conveyor-probe"], environment, 30_000);
+  } catch (error) {
+    attempt = error instanceof Error ? error : new Error(String(error));
+  }
+  try {
     try {
-      // The client may have been killed before it finished: the container is removed, and confirmed gone, whatever happened.
+      // The client may have been killed or failed before it finished: the container is removed, and confirmed gone, whatever happened.
       await removeContainer("podman", "podman", container, environment, 30_000);
     } catch (error) {
-      return { name, status: "fail", detail: `the container of the init probe could not be removed: ${error instanceof Error ? error.message : String(error)}`, fix: `run podman rm --force ${container}` };
+      return { name, status: "fail", detail: `the container of the init probe could not be removed: ${reason(error)}`, fix: `run podman rm --force ${container}` };
     }
+    if (attempt instanceof Error) return { name, status: "fail", detail: `a container with an init process could not be tried: ${attempt.message}`, fix: "run podman create --init --rootfs <an empty folder> /probe and solve what it reports" };
+    const { code, stderr, timedOut } = attempt;
     if (timedOut) return { name, status: "fail", detail: "creating a container with an init process took more than 30 seconds", fix: "run podman info and solve what it reports" };
     if (code === 0) return { name, status: "ok", detail: "a container can be started with an init process" };
     const message = stderr.trim().slice(0, 300);
@@ -70,7 +83,7 @@ async function initCheck(): Promise<DoctorCheck> {
       ? { name, status: "fail", detail: `a container cannot be started with an init process: ${message}`, fix: installInit }
       : { name, status: "fail", detail: `a container with an init process could not be tried: ${message}`, fix: "run podman create --init --rootfs <an empty folder> /probe and solve what it reports" };
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    await rm(folder, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -157,11 +170,12 @@ export async function workerChecks(home: string): Promise<DoctorCheck[]> {
   ]);
   const found = Object.entries(harnesses).map(([harness, number]) => `${harness} ${number}`);
   const works = info instanceof Error ? null : info;
+  const podman = await podmanCheck(version, info);
   return [
     accountCheck(user),
     ...(await coordinatorHomeCheck(user)),
-    await podmanCheck(version, info),
-    ...(works ? [await initCheck()] : []),
+    podman,
+    ...(works && podman.status === "ok" ? [await initCheck()] : []),
     await userNamespaceCheck(user),
     await lingeringCheck(user.name),
     ...(works ? await limitChecks(works) : []),

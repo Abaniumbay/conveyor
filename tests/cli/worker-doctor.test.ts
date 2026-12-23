@@ -116,6 +116,28 @@ describe("conveyor worker doctor", () => {
     expect(found.problems[0]).toMatch(/^fail Init process: a container cannot be started with an init process: Error: catatonit not found in \$PATH → install an init binary: sudo apt install catatonit .*init_path in containers\.conf$/);
     expect(found.code).toBe(EXIT.failure);
   });
+  test("a Podman that is too old gets only the upgrade failure, not a second one for the init", async () => {
+    const w = await world();
+    await writeFile(path.join(w.podman, "version"), "3.4.4");
+    await w.podmanControl.failing("create --init", { code: 125, message: "unknown flag: --init" });
+    const found = await w.problems();
+    expect(found.problems).toHaveLength(1);
+    expect(found.problems[0]).toMatch(/^fail Podman: 3\.4\.4 is too old → install Podman 4 or later$/);
+    expect(found.code).toBe(EXIT.failure);
+  });
+  test("an unavailable temporary folder fails only the init check and the report is finished", async () => {
+    const w = await world();
+    const before = process.env.TMPDIR;
+    cleanups.push(() => { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; });
+    process.env.TMPDIR = path.join(w.home, "no-such-folder");
+    const { code, checks } = await w.doctor();
+    const failed = checks.filter(({ status }) => status !== "ok");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ name: "Init process", status: "fail", fix: expect.stringContaining("TMPDIR") });
+    expect(failed[0]!.detail).toContain("no temporary folder");
+    expect(checks.map(({ name }) => name)).toContain("Clock");
+    expect(code).toBe(EXIT.failure);
+  });
   test("an init probe container that cannot be removed is a failure, not an ok", async () => {
     const w = await world();
     await w.podmanControl.failing("rm --force", { code: 1, message: "storage temporarily busy" });

@@ -121,7 +121,7 @@ ${FAILING}
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
 const killed = (file) => { try { const { pid } = read(file); if (pid) process.kill(-pid, "SIGKILL"); } catch {} };
 ${PODS}${KEPT}if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); } if (command === "pull") process.exit(0);
-if (command === "--version") { console.log("podman version 5.0.0"); process.exit(0); }
+if (command === "--version") { console.log("podman version " + (existsSync(directory + "/version") ? readFileSync(directory + "/version", "utf8").trim() : "5.0.0")); process.exit(0); }
 if (command === "info") { console.log(readFileSync(directory + "/info.json", "utf8")); process.exit(0); }
 if (command === "ps") {
   const owner = rest[rest.indexOf("--filter") + 1].split("=").at(-1);
