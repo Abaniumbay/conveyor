@@ -235,6 +235,25 @@ repositories:
     expect(JSON.stringify(short.error?.issues)).toContain("at least 24h");
   });
 
+  test("defaults context history retention to 30d, independent of the other retention fields", () => {
+    const parse = (retention?: object) => configSchema.safeParse({
+      settings: { database: "/d", logs: "/l", workspaces: "/w", artifacts: "/a", ...(retention ? { retention } : {}) },
+      labels: { enrollment: "delivery", stageTemplate: "delivery:{stage}", states: { done: "delivery:done" }, metadata: { closable: "delivery:closable", orderTemplate: "delivery:order:{number}" } },
+    });
+    const retention = (value?: object) => {
+      const result = parse(value);
+      if (!result.success) throw new Error(result.error.message);
+      return result.data.settings.retention;
+    };
+    expect(retention().contextHistoryMs).toBe(2_592_000_000);
+    expect(retention({ runHistory: "90d" }).contextHistoryMs).toBe(2_592_000_000);
+    expect(retention({ artifacts: "10d", webhookDeliveries: "2d" }).contextHistoryMs).toBe(2_592_000_000);
+    expect(retention({ contextHistory: "90d" })).toMatchObject({ contextHistoryMs: 90 * 86_400_000, runHistoryMs: null, artifactsMs: null, webhookDeliveriesMs: 7 * 86_400_000 });
+    const invalid = parse({ contextHistory: "banana" });
+    expect(invalid.success).toBe(false);
+    expect(JSON.stringify(invalid.error?.issues)).toContain("contextHistory");
+  });
+
   test("AC-4.3 dependencyChainWarning defaults to 3, accepts a positive integer and rejects 0 and 2.5", () => {
     const parse = (extra: object) => configSchema.safeParse({
       settings: { database: "/d", logs: "/l", workspaces: "/w", artifacts: "/a", ...extra },

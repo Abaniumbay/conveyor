@@ -64,6 +64,9 @@ export type DeliveryLogStore = Pick<ConveyorStore,
   "recordSourceEvent" | "sourceEvent" | "hasSourceEvent" | "countSourceEventsBefore" | "pruneSourceEventsBatch"
 >;
 
+/** Execution context history, for retention. */
+export type ContextHistoryStore = Pick<ConveyorStore, "executions">;
+
 /** Dashboard accounts, push notifications and operator MCP tokens. */
 export type AccountStore = Pick<ConveyorStore,
   | "dashboardAccounts" | "dashboardAccountById" | "dashboardAccountByUsername"

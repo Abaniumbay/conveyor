@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { buildReport, reportSince } from "../../src/app/reports";
+import { applyRetention } from "../../src/app/retention";
 import type { ConveyorConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
 
@@ -313,5 +314,34 @@ describe("buildReport weekly breakdown", () => {
     expect(buildReport({ store, config, period: "all", repository: null, now: later }).byWeek[0]).toEqual({ week: "2026-W41", delivered: 2, firstPassRate: 0.5, avgReturnsPerItem: 0.5 });
     expect(buildReport({ store, config, period: "all", repository: "alpha", now: later }).byWeek).toEqual([{ week: "2026-W41", delivered: 1, firstPassRate: 0, avgReturnsPerItem: 1 }]);
     expect(week(buildReport({ store, config, period: "all", repository: "beta", now: later }))).toEqual([["2026-W41", 1], ["2026-W36", 1]]);
+  });
+});
+
+describe("buildReport after context history retention", () => {
+  const TABLES = ["task_executions", "stage_cursors", "item_contexts", "stage_transitions", "runs", "usage_cost_entries", "findings", "enrollments", "pull_requests", "questions", "answers", "issues"];
+
+  test("every period reports the same aggregates once expired context history is pruned, and only context_history changes", async () => {
+    const store = await world();
+    const db = store.sqlite();
+    db.query("UPDATE issues SET source_state = 'closed', projection_changed_at = ? WHERE projected_state = 'done'").run(at(NOW.toISOString(), -24 * 40));
+    const delivered = (db.query("SELECT id FROM issues WHERE projected_state = 'done' ORDER BY id").all() as Array<{ id: string }>).map((row) => row.id);
+    expect(delivered.length).toBeGreaterThan(1);
+    for (const id of delivered) {
+      for (let version = 1; version <= 4; version += 1) {
+        store.executions().saveContext(id, { schemaVersion: 1, configHash: `h${version}` } as never, { stage: "implementation", taskInstanceId: `t${version}`, expectedEpoch: store.executions().stageEpoch(id) });
+      }
+    }
+    const reports = () => (["all", "30d", "7d"] as const).flatMap((period) => [null, "alpha"].map((repository) => buildReport({ store, config, period, repository, now: NOW })));
+    const rows = () => TABLES.map((table) => db.query(`SELECT * FROM ${table} ORDER BY 1`).all());
+    const before = reports();
+    const tablesBefore = rows();
+    expect(store.executions().countExpiredContextHistory(at(NOW.toISOString(), -24 * 30))).toBe(delivered.length * 3);
+
+    const report = await applyRetention({ store, artifacts: "/nonexistent", policy: { runHistoryMs: null, artifactsMs: null, contextHistoryMs: 30 * 86_400_000 }, now: NOW });
+
+    expect(report.contextHistory.versions).toBe(delivered.length * 3);
+    expect((db.query("SELECT COUNT(*) AS n FROM context_history").get() as { n: number }).n).toBe(delivered.length);
+    expect(reports()).toEqual(before);
+    expect(rows()).toEqual(tablesBefore);
   });
 });

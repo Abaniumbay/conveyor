@@ -647,8 +647,8 @@ export class ConveyorService {
       webhookDeliveriesMs: this.config.settings.retention.webhookDeliveriesMs ?? null,
       dryRun: options.dryRun === true,
     });
-    if (!report.dryRun && (report.runHistory.events > 0 || report.artifacts.directories > 0 || report.homes.directories > 0 || report.eventLog.events > 0 || report.webhookDeliveries.deliveries > 0)) {
-      log.info("Pruned finished work past retention", { runs: report.runHistory.runs, events: report.runHistory.events, artifactDirectories: report.artifacts.directories, artifactBytes: report.artifacts.bytes, homes: report.homes.directories, homeBytes: report.homes.bytes, eventLog: report.eventLog.events, webhookDeliveries: report.webhookDeliveries.deliveries });
+    if (!report.dryRun && (report.runHistory.events > 0 || report.artifacts.directories > 0 || report.homes.directories > 0 || report.eventLog.events > 0 || report.webhookDeliveries.deliveries > 0 || report.contextHistory.versions > 0)) {
+      log.info("Pruned finished work past retention", { runs: report.runHistory.runs, events: report.runHistory.events, artifactDirectories: report.artifacts.directories, artifactBytes: report.artifacts.bytes, homes: report.homes.directories, homeBytes: report.homes.bytes, eventLog: report.eventLog.events, webhookDeliveries: report.webhookDeliveries.deliveries, contextHistory: report.contextHistory.versions });
     }
     if (!report.dryRun && report.homes.failures.length > 0) {
       log.warn("Could not reclaim some terminal run homes", { homeFailures: report.homes.failures.length, failures: report.homes.failures });
@@ -1062,7 +1062,7 @@ export class ConveyorService {
       const configured = this.config.settings.retention;
       return this.applyRetention({
         dryRun: input.dryRun,
-        policy: { runHistoryMs: input.runHistoryMs ?? configured.runHistoryMs, artifactsMs: input.artifactsMs ?? configured.artifactsMs },
+        policy: { runHistoryMs: input.runHistoryMs ?? configured.runHistoryMs, artifactsMs: input.artifactsMs ?? configured.artifactsMs, contextHistoryMs: configured.contextHistoryMs },
       });
     });
   }
