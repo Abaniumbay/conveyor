@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { ItemRetries, type ScheduledRetryCheck } from "../../src/app/retry";
 import { RepositoryPausedError } from "../../src/core/repository-pause";
 import { itemWorld, type ItemWorld } from "../support/item-world";
+import { finishedIdsRead, recordStatements, seedFinishedHistory } from "../support/finished-history";
 
 let opened: ItemWorld | null = null;
 afterEach(async () => { await opened?.close(); opened = null; });
@@ -138,6 +139,19 @@ describe("item retries", () => {
     expect(cursor?.stage).toBe("implementation");
     expect(cursor?.feedback).toEqual({ from: { stage: "review", taskInstanceId: "ci" }, message: "Fix the failing test" });
     expect(world.store.getLatestSourceMutationByKeyPrefix(`web-retry:${issueId}:`)?.status).toBe("succeeded");
+  });
+
+  test("AC-2.4 a recorded retry feedback is restored without reading finished history", async () => {
+    const { world, retries } = await setup();
+    const issueId = blocked(world, "review");
+    stoppedByCi(world, issueId);
+    await retries.retry(issueId, "", "maintainer");
+    const finished = seedFinishedHistory(world.store, { count: 2000 });
+    const recorder = recordStatements(world.store);
+    try { retries.restoreFeedback("repo"); } finally { recorder.stop(); }
+    expect(world.store.executions().getCursor(issueId)?.feedback).toEqual({ from: { stage: "review", taskInstanceId: "ci" }, message: "Fix the failing test" });
+    expect(world.store.getLatestSourceMutationByKeyPrefix(`web-retry:${issueId}:`)?.status).toBe("succeeded");
+    expect(finishedIdsRead(recorder.statements, finished)).toEqual([]);
   });
 
   test("an item stopped in its own stage has no other retry target", async () => {

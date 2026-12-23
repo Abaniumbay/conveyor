@@ -228,8 +228,8 @@ export class Scheduler {
     });
   }
 
-  /** Every queued item as the selection sees it. `lookups` stand in for the per-item store reads. */
-  candidates(issues: readonly StoredIssue[] = this.#deps.store.listIssues(), lookups?: SchedulerLookups): SchedulerCandidate[] {
+  /** Every queued item as the selection sees it (by default the items that can start; finished history is never read). `lookups` stand in for the per-item store reads. */
+  candidates(issues: readonly StoredIssue[] = this.#deps.store.listSchedulableIssues(), lookups?: SchedulerLookups): SchedulerCandidate[] {
     const { store } = this.#deps;
     const stageState = lookups?.stageState ?? ((issueId: string) => store.getStageState(issueId));
     const dependencies = lookups?.dependencies ?? ((issueId: string) => store.listDependencies(issueId));
@@ -578,9 +578,9 @@ export class Scheduler {
       let available = configured
         ? configured.interval.limit - this.#inFlightHolders(repositoryId).length
         : Number.POSITIVE_INFINITY;
-      for (const issue of store.listIssues(repositoryId)) {
+      for (const issue of store.listIssuesAtStageStatus({ repositoryId, status: "waiting-in-flight", projectedState: "active" })) {
         const state = store.getStageState(issue.id);
-        if (issue.projectedState !== "active" || state?.status !== "waiting-in-flight") continue;
+        if (state?.status !== "waiting-in-flight") continue;
         const stageIndex = stages.findIndex((stage) => stage.id === state.stageId);
         if (stageIndex < 0 || stageIndex + 1 >= stages.length) continue;
         if (configured && stageIndex + 1 === configured.interval.fromIndex) {

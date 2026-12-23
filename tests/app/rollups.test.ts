@@ -73,6 +73,22 @@ describe("relationships", () => {
     expect(world.store.listDependencies("issue-2")).toEqual(["issue-4"]);
   });
 
+  test("a scoped pass keeps the stored parent link of a live child whose parent is finished", async () => {
+    const { world, rollups, create } = await setup();
+    world.items.add(1, ["conveyor", "conveyor:done"], "closed");
+    world.items.add(2, ["conveyor", "conveyor:implementation"]);
+    world.items.children.set(1, [2]);
+    world.seed(1, { stage: "review", state: "done" });
+    world.seed(2, { stage: "implementation", state: "active" });
+
+    await rollups.reconcile("repo", "owner/my-app");
+    expect(world.store.listChildren("issue-1").map((child) => child.issueId)).toEqual(["issue-2"]);
+
+    // A fresh instance (as after a restart) scoped to the reopened child must not unlink it.
+    await create().reconcile("repo", "owner/my-app", new Set([2]));
+    expect(world.store.listChildren("issue-1").map((child) => child.issueId)).toEqual(["issue-2"]);
+  });
+
   test("a paused repository is not read", async () => {
     const { world, rollups } = await setup();
     family(world);

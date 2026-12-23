@@ -5,6 +5,7 @@ import type { SchedulerCandidate } from "../../src/core/scheduler";
 import { compileRepositories } from "../../src/tasks/plan";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { itemWorld, type ItemWorld } from "../support/item-world";
+import { finishedIdsRead, plansOf, recordStatements, rowsRead, seedFinishedHistory, unindexedScans } from "../support/finished-history";
 
 let opened: { world: ItemWorld; scheduler: Scheduler } | null = null;
 afterEach(async () => {
@@ -846,5 +847,248 @@ describe("an item after the dependenciesMet stage that did not pass the check wa
     recordMove(context.world, context.id, "implementation", "review");
     context.at(context.id, "implementation");
     expectHeld(context, "implementation");
+  });
+});
+
+describe("a scheduling pass over a large finished backlog (#966)", () => {
+  const FINISHED = 2000;
+  async function backlog(options: Parameters<typeof setup>[0] = {}, count = FINISHED) {
+    const context = await setup(options);
+    const finished = seedFinishedHistory(context.world.store, { count });
+    /** Runs one pass and returns what it read. */
+    const recorded = (run: () => void) => {
+      const recorder = recordStatements(context.world.store);
+      try { run(); } finally { recorder.stop(); }
+      return recorder.statements;
+    };
+    return { ...context, finished, recorded };
+  }
+
+  test("AC-1.1 starts the first live item and never reads an unrelated finished item", async () => {
+    const { world, scheduler, calls, ready, finished, recorded } = await backlog();
+    const live = [ready(1), ready(2), ready(3)];
+    const statements = recorded(() => scheduler.schedule());
+    expect(calls.launched).toEqual([live[0]!]);
+    expect(world.store.events().read({ type: "scheduler.decided" }).map((event) => event.payload)).toEqual([{ started: 1, waiting: 2, running: 0 }]);
+    expect(calls.refreshed.flat().every((id) => live.includes(id))).toBe(true);
+    expect(finishedIdsRead(statements, finished)).toEqual([]);
+  });
+
+  test("AC-1.2 the work of a pass is the same with 50 or 2000 finished items", async () => {
+    const counts: Array<{ rows: number; statements: number }> = [];
+    for (const count of [50, FINISHED]) {
+      const { world, scheduler, ready, recorded } = await backlog({}, count);
+      ready(1); ready(2); ready(3);
+      const statements = recorded(() => scheduler.schedule());
+      counts.push({ rows: rowsRead(statements), statements: statements.length });
+      scheduler.close();
+      await world.close();
+      opened = null;
+    }
+    expect(counts[1]).toEqual(counts[0]!);
+  });
+
+  test("AC-1.3 every kind of live item is decided as without a backlog", async () => {
+    const outcomes: Array<{ launched: string[]; decided: unknown }> = [];
+    for (const count of [0, FINISHED]) {
+      const { world, scheduler, calls, running, ready, park } = await backlog({
+        runners: 10,
+        extra: (root) => ({
+          repositories: {
+            repo: { source: "github", address: "owner/my-app", folder: root, pipeline: "default" },
+            elsewhere: { source: "github", address: "owner/other", folder: root, pipeline: "default" },
+          },
+        }),
+      }, count);
+      const a = ready(1);
+      const b = ready(2);
+      world.store.setStageState({ issueId: b, stageId: "implementation", status: "retry-ready", feedbackCycle: 0, configHash: world.config.hash });
+      const c = ready(3); park(c, new Date(Date.now() + 3_600_000).toISOString());
+      const d = ready(4); park(d, new Date(Date.now() - 60_000).toISOString());
+      const e = ready(5); park(e, null);
+      const f = ready(6);
+      const child = ready(7);
+      world.store.replaceRelationships(child, { parentId: f, siblingOrder: null }, []);
+      // The child and the blocker are live but have no step due, so only the items under test can start.
+      world.store.setStageState({ issueId: child, stageId: "implementation", status: "awaiting-source", feedbackCycle: 0, configHash: world.config.hash });
+      const g = ready(8);
+      const blocker = ready(9);
+      world.store.replaceRelationships(g, null, [blocker]);
+      world.store.setStageState({ issueId: blocker, stageId: "implementation", status: "awaiting-source", feedbackCycle: 0, configHash: world.config.hash });
+      const i = ready(10);
+      running.set(i, { repositoryId: "repo", stageId: "implementation", lightweight: false, gateOnly: false });
+      // H: ready, but in a second repository that is paused.
+      world.store.upsertRepository({ id: "elsewhere", configName: "elsewhere", source: "github", address: "owner/other", folder: world.root, configHash: world.config.hash });
+      world.store.upsertIssue({
+        id: "issue-11", repositoryId: "elsewhere", sourceNumber: 11, sourceUrl: "https://example.com/11", title: "Issue 11", body: "",
+        sourceState: "open", labels: ["conveyor", "conveyor:implementation"], sourceUpdatedAt: "2026-10-17T00:00:00Z",
+      });
+      world.store.setIssueProjection("issue-11", { stage: "implementation", state: "active", warning: null });
+      world.store.setQueueRank("issue-11", world.store.nextQueueRank());
+      world.store.setStageState({ issueId: "issue-11", stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+      world.store.pauseRepository("elsewhere", "maintainer", null);
+      scheduler.schedule();
+      outcomes.push({
+        launched: calls.launched.map((id) => id.replace("issue-", "")),
+        decided: world.store.events().read({ type: "scheduler.decided" }).map((event) => event.payload),
+      });
+      
+      scheduler.close();
+      await world.close();
+      opened = null;
+    }
+    // Hand-written: A, B and D start in queue order; C, E, F, G, H and I do not.
+    for (const outcome of outcomes) {
+      expect(outcome.launched).toEqual(["1", "2", "4"]);
+      expect(outcome.decided).toEqual([{ started: 3, waiting: 0, running: 1 }]);
+    }
+    expect(outcomes[1]).toEqual(outcomes[0]!);
+  });
+
+  test("AC-1.4 a finished item with a stale ready stage state and a rank is neither a candidate nor launched", async () => {
+    const { scheduler, calls, ready, finished } = await backlog({}, 100);
+    const live = ready(1);
+    const candidates = scheduler.candidates();
+    expect(candidates.map((candidate) => candidate.id)).toEqual([live]);
+    expect(candidates[0]).toMatchObject({ id: live, repositoryId: "repo", stageId: "implementation", eligible: true, dependenciesSatisfied: true, rollupOnly: false });
+    expect(candidates[0]!.queueRank).not.toBeNull();
+    scheduler.schedule();
+    expect(calls.launched).toEqual([live]);
+    expect(calls.launched.some((id) => finished.includes(id))).toBe(false);
+  });
+
+  test("AC-3.1 AC-3.2 an item closed at the source with a post-merge step due starts; finished and prematurely closed ones do not", async () => {
+    const { world, scheduler, calls, finished, recorded } = await backlog();
+    world.items.add(1, ["conveyor", "conveyor:review"], "closed");
+    const control = world.seed(1, { stage: "review", state: "active" });
+    world.store.setQueueRank(control, world.store.nextQueueRank());
+    world.store.activateEnrollment(control);
+    world.store.upsertPullRequest({ issueId: control, id: "pr-1", number: 1, url: "https://example.com/pr/1", state: "merged", mergedAt: "2026-10-17T00:00:00Z" });
+    world.store.setStageState({ issueId: control, stageId: "review", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+    world.items.add(2, ["conveyor", "conveyor:done"], "closed");
+    const done = world.seed(2, { stage: "review", state: "done" });
+    world.items.add(3, ["conveyor", "conveyor:review"], "closed");
+    const early = world.seed(3, { stage: "review", state: "closed" });
+    for (const id of [done, early]) {
+      world.store.setQueueRank(id, world.store.nextQueueRank());
+      world.store.setStageState({ issueId: id, stageId: "review", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+    }
+    const statements = recorded(() => scheduler.schedule());
+    expect(calls.launched).toEqual([control]);
+    expect(finishedIdsRead(statements, finished)).toEqual([]);
+  });
+
+  test("AC-4.1 AC-4.2 a dependent whose blocker finished long ago starts, reading only that blocker", async () => {
+    const { world, scheduler, calls, ready, finished, recorded } = await backlog({ runners: 10 });
+    const blocker = finished[0]!;
+    const d = ready(1);
+    world.store.replaceRelationships(d, null, [blocker]);
+    const statements = recorded(() => scheduler.schedule());
+    expect(calls.launched).toEqual([d]);
+    expect(finishedIdsRead(statements, finished)).toEqual([blocker]);
+  });
+
+  test("AC-4.2 both stored completion forms release a dependent", async () => {
+    const { world, scheduler, calls, ready } = await backlog({ runners: 10 }, 10);
+    world.items.add(500, ["conveyor", "conveyor:review"], "open");
+    const b1 = world.seed(500, { stage: "review", state: "done" });
+    world.items.add(501, ["conveyor", "conveyor:review"], "closed");
+    const b2 = world.seed(501, { stage: "review", state: "closed" });
+    const d1 = ready(1);
+    const d2 = ready(2);
+    world.store.replaceRelationships(d1, null, [b1]);
+    world.store.replaceRelationships(d2, null, [b2]);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([d1, d2]);
+  });
+
+  test("AC-4.3 a dependent whose blocker is live is held and told so", async () => {
+    const { world, scheduler, calls, ready } = await backlog({ runners: 10 });
+    const blocker = ready(9);
+    const dependent = ready(1);
+    world.store.replaceRelationships(dependent, null, [blocker]);
+    world.store.setStageState({ issueId: blocker, stageId: "implementation", status: "running", feedbackCycle: 0, configHash: world.config.hash });
+    scheduler.schedule();
+    expect(calls.launched).not.toContain(dependent);
+    expect(world.store.events().read({ type: "scheduler.decided" }).map((event) => event.payload)).toEqual([{ started: 0, waiting: 0, running: 0 }]);
+    expect(scheduler.liveIssueStatus(dependent)).toMatchObject({ kind: "waiting", reason: "Waiting for dependencies: #9" });
+  });
+
+  test("AC-4.4 an ancestor's dependency on a long-finished blocker releases the descendant by targeted reads", async () => {
+    const { world, scheduler, calls, ready, finished, recorded } = await backlog({ runners: 10 });
+    const blocker = finished[0]!;
+    const parent = ready(1);
+    const child = ready(2);
+    const grandchild = ready(3);
+    world.store.replaceRelationships(parent, null, [blocker]);
+    world.store.replaceRelationships(child, { parentId: parent, siblingOrder: null }, []);
+    world.store.replaceRelationships(grandchild, { parentId: child, siblingOrder: null }, []);
+    const statements = recorded(() => scheduler.schedule());
+    expect(calls.launched).toEqual([grandchild]);
+    expect(finishedIdsRead(statements, finished)).toEqual([blocker]);
+  });
+
+  test("AC-4.5 a dependency whose row is not stored holds the dependent and breaks nothing", async () => {
+    const { world, scheduler, calls, ready } = await backlog({ runners: 2 }, 10);
+    const dependent = ready(1);
+    const other = ready(2);
+    // A blocker row that was removed leaves its edge behind.
+    world.store.sqlite().exec("PRAGMA foreign_keys = OFF");
+    world.store.sqlite().query("INSERT INTO dependencies(issue_id, blocker_id) VALUES (?, ?)").run(dependent, "issue-removed");
+    world.store.sqlite().exec("PRAGMA foreign_keys = ON");
+    expect(() => scheduler.schedule()).not.toThrow();
+    expect(calls.launched).toEqual([other]);
+  });
+
+  test("AC-1.5 in-progress waiters are promoted and holders counted without reading finished history", async () => {
+    const { world, scheduler, calls, finished, recorded } = await backlog({ runners: 10, extra: () => ({
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["error"], stages: [
+        { id: "refinement", run: { agent: "worker" }, concurrency: 5 },
+        { id: "implementation", run: { agent: "worker" }, concurrency: 5 },
+        { id: "review", run: { agent: "worker" }, concurrency: 5 },
+        { id: "merge", concurrency: 5, actions: [{ id: "merge", task: "change.merge" }], "exit-gate": [{ task: "item.criteriaDefined" }] },
+      ] } },
+    }) });
+    world.config.repositories.repo!.inFlight = { limit: 1, from: "implementation" };
+    // Closed finished items that kept an active enrollment must not hold a slot.
+    expect(finished.length).toBe(FINISHED);
+    world.items.add(1, ["conveyor", "conveyor:implementation"]);
+    const holder = world.seed(1, { stage: "implementation", state: "active" });
+    world.store.setQueueRank(holder, world.store.nextQueueRank());
+    world.store.activateEnrollment(holder);
+    world.store.setStageState({ issueId: holder, stageId: "implementation", status: "awaiting-source", feedbackCycle: 0, configHash: world.config.hash });
+    world.items.add(2, ["conveyor", "conveyor:refinement"]);
+    const waiter = world.seed(2, { stage: "refinement", state: "active" });
+    world.store.setQueueRank(waiter, world.store.nextQueueRank());
+    world.store.setStageState({ issueId: waiter, stageId: "refinement", status: "waiting-in-flight", feedbackCycle: 0, configHash: world.config.hash });
+    const first = recorded(() => scheduler.schedule());
+    expect(world.store.getStageState(waiter)?.status).toBe("waiting-in-flight");
+    expect(scheduler.inFlightAdmission(world.store.getIssue(waiter)!, "implementation")).toBe("Waiting for an in-progress slot in repo: #1");
+    expect(finishedIdsRead(first, finished)).toEqual([]);
+    world.store.setIssueProjection(holder, { stage: "review", state: "done", warning: null });
+    const second = recorded(() => scheduler.schedule());
+    expect(world.store.getStageState(waiter)?.status).toBe("ready");
+    expect(world.store.getIssue(waiter)?.warning).toBeNull();
+    expect(finishedIdsRead(second, finished)).toEqual([]);
+    expect(calls.launched).not.toContain(holder);
+  });
+
+  test("AC-7.1 AC-7.2 every read of a pass is index-backed, in-progress limits included", async () => {
+    const { world, scheduler, ready, park, running, recorded } = await backlog({ runners: 10 });
+    world.config.repositories.repo!.inFlight = { limit: 1, from: "implementation" };
+    const a = ready(1);
+    const b = ready(2); park(b, new Date(Date.now() + 3_600_000).toISOString());
+    const parent = ready(3);
+    const child = ready(4);
+    world.store.replaceRelationships(child, { parentId: parent, siblingOrder: null }, []);
+    world.store.replaceRelationships(a, null, ["issue-1000"]);
+    world.store.activateEnrollment(b);
+    world.store.createRun({ id: "run-live", issueId: b, stageId: "implementation", attempt: 1, kind: "agent", status: "running", configHash: "config-hash", startedAt: new Date().toISOString() });
+    running.set("x", { repositoryId: "repo", stageId: "review", lightweight: false, gateOnly: false });
+    const statements = recorded(() => scheduler.schedule());
+    const plans = plansOf(world.store, statements);
+    const touched = (table: string) => plans.some((plan) => plan.details.some((detail) => detail.includes(table)));
+    for (const table of ["issues", "stage_states", "stage_cursors", "runs", "dependencies", "issue_relationships"]) expect(touched(table)).toBe(true);
+    expect(unindexedScans(plans)).toEqual([]);
   });
 });

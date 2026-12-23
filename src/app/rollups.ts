@@ -66,9 +66,9 @@ export class Rollups {
 
   /** Drops the remembered sub-issues and blockers of the named issues, so the next pass reads them. */
   forget(repositoryId: string, numbers: readonly number[]): void {
-    const named = new Set(numbers);
-    for (const issue of this.#deps.store.listIssues(repositoryId)) {
-      if (named.has(issue.sourceNumber)) this.#relationships.delete(issue.id);
+    for (const number of new Set(numbers)) {
+      const issue = this.#deps.store.getIssueByNumber(repositoryId, number);
+      if (issue) this.#relationships.delete(issue.id);
     }
   }
 
@@ -322,6 +322,30 @@ export class Rollups {
   }
 
   /**
+   * The issues a pass weighs: all of them for a full read, otherwise the live ones plus the finished
+   * parents that still hold a live child or an unfinished roll-up close, which keep their links and retries.
+   */
+  #issuesFor(repositoryId: string, scope: ReadonlySet<number> | null): StoredIssue[] {
+    const { store } = this.#deps;
+    if (scope === null) return store.listIssues(repositoryId);
+    const live = store.listLiveIssues(repositoryId);
+    const known = new Set(live.map((issue) => issue.id));
+    const finished: StoredIssue[] = [];
+    const add = (issue: StoredIssue | null) => {
+      if (issue && issue.repositoryId === repositoryId && !known.has(issue.id)) {
+        known.add(issue.id);
+        finished.push(issue);
+      }
+    };
+    for (const issue of live) add(store.getParentIssue(issue.id));
+    const prefix = "rollup-completion-close:";
+    for (const { idempotencyKey } of store.listUnfinishedSourceMutationsByKeyPrefix(prefix)) {
+      add(store.getIssue(idempotencyKey.slice(prefix.length, idempotencyKey.lastIndexOf(":"))));
+    }
+    return [...live, ...finished];
+  }
+
+  /**
    * Stores the repository's relationships and moves or completes its roll-up parents. `scope` names
    * the issues a webhook pass reads afresh; the others keep what was read before. Null reads all.
    */
@@ -333,8 +357,10 @@ export class Rollups {
     const { config, store } = this.#deps;
     if (store.repositoryPause(repositoryId)) return;
     const refresh = (issue: StoredIssue) => scope === null || scope.has(issue.sourceNumber);
-    const issues = store
-      .listIssues(repositoryId)
+    // A pass scoped to some issues leaves finished history alone: a finished item is read by number
+    // where a live one names it. Only a full read (scope null) weighs every stored item.
+    const stored = this.#issuesFor(repositoryId, scope);
+    const issues = stored
       .filter(
         (issue) =>
           // A closed enrolled intermediate can still contain descendants that
@@ -345,16 +371,17 @@ export class Rollups {
           // moment it is unblocked.
           !["unlisted"].includes(issue.projectedState ?? ""),
       );
-    const issueByNumber = new Map(
-      store
-        .listIssues(repositoryId)
-        .map((issue) => [issue.sourceNumber, issue]),
-    );
+    const issueByNumber = new Map(stored.map((issue) => [issue.sourceNumber, issue]));
+    const storedByNumber = (number: number): StoredIssue | undefined => {
+      const known = issueByNumber.get(number) ?? store.getIssueByNumber(repositoryId, number) ?? undefined;
+      if (known) issueByNumber.set(number, known);
+      return known;
+    };
     const parents = new Map<string, { parentId: string; siblingOrder: number }>();
     for (const parent of issues) {
       const { children } = await this.#relationshipsOf(address, parent, refresh(parent));
       for (const [index, child] of children.entries()) {
-        const storedChild = issueByNumber.get(child.number);
+        const storedChild = storedByNumber(child.number);
         if (storedChild) {
           parents.set(storedChild.id, { parentId: parent.id, siblingOrder: index + 1 });
         }
@@ -373,7 +400,7 @@ export class Rollups {
       const { dependencies } = await this.#relationshipsOf(address, issue, refresh(issue));
       const blockerIds: string[] = [];
       for (const dependency of dependencies) {
-        const storedDependency = issueByNumber.get(dependency.number);
+        const storedDependency = storedByNumber(dependency.number);
         if (storedDependency) {
           blockerIds.push(storedDependency.id);
           continue;
@@ -435,7 +462,7 @@ export class Rollups {
         ...this.#deps.runningIssueIds(),
       ],
     );
-    const repositoryIssues = store.listIssues(repositoryId);
+    const repositoryIssues = this.#issuesFor(repositoryId, scope);
     for (const parent of repositoryIssues) {
       if (store.repositoryPause(repositoryId)) return;
       const children = store.listChildren(parent.id);

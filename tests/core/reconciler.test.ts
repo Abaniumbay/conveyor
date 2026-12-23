@@ -9,6 +9,7 @@ import { ExecutionStore } from "../../src/db/journal";
 import { ItemTodos, TODO_CLOSEOUT_NOTE } from "../../src/db/todos";
 import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubTransportRequest } from "../../src/plugins/github/shared/adapter";
 import type { IssueSourceAdapter, SourceIssue } from "../../src/source/types";
+import { finishedIdsRead, recordStatements, seedFinishedHistory } from "../support/finished-history";
 
 const temporaryDirectories: string[] = [];
 
@@ -1225,4 +1226,128 @@ describe("reconcileRepository with an issue that is gone from the source", () =>
       store.close();
     });
   }
+});
+
+describe("reconcileRepository over a large finished backlog (#966)", () => {
+  const SINCE = "2026-01-01T00:00:00Z";
+  const stages = ["implementation", "review"];
+  const base = (store: ConveyorStore, extra: { id?: string } = {}) => ({
+    store, configHash: "hash-1", stages, labels,
+    repository: { id: extra.id ?? "repo", configName: extra.id ?? "repo", source: "github", address: "owner/repo", folder: "/srv/repo" },
+  });
+  const listing = (...issues: SourceIssue[]) => ({ async listIssues() { return issues; } });
+  const record = async (store: ConveyorStore, run: () => Promise<unknown>) => {
+    const recorder = recordStatements(store);
+    try { await run(); } finally { recorder.stop(); }
+    return recorder.statements;
+  };
+
+  test("AC-2.5 a since pass updates only the listed issue and reads no unchanged finished record", async () => {
+    const store = await openStore();
+    await reconcileRepository({ ...base(store), source: listing(issue(1, ["conveyor", "conveyor:implementation"]), issue(2, ["conveyor", "conveyor:implementation"])) });
+    const finished = seedFinishedHistory(store, { count: 2000 });
+    let result: Awaited<ReturnType<typeof reconcile>> | undefined;
+    const statements = await record(store, async () => {
+      result = await reconcileRepository({ ...base(store), since: SINCE, source: listing(issue(1, ["conveyor", "conveyor:review"])) });
+    });
+    expect(result?.seen).toBe(1);
+    expect(store.getIssue("github:owner/repo#1")).toMatchObject({ projectedStage: "review", projectedState: "active" });
+    expect(store.getStageState("github:owner/repo#1")).toMatchObject({ stageId: "review", status: "ready" });
+    expect(store.getIssue("github:owner/repo#2")).toMatchObject({ projectedStage: "implementation" });
+    expect(finishedIdsRead(statements, finished)).toEqual([]);
+    store.close();
+  });
+
+  test("AC-3.3 an incremental pass keeps a closed issue with a merged change active at its post-merge stage", async () => {
+    for (const merged of [true, false]) {
+      const store = await openStore();
+      const id = "github:owner/repo#1";
+      await reconcileRepository({ ...base(store), source: listing(issue(1, ["conveyor", "conveyor:review"])) });
+      await reconcileRepository({
+        ...base(store), since: SINCE, expectedPostMergeClosure: () => merged,
+        source: listing({ ...issue(1, ["conveyor", "conveyor:review"], "closed"), stateReason: "completed", updatedAt: "2026-02-01T00:00:00Z" }),
+      });
+      if (merged) {
+        expect(store.getIssue(id)).toMatchObject({ projectedState: "active", projectedStage: "review" });
+        expect(store.getStageState(id)).toMatchObject({ stageId: "review", status: "ready" });
+      } else {
+        expect(store.getIssue(id)).toMatchObject({ projectedState: "closed", warning: "issue was closed before a correlated Conveyor PR merge" });
+      }
+      store.close();
+    }
+  });
+
+  test("AC-5.1 a reopened historical issue is re-evaluated from its stored row, keeping its rank and history", async () => {
+    const store = await openStore();
+    const id = "github:owner/repo#1";
+    await reconcileRepository({ ...base(store), expectedPostMergeClosure: () => true, source: listing(issue(1, ["conveyor", "conveyor:done"], "closed")) });
+    expect(store.getIssue(id)).toMatchObject({ projectedState: "done", sourceState: "closed" });
+    const rank = store.getIssue(id)!.queueRank;
+    expect(rank).not.toBeNull();
+    const finished = seedFinishedHistory(store, { count: 2000, stageId: "review" });
+    const statements = await record(store, () => reconcileRepository({
+      ...base(store), since: SINCE, source: listing({ ...issue(1, ["conveyor", "conveyor:implementation"]), updatedAt: "2026-03-01T00:00:00Z" }),
+    }));
+    expect(store.getIssue(id)).toMatchObject({ sourceState: "open", projectedStage: "implementation", projectedState: "active", queueRank: rank });
+    expect(store.getStageState(id)).toMatchObject({ stageId: "implementation", status: "ready" });
+    expect(store.listStageTransitions(id).filter((transition) => transition.kind === "onboarded")).toHaveLength(1);
+    expect(finishedIdsRead(statements, finished)).toEqual([]);
+    store.close();
+  });
+
+  describe("the awaiting-source sweep", () => {
+    const awaiting = (store: ConveyorStore, id: string, stageId = "review") =>
+      store.setStageState({ issueId: id, stageId, status: "awaiting-source", feedbackCycle: 0, configHash: "hash-1" });
+    const sweep = (store: ConveyorStore, id = "repo") => reconcileRepository({ ...base(store, { id }), since: SINCE, source: listing() });
+
+    test("AC-6.1 releases a source-complete item without reading finished history", async () => {
+      const store = await openStore();
+      const id = "github:owner/repo#1";
+      await reconcileRepository({ ...base(store), source: listing(issue(1, ["conveyor", "conveyor:review"])) });
+      awaiting(store, id);
+      const finished = seedFinishedHistory(store, { count: 2000, stageId: "review" });
+      // A finished item whose stale stage state is awaiting-source stays as it is.
+      store.sqlite().query("UPDATE stage_states SET status = 'awaiting-source' WHERE issue_id = ?").run(finished[0]!);
+      const statements = await record(store, () => sweep(store));
+      expect(store.getStageState(id)).toEqual(expect.objectContaining({ stageId: "review", status: "ready", feedbackCycle: 0, configHash: "hash-1" }));
+      expect(store.getStageState(finished[0]!)?.status).toBe("awaiting-source");
+      expect(finishedIdsRead(statements, finished)).toEqual([]);
+      store.close();
+    });
+
+    test("AC-6.2 other awaiting-source items stay: a different stage, an open question, a paused label", async () => {
+      const store = await openStore();
+      await reconcileRepository({ ...base(store), source: listing(
+        issue(1, ["conveyor", "conveyor:implementation"]), issue(2, ["conveyor", "conveyor:review"]), issue(3, ["conveyor", "conveyor:review", "conveyor:paused"]),
+      ) });
+      const [x, y, z] = [1, 2, 3].map((number) => `github:owner/repo#${number}`);
+      awaiting(store, x!);
+      store.openQuestion({ issueId: y!, runId: null, prompt: "Which?", reason: "r", options: [] });
+      await reconcileRepository({ ...base(store), source: listing(issue(1, ["conveyor", "conveyor:implementation"]), issue(2, ["conveyor", "conveyor:review"]), issue(3, ["conveyor", "conveyor:review", "conveyor:paused"])) });
+      awaiting(store, y!);
+      awaiting(store, z!);
+      seedFinishedHistory(store, { count: 2000, stageId: "review" });
+      await sweep(store);
+      for (const id of [x!, y!, z!]) expect(store.getStageState(id)?.status).toBe("awaiting-source");
+      expect(store.getIssue(y!)?.projectedState).toBe("needs-input");
+      expect(store.getIssue(z!)?.projectedState).toBe("paused");
+      store.close();
+    });
+
+    test("AC-6.3 an item being purged and another repository's item are left alone", async () => {
+      const store = await openStore();
+      await reconcileRepository({ ...base(store), source: listing(issue(1, ["conveyor", "conveyor:review"])) });
+      const purging = "github:owner/repo#1";
+      awaiting(store, purging);
+      store.beginPurge(purging);
+      store.upsertRepository({ id: "other", configName: "other", source: "github", address: "owner/other", folder: "/srv/other", configHash: "hash-1" });
+      store.upsertIssue({ id: "other-1", repositoryId: "other", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "t", body: "", sourceState: "open", labels: ["conveyor", "conveyor:review"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+      store.setIssueProjection("other-1", { stage: "review", state: "active", warning: null });
+      awaiting(store, "other-1");
+      await sweep(store);
+      expect(store.getStageState(purging)?.status).toBe("awaiting-source");
+      expect(store.getStageState("other-1")?.status).toBe("awaiting-source");
+      store.close();
+    });
+  });
 });

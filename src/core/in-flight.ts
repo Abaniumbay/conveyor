@@ -34,7 +34,7 @@ export function inFlightHolders(input: {
     input.store.listPendingStageTransitions().map((transition) => [transition.issueId, transition.toStage]),
   );
   const terminalStates = new Set(["done", "unlisted", "paused", "rejected"]);
-  return input.store.listIssues(input.repositoryId).filter((issue) => {
+  return input.store.listInFlightCandidates(input.repositoryId).filter((issue) => {
     if (issue.sourceState === "closed" || input.store.getActiveEnrollment(issue.id) === null) return false;
     if (input.store.listChildren(issue.id).length > 0) return false;
     const stageState = input.store.getStageState(issue.id);

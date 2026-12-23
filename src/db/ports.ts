@@ -10,7 +10,8 @@ export type ItemStore = Pick<ConveyorStore,
   | "setRepositoryTrustStatus" | "repositoryTrustStatus"
   | "repositoryPause" | "pauseRepository" | "resumeRepository" | "listPendingPauseRelabels" | "completePauseRelabel"
   | "upsertIssue" | "setIssueMetadata" | "setIssueProjection" | "getIssue" | "getIssueByNumber" | "insertPlaceholderIssue"
-  | "listIssues" | "listCurrentIssues" | "listRecoveryCandidates" | "listRecentActivity" | "countFinishedIssues"
+  | "listIssues" | "listSchedulableIssues" | "listIssuesAtStageStatus" | "listInFlightCandidates" | "listLiveIssues" | "getParentIssue" | "newestSourceUpdatedAt"
+  | "listCurrentIssues" | "listRecoveryCandidates" | "listRecentActivity" | "countFinishedIssues"
   | "listFinishedIssues" | "listBoardIssues" | "countDoneIssuesByRepository" | "projectedStateOf" | "listIssuesWithSkippedReviews"
   | "replaceRelationships" | "listDependencies" | "listDependents" | "listChildren"
   | "activateEnrollment" | "getActiveEnrollment" | "getEnrollment" | "endActiveEnrollment"
@@ -28,7 +29,7 @@ export type JournalStore = Pick<ConveyorStore,
   | "beginStageTransition" | "beginStageTransitionWithMutation" | "completeStageTransition" | "failStageTransition"
   | "listStageTransitions" | "listPendingStageTransitions"
   | "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation"
-  | "getSourceMutation" | "getSourceMutationByKey" | "getLatestSourceMutationByKeyPrefix"
+  | "getSourceMutation" | "getSourceMutationByKey" | "getLatestSourceMutationByKeyPrefix" | "listUnfinishedSourceMutationsByKeyPrefix"
 >;
 
 /** What gates read: findings, criterion approvals and test evidence, review threads, todos, release lookups, indicators, manual gates and advisory CI. */
@@ -53,7 +54,7 @@ export type RunLogStore = Pick<ConveyorStore,
 /** Agent questions, their answers and the item conversation. */
 export type ConversationStore = Pick<ConveyorStore,
   | "openQuestion" | "answerQuestion" | "recordQuestionAnswer" | "recordQuestionAnswerWithConversation" | "completeQuestionAnswer"
-  | "getQuestion" | "getQuestionForRun" | "listOpenQuestions" | "listAnsweredQuestionsForStage" | "hasQuestionForIssue"
+  | "getQuestion" | "getQuestionForRun" | "listOpenQuestions" | "getOpenQuestionForIssue" | "listAnsweredQuestionsForStage" | "hasQuestionForIssue"
   | "appendConversationMessage" | "latestConversationMessageIds" | "listConversationMessages"
 >;
 

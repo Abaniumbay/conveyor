@@ -1,7 +1,7 @@
 import type { LabelConfiguration } from "./issue-state";
 import { evaluateIssueState } from "./issue-state";
 import type { ConversationStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
-import type { RepositoryRecord } from "../db/store";
+import type { RepositoryRecord, StoredIssue } from "../db/store";
 import { log } from "../log/logger";
 import { isIssueGone } from "../source/types";
 import type { ActorTrust } from "../source/trust";
@@ -38,6 +38,11 @@ export interface ReconcileRepositoryInput {
    * the owner can stop the item's run and begin its purge. Without it the purge is only recorded.
    */
   onLeft?: (issueId: string) => void;
+  /**
+   * Called with the stored row of each listed issue just before it is written (undefined for an issue
+   * never stored), so the owner learns what changed without the pass reading every stored item.
+   */
+  onApply?: (prior: StoredIssue | undefined, sourceIssue: SourceIssue) => void;
 }
 
 /** Who changed each trust-relevant part of an issue in one delivery; "unchanged" when it did not change it. */
@@ -171,6 +176,29 @@ async function acceptedSnapshot(input: ReconcileRepositoryInput, sourceIssue: So
 }
 
 /**
+ * An advance can commit `awaiting-source` after the source's label change was already reconciled
+ * (the reconcile saw the previous stage still running), and the source then never changes again.
+ * A pass that lists only changed issues does not revisit such an item, so settle it from the
+ * projection of the labels already read: when they show its target stage, it is ready.
+ */
+function releaseAwaitingSource(input: ReconcileRepositoryInput, seen: ReadonlySet<string>): void {
+  const openQuestionIssues = new Set(input.store.listOpenQuestions().map((question) => question.issueId));
+  for (const stored of input.store.listIssuesAtStageStatus({ repositoryId: input.repository.id, status: "awaiting-source", projectedState: "active" })) {
+    if (seen.has(stored.id) || !stored.projectedStage) continue;
+    if (input.store.isPurging(stored.id) || openQuestionIssues.has(stored.id)) continue;
+    const stageState = input.store.getStageState(stored.id);
+    if (stageState?.status !== "awaiting-source" || stageState.stageId !== stored.projectedStage) continue;
+    input.store.setStageState({
+      issueId: stored.id,
+      stageId: stored.projectedStage,
+      status: "ready",
+      feedbackCycle: 0,
+      configHash: input.configHash,
+    });
+  }
+}
+
+/**
  * Refresh the local read model from one complete source snapshot, or from the issues changed
  * `since` a time (which cannot tell a deleted issue from an unchanged one).
  *
@@ -211,12 +239,16 @@ export async function reconcileRepository(
     const listedNumbers = new Set(sourceIssues.map((issue) => issue.number));
     sourceIssues.push(...refreshed.filter((issue) => !listedNumbers.has(issue.number)));
   }
-  const storedIssues = input.store.listIssues(input.repository.id);
+  const fullListing = input.issues === undefined && input.since === undefined;
+  // Only a full listing weighs every stored item (it confirms the ones the listing omits). A pass over named
+  // or recently changed issues reads just the stored rows of the issues it was given.
+  const storedIssues = fullListing ? input.store.listIssues(input.repository.id) : [];
   const existing = new Map(storedIssues.map((issue) => [issue.id, issue]));
   const existingByNumber = new Map(
     storedIssues.map((issue) => [issue.sourceNumber, issue]),
   );
-  const fullListing = input.issues === undefined && input.since === undefined;
+  const storedByNumber = (number: number): StoredIssue | undefined =>
+    existingByNumber.get(number) ?? (fullListing ? undefined : input.store.getIssueByNumber(input.repository.id, number) ?? undefined);
   const seen = new Set<string>();
   let enrolled = 0;
   let purged = 0;
@@ -228,7 +260,7 @@ export async function reconcileRepository(
     purged += 1;
   };
   for (const number of goneNumbers) {
-    const stored = existingByNumber.get(number);
+    const stored = storedByNumber(number);
     if (stored && stored.projectedState !== "unlisted") purgeGone(stored.id);
   }
 
@@ -238,7 +270,9 @@ export async function reconcileRepository(
     // enrollments, runs, workspaces, relationships, and conversation remain
     // attached to the same issue.
     const prior =
-      existing.get(sourceIssue.id) ?? existingByNumber.get(sourceIssue.number);
+      existing.get(sourceIssue.id) ?? (fullListing
+        ? existingByNumber.get(sourceIssue.number)
+        : input.store.getIssue(sourceIssue.id) ?? storedByNumber(sourceIssue.number) ?? undefined);
     const issueId = prior?.id ?? sourceIssue.id;
     seen.add(issueId);
     if (fullListing && prior && sourceIssue.updatedAt < prior.sourceUpdatedAt) continue;
@@ -271,6 +305,7 @@ export async function reconcileRepository(
     // a stale read must never put a purged item back.
     if (input.store.isPurging(issueId) || (prior && !current)) continue;
 
+    input.onApply?.(current, sourceIssue);
     input.store.upsertIssue({
       id: issueId,
       repositoryId: input.repository.id,
@@ -300,7 +335,7 @@ export async function reconcileRepository(
     });
     // A question is durable local state. Source updates which race with relationship
     // roll-up must not turn its parked owner back into an active item.
-    const openQuestion = input.store.listOpenQuestions().find((question) => question.issueId === issueId);
+    const openQuestion = input.store.getOpenQuestionForIssue(issueId) ?? undefined;
     const questionRun = openQuestion?.runId ? input.store.getRun(openQuestion.runId) : null;
     const visible = projected.visible;
     const eligible = visible && snapshot.enrollmentTrusted;
@@ -388,24 +423,7 @@ export async function reconcileRepository(
     }
   }
 
-  // An advance can commit `awaiting-source` after the source's label change was already reconciled
-  // (the reconcile saw the previous stage still running), and the source then never changes again.
-  // A pass that lists only changed issues does not revisit such an item, so settle it from the
-  // projection of the labels already read: when they show its target stage, it is ready.
-  const openQuestionIssues = new Set(input.store.listOpenQuestions().map((question) => question.issueId));
-  for (const stored of input.store.listIssues(input.repository.id)) {
-    if (seen.has(stored.id) || stored.projectedState !== "active" || !stored.projectedStage) continue;
-    if (input.store.isPurging(stored.id) || openQuestionIssues.has(stored.id)) continue;
-    const stageState = input.store.getStageState(stored.id);
-    if (stageState?.status !== "awaiting-source" || stageState.stageId !== stored.projectedStage) continue;
-    input.store.setStageState({
-      issueId: stored.id,
-      stageId: stored.projectedStage,
-      status: "ready",
-      feedbackCycle: 0,
-      configHash: input.configHash,
-    });
-  }
+  releaseAwaitingSource(input, seen);
 
   // A full listing that omits a stored issue proves nothing: confirm it by number. Only 404/410 purges;
   // any other failure leaves the item as it is, and nothing is ever marked missing.

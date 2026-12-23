@@ -1423,6 +1423,18 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS item_todos_updated_idx ON item_todos(updated_at);
       CREATE INDEX IF NOT EXISTS item_indicators_changed_idx ON item_indicators(changed_at);
       CREATE INDEX IF NOT EXISTS usage_cost_entries_totals_idx ON usage_cost_entries(run_id, amount, duration_ms, input_tokens, output_tokens, cached_tokens, source);
+      `,
+  },
+  {
+    version: 67,
+    sql: `
+      -- Scheduling and routine reconciliation find live work by index instead of reading every item (#966).
+      CREATE INDEX stage_states_status_idx ON stage_states(status);
+      CREATE INDEX stage_transitions_pending_idx ON stage_transitions(created_at, id) WHERE status = 'pending';
+      CREATE INDEX enrollments_active_idx ON enrollments(issue_id) WHERE status = 'active';
+      CREATE INDEX issues_source_updated_idx ON issues(repository_id, source_updated_at);
+      CREATE INDEX issue_relationships_child_idx ON issue_relationships(child_id);
+      CREATE INDEX issues_live_idx ON issues(repository_id) WHERE NOT (source_state = 'closed' AND projected_state = 'done');
     `,
   },
 ];

@@ -24,7 +24,7 @@ export interface ScheduledRetryCheck {
 export interface RetryDeps {
   config: Pick<ConveyorConfig, "labels" | "repositories" | "pipelines" | "hash"> & { labelPrefix: string };
   store: Pick<ItemStore,
-    | "getIssue" | "listIssues" | "repositoryPause" | "hasMergedPullRequest" | "listChildren" | "setQueueRank" | "nextQueueRank"
+    | "getIssue" | "listIssues" | "listLiveIssues" | "repositoryPause" | "hasMergedPullRequest" | "listChildren" | "setQueueRank" | "nextQueueRank"
   >
     & Pick<JournalStore,
       | "executions" | "getStageState" | "setStageState" | "listStageTransitions"
@@ -129,7 +129,7 @@ export class ItemRetries {
   restoreFeedback(repositoryId: string): void {
     const { store } = this.#deps;
     const journal = store.executions();
-    for (const issue of store.listIssues(repositoryId)) {
+    for (const issue of store.listLiveIssues(repositoryId)) {
       if (issue.projectedState !== "active" || issue.projectedStage === null) {
         continue;
       }
