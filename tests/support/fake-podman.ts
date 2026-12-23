@@ -67,6 +67,39 @@ if ((command === "image" || command === "volume") && kept) {
 }
 `;
 
+/** The part of the stand-in that runs a command in a container. */
+const EXEC_PROGRAM = `if (command === "exec") {
+  // \`exec <container> <command>\` runs in a service container, with the environment it was given; \`exec --workdir <folder> <container> <command>\` in a run's.
+  const plain = rest[0] !== "--workdir";
+  const container = plain ? rest[0] : rest[2];
+  const argv = plain ? rest.slice(1) : rest.slice(3);
+  if (!existsSync(containers + container)) { console.error("Error: no such container " + container); process.exit(125); }
+  const { mounts, environment } = JSON.parse(readFileSync(containers + container, "utf8"));
+  const result = Bun.spawnSync(argv, { ...(plain ? {} : { cwd: placed(mounts)(rest[1]) }), ...(environment ? { env: { ...process.env, ...environment } } : {}) });
+  console.error(result.stderr.toString());
+  process.exit(result.exitCode);
+}`;
+
+/** The part of the stand-in that starts a service container. */
+const SERVICE_PROGRAM = `if (name.startsWith("conveyor-service-")) {
+  // A service: the image's own program, which here listens where the test taught the stand-in that the image does.
+  const image = rest[at];
+  const environment = Object.fromEntries(readFileSync(flags["--env-file"][0], "utf8").split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+  appendFileSync(directory + "/services.log", JSON.stringify({ name, image, environment }) + "\\n");
+  const behaviour = existsSync(directory + "/serves.json") ? read(directory + "/serves.json")[image] : undefined;
+  let pid = null;
+  if (behaviour) {
+    const code = 'const { ports, reply } = JSON.parse(process.env.SERVE); for (const port of ports) Bun.listen({ hostname: "127.0.0.1", port, socket: { open(socket) { socket.write(reply); socket.end(); }, data() {} } }); console.log("listening"); setInterval(() => {}, 1 << 30);';
+    const listener = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, SERVE: JSON.stringify(behaviour) }, detached: true, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    pid = listener.pid;
+    for await (const _ of listener.stdout) break;
+    listener.unref();
+  }
+  writeFileSync(containers + name, JSON.stringify({ pid, owner, network, pod, mounts: [], environment }));
+  console.log(name);
+  process.exit(0);
+}`;
+
 /**
  * A stand-in for podman that runs the command on this machine, with the mounts' paths put in place. As with the real
  * one, a container outlives a client that is killed and goes only with `rm`.
@@ -104,17 +137,7 @@ if (command === "rm") {
   process.exit(0);
 }
 const placed = (mounts) => (value) => { const mount = mounts.find(([, target]) => value === target || value.startsWith(target + "/")); return mount ? mount[0] + value.slice(mount[1].length) : value; };
-if (command === "exec") {
-  // \`exec <container> <command>\` runs in a service container, with the environment it was given; \`exec --workdir <folder> <container> <command>\` in a run's.
-  const plain = rest[0] !== "--workdir";
-  const container = plain ? rest[0] : rest[2];
-  const argv = plain ? rest.slice(1) : rest.slice(3);
-  if (!existsSync(containers + container)) { console.error("Error: no such container " + container); process.exit(125); }
-  const { mounts, environment } = JSON.parse(readFileSync(containers + container, "utf8"));
-  const result = Bun.spawnSync(argv, { ...(plain ? {} : { cwd: placed(mounts)(rest[1]) }), ...(environment ? { env: { ...process.env, ...environment } } : {}) });
-  console.error(result.stderr.toString());
-  process.exit(result.exitCode);
-}
+${EXEC_PROGRAM}
 if (command !== "run") process.exit(2);
 const flags = {}; let at = 0;
 for (; rest[at].startsWith("-"); at += 1) {
@@ -140,24 +163,7 @@ if (name.startsWith("conveyor-net-")) {
   rmSync(containers + name, { force: true });
   process.exit(0);
 }
-if (name.startsWith("conveyor-service-")) {
-  // A service: the image's own program, which here listens where the test taught the stand-in that the image does.
-  const image = rest[at];
-  const environment = Object.fromEntries(readFileSync(flags["--env-file"][0], "utf8").split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
-  appendFileSync(directory + "/services.log", JSON.stringify({ name, image, environment }) + "\\n");
-  const behaviour = existsSync(directory + "/serves.json") ? read(directory + "/serves.json")[image] : undefined;
-  let pid = null;
-  if (behaviour) {
-    const code = 'const { ports, reply } = JSON.parse(process.env.SERVE); for (const port of ports) Bun.listen({ hostname: "127.0.0.1", port, socket: { open(socket) { socket.write(reply); socket.end(); }, data() {} } }); console.log("listening"); setInterval(() => {}, 1 << 30);';
-    const listener = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, SERVE: JSON.stringify(behaviour) }, detached: true, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-    pid = listener.pid;
-    for await (const _ of listener.stdout) break;
-    listener.unref();
-  }
-  writeFileSync(containers + name, JSON.stringify({ pid, owner, network, pod, mounts: [], environment }));
-  console.log(name);
-  process.exit(0);
-}
+${SERVICE_PROGRAM}
 const mounts = flags["--volume"].map((value) => value.split(":")).sort((a, b) => b[1].length - a[1].length);
 const here = placed(mounts);
 const env = Object.fromEntries(readFileSync(flags["--env-file"][0], "utf8").split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), here(line.slice(line.indexOf("=") + 1))]));
