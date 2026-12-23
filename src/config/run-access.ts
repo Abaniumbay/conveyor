@@ -32,7 +32,7 @@ export interface RunAccessLevels {
       /** Deprecated: `agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`. */
       agentToolchainPaths?: { paths?: readonly string[] | undefined } | undefined;
       /** Deprecated: `agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. */
-      agentEgress?: { httpsHosts?: readonly string[] | undefined; localServices?: readonly { name: string }[] | undefined } | undefined;
+      agentEgress?: { httpsHosts?: readonly string[] | undefined } | undefined;
     }
   > | undefined;
   pipelines?: Record<string, { stages?: ConveyorConfigData["pipelines"][string]["stages"] | undefined }> | undefined;
@@ -149,7 +149,7 @@ export function resolveResources(config: RunAccessLevels, at: { repositoryId?: s
 
 /** Everything that keeps a script step from running on a worker; empty when it can. */
 export function remoteObstacles(config: RunAccessLevels, at: { repositoryId: string; stageId?: string | undefined }, step: PlacedStep | undefined): string[] {
-  return [...(step?.sandbox === false ? ["sandbox: false runs it directly on this host"] : []), ...obstacles(config, at, resolveStepAccess(config, at, step?.settings), step?.sandbox === false || resolveStepImage(config, at, step) !== undefined)];
+  return [...(step?.sandbox === false ? ["sandbox: false runs it directly on this host"] : []), ...obstacles(config, resolveStepAccess(config, at, step?.settings), step?.sandbox === false || resolveStepImage(config, at, step) !== undefined)];
 }
 
 /** Everything that keeps an agent's runs in a stage from a worker, given its harness and the MCP servers it resolves; empty when nothing does. */
@@ -164,7 +164,7 @@ export function remoteAgentObstacles(
   return [
     ...(harness.remote ? runnerObstacles(config, at, harness) : [`${harness.name} runs only on this host`]),
     // Its writable folders are caches: a run on a worker gets empty ones.
-    ...obstacles(config, at, { ...access, writableRoots: [] }, resolveStepImage(config, at, undefined) !== undefined),
+    ...obstacles(config, { ...access, writableRoots: [] }, resolveStepImage(config, at, undefined) !== undefined),
     ...servers.map(([name, { toolchainPaths }]) => `the toolchainPaths of the MCP server ${name} name paths of this host (${toolchainPaths!.join(", ")})`),
   ];
 }
@@ -178,13 +178,11 @@ function runnerObstacles(config: RunAccessLevels, at: { repositoryId: string; st
   return harness.remoteObstaclesFor({ runner, model: agent?.model, variables });
 }
 
-function obstacles(config: RunAccessLevels, at: { repositoryId: string }, access: RunAccess, hasImage: boolean): string[] {
-  const services = config.repositories?.[at.repositoryId]?.agentEgress?.localServices ?? [];
+function obstacles(config: RunAccessLevels, access: RunAccess, hasImage: boolean): string[] {
   const hostPaths = (["writableRoots", "toolchainPaths"] as const).filter((key) => access[key].length > 0).map((key) => `settings.${key} names paths of this host (${access[key].join(", ")})`);
   return [
     ...(config.workers ? [] : ["no worker can connect: set workers in the root configuration"]),
     ...(hasImage ? [] : ["it has no settings.image, and a worker runs everything in containers"]),
     ...hostPaths,
-    ...(services.length > 0 ? [`agentEgress.localServices are reachable only from this host (${services.map(({ name }) => name).join(", ")})`] : []),
   ];
 }

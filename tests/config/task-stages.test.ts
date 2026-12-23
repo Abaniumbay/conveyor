@@ -396,106 +396,59 @@ describe("repository agentEgress", () => {
     expect(config.repositories.sample!.agentEgress).toBeUndefined();
   });
 
-  test("an empty block enforces loopback MCP only", async () => {
-    const { config } = await load(NATIVE_PIPELINE + repository("    agentEgress: {}\n"));
-    expect(config.repositories.sample!.agentEgress).toEqual({ allowLoopbackMcp: true, httpsHosts: [], localServices: [] });
+  test.each([
+    ["an empty block", "{}", { allowLoopbackMcp: true, httpsHosts: [] }],
+    ["exact hosts", "{ allowLoopbackMcp: false, httpsHosts: [registry.npmjs.org, github.com] }", { allowLoopbackMcp: false, httpsHosts: ["registry.npmjs.org", "github.com"] }],
+    ["only httpsHosts", "{ httpsHosts: [github.com] }", { allowLoopbackMcp: true, httpsHosts: ["github.com"] }],
+    ["only allowLoopbackMcp", "{ allowLoopbackMcp: false }", { allowLoopbackMcp: false, httpsHosts: [] }],
+  ])("AC-2.1: %s loads with no removed key in the loaded value", async (_name, block, expected) => {
+    const { config } = await load(NATIVE_PIPELINE + repository(`    agentEgress: ${block}\n`));
+    const egress = config.repositories.sample!.agentEgress!;
+    expect(egress).toEqual(expected);
+    expect("localServices" in egress).toBe(false);
   });
 
-  test("accepts exact hosts", async () => {
-    const { config } = await load(
-      NATIVE_PIPELINE + repository("    agentEgress: { allowLoopbackMcp: false, httpsHosts: [registry.npmjs.org, github.com] }\n"),
-    );
-    expect(config.repositories.sample!.agentEgress).toEqual({
-      allowLoopbackMcp: false,
-      httpsHosts: ["registry.npmjs.org", "github.com"],
-      localServices: [],
-    });
+  test("AC-2.2: an unknown key other than the removed one is still rejected", async () => {
+    const error = await load(NATIVE_PIPELINE + repository("    agentEgress: { httpsHosts: [], bogus: 1 }\n")).then(() => undefined, (failure: unknown) => failure as Error);
+    expect(error).toBeInstanceOf(Error);
+    expect(error!.message).toContain("bogus");
+    expect(error!.message).not.toContain("services");
   });
 
-  test("accepts named Unix local services at fixed loopback endpoints", async () => {
-    const { config } = await load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - name: postgres
-          socket: /run/postgresql/.s.PGSQL.5432
-          endpoint: 127.0.0.1:5432
-          environment:
-            DATABASE_URL: postgres://conveyor@127.0.0.1:5432/test
-`));
-    expect(config.repositories.sample!.agentEgress!.localServices).toEqual([{
-      name: "postgres",
-      socket: "/run/postgresql/.s.PGSQL.5432",
-      endpoint: "127.0.0.1:5432",
-      environment: { DATABASE_URL: "postgres://conveyor@127.0.0.1:5432/test" },
-    }]);
+  const REMOVED_PATH = /repositories\.sample\.agentEgress\.localServices/;
+  const POINTS_TO_SERVICES = /repository `services`/;
+  const rejected = async (egress: string): Promise<string> => {
+    const error = await load(NATIVE_PIPELINE + repository(`    agentEgress:\n${egress}`)).then(() => undefined, (failure: unknown) => failure as Error);
+    expect(error).toBeInstanceOf(ConfigError);
+    return error!.message;
+  };
+
+  test("AC-1.1: a non-empty localServices is rejected, naming its path and pointing to repository services", async () => {
+    const message = await rejected('      localServices:\n        - { name: db, tcp: "127.0.0.1:5432", endpoint: 127.0.0.1:5432 }\n');
+    expect(message).toMatch(REMOVED_PATH);
+    expect(message).toMatch(POINTS_TO_SERVICES);
+    expect(message).not.toContain("Unrecognized key");
+    expect(message).not.toContain("duplicate of");
+    expect(message).not.toContain("numeric loopback address");
   });
 
-  test("accepts a named local TCP service at a numeric loopback address", async () => {
-    const { config } = await load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - { name: redis, tcp: "127.0.0.1:6379", endpoint: 127.0.0.1:6379 }
-`));
-    expect(config.repositories.sample!.agentEgress!.localServices).toEqual([
-      { name: "redis", tcp: "127.0.0.1:6379", endpoint: "127.0.0.1:6379", environment: {} },
-    ]);
+  test.each([
+    ["an empty list", "      localServices: []\n"],
+    ["an empty list beside httpsHosts", "      httpsHosts: [github.com]\n      localServices: []\n"],
+  ])("AC-1.2: %s is rejected too", async (_name, egress) => {
+    const message = await rejected(egress);
+    expect(message).toMatch(REMOVED_PATH);
+    expect(message).toMatch(POINTS_TO_SERVICES);
   });
 
-  test.each(["10.0.0.5:6379", "192.168.1.2:6379", "localhost:6379", "example.com:6379"])("rejects a non-loopback local TCP host %p", async (tcp) => {
-    await expect(load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - { name: redis, tcp: "${tcp}", endpoint: 127.0.0.1:6379 }
-`))).rejects.toThrow("numeric loopback address");
-  });
-
-  test.each(["0.0.0.0:6379", "[::]:6379"])("rejects a wildcard local TCP bind address %p", async (tcp) => {
-    await expect(load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - { name: redis, tcp: "${tcp}", endpoint: 127.0.0.1:6379 }
-`))).rejects.toThrow("wildcard and non-loopback addresses are not allowed");
-  });
-
-  test("rejects a duplicate name across Unix-socket and TCP entries", async () => {
-    await expect(load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - { name: db, socket: /run/db.sock, endpoint: 127.0.0.1:5432 }
-        - { name: db, tcp: "127.0.0.1:6379", endpoint: 127.0.0.1:6379 }
-`))).rejects.toThrow('duplicate of localServices[0]');
-  });
-
-  test("rejects a service that declares both or neither of socket and tcp", async () => {
-    await expect(load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - { name: db, socket: /run/db.sock, tcp: "127.0.0.1:6379", endpoint: 127.0.0.1:6379 }
-`))).rejects.toThrow("exactly one of socket or tcp");
-    await expect(load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - { name: db, endpoint: 127.0.0.1:6379 }
-`))).rejects.toThrow("exactly one of socket or tcp");
-  });
-
-  test("rejects unknown local-service keys", async () => {
-    await expect(load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - name: postgres
-          socket: /run/postgresql/.s.PGSQL.5432
-          endpoint: 127.0.0.1:5432
-          unexpected: true
-`))).rejects.toThrow();
-  });
-
-  test("rejects duplicate local-service names", async () => {
-    await expect(load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - { name: postgres, socket: /run/postgresql/.s.PGSQL.5432, endpoint: 127.0.0.1:5432 }
-        - { name: postgres, socket: /run/postgresql/.s.PGSQL.5433, endpoint: 127.0.0.1:5433 }
-`))).rejects.toThrow('duplicate of localServices[0]');
-  });
-
-  test("rejects duplicate local-service endpoints", async () => {
-    await expect(load(NATIVE_PIPELINE + repository(`    agentEgress:
-      localServices:
-        - { name: postgres, socket: /run/postgresql/.s.PGSQL.5432, endpoint: 127.0.0.1:5432 }
-        - { name: replica, socket: /run/postgresql/.s.PGSQL.5433, endpoint: 127.0.0.1:5432 }
-`))).rejects.toThrow('localServices[1].endpoint "127.0.0.1:5432": duplicate of localServices[0]');
+  test.each([
+    ["null", "      localServices: null\n"],
+    ["a mapping", "      localServices: {}\n"],
+    ["a scalar", "      localServices: yes-please\n"],
+  ])("AC-1.3: %s is rejected with the same message", async (_name, egress) => {
+    const message = await rejected(egress);
+    expect(message).toMatch(REMOVED_PATH);
+    expect(message).toMatch(POINTS_TO_SERVICES);
   });
 
   test("names the offending entry and rule", async () => {

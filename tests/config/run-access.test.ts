@@ -235,7 +235,7 @@ describe("settings.writableRoots, toolchainPaths and httpsHosts", () => {
       const warnings = old.warnings.filter((warning) => warning.includes("agentEgress.httpsHosts"));
       expect(warnings).toHaveLength(1);
       for (const word of ["deprecated", "sample", "settings.httpsHosts"]) expect(warnings[0]).toContain(word);
-      const rest = await load({ repositories: { sample: { extra: { agentEgress: { allowLoopbackMcp: false, localServices: [] } } } } });
+      const rest = await load({ repositories: { sample: { extra: { agentEgress: { allowLoopbackMcp: false } } } } });
       expect(rest.warnings.filter((warning) => warning.includes("agentEgress"))).toEqual([]);
       expect(rest.repositories.sample!.agentEgress?.allowLoopbackMcp).toBe(false);
       expect(await rejection({ repositories: { sample: { extra: { agentEgress: { httpsHosts: ["https://x"] } } } } })).toContain("httpsHosts");

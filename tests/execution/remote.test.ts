@@ -588,7 +588,6 @@ describe("refusing", () => {
       [{}, { toolchainPaths: ["/opt/tool"] }, {}, "settings.toolchainPaths names paths of this host (/opt/tool)"],
       [{}, {}, { sandbox: false }, "sandbox: false runs it directly on this host"],
       [{ noWorkspace: true }, {}, {}, "the item has no worktree"],
-      [{ agentEgress: { httpsHosts: [], localServices: [{ name: "database", endpoint: "127.0.0.1:5432", tcp: "127.0.0.1:5432", environment: {} }] } }, {}, {}, "agentEgress.localServices are reachable only from this host (database)"],
     ] as const) {
       const w = await world(options as RemoteWorldOptions);
       const error = await failure(w.run(OK, { settings, step }));

@@ -10,6 +10,16 @@ describe("docs/public-surface.txt", () => {
     if (actual !== renderPublicSurface()) throw new Error("docs/public-surface.txt is out of date: run `bun run docs:surface`");
   });
 
+  test("AC-6.2: lists no localServices config name and keeps the other agentEgress names", async () => {
+    const actual = await readFile(path.join(import.meta.dir, "../../docs/public-surface.txt"), "utf8");
+    expect(actual).not.toContain("localServices");
+    expect(renderPublicSurface()).not.toContain("localServices");
+    for (const line of ["config repositories.<name>.agentEgress.allowLoopbackMcp", "config repositories.<name>.agentEgress.httpsHosts"]) {
+      expect(actual).toContain(line);
+      expect(renderPublicSurface()).toContain(line);
+    }
+  });
+
   test("AC-19.2: lists writableFolders at every level where gitExclude is listed", async () => {
     const lines = (await readFile(path.join(import.meta.dir, "../../docs/public-surface.txt"), "utf8")).split("\n");
     const levels = (field: string) => lines.filter((line) => line.endsWith(`.${field}`)).map((line) => line.slice(0, -field.length));

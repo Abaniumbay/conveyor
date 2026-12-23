@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import {
   claudeCodeChecks, judgeLiveOutput, judgePiLiveOutput, liveCommand, liveArguments, liveFilesystemOptions, NOT_SIGNED_IN, liveHosts, liveModeNote, livePrompt, loadCheckConfig,
   PI_PROBE_PREFIX, piChecks, piCredentialCommand, piLiveArguments, piLiveCommands, piLivePrompt, runLiveClaudeCheck, runLivePiCheck, runPiCheck, unlistedHost,
-  dockerSocketChecks, localServiceChecks, restoreSteps, runSandboxedCheck,
+  dockerSocketChecks, restoreSteps, runSandboxedCheck,
 } from "../../scripts/check-agent-egress";
 import { piProcessVariables } from "../../src/plugins/pi/pi";
 import { installFakePi } from "../support/fake-pi";
@@ -31,12 +31,6 @@ describe("restoreSteps", () => {
 
   test("detects nothing for an unknown project", () => {
     expect(restoreSteps(["README.md"], "/scratch")).toEqual([]);
-  });
-});
-
-describe("local service and Docker checks", () => {
-  test("no local services adds no service checks", () => {
-    expect(localServiceChecks([])).toEqual([]);
   });
 });
 
@@ -273,59 +267,16 @@ describeSandbox("egress checks run in the real sandbox", () => {
     if (directory) await rm(directory, { recursive: true, force: true });
   });
 
-  /** Listens on a Unix socket; `reply` makes it answer any request with a minimal HTTP response. */
-  async function listen(name: string, reply = false): Promise<string> {
-    const socketPath = path.join(directory, name);
-    const server = net.createServer((client) => {
-      client.on("error", () => {});
-      if (reply) client.on("data", () => client.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"));
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
-    return socketPath;
-  }
-
-  const run = (check: ReturnType<typeof localServiceChecks>[number], localServices: { endpoint: string; socket: string }[]) =>
-    runSandboxedCheck({ check, cwd: directory, base: { PATH: process.env.PATH ?? "" }, proxySocket: proxy.socketPath, localServices });
-
-  test("probes each configured service at its sandbox endpoint", async () => {
-    const postgres = { name: "postgres", endpoint: "127.0.0.1:54331", socket: await listen("pg.sock") };
-    const redis = { name: "redis", endpoint: "127.0.0.1:54332", socket: await listen("redis.sock") };
-    const checks = localServiceChecks([postgres, redis]);
-    expect(checks.map((check) => check.name)).toEqual([
-      "local service postgres is reachable at 127.0.0.1:54331",
-      "local service redis is reachable at 127.0.0.1:54332",
-    ]);
-    for (const check of checks) {
-      const result = await run(check, [postgres, redis]);
-      expect(result.passed).toBe(true);
-    }
-  });
-
-  test("an unreachable service fails its check", async () => {
-    const missing = { name: "postgres", endpoint: "127.0.0.1:54333", socket: path.join(directory, "absent.sock") };
-    const [check] = localServiceChecks([missing]);
-    const result = await run(check!, [missing]);
-    expect(result.passed).toBe(false);
-  });
+  const run = (check: Parameters<typeof runSandboxedCheck>[0]["check"]) =>
+    runSandboxedCheck({ check, cwd: directory, base: { PATH: process.env.PATH ?? "" }, proxySocket: proxy.socketPath });
 
   test("a Docker socket that refuses connections passes the check", async () => {
     const absent = path.join(directory, "no-docker.sock");
     for (const check of dockerSocketChecks([absent])) {
-      expect((await run(check, [])).passed).toBe(true);
+      expect((await run(check)).passed).toBe(true);
     }
   });
 
-  test("a Docker socket that accepts the connection fails the check", async () => {
-    // Forwarding the stand-in as a service keeps it unmasked, so it is reachable like an exposed Docker socket.
-    const docker = await listen("docker.sock", true);
-    const exposed = { name: "docker", endpoint: "127.0.0.1:54334", socket: docker };
-    for (const check of dockerSocketChecks([docker])) {
-      const result = await run(check, [exposed]);
-      expect(result.exitCode).toBe(0);
-      expect(result.passed).toBe(false);
-    }
-  });
 });
 
 describe("liveModeNote", () => {

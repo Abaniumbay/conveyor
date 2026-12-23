@@ -58,13 +58,13 @@ describe("settings.placement", () => {
     expect(await rejection({ root: { placement: { where: "local", labels: ["fast"] } } })).toContain("placement labels were removed");
   });
 
-  test("a repository's local services keep its steps here", async () => {
+  test("AC-5.3: a repository with agentEgress and an image reports no obstacle", async () => {
     const config = await load({
       root: { image: { reference: "example.com/app:1" } },
-      repositories: { repo: { extra: { agentEgress: { httpsHosts: [], localServices: [{ name: "database", endpoint: "127.0.0.1:5432", tcp: "127.0.0.1:5432", environment: {} }] } } } },
+      repositories: { repo: { extra: { agentEgress: { httpsHosts: [] } } } },
     });
     config.workers = { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 1, leaseMs: 6, machines: {} };
-    expect(remoteObstacles(config, AT, {})).toEqual(["agentEgress.localServices are reachable only from this host (database)"]);
+    expect(remoteObstacles(config, AT, {})).toEqual([]);
   });
 });
 

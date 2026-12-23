@@ -36,7 +36,7 @@ await Bun.write(process.env.CAPTURE, JSON.stringify({ args, status, proxy: proce
 await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({ version: 1, outcome: "success", status: "done", summary: "ok", reason: null, metrics: {}, artifacts: [] }));
 `;
 
-async function run(egress: boolean, localServiceEnvironment?: Record<string, string>) {
+async function run(egress: boolean) {
   const directory = await shortTemporaryDirectory("conveyor-cx-", {
     socketPath: "artifacts/run-1/net/control.sock",
     visibleInSandbox: true,
@@ -66,7 +66,6 @@ async function run(egress: boolean, localServiceEnvironment?: Record<string, str
           egress: {
             httpsHosts: ["registry.fake.test"],
             controlPlaneHosts: ["model.fake.test"],
-            ...(localServiceEnvironment ? { localServiceEnvironment } : {}),
             resolve: async () => ["203.0.113.1"],
             dial: () => net.connect((model.address() as net.AddressInfo).port, "127.0.0.1"),
           },
@@ -103,11 +102,4 @@ describeSandbox("runCodex with agent egress", () => {
     expect(capture.args).toContain('shell_environment_policy.exclude=["CODEX_HOME"]');
   });
 
-  test("passes declared local-service connection variables to the sandboxed command", async () => {
-    const { capture } = await run(true, {
-      DATABASE_URL: "postgres://conveyor:password@127.0.0.1:5432/test",
-    });
-
-    expect(capture.databaseUrl).toBe("postgres://conveyor:password@127.0.0.1:5432/test");
-  });
 });

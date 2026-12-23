@@ -986,13 +986,6 @@ touch "$home/marker"; echo '{"outcome":"success","summary":"ok"}'`;
 
 describe("the run network of a container", () => {
   const POLICY = { httpsHosts: ["api.example.com"] };
-  const SERVICES = {
-    httpsHosts: ["api.example.com"],
-    localServices: [
-      { name: "db", endpoint: "127.0.0.1:3128", tcp: "127.0.0.1:59990", environment: { DB_URL: "tcp://127.0.0.1:3128" } },
-      { name: "cache", endpoint: "127.0.0.1:3130", tcp: "127.0.0.1:59991", environment: {} },
-    ],
-  };
   const HOST_ROUTES = /--net(work)?[= ]host|--pid[= ]host|--privileged|--cap-add|--publish|--add-host|host-gateway|host\.docker\.internal|docker\.sock|(^| )-p /;
 
   test("AC-1.1: without agentEgress the container has no network at all and no route to the host, and no holder starts", async () => {
@@ -1040,18 +1033,15 @@ describe("the run network of a container", () => {
     expect(held).toHaveLength(2);
   });
 
-  test("AC-5.1: the script's proxy variables are the shared builder's, with and without declared services shifting the proxy port", async () => {
+  test("AC-5.1: the script's proxy variables are the shared builder's", async () => {
     for (const engine of ENGINES) {
-      for (const [egress, ports] of [[POLICY, []], [SERVICES, [3128, 3130]]] as const) {
-        const fake = await fakes();
-        await (await world({ engine, agentEgress: egress })).run();
-        const env = await fake.env();
-        const expected = dataProxyEndpoint(ports).env;
-        for (const name of PROXY_VARIABLES) expect(env[name], `${engine} ${name}`).toBe(expected[name]!);
-        expect(env.HTTPS_PROXY).toBe(`http://127.0.0.1:${ports.length ? 3132 : 3128}`);
-        expect(JSON.stringify(env)).not.toContain("conveyor:");
-        if (ports.length) expect(env.DB_URL).toBe("tcp://127.0.0.1:3128");
-      }
+      const fake = await fakes();
+      await (await world({ engine, agentEgress: POLICY })).run();
+      const env = await fake.env();
+      const expected = dataProxyEndpoint().env;
+      for (const name of PROXY_VARIABLES) expect(env[name], `${engine} ${name}`).toBe(expected[name]!);
+      expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:3128");
+      expect(JSON.stringify(env)).not.toContain("conveyor:");
     }
   });
 
@@ -1075,27 +1065,6 @@ describe("the run network of a container", () => {
       const env = await fake.env();
       for (const name of PROXY_VARIABLES) expect(env[name] ?? "").toBe("");
       expect((await fake.runs())[0]!.includes("--http-proxy=false")).toBe(engine === "podman");
-    }
-  });
-
-  test("AC-6.1: a declared service socket that is not a socket is an infrastructure error, and nothing runs", async () => {
-    for (const engine of ENGINES) {
-      const fake = await fakes();
-      const trace = path.join(fake.dir, "bwrap-ran");
-      await writeFile(path.join(fake.bin, "bwrap"), `#!/bin/sh\n: > "${trace}"\n`);
-      await chmod(path.join(fake.bin, "bwrap"), 0o755);
-      const w = await world({ engine });
-      const notSocket = path.join(w.base, "not-a-socket");
-      await writeFile(notSocket, "");
-      const failing = await world({ engine, agentEgress: { httpsHosts: [], localServices: [{ name: "db", endpoint: "127.0.0.1:5432", socket: notSocket, environment: {} }] } });
-      const error = await rejection(failing.run());
-      expect(error).toBeInstanceOf(InfrastructureError);
-      expect(error!.message).toContain(`local service socket ${notSocket} is not a Unix socket`);
-      expect(await fake.runs()).toEqual([]);
-      expect(await fake.holders()).toEqual([]);
-      expect(existsSync(path.join(failing.workspace, "ran"))).toBe(false);
-      expect(existsSync(trace)).toBe(false);
-      expect(readdirSync(failing.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
     }
   });
 
@@ -1141,7 +1110,7 @@ describe("the run network of a container", () => {
   test("AC-6.4: a script container that cannot start releases the holder and the run network, and the error is an infrastructure error", async () => {
     const fake = await fakes();
     await fake.behave(`echo "cannot start container" >&2; status=125`);
-    const w = await world({ agentEgress: SERVICES });
+    const w = await world({ agentEgress: POLICY });
     const error = await rejection(w.run());
     expect(error).toBeInstanceOf(InfrastructureError);
     expect(error!.message).toMatch(/could not start/);

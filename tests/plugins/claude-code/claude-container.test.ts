@@ -216,23 +216,18 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(collision?.message).toContain("collides");
   });
 
-  test("AC-5.3: the holder forwards the data, control, relay, MCP and declared service ports, and the roles of the proxies are kept", async () => {
-    const service = path.join(await shortTemporaryDirectory("cv-svc-", { visibleInSandbox: true }), "db.sock");
-    const listener = Bun.listen({ unix: service, socket: { data() {}, open() {}, close() {} } });
-    cleanups.push(() => listener.stop(true), () => rm(path.dirname(service), { recursive: true, force: true }));
+  test("AC-5.3: the holder forwards the data, control, relay and MCP ports, and the roles of the proxies are kept", async () => {
     const w = await world();
     // The harness's command shell prefix is copied while the run lives: it is removed with the run.
     await w.fake.behave(`p=$(grep '^CLAUDE_CODE_SHELL_PREFIX=' "$envfile"); p=\${p#*=}; cat "$p" > "${w.fake.dir}/prefix"; cat "${w.fake.dir}/result.json"`);
-    await w.run({ egress: { ...w.input().egress!, localServices: [{ port: 5432, socket: service }], localServiceEnvironment: { DB_URL: "postgres://127.0.0.1:5432/app" } } });
+    await w.run();
     const [holder] = await w.fake.holders();
     const ports = forwardsOf(holder!).map((forward) => forward.port);
-    expect(ports).toEqual([3128, 3129, 4310, 5432, 3140]);
+    expect(ports).toEqual([3128, 3129, 4310, 3140]);
     expect(new Set(ports).size).toBe(ports.length);
-    expect(forwardsOf(holder!).find((forward) => forward.port === 5432)?.socket).toBe(service);
     const env = await w.fake.env();
-    // The harness's own proxy is the control-plane one, with the token; the declared service is named for its commands.
+    // The harness's own proxy is the control-plane one, with the token.
     expect(env.HTTPS_PROXY).toMatch(/^http:\/\/conveyor:[^@]+@127\.0\.0\.1:3129$/);
-    expect(env.DB_URL).toBe("postgres://127.0.0.1:5432/app");
     const prefix = await readFile(path.join(w.fake.dir, "prefix"), "utf8");
     // Its commands get the data-plane proxy without the token, and lose the harness's own variables.
     expect(prefix).toContain("export HTTPS_PROXY='http://127.0.0.1:3128'");

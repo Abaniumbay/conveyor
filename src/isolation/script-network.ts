@@ -6,7 +6,6 @@ import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { startEgressProxy, type EgressProxy } from "./egress-proxy";
 import { MAX_SOCKET_PATH, type EgressInput } from "./run-network";
 import { agentLaunchCommand, hostSocketPaths, sandboxCommand, verifyAgentWrapper, type AgentFilesystemPlan } from "./sandbox";
-import { startTcpRelay } from "./tcp-relay";
 
 export interface ScriptLaunchOptions {
   /** Directory for the run's forwarding sockets; one live launch owns it at a time. */
@@ -89,18 +88,16 @@ function exposeSockets(plan: AgentFilesystemPlan, sockets: readonly string[]): A
   return { mounts };
 }
 
-/** The run's host-side forwarding endpoints: the data-plane proxy socket and one relay socket per declared local service. */
+/** The run's host-side forwarding endpoints: the data-plane proxy socket. */
 export interface RunForwards {
   dataSocket: string;
-  /** Each declared service's loopback port and the relay socket that reaches its source. */
-  localServices: { port: number; socket: string }[];
   /** Releases the endpoints and the directory; safe to call more than once. */
   close(): Promise<void>;
 }
 
 /**
  * Starts what a script's network namespace is routed to under `directory`: the data-plane proxy limited to the
- * policy's `httpsHosts` and a relay for each declared local service. It never starts a credential relay, a
+ * policy's `httpsHosts`. It never starts a credential relay, a
  * control-plane proxy or an MCP route, whatever the policy carries. One live set owns a directory at a time.
  */
 export async function startRunForwards(directoryPath: string, egress: EgressInput): Promise<RunForwards> {
@@ -119,35 +116,14 @@ export async function startRunForwards(directoryPath: string, egress: EgressInpu
   };
   try {
     const dataSocket = path.join(directory, "data.sock");
-    const services = egress.localServices ?? [];
-    const sockets = [dataSocket, ...services.map((service) => path.join(directory, `service-${service.port}.sock`))];
-    for (const socket of sockets) {
-      if (Buffer.byteLength(socket) > MAX_SOCKET_PATH) {
-        throw new Error(`cannot create an egress socket at ${socket}: path is longer than ${MAX_SOCKET_PATH} bytes; use a shorter settings.artifacts directory`);
-      }
-    }
-    for (const service of services) {
-      if ("socket" in service) {
-        if (!statSync(service.socket, { throwIfNoEntry: false })?.isSocket()) throw new Error(`local service socket ${service.socket} is not a Unix socket`);
-        if (egress.mcp && resolveFilesystemPath(service.socket) === resolveFilesystemPath(egress.mcp.socket)) {
-          throw new Error("a script launch cannot forward the MCP socket as a local service");
-        }
-      } else if (egress.mcp && service.tcp.port === egress.mcp.port) {
-        throw new Error(`a script launch cannot forward the loopback MCP listener (port ${egress.mcp.port}) as a local service`);
-      }
+    if (Buffer.byteLength(dataSocket) > MAX_SOCKET_PATH) {
+      throw new Error(`cannot create an egress socket at ${dataSocket}: path is longer than ${MAX_SOCKET_PATH} bytes; use a shorter settings.artifacts directory`);
     }
     await mkdir(directory, { recursive: true });
-    const localServices: { port: number; socket: string }[] = [];
-    for (const service of services) {
-      const socketPath = path.join(directory, `service-${service.port}.sock`);
-      const relay = await startTcpRelay({ socketPath, ..."socket" in service ? { upstreamSocket: service.socket } : service.tcp });
-      proxies.push(relay);
-      localServices.push({ port: service.port, socket: relay.socketPath });
-    }
     const seams = { ...(egress.resolve ? { resolve: egress.resolve } : {}), ...(egress.dial ? { dial: egress.dial } : {}) };
     proxies.push(await startEgressProxy({ socketPath: dataSocket, allowedHosts: egress.httpsHosts, ...seams }));
     let closed: Promise<void> | undefined;
-    return { dataSocket, localServices, close: () => (closed ??= closeAll()) };
+    return { dataSocket, close: () => (closed ??= closeAll()) };
   } catch (error) {
     await closeAll();
     throw error;
@@ -156,7 +132,7 @@ export async function startRunForwards(directoryPath: string, egress: EgressInpu
 
 /**
  * Launches a script in a prepared filesystem. With an egress policy the script gets its own network
- * namespace whose only routes are the data-plane proxy and the declared local services; without one
+ * namespace whose only route is the data-plane proxy; without one
  * it keeps the host network. It never gets a credential relay, a control-plane proxy or an MCP route,
  * whatever the policy carries.
  */
@@ -174,18 +150,14 @@ export async function startScriptLaunch(options: ScriptLaunchOptions): Promise<S
   }
   const forwards = await startRunForwards(options.directory, egress);
   try {
-    const { dataSocket, localServices } = forwards;
+    const { dataSocket } = forwards;
     const sandboxed = sandboxCommand({
       argv: launched,
       env: options.env,
       dataProxySocket: dataSocket,
-      ...(localServices.length > 0 ? { localServices } : {}),
-      filesystem: exposeSockets(filesystem, [dataSocket, ...localServices.map((service) => service.socket)]),
+      filesystem: exposeSockets(filesystem, [dataSocket]),
     });
-    // The service variables belong to the script, not to the Bubblewrap process that starts it.
-    const separator = sandboxed.argv.indexOf("--");
-    const serviceVariables = Object.entries(egress.localServiceEnvironment ?? {}).flatMap(([name, value]) => ["--setenv", name, value]);
-    const argv = [bubblewrap, ...sandboxed.argv.slice(1, separator), ...serviceVariables, ...sandboxed.argv.slice(separator)];
+    const argv = [bubblewrap, ...sandboxed.argv.slice(1)];
     const wrapper = { argv, env: sandboxed.env };
     verifyAgentWrapper(wrapper);
     return { ...wrapper, close: forwards.close };

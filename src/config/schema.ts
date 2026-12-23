@@ -372,6 +372,27 @@ const webSchema = z
 const removedKey = (message: string) =>
   z.unknown().superRefine((_value, context) => context.addIssue({ code: "custom", message })).optional();
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** One removed key found in a configuration: where it is and what to do instead. */
+export interface RemovedKeyIssue {
+  path: string[];
+  message: string;
+}
+
+/**
+ * The removed keys a merged configuration still sets, whatever their value. They are looked for before the schema runs,
+ * so the error names the key's whole path and what replaces it, not a generic "unrecognized key".
+ */
+export function removedKeyIssues(merged: unknown): RemovedKeyIssue[] {
+  const repositories = isObject(merged) && isObject(merged.repositories) ? merged.repositories : {};
+  return Object.entries(repositories).flatMap(([id, repository]) => {
+    if (!isObject(repository) || !isObject(repository.agentEgress) || !("localServices" in repository.agentEgress)) return [];
+    const path = ["repositories", id, "agentEgress", "localServices"];
+    return [{ path, message: `: ${path.join(".")} was removed: declare the services the repository's runs need as repository \`services\` (each run starts its own, on 127.0.0.1 in its pod) and delete this key (\`conveyor config migrate\` does)` }];
+  });
+}
+
 /** What one worker is allowed; a worker needs no entry. */
 const machineSchema = z
   .object({

@@ -27,8 +27,6 @@ export interface SandboxOptions {
   controlToken?: string;
   /** Forward this exact loopback port to the service's MCP-only Unix socket. */
   mcp?: { port: number; socket: string };
-  /** Repository-declared services exposed only through their configured loopback ports. */
-  localServices?: readonly { port: number; socket: string }[];
   /** Forward this exact loopback port to the host credential relay's Unix socket. */
   relay?: { port: number; socket: string };
   /** Narrow filesystem prepared for the agent command. */
@@ -528,11 +526,11 @@ function nextFreePort(taken: Set<number>, preferred: number): number {
 }
 
 /**
- * The data-plane proxy's loopback port in a run network with these other forwarded ports, and the proxy
- * variables that name it: the values every launch of a script gives it, Bubblewrap or container.
+ * The data-plane proxy's loopback port in a script's run network and the proxy variables that name it:
+ * the values every launch of a script gives it, Bubblewrap or container.
  */
-export function dataProxyEndpoint(servicePorts: readonly number[]): { port: number; env: Record<string, string> } {
-  const port = nextFreePort(new Set(servicePorts), 3128);
+export function dataProxyEndpoint(): { port: number; env: Record<string, string> } {
+  const port = nextFreePort(new Set(), 3128);
   return { port, env: proxyEnvironment(`http://127.0.0.1:${port}`) };
 }
 
@@ -541,13 +539,12 @@ export function dataProxyEndpoint(servicePorts: readonly number[]): { port: numb
  * for the harness's own process (`commandEnv`: the control-plane proxy when there is one) and for the commands it
  * runs (`dataEnv`). Bubblewrap and container launches both route exactly these ports.
  */
-export function runPortPlan(options: Pick<SandboxOptions, "dataProxySocket" | "controlProxySocket" | "controlToken" | "mcp" | "localServices" | "relay">): {
+export function runPortPlan(options: Pick<SandboxOptions, "dataProxySocket" | "controlProxySocket" | "controlToken" | "mcp" | "relay">): {
   forwards: { port: number; socket: string }[];
   dataEnv: Record<string, string>;
   commandEnv: Record<string, string>;
 } {
-  const servicePorts = options.localServices?.map((service) => service.port) ?? [];
-  const taken = new Set<number>([...servicePorts, ...(options.mcp ? [options.mcp.port] : []), ...(options.relay ? [options.relay.port] : [])]);
+  const taken = new Set<number>([...(options.mcp ? [options.mcp.port] : []), ...(options.relay ? [options.relay.port] : [])]);
   const freePort = (preferred: number): number => nextFreePort(taken, preferred);
   const dataPort = freePort(3128);
   const forwards = [{ port: dataPort, socket: options.dataProxySocket }];
@@ -566,7 +563,6 @@ export function runPortPlan(options: Pick<SandboxOptions, "dataProxySocket" | "c
     };
   }
   if (options.mcp) forwards.push({ port: options.mcp.port, socket: options.mcp.socket });
-  if (options.localServices) forwards.push(...options.localServices);
   if (options.relay) forwards.push(options.relay);
   return { forwards, dataEnv, commandEnv };
 }

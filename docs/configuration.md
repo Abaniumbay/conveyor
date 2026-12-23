@@ -435,8 +435,7 @@ stdin, the JSON result on stdout, exit 75 and `transient: true`, and the idempot
 Network: a repository without `agentEgress` leaves the script on the host network. A repository with
 `agentEgress` gives the script its own network namespace. It reaches only the union of the
 `settings.httpsHosts` of the four levels (and the repository's `agentEgress.httpsHosts`) through a
-proxy, and the repository's `localServices`; `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and the service
-variables are set for it and replace the service's own. A script never receives a credential relay or
+proxy; `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY` are set for it and replace the service's own. A script never receives a credential relay or
 an MCP route.
 
 If the sandbox cannot be set up (Bubblewrap missing, an interpreter that is not installed, a declared
@@ -538,8 +537,8 @@ A step without an effective image keeps the Bubblewrap launch, and `sandbox: fal
   applies unless `PATH` is set explicitly in `settings.environment`.
 - The container never joins the host network, publishes a port or gets extra privileges. Without `agentEgress` it has no network
   (`--network none`). With `agentEgress` it has the same policy as a Bubblewrap script: its only routes are the run's egress proxy,
-  which lets port 443 reach exactly the resolved `httpsHosts`, and the repository's `localServices` at their endpoints, with the
-  same `HTTPS_PROXY`, `NO_PROXY` and service variables a Bubblewrap launch gives. It never gets a credential relay, a
+  which lets port 443 reach exactly the resolved `httpsHosts`, with the
+  same `HTTPS_PROXY` and `NO_PROXY` variables a Bubblewrap launch gives. It never gets a credential relay, a
   control-plane proxy or an MCP route. A second, short-lived holder container of the same image has no network of its own and runs
   Conveyor's executable, mounted read-only, to turn the run's host sockets into loopback ports; the script's container joins the
   holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
@@ -593,7 +592,7 @@ configured. The run's `settings.retries` apply to every failure below.
   directory. Nothing else of the host is mounted.
 - **Network.** The container joins a run network holder (the same holder as for script steps), never the host network and never a
   published port. The holder forwards the same loopback ports as the Bubblewrap launch: the data-plane proxy, the control-plane
-  proxy of the harness's own endpoint, the credential relay, the MCP route and the repository's `localServices`. The harness
+  proxy of the harness's own endpoint, the credential relay and the MCP route. The harness
   authenticates through the relay with a per-run placeholder; the real credential, tokens and other secrets never enter the
   engine's arguments or a mount. A run in a container always has this network, with or without an `agentEgress` block (without
   one, the allowlists are empty); the MCP route follows the same rule as for Bubblewrap (`allowLoopbackMcp` when `agentEgress` is
@@ -743,7 +742,7 @@ The same levels take `settings.mcpServers` (root, repository, stage, harness ent
 
 ### Services
 
-A repository declares named services under `repositories.<id>.services`, and a native stage or a `script.run` step lists the ones it needs in `settings.services`. `conveyor config check` validates it. A run on a [worker](workers.md#services-in-the-pod) starts each listed service in its own pod, so a run gets a fresh service and nothing is shared between runs (unlike `agentEgress.localServices`, which reaches long-running containers on the coordinator).
+A repository declares named services under `repositories.<id>.services`, and a native stage or a `script.run` step lists the ones it needs in `settings.services`. `conveyor config check` validates it. A run on a [worker](workers.md#services-in-the-pod) starts each listed service in its own pod, so a run gets a fresh service and nothing is shared between runs.
 
 ```yaml
 repositories:
@@ -833,7 +832,7 @@ repositories:
 
 `settings.writableRoots` (directories a workspace-write agent may write: absolute or `~/` paths), `settings.toolchainPaths` (read-only SDK and toolchain directories: absolute paths, outside Conveyor's own state) and `settings.httpsHosts` (hosts the run's commands may reach on 443 under a repository's `agentEgress`: fully qualified DNS names) are lists of strings at the root, in a repository, a native stage, a harness entry and an agent. A run gets the union of its levels in the order root, repository, stage, harness, agent, each entry once at its first position; a level never removes an entry. A native `script.run` step may carry the same three lists in its `with.settings`; its run gets the union of root, repository, stage and step (see [Operator scripts](#operator-scripts)). Each entry is checked like the deprecated name it replaces.
 
-Deprecated names, still read (with a warning when the configuration loads) as the `settings` key at their own level: `agents.<id>.writableRoots` is that agent's `settings.writableRoots`; `repositories.<id>.agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`; `repositories.<id>.agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. `agentEgress` itself (turning egress on, `allowLoopbackMcp`, `localServices`) stays a repository key.
+Deprecated names, still read (with a warning when the configuration loads) as the `settings` key at their own level: `agents.<id>.writableRoots` is that agent's `settings.writableRoots`; `repositories.<id>.agentToolchainPaths.paths` is the repository's `settings.toolchainPaths`; `repositories.<id>.agentEgress.httpsHosts` is the repository's `settings.httpsHosts`. `agentEgress` itself (turning egress on, `allowLoopbackMcp`) stays a repository key.
 
 `settings.environment` is a map from variable name to value. A value is used as written (`~/` expands to the service account's home, `!secret` is resolved, numbers and booleans become text); an empty value takes the service's own value of that variable when the run starts, and a variable the service does not have is not set. A run in a container (`settings.image`) never gets the service's `PATH`: an empty `PATH` leaves the image's own. An agent run starts from the levels in this order, the last definition of a name winning: root, repository, stage, harness, agent.
 
@@ -868,7 +867,7 @@ agents:
 - **The harness level is for the harness program.** A variable whose winning definition is the harness entry's reaches the agent program (Claude Code, Codex or pi) but never the commands it runs or the MCP servers it starts: Codex leaves it out through its shell environment policy, Claude Code's `CLAUDE_CODE_SHELL_PREFIX` and pi's `shellCommandPrefix` remove it before each command. Every other level reaches the program and its commands. Put a harness's login (an API key, an OAuth token) here.
 - **Harness logins.** Conveyor passes no harness variable on its own. A login the harness stored with its own login command (`claude login`, `codex login`, `pi auth login`) needs no variable: a run is given its own private copy, except a Codex login in a sandboxed run with a network policy (`agentEgress`), which stays on the host: Codex is pointed at the credential relay (a model provider of Conveyor's own, over HTTP without WebSocket) and holds only a per-run placeholder, and an expired ChatGPT token is refreshed on the host. A Codex login Conveyor cannot route (an unrecognised record, or a run without a sandbox network) keeps the private copy, which the run's commands can read, and the run logs a warning naming the reason. To use a variable instead, list it in the harness entry's `settings.environment`. For Claude Code a login or variable stays on the host, and Conveyor refreshes an expired login on the host (see the Claude Code section): its credential relay sends the real token or key upstream, and the run's sandbox holds only a per-run placeholder. Claude Code reads `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`; Codex reads `OPENAI_API_KEY` or `CODEX_API_KEY` (in a routed run it holds a placeholder instead of the key); pi reads its provider's key, such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`; for `openai` and `anthropic` in a Bubblewrap or container run that key (from `auth.json` or the environment) stays on the host and the run holds a placeholder, and so does a pi `openai-codex` subscription login, which the host also refreshes (see the pi section).
 - **Set by Conveyor.** `HOME`, `SHELL`, `TMPDIR` and every `CONVEYOR_*` name are Conveyor's for every run, and a harness's private login directory (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`) is that harness's: listing one at any level is a configuration error (choose a harness's directory with its `configDir`). Under `agentEgress` the proxy variables are Conveyor's too. Each agent run gets `CONVEYOR_RUN_ID`, `CONVEYOR_REPOSITORY_ID`, `CONVEYOR_ITEM_ID`, `CONVEYOR_STAGE_ID` and `CONVEYOR_AGENT_ID` (identifiers only; the Operator's runs have no repository or stage).
-- An MCP server's `env` and a local service's `environment` stay where they are: they belong to that server or service.
+- An MCP server's `env` and a [service's](#services) `environment` stay where they are: they belong to that server or service.
 - The agent's `env` is the deprecated name of its `settings.environment` and still works, with a warning; it is no longer filtered.
 - A script run (a `script.run` step, a legacy script stage or a legacy check's script) takes the root's, the repository's, the stage's and its step's `settings.environment` (`with: { settings: { environment } }`), the service's `HOME` and `TMPDIR`, and the run's `CONVEYOR_RUN_ID`, `CONVEYOR_REPOSITORY_ID`, `CONVEYOR_ITEM_ID` and `CONVEYOR_STAGE_ID` (a legacy check's evidence script runs before its run is recorded and has no `CONVEYOR_RUN_ID`). Nothing else is inherited from the service.
 
@@ -1110,17 +1109,6 @@ repositories:
     agentEgress:
       allowLoopbackMcp: true
       httpsHosts: [registry.npmjs.org]
-      localServices:
-        - name: postgres
-          socket: /run/postgresql/.s.PGSQL.5432
-          endpoint: 127.0.0.1:5432
-          environment:
-            DATABASE_URL: !secret postgres_test_url
-        - name: redis
-          tcp: "127.0.0.1:6379"
-          endpoint: 127.0.0.1:6379
-          environment:
-            REDIS_URL: !secret redis_test_url
     overrides:
       stages:
         deploy:
@@ -1134,7 +1122,7 @@ repositories:
 
 `httpsHosts` is a whitelist: agent commands reach exactly the hosts listed there and nothing else, and Conveyor refuses no host you list. To keep agents away from your code host's or item source's API (such as `api.github.com`), so that they act on it only through Conveyor's tools, leave it out.
 
-`localServices` exposes a Unix or loopback TCP test service only to agent commands for the declaring repository, including legacy verifier commands. Each name is unique within the repository. Declare exactly one source: `socket` is an absolute host Unix-socket path, and `tcp` is a numeric loopback host listener (`127.x.x.x:<port>` or `[::1]:<port>`); hostnames, non-loopback addresses and wildcard binds such as `0.0.0.0` or `[::]` are rejected. `endpoint` is the fixed `127.0.0.1:<port>` address bridged into each run's sandbox; no other repository receives that bridge. Docker's host socket, including paths that resolve to it through an alias, is rejected before the agent starts. Values under `environment` are set only for those commands; use `!secret` for credentials so they are resolved from `secrets.yaml` and redacted from configuration displays and logs.
+A test database or other service a run needs is a [repository `services`](#services) entry, not an `agentEgress` setting: each run starts its own, on `127.0.0.1` in its pod. The `agentEgress` list of host services, which reached long-running containers on the coordinator, was removed. A configuration that still sets it does not load: the error names the key's full path under `repositories.<id>.agentEgress` and points to the repository's `services`. `conveyor config migrate` removes the key and names each removed path; declare the services by hand.
 
 The packaged implementation gate verifies linked criterion tests after the change is ensured and before it waits for CI. It uses the gate's default retry, so missing or stale evidence returns its precise reason to implementation without waiting for `ci.passed`. The same verification remains at review entry as a safety net in case the change moves after implementation exit. Implementers record each non-manual criterion's test evidence as soon as its proving test is committed, and reviewers approve each traced non-manual criterion as they review; manual criteria stay deferred.
 

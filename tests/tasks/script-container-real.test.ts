@@ -105,15 +105,6 @@ for (const engine of ENGINES) {
       expect(listener.connections()).toBe(0);
     });
 
-    test(`AC-4.3: a service declared in the repository's agentEgress is reachable at its endpoint and another port is not`, async () => {
-      const service = await hostListener("127.0.0.1", "pong");
-      const agentEgress = { httpsHosts: [], localServices: [{ name: "db", endpoint: "127.0.0.1:45611", tcp: `127.0.0.1:${service.port}`, environment: {} }] };
-      const { summary } = await runIn(engine, `answer=$(echo ping | nc -w 3 127.0.0.1 45611)\nnc -w 2 127.0.0.1 45612 < /dev/null; other=$?\nprintf '{"outcome":"success","summary":"%s|%s"}' "$answer" "$other"`, undefined, agentEgress);
-      const [answer, other] = summary.split("|");
-      expect(answer).toContain("pong");
-      expect(other).not.toBe("0");
-    });
-
     test(`AC-4.1: the process runs with the service user's ids, not root`, async () => {
       const { summary } = await runIn(engine, `printf '{"outcome":"success","summary":"%s|%s"}' "$(id -u)" "$(id -g)"`);
       const [uid, gid] = summary.split("|").map(Number);
