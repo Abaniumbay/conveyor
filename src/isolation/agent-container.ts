@@ -1,6 +1,6 @@
 // The container launch of an agent run (#859). An agent run whose effective image is set starts its harness in a
 // container from that image instead of in Bubblewrap. It reuses the run network's forwarding endpoints (data-plane
-// and control-plane proxy, credential relay, MCP route, declared local services), which stay on the host as Unix
+// and control-plane proxy, credential relay, MCP route), which stay on the host as Unix
 // sockets; a holder container (container-holder.ts) turns them into the same loopback ports Bubblewrap's bridge
 // gives, and the harness container joins the holder's network namespace. It never joins the host network.
 //

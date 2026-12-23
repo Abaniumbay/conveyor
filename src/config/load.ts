@@ -16,7 +16,7 @@ import { ConfigError, safeYamlDiagnostic } from "./errors";
 import { materialiseImport, parseImportSpec, type ImportSpec, type ResolvedImport } from "./import";
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
 import { normalizeRoleDocuments } from "./roles";
-import { configSchema, fieldIssues, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, type ConveyorConfigData, type McpServers, type ProviderEntry } from "./schema";
+import { configSchema, fieldIssues, removedKeyIssues, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, type ConveyorConfigData, type McpServers, type ProviderEntry } from "./schema";
 import { mcpServerErrors, mcpServerLevels, mcpServersWithheld, stageAgents, unreadableMcpServerWarnings } from "./mcp-servers";
 import type { HarnessProfile } from "../harness/types";
 import type { HarnessPlugin, Plugin } from "../core/plugins";
@@ -76,6 +76,8 @@ export interface LoadConfigOptions {
    * validating. Without it a removed key is an error.
    */
   dropRemovedKeys?: boolean;
+  /** Migration only: also drop these keys from the merged configuration before validating (see migrate.ts). */
+  dropKeys?: (merged: unknown) => void;
 }
 
 /** Deletes the keys that were removed from a merged configuration and returns the path of each. */
@@ -102,6 +104,7 @@ export function dropRemovedKeys(merged: unknown): string[] {
 
 function dropWhenMigrating(merged: unknown, options: LoadConfigOptions): void {
   if (options.dropRemovedKeys) dropRemovedKeys(merged);
+  if (options.dropRemovedKeys) options.dropKeys?.(merged);
 }
 
 const PLUGIN_SECTIONS = [["items", "sources"], ["code", "codeHosts"], ["ci", "ci"], ["harness", "runners"]] as const;
@@ -1066,6 +1069,8 @@ export async function loadConfig(
 ): Promise<ConveyorConfig> {
   const { merged, mode, root, warnings, secrets, locate, resolvedImport } = await readConfiguration(target, options);
   dropWhenMigrating(merged, options);
+  const removed = removedKeyIssues(merged);
+  if (removed.length > 0) throw new ConfigError(formatErrors("configuration is invalid:", removed, locate));
   const parsed = configSchema.safeParse(merged);
   if (!parsed.success) {
     throw new ConfigError(formatErrors("configuration is invalid:", zodErrors(parsed.error.issues, merged), locate));

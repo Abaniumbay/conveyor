@@ -94,27 +94,22 @@ esac
     expect(await fake.calls()).toEqual([]);
   });
 
-  test("AC-5.2: the variables are the shared builder's, port shift included, and the declared service variables follow", async () => {
-    const { egress } = await policy(["api.example.com"], {
-      localServices: [{ port: 3128, tcp: { host: "127.0.0.1", port: 59990 } }, { port: 3130, tcp: { host: "127.0.0.1", port: 59991 } }],
-      localServiceEnvironment: { DB_URL: "tcp://127.0.0.1:3128" },
-    });
+  test("AC-5.2: the variables are the shared builder's and the proxy port is the default", async () => {
+    const { egress } = await policy(["api.example.com"]);
     const { started } = await net0(egress);
-    const viaBuilder = dataProxyEndpoint([3128, 3130]).env;
-    const viaSandbox = sandboxCommand({ argv: ["true"], env: {}, dataProxySocket: "/x/data.sock", localServices: [{ port: 3128, socket: "/x/a" }, { port: 3130, socket: "/x/b" }] }).dataEnv;
+    const viaBuilder = dataProxyEndpoint().env;
+    const viaSandbox = sandboxCommand({ argv: ["true"], env: {}, dataProxySocket: "/x/data.sock" }).dataEnv;
     for (const name of PROXY_VARIABLES) {
       expect(started.environment[name]).toBe(viaBuilder[name]!);
       expect(started.environment[name]).toBe(viaSandbox[name]!);
     }
-    expect(started.environment.HTTPS_PROXY).toBe("http://127.0.0.1:3132");
-    expect(started.environment.DB_URL).toBe("tcp://127.0.0.1:3128");
+    expect(started.environment.HTTPS_PROXY).toBe("http://127.0.0.1:3128");
     expect(started.network.mode).toBe("container");
   });
 
   (bwrapUnavailableReason() ? test.skip : test)("AC-5.1: the variables equal the ones a Bubblewrap launch of the same policy gives", async () => {
-    for (const ports of [[], [3128, 3130]]) {
-      const services = ports.map((port) => ({ port, tcp: { host: "127.0.0.1", port: 59990 + port } }));
-      const { egress } = await policy(["api.example.com"], services.length ? { localServices: services } : {});
+    {
+      const { egress } = await policy(["api.example.com"]);
       const { started } = await net0(egress);
       const root = await directory("cv-cnb-");
       const parts = Object.fromEntries(["workspace", "artifacts", "home", "scratch"].map((name) => [name, path.join(root, name)])) as Record<"workspace" | "artifacts" | "home" | "scratch", string>;
@@ -245,26 +240,6 @@ done`;
       expect(answers(stdout)["anything.example.com:443"]).toMatch(/^HTTP\/1\.1 403/);
       expect(dialed).toEqual([]);
       expect(answers(stdout).ns).not.toBe(readlinkSync("/proc/self/ns/net"));
-    });
-
-    test("AC-4.1 and AC-4.2: declared TCP and Unix services answer at their endpoint, an undeclared listener does not, the socket path is not visible", async () => {
-      const tcp = await listener("127.0.0.1", "pong-tcp");
-      const undeclared = await listener("127.0.0.1", "nope");
-      const socket = path.join(await directory("cv-cnu-"), "svc.sock");
-      const unix = net.createServer((connection) => { connection.on("error", () => undefined); connection.end("pong-unix"); });
-      await new Promise<void>((resolve) => unix.listen(socket, () => resolve()));
-      cleanups.push(() => new Promise<void>((resolve) => unix.close(() => resolve())));
-      const { egress } = await policy([], {
-        localServices: [{ port: 45701, tcp: { host: "127.0.0.1", port: tcp.port } }, { port: 45702, socket }],
-        localServiceEnvironment: { SERVICE_URL: "http://127.0.0.1:45701" },
-      });
-      const { stdout } = await probe(egress, `echo "tcp|$(echo ping | nc -w 3 127.0.0.1 45701)"\necho "unix|$(echo ping | nc -w 3 127.0.0.1 45702)"\nnc -w 2 127.0.0.1 ${undeclared.port} < /dev/null > /dev/null 2>&1 && echo "other|reached"\necho "env|$SERVICE_URL"\nls ${socket} > /dev/null 2>&1 && echo "visible|yes"`);
-      const seen = answers(stdout);
-      expect(seen.tcp).toBe("pong-tcp");
-      expect(seen.unix).toBe("pong-unix");
-      expect(seen.env).toBe("http://127.0.0.1:45701");
-      expect(stdout).not.toMatch(/other\|reached|visible\|yes/);
-      expect(undeclared.connections()).toBe(0);
     });
   });
 }

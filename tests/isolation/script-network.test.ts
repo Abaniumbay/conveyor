@@ -328,7 +328,7 @@ describeSandbox("script launch: the data-plane proxy", () => {
   });
 });
 
-describeSandbox("script launch: declared local services", () => {
+describeSandbox("script launch: no declared service route", () => {
   const SERVICE_PROBE = `${CONNECT_DIRECT}
     const net = require("node:net");
     const talk = (port) => new Promise((resolve) => {
@@ -346,61 +346,7 @@ describeSandbox("script launch: declared local services", () => {
     })();
   `;
 
-  test("AC-4.1: a loopback TCP service answers at its endpoint with its variables; an undeclared listener does not", async () => {
-    const declared = await listen("declared");
-    const undeclared = await listen("undeclared");
-    const egress = agentEgressFor(config({
-      httpsHosts: [],
-      localServices: [{ name: "cache", tcp: `127.0.0.1:${declared.port}`, endpoint: "127.0.0.1:45433", environment: { CACHE_URL: "redis://127.0.0.1:45433" } }],
-    }), "app", {})!;
-    const probe = await run(await launch(egress, SERVICE_PROBE, ["45433", String(undeclared.port)]));
-    expect(probe.code).toBe(0);
-    const seen = JSON.parse(probe.stdout);
-    expect(seen.reply).toBe("declared:ping");
-    expect(seen.env.CACHE_URL).toBe("redis://127.0.0.1:45433");
-    expect(seen.other).toBe("error");
-    expect(undeclared.connections()).toBe(0);
-  });
-
-  test("AC-4.2: a Unix-socket service outside the prepared plan is reachable at its endpoint", async () => {
-    const serviceDirectory = await directory("conveyor-svc-", "pg.sock");
-    const socket = path.join(serviceDirectory, "pg.sock");
-    const server = await listenUnix(socket, "unix");
-    const egress = agentEgressFor(config({
-      httpsHosts: [],
-      localServices: [{ name: "pg", socket, endpoint: "127.0.0.1:45434", environment: { PGHOST: "127.0.0.1" } }],
-    }), "app", {})!;
-    const probe = await run(await launch(egress, SERVICE_PROBE, ["45434"]));
-    const seen = JSON.parse(probe.stdout);
-    expect(seen.reply).toBe("unix:ping");
-    expect(seen.env.PGHOST).toBe("127.0.0.1");
-    expect(server.connections()).toBe(1);
-  });
-
-  test("a service's own PATH reaches the script but not the Bubblewrap process that starts it", async () => {
-    const declared = await listen("declared");
-    const egress = agentEgressFor(config({
-      httpsHosts: [],
-      localServices: [{ name: "cache", tcp: `127.0.0.1:${declared.port}`, endpoint: "127.0.0.1:45433", environment: { PATH: "/service/bin" } }],
-    }), "app", {})!;
-    const started = await launch(egress, SERVICE_PROBE, ["45433"]);
-    expect(started.env.PATH).toBe(env().PATH);
-    const probe = await run(started);
-    expect(probe.code).toBe(0);
-    expect(JSON.parse(probe.stdout).env.PATH).toBe("/service/bin");
-  });
-
-  test("a Unix-socket service source that is not a socket is refused", async () => {
-    const serviceDirectory = await directory("conveyor-svc-");
-    const notSocket = path.join(serviceDirectory, "plain.txt");
-    writeFileSync(notSocket, "not a socket");
-    for (const source of [notSocket, serviceDirectory]) {
-      const egress = agentEgressFor(config({ httpsHosts: [], localServices: [{ name: "pg", socket: source, endpoint: "127.0.0.1:45434" }] }), "app", {})!;
-      await expect(launch(egress, "")).rejects.toThrow(/is not a Unix socket/);
-    }
-  });
-
-  test("AC-4.3: with no declared services no service port is open and no service variable is set", async () => {
+  test("AC-4.3: no service port is open and no service variable is set", async () => {
     const egress = agentEgressFor(config({ httpsHosts: [] }), "app", {})!;
     const started = await launch(egress, SERVICE_PROBE, ["45433"]);
     const probe = await run(started);
@@ -457,17 +403,6 @@ describeSandbox("script launch: no MCP route, credential relay or control plane"
     `;
     expect(JSON.parse((await run(await launch(egress, talk, [mcpSocket, other], { base }))).stdout)).toEqual(["error", "error"]);
     expect(servers.map((server) => server.connections())).toEqual([0, 0]);
-  });
-
-  test("the loopback MCP listener and socket cannot be declared as local services", async () => {
-    const root = await directory("conveyor-mcp-", "artifacts/mcp.sock");
-    mkdirSync(path.join(root, "artifacts"));
-    const mcpSocket = mcpSocketPath(path.join(root, "artifacts"));
-    await listenUnix(mcpSocket, "mcp");
-    const viaTcp = agentEgressFor(config({ httpsHosts: [], localServices: [{ name: "web", tcp: "127.0.0.1:45555", endpoint: "127.0.0.1:45433" }] }, root, "127.0.0.1:45555"), "app", {})!;
-    await expect(launch(viaTcp, "")).rejects.toThrow(/loopback MCP listener/);
-    const viaSocket = agentEgressFor(config({ httpsHosts: [], localServices: [{ name: "mcp", socket: mcpSocket, endpoint: "127.0.0.1:45433" }] }, root, "127.0.0.1:45555"), "app", {})!;
-    await expect(launch(viaSocket, "")).rejects.toThrow(/MCP socket/);
   });
 
   test("AC-6.1: a relay in the policy starts no relay, forwards no relay port and sets no relay variables", async () => {
@@ -581,10 +516,7 @@ describeSandbox("script launch without agentEgress: filesystem only", () => {
 });
 
 describeSandbox("script launch cleanup", () => {
-  const withService = async () => {
-    const declared = await listen("declared");
-    return { declared, egress: agentEgressFor(config({ httpsHosts: [], localServices: [{ name: "cache", tcp: `127.0.0.1:${declared.port}`, endpoint: "127.0.0.1:45433" }] }), "app", {})! };
-  };
+  const withPolicy = () => agentEgressFor(config({ httpsHosts: [] }), "app", {})!;
 
   const refused = (socket: string) => new Promise<string>((resolve) => {
     const connection = net.connect(socket);
@@ -592,41 +524,20 @@ describeSandbox("script launch cleanup", () => {
     connection.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? "error"));
   });
 
-  test("AC-8.1: close() releases the data proxy and service relay sockets and their live connections, repeatably", async () => {
+  test("AC-8.1: close() releases the data proxy socket, repeatably", async () => {
     const networkPath = await networkDirectory();
-    const { declared, egress } = await withService();
-    const started = await launch(egress, "", [], { directory: networkPath });
-    const sockets = ["data.sock", "service-45433.sock"].map((name) => path.join(networkPath, name));
-    expect(entries(networkPath)).toEqual(["data.sock", "service-45433.sock"]);
-    expect(await refused(sockets[0]!)).toBe("connected");
-    const held = await converse(sockets[1]!);
-    expect(held.reply).toBe("declared:ping");
-    expect(declared.open()).toBe(1);
+    const started = await launch(withPolicy(), "", [], { directory: networkPath });
+    const socket = path.join(networkPath, "data.sock");
+    expect(entries(networkPath)).toEqual(["data.sock"]);
+    expect(await refused(socket)).toBe("connected");
     await started.close();
-    expect(await until(() => held.closed())).toBe(true);
-    expect(await until(() => declared.open() === 0)).toBe(true);
     expect(entries(networkPath)).toEqual([]);
-    for (const socket of sockets) expect(["ENOENT", "ECONNREFUSED"]).toContain(await refused(socket));
+    expect(["ENOENT", "ECONNREFUSED"]).toContain(await refused(socket));
     await started.close();
-  });
-
-  test("close() revokes a Unix-socket service's route without stopping the host service", async () => {
-    const serviceDirectory = await directory("conveyor-svc-", "pg.sock");
-    const socket = path.join(serviceDirectory, "pg.sock");
-    const server = await listenUnix(socket, "unix");
-    const networkPath = await networkDirectory();
-    const egress = agentEgressFor(config({ httpsHosts: [], localServices: [{ name: "pg", socket, endpoint: "127.0.0.1:45434" }] }), "app", {})!;
-    const started = await launch(egress, "", [], { directory: networkPath });
-    const held = await converse(path.join(networkPath, "service-45434.sock"));
-    expect(held.reply).toBe("unix:ping");
-    await started.close();
-    expect(await until(() => held.closed())).toBe(true);
-    expect((await converse(socket)).reply).toBe("unix:ping");
-    expect(server.connections()).toBe(2);
   });
 
   test("AC-8.2: a launch that fails to start leaves no socket behind", async () => {
-    const { egress } = await withService();
+    const egress = withPolicy();
     const prepared = await plan();
     const attempt = (directory: string, filesystem = prepared.plan, searched = env().PATH) => startScriptLaunch({ directory, egress, filesystem, argv: [process.execPath], env: { PATH: searched } });
     // (a) the data socket path is too long
@@ -642,12 +553,11 @@ describeSandbox("script launch cleanup", () => {
     for (const searched of ["/nonexistent", withDirectory, withPlainFile]) {
       await expect(attempt(networkPath, prepared.plan, searched)).rejects.toThrow(/bubblewrap/);
       expect(entries(networkPath)).toEqual([]);
-      expect(await refused(path.join(networkPath, "service-45433.sock"))).toBe("ENOENT");
+      expect(await refused(path.join(networkPath, "data.sock"))).toBe("ENOENT");
     }
-    // (c) bubblewrap rejects the plan after the proxy and the service relay started
+    // (c) bubblewrap rejects the plan after the proxy started
     await expect(attempt(networkPath, { mounts: ["--no-such-option"] })).rejects.toThrow(/bubblewrap failed/);
     expect(entries(networkPath)).toEqual([]);
-    expect(await refused(path.join(networkPath, "service-45433.sock"))).toBe("ENOENT");
     expect(await refused(path.join(networkPath, "data.sock"))).toBe("ENOENT");
     // The failed attempts released the directory: a valid launch can use it.
     await launch(egress, "", [], { directory: networkPath });

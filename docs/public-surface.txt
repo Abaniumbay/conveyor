@@ -218,12 +218,6 @@ config repositories.<name>.address
 config repositories.<name>.agentEgress
 config repositories.<name>.agentEgress.allowLoopbackMcp
 config repositories.<name>.agentEgress.httpsHosts
-config repositories.<name>.agentEgress.localServices
-config repositories.<name>.agentEgress.localServices[].endpoint
-config repositories.<name>.agentEgress.localServices[].environment
-config repositories.<name>.agentEgress.localServices[].name
-config repositories.<name>.agentEgress.localServices[].socket
-config repositories.<name>.agentEgress.localServices[].tcp
 config repositories.<name>.agentToolchainPaths
 config repositories.<name>.agentToolchainPaths.paths
 config repositories.<name>.baseBranch

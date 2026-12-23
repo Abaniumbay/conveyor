@@ -1,32 +1,45 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
-test("configuration guide shows a Unix local service and its secret-backed command variable", async () => {
-  const configuration = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+const ROOT = path.join(import.meta.dir, "../..");
+const read = (file: string) => readFile(path.join(ROOT, file), "utf8");
 
-  expect(configuration).toContain("localServices:");
-  expect(configuration).toContain("socket: /run/postgresql/.s.PGSQL.5432");
-  expect(configuration).toContain("endpoint: 127.0.0.1:5432");
-  expect(configuration).toContain("DATABASE_URL: !secret postgres_test_url");
-  expect(configuration).toContain("Values under `environment` are set only for those commands");
+test("AC-6.1: no file under docs/ and no part of SPEC.md refers to the removed key", async () => {
+  const files = (await readdir(path.join(ROOT, "docs"), { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name));
+  expect(files.length).toBeGreaterThan(5);
+  expect(files.some((file) => file.endsWith("public-surface.txt"))).toBe(true);
+  const offenders: string[] = [];
+  for (const file of [...files, path.join(ROOT, "SPEC.md")]) {
+    if ((await readFile(file)).toString("utf8").includes("localServices")) offenders.push(path.relative(ROOT, file));
+  }
+  expect(offenders).toEqual([]);
 });
 
-test("operations guide explains test-database provisioning without the Docker socket", async () => {
-  const operations = await readFile(path.join(import.meta.dir, "../../docs/operations.md"), "utf8");
-
-  expect(operations).toContain("Provision one test database per repository");
-  expect(operations).toContain("agentEgress.localServices");
-  expect(operations).toContain("they never receive the Docker socket");
+test("AC-6.3: the configuration guide and SPEC describe repository services in place of the removed key", async () => {
+  const configuration = await read("docs/configuration.md");
+  const spec = await read("SPEC.md");
+  for (const text of [configuration, spec]) {
+    expect(text).toContain("repository `services`");
+    expect(text).toContain("each run starts its own, on `127.0.0.1` in its pod");
+  }
+  expect(configuration).toContain("A configuration that still sets it does not load");
+  expect(configuration).toContain("`conveyor config migrate` removes the key");
+  const example = configuration.slice(configuration.indexOf("    agentEgress:\n      allowLoopbackMcp: true"));
+  expect(example.slice(0, example.indexOf("overrides:"))).toBe("    agentEgress:\n      allowLoopbackMcp: true\n      httpsHosts: [registry.npmjs.org]\n    ");
 });
 
-test("configuration guide shows a loopback TCP local service using the environment contract", async () => {
-  const configuration = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
-
-  expect(configuration).toContain('tcp: "127.0.0.1:6379"');
-  expect(configuration).toContain("endpoint: 127.0.0.1:6379");
-  expect(configuration).toContain("REDIS_URL: !secret redis_test_url");
-  expect(configuration).toContain("`tcp` is a numeric loopback host listener");
+test("AC-6.3: the workers guide lists no services obstacle and says services run per run; the operations guide points to services", async () => {
+  const workers = await read("docs/workers.md");
+  const obstacles = workers.slice(workers.indexOf("## What cannot run on a worker"), workers.indexOf("A step also fails, before anything starts"));
+  expect(obstacles).not.toContain("agentEgress");
+  expect(obstacles).not.toMatch(/services?\b.*coordinator reaches/);
+  expect(workers).toContain("## Services in the pod");
+  const operations = await read("docs/operations.md");
+  expect(operations).toContain("Declare the test database as a repository service");
+  expect(operations).toContain("Each run starts its\nown database in its pod");
 });
 
 test("SPEC and operations guide name the Codex confinement layer for each launch mode", async () => {

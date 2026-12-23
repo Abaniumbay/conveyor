@@ -165,18 +165,14 @@ A `danger-full-access` agent without `agentEgress` has only a private `/tmp`.
 
 ### Test databases for agents
 
-Provision one test database per repository on the host, outside Conveyor: create a database and a
-role for that repository only, run the server with a Unix socket (for example PostgreSQL's
-`/run/postgresql/.s.PGSQL.5432`), and put the connection URL in `secrets.yaml`. Then declare the
-socket under that repository's `agentEgress.localServices` with a fixed `127.0.0.1:<port>` endpoint
-and `environment: { DATABASE_URL: !secret <name> }` (see the configuration guide). Agents reach the
-database only through that bridged endpoint; they never receive the Docker socket, and Conveyor
-rejects a service that forwards it. If the database runs in a container, publish its Unix socket to
-the host yourself rather than mounting Docker into the sandbox.
+Declare the test database as a repository service (see [Services](configuration.md#services)), for
+example `postgres` from the `postgres:18` image with a readiness check and its connection URL in
+`values`, and list it in `settings.services` of the stages and steps that need it. Each run starts its
+own database in its pod, reached on `127.0.0.1:<port>`, so nothing is shared between runs, nothing is
+provisioned on the host, and nothing persists between runs. Agents never receive the Docker socket.
 
-Verify with `bun scripts/check-agent-egress.ts <repository-id> --config <conveyor.yaml>`: it requires each
-configured service to accept a connection from inside the sandbox and the Docker socket to be
-refused.
+Verify with `bun scripts/check-agent-egress.ts <repository-id> --config <conveyor.yaml>`: it requires
+the Docker socket to be refused from inside the sandbox, along with the other probes below.
 
 For a Claude Code runner add `--runner <runner-id>`: it launches probes the way the runner does and
 reports that the process reaches its control-plane host (`controlPlaneHosts` on the runner, default

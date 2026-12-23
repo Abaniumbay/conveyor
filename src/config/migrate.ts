@@ -151,8 +151,20 @@ function restoreSecretReferences(document: Document): Set<string> {
   return used;
 }
 
+/** Deletes each repository's `agentEgress.localServices` from a merged configuration and returns the path of each. */
+function dropRemovedLocalServices(merged: unknown): string[] {
+  const repositories = isObject(merged) && isObject(merged.repositories) ? merged.repositories : {};
+  const dropped: string[] = [];
+  for (const [id, repository] of Object.entries(repositories)) {
+    if (!isObject(repository) || !isObject(repository.agentEgress) || !("localServices" in repository.agentEgress)) continue;
+    delete repository.agentEgress.localServices;
+    dropped.push(`repositories.${id}.agentEgress.localServices`);
+  }
+  return dropped;
+}
+
 function removedNotes(removed: readonly string[]): string[] {
-  return removed.map((key) => `Removed ${key}: ${key.endsWith(".placement.labels") ? "placement labels" : key.endsWith(".repositories") ? "per-machine repository lists" : "machine labels"} no longer exist.`);
+  return removed.map((key) => key.endsWith(".agentEgress.localServices") ? `Removed ${key}: declare the services the repository's runs need as repository \`services\`; each run starts its own.` : `Removed ${key}: ${key.endsWith(".placement.labels") ? "placement labels" : key.endsWith(".repositories") ? "per-machine repository lists" : "machine labels"} no longer exist.`);
 }
 
 export async function migrateConfiguration(
@@ -172,10 +184,10 @@ export async function migrateConfiguration(
     }
   }
   const loadOptions = { ...(options.home ? { home: options.home } : {}), ...(options.plugins ? { plugins: options.plugins } : {}) };
-  const old = await loadConfig(from, options.registry, { ...loadOptions, dropRemovedKeys: true });
+  const old = await loadConfig(from, options.registry, { ...loadOptions, dropRemovedKeys: true, dropKeys: dropRemovedLocalServices });
   // Placeholders mark exactly where each !secret was, so the references are restored by place.
   const source = await readConfiguration(from, { ...loadOptions, secretPlaceholders: true });
-  const notes: string[] = removedNotes(dropRemovedKeys(source.merged));
+  const notes: string[] = removedNotes([...dropRemovedKeys(source.merged), ...dropRemovedLocalServices(source.merged)]);
   const document = canonical(source.merged);
   if (options.preserveScriptHost) preserveScriptHost(document);
 

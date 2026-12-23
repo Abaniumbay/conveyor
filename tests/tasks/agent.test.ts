@@ -1291,7 +1291,7 @@ describe("agent.run", () => {
     await w.run(false, { agent: "kaveh" });
     expect(w.calls[1]!.egress).toBeUndefined();
 
-    config.repositories = { repo: { agentEgress: { httpsHosts: ["registry.example.test"], allowLoopbackMcp: true, localServices: [] } } };
+    config.repositories = { repo: { agentEgress: { httpsHosts: ["registry.example.test"], allowLoopbackMcp: true } } };
     w.setBehaviour(asks("Which database?"));
     await w.run(false, { agent: "jamshid" });
     answer(w, "PostgreSQL");

@@ -9,13 +9,9 @@ import { agentContainerLaunch, ContainerSetupError, prepareAgentContainer, start
 import { removePod } from "./container-launch";
 import { startPodServices } from "./pod-services";
 import { startCredentialRelay, type RelayAllowance } from "./credential-relay";
-import { startTcpRelay } from "./tcp-relay";
 
 import { startEgressProxy, type EgressProxy } from "./egress-proxy";
 import { agentFilesystemPlan, runPortPlan, sandboxCommand, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
-
-/** A sandbox loopback port and the host source it reaches: a Unix socket or a loopback TCP listener. */
-export type LocalServiceForward = { port: number; socket: string } | { port: number; tcp: { host: string; port: number } };
 
 /** A host-side relay that forwards the run's requests to one HTTPS upstream with a real credential substituted. */
 export interface CredentialRelayPolicy {
@@ -47,10 +43,6 @@ export interface AgentNetworkPolicy {
   controlPlaneHosts: readonly string[];
   /** The service's MCP endpoint, present when `agentEgress.allowLoopbackMcp` is true. */
   mcp?: { port: number; socket: string };
-  /** Repository-declared host Unix services, each exposed only at its fixed sandbox loopback port. */
-  localServices?: readonly LocalServiceForward[];
-  /** Connection details for those services, passed to commands but never to the host environment. */
-  localServiceEnvironment?: Readonly<Record<string, string>>;
   /** Credential relay reachable at a loopback endpoint inside the sandbox, with or without egress hosts. */
   relay?: CredentialRelayPolicy | ServedRelay;
   /** Test seams: DNS resolution and upstream dialing. */
@@ -149,8 +141,7 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   const relaySocket = served?.socket ?? path.join(directory, "relay.sock");
   const relayPort = policy.relay?.port ?? DEFAULT_RELAY_PORT;
   if (policy.relay) {
-    const taken = [...(policy.localServices ?? []).map((service) => service.port), ...(policy.mcp ? [policy.mcp.port] : [])];
-    if (taken.includes(relayPort)) throw new Error(`the credential relay port ${relayPort} collides with another forwarded loopback port`);
+    if (policy.mcp?.port === relayPort) throw new Error(`the credential relay port ${relayPort} collides with another forwarded loopback port`);
   }
   for (const socket of [dataSocket, controlSocket, ...(policy.relay ? [relaySocket] : [])]) {
     if (Buffer.byteLength(socket) > MAX_SOCKET_PATH) {
@@ -164,20 +155,10 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   const token = randomBytes(32).toString("base64url");
   const seams = { ...(policy.resolve ? { resolve: policy.resolve } : {}), ...(policy.dial ? { dial: policy.dial } : {}) };
   const proxies: EgressProxy[] = [];
-  const localServices: { port: number; socket: string }[] = [];
   const relay: RunRelay | undefined = policy.relay
     ? { url: `http://127.0.0.1:${relayPort}`, placeholder: served?.placeholder ?? `${("placeholderPrefix" in policy.relay ? policy.relay.placeholderPrefix : undefined) ?? ""}${randomBytes(32).toString("base64url")}` }
     : undefined;
   try {
-    for (const service of policy.localServices ?? []) {
-      if ("socket" in service) {
-        localServices.push(service);
-        continue;
-      }
-      const relay = await startTcpRelay({ socketPath: path.join(directory, `service-${service.port}.sock`), ...service.tcp });
-      proxies.push(relay);
-      localServices.push({ port: service.port, socket: relay.socketPath });
-    }
     proxies.push(await startEgressProxy({ socketPath: dataSocket, allowedHosts: policy.httpsHosts, ...seams }));
     proxies.push(await startEgressProxy({ socketPath: controlSocket, allowedHosts: policy.controlPlaneHosts, token, ...seams }));
     if (policy.relay && !("socket" in policy.relay) && relay) {
@@ -201,7 +182,6 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
     controlProxySocket: controlSocket,
     controlToken: token,
     ...(policy.mcp ? { mcp: policy.mcp } : {}),
-    ...(localServices.length > 0 ? { localServices } : {}),
     ...(relay ? { relay: { port: relayPort, socket: relaySocket } } : {}),
   };
   let launch: ReturnType<typeof agentContainerLaunch> | undefined;
@@ -223,7 +203,6 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
         const plan = runPortPlan(portOptions);
         const environment = resolvePathEnvironment({
           ...env,
-          ...policy.localServiceEnvironment,
           ...(relay ? { CONVEYOR_RELAY_URL: relay.url, CONVEYOR_RELAY_PLACEHOLDER: relay.placeholder } : {}),
           ...plan.commandEnv,
         });
@@ -231,11 +210,9 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
       }
       const commandEnvironment = {
         ...env,
-        ...policy.localServiceEnvironment,
         ...(relay ? { CONVEYOR_RELAY_URL: relay.url, CONVEYOR_RELAY_PLACEHOLDER: relay.placeholder } : {}),
       };
       const forwards = {
-        ...(localServices.length > 0 ? { localServices } : {}),
         ...(relay ? { relay: { port: relayPort, socket: relaySocket } } : {}),
       };
       const probe = sandboxCommand({ argv: [], env: commandEnvironment, dataProxySocket: dataSocket, ...(policy.mcp ? { mcp: policy.mcp } : {}), ...forwards });
@@ -279,7 +256,6 @@ export type EgressInput = Omit<AgentNetworkPolicy, "controlPlaneHosts"> & { cont
 export function withBridgeSockets(filesystem: AgentFilesystemOptions, policy: AgentNetworkPolicy): AgentFilesystemOptions {
   const bridgeSockets = [
     ...(policy.mcp ? [policy.mcp.socket] : []),
-    ...(policy.localServices ?? []).flatMap((service) => "socket" in service ? [service.socket] : []),
   ];
   return bridgeSockets.length > 0 ? { ...filesystem, readable: [...(filesystem.readable ?? []), ...bridgeSockets] } : filesystem;
 }

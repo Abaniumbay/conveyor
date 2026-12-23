@@ -315,35 +315,23 @@ done({ env: process.env, wroteHome: attempt(() => writeFileSync(home + "/h.txt",
   });
 
   test("AC-9.2: with agentEgress the run network's variables replace the service's and the script has its own network namespace", async () => {
-    const echo = net.createServer((connection) => connection.on("data", (chunk) => connection.write(`echo:${chunk}`)).on("error", () => {}));
-    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", () => resolve()));
-    cleanups.push(() => new Promise((resolve) => echo.close(() => resolve(undefined))));
-    const port = (echo.address() as net.AddressInfo).port;
     const w = await world({
       root: { environment: { PATH: null, HTTPS_PROXY: "http://host-proxy.example.com:3128" } },
-      repositories: { repo: { extra: { agentEgress: { localServices: [{ name: "db", tcp: `127.0.0.1:${port}`, endpoint: "127.0.0.1:45433", environment: { DB_URL: "postgres://127.0.0.1:45433/app" } }] } } } },
+      repositories: { repo: { extra: { agentEgress: { httpsHosts: [] } } } },
     });
     const script = await w.script("net.ts", `
-const reply = await new Promise((resolve) => {
-  const socket = net.connect(45433, "127.0.0.1", () => socket.write("ping"));
-  socket.on("data", (chunk) => { socket.destroy(); resolve(String(chunk)); });
-  socket.on("error", (error) => resolve("error: " + error.message));
-});
 done({
-  https: process.env.HTTPS_PROXY, http: process.env.HTTP_PROXY, all: process.env.ALL_PROXY, db: process.env.DB_URL,
+  https: process.env.HTTPS_PROXY, http: process.env.HTTP_PROXY, all: process.env.ALL_PROXY,
   namespace: readlinkSync("/proc/self/ns/net"),
   interfaces: readFileSync("/proc/net/dev", "utf8").split("\\n").slice(2).map((line) => line.split(":")[0].trim()).filter(Boolean),
-  reply,
 });
 `);
     const seen = summaryOf(await w.run({ script }));
     expect(seen.https).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(seen.http).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(seen.all).toMatch(/127\.0\.0\.1:\d+/);
-    expect(seen.db).toBe("postgres://127.0.0.1:45433/app");
     expect(seen.interfaces).toEqual(["lo"]);
     expect(seen.namespace).not.toBe(readlinkSync("/proc/self/ns/net"));
-    expect(seen.reply).toBe("echo:ping");
   });
 
   test("AC-9.3: without agentEgress no connection variables are managed and the host network is kept", async () => {

@@ -1,7 +1,6 @@
 // The network of a containerized script step. Without an egress policy the container has no network at all.
-// With one, the run's forwarding endpoints (the data-plane proxy limited to the policy's `httpsHosts`, one relay
-// per declared local service) stay on the host as Unix sockets, and a small holder container with no network of its
-// own turns them into loopback ports in its network namespace. The script's container joins that namespace
+// With one, the run's forwarding endpoints (the data-plane proxy limited to the policy's `httpsHosts`) stay on the host as Unix
+// sockets, and a small holder container with no network of its own turns them into loopback ports in its network namespace. The script's container joins that namespace
 // (`--network container:<holder>`), so its only routes are those ports: it never joins the host network, publishes
 // a port, or gets a credential relay, a control-plane proxy or an MCP route.
 //
@@ -26,7 +25,7 @@ export interface ContainerNetworkOptions {
 export interface ContainerRunNetwork {
   /** What the script's container joins. */
   network: ContainerNetwork;
-  /** The variables the script gets for the network: the proxy variables and the declared service variables. */
+  /** The variables the script gets for the network: the proxy variables. */
   environment: Record<string, string>;
   /** Removes the holder and releases the forwarding endpoints; safe to call more than once. */
   close(): Promise<void>;
@@ -50,16 +49,16 @@ export async function startContainerNetwork(options: ContainerNetworkOptions): P
     }
   };
   try {
-    const endpoint = dataProxyEndpoint(forwards.localServices.map((service) => service.port));
+    const endpoint = dataProxyEndpoint();
     holder = await startHolder({
       directory: options.directory,
-      forwards: [{ port: endpoint.port, socket: forwards.dataSocket }, ...forwards.localServices],
+      forwards: [{ port: endpoint.port, socket: forwards.dataSocket }],
       signal: options.signal,
       engine,
     });
     return {
       network: { mode: "container", name: holder.name },
-      environment: { ...endpoint.env, ...egress.localServiceEnvironment },
+      environment: endpoint.env,
       close: () => (closed ??= closeAll()),
     };
   } catch (error) {

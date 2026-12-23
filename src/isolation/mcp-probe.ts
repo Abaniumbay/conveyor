@@ -165,10 +165,7 @@ export async function probeAgentMcpServers(
       network = await startRunNetwork({ directory, policy: { ...options.egress, controlPlaneHosts: options.egress.controlPlaneHosts ?? [] } });
     }
     const bridgeSockets = options.egress
-      ? [
-          ...(options.egress.mcp ? [options.egress.mcp.socket] : []),
-          ...(options.egress.localServices ?? []).flatMap((service) => "socket" in service ? [service.socket] : []),
-        ]
+      ? (options.egress.mcp ? [options.egress.mcp.socket] : [])
       : [];
     const wrap: McpLaunchWrapper = (argv, serverEnv) => {
       const merged = { ...env, ...serverEnv };

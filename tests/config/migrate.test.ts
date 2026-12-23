@@ -675,3 +675,95 @@ test("AC-4.3 removes placement labels from a file the configuration includes and
   expect(file).toContain("prefer-remote");
   expect((await f.check()).valid).toBe(true);
 });
+
+const LOCAL_SERVICE = { name: "db", tcp: "127.0.0.1:5432", endpoint: "127.0.0.1:5432", environment: { DATABASE_URL: "x" } };
+
+test("#954 AC-3.1 removes agentEgress.localServices, leaves the other agentEgress settings and the result loads", async () => {
+  const f = await fixture();
+  const { pipelines, repositories } = await pipelineFixture(f);
+  await writeConfig(f, { pipelines }, {
+    ...repositories,
+    app: { ...repositories.app, agentEgress: { allowLoopbackMcp: false, httpsHosts: ["registry.npmjs.org"], localServices: [LOCAL_SERVICE] } },
+  });
+  expect((await f.cli("config", "check", "--config", f.file)).code).not.toBe(EXIT.ok);
+  const result = await f.migrate();
+  expect(result.code, result.err).toBe(EXIT.ok);
+  for (const name of await readdir(path.join(f.target, "repositories"))) {
+    expect(await readFile(path.join(f.target, "repositories", name), "utf8")).not.toContain("localServices");
+  }
+  expect(await readFile(f.entrypoint(f.target), "utf8")).not.toContain("localServices");
+  expect((await f.show()).repositories.app!.agentEgress).toEqual({ allowLoopbackMcp: false, httpsHosts: ["registry.npmjs.org"] });
+  expect((await f.check()).valid).toBe(true);
+});
+
+test.each([[true], [false]])("#954 AC-3.2 removes an empty list and a populated one from a directory source, preserve-script-host %p", async (preserve) => {
+  const f = await fixture();
+  const { pipelines } = await pipelineFixture(f);
+  const repositories = {
+    app: { ...f.repository("app", "main"), agentEgress: { localServices: [] } },
+    guide: { ...f.repository("guide", "docs"), agentEgress: { httpsHosts: ["github.com"], localServices: [LOCAL_SERVICE] } },
+  };
+  await mkdir(f.src, { recursive: true });
+  for (const [name, data] of Object.entries({ "00-core": f.core, "10-pipelines": { pipelines }, "20-repositories": { repositories } })) {
+    await writeFile(path.join(f.src, `${name}.yaml`), stringify(data));
+  }
+  const result = preserve ? await f.migrate(f.src) : await f.cli("config", "migrate", "--from", f.src, "--to", f.target);
+  expect(result.code, result.err).toBe(EXIT.ok);
+  for (const name of ["app", "guide"]) expect(await readFile(path.join(f.target, "repositories", `${name}.yaml`), "utf8")).not.toContain("localServices");
+  const shown = await f.show();
+  expect(shown.repositories.app!.agentEgress).toEqual({ allowLoopbackMcp: true, httpsHosts: [] });
+  expect(shown.repositories.guide!.agentEgress).toEqual({ allowLoopbackMcp: true, httpsHosts: ["github.com"] });
+});
+
+test("#954 AC-3.3 a configuration without localServices migrates with its agentEgress untouched and no removed path", async () => {
+  const f = await fixture();
+  const { pipelines, repositories } = await pipelineFixture(f);
+  await writeConfig(f, { pipelines }, { ...repositories, app: { ...repositories.app, agentEgress: { httpsHosts: ["github.com"] } } });
+  const result = await f.migrate();
+  expect(result.code, result.err).toBe(EXIT.ok);
+  expect(`${result.out}\n${result.err}`).not.toContain("localServices");
+  expect(`${result.out}\n${result.err}`).not.toContain("Removed");
+  expect(await yaml<{ agentEgress: unknown }>(path.join(f.target, "repositories/app.yaml"))).toMatchObject({ agentEgress: { httpsHosts: ["github.com"] } });
+  expect((await f.show()).repositories.app!.agentEgress).toEqual({ allowLoopbackMcp: true, httpsHosts: ["github.com"] });
+});
+
+test("#954 AC-4.1 names the removed path of each repository that sets localServices, on its own line", async () => {
+  const f = await fixture();
+  const { pipelines } = await pipelineFixture(f);
+  await writeConfig(f, { pipelines }, {
+    alpha: { ...f.repository("alpha", "main"), agentEgress: { localServices: [LOCAL_SERVICE] } },
+    beta: { ...f.repository("beta", "docs"), agentEgress: { localServices: [{ ...LOCAL_SERVICE, name: "cache", endpoint: "127.0.0.1:6379" }] } },
+    gamma: { ...f.repository("gamma", "docs"), agentEgress: { httpsHosts: ["github.com"] } },
+  });
+  const result = await f.migrate();
+  expect(result.code, result.err).toBe(EXIT.ok);
+  const lines = result.out.split("\n");
+  expect(lines.filter((line) => line.includes("repositories.alpha.agentEgress.localServices"))).toHaveLength(1);
+  expect(lines.filter((line) => line.includes("repositories.beta.agentEgress.localServices"))).toHaveLength(1);
+  expect(lines.find((line) => line.includes("repositories.alpha.agentEgress.localServices"))).toContain("services");
+  expect(result.out).not.toContain("repositories.gamma.agentEgress.localServices");
+});
+
+test("#954 AC-4.2 a repository from an include is named by its id, and an empty list is named too", async () => {
+  const f = await fixture();
+  const { pipelines } = await pipelineFixture(f);
+  await mkdir(path.join(f.src, "repositories"), { recursive: true });
+  await writeFile(path.join(f.src, "repositories/meal-planner.yaml"), stringify({ ...f.repository("meal-planner", "main"), agentEgress: { localServices: [] } }));
+  await writeFile(f.file, `${stringify({ ...f.core, pipelines })}repositories: !include_dir_named repositories/\n`);
+  const result = await f.migrate();
+  expect(result.code, result.err).toBe(EXIT.ok);
+  expect(result.out).toContain("repositories.meal-planner.agentEgress.localServices");
+});
+
+test("#954 AC-4.3 the removed paths are in the real CLI's text output", async () => {
+  const f = await fixture();
+  const { pipelines } = await pipelineFixture(f);
+  await writeConfig(f, { pipelines }, {
+    alpha: { ...f.repository("alpha", "main"), agentEgress: { localServices: [LOCAL_SERVICE] } },
+    beta: { ...f.repository("beta", "docs"), agentEgress: { localServices: [LOCAL_SERVICE] } },
+  });
+  const result = await f.cli("config", "migrate", "--from", f.file, "--to", f.target, "--preserve-script-host");
+  expect(result.code, result.err).toBe(EXIT.ok);
+  expect(`${result.out}\n${result.err}`).toContain("repositories.alpha.agentEgress.localServices");
+  expect(`${result.out}\n${result.err}`).toContain("repositories.beta.agentEgress.localServices");
+});

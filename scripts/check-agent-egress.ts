@@ -5,8 +5,7 @@
 // Clones the repository locally, runs its dependency restore inside the network sandbox with an empty
 // task-scoped cache and only the repository's `agentEgress.httpsHosts` reachable, then proves that
 // a host the configuration does not list (api.github.com unless listed, else example.com), direct IP
-// connections and the Docker socket are refused, and that every configured
-// local service answers at its sandbox endpoint. Prints every refused host so the allowlist
+// connections and the Docker socket are refused. Prints every refused host so the allowlist
 // can be completed.
 //
 // With `--runner <id>` naming a Claude Code runner, it also launches probes the way the Claude Code
@@ -34,7 +33,6 @@ import path from "node:path";
 import { resolveFilesystemPath } from "../src/core/paths";
 import { loadConfig, type ConveyorConfig } from "../src/config/load";
 import { PLUGINS } from "../src/plugins";
-import { parseLoopbackTcp } from "../src/isolation/egress-policy";
 import { startEgressProxy } from "../src/isolation/egress-proxy";
 import { agentEgressFor } from "../src/isolation/agent-egress";
 import { resolveBash } from "../src/isolation/environment";
@@ -44,7 +42,6 @@ import { preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory 
 import { piRunnerSchema } from "../src/plugins/pi/config";
 import { piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piLaunch, piMountRoot, piShellCommandPrefix } from "../src/plugins/pi/launch";
 import { piProcessVariables, piSettings } from "../src/plugins/pi/pi";
-import { startTcpRelay } from "../src/isolation/tcp-relay";
 import { agentLaunchCommand, sandboxCommand, type AgentFilesystemOptions } from "../src/isolation/sandbox";
 
 export interface RestoreStep {
@@ -73,30 +70,6 @@ export interface SandboxCheck {
 }
 
 const DOCKER_SOCKETS = ["/var/run/docker.sock", "/run/docker.sock"] as const;
-
-// The bridge's loopback listener accepts connections even when the service's Unix socket is missing,
-// then closes them. So a connect alone proves nothing: the service is reachable only when the connection
-// survives a short window or the service speaks first; an immediate close, reset or error means the
-// upstream is down. It sends nothing, so it works for services that never speak first.
-const SERVICE_PROBE = `
-const socket = require("node:net").connect(Number(process.argv[2]), process.argv[1]);
-const timer = setTimeout(() => process.exit(0), 1500);
-socket.on("data", () => process.exit(0));
-for (const event of ["close", "end", "error"]) socket.on(event, () => { clearTimeout(timer); process.exit(1); });`;
-
-/** One probe per configured local service, connecting to its transport-neutral sandbox endpoint. */
-export function localServiceChecks(services: readonly { name: string; endpoint: string }[]): SandboxCheck[] {
-  return services.map((service) => {
-    const separator = service.endpoint.lastIndexOf(":");
-    const host = service.endpoint.slice(0, separator);
-    const port = service.endpoint.slice(separator + 1);
-    return {
-      name: `local service ${service.name} is reachable at ${service.endpoint}`,
-      argv: ["timeout", "10", process.execPath, "-e", SERVICE_PROBE, host, port],
-      expectFailure: false,
-    };
-  });
-}
 
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 const CURL = "curl -sS --max-time 15 -o /dev/null";
@@ -200,11 +173,7 @@ export interface SandboxedCheckOptions {
   env?: Record<string, string>;
   /** Unix socket of the data-plane egress proxy. */
   proxySocket: string;
-  /** Repository-declared services, forwarded exactly as they are for agent commands. */
-  localServices?: readonly LocalServiceEntry[];
 }
-
-type LocalServiceEntry = { endpoint: string } & ({ socket: string } | { tcp: string });
 
 export interface SandboxedCheckResult {
   passed: boolean;
@@ -214,33 +183,10 @@ export interface SandboxedCheckResult {
 
 /** Runs one probe inside the same sandbox as agent commands and decides whether it behaved as required. */
 export async function runSandboxedCheck(options: SandboxedCheckOptions): Promise<SandboxedCheckResult> {
-  const relays: { close(): Promise<void> }[] = [];
-  const forwards: { port: number; socket: string }[] = [];
-  try {
-    for (const service of options.localServices ?? []) {
-      const port = Number(service.endpoint.slice(service.endpoint.lastIndexOf(":") + 1));
-      if ("socket" in service) {
-        forwards.push({ port, socket: service.socket });
-        continue;
-      }
-      const tcp = parseLoopbackTcp(service.tcp);
-      if (!tcp) throw new Error(`local service ${service.endpoint} declares an invalid loopback tcp endpoint`);
-      const relay = await startTcpRelay({ socketPath: path.join(path.dirname(options.proxySocket), `service-${port}.sock`), ...tcp });
-      relays.push(relay);
-      forwards.push({ port, socket: relay.socketPath });
-    }
-    return await runInSandbox(options, forwards);
-  } finally {
-    await Promise.all(relays.map((relay) => relay.close()));
-  }
-}
-
-async function runInSandbox(options: SandboxedCheckOptions, forwards: { port: number; socket: string }[]): Promise<SandboxedCheckResult> {
   const sandboxed = sandboxCommand({
     argv: options.check.argv,
     env: { ...options.base, ...options.env },
     dataProxySocket: options.proxySocket,
-    ...(forwards.length > 0 ? { localServices: forwards } : {}),
   });
   const child = Bun.spawn(sandboxed.argv, { cwd: options.cwd, env: sandboxed.env, stdout: "pipe", stderr: "pipe" });
   const [out, err, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -605,11 +551,8 @@ async function main(): Promise<number> {
     const repositoryVariables = resolveRunEnvironment([{ values: config.settings.environment }, { values: repository.settings.environment }]).variables;
     const base = { ...repositoryVariables, HOME: privateHome, SHELL: bash };
 
-    const localServices = (repository.agentEgress.localServices ?? []).map((service): LocalServiceEntry & { name: string } =>
-      service.socket !== undefined ? { name: service.name, endpoint: service.endpoint, socket: service.socket } : { name: service.name, endpoint: service.endpoint, tcp: service.tcp ?? "" },
-    );
     const run = async (name: string, argv: string[], env: Record<string, string> = {}, expectFailure = false): Promise<void> => {
-      const result = await runSandboxedCheck({ check: { argv, expectFailure }, cwd: work, base, env, proxySocket: proxy.socketPath, localServices });
+      const result = await runSandboxedCheck({ check: { argv, expectFailure }, cwd: work, base, env, proxySocket: proxy.socketPath });
       if (!result.passed) failures += 1;
       console.log(`${result.passed ? "PASS" : "FAIL"} ${name}${result.passed ? "" : ` (exit ${result.exitCode})`}`);
       if (!result.passed) console.log(result.output.split("\n").slice(-15).join("\n"));
@@ -679,7 +622,7 @@ async function main(): Promise<number> {
         if (!result.passed) console.log(result.output.split("\n").slice(-15).join("\n"));
       }
     }
-    for (const check of [...localServiceChecks(localServices), ...dockerSocketChecks()]) {
+    for (const check of dockerSocketChecks()) {
       await run(check.name, check.argv, {}, check.expectFailure);
     }
   } finally {

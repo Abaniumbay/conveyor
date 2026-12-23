@@ -201,12 +201,10 @@ describe("conveyor config", () => {
     address: owner/my-app
     folder: /tmp/my-app
     agentEgress:
-      localServices:
-        - name: postgres
-          socket: /run/postgresql/.s.PGSQL.5432
-          endpoint: 127.0.0.1:5432
-          environment:
-            DATABASE_URL: !secret database_url`));
+      allowLoopbackMcp: false
+    settings:
+      environment:
+        DATABASE_URL: !secret database_url`));
     const shown = await cli("config", "show", "--home", home);
     expect(shown.code).toBe(0);
     expect(shown.out).not.toContain("x".repeat(40));
@@ -214,10 +212,28 @@ describe("conveyor config", () => {
     expect(shown.out).toContain("sessionSecret: <redacted>");
     const json = JSON.parse((await cli("config", "show", "--home", home, "--json")).out) as {
       web: { sessionSecret: string };
-      repositories: { sample: { agentEgress: { localServices: Array<{ environment: { DATABASE_URL: string } }> } } };
+      repositories: { sample: { agentEgress: unknown } };
     };
     expect(json.web.sessionSecret).toBe("<redacted>");
-    expect(json.repositories.sample.agentEgress.localServices[0]!.environment.DATABASE_URL).toBe("<redacted>");
+    expect(json.repositories.sample.agentEgress).toEqual({ allowLoopbackMcp: false, httpsHosts: [] });
+    expect(JSON.stringify(json)).not.toContain(databaseUrl);
+  });
+
+  test("AC-1.5: a repository that sets the removed localServices exits 3 and names its path and services", async () => {
+    const home = await initialisedHome();
+    await writeFile(path.join(home, "config/repositories/app.yaml"), `items: github
+code: github
+ci: { mode: disabled }
+address: owner/my-app
+folder: /tmp/my-app
+agentEgress:
+  localServices:
+    - { name: db, tcp: "127.0.0.1:5432", endpoint: 127.0.0.1:5432 }
+`);
+    const result = await cli("config", "check", "--home", home);
+    expect(result.code).toBe(EXIT.config);
+    expect(result.err).toContain("repositories.app.agentEgress.localServices");
+    expect(result.err).toContain("repository `services`");
   });
 
   test("an invalid configuration exits 3 and names the file and key", async () => {

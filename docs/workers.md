@@ -191,7 +191,6 @@ What a job asks of a worker is its own memory and CPUs plus those of its service
 
 - a step without an image, or with `sandbox: false`;
 - a step with `toolchainPaths`, or a script step with `writableRoots`, because these are paths of the coordinator. Put the tools in the image. Paths set for a whole repository (also with the older `agentToolchainPaths`) count for each of its steps: if only agents need them, move them to those agents' or stages' `settings`;
-- a step of a repository with `agentEgress.localServices`, because only the coordinator reaches them;
 - an agent on the pi harness whose login cannot be relayed: a provider other than `openai`, `anthropic` or `openai-codex`, a login of another type than an API key (or, for `openai-codex`, a subscription), a key given as a `!command`, or a missing or malformed login. `conveyor config check` names the provider and the reason; a run that still gets there fails before pi starts. A pi agent that cannot be relayed runs on the coordinator without an image only;
 - an agent with an MCP server that has `toolchainPaths`.
 
