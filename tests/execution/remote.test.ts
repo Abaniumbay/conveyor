@@ -92,11 +92,13 @@ describe("a step on a worker", () => {
     expect(argv!.indexOf("--init")).toBeLessThan(argv!.indexOf("--name"));
   });
 
-  test("AC-2.2: a crashed script step and one that ignores the stop request still start with the init process", async () => {
+  test("AC-2.2: a crashed script step is still an InfrastructureError, its container started with the init process and nothing is left", async () => {
     const w = await world({});
-    await w.run("cat > /dev/null; echo broken >&2; exit 3").catch(() => {});
-    for (const argv of await w.runs()) expect(argv).toContain("--init");
-    expect((await w.runs()).length).toBeGreaterThan(0);
+    const end = await w.run("cat > /dev/null; echo broken >&2; exit 3").then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message.replaceAll(w.base, "") }));
+    expect(end).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as typeof end);
+    const runs = await w.runs();
+    expect(runs.length).toBeGreaterThan(0);
+    for (const argv of runs) expect(argv.filter((argument) => argument === "--init")).toHaveLength(1);
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
@@ -208,6 +210,10 @@ describe("stopping", () => {
     expect((await step).message).toContain("interrupted");
     expect(Date.now() - before).toBeLessThan(10_000);
     expect(await w.leftovers()).toEqual(NOTHING);
+    // AC-2.2: the container that ignored the stop request was started with the init process.
+    const initRuns = await w.runs();
+    expect(initRuns.length).toBeGreaterThan(0);
+    for (const argv of initRuns) expect(argv.filter((argument) => argument === "--init")).toHaveLength(1);
     const removals = (await w.podman.calls()).filter(
       (call) => call[0] === "pod" && call[1] === "rm",
     );

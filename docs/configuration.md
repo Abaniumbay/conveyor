@@ -520,6 +520,7 @@ both `apply` and `observe`. A step without an effective image is a configuration
 - The process runs as the service user, never root: a service that runs as root is a setup failure. Docker gets
   `--user <uid>:<gid>`, which gives the service user's ownership only on a daemon without user-namespace remapping, so
   rootless Docker and a remapped daemon are setup failures. Rootless Podman gets `--userns=keep-id` and the same `--user`.
+  Every container is started with `--init`, so an init process is PID 1 and reaps orphaned commands. Docker uses its own `docker-init`; Podman needs an init binary on the machine (`catatonit`, or `init_path` in `containers.conf`), or the container does not start.
   Files the script writes in `/workspace` keep the service user's ownership on the host.
 - The script protocol arrives on stdin as for any step. `workspace` (and `repository.folder` when there is no workspace)
   is `/workspace`, the only place the working folder exists in the container, and so is any configured variable whose value is

@@ -9,6 +9,8 @@ import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { superviseProcess } from "../../src/execution/supervise";
+import type { ExecutionProcess } from "../../src/execution/types";
 import { removeContainer, renderContainerArgv, runEngine } from "../../src/isolation/container-launch";
 import { packageCacheVolumeName } from "../../src/isolation/package-cache";
 import { hostPlatform } from "../../src/isolation/image-preparation";
@@ -155,45 +157,80 @@ for (const engine of ENGINES) {
   const reason = unusableReason(engine);
   (reason ? describe.skip : describe)(`the init process of a real ${engine} container`, () => {
     const environment = { ...(process.env as Record<string, string>) };
-    /** Runs `script` in a container rendered for the engine; `init` false removes the flag, to show what the flag changes. */
-    async function run(script: string, { init = true, name = `conveyor-init-${process.pid}-${Math.random().toString(36).slice(2, 8)}` } = {}) {
+    /** Starts `script` in a container rendered for the engine, the client's output watched; `init` false removes the flag, to show what the flag changes. */
+    async function launch(script: string, { init = true } = {}) {
+      const name = `conveyor-init-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
       const base = await shortTemporaryDirectory("cv-init-", { visibleInSandbox: true });
       cleanups.push(() => rm(base, { recursive: true, force: true }));
       await writeFile(path.join(base, "env"), "");
       const argv = renderContainerArgv({ engine, name, image: IMAGE, platform: hostPlatform(), workdir: "/", mounts: [], network: { mode: "none" }, environment: {}, environmentFile: path.join(base, "env"), user: { uid: process.getuid!(), gid: process.getgid!() }, command: ["sh", "-c", script] })
         .filter((argument) => init || argument !== "--init");
       cleanups.push(() => removeContainer(engine, engine, name, environment, 30_000).catch(() => undefined));
-      return { name, argv, result: () => runEngine(engine, argv, environment, 50_000) };
+      const child = Bun.spawn([engine, ...argv], { env: environment, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      cleanups.push(async () => { child.kill("SIGKILL"); });
+      const reader = child.stdout.getReader();
+      const decoder = new TextDecoder();
+      let output = "";
+      /** Waits until the command printed `marker`: it is running then. */
+      const printed = async (marker: string, waitMs = 30_000) => {
+        const end = Date.now() + waitMs;
+        while (!output.includes(marker)) {
+          const chunk = await Promise.race([reader.read(), Bun.sleep(Math.max(end - Date.now(), 1)).then(() => null)]);
+          if (chunk === null) throw new Error(`the command did not print "${marker}" within ${waitMs}ms: ${output}`);
+          if (chunk.done) throw new Error(`the container ended before it printed "${marker}": ${output}${await new Response(child.stderr).text()}`);
+          output += decoder.decode(chunk.value);
+        }
+      };
+      return { name, child, printed, output: () => output };
     }
+    /** The names of the container's engine that are left. */
+    const left = (name: string) => {
+      const found = Bun.spawnSync([engine, "ps", "--all", "--filter", `name=${name}`, "--format", "{{.Names}}"], { stdout: "pipe", stderr: "pipe" });
+      expect(found.exitCode).toBe(0);
+      return found.stdout.toString().trim();
+    };
 
-    test(`AC-5.1: no zombie is left by 200 orphaned commands, and without the init process there are some`, async () => {
-      // Each orphan's parent exits at once; the one that reads /proc then counts the processes in state Z.
-      const script = `i=0; while [ $i -lt 200 ]; do (sh -c 'exit 0' &) ; i=$((i+1)); done; sleep 2; n=0; for s in /proc/[0-9]*/stat; do case "$(cat $s 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo zombies=$n`;
-      const withInit = await (await run(script)).result();
-      expect(withInit.stdout.trim()).toBe("zombies=0");
-      const without = await (await run(script, { init: false })).result();
-      expect(Number(without.stdout.trim().replace("zombies=", ""))).toBeGreaterThan(0);
+    test("AC-5.1: no zombie is left by 200 orphaned commands, and without the init process there are some", async () => {
+      // Each orphan outlives its parent, which exits at once; PID 1 then never waits for anything (it becomes `sleep`), so only an init process reaps them. A separate process counts the zombies.
+      const script = `i=0; while [ $i -lt 200 ]; do (sh -c 'sleep 1' &) ; i=$((i+1)); done; echo spawned; exec sleep 30`;
+      const zombies = async (init: boolean) => {
+        const run = await launch(script, { init });
+        await run.printed("spawned");
+        await Bun.sleep(3_000);
+        const counted = Bun.spawnSync([engine, "exec", run.name, "sh", "-c", `n=0; for s in /proc/[0-9]*/stat; do case "$(cat $s 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo zombies=$n`], { stdout: "pipe", stderr: "pipe" });
+        expect(counted.exitCode).toBe(0);
+        await removeContainer(engine, engine, run.name, environment, 30_000);
+        return Number(counted.stdout.toString().trim().replace("zombies=", ""));
+      };
+      expect(await zombies(true)).toBe(0);
+      expect(await zombies(false)).toBeGreaterThan(0);
     });
 
-    test("AC-6.1: the exit code of the command is the container's exit code", async () => {
-      const result = await (await run("exit 3")).result();
-      expect(result.code).toBe(3);
+    test("AC-6.1: the exit code of the command is the container's exit code, with the init process as PID 1", async () => {
+      const run = await launch("echo pid1=$(cat /proc/1/comm); exit 3");
+      expect(await run.child.exited).toBe(3);
+      await run.printed("pid1=");
+      // The command is `sh`: another PID 1 is the init process.
+      expect(run.output()).not.toContain("pid1=sh");
     });
 
-    test("AC-7.1: stopping a running container ends its command within the grace and leaves no container", async () => {
-      const { name, argv } = await run("sleep 300");
-      const child = Bun.spawn([engine, ...argv], { env: environment, stdin: "pipe", stdout: "ignore", stderr: "ignore" });
-      for (let waited = 0; waited < 20_000; waited += 200) {
-        if (Bun.spawnSync([engine, "inspect", "--type", "container", name], { stdout: "ignore", stderr: "ignore" }).exitCode === 0) break;
-        await Bun.sleep(200);
-      }
-      const started = Date.now();
-      Bun.spawnSync([engine, "stop", "--time", "2", name], { stdout: "ignore", stderr: "ignore" });
-      await removeContainer(engine, engine, name, environment, 30_000);
-      await child.exited;
-      expect(Date.now() - started).toBeLessThan(2_000 + 5_000);
-      const left = Bun.spawnSync([engine, "ps", "--all", "--filter", `name=${name}`, "--format", "{{.Names}}"], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
-      expect(left).toBe("");
-    });
+    for (const [what, command] of [["a command", "exec sleep 300"], ["a command that ignores the stop request", "trap '' TERM; while :; do sleep 1; done"]] as const) {
+      test(`AC-7.1: the shared stop path ends ${what} within the grace and leaves no container`, async () => {
+        const run = await launch(`echo ready; ${command}`);
+        await run.printed("ready");
+        const process: ExecutionProcess = { stdout: run.child.stdout, stderr: run.child.stderr, exited: run.child.exited, terminate: () => run.child.kill("SIGTERM"), kill: () => run.child.kill("SIGKILL") };
+        const stop = new AbortController();
+        const supervised = superviseProcess(process, { signal: stop.signal, interruptGraceMs: 2_000 });
+        const started = Date.now();
+        stop.abort();
+        const outcome = await supervised;
+        // What a run's close() does next.
+        await removeContainer(engine, engine, run.name, environment, 30_000);
+        expect(outcome.interrupted).toBe(true);
+        expect(outcome.timedOut).toBe(false);
+        expect(Date.now() - started).toBeLessThan(2_000 + 5_000);
+        expect(left(run.name)).toBe("");
+      });
+    }
   });
 }

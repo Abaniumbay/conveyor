@@ -452,7 +452,7 @@ describe("change.baseTestsRun without Bubblewrap", () => {
 
 /** A fake docker on PATH: its `run` records the host source of the `/workspace` mount and what `src/prod.ts` held in it, then writes the report there. */
 describe("change.baseTestsRun in a container", () => {
-  async function engine(w: World) {
+  async function engine(w: World, executable = "docker") {
     const bin = w.at("bin");
     await mkdir(bin, { recursive: true });
     const log = w.at("engine.log");
@@ -471,8 +471,8 @@ if [ "$1" = "run" ]; then
 fi
 exit 2
 `;
-    await writeFile(path.join(bin, "docker"), script);
-    await chmod(path.join(bin, "docker"), 0o755);
+    await writeFile(path.join(bin, executable), script);
+    await chmod(path.join(bin, executable), 0o755);
     process.env.PATH = `${bin}:${originalPath}`;
     return async () => (existsSync(log) ? (await readFile(log, "utf8")).split("\n").filter(Boolean) : []);
   }
@@ -490,6 +490,19 @@ exit 2
     expect(runs[0]).toContain("prod=base");
     expect(existsSync(src)).toBe(false);
   });
+  for (const executable of ["docker", "podman"] as const) {
+    test(`AC-3.1: with ${executable} configured the base tests' run request has one --init before the image`, async () => {
+      const w = await world({ repository: { image: { reference: "example.com/app:1" } }, root: { containerRuntime: { engine: executable } } });
+      const calls = await engine(w, executable);
+      expect((await w.run()).status).toBe("pass");
+      const started = (await calls()).filter((line) => /^run /.test(line));
+      expect(started).toHaveLength(1);
+      const words = started[0]!.split(" ");
+      expect(words.filter((word) => word === "--init")).toHaveLength(1);
+      expect(words.indexOf("--init")).toBeLessThan(words.indexOf("example.com/app:1"));
+      for (const kept of ["--rm", "--entrypoint"]) expect(words).toContain(kept);
+    });
+  }
 });
 
 describeSandbox("change.baseTestsRun leaves out criteria recorded as already satisfied on the base", () => {

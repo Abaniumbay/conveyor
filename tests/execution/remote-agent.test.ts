@@ -339,6 +339,8 @@ describe("the pod of an agent run on a worker", () => {
     }
     expect(flag(runs[0]!, "--network")).toStartWith("container:conveyor-net-");
     expect(JSON.stringify(await w.podman.calls())).not.toContain(SECRET);
+    // AC-1.3: the environment file is the only way variables reach the container.
+    for (const run of runs) expect(variableArguments(run)).toEqual([]);
   });
 
   test("the pod brings no network: the harness joins the holder, which forwards the relay and the MCP port", async () => {

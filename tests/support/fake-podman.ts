@@ -145,7 +145,13 @@ const placed = (mounts) => (value) => { const mount = mounts.find(([, target]) =
 ${EXEC_PROGRAM}
 if (command !== "run") process.exit(2);
 // The doctor's probe of the init process: a container of an empty root folder.
-if (rest.includes("--rootfs")) process.exit(0);
+if (rest.includes("--rootfs")) {
+  // Present while it runs, removed on exit as --rm has it.
+  const probe = rest[rest.indexOf("--name") + 1];
+  writeFileSync(containers + probe, JSON.stringify({ pid: null, owner: null, network: null, pod: null, mounts: [] }));
+  if (rest.includes("--rm")) rmSync(containers + probe, { force: true });
+  process.exit(0);
+}
 const flags = {}; let at = 0;
 for (; rest[at].startsWith("-"); at += 1) {
   if (["--rm", "--interactive", "--detach", "--init"].includes(rest[at]) || rest[at].includes("=")) continue;
