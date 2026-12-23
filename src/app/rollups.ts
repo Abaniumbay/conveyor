@@ -322,6 +322,30 @@ export class Rollups {
   }
 
   /**
+   * The issues a pass weighs: all of them for a full read, otherwise the live ones plus the finished
+   * parents that still hold a live child or an unfinished roll-up close, which keep their links and retries.
+   */
+  #issuesFor(repositoryId: string, scope: ReadonlySet<number> | null): StoredIssue[] {
+    const { store } = this.#deps;
+    if (scope === null) return store.listIssues(repositoryId);
+    const live = store.listLiveIssues(repositoryId);
+    const known = new Set(live.map((issue) => issue.id));
+    const finished: StoredIssue[] = [];
+    const add = (issue: StoredIssue | null) => {
+      if (issue && issue.repositoryId === repositoryId && !known.has(issue.id)) {
+        known.add(issue.id);
+        finished.push(issue);
+      }
+    };
+    for (const issue of live) add(store.getParentIssue(issue.id));
+    const prefix = "rollup-completion-close:";
+    for (const { idempotencyKey } of store.listUnfinishedSourceMutationsByKeyPrefix(prefix)) {
+      add(store.getIssue(idempotencyKey.slice(prefix.length, idempotencyKey.lastIndexOf(":"))));
+    }
+    return [...live, ...finished];
+  }
+
+  /**
    * Stores the repository's relationships and moves or completes its roll-up parents. `scope` names
    * the issues a webhook pass reads afresh; the others keep what was read before. Null reads all.
    */
@@ -335,7 +359,7 @@ export class Rollups {
     const refresh = (issue: StoredIssue) => scope === null || scope.has(issue.sourceNumber);
     // A pass scoped to some issues leaves finished history alone: a finished item is read by number
     // where a live one names it. Only a full read (scope null) weighs every stored item.
-    const stored = scope === null ? store.listIssues(repositoryId) : store.listLiveIssues(repositoryId);
+    const stored = this.#issuesFor(repositoryId, scope);
     const issues = stored
       .filter(
         (issue) =>
@@ -438,7 +462,7 @@ export class Rollups {
         ...this.#deps.runningIssueIds(),
       ],
     );
-    const repositoryIssues = scope === null ? store.listIssues(repositoryId) : store.listLiveIssues(repositoryId);
+    const repositoryIssues = this.#issuesFor(repositoryId, scope);
     for (const parent of repositoryIssues) {
       if (store.repositoryPause(repositoryId)) return;
       const children = store.listChildren(parent.id);

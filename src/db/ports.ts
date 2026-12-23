@@ -10,7 +10,7 @@ export type ItemStore = Pick<ConveyorStore,
   | "setRepositoryTrustStatus" | "repositoryTrustStatus"
   | "repositoryPause" | "pauseRepository" | "resumeRepository" | "listPendingPauseRelabels" | "completePauseRelabel"
   | "upsertIssue" | "setIssueMetadata" | "setIssueProjection" | "getIssue" | "getIssueByNumber" | "insertPlaceholderIssue"
-  | "listIssues" | "listSchedulableIssues" | "listIssuesAtStageStatus" | "listInFlightCandidates" | "listLiveIssues" | "newestSourceUpdatedAt"
+  | "listIssues" | "listSchedulableIssues" | "listIssuesAtStageStatus" | "listInFlightCandidates" | "listLiveIssues" | "getParentIssue" | "newestSourceUpdatedAt"
   | "listCurrentIssues" | "listRecoveryCandidates" | "listRecentActivity" | "countFinishedIssues"
   | "listFinishedIssues" | "listBoardIssues" | "countDoneIssuesByRepository" | "projectedStateOf" | "listIssuesWithSkippedReviews"
   | "replaceRelationships" | "listDependencies" | "listDependents" | "listChildren"
@@ -29,7 +29,7 @@ export type JournalStore = Pick<ConveyorStore,
   | "beginStageTransition" | "beginStageTransitionWithMutation" | "completeStageTransition" | "failStageTransition"
   | "listStageTransitions" | "listPendingStageTransitions"
   | "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation"
-  | "getSourceMutation" | "getSourceMutationByKey" | "getLatestSourceMutationByKeyPrefix"
+  | "getSourceMutation" | "getSourceMutationByKey" | "getLatestSourceMutationByKeyPrefix" | "listUnfinishedSourceMutationsByKeyPrefix"
 >;
 
 /** What gates read: findings, criterion approvals and test evidence, review threads, todos, release lookups, indicators, manual gates and advisory CI. */

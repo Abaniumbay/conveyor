@@ -1414,6 +1414,17 @@ export class ConveyorStore {
     return rows.map((row) => this.mapIssue(row));
   }
 
+  /** The parent a stored relationship names for the item; null when it has none. */
+  getParentIssue(childId: string): StoredIssue | null {
+    const row = this.#database
+      .query(
+        `SELECT p.* FROM issue_relationships r JOIN issues p ON p.id = r.parent_id
+         WHERE r.child_id = ? LIMIT 1`,
+      )
+      .get(childId) as Record<string, SQLQueryBindings> | null;
+    return row ? this.mapIssue(row) : null;
+  }
+
   /** The newest source change stored for a repository, finished items included; null when it stored none. */
   newestSourceUpdatedAt(repositoryId: string): string | null {
     const row = this.#database
@@ -2731,6 +2742,18 @@ export class ConveyorStore {
       )
       .get(prefix, `${prefix}\u{10FFFF}`) as Record<string, SQLQueryBindings> | null;
     return row ? this.mapSourceMutation(row) : null;
+  }
+
+  /** Source mutations under a key prefix that have not succeeded. A key range, so the unique key index serves it. */
+  listUnfinishedSourceMutationsByKeyPrefix(prefix: string): SourceMutation[] {
+    const rows = this.#database
+      .query(
+        `SELECT * FROM source_mutations
+         WHERE idempotency_key >= ? AND idempotency_key < ? AND status <> 'succeeded'
+         ORDER BY idempotency_key`,
+      )
+      .all(prefix, `${prefix}\u{10FFFF}`) as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapSourceMutation(row));
   }
 
   private mapSourceMutation(row: Record<string, SQLQueryBindings>): SourceMutation {
