@@ -32,12 +32,7 @@ async function setup(options: { noWorkspace?: boolean; needsInput?: boolean; que
   await mkdir(repositoryPath);
   await writeFile(path.join(root, "worker.md"), "Work.");
   await writeFile(path.join(root, "config.yml"), `
-settings:
-  database: ${root}/db.sqlite
-  logs: ${root}/logs
-  workspaces: ${root}/workspaces
-  artifacts: ${root}/artifacts
-  image: { reference: example.com/app:1 }
+settings: { database: ${root}/db.sqlite, logs: ${root}/logs, workspaces: ${root}/workspaces, artifacts: ${root}/artifacts, image: { reference: example.com/app:1 } }
 web: {}
 sources: { github: { type: github } }
 runners: { codex: { type: codex } }
