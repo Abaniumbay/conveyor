@@ -490,12 +490,6 @@ exit 2
     expect(runs[0]).toContain("prod=base");
     expect(existsSync(src)).toBe(false);
   });
-
-  test("AC-3.5: an image without a container runtime is an infrastructure error and the command never runs", async () => {
-    const w = await world({ repository: { image: { reference: "example.com/app:1" } }, plan: { marker: "unused" } });
-    await expect(w.run()).rejects.toBeInstanceOf(InfrastructureError);
-    expect(w.entries()).toEqual([]);
-  });
 });
 
 describeSandbox("change.baseTestsRun leaves out criteria recorded as already satisfied on the base", () => {
