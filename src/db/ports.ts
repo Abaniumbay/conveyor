@@ -10,7 +10,7 @@ export type ItemStore = Pick<ConveyorStore,
   | "setRepositoryTrustStatus" | "repositoryTrustStatus"
   | "repositoryPause" | "pauseRepository" | "resumeRepository" | "listPendingPauseRelabels" | "completePauseRelabel"
   | "upsertIssue" | "setIssueMetadata" | "setIssueProjection" | "getIssue" | "getIssueByNumber" | "insertPlaceholderIssue"
-  | "listIssues" | "listRecoveryCandidates" | "listRecentActivity" | "countFinishedIssues"
+  | "listIssues" | "listCurrentIssues" | "listRecoveryCandidates" | "listRecentActivity" | "countFinishedIssues"
   | "replaceRelationships" | "listDependencies" | "listDependents" | "listChildren"
   | "activateEnrollment" | "getActiveEnrollment" | "getEnrollment" | "endActiveEnrollment"
   | "recordWorkspace" | "getActiveWorkspace" | "listActiveWorkspaces" | "markWorkspaceRemoved"

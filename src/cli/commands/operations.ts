@@ -157,9 +157,10 @@ interface BoardEntry { item: string; title: string; stage: string | null; state:
 
 export const board: Command = {
   name: "board",
-  summary: "list the items Conveyor tracks with their stage and state",
+  summary: "list the current work Conveyor tracks with its stage and state",
+  options: { all: { type: "boolean", description: "also list retained history: finished Done items and items closed outside the workflow" } },
   async run(context) {
-    const entries = await control<BoardEntry[]>(context, "GET", "/v1/board");
+    const entries = await control<BoardEntry[]>(context, "GET", context.options.all ? "/v1/board?all=1" : "/v1/board");
     if (context.json) return printJson(context, entries);
     if (entries.length === 0) return context.out("No items.");
     const width = Math.max(...entries.map((entry) => entry.item.length));

@@ -191,7 +191,11 @@ Show versions, paths, dashboard URL, service health, capacity, stopped items and
 
 ### `conveyor board`
 
-List the items Conveyor tracks with their stage and state.
+List the current work Conveyor tracks with its stage and state.
+
+| Option | Description |
+| --- | --- |
+| `--all` | also list retained history: finished Done items and items closed outside the workflow |
 
 ### `conveyor item show <item>`
 

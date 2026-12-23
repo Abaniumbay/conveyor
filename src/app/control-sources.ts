@@ -35,7 +35,7 @@ export interface ActiveWork {
 /** The store reads the operator interfaces make (the operator MCP's tools read the item, run and evidence ones). */
 export type ControlStore =
   & Pick<ItemStore,
-    | "getIssue" | "getIssueByNumber" | "listIssues" | "listRepositories" | "listChildren" | "listDependencies"
+    | "getIssue" | "getIssueByNumber" | "listIssues" | "listCurrentIssues" | "listRepositories" | "listChildren" | "listDependencies"
     | "getCurrentPullRequest" | "repositoryTrustStatus">
   & Pick<JournalStore, "listStageTransitions" | "executions">
   & Pick<ConversationStore, "getQuestion" | "listOpenQuestions" | "listConversationMessages">
