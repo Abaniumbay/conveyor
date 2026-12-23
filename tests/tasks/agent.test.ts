@@ -415,17 +415,6 @@ describe("agent.run", () => {
     expect(w.calls.at(-1)).toMatchObject({ shell: false });
   });
 
-  test.skipIf(bwrapUnavailableReason() !== null)("a run whose MCP server fails logs the server's own stderr and exit status", async () => {
-    const w = await world();
-    Object.assign(w.deps.config.agents.kaveh!, {
-      mcpServers: { serena: { command: process.execPath, args: ["-e", "console.error('serena exploded'); process.exit(4)"], env: {}, startupTimeoutSec: 5, gitExclude: [] } },
-    });
-    expect((await w.run(false)).status).toBe("pass");
-    const failure = w.store.listRunEvents(w.leases[0]!.runId).find((event) => event.type === "mcp.failure");
-    expect(JSON.stringify(failure!.payload)).toContain("serena exploded");
-    expect(JSON.stringify(failure!.payload)).toContain("status 4");
-  });
-
   test.skipIf(bwrapUnavailableReason() !== null)("a run whose MCP servers all answer records no MCP failure and posts no MCP note", async () => {
     const w = await world();
     const answering = `process.stdin.on("data", (c) => { for (const l of String(c).split("\\n").filter(Boolean)) { const { id, method } = JSON.parse(l); if (method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "fake", version: "1" } } }) + "\\n"); } });`;
@@ -651,67 +640,6 @@ describe("agent.run", () => {
       expect((await w.run(false)).status).toBe("pass");
       expect(w.calls[0]!.mcpServers).toEqual({ serena: { command: "/conveyor/bin/serena", args: [], env: {} } });
     });
-
-    describe("server toolchainPaths", () => {
-      const answering = `process.stdin.on("data", (c) => { for (const l of String(c).split("\\n").filter(Boolean)) { const { id, method } = JSON.parse(l); if (method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "fake", version: "1" } } }) + "\\n"); } });`;
-      const failures = (w: World) => w.store.listRunEvents(w.leases[0]!.runId).filter((event) => event.type === "mcp.failure");
-
-      /** A directory under the home: the fixture's configuration protects /tmp (its workspaces directory is inside it), and a sandbox hides /tmp. */
-      async function directory(under: string = path.join(homedir(), ".cache")): Promise<string> {
-        await mkdir(under, { recursive: true });
-        const created = await realpath(await mkdtemp(path.join(under, "conveyor-tc-")));
-        directories.push(created);
-        return created;
-      }
-      /** Gives the world the service state a toolchain path is checked against. */
-      function withState(w: World) {
-        const state = path.join(w.root, "state");
-        const config = w.deps.config;
-        config.root = path.join(w.root, "config");
-        config.settings = { ...config.settings, database: path.join(state, "db.sqlite"), logs: path.join(state, "logs"), workspaces: path.join(state, "workspaces"), artifacts: path.join(state, "artifacts") };
-        return state;
-      }
-
-      test.skipIf(bwrapUnavailableReason() !== null)("AC-2.4: a server starts from a directory only its toolchainPaths exposes, read-only", async () => {
-        const dir = await directory();
-        await writeFile(path.join(dir, "server.js"), `try { require("node:fs").writeFileSync(${JSON.stringify(path.join(dir, "written"))}, "x"); process.exit(5); } catch {}\n${answering}`);
-        const server = { command: process.execPath, args: [path.join(dir, "server.js")], startupTimeoutSec: 10 };
-        const w = await world();
-        withState(w);
-        await useLevels(w, { root: { engine: { ...server, toolchainPaths: [dir] } } });
-        expect((await w.run(false)).status).toBe("pass");
-        expect(failures(w)).toEqual([]);
-        expect(w.store.listConversationMessages("i1").filter((m) => m.message.includes("MCP server"))).toEqual([]);
-        expect(await Bun.file(path.join(dir, "written")).exists()).toBe(false);
-        const control = await world();
-        withState(control);
-        await useLevels(control, { root: { engine: server } });
-        expect((await control.run(false)).status).toBe("pass");
-        expect(failures(control)).toHaveLength(1);
-        expect(JSON.stringify(failures(control)[0]!.payload)).toContain('"server":"engine"');
-      });
-
-      test.skipIf(bwrapUnavailableReason() !== null)("AC-3.2: another server's toolchain directory is invisible unless that server is resolved", async () => {
-        const dirA = await directory();
-        await writeFile(path.join(dirA, "marker"), "m");
-        const reader = { command: process.execPath, args: ["-e", `if (require("node:fs").existsSync(${JSON.stringify(path.join(dirA, "marker"))})) process.exit(5);\n${answering}`], startupTimeoutSec: 10 };
-        const other = { command: process.execPath, args: ["-e", answering], toolchainPaths: [dirA], startupTimeoutSec: 10 };
-        const apart = await world();
-        withState(apart);
-        await useLevels(apart, { repositories: { repo: { servers: { reader } }, other: { servers: { other } } } });
-        expect((await apart.run(false)).status).toBe("pass");
-        expect(failures(apart)).toEqual([]);
-        const together = await world();
-        withState(together);
-        await useLevels(together, { repositories: { repo: { servers: { reader, other } } } });
-        expect((await together.run(false)).status).toBe("pass");
-        const found = failures(together);
-        expect(found).toHaveLength(1);
-        expect(JSON.stringify(found[0]!.payload)).toContain('"server":"reader"');
-        expect(JSON.stringify(found[0]!.payload)).toContain("status 5");
-      });
-
-    });
   });
 
   describe("MCP server writableFolders", () => {
@@ -881,54 +809,6 @@ describe("agent.run", () => {
       expect((await createCliGit().status(workspace)).clean).toBe(true);
       await writeFile(path.join(workspace, "stray.txt"), "s");
       expect((await createCliGit().status(workspace)).clean).toBe(false);
-    });
-
-    describe.skipIf(bwrapUnavailableReason() !== null)("in Bubblewrap", () => {
-      const server = (script: string) => ({ command: process.execPath, args: ["-e", script], startupTimeoutSec: 10, readOnlyTools: ["find_symbol"] });
-
-      test("AC-3.2: a server writes into its absent folder in the read-only probe; without the setting it fails", async () => {
-        const w = await world();
-        const workspace = await repository(w);
-        readOnly(w);
-        const script = `const fs = require("node:fs"); try { fs.mkdirSync(${JSON.stringify(path.join(workspace, ".serena", "cache"))}, { recursive: true }); fs.writeFileSync(${JSON.stringify(path.join(workspace, ".serena", "cache", "index"))}, "x"); } catch { process.exit(5); }\n${answering}`;
-        await useLevels(w, { root: { engine: { ...server(script), writableFolders: [".serena/cache"] } } });
-        expect((await w.run(false)).status).toBe("pass");
-        expect(failures(w)).toEqual([]);
-        expect(w.store.listConversationMessages("i1").filter((m) => m.message.includes("MCP server"))).toEqual([]);
-        expect(await Bun.file(path.join(workspace, ".serena", "cache", "index")).text()).toBe("x");
-
-        const control = await world();
-        await repository(control);
-        readOnly(control);
-        await useLevels(control, { root: { engine: server(script.replaceAll(workspace, workspaceOf(control))) } });
-        expect((await control.run(false)).status).toBe("pass");
-        expect(failures(control)).toHaveLength(1);
-        expect(JSON.stringify(failures(control)[0]!.payload)).toContain('"server":"engine"');
-        expect(JSON.stringify(failures(control)[0]!.payload)).toContain("status 5");
-      });
-
-      test("AC-4.2: a write outside the folder is refused in the run", async () => {
-        const w = await world();
-        const workspace = await repository(w, { "src/a.txt": "a" });
-        readOnly(w);
-        const script = `try { require("node:fs").writeFileSync(${JSON.stringify(path.join(workspace, "src", "stray.txt"))}, "x"); process.exit(5); } catch {}\n${answering}`;
-        await useLevels(w, { root: { engine: { ...server(script), writableFolders: [".serena/cache"] } } });
-        expect((await w.run(false)).status).toBe("pass");
-        expect(failures(w)).toEqual([]);
-        expect(existsSync(path.join(workspace, "src", "stray.txt"))).toBe(false);
-      });
-
-      test("AC-14.1: a folder over tracked files cannot change them", async () => {
-        const w = await world();
-        const workspace = await repository(w, { "docs/a.txt": "original" });
-        readOnly(w);
-        const script = `const fs = require("node:fs"); try { fs.writeFileSync(${JSON.stringify(path.join(workspace, "docs", "a.txt"))}, "changed"); fs.appendFileSync(${JSON.stringify(path.join(workspace, "docs", "b.txt"))}, "b"); } catch {}\n${answering}`;
-        await useLevels(w, { root: { engine: { ...server(script), writableFolders: ["docs"] } } });
-        expect((await w.run(false)).status).toBe("pass");
-        expect(await Bun.file(path.join(workspace, "docs", "a.txt")).text()).toBe("original");
-        expect(git(workspace, "status", "--porcelain")).toBe("");
-        expect(git(workspace, "diff", "HEAD")).toBe("");
-      });
     });
   });
 

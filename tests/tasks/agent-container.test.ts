@@ -102,7 +102,7 @@ async function world(levels: Levels = {}) {
       script: localBackend.script,
       agent: (job) => localBackend.agent({
         ...job, container: job.container && { ...job.container, remote: undefined },
-        filesystem: { ...job.filesystem, runtime: job.filesystem.runtime?.map((command) => (command.startsWith("/conveyor/bin/") ? mcp : command)) },
+        filesystem: { ...job.filesystem, ...(job.filesystem.runtime ? { runtime: job.filesystem.runtime.map((command) => (command.startsWith("/conveyor/bin/") ? mcp : command)) } : {}) },
       }),
     } as ExecutionBackend,
     delivery: async () => ({ pullRequest: null, checks: [] }),
