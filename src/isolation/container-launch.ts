@@ -2,6 +2,7 @@
 // field (mounts, network, environment, user), so a feature that extends the launch adds to the specification
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
+import { createHash } from "node:crypto";
 import type { ContainerEngine } from "./image-preparation";
 import { PROXY_VARIABLES } from "./sandbox";
 
@@ -28,7 +29,7 @@ export interface ContainerVolume {
  * The container's network. `none` is the default; `container` joins the network namespace of another container of
  * the run (the run network's holder). A container never joins the host network.
  */
-export type ContainerNetwork = { mode: "none" } | { mode: "named"; name: string } | { mode: "container"; name: string };
+export type ContainerNetwork = { mode: "none" } | { mode: "named"; name: string } | { mode: "container"; name: string } | { mode: "pod" };
 
 export interface ContainerLaunchSpec {
   engine: ContainerEngine;
@@ -74,7 +75,8 @@ function mountArgument(mount: ContainerMount | ContainerVolume): string {
   return `${mount.source}:${mount.target}${mount.readOnly ? ":ro" : ""}`;
 }
 
-function networkArguments(network: ContainerNetwork): string[] {
+export function networkArguments(network: ContainerNetwork): string[] {
+  if (network.mode === "pod") return [];
   return ["--network", network.mode === "none" ? "none" : network.mode === "container" ? `container:${network.name}` : network.name];
 }
 
@@ -136,17 +138,24 @@ export function removeContainerArgv(engine: ContainerEngine, name: string): stri
   return ["rm", "--force", ...(engine === "podman" ? ["--time", "0"] : []), name];
 }
 
-export async function runEngine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+export async function runEngine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   const child = Bun.spawn([executable, ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const finished = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   // A hung client may leave grandchildren holding its pipes: the bound must not wait for them.
   const hung = new Promise<null>((resolve) => { timer = setTimeout(() => { child.kill("SIGKILL"); resolve(null); }, timeoutMs); });
+  // An interrupted caller does not wait for the client: it is killed and the call ends as a timeout does.
+  const stop = () => { child.kill("SIGKILL"); clearTimeout(timer); aborted(); };
+  let aborted = () => {};
+  const interrupted = new Promise<null>((resolve) => { aborted = () => resolve(null); });
+  if (signal?.aborted) stop();
+  else signal?.addEventListener("abort", stop, { once: true });
   try {
-    const result = await Promise.race([finished, hung]);
+    const result = await Promise.race([finished, hung, interrupted]);
     return result === null ? { code: null, stdout: "", stderr: "", timedOut: true } : { code: result[2], stdout: result[0], stderr: result[1], timedOut: false };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
   }
 }
 
@@ -185,11 +194,18 @@ const ABSENT = /no such (container|object)|no container with (name or )?id/i;
 /** Removes the container by name and confirms it: an already removed container is fine, a failed or hung removal throws. */
 export async function removeContainer(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
   let last = "";
+  let hung = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await Bun.sleep(100);
     const removed = await runEngine(executable, removeContainerArgv(engine, name), env, timeoutMs);
     if (removed.code === 0 || (removed.code !== null && ABSENT.test(removed.stderr))) return;
+    hung = removed.timedOut;
     last = removed.timedOut ? `no answer within ${timeoutMs}ms` : removed.stderr.trim() || `exit ${removed.code}`;
+  }
+  // A removal that never answers may have done its work: only the engine saying the container is absent proves it.
+  if (hung) {
+    const found = await runEngine(executable, ["inspect", "--type", "container", name], env, timeoutMs);
+    if (found.code !== null && found.code !== 0 && ABSENT.test(found.stderr)) return;
   }
   throw new Error(`container ${name} could not be removed: ${last}`);
 }
@@ -199,12 +215,20 @@ const ABSENT_POD = /no such pod|no pod with (name or )?id/i;
 /** How the name of a run's pod starts. */
 export const POD_PREFIX = "conveyor-pod-";
 
+/** The name of the pod of one run: the run's key and a suffix that tells two starts of it apart. */
+export const podName = (key: string, suffix: string): string => `${POD_PREFIX}${key}-${suffix}`;
+
+/** The part of a worker job's id that its pod name carries. */
+export const jobPodKey = (job: string): string => createHash("sha256").update(job).digest("hex").slice(0, 12);
+
 /**
- * Creates the pod a run's containers live in. It shares no namespace, so it has no network of its own: each container
- * of it still chooses its own network (none, or the run network's holder).
+ * Creates the pod a run's containers live in. By default it shares no namespace, so it has no network of its own: each
+ * container of it still chooses its own network (none, or the run network's holder). With `sharedNetwork` its members
+ * share one network namespace that has loopback and nothing else, and none of them names a network.
  */
-export async function createPod(executable: string, name: string, owner: string | undefined, env: Record<string, string>, timeoutMs: number): Promise<void> {
-  const created = await runEngine(executable, ["pod", "create", "--name", name, ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), "--share", "none"], env, timeoutMs);
+export async function createPod(executable: string, name: string, owner: string | undefined, env: Record<string, string>, timeoutMs: number, sharedNetwork = false): Promise<void> {
+  const share = sharedNetwork ? ["--share", "net", "--network", "none"] : ["--share", "none"];
+  const created = await runEngine(executable, ["pod", "create", "--name", name, ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), ...share], env, timeoutMs);
   if (created.code !== 0) throw new Error(`pod ${name} could not be created${created.timedOut ? ` within ${timeoutMs}ms` : ""}: ${created.stderr.trim() || `exit ${created.code}`}`);
 }
 

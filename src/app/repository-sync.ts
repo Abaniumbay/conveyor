@@ -64,7 +64,7 @@ export interface RepositorySyncDeps {
   config: ConveyorConfig;
   store: ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore & EventStore;
   source: Pick<IssueSourceAdapter, "getIssue"> & Pick<ItemMetadata, "getIssueFieldValues">
-    & Pick<ItemSourceAdmin, "repositoryVisibility"> & Pick<SourceCache, "forgetRepository">;
+    & Pick<ItemSourceAdmin, "repositoryVisibility"> & Pick<SourceCache, "forgetRepository" | "forgetIssue">;
   /** The item source fenced at the repository's pause. */
   fencedSource: (repositoryId: string) => Pick<IssueSourceAdapter, "listIssues" | "getIssueProvenance" | "getIssue">
     & Pick<ItemSourceAdmin, "ensureLabels"> & Pick<ItemLifecycle, "createIssue">;
@@ -282,23 +282,60 @@ export class RepositorySync {
   /**
    * Reads every repository. A repository whose webhook Conveyor manages is read only at startup, and
    * then only the issues changed since Conveyor last saw it: its deliveries keep it current from there.
-   * A repository without one (polling) is read in full at startup and on every periodic tick.
+   * A repository without one (polling) is read in full at startup and on every periodic tick. A
+   * periodic tick still reads the items of a managed repository that wait for the source to show the
+   * stage they advanced to.
    */
   async reconcileAll(options: { skipFresh?: boolean } = {}): Promise<void> {
     let read = 0;
+    const awaitingReads: Promise<void>[] = [];
     for (const id of Object.keys(this.#deps.config.repositories)) {
       const managed = this.#deps.webhooks.url(id) !== null;
-      if (options.skipFresh && managed) continue;
+      if (options.skipFresh && managed) {
+        // In parallel: a repository whose lock is held for long must not hold back the others.
+        awaitingReads.push(this.#readAwaitingItems(id));
+        continue;
+      }
       await this.#reconcileOne(id, managed ? "changed" : "full");
       read += 1;
     }
+    await Promise.all(awaitingReads);
     this.#deps.resumePurges();
-    // A tick that read nothing changed nothing; startup always completes, even with no repository to read.
+    // A tick that read no repository completed no pass; startup always completes, even with no repository to read.
     if (options.skipFresh && read === 0) return;
     this.#lastReconciledAt = new Date().toISOString();
     this.#deps.store.events().append("service.reconciled", { failed: this.#repositoryErrors.size });
     this.#deps.interruptIneligibleRuns();
     this.#deps.recoverPendingScheduledAnswers();
+  }
+
+  /**
+   * Reads afresh each item that advanced and still waits for the source to show its new stage. Its
+   * label delivery can be handled while the previous stage still runs, or be lost, and no other
+   * delivery has to follow, so nothing else would make the item ready. The read decides from the
+   * labels the item carries now; an item they do not allow to start keeps waiting. Never rejects: an
+   * item that could not be read is read again on the next tick.
+   */
+  async #readAwaitingItems(repositoryId: string): Promise<void> {
+    const { store, source } = this.#deps;
+    const repository = this.#deps.config.repositories[repositoryId];
+    if (!repository || store.repositoryPause(repositoryId)) return;
+    const awaiting = (issueId: string) => store.getStageState(issueId)?.status === "awaiting-source";
+    for (const issue of store.listIssues(repositoryId)) {
+      // Removing the paused label is itself a delivery, which makes the item ready.
+      if (issue.projectedState === "paused" || issue.projectedState === "unlisted" || !awaiting(issue.id)) continue;
+      try {
+        await this.withRepositoryLock(repositoryId, async () => {
+          // A delivery may have settled the item while this waited for the lock.
+          if (this.#deps.shuttingDown() || !awaiting(issue.id)) return;
+          // The held copy can miss a change whose delivery was lost, such as the paused label.
+          source.forgetIssue?.(repository.address, issue.sourceNumber);
+          await this.#refreshIssues(repositoryId, [issue.sourceNumber]);
+        });
+      } catch (error) {
+        log.warn("Could not read an item waiting for its new stage's labels", this.#deps.itemFields(issue.id), error);
+      }
+    }
   }
 
   /**

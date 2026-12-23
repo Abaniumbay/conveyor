@@ -191,7 +191,11 @@ Show versions, paths, dashboard URL, service health, capacity, stopped items and
 
 ### `conveyor board`
 
-List the items Conveyor tracks with their stage and state.
+List the current work Conveyor tracks with its stage and state.
+
+| Option | Description |
+| --- | --- |
+| `--all` | also list retained history: finished Done items and items closed outside the workflow |
 
 ### `conveyor item show <item>`
 
@@ -327,6 +331,12 @@ Run events and artifact directories follow the configured retention policy for r
 | `--dry-run` | report what would be deleted without deleting it |
 | `--run-history <duration>` | this time instead of settings.retention.runHistory |
 | `--artifacts <duration>` | this time instead of settings.retention.artifacts |
+
+### `conveyor db vacuum`
+
+Compact the database file offline to return free pages to the disk.
+
+Offline maintenance: the service must be stopped first (conveyor service stop), and the command refuses while it runs. Back up first (conveyor upgrade keeps backups; or copy state/conveyor.sqlite) and have free disk space of roughly twice the database's size on its disk, plus a temporary copy of the compacted data in the temp directory (TMPDIR, which can point to a roomier disk). It prunes and migrates nothing and does not read settings.retention; run conveyor cleanup first to free rows, this returns the space. Start the service again with conveyor service start.
 
 ### `conveyor diagnostics export`
 
