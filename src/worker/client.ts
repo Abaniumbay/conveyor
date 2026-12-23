@@ -289,9 +289,7 @@ export class WorkerClient {
           welcomed = true;
           this.#leaseMs = message.leaseMs;
           this.#renewed = sent.get(-1)!;
-          for (const lease of [...this.#unreported]) session.send({ type: "released", leaseId: lease });
-          this.#unreported.clear();
-          for (const lease of this.leases()) if (!message.keep.includes(lease)) void this.#stop(lease);
+          this.#settleAtWelcome(session, message.keep);
           let sequence = 0;
           limitSilence = () => {
             clearTimeout(silence);
@@ -423,6 +421,13 @@ export class WorkerClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** Sends the ends reached while offline, and stops the leases the coordinator no longer keeps. */
+  #settleAtWelcome(session: { send: (message: { type: "released"; leaseId: string }) => void }, keep: string[]): void {
+    for (const lease of [...this.#unreported]) session.send({ type: "released", leaseId: lease });
+    this.#unreported.clear();
+    for (const lease of this.leases()) if (!keep.includes(lease)) void this.#stop(lease);
   }
 
   /** The job cannot be stopped in time: the lease no longer holds a slot, and the coordinator is told it was lost. */
