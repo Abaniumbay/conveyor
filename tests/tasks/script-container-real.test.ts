@@ -12,10 +12,9 @@ import path from "node:path";
 import { removeContainer, renderContainerArgv } from "../../src/isolation/container-launch";
 import { packageCacheVolumeName } from "../../src/isolation/package-cache";
 import { hostPlatform } from "../../src/isolation/image-preparation";
-import { localBackend } from "../../src/execution/local";
-import { collectProcess, RunnerProcessError } from "../../src/runner/json-process";
+import { ConveyorStore } from "../../src/db/store";
+import { RunnerProcessError } from "../../src/runner/json-process";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
-import { confinedScriptJob } from "../../src/tasks/script-sandbox";
 import type { ScriptContext } from "../../src/tasks/context";
 import { runTask, type TaskResult } from "../../src/tasks/contract";
 import { load } from "../config/run-access-fixture";
@@ -253,14 +252,46 @@ for (const engine of ENGINES) {
 
     for (const [what, command, resists] of [["a command", "exec sleep 300", false], ["a command that ignores the stop request", "trap '' TERM; while :; do sleep 1; done", true]] as const) {
       test(`AC-7.1: interrupting a step that runs ${what} on this host ends it within the grace and leaves no container`, async () => {
-        // The path of the base tests of a change: the coordinator's container, through the production launch and supervision.
+        // The path of the base tests of a change, through the public task: its production launch, supervision and cleanup.
         const base = await shortTemporaryDirectory("cv-stop-", { visibleInSandbox: true });
         cleanups.push(() => rm(base, { recursive: true, force: true }));
-        const [workspace, repository, scripts] = ["ws", "repo", "scripts"].map((name) => path.join(base, name)) as [string, string, string];
-        await Promise.all([workspace, repository, scripts].map((directory) => mkdir(directory, { recursive: true })));
+        const at = (...parts: string[]) => path.join(base, ...parts);
+        const git = (cwd: string, ...args: string[]) => {
+          const out = Bun.spawnSync(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+          if (out.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${out.stderr.toString()}`);
+          return out.stdout.toString().trim();
+        };
+        const [origin, seed, worktree] = [at("origin.git"), at("seed"), at("state/workspaces/wt")];
+        git(base, "init", "-q", "--bare", "-b", "main", origin);
+        await mkdir(seed, { recursive: true });
+        git(seed, "init", "-q", "-b", "main");
+        await mkdir(path.join(seed, "tests"), { recursive: true });
+        await writeFile(path.join(seed, "tests/a.test.ts"), "base");
+        git(seed, "add", "-A"); git(seed, "commit", "-q", "-m", "base");
+        git(seed, "remote", "add", "origin", origin); git(seed, "push", "-q", "origin", "main");
+        await mkdir(path.dirname(worktree), { recursive: true });
+        git(base, "clone", "-q", origin, worktree);
+        git(worktree, "checkout", "-q", "-b", "feature");
+        await writeFile(path.join(worktree, "tests/a.test.ts"), "head");
+        git(worktree, "add", "-A"); git(worktree, "commit", "-q", "-m", "change"); git(worktree, "push", "-q", "origin", "feature");
+        const scripts = at("scripts");
+        await mkdir(scripts, { recursive: true });
         const script = path.join(scripts, "job.sh");
         await writeFile(script, `cat > /dev/null\n${command}\n`);
-        const config = await load({ root: { artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`, image: { reference: IMAGE }, containerRuntime: { engine }, interruptGrace: "2s" } });
+        const config = await load({
+          root: { artifacts: at("state/artifacts"), database: at("state/db.sqlite"), logs: at("state/logs"), workspaces: at("state/workspaces"), image: { reference: IMAGE }, containerRuntime: { engine }, interruptGrace: "2s" },
+          repositories: { repo: { settings: { baseTests: { command: script, interpreter: ["sh"], report: "reports/junit.xml", testFiles: ["tests/**/*.test.ts"] } } } },
+        });
+        const store = await ConveyorStore.open(at("state/db.sqlite"));
+        cleanups.push(async () => { store.close(); });
+        const item = "github:owner/repo#7";
+        store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: seed, configHash: "h" });
+        store.upsertIssue({ id: item, repositoryId: "repo", sourceNumber: 7, sourceUrl: "https://example.com/7", title: "T", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-12-22T00:00:00Z" });
+        store.setIssueProjection(item, { stage: "implementation", state: "active", warning: null });
+        const enrollment = store.activateEnrollment(item);
+        store.recordWorkspace({ id: "w1", enrollmentId: enrollment.id, path: worktree, branch: "feature", status: "active" });
+        store.replaceCriterionTestEvidence(item, [{ criterionId: "AC-1", manual: false, tests: [{ file: "tests/a.test.ts", name: "t" }], baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: null, recordedAt: "2026-12-22T00:00:00Z" }]);
+
         const containers = () => {
           const found = Bun.spawnSync([engine, "ps", "--all", "--no-trunc", "--filter", "name=conveyor-script-", "--format", "{{.ID}}"], { stdout: "pipe", stderr: "pipe" });
           expect(found.exitCode).toBe(0);
@@ -273,13 +304,14 @@ for (const engine of ENGINES) {
           return found.exitCode === 0 && found.stdout.toString().includes(base);
         };
         const stop = new AbortController();
-        const prepared = await localBackend.script(await confinedScriptJob({
-          config, repositoryId: "repo", repositoryFolder: repository, workspace, stageId: "implementation", instanceKey: `stop\0${process.pid}-${Date.now()}`,
-          script, interpreter: ["sh"], readableFiles: undefined, step: undefined, env: {}, signal: stop.signal, here: true,
-        }));
+        const repository = { id: "repo", address: "owner/repo", folder: seed, baseBranch: "main" };
+        const task = runTask(registry.require("change.baseTestsRun"), {
+          context: { repository: { ...repository, ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 1, taskInstanceId: "base-tests" } } as never,
+          deps: { store, config, repository, issueId: item, signal: stop.signal } as never, config: {},
+          instance: { id: "base-tests", stage: "implementation", idempotencyKey: `stop-${process.pid}-${Date.now()}`, resumed: false },
+        }).then(() => null, (error: unknown) => error);
         let id = "";
-        cleanups.push(async () => { if (id) await removeContainer(engine, engine, id, environment, 30_000).catch(() => undefined); await prepared.close(); });
-        const settled = collectProcess(prepared.start("{}"), { interruptGraceMs: 2_000, signal: stop.signal }).then(() => null, (error: unknown) => error);
+        cleanups.push(async () => { if (id) await removeContainer(engine, engine, id, environment, 30_000).catch(() => undefined); });
         // Running: a new container exists, its PID 1 is the engine's init process and the workload (past its trap) is alive in it.
         for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {
           const fresh = containers().filter((candidate) => !before.has(candidate) && mine(candidate));
@@ -295,10 +327,10 @@ for (const engine of ENGINES) {
         expect(inside.stdout.toString()).toMatch(/\bsleep\b/);
         const started = Date.now();
         stop.abort();
-        const error = await settled;
+        // From the abort to the end of the task, which includes its own cleanup of the container.
+        const error = await task;
         const took = Date.now() - started;
-        // The base tests of a change close the prepared script after the run; that removes a container which outlived its client.
-        await prepared.close();
+        // Checked before any fallback teardown: the production task itself left no container behind.
         expect(containers()).not.toContain(id);
         expect(error).toBeInstanceOf(RunnerProcessError);
         expect((error as RunnerProcessError).message).toContain("process was interrupted");
