@@ -145,9 +145,9 @@ export function containerEnvironment({ folder, environment }: Pick<ContainerScri
 
 interface PodOpening {
   job: ContainerScriptJob;
-  runtime: { engine: ContainerEngine; owner: string };
+  runtime: { engine: ContainerEngine; owner?: string | undefined };
   executable: string;
-  env: NodeJS.ProcessEnv;
+  env: Record<string, string>;
   graceMs: number;
   signal: AbortSignal | undefined;
   suffix: string;
