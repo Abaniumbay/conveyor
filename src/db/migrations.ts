@@ -1378,6 +1378,23 @@ export const migrations: readonly Migration[] = [
   {
     version: 64,
     sql: `
+      -- The release lookups a criterion's evidence cites, in the order given; none for evidence from before.
+      CREATE TABLE criterion_test_evidence_lookups (
+        issue_id TEXT NOT NULL,
+        criterion_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        lookup_id TEXT NOT NULL REFERENCES release_lookups(id) ON DELETE CASCADE,
+        PRIMARY KEY (issue_id, criterion_id, ordinal),
+        FOREIGN KEY (issue_id, criterion_id)
+          REFERENCES criterion_test_evidence(issue_id, criterion_id) ON DELETE CASCADE
+      );
+      -- A deleted lookup finds the rows that cite it.
+      CREATE INDEX criterion_test_evidence_lookups_lookup ON criterion_test_evidence_lookups(lookup_id);
+    `,
+  },
+  {
+    version: 65,
+    sql: `
       -- Which work a cached read serves, for reads whose key does not say (a commit's check runs, a job log): a JSON list of
       -- "issue:<n>" / "change:<n>". Rows from before name none, so retention keeps them.
       ALTER TABLE github_mirror ADD COLUMN owners_json TEXT;

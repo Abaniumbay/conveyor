@@ -316,7 +316,7 @@ describe("github mirror retention", () => {
     first.issue(7, "closed", true);
     first.pull(7, 9, "merged");
     // Return the database to its shape before provenance existed, so reopening really runs the migration.
-    first.store.sqlite().exec("DROP INDEX github_mirror_updated_idx; ALTER TABLE github_mirror DROP COLUMN owners_json; DELETE FROM schema_migrations WHERE version >= 64;");
+    first.store.sqlite().exec("DROP INDEX github_mirror_updated_idx; ALTER TABLE github_mirror DROP COLUMN owners_json; DELETE FROM schema_migrations WHERE version >= 65;");
     const insert = first.store.sqlite().query("INSERT INTO github_mirror(key, kind, version, data, updated_at) VALUES (?, ?, 1, ?, ?)");
     insert.run(CHECKS, "checks", '{"check_runs":[]}', new Date(ago(400)).toISOString());
     insert.run(LOG, "log", '"text"', new Date(ago(400)).toISOString());
