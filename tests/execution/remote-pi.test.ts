@@ -398,6 +398,13 @@ describe("a relayed pi login on a worker", () => {
     expect(w.upstream.requests).toHaveLength(1);
   });
 
+  test("AC-6.4 a pi agent goes to the worker with no placement setting, and nothing starts on the coordinator", async () => {
+    const w = await world({ provider: "anthropic", auth: ANTHROPIC });
+    expect((await w.run({ provider: "anthropic", requests: [{ path: "/v1/messages" }] })).status).toBe("pass");
+    expect(w.onWorkers()).toMatchObject([{ kind: "agent" }]);
+    expect(w.startedHere).toEqual([]);
+  });
+
   test("AC-7.1 AC-9.1 an anthropic API-key login: the request is relayed and the worker holds only the placeholder", async () => {
     const w = await world({ provider: "anthropic", auth: ANTHROPIC });
     expect((await w.run({ provider: "anthropic", requests: [{ path: "/v1/messages" }] })).status).toBe("pass");
