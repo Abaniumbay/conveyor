@@ -13,7 +13,7 @@ import { removeContainer, renderContainerArgv } from "../../src/isolation/contai
 import { packageCacheVolumeName } from "../../src/isolation/package-cache";
 import { hostPlatform } from "../../src/isolation/image-preparation";
 import { localBackend } from "../../src/execution/local";
-import { collectProcess } from "../../src/runner/json-process";
+import { collectProcess, RunnerProcessError } from "../../src/runner/json-process";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { confinedScriptJob } from "../../src/tasks/script-sandbox";
 import type { ScriptContext } from "../../src/tasks/context";
@@ -219,7 +219,8 @@ for (const engine of ENGINES) {
         expect(inside(run.name, "touch /tmp/go").exitCode).toBe(0);
         // Each of the 200 children records its id when it passes the barrier; the count is read once every one of them has ended (is gone or a zombie).
         const count = `n=0; for s in /proc/[0-9]*/stat; do case "$(cat $s 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo zombies=$n`;
-        const ended = `live=0; for p in $(cat /tmp/done 2>/dev/null); do st=$(cat /proc/$p/stat 2>/dev/null) || continue; case "$st" in *") Z "*) ;; *) live=$((live+1));; esac; done; echo started=$(wc -l < /tmp/done) live=$live`;
+        // One snapshot of the file gives both the distinct child ids and the states that are checked.
+        const ended = `snap=$(sort -u /tmp/done 2>/dev/null); live=0; started=0; for p in $snap; do started=$((started+1)); st=$(cat /proc/$p/stat 2>/dev/null) || continue; case "$st" in *") Z "*) ;; *) live=$((live+1));; esac; done; echo started=$started live=$live`;
         let state: RegExpExecArray | null = null;
         for (const end = Date.now() + 40_000; Date.now() < end; await Bun.sleep(500)) {
           const found = inside(run.name, ended);
@@ -266,6 +267,11 @@ for (const engine of ENGINES) {
           return found.stdout.toString().split("\n").filter(Boolean);
         };
         const before = new Set(containers());
+        /** This fixture's container: the one whose configuration names the fixture's own folder. */
+        const mine = (candidate: string) => {
+          const found = Bun.spawnSync([engine, "inspect", candidate], { stdout: "pipe", stderr: "pipe" });
+          return found.exitCode === 0 && found.stdout.toString().includes(base);
+        };
         const stop = new AbortController();
         const prepared = await localBackend.script(await confinedScriptJob({
           config, repositoryId: "repo", repositoryFolder: repository, workspace, stageId: "implementation", instanceKey: `stop\0${process.pid}-${Date.now()}`,
@@ -276,7 +282,7 @@ for (const engine of ENGINES) {
         const settled = collectProcess(prepared.start("{}"), { interruptGraceMs: 2_000, signal: stop.signal }).then(() => null, (error: unknown) => error);
         // Running: a new container exists, its PID 1 is the engine's init process and the workload (past its trap) is alive in it.
         for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {
-          const fresh = containers().filter((candidate) => !before.has(candidate));
+          const fresh = containers().filter((candidate) => !before.has(candidate) && mine(candidate));
           if (fresh.length === 1) id = fresh[0]!;
           if (!id) continue;
           const alive = Bun.spawnSync([engine, "exec", id, "sh", "-c", "cat /proc/1/comm; ps"], { stdout: "pipe", stderr: "pipe" });
@@ -291,9 +297,11 @@ for (const engine of ENGINES) {
         stop.abort();
         const error = await settled;
         const took = Date.now() - started;
-        // The same container, by its identity, before the fallback teardown of the test.
+        // The base tests of a change close the prepared script after the run; that removes a container which outlived its client.
+        await prepared.close();
         expect(containers()).not.toContain(id);
-        expect(error).not.toBeNull();
+        expect(error).toBeInstanceOf(RunnerProcessError);
+        expect((error as RunnerProcessError).message).toContain("process was interrupted");
         expect(took).toBeLessThan(2_000 + 5_000);
         // A workload that ignores the stop request lives until the grace is over.
         if (resists) expect(took).toBeGreaterThanOrEqual(1_800);
