@@ -187,12 +187,12 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       address: repository.address,
       addressUrl: codeHost?.type === "github" ? `https://github.com/${repository.address}` : null,
       color: (index % 8) + 1,
-      health: error !== null ? "degraded" : startupState === null ? "healthy" : "starting",
+      health: healthOf(error, startupState),
       startup: startupState,
       error,
       errorSummary: error === null ? null : concise(error, 240),
       lastReconciledAt,
-      pause: pause === null ? null : { actor: pause.actor, pausedAt: pause.pausedAt, reason: pause.reason },
+      pause: pause && { actor: pause.actor, pausedAt: pause.pausedAt, reason: pause.reason },
       backlog: nonDone.filter((issue) => issue.projectedStage === null).length,
       stages: stages.map((stage) => ({
         id: stage.id,
@@ -241,6 +241,11 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       agentEgressHosts: [...(repository.agentEgress?.httpsHosts ?? [])],
     })),
   };
+}
+
+/** Whether the repository is failing, still starting or healthy. */
+function healthOf(error: string | null, startupState: RepositoryStartupState | null) {
+  return error !== null ? "degraded" as const : startupState === null ? "healthy" as const : "starting" as const;
 }
 
 /** How many issues of the repository have an active run outside the lightweight stages. */
