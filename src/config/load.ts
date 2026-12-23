@@ -1061,6 +1061,11 @@ export async function readConfiguration(target: string, options: LoadConfigOptio
   return { merged, mode, root, warnings, secrets, secretKeys, locate, ...(resolvedImport ? { resolvedImport } : {}) };
 }
 
+function rejectRemovedKeys(merged: unknown, locate: Locate | null): void {
+  const removed = removedKeyIssues(merged);
+  if (removed.length > 0) throw new ConfigError(formatErrors("configuration is invalid:", removed, locate));
+}
+
 export async function loadConfig(
   target: string,
   /** Pass null to validate the schema only, without compiling task plans. */
@@ -1069,8 +1074,7 @@ export async function loadConfig(
 ): Promise<ConveyorConfig> {
   const { merged, mode, root, warnings, secrets, locate, resolvedImport } = await readConfiguration(target, options);
   dropWhenMigrating(merged, options);
-  const removed = removedKeyIssues(merged);
-  if (removed.length > 0) throw new ConfigError(formatErrors("configuration is invalid:", removed, locate));
+  rejectRemovedKeys(merged, locate);
   const parsed = configSchema.safeParse(merged);
   if (!parsed.success) {
     throw new ConfigError(formatErrors("configuration is invalid:", zodErrors(parsed.error.issues, merged), locate));
