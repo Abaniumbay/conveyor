@@ -54,7 +54,7 @@ async function running(options: {
   const store = await ConveyorStore.open(path.join(home, "state/conveyor.sqlite"));
   const config = {
     hash: "config-hash", root: home,
-    settings: { artifacts: path.join(home, "artifacts"), workspaces: path.join(home, "worktrees"), runners: 2, retries: { infrastructureAttempts: 0, usageLimitAttempts: 0, minBackoff: 1, maxBackoff: 1 }, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
+    settings: { artifacts: path.join(home, "artifacts"), workspaces: path.join(home, "worktrees"), runners: 2, retries: { infrastructureAttempts: 0, usageLimitAttempts: 0, minBackoff: 1, maxBackoff: 1 }, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null, contextHistoryMs: 90 * 86_400_000 } },
     web: { listen: "127.0.0.1:7788" }, sources: { github: { type: "github" } },
     labels: {
       enrollment: "conveyor", stageTemplate: "conveyor:{stage}",
@@ -751,6 +751,28 @@ describe("operating through the CLI", () => {
     expect(report.homes.failures[0]).toContain("unreclaimed:");
     expect(repeated.homes.failures).toEqual([]);
     expect(records.filter((record) => record.level === "warn" && record.message === "Could not reclaim some terminal run homes")).toHaveLength(1);
+  });
+
+  test("scheduled cleanup applies the configured context history retention and logs its count", async () => {
+    const { service, store } = await running();
+    const day = 86_400_000;
+    const records: LogRecord[] = [];
+    log.configure({ sinks: [{ write: (record) => records.push(record) }] });
+    for (const [id, number, age] of [["ctx-p", 901, 45 * day], ["ctx-q", 902, 100 * day]] as const) {
+      store.upsertIssue({ id, repositoryId: "app", sourceNumber: number, sourceUrl: `u/${number}`, title: id, body: "", sourceState: "closed", sourceStateReason: null, labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+      store.setIssueProjection(id, { stage: "review", state: "done", warning: null });
+      store.sqlite().query("UPDATE issues SET projection_changed_at = ? WHERE id = ?").run(new Date(Date.now() - age).toISOString(), id);
+      for (let version = 1; version <= 3; version += 1) {
+        store.executions().saveContext(id, { schemaVersion: 1, configHash: `h${version}` } as never, { stage: "review", taskInstanceId: `t${version}`, expectedEpoch: store.executions().stageEpoch(id) });
+      }
+    }
+    const count = (id: string) => (store.sqlite().query("SELECT COUNT(*) AS n FROM context_history WHERE issue_id = ?").get(id) as { n: number }).n;
+
+    expect((await service.applyRetention({ dryRun: true })).contextHistory).toEqual({ versions: 2 });
+    expect([count("ctx-p"), count("ctx-q")]).toEqual([3, 3]);
+    expect((await service.applyRetention()).contextHistory).toEqual({ versions: 2 });
+    expect([count("ctx-p"), count("ctx-q")]).toEqual([3, 1]);
+    expect(records.find((record) => record.message === "Pruned finished work past retention")).toMatchObject({ contextHistory: 2 });
   });
 
   test("a drain stops admission and steering until it is lifted; the restart route needs systemd", async () => {

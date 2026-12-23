@@ -201,6 +201,7 @@ settings:
     runHistory: 90d         # run events (agent transcripts, tool calls); default unlimited
     artifacts: 30d          # per-run artifact directories; default unlimited
     webhookDeliveries: 7d   # stored webhook payloads; default 7d, minimum 24h
+    contextHistory: 30d     # superseded context versions of finished items; default 30d
 ```
 
 The retention settings apply to run events and non-home per-run artifacts of finished runs whose
@@ -225,6 +226,16 @@ pull request or has an open question is kept; deliveries about finished items, a
 (including those stored before this was recorded), expire by age. Each pass deletes at most 1,000
 deliveries per transaction, commits, and lets queued work run before judging the remainder again, so an
 interrupted pass simply continues with the remaining rows next time.
+
+`contextHistory` bounds how long the superseded context versions of a finished item are kept (default
+`30d`; the clock starts when the item reached its terminal `done` state). An item is eligible only when it is
+closed at the source, has left active workflow, has no open pull request and has no pending question; a
+condition that turns false before a batch writes protects the item, because each batch judges eligibility again
+inside its own delete. The highest stored version of an eligible item is always kept, so the current context,
+the execution journals, the stage epochs and the source state are never touched. Reports do not read context
+history, so their results for a period do not change. Each pass deletes at most 1,000 versions per transaction,
+like the webhook delivery pass, and `conveyor cleanup` reports the count (or, with `--dry-run`, what it would
+delete). It is independent of every other retention field.
 
 ## Periodic Operator checks
 

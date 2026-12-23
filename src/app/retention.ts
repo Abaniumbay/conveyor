@@ -7,7 +7,7 @@ import { lstat, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { restoreDirectoryAccess } from "../core/directory-access";
-import type { DeliveryLogStore, EventStore, RunLogStore } from "../db/ports";
+import type { ContextHistoryStore, DeliveryLogStore, EventStore, RunLogStore } from "../db/ports";
 import { TRACE_RETENTION_MS } from "../db/event-log";
 
 export interface RetentionPolicy {
@@ -15,6 +15,8 @@ export interface RetentionPolicy {
   runHistoryMs: number | null;
   /** Per-run artifact directories older than this are deleted; null keeps them. */
   artifactsMs: number | null;
+  /** Superseded context versions of items finished this long ago are deleted; null or absent keeps them. */
+  contextHistoryMs?: number | null;
 }
 
 export interface RetentionReport {
@@ -27,6 +29,8 @@ export interface RetentionReport {
   eventLog: { events: number };
   /** Stored webhook deliveries older than `settings.retention.webhookDeliveries`. */
   webhookDeliveries: { deliveries: number };
+  /** Superseded context versions of finished items older than `settings.retention.contextHistory`. */
+  contextHistory: { versions: number };
 }
 
 async function size(target: string): Promise<number> {
@@ -93,8 +97,27 @@ async function retainWebhookDeliveries(store: DeliveryLogStore, cutoff: Date, dr
   return dryRun ? store.countSourceEventsBefore(before) : pruneInBatches((limit) => store.pruneSourceEventsBatch(before, limit));
 }
 
+/** Superseded context versions of items finished `ageMs` or longer before `now` that retention removes (or, on a dry run, would remove). */
+async function retainContextHistory(store: ContextHistoryStore, ageMs: number | null | undefined, now: Date, dryRun: boolean): Promise<number> {
+  if (ageMs === undefined || ageMs === null) return 0;
+  const before = new Date(now.getTime() - ageMs).toISOString();
+  const executions = store.executions();
+  return dryRun ? executions.countExpiredContextHistory(before) : pruneInBatches((limit) => executions.pruneContextHistoryBatch(before, limit));
+}
+
+async function listArtifactEntries(artifacts: string, failures: string[]): Promise<string[]> {
+  try {
+    return await readdir(artifacts);
+  } catch (error) {
+    if (!(typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT")) {
+      failures.push(`artifact directory: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return [];
+  }
+}
+
 export async function applyRetention(input: {
-  store: RunLogStore & DeliveryLogStore & EventStore;
+  store: RunLogStore & DeliveryLogStore & EventStore & ContextHistoryStore;
   artifacts: string;
   policy: RetentionPolicy;
   /** How long the event log keeps events; null keeps them all. */
@@ -113,21 +136,14 @@ export async function applyRetention(input: {
     homes: { directories: 0, bytes: 0, failures: [] },
     eventLog: { events: 0 },
     webhookDeliveries: { deliveries: 0 },
+    contextHistory: { versions: 0 },
   };
   const selectedHomeBytes = new Map<string, number>();
   const reportHomeFailure = (runId: string, error: unknown) => {
     const failure = `${runId}: ${error instanceof Error ? error.message : String(error)}`;
     if (dryRun || input.store.recordTerminalHomeReclamationFailure(runId)) report.homes.failures.push(failure);
   };
-  let artifactEntries: string[];
-  try {
-    artifactEntries = await readdir(input.artifacts);
-  } catch (error) {
-    if (!(typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT")) {
-      report.homes.failures.push(`artifact directory: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    artifactEntries = [];
-  }
+  const artifactEntries = await listArtifactEntries(input.artifacts, report.homes.failures);
   for (const runId of artifactEntries) {
     const run = input.store.getRun(runId);
     if (!run || run.status === "running" || run.finishedAt === null) continue;
@@ -204,5 +220,6 @@ export async function applyRetention(input: {
   if (input.webhookDeliveriesMs !== undefined && input.webhookDeliveriesMs !== null) {
     report.webhookDeliveries.deliveries = await retainWebhookDeliveries(input.store, new Date(now.getTime() - Math.max(input.webhookDeliveriesMs, REDELIVERY_WINDOW_MS)), dryRun);
   }
+  report.contextHistory.versions = await retainContextHistory(input.store, input.policy.contextHistoryMs, now, dryRun);
   return report;
 }
