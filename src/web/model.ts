@@ -28,7 +28,7 @@ export interface DashboardItem extends Omit<IssueCardViewModel, "csrfToken"> {
   column: string | null;
   /** Position within its placement: backlog rank, stage order, or Done recency. */
   order: number;
-  /** Stopped, asking a question or waiting at a manual gate for its owner. */
+  /** Stopped, asking a question, waiting at a manual gate for its owner, or waiting too long for its source. */
   needsYou: boolean;
   /** The newest conversation message, so an open conversation knows when to reload; null before the first. */
   conversation: number | null;

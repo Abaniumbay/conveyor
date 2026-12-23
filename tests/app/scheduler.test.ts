@@ -248,6 +248,30 @@ describe("live status", () => {
   });
 });
 
+/** Records an execution of a step at a stage, left in `state`, as the stage executor does. */
+function recordStep(world: ItemWorld, issueId: string, options: { stage?: string; step?: string; state?: "planned" | "running" | "pending" | "failed" | "completed" } = {}) {
+  const { stage = "implementation", step = "dependencies", state = "completed" } = options;
+  const journal = world.store.executions();
+  const epoch = journal.stageEpoch(issueId);
+  const { record } = journal.planExecution({ itemId: issueId, stage, stageEpoch: epoch, attempt: 1, list: "exit-gate", taskInstanceId: step });
+  if (state === "planned") return;
+  journal.markRunning(record.id, epoch);
+  if (state === "pending") journal.markPending(record.id, { wakeAt: null, deadlineAt: null, message: "Waiting for dependencies" }, epoch);
+  if (state === "failed") journal.failExecution(record.id, { status: "fail", message: "failed" }, epoch);
+  if (state === "completed") journal.completeExecution(record.id, { status: "pass" }, epoch);
+}
+
+/** Records a move between stages, left in `status`. */
+function recordMove(world: ItemWorld, issueId: string, fromStage: string, toStage: string, status: "pending" | "failed" | "completed" = "completed") {
+  const id = `${issueId}:${fromStage}>${toStage}`;
+  world.store.beginStageTransition({
+    id, issueId, fromStage, toStage, kind: "advance", sourceMutationId: null,
+    detail: { reason: `Completed ${fromStage}`, requiredFixes: [], resultStatus: null, actor: null },
+  });
+  if (status === "completed") world.store.completeStageTransition(id);
+  if (status === "failed") world.store.failStageTransition(id);
+}
+
 describe("an ancestor's unmet dependencies hold back its descendants", () => {
   /** A child queued under `parent` with no dependencies of its own; the parent is a roll-up, so it never starts itself. */
   async function family() {
@@ -586,6 +610,8 @@ describe("dependencies released at a configured stage, on a compiled plan", () =
     const dependency = blocker(world, "verify");
     world.store.replaceRelationships(id, null, [dependency]);
     // The dependent passed the check, moved on to review, and then the blocker was sent back.
+    recordStep(world, id);
+    recordMove(world, id, "implementation", "review");
     world.store.setStageState({ issueId: id, stageId: "review", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
     world.store.setIssueProjection(dependency, { stage: "implementation", state: "active", warning: null });
     const before = { stage: world.store.getStageState(id), issue: world.store.getIssue(id) };
@@ -605,5 +631,220 @@ describe("dependencies released at a configured stage, on a compiled plan", () =
     world.store.setIssueProjection(dependency, { stage: "implementation", state: "active", warning: null });
     scheduler.schedule();
     expect(calls.launched).toEqual([]);
+  });
+});
+
+describe("an item after the dependenciesMet stage that did not pass the check waits for its blockers", () => {
+  const native = (id: string, gate: Array<Record<string, unknown>> = [{ id: "criteria", task: "item.criteriaDefined" }]) => ({ id, actions: [], "exit-gate": gate, concurrency: 3 });
+  type After = "pipeline" | "override" | "none";
+  /** `after: merge` set in the pipeline, by a repository override, or not at all. */
+  const extra = (after: After) => (root: string) => ({
+    pipelines: {
+      default: {
+        stages: [
+          native("implementation", [
+            { id: "criteria", task: "item.criteriaDefined" },
+            { id: "dependencies", task: "item.dependenciesMet", ...(after === "pipeline" ? { with: { after: "merge" } } : {}) },
+          ]),
+          native("review"), native("merge"), native("verify"),
+        ],
+      },
+      other: { stages: [native("plan"), native("build"), native("ship")] },
+    },
+    repositories: {
+      repo: {
+        source: "github", address: "owner/my-app", folder: root, pipeline: "default", concurrency: 3,
+        ...(after === "override" ? { overrides: { stages: { implementation: { "exit-gate": { dependencies: { with: { after: "merge" } } } } } } } : {}),
+      },
+      elsewhere: { source: "github", address: "owner/other", folder: root, pipeline: "other" },
+    },
+  });
+
+  /** Issue 1 is ready at review with no history, as a child created there is; issue 2 blocks it. */
+  async function child(blockerStage: string, options: { after?: After; compiled?: boolean } = {}) {
+    const context = await setup({ extra: extra(options.after ?? "pipeline"), runners: 3 });
+    const { world, scheduler, ready } = context;
+    if (options.compiled) world.config.plans = compileRepositories(world.config, createTaskRegistry());
+    const at = (issueId: string, stage: string) => {
+      world.store.setIssueProjection(issueId, { stage, state: "active", warning: null });
+      world.store.setStageState({ issueId, stageId: stage, status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+    };
+    const open = (number: number, stage: string, repositoryId = "repo") => {
+      world.store.upsertIssue({
+        id: `issue-${number}`, repositoryId, sourceNumber: number, sourceUrl: `https://example.com/${number}`, title: `Issue ${number}`, body: "",
+        sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-10-17T00:00:00Z",
+      });
+      world.store.setIssueProjection(`issue-${number}`, { stage, state: "active", warning: null });
+      return `issue-${number}`;
+    };
+    const id = ready(1);
+    at(id, "review");
+    const blocker = open(2, blockerStage);
+    world.store.replaceRelationships(id, null, [blocker]);
+    const move = (issueId: string, stage: string, state = "active") => world.store.setIssueProjection(issueId, { stage, state, warning: null });
+    const satisfied = (issueId = id) => scheduler.candidates().find((candidate) => candidate.id === issueId)!.dependenciesSatisfied;
+    const status = () => scheduler.liveStatusReader()(world.store.getIssue(id)!);
+    return { ...context, id, blocker, at, open, move, satisfied, status };
+  }
+  type Child = Awaited<ReturnType<typeof child>>;
+
+  function expectHeld({ world, scheduler, calls, id, satisfied }: Child, stage = "review") {
+    expect(satisfied()).toBe(false);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    expect(world.store.getStageState(id)).toMatchObject({ stageId: stage, status: "ready" });
+    expect(world.store.getIssue(id)).toMatchObject({ projectedStage: stage, projectedState: "active" });
+  }
+
+  function expectLaunched({ world, scheduler, calls, id, satisfied, status }: Child) {
+    const before = { stage: world.store.getStageState(id), issue: world.store.getIssue(id) };
+    expect(satisfied()).toBe(true);
+    expect(status()?.reason ?? "").not.toContain("Waiting for dependencies");
+    scheduler.schedule();
+    expect(calls.launched).toEqual([id]);
+    expect({ stage: world.store.getStageState(id), issue: world.store.getIssue(id) }).toEqual(before);
+  }
+
+  test("AC-1.1: a child created after the check's stage is held while its blocker is before the after stage", async () => {
+    expectHeld(await child("implementation"));
+  });
+
+  test.each(["review", "merge"])("AC-1.2: a blocker at %s still holds the child", async (stage) => {
+    expectHeld(await child(stage));
+  });
+
+  test.each(["pipeline", "override"] as const)("AC-1.3: a compiled plan's after, set by the %s, holds the child", async (after) => {
+    expectHeld(await child("merge", { after, compiled: true }));
+  });
+
+  test("AC-1.4: a child is held by its parent's unmet dependency, and released once that blocker is past after", async () => {
+    const context = await child("merge");
+    const { world, scheduler, calls, ready, at, move, satisfied, blocker, id: parent } = context;
+    const inheriting = ready(3);
+    at(inheriting, "review");
+    world.store.replaceRelationships(inheriting, { parentId: parent, siblingOrder: 1 }, []);
+    expect(satisfied(inheriting)).toBe(false);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    move(blocker, "verify");
+    expect(satisfied(inheriting)).toBe(true);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([inheriting]);
+  });
+
+  const notAPass: Array<[string, (world: ItemWorld, id: string) => void]> = [
+    ["a planned check", (world, id) => recordStep(world, id, { state: "planned" })],
+    ["a running check", (world, id) => recordStep(world, id, { state: "running" })],
+    ["a pending check", (world, id) => recordStep(world, id, { state: "pending" })],
+    ["a failed check", (world, id) => recordStep(world, id, { state: "failed" })],
+    ["a pass of another step", (world, id) => recordStep(world, id, { step: "criteria" })],
+    ["a pass of the step's id at another stage", (world, id) => recordStep(world, id, { stage: "review" })],
+    ["a pending move out of the check's stage", (world, id) => recordMove(world, id, "implementation", "review", "pending")],
+    ["a failed move out of the check's stage", (world, id) => recordMove(world, id, "implementation", "review", "failed")],
+    ["a journey event at the check's stage", (world, id) => world.store.recordJourneyEvent({ issueId: id, stage: "implementation", kind: "resumed", reason: "Resumed" })],
+    ["a move into the check's stage", (world, id) => recordMove(world, id, "review", "implementation")],
+    ["a move between later stages", (world, id) => recordMove(world, id, "review", "merge")],
+  ];
+  test.each(notAPass)("AC-1.5: %s does not release the child", async (_name, record) => {
+    const context = await child("implementation");
+    record(context.world, context.id);
+    expectHeld(context);
+  });
+
+  test("AC-1.5: another item's pass does not release the child", async () => {
+    const context = await child("implementation");
+    recordStep(context.world, context.blocker);
+    recordMove(context.world, context.blocker, "implementation", "review");
+    expectHeld(context);
+  });
+
+  test("AC-2.1: the status of a held child names the unmet blockers only, and stops waiting once they are past after", async () => {
+    const { world, id, blocker, open, move, status } = await child("implementation");
+    expect(status()).toMatchObject({ kind: "waiting", reason: "Waiting for dependencies: #2" });
+    world.store.replaceRelationships(id, null, [blocker, open(3, "verify")]);
+    expect(status()).toMatchObject({ kind: "waiting", reason: "Waiting for dependencies: #2" });
+    move(blocker, "verify");
+    expect(status()?.reason ?? "").not.toContain("Waiting for dependencies");
+  });
+
+  test("AC-3.1: the next pass launches a held child once its open blocker is past after", async () => {
+    const context = await child("merge");
+    expectHeld(context);
+    context.move(context.blocker, "verify");
+    expectLaunched(context);
+    expect(context.world.store.getIssue(context.blocker)).toMatchObject({ sourceState: "open", projectedState: "active" });
+  });
+
+  test("AC-3.2: a blocker of a pipeline without the after stage holds the child until it is done", async () => {
+    const context = await child("verify");
+    const { world, id, open, move, satisfied } = context;
+    world.store.upsertRepository({ id: "elsewhere", configName: "elsewhere", source: "github", address: "owner/other", folder: world.root, configHash: world.config.hash });
+    const foreign = open(20, "ship", "elsewhere");
+    world.store.replaceRelationships(id, null, [foreign]);
+    expect(satisfied()).toBe(false);
+    move(foreign, "ship", "done");
+    expect(satisfied()).toBe(true);
+  });
+
+  test.each(["done", "closed"])("AC-4.1: without after the child waits whatever its blocker's stage, until it is %s", async (end) => {
+    const context = await child("verify", { after: "none" });
+    const { world, blocker, move } = context;
+    expectHeld(context);
+    move(blocker, "implementation");
+    expectHeld(context);
+    if (end === "done") move(blocker, "verify", "done");
+    else world.store.upsertIssue({ ...world.store.getIssue(blocker)!, sourceState: "closed" });
+    expectLaunched(context);
+  });
+
+  test("AC-4.2: without after in a compiled plan the child waits whatever its blocker's stage", async () => {
+    expectHeld(await child("verify", { after: "none", compiled: true }));
+  });
+
+  test.each(["implementation", "merge"])("AC-5.1: a dependent with a recorded pass is launched though its blocker was sent back to %s", async (stage) => {
+    const context = await child(stage);
+    recordStep(context.world, context.id);
+    expect(context.world.store.listStageTransitions(context.id)).toEqual([]);
+    expectLaunched(context);
+  });
+
+  test.each([
+    ["the pipeline's step", {}],
+    ["a compiled step with a repository override", { after: "override", compiled: true }],
+  ] as const)("AC-5.2: a recorded pass of %s still counts after the stage epoch moved on", async (_name, options) => {
+    const context = await child("implementation", options);
+    recordStep(context.world, context.id);
+    context.world.store.executions().onStageChange(context.id);
+    expectLaunched(context);
+  });
+
+  test("AC-6.1: a dependent that moved out of the check's stage is launched though its blocker was sent back", async () => {
+    const context = await child("implementation");
+    recordMove(context.world, context.id, "implementation", "review");
+    expectLaunched(context);
+  });
+
+  test("AC-6.2: a move out of the check's stage to any later stage counts, whatever moves follow", async () => {
+    const context = await child("implementation");
+    const { world, id, at } = context;
+    recordMove(world, id, "implementation", "merge");
+    recordMove(world, id, "merge", "review");
+    recordMove(world, id, "review", "merge");
+    at(id, "merge");
+    expectLaunched(context);
+  });
+
+  test("AC-6.3: a dependent at the check's stage without a pass waits when its blocker is sent back", async () => {
+    const context = await child("implementation", { compiled: true });
+    context.at(context.id, "implementation");
+    expectHeld(context, "implementation");
+  });
+
+  test("AC-6.3: a dependent back at the check's stage waits again, though it passed before", async () => {
+    const context = await child("implementation");
+    recordStep(context.world, context.id);
+    recordMove(context.world, context.id, "implementation", "review");
+    context.at(context.id, "implementation");
+    expectHeld(context, "implementation");
   });
 });

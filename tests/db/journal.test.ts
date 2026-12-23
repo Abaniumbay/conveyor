@@ -293,6 +293,19 @@ describe("ExecutionStore executions", () => {
     store.close();
   });
 
+  test("a step has passed at a stage once one of its executions there completed, whatever the epoch now", async () => {
+    const { store, journal } = await setup();
+    const { record } = journal.planExecution(plan);
+    expect(journal.hasPassed("issue-1", "implementation", "t1")).toBe(false);
+    journal.completeExecution(record.id, {}, 0);
+    journal.onStageChange("issue-1");
+    expect(journal.hasPassed("issue-1", "implementation", "t1")).toBe(true);
+    expect(journal.hasPassed("issue-1", "review", "t1")).toBe(false);
+    expect(journal.hasPassed("issue-1", "implementation", "t2")).toBe(false);
+    expect(journal.hasPassed("issue-2", "implementation", "t1")).toBe(false);
+    store.close();
+  });
+
   test("every execution write is fenced by epoch", async () => {
     const { store, journal } = await setup();
     const { record } = journal.planExecution(plan);
@@ -367,7 +380,7 @@ describe("migration", () => {
 
     const store = await ConveyorStore.open(file);
     expect(store.schemaVersion()).toBe(migrations.at(-1)!.version);
-    expect(migrations.at(-1)!.version).toBe(63);
+    expect(migrations.at(-1)!.version).toBe(64);
     seed(store);
     const journal = new ExecutionStore(store.sqlite());
     expect(journal.bumpStageEpoch("issue-1")).toBe(1);

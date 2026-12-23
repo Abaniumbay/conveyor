@@ -21,7 +21,7 @@ export interface DashboardFeedOptions {
   build: () => DashboardModel;
   /** Reads the server status (memory, disks) sent alongside the model. */
   status?: () => Promise<SystemStatusViewModel>;
-  /** A short text that changes when something the model shows changes without an event (a worker's load report); checked on each status read. */
+  /** A short text that changes when something the model shows changes without an event (a worker's load report, a wait that became too long); checked on each status read. */
   signature?: () => string;
   /** How long a burst of changes may keep arriving before the model is rebuilt. */
   settleMs?: number;

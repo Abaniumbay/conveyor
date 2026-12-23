@@ -22,7 +22,7 @@ export type ItemStore = Pick<ConveyorStore,
 /** Stage states and transitions, the journey, source mutations and the execution journal (context, cursors, waits). */
 export type JournalStore = Pick<ConveyorStore,
   | "executions"
-  | "setStageState" | "claimStageExecution" | "releaseFencedStageExecution" | "getStageState"
+  | "setStageState" | "claimStageExecution" | "releaseFencedStageExecution" | "getStageState" | "listStageStates"
   | "recordJourneyEvent" | "currentStopId" | "recordStopSummary" | "clearStopSummary" | "currentStopSummary"
   | "beginStageTransition" | "beginStageTransitionWithMutation" | "completeStageTransition" | "failStageTransition"
   | "listStageTransitions" | "listPendingStageTransitions"

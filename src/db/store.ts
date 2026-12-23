@@ -103,6 +103,8 @@ export interface CriterionTestEvidence {
   tests: Array<{ name: string; file: string; line?: number; description?: string; caseId?: string }>;
   /** Why the criterion is already satisfied on the base branch (exempts it from the base-branch check); null when not claimed. */
   baseSatisfiedReason: string | null;
+  /** The ids of the item's release lookups the entry cites, in the order given; absent when it cites none. */
+  lookups?: string[];
   recordedHead: string | null;
   sourceLinkHead: string | null;
   recordedAt: string;
@@ -610,20 +612,30 @@ export class ConveyorStore {
         entry.tests.push(test);
       }
     }
+    const cited = this.#database.query("SELECT criterion_id AS criterionId, lookup_id AS lookupId FROM criterion_test_evidence_lookups WHERE issue_id = ? ORDER BY criterion_id, ordinal")
+      .all(issueId) as Array<{ criterionId: string; lookupId: string }>;
+    for (const { criterionId, lookupId } of cited) {
+      const entry = evidence.get(criterionId);
+      if (entry) (entry.lookups ??= []).push(lookupId);
+    }
     return [...evidence.values()];
   }
 
   replaceCriterionTestEvidence(issueId: string, entries: readonly CriterionTestEvidence[]): void {
     const replace = this.#database.transaction(() => {
       const deleteTests = this.#database.query("DELETE FROM criterion_test_evidence_tests WHERE issue_id = ? AND criterion_id = ?");
+      const deleteLookups = this.#database.query("DELETE FROM criterion_test_evidence_lookups WHERE issue_id = ? AND criterion_id = ?");
       const deleteEvidence = this.#database.query("DELETE FROM criterion_test_evidence WHERE issue_id = ? AND criterion_id = ?");
       const insertEvidence = this.#database.query("INSERT INTO criterion_test_evidence (issue_id, criterion_id, manual, base_satisfied_reason, recorded_head_sha, source_link_head_sha, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
       const insertTest = this.#database.query("INSERT INTO criterion_test_evidence_tests (issue_id, criterion_id, ordinal, name, file, line, description, case_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+      const insertLookup = this.#database.query("INSERT INTO criterion_test_evidence_lookups (issue_id, criterion_id, ordinal, lookup_id) VALUES (?, ?, ?, ?)");
       for (const entry of entries) {
         deleteTests.run(issueId, entry.criterionId);
+        deleteLookups.run(issueId, entry.criterionId);
         deleteEvidence.run(issueId, entry.criterionId);
         insertEvidence.run(issueId, entry.criterionId, entry.manual ? 1 : 0, entry.baseSatisfiedReason, entry.recordedHead, entry.sourceLinkHead, entry.recordedAt);
         entry.tests.forEach((test, ordinal) => insertTest.run(issueId, entry.criterionId, ordinal, test.name, test.file, test.line ?? null, test.description ?? null, test.caseId ?? null));
+        entry.lookups?.forEach((lookupId, ordinal) => insertLookup.run(issueId, entry.criterionId, ordinal, lookupId));
       }
       if (entries.length > 0) this.#events.append("criterion.testsRecorded", { criteria: entries.map((entry) => entry.criterionId) }, { issueId });
     });
@@ -1998,7 +2010,17 @@ export class ConveyorStore {
     const row = this.#database
       .query("SELECT * FROM stage_states WHERE issue_id = ?")
       .get(issueId) as Record<string, SQLQueryBindings> | null;
-    if (!row) return null;
+    return row ? this.mapStageState(row) : null;
+  }
+
+  /** Every item's stage state with this status; the table holds one row per item. */
+  listStageStates(status: string): StoredStageState[] {
+    return (this.#database
+      .query("SELECT * FROM stage_states WHERE status = ? ORDER BY issue_id")
+      .all(status) as Array<Record<string, SQLQueryBindings>>).map((row) => this.mapStageState(row));
+  }
+
+  private mapStageState(row: Record<string, SQLQueryBindings>): StoredStageState {
     return {
       issueId: String(row.issue_id),
       stageId: String(row.stage_id),
