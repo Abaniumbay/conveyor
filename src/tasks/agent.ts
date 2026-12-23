@@ -310,7 +310,7 @@ async function runAgent(
   });
   runIds.push(runId);
   const started = performance.now();
-  const runVariables = agentRunVariables(deps.config, { runId, repositoryId: deps.repository.id, itemId: String(issue.id), stageId, agentId });
+  const runVariables = agentRunVariables(deps.config, { runId, repositoryId: deps.repository.id, itemId: String(issue.id), stageId, agentId, inImage: container !== undefined });
   const configuredServers = resolveMcpServers(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   const access = resolveRunAccess(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   try { const writableFolders = checkedWritableFolders(workspace.path, configuredServers);

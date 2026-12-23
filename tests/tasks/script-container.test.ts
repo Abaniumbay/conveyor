@@ -11,6 +11,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import { load } from "../config/run-access-fixture";
+import { variableArguments } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { bwrapUnavailableReason } from "../support/bwrap";
 
@@ -517,6 +518,22 @@ describe("the run contract", () => {
     await (await world()).run();
     expect((await fake.env()).PATH).toBeUndefined();
   });
+
+  for (const engine of ENGINES) {
+    test(`AC-4.1: ${engine} gets no PATH for a script step, whatever the service's holds (#992)`, async () => {
+      const sentinel = "/sentinel-992/host-bin";
+      const fake = await fakes();
+      const w = await world({ engine });
+      process.env.PATH = `${sentinel}:${process.env.PATH}`;
+      expect(output(await w.run()).passed).toBe(true);
+      const [environment, runs] = [await fake.env(), await fake.runs()];
+      expect(runs).toHaveLength(1);
+      expect(environment).not.toHaveProperty("PATH");
+      expect(JSON.stringify([environment, runs])).not.toContain(sentinel);
+      expect(variableArguments(runs[0]!)).toEqual([]);
+      expect(Object.keys(environment)).toEqual(expect.arrayContaining(["HOME", "TMPDIR", "CONVEYOR_ITEM_ID", "CONVEYOR_REPOSITORY_ID", "CONVEYOR_RUN_ID", "CONVEYOR_STAGE_ID"]));
+    });
+  }
 
   test("AC-5.5: the request names /workspace for the working folder; every other field matches a host step", async () => {
     const fake = await fakes();

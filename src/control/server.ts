@@ -8,6 +8,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { longSourceWait } from "../app/awaiting-source";
 import { buildFindingReport, parseSince } from "../app/finding-report";
 import { workerSteps, workerView } from "../app/worker-page";
 import { workerProblems } from "../app/worker-problems";
@@ -116,6 +117,8 @@ function itemRuns(sources: ControlSources, issueId: string) {
 export function status(sources: ControlSources, info: ControlInfo) {
   const work = sources.activeWork();
   const issues = sources.store.listIssues().filter((issue) => issue.projectedState !== "unlisted");
+  const awaitingSource = new Map(sources.store.listStageStates("awaiting-source").map((state) => [state.issueId, state]));
+  const now = Date.now();
   // Only with workers configured is a running entry said to run somewhere; read from the live leases and cursor.
   const machines = sources.config.workers ? runningMachines(work.items.map((item) => ({ id: item.issueId, issueId: item.issueId, stageId: item.stageId })), sources.store.workers(), (issueId, stageId) => {
     const cursor = sources.store.executions().getCursor(issueId);
@@ -145,6 +148,11 @@ export function status(sources: ControlSources, info: ControlInfo) {
         state: issue.projectedState,
         reason: sources.itemNow(issue.id)?.reason ?? issue.warning,
       })),
+    // Items whose source has not shown their new stage for too long; they are active, not stopped.
+    awaitingSource: issues.flatMap((issue) => {
+      const wait = longSourceWait(issue, awaitingSource.get(issue.id), now);
+      return wait ? [{ item: `${issue.repositoryId}:${issue.sourceNumber}`, title: issue.title, ...wait }] : [];
+    }),
     openQuestions: sources.store.listOpenQuestions()
       .filter((question) => sources.store.getIssue(question.issueId)?.projectedState !== "unlisted")
       .length,

@@ -22,7 +22,7 @@ export function createDashboard({ events, sources }: PresentationOptions): Dashb
       conversations: sources.store.latestConversationMessageIds(),
     }),
     status: () => views.systemStatus(),
-    signature: () => views.loadSignature(),
+    signature: () => views.liveSignature(),
   });
   // Anything the board shows may have changed; the feed rebuilds once the burst settles.
   const unsubscribe = events.subscribe("*", "dashboard feed", (event) => {

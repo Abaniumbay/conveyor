@@ -586,7 +586,7 @@ describe("a pi agent run takes its image from the configured launch path", () =>
       context, deps: { ...deps, repository: { ...deps.repository, id: repository } }, config: { agent: "kaveh" },
       instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed: false },
     });
-    return { fake, base, run };
+    return { fake, base, run, config, pi };
   }
   const imageOf = async (w: Awaited<ReturnType<typeof agentWorld>>) => {
     const [argv] = await w.fake.runs();
@@ -610,5 +610,17 @@ describe("a pi agent run takes its image from the configured launch path", () =>
       expect((await bare.fake.calls()).some((call) => / run /.test(call))).toBe(false);
       expect(await bare.fake.bwrap()).not.toBe("");
     }
+  });
+
+  test("pi and its interpreter are still found on the service's PATH, which the container does not get (#992)", async () => {
+    const w = await agentWorld({ root: { image: reference(IMAGE) } });
+    Object.assign(w.config.runners.pi!, { command: "pi" });
+    process.env.PATH = `${w.pi.bin}:${w.fake.bin}`;
+    expect((await w.run()).status).toBe("pass");
+    const [argv] = await w.fake.runs();
+    expect(argv![argv!.indexOf(IMAGE) + 1]).toBe(resolveFilesystemPath(path.join(w.fake.bin, "bun")));
+    expect(mountsOf(argv!).some((mount) => mount.source === resolveFilesystemPath(w.pi.packageRoot) && mount.readOnly)).toBe(true);
+    expect(await w.fake.env()).not.toHaveProperty("PATH");
+    expect(JSON.stringify([argv, await w.fake.env()])).not.toContain(w.fake.bin);
   });
 });

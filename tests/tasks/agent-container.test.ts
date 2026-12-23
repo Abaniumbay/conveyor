@@ -16,7 +16,7 @@ import type { TaskDeps } from "../../src/tasks/deps";
 import type { ItemTracker } from "../../src/source/types";
 import type { GitOps } from "../../src/workspace/git";
 import { load } from "../config/run-access-fixture";
-import { fakeEngines, HOST, IMAGE, mountsOf, valueOf } from "../support/fake-container-engine";
+import { ENGINES, fakeEngines, HOST, IMAGE, mountsOf, valueOf, variableArguments } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 setDefaultTimeout(30_000);
@@ -35,6 +35,8 @@ interface Levels {
   stage?: Record<string, unknown>;
   elsewhere?: Record<string, unknown>;
   mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
+  /** `settings` of the agent the run uses. */
+  agent?: Record<string, unknown>;
   runtime?: boolean;
   /** `false`: no Bubblewrap on PATH at all; default: one that logs its arguments and fails. */
   bubblewrap?: boolean;
@@ -73,7 +75,7 @@ async function world(levels: Levels = {}) {
     repositories: { repo: levels.repo ? { settings: levels.repo } : {}, other: levels.other ? { settings: levels.other } : {} },
     stagesOf: { repo: { implementation: levels.stage ?? {}, review: levels.elsewhere ?? {} } },
     agents: {
-      kaveh: { extra: { instructions, name: "Kaveh", title: "Implementer" } },
+      kaveh: { extra: { instructions, name: "Kaveh", title: "Implementer", ...(levels.agent ? { settings: levels.agent } : {}) } },
       shirin: { extra: { instructions, name: "Shirin", title: "Reviewer" } },
     },
   });
@@ -402,5 +404,115 @@ describe("MCP server writableFolders in a container on the coordinator", () => {
     expect(docs.readOnly).toBe(false);
     expect(docs.source).toBe(path.join(resolveFilesystemPath(`${workspace}.tmp`), "writable-folders", "docs"));
     expect(docs.source).not.toBe(path.join(resolveFilesystemPath(workspace), "docs"));
+  });
+});
+
+describe("an imaged agent run gets the image's PATH, not the service's (#992)", () => {
+  const SENTINEL = "/sentinel-992/host-bin";
+  const EXPLICIT = "/opt/image/bin:/opt/extra";
+  type World = Awaited<ReturnType<typeof world>>;
+
+  /** Puts a folder that only this host has first on the service's PATH; the engines stay on it. */
+  const servicePath = (w: World, folder = SENTINEL) => (process.env.PATH = `${folder}:${w.fake.bin}`);
+  const serviceVariable = (name: string, value: string) => {
+    const before = process.env[name];
+    process.env[name] = value;
+    cleanups.push(() => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
+  };
+  /** The variables of the harness's container, once nothing the engine was given held the service's PATH. */
+  const environmentOf = async (w: World) => {
+    const runs = await w.fake.runs();
+    expect(runs).toHaveLength(1);
+    const [environment, holders] = [await w.fake.env(), await w.fake.holders()];
+    expect(JSON.stringify([environment, runs, holders])).not.toContain(SENTINEL);
+    for (const argv of [...runs, ...holders]) expect(variableArguments(argv)).toEqual([]);
+    return environment;
+  };
+
+  for (const engine of ENGINES) {
+    test(`AC-1.1: ${engine} gets no PATH, whatever the service's holds`, async () => {
+      const w = await world({ root: { image: image(IMAGE), containerRuntime: { engine } } });
+      servicePath(w);
+      expect((await w.run()).status).toBe("pass");
+      expect((await w.fake.calls()).some((call) => call.startsWith(`${engine} run `))).toBe(true);
+      expect(await environmentOf(w)).not.toHaveProperty("PATH");
+    });
+  }
+
+  test("AC-1.2: only PATH is left out, whichever level sets the image", async () => {
+    serviceVariable("LANG", "C.UTF-8");
+    for (const levels of [{ repo: { image: image(IMAGE) } }, { stage: { image: image(IMAGE) } }]) {
+      const w = await world(levels);
+      servicePath(w);
+      expect((await w.run()).status).toBe("pass");
+      const environment = await environmentOf(w);
+      expect(environment).not.toHaveProperty("PATH");
+      expect(environment.LANG).toBe("C.UTF-8");
+      expect(environment.HOME).toStartWith(resolveFilesystemPath(w.dir("artifacts")));
+      expect(environment.SHELL).toEndWith("/bash");
+      expect(environment).toMatchObject({ CONVEYOR_RUN_ID: recorded(w).id, CONVEYOR_REPOSITORY_ID: "repo", CONVEYOR_ITEM_ID: "i1", CONVEYOR_STAGE_ID: "implementation" });
+    }
+  });
+
+  test("AC-1.3: a harness configured by its bare name is still found on the service's PATH and mounted", async () => {
+    const w = await world({ root: { image: image(IMAGE) } });
+    const tools = w.dir("host-bin");
+    await mkdir(tools);
+    await symlink(w.claude, path.join(tools, "claude"));
+    Object.assign(w.config.runners.claude!, { command: "claude" });
+    servicePath(w, tools);
+    expect((await w.run()).status).toBe("pass");
+    const executable = resolveFilesystemPath(w.claude);
+    const [argv] = await w.fake.runs();
+    expect(mountsOf(argv!)).toContainEqual({ source: executable, target: executable, readOnly: true });
+    expect(argv![argv!.indexOf(IMAGE) + 1]).toBe(executable);
+    expect(await environmentOf(w)).not.toHaveProperty("PATH");
+  });
+
+  test("an empty PATH at the harness's level leaves the image's PATH to the commands too", async () => {
+    const w = await world({ root: { image: image(IMAGE) } });
+    Object.assign(w.config.runners.claude!, { environment: { PATH: null } });
+    await w.fake.behave(`prefix=$(grep '^CLAUDE_CODE_SHELL_PREFIX=' "$envfile"); cat "\${prefix#*=}" > "${w.fake.dir}/prefix"; cat "${w.fake.dir}/result.json"`);
+    servicePath(w);
+    expect((await w.run()).status).toBe("pass");
+    expect(await environmentOf(w)).not.toHaveProperty("PATH");
+    const removed = (await Bun.file(path.join(w.fake.dir, "prefix")).text()).match(/^unset (.*)$/m)![1]!.split(" ");
+    expect(removed).toContain("CLAUDE_CONFIG_DIR");
+    expect(removed).not.toContain("PATH");
+  });
+
+  for (const [level, levels] of Object.entries({
+    root: { root: { image: image(IMAGE), environment: { PATH: EXPLICIT } } },
+    repository: { repo: { image: image(IMAGE), environment: { PATH: EXPLICIT } } },
+    stage: { root: { image: image(IMAGE) }, stage: { environment: { PATH: EXPLICIT } } },
+    harness: { root: { image: image(IMAGE) } },
+    agent: { root: { image: image(IMAGE) }, agent: { environment: { PATH: EXPLICIT } } },
+  } satisfies Record<string, Levels>)) {
+    test(`AC-6.1: a PATH the ${level} sets to a value is passed as written`, async () => {
+      const w = await world(levels);
+      if (level === "harness") Object.assign(w.config.runners.claude!, { environment: { PATH: EXPLICIT } });
+      servicePath(w);
+      expect((await w.run()).status).toBe("pass");
+      expect((await environmentOf(w)).PATH).toBe(EXPLICIT);
+    });
+  }
+
+  test("AC-7.1: a run without an image keeps the service's PATH in Bubblewrap", async () => {
+    const w = await world();
+    const service = servicePath(w);
+    await rejection(w.run());
+    expect(await w.fake.bwrap()).toContain("--unshare-pid");
+    expect(new Set(await w.fake.bwrapEnv())).toEqual(new Set([`PATH=${service}`]));
+    expect(await w.fake.calls()).toEqual([]);
+  });
+
+  test("AC-7.2: an image of another repository or stage does not take the service's PATH from a Bubblewrap run", async () => {
+    for (const levels of [{ other: { image: image(IMAGE) } }, { elsewhere: { image: image(IMAGE) } }]) {
+      const w = await world(levels);
+      const service = servicePath(w);
+      await rejection(w.run());
+      expect(new Set(await w.fake.bwrapEnv())).toEqual(new Set([`PATH=${service}`]));
+      expect((await w.fake.calls()).some((call) => / run /.test(call))).toBe(false);
+    }
   });
 });

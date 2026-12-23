@@ -1998,7 +1998,17 @@ export class ConveyorStore {
     const row = this.#database
       .query("SELECT * FROM stage_states WHERE issue_id = ?")
       .get(issueId) as Record<string, SQLQueryBindings> | null;
-    if (!row) return null;
+    return row ? this.mapStageState(row) : null;
+  }
+
+  /** Every item's stage state with this status; the table holds one row per item. */
+  listStageStates(status: string): StoredStageState[] {
+    return (this.#database
+      .query("SELECT * FROM stage_states WHERE status = ? ORDER BY issue_id")
+      .all(status) as Array<Record<string, SQLQueryBindings>>).map((row) => this.mapStageState(row));
+  }
+
+  private mapStageState(row: Record<string, SQLQueryBindings>): StoredStageState {
     return {
       issueId: String(row.issue_id),
       stageId: String(row.stage_id),
