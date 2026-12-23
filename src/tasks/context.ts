@@ -171,6 +171,8 @@ export interface ChangeContext {
     manual?: boolean;
     criterionManual?: boolean;
     tests?: Array<{ name: string; file: string; line?: number; description?: string }>;
+    /** The ids of the release lookups the evidence cites; absent when it cites none. */
+    lookups?: string[];
     recordedHead?: string | null;
     sourceLinkHead?: string | null;
     projectedChecked: boolean;       // PR rendering, not authority

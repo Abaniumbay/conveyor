@@ -471,11 +471,11 @@ test("a configured manual approval recorded before the upgrade stays valid for i
 
   // The database as the previous release left it: the receipt exists, migration 52 has not run.
   let store = await ConveyorStore.open(w.config.settings.database);
-  store.sqlite().exec(`${UNDO_HEAD_APPROVALS} ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; ALTER TABLE source_events DROP COLUMN repository_id; ALTER TABLE source_events DROP COLUMN item_number; DROP TABLE release_lookups; DELETE FROM schema_migrations WHERE version >= 52;`);
+  store.sqlite().exec(`${UNDO_HEAD_APPROVALS} ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; ALTER TABLE source_events DROP COLUMN repository_id; ALTER TABLE source_events DROP COLUMN item_number; DROP TABLE criterion_test_evidence_lookups; DROP TABLE release_lookups; DELETE FROM schema_migrations WHERE version >= 52;`);
   store.close();
 
   store = await ConveyorStore.open(w.config.settings.database);
-  expect(store.schemaVersion()).toBe(63);
+  expect(store.schemaVersion()).toBe(64);
   expect(store.manualGates().getApproval("issue", "review", "ciGate", epoch, 1)).toEqual(receipt);
   expect(store.manualGates().getApproval("issue", "review", "ciGate", epoch, 2)).toBeNull();
   expect(store.manualGates().getApproval("issue", "review", "ciGate", epoch + 1, 1)).toBeNull();
@@ -486,7 +486,7 @@ test("a configured manual approval recorded before the upgrade stays valid for i
   await upgraded.service.close();
 
   store = await ConveyorStore.open(w.config.settings.database);
-  expect(store.schemaVersion()).toBe(63);
+  expect(store.schemaVersion()).toBe(64);
   expect(store.manualGates().getApproval("issue", "review", "ciGate", epoch, 1)).toEqual(receipt);
   store.close();
 });
