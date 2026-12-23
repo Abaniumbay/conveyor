@@ -3,6 +3,7 @@ import { CliError, EXIT, parseArgs, type ExitCode, type OptionSpecs } from "./ar
 import { GLOBAL_OPTIONS, printJson, type Command, type CommandContext } from "./command";
 import { adminDeleteAccount, adminResetPassword } from "./commands/admin";
 import { cleanup } from "./commands/cleanup";
+import { dbVacuum } from "./commands/db";
 import { diagnosticsExport } from "./commands/diagnostics";
 import { configBuiltin, configCheck, configCompare, configMigrate, configShow } from "./commands/config";
 import { doctor } from "./commands/doctor";
@@ -82,6 +83,7 @@ export const COMMANDS: Command[] = [
   upgrade,
   rollback,
   cleanup,
+  dbVacuum,
   diagnosticsExport,
   adminDeleteAccount,
   adminResetPassword,

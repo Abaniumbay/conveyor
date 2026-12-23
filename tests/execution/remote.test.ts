@@ -267,6 +267,21 @@ describe("stopping", () => {
     expect((await step).message).toContain("was lost");
   });
 
+  test("a worker that crashed removes its leftover pods, containers and folders when it starts", async () => {
+    const w = await world();
+    w.worker.stop.abort();
+    await w.worker.ended;
+    // What an agent run leaves when its worker process dies: a pod with the harness and a holder, next to another worker's pod.
+    await w.podman.plantPod("conveyor-pod-agent-crashed", w.identity.workerId, ["conveyor-agent-crashed", "conveyor-net-crashed"]);
+    await w.podman.plantPod("conveyor-pod-agent-other", "someone-else", ["conveyor-agent-other"]);
+    await mkdir(path.join(w.base, "worker/runs/crashed"), { recursive: true });
+    expect(await w.podman.pods()).toHaveLength(2);
+    await w.startWorker(w.identity);
+    expect(await w.podman.pods()).toEqual(["conveyor-pod-agent-other"]);
+    expect(await w.podman.containers()).toEqual(["conveyor-agent-other"]);
+    expect(await w.leftovers()).toEqual({ ...NOTHING, containers: ["conveyor-agent-other"], pods: ["conveyor-pod-agent-other"] });
+  });
+
   test("a coordinator that stops ends the step on the worker first", async () => {
     const w = await world();
     const stop = new AbortController();
@@ -674,6 +689,77 @@ describe("refusing", () => {
       { image: { reference: "--privileged", pull: "missing" } }, { files: [{ target: "relative", bytes: 1, executable: false }] }, { cache: { volume: "/etc", target: "/cache" } }, { key: "a b" }, { mounts: ["/etc"] },
     ]) expect(scriptSpecSchema.safeParse({ ...spec, ...change }).success).toBe(false);
   });
+});
+
+describe("what the running steps hold of a worker", () => {
+  const waiting = (w: Awaited<ReturnType<typeof world>>) => `cat > /dev/null; echo started >> ${w.seen}/starts; while [ ! -e ${w.seen}/go ]; do sleep 0.02; done; ${OK}`;
+  const started = (w: Awaited<ReturnType<typeof world>>) => until(() => existsSync(`${w.seen}/starts`));
+  const holding = async (resources: Record<string, unknown>) => {
+    const w = await world();
+    const step = w.run(waiting(w), { settings: { resources } });
+    await started(w);
+    return { w, step };
+  };
+
+  test("a step waits for the memory a running step holds, and runs once it is free", async () => {
+    const { w, step } = await holding({ memory: "6GiB" });
+    const asked = { key: "key-2", settings: { resources: { memory: "4GiB" } } };
+    expect(await w.run(OK, asked)).toEqual({ status: "pending", message: expect.stringContaining("Waiting for a worker: no worker gives a job 4096 MiB of memory"), unlimited: true, after: 60_000, waitFor: { topics: ["workers"], kind: "default" } });
+    expect(await w.runs()).toHaveLength(1);
+    await writeFile(`${w.seen}/go`, "");
+    expect(resultOf(await step).passed).toBe(true);
+    await until(() => w.store.workers().activeLeases().length === 0);
+    expect(resultOf(await w.run(OK, asked)).passed).toBe(true);
+  });
+
+  test("a step waits for the CPUs a running step holds", async () => {
+    const { w, step } = await holding({ cpus: 3 });
+    expect(await w.run(OK, { key: "key-2", settings: { resources: { cpus: 2 } } })).toMatchObject({ status: "pending", message: "Waiting for a worker: no worker gives a job 2 CPUs" });
+    expect(await w.runs()).toHaveLength(1);
+    await writeFile(`${w.seen}/go`, "");
+    await step;
+  });
+});
+
+describe("an image without a build for the worker's architecture", () => {
+  const app = { image: { reference: "example.com/app:1", pull: "always" } };
+  const pulls = async (w: Awaited<ReturnType<typeof world>>, reference = "example.com/app:1") => (await w.podman.calls()).filter((call) => call[0] === "pull" && call.at(-1) === reference);
+  const missing = "choosing an image from manifest list docker://example.com/app:1: no image found in image index for architecture arm64, variant v8, OS linux";
+
+  test("the step waits, and the next one is not given to the worker, with no second pull", async () => {
+    const w = await world();
+    await w.podman.failing("pull", { message: missing });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(await w.run(OK, { settings: app })).toMatchObject({ status: "pending", message: expect.stringMatching(/^Waiting for a worker: .*example\.com\/app:1/) });
+    }
+    expect(await pulls(w)).toHaveLength(1);
+    expect(await w.runs()).toEqual([]);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("it lasts until the worker connects again and covers only that image", async () => {
+    const w = await world();
+    await w.podman.failing("pull example.com/app:1", { message: missing });
+    expect(await w.run(OK, { settings: app })).toMatchObject({ status: "pending" });
+    expect(resultOf(await w.run(OK, { settings: { image: { reference: "example.com/other:1", pull: "always" } } })).passed).toBe(true);
+    w.cut();
+    await until(() => w.presence(w.identity.workerId) === "lost");
+    w.restore();
+    await until(() => w.presence(w.identity.workerId) === "connected");
+    expect(await w.run(OK, { settings: app })).toMatchObject({ status: "pending" });
+    expect(await pulls(w)).toHaveLength(2);
+  });
+
+  for (const message of ["initializing source docker://example.com/app:1: unauthorized: authentication required", "dial tcp: lookup example.com: no such host"]) {
+    test(`a pull that failed with "${message}" does not mark the worker`, async () => {
+      const w = await world();
+      await w.podman.failing("pull", { message });
+      const outcomes = [await w.run(OK, { settings: app }).catch((error: Error) => error), await w.run(OK, { settings: app }).catch((error: Error) => error)];
+      for (const outcome of outcomes) expect(outcome instanceof Error ? outcome.message : JSON.stringify(outcome)).toContain(message);
+      expect(outcomes[0]).not.toMatchObject({ status: "pending", message: expect.stringContaining("no build") });
+      expect(await pulls(w)).toHaveLength(2);
+    });
+  }
 });
 
 describe("where a step ran, as it is recorded", () => {

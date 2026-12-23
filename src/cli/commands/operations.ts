@@ -26,6 +26,8 @@ interface StatusPayload {
   database: string;
   artifacts?: string;
   temporary?: string;
+  /** Last measured bytes of each state directory; absent from an older service. */
+  disk?: Record<string, number>;
   dashboardUrl: string;
   startedAt: string;
   supervised: boolean;
@@ -43,16 +45,9 @@ interface StatusPayload {
   openQuestions: number;
 }
 
-/** Kilobytes used under each path, by `du`; a missing path is skipped. */
-export async function diskUsage(paths: Record<string, string>): Promise<Record<string, number>> {
-  const usage: Record<string, number> = {};
-  for (const [name, target] of Object.entries(paths)) {
-    const child = Bun.spawn(["du", "-sk", target], { stdout: "pipe", stderr: "ignore", timeout: 60_000 });
-    const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    const kilobytes = Number(stdout.split(/\s/)[0]);
-    if (code === 0 && Number.isFinite(kilobytes)) usage[name] = kilobytes * 1024;
-  }
-  return usage;
+/** One size per directory, or "unavailable" for a directory with no measured size. */
+function diskSummary(names: string[], disk: Record<string, number>): string {
+  return names.map((name) => (disk[name] === undefined ? `${name} unavailable` : `${name} ${formatBytes(disk[name])}`)).join(", ");
 }
 
 export function formatBytes(bytes: number): string {
@@ -69,12 +64,20 @@ export function formatBytes(bytes: number): string {
 /** The state locations from the configuration, or the home layout when it does not load. */
 export async function statePaths(context: CommandContext): Promise<{ state: string; logs: string; artifacts: string; worktrees: string; backups: string }> {
   const config = await loadConfig(context.paths.config, null, { home: context.paths.home }).catch(() => null);
+  return stateDirectories(config, context.paths);
+}
+
+/** The five state directories by the name status reports them under; shared with the coordinator's measurements. */
+export function stateDirectories(
+  config: { settings: { database: string; logs: string; artifacts: string; workspaces: string } } | null,
+  paths: { state: string; logs: string; artifacts: string; worktrees: string; backups: string },
+): { state: string; logs: string; artifacts: string; worktrees: string; backups: string } {
   return {
-    state: config ? path.dirname(config.settings.database) : context.paths.state,
-    logs: config?.settings.logs ?? context.paths.logs,
-    artifacts: config?.settings.artifacts ?? context.paths.artifacts,
-    worktrees: config?.settings.workspaces ?? context.paths.worktrees,
-    backups: context.paths.backups,
+    state: config ? path.dirname(config.settings.database) : paths.state,
+    logs: config?.settings.logs ?? paths.logs,
+    artifacts: config?.settings.artifacts ?? paths.artifacts,
+    worktrees: config?.settings.workspaces ?? paths.worktrees,
+    backups: paths.backups,
   };
 }
 
@@ -107,7 +110,9 @@ export const status: Command = {
     const filesystemPaths = service?.artifacts && service.temporary
       ? { artifacts: service.artifacts, temporary: service.temporary }
       : paths;
-    const [disk, filesystems] = await Promise.all([diskUsage(paths), statusFilesystems(filesystemPaths)]);
+    const filesystems = await statusFilesystems(filesystemPaths);
+    // Sizes come only from the running service's background measurement; nothing is walked here.
+    const disk = service?.disk ?? {};
     if (context.json) {
       printJson(context, {
         installed: BUILD,
@@ -147,7 +152,7 @@ export const status: Command = {
       );
     }
     lines.push(`Auto-upgrade: ${await autoUpgradeSummary()}`);
-    lines.push(`Disk: ${Object.entries(disk).map(([name, bytes]) => `${name} ${formatBytes(bytes)}`).join(", ") || "nothing yet"}`);
+    lines.push(`Disk: ${diskSummary(Object.keys(paths), disk)}`);
     lines.push(...filesystems.map((filesystem) =>
       `Filesystem ${filesystem.name}: ${filesystem.status === "warn" ? "WARNING " : ""}${filesystemPressureDetail(filesystem)}`,
     ));
@@ -160,9 +165,10 @@ interface BoardEntry { item: string; title: string; stage: string | null; state:
 
 export const board: Command = {
   name: "board",
-  summary: "list the items Conveyor tracks with their stage and state",
+  summary: "list the current work Conveyor tracks with its stage and state",
+  options: { all: { type: "boolean", description: "also list retained history: finished Done items and items closed outside the workflow" } },
   async run(context) {
-    const entries = await control<BoardEntry[]>(context, "GET", "/v1/board");
+    const entries = await control<BoardEntry[]>(context, "GET", context.options.all ? "/v1/board?all=1" : "/v1/board");
     if (context.json) return printJson(context, entries);
     if (entries.length === 0) return context.out("No items.");
     const width = Math.max(...entries.map((entry) => entry.item.length));

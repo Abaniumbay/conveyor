@@ -35,7 +35,7 @@ export interface ActiveWork {
 /** The store reads the operator interfaces make (the operator MCP's tools read the item, run and evidence ones). */
 export type ControlStore =
   & Pick<ItemStore,
-    | "getIssue" | "getIssueByNumber" | "listIssues" | "listRepositories" | "listChildren" | "listDependencies"
+    | "getIssue" | "getIssueByNumber" | "listIssues" | "listCurrentIssues" | "listRepositories" | "listChildren" | "listDependencies"
     | "getCurrentPullRequest" | "repositoryTrustStatus">
   & Pick<JournalStore, "listStageTransitions" | "listStageStates" | "executions">
   & Pick<ConversationStore, "getQuestion" | "listOpenQuestions" | "listConversationMessages">
@@ -60,6 +60,8 @@ export interface ControlSources {
   /** The running GitHub outage and the items waiting on it, or null. */
   githubOutage(): { since: string; waitingItems: string[] } | null;
   activeWork(): ActiveWork;
+  /** The last background-measured bytes of each state directory; a directory without a figure is absent. */
+  diskUsage(): Record<string, number>;
   /** The last hour of GitHub requests and the token's rate limit. */
   githubCallReport(): Promise<GitHubCallReport>;
   /** Where an item is now: its stage, state, why and since when; null for an unknown item. */

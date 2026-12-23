@@ -7,6 +7,7 @@ import path from "node:path";
 import { z } from "zod";
 
 import { imageSettingsSchema } from "../config/image-settings";
+import { serviceNameSchema } from "../config/service-settings";
 import { TRANSFER_ID } from "../workspace/transfer";
 
 export const OPEN_JOB = "job.open";
@@ -43,6 +44,37 @@ const hosts = z.array(z.string().min(1).max(255)).max(1_000);
 const resources = z.object({ memory: count.positive().optional(), cpus: z.number().positive().optional() }).strict();
 const graceMs = count.max(10 * 60_000);
 
+const variableName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(255);
+const variables = z.record(variableName, z.string().max(100_000));
+const servicePort = z.number().int().min(1).max(65_535);
+/** A service of the job, which starts in the job's pod: what #948's service says, with durations in milliseconds and memory in bytes. */
+const serviceSchema = z.object({
+  name: serviceNameSchema,
+  image,
+  ports: z.array(servicePort).max(100).refine((ports) => new Set(ports).size === ports.length, "must not repeat a port"),
+  environment: variables,
+  readiness: z.object({
+    command: z.array(z.string().min(1).max(4_096)).min(1).max(100),
+    intervalMs: z.number().int().positive().max(24 * 3_600_000),
+    timeoutMs: z.number().int().positive().max(24 * 3_600_000),
+  }).strict(),
+  resources: resources.optional(),
+  values: variables,
+}).strict();
+/** The services of a job: a name and a port belong to one service. A coordinator that sends none is an older one. */
+const services = z.array(serviceSchema).max(20).default([]).superRefine((list, context) => {
+  const names = new Set<string>();
+  const ports = new Set<number>();
+  for (const [index, service] of list.entries()) {
+    if (names.has(service.name)) context.addIssue({ code: "custom", path: [index, "name"], message: "must not repeat a service" });
+    names.add(service.name);
+    for (const port of service.ports) {
+      if (ports.has(port)) context.addIssue({ code: "custom", path: [index, "ports"], message: `the port ${port} belongs to another service` });
+      ports.add(port);
+    }
+  }
+});
+
 /** What to run, without a path of either machine: the worker decides what is mounted from where. */
 export const scriptSpecSchema = z.object({
   job,
@@ -57,9 +89,12 @@ export const scriptSpecSchema = z.object({
   httpsHosts: hosts.nullable(),
   cache: z.object({ volume: z.string().regex(/^conveyor-cache-[0-9a-f]{64}$/), target }).strict().nullable(),
   resources,
+  services,
   graceMs,
 }).strict();
 export type ScriptSpec = z.output<typeof scriptSpecSchema>;
+/** What a coordinator sends: `services` is left out when the job lists none, so an older worker still reads the job. */
+export type ScriptSpecInput = z.input<typeof scriptSpecSchema>;
 
 const port = z.number().int().min(1).max(65_535);
 const programName = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
@@ -94,13 +129,16 @@ export const agentSpecSchema = z.object({
   mcpPort: port.nullable(),
   relay: z.object({ port, placeholder: z.string().min(1).max(200) }).strict().nullable(),
   resources,
+  services,
   graceMs,
 }).strict();
 export type AgentSpec = z.output<typeof agentSpecSchema>;
-/** What a coordinator sends: `writableFolders` is left out when none are named, so an older worker still reads the job. */
+/** What a coordinator sends: `writableFolders` and `services` are left out when none are named, so an older worker still reads the job. */
 export type AgentSpecInput = z.input<typeof agentSpecSchema>;
 
-export const preparedScriptSchema = z.object({ engine: z.string().min(1).max(40) }).strict();
+/** The pod's setup as a compose-style file, which the coordinator keeps with the run's files. */
+export const composeSchema = z.object({ pod: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/), document: z.string().max(1024 * 1024) }).strict();
+export const preparedScriptSchema = z.object({ engine: z.string().min(1).max(40), compose: composeSchema.optional() }).strict();
 export const preparedSchema = z.union([
   preparedScriptSchema,
   /** Commands that neither the worker nor the image has; nothing was started. */

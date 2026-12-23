@@ -258,10 +258,12 @@ const settingsSchema = z
         webhookDeliveries: durationSchema
           .refine((ms) => ms >= REDELIVERY_WINDOW_MS, { message: "must be at least 24h, the redelivery window" })
           .prefault("7d"),
+        /** How long a finished item's superseded context versions are kept; its highest version always stays. */
+        contextHistory: durationSchema.prefault("30d"),
       })
       .strict()
       .prefault({})
-      .transform(({ runHistory, artifacts, webhookDeliveries }) => ({ runHistoryMs: runHistory, artifactsMs: artifacts, webhookDeliveriesMs: webhookDeliveries })),
+      .transform(({ runHistory, artifacts, webhookDeliveries, contextHistory }) => ({ runHistoryMs: runHistory, artifactsMs: artifacts, webhookDeliveriesMs: webhookDeliveries, contextHistoryMs: contextHistory })),
     /** The event log: how long it keeps events, and where else it delivers them. */
     events: z
       .object({

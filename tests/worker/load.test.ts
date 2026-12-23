@@ -128,11 +128,10 @@ describe("the coordinator's message schema", () => {
 });
 
 describe("a worker without load values", () => {
-  test("AC-3.1: a worker of the previous release completes the handshake and is listed with no load", async () => {
+  test("AC-3.1: a worker that reports no load completes the handshake and is listed with no load", async () => {
     const w = await world({ heartbeatMs: 100 });
     const identity = await joined(w);
-    expect(WORKER_PROTOCOL_VERSION).toBe(4);
-    const peer = await speak(w, identity, { ...FACTS, protocol: 4 });
+    const peer = await speak(w, identity, { ...FACTS, protocol: WORKER_PROTOCOL_VERSION });
     expect(peer.frames.some((frame) => frame.type === "refused")).toBe(false);
     for (let sequence = 0; sequence < 6; sequence += 1) {
       await peer.sync(sequence);
