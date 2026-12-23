@@ -143,6 +143,37 @@ export function containerEnvironment({ folder, environment }: Pick<ContainerScri
   return Object.fromEntries(Object.entries(environment).map(([name, value]) => [name, inContainer(value)]));
 }
 
+interface PodOpening {
+  job: ContainerScriptJob;
+  runtime: { engine: ContainerEngine; owner: string };
+  executable: string;
+  env: NodeJS.ProcessEnv;
+  graceMs: number;
+  signal: AbortSignal | undefined;
+  suffix: string;
+  services: readonly PodService[];
+  sharedNetwork: boolean;
+  network: ContainerNetwork;
+  /** Called with the pod's name before it is created: a pod that fails half-way is still removed. */
+  named: (pod: string) => void;
+}
+
+/** Creates the run's pod, when the job has one, and starts its services; returns once every one is ready. */
+async function openPod(opening: PodOpening): Promise<void> {
+  const { job, runtime, executable, env, graceMs, signal, suffix, services } = opening;
+  if (services.length > 0 && !job.pod) throw new Error("services need a pod");
+  if (!job.pod) return;
+  if (runtime.engine !== "podman") throw new Error("a pod needs podman");
+  const pod = typeof job.pod === "string" ? job.pod : podName(job.key, suffix);
+  opening.named(pod);
+  await createPod(executable, pod, runtime.owner, env, graceMs, opening.sharedNetwork);
+  if (services.length === 0) return;
+  await startPodServices({ services, engine: runtime.engine, executable, env, pod, owner: runtime.owner, network: opening.network, directory: job.directories.directory, suffix, graceMs, signal });
+  // Nothing that is configured for the run may start before every check has passed; the run's container is only built from here.
+  if (signal?.aborted) throw new Error("the run was interrupted before the container started");
+}
+
+
 /**
  * The container launch: the image is prepared first, then the engine starts it with the working folder at
  * /workspace, the script as an exact read-only file and private home and scratch. Nothing here falls back
@@ -186,21 +217,10 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     if (signal?.aborted) throw new Error("the run was interrupted before the container started");
     const suffix = randomBytes(4).toString("hex");
     const services = job.services ?? [];
-    if (services.length > 0 && !job.pod) throw new Error("services need a pod");
     // Without a run network the pod itself is the one network of the container and its services: loopback and nothing else.
     const sharedNetwork = services.length > 0 && runNetwork.network.mode === "none";
     const network: ContainerNetwork = sharedNetwork ? { mode: "pod" } : runNetwork.network;
-    if (job.pod) {
-      if (runtime.engine !== "podman") throw new Error("a pod needs podman");
-      // Named before it is created: a pod that fails half-way is still removed.
-      pod = typeof job.pod === "string" ? job.pod : podName(job.key, suffix);
-      await createPod(executable, pod, runtime.owner, env, graceMs, sharedNetwork);
-    }
-    if (pod && services.length > 0) {
-      await startPodServices({ services, engine: runtime.engine, executable, env, pod, owner: runtime.owner, network, directory: job.directories.directory, suffix, graceMs, signal });
-      // Nothing that is configured for the run may start before every check has passed; the run's container is only built from here.
-      if (signal?.aborted) throw new Error("the run was interrupted before the container started");
-    }
+    await openPod({ job, runtime, executable, env, graceMs, signal, suffix, services, sharedNetwork, network, named: (name) => { pod = name; } });
     const environment = withoutInheritedProxies(runtime.engine, {
       ...containerEnvironment(job),
       ...serviceValues(services),

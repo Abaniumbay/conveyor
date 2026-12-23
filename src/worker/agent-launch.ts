@@ -81,6 +81,11 @@ async function writePrograms(spec: AgentSpec, directory: string, owner: string):
   return { programs, runtime: [self, ...found.values()], missing };
 }
 
+/** The run's pod: the name the worker was given, else one named after the job. */
+function agentPodName(options: AgentLaunchOptions, job: string): string {
+  return options.pod ?? podName(jobPodKey(job), randomBytes(4).toString("hex"));
+}
+
 /** Sets the run up without starting the harness. */
 export async function prepareAgentRun(options: AgentLaunchOptions): Promise<PreparedExecution | { missing: string[] }> {
   const { spec, folders, harness, owner, signal } = options;
@@ -123,7 +128,7 @@ export async function prepareAgentRun(options: AgentLaunchOptions): Promise<Prep
       directory: network,
       network: { httpsHosts: spec.httpsHosts, controlPlaneHosts: spec.controlPlaneHosts, ...(mcp ? { mcp } : {}), ...(relay ? { relay } : {}) },
       // The worker names every mount itself; a service with state of its own does not run here.
-      container: { engine: "podman", image: spec.image, graceMs: spec.graceMs, stateLocations: [], signal, owner, pod: options.pod ?? podName(jobPodKey(spec.job), randomBytes(4).toString("hex")), services: spec.services, resources: spec.resources, targets },
+      container: { engine: "podman", image: spec.image, graceMs: spec.graceMs, stateLocations: [], signal, owner, pod: agentPodName(options, spec.job), services: spec.services, resources: spec.resources, targets },
       stopDescendants: true,
       launch: ({ command }) => ({ argv: [...(own?.launched ?? [command]), ...spec.arguments], environment: { ...spec.environment, ...serviceValues(spec.services) } }),
     });
