@@ -54,7 +54,7 @@ describe("retention", () => {
   test("prunes retired history by age while reclaiming every terminal run home", async () => {
     const { store, artifacts } = await world();
     const dry = await applyRetention({ store, artifacts, policy: { runHistoryMs: 30 * DAY, artifactsMs: 30 * DAY }, now: NOW, dryRun: true });
-    expect(dry).toEqual({ dryRun: true, runHistory: { runs: 3, events: 6 }, artifacts: { directories: 3, bytes: 0 }, homes: { directories: 5, bytes: 5000, failures: [] }, eventLog: { events: 0 }, webhookDeliveries: { deliveries: 0 }, contextHistory: { versions: 0 } });
+    expect(dry).toEqual({ dryRun: true, runHistory: { runs: 3, events: 6 }, artifacts: { directories: 3, bytes: 0 }, homes: { directories: 5, bytes: 5000, failures: [] }, eventLog: { events: 0 }, webhookDeliveries: { deliveries: 0 }, contextHistory: { versions: 0 }, githubMirror: { entries: 0 } });
     expect(store.listRunEvents("closed-old")).toHaveLength(2);
 
     const report = await applyRetention({ store, artifacts, policy: { runHistoryMs: 30 * DAY, artifactsMs: 30 * DAY }, now: NOW });
@@ -68,13 +68,13 @@ describe("retention", () => {
     for (const kept of ["closed-new", "parked-old", "running"]) expect(store.listRunEvents(kept)).toHaveLength(2);
     expect((await readdir(artifacts)).sort()).toEqual(["closed-new", "parked-old", "running"]);
     // A second pass finds nothing more to delete in any category.
-    expect(await applyRetention({ store, artifacts, policy: { runHistoryMs: 30 * DAY, artifactsMs: 30 * DAY, contextHistoryMs: 30 * DAY }, now: NOW })).toEqual({ dryRun: false, runHistory: { runs: 0, events: 0 }, artifacts: { directories: 0, bytes: 0 }, homes: { directories: 0, bytes: 0, failures: [] }, eventLog: { events: 0 }, webhookDeliveries: { deliveries: 0 }, contextHistory: { versions: 0 } });
+    expect(await applyRetention({ store, artifacts, policy: { runHistoryMs: 30 * DAY, artifactsMs: 30 * DAY, contextHistoryMs: 30 * DAY }, now: NOW })).toEqual({ dryRun: false, runHistory: { runs: 0, events: 0 }, artifacts: { directories: 0, bytes: 0 }, homes: { directories: 0, bytes: 0, failures: [] }, eventLog: { events: 0 }, webhookDeliveries: { deliveries: 0 }, contextHistory: { versions: 0 }, githubMirror: { entries: 0 } });
     store.close();
   });
 
   test("an unlimited retention policy keeps history but reclaims terminal homes", async () => {
     const { store, artifacts } = await world();
-    expect(await applyRetention({ store, artifacts, policy: { runHistoryMs: null, artifactsMs: null }, now: NOW })).toEqual({ dryRun: false, runHistory: { runs: 0, events: 0 }, artifacts: { directories: 0, bytes: 0 }, homes: { directories: 5, bytes: 5000, failures: [] }, eventLog: { events: 0 }, webhookDeliveries: { deliveries: 0 }, contextHistory: { versions: 0 } });
+    expect(await applyRetention({ store, artifacts, policy: { runHistoryMs: null, artifactsMs: null }, now: NOW })).toEqual({ dryRun: false, runHistory: { runs: 0, events: 0 }, artifacts: { directories: 0, bytes: 0 }, homes: { directories: 5, bytes: 5000, failures: [] }, eventLog: { events: 0 }, webhookDeliveries: { deliveries: 0 }, contextHistory: { versions: 0 }, githubMirror: { entries: 0 } });
     const report = await applyRetention({ store, artifacts, policy: { runHistoryMs: null, artifactsMs: DAY }, now: NOW });
     expect(report.artifacts.directories).toBe(4);
     expect(store.listRunEvents("closed-new")).toHaveLength(2);
@@ -93,7 +93,7 @@ describe("retention", () => {
     const out: string[] = [];
     const code = await runCli(["cleanup", "--home", home, "--dry-run"], { out: (text) => out.push(text), err: () => {}, environment: {}, interactive: false });
     expect(code).toBe(0);
-    expect(out.join("\n")).toBe("Would delete 6 run event(s) of 3 finished run(s).\nWould delete 0 artifact directories (0 B).\nWould delete 5 run homes (4.9 KB).\nWould delete 0 recorded events past the event log's retention.\nWould delete 0 stored webhook deliveries past the webhook retention.\nWould delete 0 superseded context versions of finished items past the context history retention.");
+    expect(out.join("\n")).toBe("Would delete 6 run event(s) of 3 finished run(s).\nWould delete 0 artifact directories (0 B).\nWould delete 5 run homes (4.9 KB).\nWould delete 0 recorded events past the event log's retention.\nWould delete 0 stored webhook deliveries past the webhook retention.\nWould delete 0 superseded context versions of finished items past the context history retention.\nWould delete 0 cached GitHub entries past the mirror retention.");
     const json: string[] = [];
     await runCli(["cleanup", "--home", home, "--artifacts", "30d", "--json"], { out: (text) => json.push(text), err: () => {}, environment: {}, interactive: false });
     expect(JSON.parse(json.join(""))).toMatchObject({ dryRun: false, runHistory: { events: 6 }, artifacts: { directories: 3 }, homes: { directories: 5, bytes: 5000, failures: [] } });
@@ -530,7 +530,7 @@ describe("webhook delivery retention batches", () => {
   test("AC-4.2 report keys and dry-run text are unchanged", async () => {
     const { root, store, artifacts } = await world();
     record(store, "old", 1, 30 * DAY);
-    expect(Object.keys(await run(store, artifacts, { dryRun: true })).sort()).toEqual(["artifacts", "contextHistory", "dryRun", "eventLog", "homes", "runHistory", "webhookDeliveries"]);
+    expect(Object.keys(await run(store, artifacts, { dryRun: true })).sort()).toEqual(["artifacts", "contextHistory", "dryRun", "eventLog", "githubMirror", "homes", "runHistory", "webhookDeliveries"]);
     store.close();
     expect(await cli(root, "", "--dry-run")).toContain("Would delete 1 stored webhook delivery past the webhook retention.");
   });

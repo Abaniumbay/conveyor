@@ -376,6 +376,36 @@ const CONVERSATION_MESSAGE_LIMIT = 4_000;
 /** Webhook deliveries deleted per statement. */
 const SOURCE_EVENT_PRUNE_BATCH = 1_000;
 
+/** The owners (`issue:<n>`, `change:<n>`) a cached read's key and recorded provenance name; null when none is provable or the provenance cannot be read. */
+function mirrorRowOwners(key: string, ownersJson: string | null): string[] | null {
+  const match = /^repos\/([^/]+)\/([^/]+)\/(issues|pulls)\/(\d+)(?:\/[^/]+)*$/.exec(key.split(" ")[0]!.replace(/[?#].*$/, ""));
+  const owners: string[] = match ? [`${match[3] === "issues" ? "issue" : "change"}:${match[4]}`] : [];
+  if (ownersJson !== null) {
+    let named: unknown;
+    try {
+      named = JSON.parse(ownersJson);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(named) || !named.every((owner) => typeof owner === "string")) return null;
+    owners.push(...named as string[]);
+  }
+  return owners.length === 0 ? null : owners;
+}
+
+/** Whether the work an owner names in `repo` is finished; an owner that is malformed or unknown is not. */
+function ownerFinished(owner: string, repo: string, finishedIssue: Map<string, boolean>, finishedChange: Map<string, boolean>): boolean {
+  const parsed = /^(issue|change):(\d+)$/.exec(owner);
+  if (!parsed) return false;
+  return parsed[1] === "issue" ? finishedIssue.get(`${repo}#${parsed[2]}`) === true : finishedChange.get(`${repo}!${parsed[2]}`) === true;
+}
+
+/** The repository a cached read's key names (`repos/<owner>/<repo>/…`), or undefined when Conveyor does not manage it. */
+function repositoryOfKey(key: string, repositories: ReadonlyMap<string, string>): string | undefined {
+  const match = /^repos\/([^/]+)\/([^/?\s]+)\//.exec(key);
+  return match ? repositories.get(`${match[1]}/${match[2]}`.toLowerCase()) : undefined;
+}
+
 /** Keeps the start of a system message (the summary and first failures) and says how much was cut. */
 function trimToLimit(message: string): string {
   const note = (omitted: number) => `\n… (${omitted} characters omitted)`;
@@ -2379,13 +2409,13 @@ export class ConveyorStore {
     const database = this.#database;
     return {
       get(key) {
-        const row = database.query("SELECT kind, version, data, updated_at FROM github_mirror WHERE key = ?").get(key) as { kind: string; version: number; data: string; updated_at: string } | null;
-        return row ? { kind: row.kind, version: row.version, value: JSON.parse(row.data) as unknown, at: Date.parse(row.updated_at) } : null;
+        const row = database.query("SELECT kind, version, data, updated_at, owners_json FROM github_mirror WHERE key = ?").get(key) as { kind: string; version: number; data: string; updated_at: string; owners_json: string | null } | null;
+        return row ? { kind: row.kind, version: row.version, value: JSON.parse(row.data) as unknown, at: Date.parse(row.updated_at), ...(row.owners_json === null ? {} : { owners: JSON.parse(row.owners_json) as string[] }) } : null;
       },
       set(key, entry) {
-        database.query(`INSERT INTO github_mirror(key, kind, version, data, updated_at) VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, version = excluded.version, data = excluded.data, updated_at = excluded.updated_at`)
-          .run(key, entry.kind, entry.version, JSON.stringify(entry.value), new Date(entry.at).toISOString());
+        database.query(`INSERT INTO github_mirror(key, kind, version, data, updated_at, owners_json) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, version = excluded.version, data = excluded.data, updated_at = excluded.updated_at, owners_json = excluded.owners_json`)
+          .run(key, entry.kind, entry.version, JSON.stringify(entry.value), new Date(entry.at).toISOString(), entry.owners ? JSON.stringify(entry.owners) : null);
       },
       delete(key) {
         database.query("DELETE FROM github_mirror WHERE key = ?").run(key);
@@ -2396,6 +2426,63 @@ export class ConveyorStore {
         return rows.map((row) => row.key);
       },
     };
+  }
+
+  /**
+   * Keys of cached GitHub reads last written before `before` whose every owner is finished work, in key order, at most
+   * `limit`. An owner comes from the key (`issues/<n>…`, `pulls/<n>…`) and from recorded provenance; a row with no
+   * provable owner, an owner Conveyor does not know or one it cannot read is never listed. An issue is finished when
+   * GitHub says closed and it has no open pull request and no open question; a pull request when it is merged or
+   * closed and its issue is finished. Reads only keys and provenance, never the stored data.
+   */
+  #expiredGithubMirrorKeys(before: string, limit: number): string[] {
+    const db = this.#database;
+    const repositories = new Map<string, string>();
+    for (const row of db.query("SELECT id, address FROM repositories").all() as Array<{ id: string; address: string }>) repositories.set(row.address.toLowerCase(), row.id);
+    const finishedIssue = new Map<string, boolean>();
+    for (const row of db.query(`SELECT i.repository_id AS repo, i.source_number AS number, i.source_state = 'closed'
+        AND NOT EXISTS (SELECT 1 FROM pull_requests p JOIN enrollments e ON e.id = p.enrollment_id WHERE e.issue_id = i.id AND p.state = 'open')
+        AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.status = 'open') AS finished FROM issues i`).all() as Array<{ repo: string; number: number; finished: number }>) {
+      finishedIssue.set(`${row.repo}#${row.number}`, row.finished === 1);
+    }
+    // A pull request is finished only when every enrollment row of that number is, and its issue is.
+    const finishedChange = new Map<string, boolean>();
+    for (const row of db.query(`SELECT i.repository_id AS repo, p.source_number AS number, p.state AS state, i.source_number AS issue FROM pull_requests p
+        JOIN enrollments e ON e.id = p.enrollment_id JOIN issues i ON i.id = e.issue_id`).all() as Array<{ repo: string; number: number; state: string; issue: number }>) {
+      const id = `${row.repo}!${row.number}`;
+      const done = (row.state === "merged" || row.state === "closed") && finishedIssue.get(`${row.repo}#${row.issue}`) === true;
+      finishedChange.set(id, (finishedChange.get(id) ?? true) && done);
+    }
+    const keys: string[] = [];
+    const rows = db.query("SELECT key, owners_json FROM github_mirror WHERE updated_at < ? ORDER BY key").iterate(before) as Iterable<{ key: string; owners_json: string | null }>;
+    for (const row of rows) {
+      const owners = mirrorRowOwners(row.key, row.owners_json);
+      if (owners === null) continue;
+      // Provenance names work in the repository the key belongs to; a key without one cannot be attributed.
+      const repo = repositoryOfKey(row.key, repositories);
+      if (repo === undefined) continue;
+      if (!owners.every((owner) => ownerFinished(owner, repo, finishedIssue, finishedChange))) continue;
+      keys.push(row.key);
+      if (keys.length >= limit) break;
+    }
+    return keys;
+  }
+
+  /** How many cached GitHub reads retention would delete now: last written before `before` and owned only by finished work. */
+  countGithubMirrorBefore(before: string): number {
+    return this.#expiredGithubMirrorKeys(before, Number.POSITIVE_INFINITY).length;
+  }
+
+  /** Deletes at most `limit` of them (see countGithubMirrorBefore) in one committed transaction; returns how many. */
+  pruneGithubMirrorBatch(before: string, limit = SOURCE_EVENT_PRUNE_BATCH): number {
+    const bounded = Math.min(Math.max(1, Math.floor(limit)), SOURCE_EVENT_PRUNE_BATCH);
+    return this.#database.transaction(() => {
+      const keys = this.#expiredGithubMirrorKeys(before, bounded);
+      const remove = this.#database.query("DELETE FROM github_mirror WHERE key = ? AND updated_at < ?");
+      let deleted = 0;
+      for (const key of keys) deleted += remove.run(key, before).changes;
+      return deleted;
+    })();
   }
 
   /**

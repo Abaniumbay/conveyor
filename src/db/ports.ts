@@ -56,8 +56,8 @@ export type ConversationStore = Pick<ConveyorStore,
   | "appendConversationMessage" | "latestConversationMessageIds" | "listConversationMessages"
 >;
 
-/** Conveyor's stored copy of GitHub reads. */
-export type MirrorStore = Pick<ConveyorStore, "githubMirror">;
+/** Conveyor's stored copy of GitHub reads, and the retention of what only finished work owns. */
+export type MirrorStore = Pick<ConveyorStore, "githubMirror" | "countGithubMirrorBefore" | "pruneGithubMirrorBatch">;
 
 /** Stored webhook deliveries. */
 export type DeliveryLogStore = Pick<ConveyorStore,

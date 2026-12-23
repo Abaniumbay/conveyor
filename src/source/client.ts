@@ -61,7 +61,11 @@ export interface ItemLifecycle {
 }
 
 /** One stored entry of a source's read cache: its kind, format version, data and when it was read or updated. */
-export interface SourceMirrorEntry { kind: string; version: number; value: unknown; at: number }
+export interface SourceMirrorEntry {
+  kind: string; version: number; value: unknown; at: number;
+  /** The work this read serves when its key does not say, as `issue:<n>` / `change:<n>`; retention prunes only what every owner has finished. */
+  owners?: string[];
+}
 
 /** Where a source's read cache is kept across restarts (the database, in the service). */
 export interface SourceMirrorStorage {

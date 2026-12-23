@@ -254,6 +254,22 @@ repositories:
     expect(JSON.stringify(invalid.error?.issues)).toContain("contextHistory");
   });
 
+  test("the GitHub mirror retention defaults to 30d, is independent of the other retention settings and rejects a bad duration", () => {
+    const parse = (retention: object) => configSchema.safeParse({
+      settings: { database: "/d", logs: "/l", workspaces: "/w", artifacts: "/a", retention },
+      labels: { enrollment: "delivery", stageTemplate: "delivery:{stage}", states: { done: "delivery:done" }, metadata: { closable: "delivery:closable", orderTemplate: "delivery:order:{number}" } },
+    });
+    const mirrorMs = (result: ReturnType<typeof parse>) => (result.success ? result.data.settings.retention.githubMirrorMs : null);
+    expect(mirrorMs(parse({}))).toBe(30 * 86_400_000);
+    expect(mirrorMs(parse({ runHistory: "1d", artifacts: "1d", webhookDeliveries: "2d" }))).toBe(30 * 86_400_000);
+    expect(mirrorMs(parse({ githubMirror: "90d" }))).toBe(90 * 86_400_000);
+    const unrelated = parse({ githubMirror: "90d" });
+    expect(unrelated.success && unrelated.data.settings.history.contextSummaryBytes).toBe(65536);
+    const bad = parse({ githubMirror: "soon" });
+    expect(bad.success).toBe(false);
+    expect(JSON.stringify(bad.error?.issues)).toContain("githubMirror");
+  });
+
   test("AC-4.3 dependencyChainWarning defaults to 3, accepts a positive integer and rejects 0 and 2.5", () => {
     const parse = (extra: object) => configSchema.safeParse({
       settings: { database: "/d", logs: "/l", workspaces: "/w", artifacts: "/a", ...extra },

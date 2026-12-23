@@ -18,6 +18,8 @@ export interface GitHubTransportRequest {
   path: string;
   body?: unknown;
   paginate?: boolean;
+  /** The work a read serves (`issue:<n>`, `change:<n>`), recorded with its cached copy for retention. */
+  owners?: string[];
   /** Return stdout as text instead of parsing JSON (e.g. job logs). */
   raw?: boolean;
   /** Return the response bytes instead of parsing JSON (e.g. artifact archives). */
@@ -1382,6 +1384,7 @@ export class GitHubAdapter implements ItemSourceClient {
     const response = await this.transport.request<{ check_runs: GitHubCheckRun[] }>({
       method: "GET",
       path: `repos/${address}/commits/${pullRequest.head.sha}/check-runs?per_page=100`,
+      owners: [`change:${pullRequestNumber}`],
     });
     return {
       pullRequest: {
@@ -1557,11 +1560,12 @@ export class GitHubAdapter implements ItemSourceClient {
     return { sha: pullRequest.head.sha };
   }
 
-  async listCheckRuns(address: string, sha: string): Promise<GitHubCheckRun[]> {
+  async listCheckRuns(address: string, sha: string, change?: number): Promise<GitHubCheckRun[]> {
     const pages = await this.transport.request<Array<{ check_runs?: GitHubCheckRun[] }> | { check_runs?: GitHubCheckRun[] }>({
       method: "GET",
       path: `repos/${address}/commits/${sha}/check-runs?per_page=100`,
       paginate: true,
+      ...(change === undefined ? {} : { owners: [`change:${change}`] }),
     });
     const runs = (Array.isArray(pages) ? pages : [pages]).flatMap((page) => page?.check_runs ?? []);
     return runs;
@@ -1678,11 +1682,12 @@ export class GitHubAdapter implements ItemSourceClient {
     });
   }
 
-  async jobLog(address: string, jobId: number): Promise<string> {
+  async jobLog(address: string, jobId: number, change?: number): Promise<string> {
     const text = await this.transport.request<string>({
       method: "GET",
       path: `repos/${address}/actions/jobs/${jobId}/logs`,
       raw: true,
+      ...(change === undefined ? {} : { owners: [`change:${change}`] }),
     });
     return String(text ?? "");
   }

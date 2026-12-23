@@ -1392,4 +1392,13 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX criterion_test_evidence_lookups_lookup ON criterion_test_evidence_lookups(lookup_id);
     `,
   },
+  {
+    version: 65,
+    sql: `
+      -- Which work a cached read serves, for reads whose key does not say (a commit's check runs, a job log): a JSON list of
+      -- "issue:<n>" / "change:<n>". Rows from before name none, so retention keeps them.
+      ALTER TABLE github_mirror ADD COLUMN owners_json TEXT;
+      CREATE INDEX github_mirror_updated_idx ON github_mirror(updated_at);
+    `,
+  },
 ];

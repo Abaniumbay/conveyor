@@ -190,6 +190,15 @@ describe("GitHub Actions CiProvider contract", () => {
     expect(transport.requests.some((request) => request.path.endsWith("/rerun"))).toBe(true);
     expect(transport.requests.some((request) => request.path.endsWith("/logs"))).toBe(true);
   });
+  test("records the change as the owner of the check runs and job log it reads, so retention can attribute them", async () => {
+    const transport = new FakeTransport(); transport.runs = [check(12, "Cancelled", "completed", "cancelled")];
+    const instance = provider(transport);
+    const [run] = await instance.list(change, "commit-1");
+    await instance.log(change, run!.id);
+    const owned = (suffix: string) => transport.requests.find((request) => request.path.includes(suffix) && (suffix === "/logs" ? request.path.endsWith(suffix) : true));
+    expect(owned("/check-runs?")?.owners).toEqual([`change:${change.changeId}`]);
+    expect(owned("/logs")?.owners).toEqual([`change:${change.changeId}`]);
+  });
   test("reads only matching reports from the current check's completed workflow run at the requested head", async () => {
     const transport = new FakeTransport();
     transport.jobs[101] = { run_id: 1 };

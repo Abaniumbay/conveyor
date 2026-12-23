@@ -208,7 +208,7 @@ export class GitHubActionsCiProvider implements CiProvider {
   }
 
   async list(change: CiChange, commit: string): Promise<CiRun[]> {
-    const runs = await this.github.listCheckRuns(change.repository, commit);
+    const runs = await this.github.listCheckRuns(change.repository, commit, Number(change.changeId));
     const latest = new Map<string, { raw: GitHubCheckRun; run: CiRun; skipped: boolean; order: number }>();
     for (const raw of runs) {
       const run: CiRun = {
@@ -246,7 +246,7 @@ export class GitHubActionsCiProvider implements CiProvider {
   }
 
   async log(change: CiChange, runId: string, lines = 200): Promise<string> {
-    return focusGitHubActionsLog(await this.github.jobLog(change.repository, Number(runId)), lines);
+    return focusGitHubActionsLog(await this.github.jobLog(change.repository, Number(runId), Number(change.changeId)), lines);
   }
 
   async reports(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options: CiReportReadOptions = {}): Promise<CiTestReport[]> {

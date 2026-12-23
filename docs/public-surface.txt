@@ -391,6 +391,7 @@ config settings.resources.memory
 config settings.retention
 config settings.retention.artifacts
 config settings.retention.contextHistory
+config settings.retention.githubMirror
 config settings.retention.runHistory
 config settings.retention.webhookDeliveries
 config settings.retries
