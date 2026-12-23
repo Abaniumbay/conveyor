@@ -97,7 +97,7 @@ export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unkno
     if (found) await symlink(found, path.join(bin, tool));
   }
   if (options.bubblewrap !== false) {
-    await writeFile(path.join(bin, "bwrap"), `#!/bin/sh\necho "$*" >> "${dir}/bwrap.log"\nexit 1\n`);
+    await writeFile(path.join(bin, "bwrap"), `#!/bin/sh\necho "$*" >> "${dir}/bwrap.log"\necho "PATH=$PATH" >> "${dir}/bwrap-env.log"\nexit 1\n`);
     await chmod(path.join(bin, "bwrap"), 0o755);
   }
   await writeFile(path.join(dir, "result.json"), options.result ?? CLAUDE_RESULT);
@@ -116,6 +116,8 @@ export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unkno
     mcpConfig: async (n = 1) => JSON.parse(await read(`mcp-${n}`) || "null") as { mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }> } | null,
     holders: async () => Promise.all((await read("holders.log")).split("\n").filter(Boolean).map(async (name) => (await read(`holder-${name}`)).split("\n").slice(0, -1))),
     bwrap: () => read("bwrap.log"),
+    /** The PATH each Bubblewrap was started with, as `PATH=<value>`. */
+    bwrapEnv: async () => (await read("bwrap-env.log")).split("\n").filter(Boolean),
     containers: () => (existsSync(path.join(dir, "containers")) ? readdirSync(path.join(dir, "containers")) : []),
     behave: (shell: string) => writeFile(path.join(dir, "run.sh"), shell),
     flag: (name: string) => writeFile(path.join(dir, name), ""),
@@ -123,6 +125,8 @@ export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unkno
 }
 
 export const values = (argv: readonly string[], flag: string) => argv.flatMap((argument, index) => (argument === flag ? [argv[index + 1]!] : []));
+/** The engine's own arguments (those before the image) that would give the container a variable other than through the environment file. */
+export const variableArguments = (argv: readonly string[]) => argv.slice(0, argv.indexOf(IMAGE)).filter((argument) => /^(-e|--env|--env=.*|PATH=.*)$/.test(argument));
 export const valueOf = (argv: readonly string[], flag: string) => values(argv, flag)[0] ?? argv.find((argument) => argument.startsWith(`${flag}=`))?.slice(flag.length + 1);
 export const mountsOf = (argv: readonly string[]) => values(argv, "--volume").map((value) => { const [source, target, mode] = value.split(":"); return { source: source!, target: target!, readOnly: mode === "ro" }; });
 /** The holder's bridge specification: its last argument is the JSON of the forwards. */

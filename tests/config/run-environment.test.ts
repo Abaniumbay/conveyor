@@ -69,6 +69,22 @@ pipelines:
     expect(commandVariables(run)).toHaveProperty("NPM_TOKEN", "listed");
   });
 
+  test("a run in an image takes only the service's PATH out: a PATH set to a value, and every other variable, stay", async () => {
+    const config = await load(levels + REPOSITORY("    settings: { environment: { REPO_ONLY: } }\n"));
+    const at = { runId: "run-1", repositoryId: "sample", itemId: "7", stageId: "review", agentId: "worker", inImage: true };
+    const service = { PATH: "/usr/bin", ANTHROPIC_API_KEY: "k", REPO_ONLY: "service" };
+    const { PATH: _path, ...rest } = agentRunVariables(config, { ...at, inImage: false }, service).env;
+    expect(_path).toBe("/usr/bin");
+    expect(agentRunVariables(config, at, service).env).toEqual(rest);
+    const own = config.agents.worker!.environment;
+    config.agents.worker!.environment = { ...own, PATH: "/opt/image/bin" };
+    expect(agentRunVariables(config, at, service).env).toEqual({ ...rest, PATH: "/opt/image/bin" });
+    // The most specific definition wins: an empty value there leaves the image's PATH.
+    config.agents.worker!.environment = { ...own, PATH: null };
+    config.repositories.sample!.settings.environment = { PATH: "/opt/image/bin", REPO_ONLY: null };
+    expect(agentRunVariables(config, at, service).env).toEqual(rest);
+  });
+
   test("without a root environment every run starts from the default list, taken from the service", async () => {
     const config = await load(levels.replace("  environment: { PATH: , LEVEL: root, ROOT_ONLY: r }\n", "") + REPOSITORY());
     expect(Object.keys(config.settings.environment)).toEqual(["USER", "LOGNAME", "PATH", "TERM", "COLORTERM", "LANG", "LC_ALL", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]);

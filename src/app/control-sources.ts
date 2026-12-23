@@ -37,7 +37,7 @@ export type ControlStore =
   & Pick<ItemStore,
     | "getIssue" | "getIssueByNumber" | "listIssues" | "listCurrentIssues" | "listRepositories" | "listChildren" | "listDependencies"
     | "getCurrentPullRequest" | "repositoryTrustStatus">
-  & Pick<JournalStore, "listStageTransitions" | "executions">
+  & Pick<JournalStore, "listStageTransitions" | "listStageStates" | "executions">
   & Pick<ConversationStore, "getQuestion" | "listOpenQuestions" | "listConversationMessages">
   & Pick<RunLogStore, "listIssueRuns" | "listIssueRunEventsAfter" | "stepExecutions">
   & Pick<EvidenceStore, "listIndicators" | "criterionTestEvidence">

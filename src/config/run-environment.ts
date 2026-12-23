@@ -51,15 +51,21 @@ export function scriptRunVariables(
 
 /**
  * An agent run's variables: its levels resolved against the service (`null` values) plus its
- * `CONVEYOR_*` context, and the names that reach its harness program only.
+ * `CONVEYOR_*` context, and the names that reach its harness program only. The service's `PATH` names
+ * this host's directories: a run `inImage` gets one only where a level sets it to a value, else the
+ * image's own applies.
  */
 export function agentRunVariables(
   config: EnvironmentLevels,
-  context: RunContext & { agentId: string },
+  context: RunContext & { agentId: string; inImage?: boolean },
   service: Record<string, string | undefined> = process.env,
 ): { env: Record<string, string>; programVariables: string[] } {
-  const resolved = resolveRunEnvironment(agentEnvironmentLayers(config, context), service);
-  return { env: { ...resolved.variables, ...runContextVariables(context) }, programVariables: resolved.programVariables };
+  const { variables, programVariables } = resolveRunEnvironment(agentEnvironmentLayers(config, context), context.inImage ? { ...service, PATH: undefined } : service);
+  return {
+    env: { ...variables, ...runContextVariables(context) },
+    // A PATH that is not passed is not removed from the harness's commands either: they keep the image's.
+    programVariables: programVariables.filter((name) => !(context.inImage && name === "PATH" && variables.PATH === undefined)),
+  };
 }
 
 /** The variables the commands of an agent run get: its variables without those for its program only. */

@@ -19,7 +19,7 @@ import { ReviewFindings } from "../../../src/db/review-findings";
 import { ItemTodos } from "../../../src/db/todos";
 import { ConsoleSink, type LogRecord, log } from "../../../src/log/logger";
 import { parseManagedSections } from "../../../src/source/managed-sections";
-import { dashboardViews, webDependenciesOf } from "../../support/dashboard";
+import { dashboardOf, dashboardViews, webDependenciesOf } from "../../support/dashboard";
 import { pluginContext, PluginRegistry } from "../../../src/core/plugins";
 import { PLUGINS } from "../../../src/plugins";
 
@@ -3593,6 +3593,172 @@ describe("the load of each worker on the dashboard and on its page", () => {
     subscription.unsubscribe();
     feed.close();
     expect(loadOf()).toMatchObject({ at: ago(60_000), cpuLoad: 0.6, memoryUsedBytes: 3 * GIB });
+    w.store.close();
+  });
+});
+
+describe("items that wait too long for their source in Needs you", () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+  async function world() {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-awaiting-source-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { workspaces: path.join(root, "workspaces"), artifacts: path.join(root, "artifacts"), runners: 1 },
+      labels: {
+        enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" },
+        metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" },
+      },
+      pipelines: { default: { stages: [
+        { id: "refinement", run: { type: "agent", agent: "refiner" } },
+        { id: "implementation", run: { type: "agent", agent: "implementer" } },
+      ] } },
+      repositories: { repo: { source: "github", address: "owner/my-app", folder: root, pipeline: "default" } },
+      sources: {}, agents: {},
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: root, configHash: config.hash });
+    let number = 0;
+    const enter = (id: string, status = "awaiting-source") =>
+      store.setStageState({ issueId: id, stageId: "implementation", status, feedbackCycle: 0, configHash: config.hash });
+    const backdate = (id: string, minutes: number): string => {
+      const since = minutesAgo(minutes);
+      store.sqlite().query("UPDATE stage_states SET updated_at = ? WHERE issue_id = ?").run(since, id);
+      return since;
+    };
+    /** Adds an item at implementation whose stage state was entered `minutes` ago (null: now); returns that time. */
+    const add = (id: string, minutes: number | null, options: { state?: string; status?: string; labels?: string[]; sourceState?: "open" | "closed" } = {}): string => {
+      number += 1;
+      store.upsertIssue({
+        id, repositoryId: "repo", sourceNumber: number, sourceUrl: `https://example.com/issues/${number}`, title: `Title of ${id}`, body: "",
+        sourceState: options.sourceState ?? "open", labels: options.labels ?? ["conveyor", "conveyor:implementation"], sourceUpdatedAt: "2026-10-01T00:00:00Z",
+      });
+      store.setIssueProjection(id, { stage: "implementation", state: options.state ?? "active", warning: null });
+      enter(id, options.status);
+      return minutes === null ? store.getStageState(id)!.updatedAt : backdate(id, minutes);
+    };
+    const service = new ConveyorService(config, store, {} as never);
+    const { views, feed } = dashboardOf(service);
+    const needsYou = () => views.dashboard("csrf").needsYou.map((issue) => issue.id);
+    const section = () => {
+      const html = renderDashboard(views.dashboard("csrf"));
+      const start = html.indexOf('<section class="needs-you"');
+      expect(start).toBeGreaterThan(-1);
+      return html.slice(start, html.indexOf("</section>", start));
+    };
+    return { store, views, feed, add, enter, backdate, needsYou, section };
+  }
+
+  test("AC-4.1: an item awaiting its source for 30 minutes is listed with its stage and entry time", async () => {
+    const w = await world();
+    const since = w.add("waiting", 30);
+    expect(w.needsYou()).toEqual(["waiting"]);
+    const section = w.section();
+    expect(section).toContain('data-count="1"');
+    expect(section).toContain("(1)");
+    expect(section).toContain("#1 Title of waiting");
+    expect(section).toMatch(new RegExp(`<p>Waiting for the source to show stage implementation since <time datetime="${since}"[^>]*>[^<]*</time></p>`, "i"));
+    expect(section).not.toContain("No items need your attention");
+    // The board's card and the item opened on its own agree that it needs a person.
+    const card = w.views.dashboard("csrf").stages.flatMap((stage) => stage.issues).find((issue) => issue.id === "waiting");
+    expect(card).toMatchObject({ state: "active", needsAttention: true, awaitingSource: { stage: "implementation", since } });
+    expect(w.views.issueDetails("csrf", "waiting")).toMatchObject({ state: "active", needsAttention: true, awaitingSource: { stage: "implementation", since } });
+    w.store.close();
+  });
+
+  test("AC-4.2: a stopped item that also awaits its source is listed once, with its stop reason and its wait", async () => {
+    const w = await world();
+    const since = w.add("both", 20, { state: "blocked" });
+    w.add("stopped", 20, { state: "blocked", status: "blocked" });
+    w.add("ready", 120, { status: "ready" });
+    expect(w.needsYou().sort()).toEqual(["both", "stopped"]);
+    const section = w.section();
+    expect(section).toContain('data-count="2"');
+    expect(section).toContain("(2)");
+    expect(section.match(/Title of both/g)).toHaveLength(1);
+    expect(section.match(/Title of stopped/g)).toHaveLength(1);
+    expect(section).not.toContain("Title of ready");
+    expect(section.match(/no blocking reason was recorded/g)).toHaveLength(2);
+    expect(section.match(/Waiting for the source to show stage/g)).toHaveLength(1);
+    expect(section).toContain(since);
+    w.store.close();
+  });
+
+  test("AC-4.3: an item without the enrollment label, a closed one without a merged change and a paused one are not listed", async () => {
+    const w = await world();
+    w.add("unenrolled", 60, { labels: [] });
+    w.add("closed", 60, { sourceState: "closed" });
+    w.add("paused", 60, { state: "paused" });
+    expect(w.needsYou()).toEqual([]);
+    w.store.close();
+  });
+
+  test("AC-5.1: items awaiting their source for 14 minutes, or since just now, are not listed", async () => {
+    const w = await world();
+    w.add("fresh", null);
+    w.add("short", 14);
+    expect(w.needsYou()).toEqual([]);
+    const section = w.section();
+    expect(section).toContain("(0)");
+    expect(section).toContain("No items need your attention right now.");
+    expect(section).not.toContain("Title of");
+    w.store.close();
+  });
+
+  test("AC-5.2: the same item is listed once its wait is 16 minutes old, not at 14", async () => {
+    const w = await world();
+    w.add("waiting", 14);
+    expect(w.needsYou()).toEqual([]);
+    w.backdate("waiting", 16);
+    expect(w.needsYou()).toEqual(["waiting"]);
+    w.store.close();
+  });
+
+  test("AC-5.3: the live model marks the item at 20 minutes as needing you, and not the one at 5", async () => {
+    const w = await world();
+    const since = w.add("long", 20);
+    w.add("short", 5);
+    const { items } = normalizeDashboard(w.views.dashboard("", { ...DASHBOARD_SNAPSHOT_SELECTION }));
+    expect(items.long).toMatchObject({ needsYou: true, awaitingSource: { stage: "implementation", since } });
+    expect(items.short).toMatchObject({ needsYou: false, awaitingSource: null });
+    w.store.close();
+  });
+
+  test("AC-5.4: an open dashboard is sent the item when only time has passed, and its removal when the wait ends", async () => {
+    const w = await world();
+    w.add("waiting", 14);
+    const model = w.feed.snapshot().model;
+    // The feed compares what no event reports on each status read, the first of them at once.
+    const open = () => w.feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
+    const until = async (needsYou: boolean) => {
+      for (let attempt = 0; attempt < 300 && model.items.waiting!.needsYou !== needsYou; attempt += 1) await Bun.sleep(10);
+      return model.items.waiting!.needsYou;
+    };
+    const first = open();
+    // Let the rebuild that adding the item caused pass, so that only time can cause the next one.
+    await Bun.sleep(700);
+    const builds = w.feed.builds;
+    await Bun.sleep(400);
+    expect(w.feed.builds).toBe(builds);
+    expect(model.items.waiting!.needsYou).toBe(false);
+    first.unsubscribe();
+    w.backdate("waiting", 16);
+    const second = open();
+    expect(await until(true)).toBe(true);
+    w.enter("waiting", "ready");
+    expect(await until(false)).toBe(false);
+    second.unsubscribe();
+    w.feed.close();
+    w.store.close();
+  });
+
+  test("AC-6.4: the shown entry time is unchanged after the same state is written again", async () => {
+    const w = await world();
+    const since = w.add("waiting", 30);
+    w.enter("waiting");
+    w.enter("waiting");
+    expect(w.section()).toContain(`"${since}"`);
     w.store.close();
   });
 });

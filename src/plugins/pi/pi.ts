@@ -389,9 +389,10 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     const resolvedEnvironment = resolvePathEnvironment(environment);
     // The installer's Node is found in the service's data directory, which the run's environment no longer names.
     // A pi that cannot be found or run is, in a container, an infrastructure error (the container never falls back to another launch).
+    // A container run's environment has no PATH unless the configuration sets one; pi is still looked for on the service's.
     // A worker runs its own pi: the coordinator's installation is neither resolved nor sent.
     const installation = remote ? undefined : input.container
-      ? asContainerSetup(() => piInstallation(input.command, resolvedEnvironment, { ...process.env, ...input.env }))
+      ? asContainerSetup(() => piInstallation(input.command, { PATH: process.env.PATH ?? "", ...resolvedEnvironment }, { ...process.env, ...input.env }))
       : piInstallation(input.command, resolvedEnvironment, { ...process.env, ...input.env });
     const launched = !installation ? [PI_PROGRAM]
       : installation.interpreter

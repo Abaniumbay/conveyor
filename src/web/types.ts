@@ -25,6 +25,12 @@ export interface IssueWaitingViewModel {
   deadline: string | null;
 }
 
+/** The stage an item was moved to that its source has not shown yet, and since when it waits. */
+export interface AwaitingSourceViewModel {
+  stage: string;
+  since: string;
+}
+
 /** A server-ready issue card with lightweight hierarchy references. */
 export interface IssueTodosViewModel {
   finished: number;
@@ -136,6 +142,8 @@ export interface IssueCardViewModel {
   children: readonly IssueRelationViewModel[];
   dependencies: readonly IssueRelationViewModel[];
   working: boolean;
+  /** Set once the item has waited too long for its source to show its new stage; null or absent otherwise. */
+  awaitingSource?: AwaitingSourceViewModel | null;
   /** True for stopped states and any item surfaced in Needs you. */
   needsAttention: boolean;
   retryable: boolean;
