@@ -393,7 +393,7 @@ function scriptSetupChecks(config: ConveyorConfig, home: string): DoctorCheck[] 
     name: `script setup ${error.repository}/${error.stage}/${error.step}`,
     status: "fail" as const,
     detail: error.reason,
-    fix: "move the file into the configuration folder, grant a different path, or set `sandbox: false` on the step; a step that no worker can run needs `placement: local`",
+    fix: "move the file into the configuration folder, grant a different path, or set `sandbox: false` on the step; a step without an image needs `settings.image` at the root, a repository, a stage or the step",
   }));
 }
 
@@ -439,11 +439,11 @@ function printable(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (char) => (char === "\n" ? "\\n" : char === "\t" ? "\\t" : `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`));
 }
 
-/** The container runtime and each configured image; nothing unless a root containerRuntime or some image is configured. */
+/** The container runtime and each configured image; nothing unless a root containerRuntime is configured: the images of runs are prepared by the workers. */
 async function containerChecks(config: ConveyorConfig, timeoutMs: number): Promise<DoctorCheck[]> {
   const runtime = config.settings.containerRuntime;
   const images = configuredImages(config);
-  if (!runtime && images.size === 0) return [];
+  if (!runtime) return [];
   const secrets = config.secrets ?? [];
   // Only the dynamic text is redacted: statuses and the fixed check names must stay what the CLI reads.
   const hide = (text: string) => redactSecrets(text, secrets);
@@ -463,19 +463,15 @@ async function containerChecks(config: ConveyorConfig, timeoutMs: number): Promi
     for (const image of variants) {
       const incompatible = image.platform !== undefined && image.platform !== host;
       mismatch ||= incompatible;
-      // prepareImage rejects a platform mismatch before it looks for an engine, so none is contacted without a runtime.
-      if (!runtime && !incompatible) continue;
       try {
-        await prepareImage({ engine: runtime?.engine ?? "docker", reference: image.reference, pull: image.pull, ...(image.platform ? { platform: image.platform } : {}) });
+        await prepareImage({ engine: runtime.engine, reference: image.reference, pull: image.pull, ...(image.platform ? { platform: image.platform } : {}) });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         note(message.includes(reference) && message.includes(host) ? message : `${message} (image ${reference}, host platform ${host})`);
       }
     }
-    if (!runtime) note(`image ${reference} for host platform ${host} cannot be prepared: settings.containerRuntime is not set at the root`);
     let fix = "check the image reference and its platform, or set another settings.image";
-    if (!runtime) fix = "set settings.containerRuntime at the root of the configuration";
-    else if (!mismatch && Bun.which(runtime.engine, { PATH: process.env.PATH ?? "" }) === null) fix = `install ${runtime.engine} and make it available on PATH`;
+    if (!mismatch && Bun.which(runtime.engine, { PATH: process.env.PATH ?? "" }) === null) fix = `install ${runtime.engine} and make it available on PATH`;
     checks.push(failures.length === 0
       ? { name, status: "ok", detail: hide(`${reference} is available for ${host}`) }
       : { name, status: "fail", detail: hide(failures.join("; ")), fix: hide(fix) });

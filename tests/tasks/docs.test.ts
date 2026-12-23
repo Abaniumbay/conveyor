@@ -26,14 +26,15 @@ describe("docs/tasks.md", () => {
 
   test("AC-D.1: docs freshness", async () => {
     const tasks = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
-    expect(tasks).toContain("runs confined in Bubblewrap by default");
-    expect(tasks).toContain("`sandbox: false` runs it directly on the service host");
+    expect(tasks).toContain("A sandboxed step goes to a connected worker");
+    expect(tasks).toContain("never starts on the coordinator");
+    expect(tasks).toContain("`sandbox: false` runs the script directly on the service host");
     const config = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
     const section = config.split(/^## /m).find((part) => part.startsWith("Operator scripts\n")) ?? "";
     const text = section.replaceAll(/\s+/g, " ");
     expect(text).toContain("`with: { sandbox: false }`");
-    expect(text).toContain("runs confined in Bubblewrap by default");
-    expect(text).toContain("only opt-out");
+    expect(text).toContain("runs on a [worker]");
+    expect(text).toContain("It never starts in Bubblewrap or in a container on the coordinator");
     expect(text).toContain("`agentEgress`");
     expect(text).toContain("`readableFiles`");
     expect(text).toContain("`conveyor config migrate --preserve-script-host --to <dir>`");

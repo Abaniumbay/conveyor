@@ -72,7 +72,7 @@ export interface LoadConfigOptions {
    */
   plugins?: readonly Plugin[];
   /**
-   * Migration only: drop the keys that were removed (machine `labels` and `repositories`, placement `labels`) before
+   * Migration only: drop the keys that were removed (machine `labels` and `repositories`, `placement`) before
    * validating. Without it a removed key is an error.
    */
   dropRemovedKeys?: boolean;
@@ -95,7 +95,7 @@ export function dropRemovedKeys(merged: unknown): string[] {
       drop("labels");
       drop("repositories");
     }
-    if (at[at.length - 1] === "placement") drop("labels");
+    if (at[at.length - 1] === "settings") drop("placement");
     for (const [key, entry] of Object.entries(value)) visit(entry, [...at, key]);
   };
   visit(merged, []);

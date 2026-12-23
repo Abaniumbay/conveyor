@@ -52,6 +52,25 @@ describe("services of a script step on a worker", () => {
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
+  test("AC-9.1 the same step gets the same image, services and network rules on any worker", async () => {
+    const w = await world({ services: { postgres: service() }, agentEgress: { httpsHosts: ["registry.example.com"] } });
+    // Names that belong to a run, a pod or a machine: the rest of the engine's arguments must be the same.
+    const normalised = (calls: string[][]) => calls
+      .filter((call) => call[0] === "run" || (call[0] === "pod" && call[1] === "create"))
+      .map((call) => call.map((argument) => argument.replaceAll(`${w.base}/second`, "<machine>").replaceAll(`${w.base}/worker`, "<machine>").replace(/conveyor-[a-z]+-[0-9a-f]+(-[0-9a-f]+)*/g, (name) => name.replace(/-[0-9a-f]+(-[0-9a-f]+)*$/, "-<id>")).replace(/conveyor\.owner=\S+/, "conveyor.owner=<worker>").replace(/\/(jobs|runs)\/[0-9a-f]+/g, "/$1/<id>")));
+    const step = `cat > /dev/null; ${OK}`;
+    expect(resultOf(await w.run(step, { settings: { services: ["postgres"] } })).passed).toBe(true);
+    const first = normalised(await w.podman.calls());
+    await w.replaceWorker();
+    const before = (await w.podman.calls()).length;
+    expect(resultOf(await w.run(step, { settings: { services: ["postgres"] } })).passed).toBe(true);
+    const second = normalised((await w.podman.calls()).slice(before));
+    expect(first.some((call) => call.includes("example.com/db:1"))).toBe(true);
+    expect(first.some((call) => call.some((argument) => argument.startsWith("conveyor-net-") || argument.startsWith("container:conveyor-net-")))).toBe(true);
+    expect(second).toEqual(first);
+    expect(w.startedHere).toEqual([]);
+  });
+
   test("AC-1.2 each list is the list of its most specific level, as a whole", async () => {
     const services = { postgres: service(), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025, 8025] }) };
     const reach = `cat > /dev/null; echo "db=$(${ask(5432)} 2>/dev/null) smtp=$(${ask(1025)} 2>/dev/null) web=$(${ask(8025)} 2>/dev/null)" > ${"${SEEN}"}/reach; ${OK}`;

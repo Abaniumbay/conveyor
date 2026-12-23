@@ -9,7 +9,7 @@ import { ConfigError, loadConfig, type ConveyorConfig } from "../../config/load"
 import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
 import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
-import { remoteAgentObstacles, remoteObstacles, resolvePlacement, resolveRunAccess, resolveStepImage, type PlacedStep } from "../../config/run-access";
+import { remoteAgentObstacles, remoteObstacles, resolveRunAccess, resolveStepImage, type PlacedStep } from "../../config/run-access";
 import { resolveStepServices } from "../../config/services";
 import { DEFAULT_RELAY_PORT } from "../../isolation/run-network";
 import { comparePlans } from "../../tasks/compare-plans";
@@ -147,20 +147,18 @@ export interface SandboxSetupError {
   reason: string;
 }
 
-/** The agent steps placed `remote` that no worker could ever run, with the reason. */
+/** The agent steps that no worker could ever run, with the reason: one error per step. */
 function agentPlacementErrors(config: ConveyorConfig): SandboxSetupError[] {
   const harnesses = new Map(PLUGINS.flatMap((plugin) => (plugin.role === "harness" ? [[plugin.type, plugin.profile] as const] : [])));
   return effectiveActions(config, "agent.run").flatMap(({ repository, stage, action }) => {
     const at = { repositoryId: repository, stageId: stage };
-    const { where } = resolvePlacement(config, at, undefined);
-    if (where !== "remote") return [];
     const { agent, agents } = action.with as { agent?: string; agents?: string[] };
     const reasons = (agents ?? (agent === undefined ? [] : [agent])).flatMap((agentId) => {
       const profile = harnesses.get(config.runners[config.agents[agentId]?.runner ?? ""]?.type ?? "");
       const obstacles = profile ? remoteAgentObstacles(config, { ...at, agentId }, profile, resolveMcpServers(config, { ...at, agentId })) : [];
       return obstacles.length > 0 ? [`the agent ${agentId} cannot run on a worker: ${obstacles.join("; ")}`] : [];
     });
-    return reasons.map((reason) => ({ repository, stage, step: action.id, reason }));
+    return reasons.length > 0 ? [{ repository, stage, step: action.id, reason: reasons.join("; ") }] : [];
   });
 }
 
@@ -169,7 +167,7 @@ function listenPort(listen: string): number {
   return Number(listen.slice(listen.lastIndexOf(":") + 1));
 }
 
-/** The script and agent steps whose service list is not usable: an undeclared name, a clash of ports, a reserved port, or a placement other than remote. One error per step. */
+/** The script and agent steps whose service list is not usable: an undeclared name, a clash of ports, or a reserved port. One error per step. */
 function serviceErrors(config: ConveyorConfig): SandboxSetupError[] {
   const reserved = new Map([[listenPort(config.web.listen), "the MCP port"], [DEFAULT_RELAY_PORT, "the credential relay port"]]);
   const steps = [...effectiveActions(config, "script.run"), ...effectiveActions(config, "agent.run")];
@@ -185,7 +183,6 @@ function serviceErrors(config: ConveyorConfig): SandboxSetupError[] {
     for (const name of known) for (const port of declared[name]!.ports) owners.set(port, [...(owners.get(port) ?? []), name]);
     const reasons = [
       ...(unknown.length > 0 ? [`it lists services that repository ${repository} does not declare: ${unknown.join(", ")}`] : []),
-      ...(resolvePlacement(config, at, step).where === "remote" ? [] : [`it lists services (${names.join(", ")}), which need placement remote`]),
       ...[...owners].filter(([, services]) => services.length > 1).map(([port, services]) => `the services ${services.join(" and ")} both use port ${port}`),
       ...[...owners].flatMap(([port, services]) => (reserved.has(port) ? [`the service ${services.join(", ")} uses port ${port}, which is ${reserved.get(port)} of the run`] : [])),
     ];
@@ -210,18 +207,12 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
   const secrets = (config.secrets ?? []).flatMap((secret) => (secret === "~" || secret.startsWith("~/") ? [secret, path.join(homedir(), secret.slice(1))] : [secret]));
   const definition = createTaskRegistry().require("script.run");
   let checked = 0;
-  const placementOf = ({ repository, stage, action }: ReturnType<typeof effectiveScriptActions>[number]) => resolvePlacement(config, { repositoryId: repository, stageId: stage }, action.with as PlacedStep);
-  const placedRemotely = (step: ReturnType<typeof effectiveScriptActions>[number]) => placementOf(step).where === "remote";
   const errors = effectiveScriptActions(config)
-    .filter((step) => step.action.with.sandbox !== false || placedRemotely(step))
+    .filter((step) => step.action.with.sandbox !== false)
     .flatMap((entry) => {
       const { repository, stage, action } = entry;
-      const remote = placedRemotely(entry);
-      const obstacles = remote ? remoteObstacles(config, { repositoryId: repository, stageId: stage }, action.with as PlacedStep) : [];
+      const obstacles = remoteObstacles(config, { repositoryId: repository, stageId: stage }, action.with as PlacedStep);
       if (obstacles.length > 0) return [{ repository, stage, step: action.id, reason: `it cannot run on a worker: ${obstacles.join("; ")}` }];
-      if (!remote && !config.settings.containerRuntime && resolveStepImage(config, { repositoryId: repository, stageId: stage }, action.with as Parameters<typeof resolveStepImage>[2])) {
-        return [{ repository, stage, step: action.id, reason: "settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings" }];
-      }
       const folder = config.repositories[repository]?.folder;
       if (folder === undefined) return [];
       // Launch validates the step with the task schema; so does the check, which expands home paths the plan keeps as written.

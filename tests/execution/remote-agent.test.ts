@@ -54,21 +54,20 @@ async function contents(directory: string): Promise<Record<string, string>> {
 }
 
 interface Options extends RemoteWorldOptions {
-  placement?: unknown;
   mcpServers?: Record<string, unknown>;
   /** The harness's own timeout. */
   timeoutMs?: number;
 }
 
 /** The item's `agent.run` with the real runners, whose executables run a shell script each test gives. */
-async function world({ placement = "remote", mcpServers, timeoutMs, ...options }: Options = {}) {
+async function world({ mcpServers, timeoutMs, ...options }: Options = {}) {
   const w = await remoteWorld(cleanups, {
     harnesses: { "claude-code": "2.1.0", codex: "0.50.0" },
     ...options,
     agents: {
       kaveh: {}, reviewer: { extra: { workspaceAccess: "read-only" } }, codex: { harness: "codex" },
     },
-    root: { placement, ...(mcpServers ? { mcpServers } : {}), ...options.root },
+    root: { ...(mcpServers ? { mcpServers } : {}), ...options.root },
   });
   const dir = (name: string) => path.join(w.base, name);
   const [bin, claudeConfig, codexHome] = ["harness-bin", "claude-config", "codex-home"].map(dir) as [string, string, string];
@@ -114,12 +113,12 @@ async function world({ placement = "remote", mcpServers, timeoutMs, ...options }
       return { configuration: { command: conveyor, args: ["__mcp", "--context", context] }, close: () => undefined };
     } },
   } as unknown as TaskDeps;
-  const run = async (scenario: string, { agents = ["kaveh"], signal, resumed = false }: { agents?: string[]; signal?: AbortSignal; resumed?: boolean } = {}) => {
+  const run = async (scenario: string, { agents = ["kaveh"], signal, resumed = false, key = "key-1" }: { agents?: string[]; signal?: AbortSignal; resumed?: boolean; key?: string } = {}) => {
     await writeFile(dir("scenario.sh"), `${scenario}\n`);
     return runTask(registry.require("agent.run"), {
       context: { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement", stageEpoch: 1, maxAttempts: 3, enteredAt: "2026-01-01T00:00:00Z" } },
       deps: { ...deps, ...(signal ? { signal } : {}) }, config: { agents },
-      instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed },
+      instance: { id: "implement", stage: "implementation", idempotencyKey: key, resumed },
     });
   };
   const tool = (name: string, input: unknown) => runTask(registry.require(name), {
@@ -542,13 +541,87 @@ describe("a worker that is away, lost or missing", () => {
     expect(machines()).toMatchObject([{ kind: "worker", name: "pi", steps: 1, avgWaitMs: 300_000 }]);
   });
 
-  test("an agent that prefers a worker runs here when none fits", async () => {
-    const w = await world({ placement: "prefer-remote", noWorker: true });
+  test("AC-6.3: with no worker connected an agent step waits, twice, and runs on the worker that joins; nothing starts here", async () => {
+    const start = Date.now();
+    const w = await world({ noWorker: true });
+    for (const minutes of [0, 1]) {
+      setSystemTime(new Date(start + minutes * 60_000));
+      expect(await w.run(`cat > /dev/null; ${claudeResult()}`)).toMatchObject({ status: "pending", message: expect.stringContaining("Waiting for a worker") });
+    }
+    setSystemTime();
+    expect(w.executions()).toEqual([]);
+    expect(w.startedHere).toEqual([]);
+    await w.startWorker(await joinCoordinator(w.url, w.enroll()));
     expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    expect(w.executions()).toHaveLength(1);
+    expect(w.onWorkers()).toHaveLength(1);
+    expect(w.startedHere).toEqual([]);
+  });
+});
+
+describe("every agent run goes to a worker", () => {
+  test("AC-6.1: an agent run goes to the connected worker, with no placement setting, and nothing starts on the coordinator", async () => {
+    const w = await world();
+    expect("placement" in w.config.settings).toBe(false);
+    expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    expect(w.onWorkers()).toMatchObject([{ kind: "agent" }]);
+    expect(await w.starts()).toBe(1);
+    expect(w.startedHere).toEqual([]);
+    expect(await harnessRun(w)).toBeDefined();
+  });
+
+  test("AC-6.2: a run that no worker has room for waits and does not start here, and runs once one has", async () => {
+    const big = await world({ stage: { resources: { memory: "64GiB" } } });
+    expect(await big.run(claudeResult())).toMatchObject({ status: "pending", message: expect.stringContaining("Waiting for a worker"), unlimited: true });
+    expect(big.startedHere).toEqual([]);
+    expect(await big.starts()).toBe(0);
+    expect(big.runsOf()).toEqual([]);
+    expect(big.executions()).toEqual([]);
+    const small = await world({ stage: { resources: { memory: "1GiB" } } });
+    expect((await small.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    expect(small.startedHere).toEqual([]);
+  });
+
+  test("AC-6.2: while the only worker is busy with an agent run, a second one waits, starts nothing here and runs once the first ends", async () => {
+    const w = await world({ stage: { resources: { memory: "6GiB" } } });
+    const first = w.run(`cat > /dev/null; ${w.wait("go")}; ${claudeResult()}`);
+    await w.noted("starts");
+    const second = `cat > /dev/null; ${claudeResult()}`;
+    expect(await w.run(second, { key: "key-2" })).toMatchObject({ status: "pending", message: expect.stringContaining("Waiting for a worker"), unlimited: true });
+    expect(w.startedHere).toEqual([]);
+    expect(await w.starts()).toBe(1);
+    expect(w.executions()).toHaveLength(1);
+    expect(w.runsOf()).toHaveLength(1);
+    await w.tell("go");
+    expect((await first).status).toBe("pass");
+    await until(() => w.store.workers().activeLeases().length === 0);
+    expect((await w.run(second, { key: "key-2" })).status).toBe("pass");
+    expect(w.startedHere).toEqual([]);
+    expect(w.onWorkers()).toHaveLength(2);
+    const [machine] = buildReport({ store: w.store, config: w.config, period: "7d", repository: null, now: new Date() }).byMachine;
+    expect(machine).toMatchObject({ kind: "worker", name: "pi", steps: 2 });
+    expect(machine!.avgWaitMs).toBeGreaterThan(0);
+  });
+
+  test("AC-6.4: Codex takes the same route as Claude Code", async () => {
+    const w = await world();
+    expect((await w.run(`cat > /dev/null; ${CODEX_RESULT}`, { agents: ["codex"] })).status).toBe("pass");
+    expect(w.onWorkers()).toMatchObject([{ kind: "agent" }]);
+    expect(w.startedHere).toEqual([]);
+  });
+
+  test("AC-4.4: a run with no effective image fails before it starts, and starts nothing anywhere", async () => {
+    const w = await world({ root: { image: undefined } });
+    const error = await failure(w.run(claudeResult()));
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error.message).toContain("kaveh");
+    expect(error.message).toContain("settings.image");
+    expect(w.startedHere).toEqual([]);
+    expect(await w.starts()).toBe(0);
+    expect(w.runsOf()).toEqual([]);
     expect(w.onWorkers()).toEqual([]);
-    // It ran on the coordinator, with no lease and no worker named.
-    expect(w.executions()).toMatchObject([{ kind: "agent", machine: { kind: "coordinator" }, outcome: "done" }]);
-    expect(w.store.workers().activeLeases()).toEqual([]);
+    expect(w.executions()).toEqual([]);
+    expect(w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseGranted")).toEqual([]);
   });
 });
 
@@ -766,12 +839,11 @@ describe("a session that goes on elsewhere", () => {
   ].join("\n");
 
   for (const agent of ["kaveh", "codex"] as const) {
-    for (const place of ["another worker", "this host"] as const) {
+    for (const place of ["another worker"] as const) {
       test(`${agent === "kaveh" ? "Claude Code" : "Codex"}: a question asked on one worker is answered on ${place}, with the session and the uncommitted files`, async () => {
         const w = await world({ connection: { machines: { pi: MACHINE, other: MACHINE } } });
         await asked(w, agent);
         await w.replaceWorker();
-        if (place === "this host") w.config.settings.placement = "local";
         expect(await w.run(goesOn(w, agent), { agents: [agent], resumed: true })).toMatchObject({ status: "pass" });
         expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
         expect(await w.note("arguments")).toContain(agent === "kaveh" ? "--resume s1" : "resume");

@@ -357,53 +357,6 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
     expect(existsSync(`${w.worktree}.tmp/base-copy`) ? (await Bun.$`ls ${w.worktree}.tmp/base-copy`.text()).trim() : "").toBe("");
   });
 
-  test("AC-3.1: the command's view of host files equals that of a script.run step of the stage, and it can use its own copy", async () => {
-    const at = (dir: string, ...parts: string[]) => path.join(dir, ...parts);
-    const paths = (dir: string) => [at(dir, "secret.txt"), at(dir, "state/artifacts/x.txt"), at(dir, "granted/tool.txt"), at(dir, "seed/.git/HEAD"), at(dir, "state/db.sqlite")];
-    const probed = await world({
-      plan: (dir) => ({ report: OK_REPORT, readable: paths(dir), probeOwn: true }),
-      repository: (dir) => ({ toolchainPaths: [at(dir, "granted")] }),
-    });
-    const files = paths(probed.dir);
-    await mkdir(at(probed.dir, "granted"), { recursive: true });
-    await mkdir(probed.config.settings.artifacts, { recursive: true });
-    await writeFile(files[0]!, "secret");
-    await writeFile(files[1]!, "state");
-    await writeFile(files[2]!, "tool");
-    await probed.run();
-    const asBase = probed.entries()[0]!;
-    const asScript = await runTask(registry.require("script.run"), {
-      context: probed.context, deps: { ...probed.deps(), store: { getIssue: () => ({ id: ITEM, sourceNumber: 7 }), getActiveWorkspace: () => ({ path: probed.worktree }), stepExecutions: probed.store.stepExecutions.bind(probed.store) } } as unknown as TaskDeps,
-      config: { script: PROBE, recovery: "replay-safe" }, instance: { id: "deploy", stage: "implementation", idempotencyKey: "k", resumed: false },
-    });
-    const viaScript = JSON.parse(((asScript as Pass).output as { summary: string }).summary) as typeof asBase;
-    const view = (readable: Record<string, boolean>) => files.map((file) => readable[file]);
-    expect(view(asBase.readable)).toEqual(view(viaScript.readable));
-    expect(asBase.readable[files[0]!]).toBe(false);
-    expect(asBase.readable[files[1]!]).toBe(false);
-    expect(asBase.readable[files[2]!]).toBe(true);
-    expect(asBase.readable[files[3]!]).toBe(false);
-    expect(asBase.ownWrite).toBe(true);
-  });
-
-  test("AC-3.2: the command cannot reach a host-local listener, as a script.run step cannot", async () => {
-    const server = net.createServer((socket) => socket.destroy());
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    cleanups.push(() => new Promise((resolve) => server.close(resolve)));
-    const port = (server.address() as net.AddressInfo).port;
-    const w = await world({ plan: { report: OK_REPORT, connect: port } });
-    await w.run();
-    const asBase = w.entries()[0]!;
-    const asScript = await runTask(registry.require("script.run"), {
-      context: w.context, deps: { ...w.deps(), store: { getIssue: () => ({ id: ITEM, sourceNumber: 7 }), getActiveWorkspace: () => ({ path: w.worktree }), stepExecutions: w.store.stepExecutions.bind(w.store) } } as unknown as TaskDeps,
-      config: { script: PROBE, recovery: "replay-safe" }, instance: { id: "deploy", stage: "implementation", idempotencyKey: "k", resumed: false },
-    });
-    expect((asScript as Pass).status).toBe("pass");
-    // Without an `agentEgress` policy a script step keeps the host network: the command has exactly as much, never more.
-    expect(typeof asBase.connected).toBe("boolean");
-    expect(asBase.connected).toBe(w.entries()[1]!.connected);
-  });
-
   test("AC-7.2: the setting is per repository: only the one without it is not configured", async () => {
     const w = await world({ plan: { report: OK_REPORT } });
     const other = { id: "without", address: "owner/without", folder: w.seed, baseBranch: "main" };
@@ -536,12 +489,6 @@ exit 2
     expect(src).not.toBe(w.seed);
     expect(runs[0]).toContain("prod=base");
     expect(existsSync(src)).toBe(false);
-  });
-
-  test("AC-3.5: an image without a container runtime is an infrastructure error and the command never runs", async () => {
-    const w = await world({ repository: { image: { reference: "example.com/app:1" } }, plan: { marker: "unused" } });
-    await expect(w.run()).rejects.toBeInstanceOf(InfrastructureError);
-    expect(w.entries()).toEqual([]);
   });
 });
 

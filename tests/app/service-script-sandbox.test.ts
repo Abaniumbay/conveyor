@@ -7,7 +7,6 @@ import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore, type StoredIssue } from "../../src/db/store";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
-import { bwrapUnavailableReason } from "../support/bwrap";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 const directories: string[] = [];
@@ -16,8 +15,6 @@ afterEach(async () => {
 });
 
 const CRITERIA = "<!-- conveyor:acceptance-criteria:start -->\n- [ ] It works <!-- conveyor:criterion:a -->\n<!-- conveyor:acceptance-criteria:end -->\n";
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED the sandboxed half of the setup-failure retry test: \`bwrap\` is unavailable (${unavailable})`);
 
 /** A real service and stage executor over a real configuration whose only step declares a file that does not exist yet. */
 async function setup() {
@@ -41,6 +38,7 @@ settings:
   logs: ${root}/state/logs
   workspaces: ${root}/state/workspaces
   artifacts: ${root}/state/artifacts
+  image: { reference: example.com/app:1 }
   retries: { infrastructureAttempts: 2, usageLimitAttempts: unlimited, minBackoff: 20ms, maxBackoff: 40ms }
 web: {}
 sources: { github: { type: github } }
@@ -91,12 +89,12 @@ repositories:
   store.activateEnrollment("issue");
   const execute = () =>
     (internals.execute as (i: StoredIssue, s: AbortSignal) => Promise<void>).call(service, store.getIssue("issue")!, new AbortController().signal);
-  return { service, store, labelWrites, delays, execute, declared, repositoryPath };
+  return { service, store, labelWrites, delays, execute, repositoryPath };
 }
 
 describe("a sandbox setup failure in a real stage", () => {
-  test("AC-13.1 AC-14.1: the bounded infrastructure retry applies, no result is recorded, and a later good run records one", async () => {
-    const { service, store, labelWrites, delays, execute, declared, repositoryPath } = await setup();
+  test("AC-13.1 AC-14.1: the bounded infrastructure retry applies, no result is recorded (a step that cannot be sent to a worker never runs here)", async () => {
+    const { service, store, labelWrites, delays, execute, repositoryPath } = await setup();
     // The backoff timer's resume: the stage is ready to run again.
     const resume = () => store.setStageState({ issueId: "issue", stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: store.getStageState("issue")!.configHash });
     const results = () => Object.keys(store.executions().getContext("issue")?.context.script?.results ?? {});
@@ -105,7 +103,7 @@ describe("a sandbox setup failure in a real stage", () => {
       expect(delays).toEqual([20]);
       expect(store.getIssue("issue")).toMatchObject({ projectedState: "active", projectedStage: "implementation" });
       expect(store.getIssue("issue")?.warning).toContain("will retry");
-      expect(store.getIssue("issue")?.warning).toContain("data.json");
+      expect(store.getIssue("issue")?.warning).toContain("cannot run on a worker");
       expect(results()).toEqual([]);
       resume();
       await execute();
@@ -117,19 +115,10 @@ describe("a sandbox setup failure in a real stage", () => {
       expect(labelWrites).toEqual([["conveyor", "conveyor:error", "conveyor:implementation"]]);
       const notes = store.listConversationMessages("issue").map((message) => message.message);
       expect(notes).toEqual([expect.stringContaining("stopped after 3 failed attempts")]);
-      expect(notes[0]).toContain("data.json");
+      expect(notes[0]).toContain("cannot run on a worker");
       expect(store.getIssue("issue")?.projectedState).not.toBe("waiting");
       expect(results()).toEqual([]);
       expect(existsSync(path.join(repositoryPath, "ran"))).toBe(false);
-      if (unavailable) return;
-
-      await writeFile(declared, "{}");
-      store.setIssueProjection("issue", { stage: "implementation", state: "active", warning: null });
-      resume();
-      await execute();
-      expect(results()).toEqual(["runScript"]);
-      expect(store.executions().getContext("issue")?.context.script?.results.runScript).toMatchObject({ passed: true, summary: "deployed" });
-      expect(existsSync(path.join(repositoryPath, "ran"))).toBe(true);
     } finally {
       await service.close();
     }

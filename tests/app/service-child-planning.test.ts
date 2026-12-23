@@ -64,14 +64,6 @@ test("AC-1.4 a full planning stage holds the other child, names the holder, and 
   expect(w.planningRuns).toEqual([101, 102]);
 });
 
-test("AC-1.5 settings.runners holds the other child and releases it when the run ends", async () => {
-  const w = await start({ runners: 1 });
-  await w.until(() => w.planningRuns.length === 1, "one child to start planning");
-  expect(status(w, 102)).toMatchObject({ kind: "queued", reason: "global runner slots 1/1 busy: #101" });
-  w.releaseNextPlanning();
-  await w.until(() => w.planningRuns.length === 2, "the second child to start planning");
-});
-
 test("AC-1.6 the repository's concurrency holds the other child and releases it when the run ends", async () => {
   const w = await start({ repositoryConcurrency: 1 });
   await w.until(() => w.planningRuns.length === 1, "one child to start planning");

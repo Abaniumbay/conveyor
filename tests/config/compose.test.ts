@@ -3,9 +3,11 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
-import { builtinDigest, builtinResolver } from "../../src/config/builtin";
+import { BUILTIN_FILES, builtinDigest, builtinResolver } from "../../src/config/builtin";
 import { composeConfig, redactSecrets } from "../../src/config/compose";
 import { ConfigError, loadConfig, readConfiguration } from "../../src/config/load";
+import { sandboxSetupErrors } from "../../src/cli/commands/config";
+import { resolveStepImage } from "../../src/config/run-access";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -70,6 +72,18 @@ describe("single entrypoint", () => {
     expect(config.web.listen).toBe("127.0.0.1:7788");
     expect(config.repositories["meal-planner"]!.folder).toBe(path.join(paths.home, "repos/meal-planner"));
     expect(config.plans.map((plan) => plan.repositoryId)).toEqual(["meal-planner"]);
+  });
+
+  test("AC-8.2: the packaged defaults are valid with only a root image, and carry no placement", async () => {
+    for (const [file, content] of Object.entries(BUILTIN_FILES)) expect({ file, placement: /\bplacement\b/.test(content) }).toEqual({ file, placement: false });
+    const paths = await home({
+      "conveyor.yaml": `settings: { image: { reference: "example.com/app:1" } }\n${DEFAULTS}repositories:\n  meal-planner:\n${repository("../repos/meal-planner").replace(/^overrides:[\s\S]*$/m, "").replace(/^/gm, "    ")}`,
+    });
+    const config = await loadConfig(paths.entrypoint, undefined, { home: paths.home });
+    expect(sandboxSetupErrors(config, paths.home)).toEqual([]);
+    for (const stage of config.plans.flatMap((plan) => plan.stages)) {
+      expect(resolveStepImage(config, { repositoryId: "meal-planner", stageId: stage.id }, undefined)).toMatchObject({ reference: "example.com/app:1" });
+    }
   });
 
   test("split with every tag: paths resolve relative to the file that declares them", async () => {

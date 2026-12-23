@@ -7,6 +7,7 @@ settings:
   reconcileInterval: 5m
   feedbackCycles: 2
   labelPrefix: conveyor
+  image: { reference: example.com/work:1 }
 
 sources:
   github:

@@ -594,33 +594,15 @@ describe("a pi agent run takes its image from the configured launch path", () =>
   };
   const reference = (name: string) => ({ reference: name });
 
-  test("AC-1.2: the most specific image starts pi, and without an image at any level it starts in Bubblewrap", async () => {
-    const staged = await agentWorld({ root: { image: reference("example.com/a:1") }, stage: { image: reference("example.com/c:1") } });
-    expect((await staged.run()).status).toBe("pass");
-    expect(await staged.fake.runs()).toHaveLength(1);
-    expect(await imageOf(staged)).toBe("example.com/c:1");
-    expect(await staged.fake.bwrap()).toBe("");
-    expect(existsSync(path.join(staged.base, "ran-on-host"))).toBe(false);
-
-    // No image anywhere, and an image that applies only to another repository: both start in Bubblewrap, with no engine run.
+  test("AC-1.2: without an image at any level the run is refused as a configuration error and nothing starts", async () => {
+    // No image anywhere, and an image that applies only to another repository.
     for (const levels of [{}, { other: { image: reference("example.com/o:1") } }]) {
       const bare = await agentWorld(levels);
-      await bare.run().catch(() => undefined);
+      const result = await bare.run().catch((failure: Error) => failure);
+      expect(String(result)).toContain("settings.image");
       expect(await bare.fake.runs()).toHaveLength(0);
       expect((await bare.fake.calls()).some((call) => / run /.test(call))).toBe(false);
-      expect(await bare.fake.bwrap()).not.toBe("");
+      expect(await bare.fake.bwrap()).toBe("");
     }
-  });
-
-  test("pi and its interpreter are still found on the service's PATH, which the container does not get (#992)", async () => {
-    const w = await agentWorld({ root: { image: reference(IMAGE) } });
-    Object.assign(w.config.runners.pi!, { command: "pi" });
-    process.env.PATH = `${w.pi.bin}:${w.fake.bin}`;
-    expect((await w.run()).status).toBe("pass");
-    const [argv] = await w.fake.runs();
-    expect(argv![argv!.indexOf(IMAGE) + 1]).toBe(resolveFilesystemPath(path.join(w.fake.bin, "bun")));
-    expect(mountsOf(argv!).some((mount) => mount.source === resolveFilesystemPath(w.pi.packageRoot) && mount.readOnly)).toBe(true);
-    expect(await w.fake.env()).not.toHaveProperty("PATH");
-    expect(JSON.stringify([argv, await w.fake.env()])).not.toContain(w.fake.bin);
   });
 });

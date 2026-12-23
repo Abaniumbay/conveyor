@@ -4,6 +4,8 @@ import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveFilesystemPath } from "../../src/core/paths";
+import { localBackend } from "../../src/execution/local";
+import type { ExecutionBackend } from "../../src/execution/types";
 import { ConveyorStore } from "../../src/db/store";
 import type { Harness } from "../../src/harness/types";
 import { mcpSocketPath } from "../../src/isolation/mcp-socket";
@@ -16,7 +18,7 @@ import type { TaskDeps } from "../../src/tasks/deps";
 import type { ItemTracker } from "../../src/source/types";
 import type { GitOps } from "../../src/workspace/git";
 import { load } from "../config/run-access-fixture";
-import { ENGINES, fakeEngines, HOST, IMAGE, mountsOf, valueOf, variableArguments } from "../support/fake-container-engine";
+import { fakeEngines, HOST, IMAGE, mountsOf, valueOf, variableArguments } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 setDefaultTimeout(30_000);
@@ -68,7 +70,7 @@ async function world(levels: Levels = {}) {
     root: {
       database: dir("db/db.sqlite"), logs: dir("state/logs"), workspaces: dir("state/workspaces"), artifacts: dir("artifacts"),
       interruptGrace: "200ms",
-      ...(levels.runtime === false ? {} : { containerRuntime: { engine: "docker" } }),
+      ...(levels.runtime === false ? {} : { containerRuntime: { engine: "podman" } }),
       ...levels.root,
       ...(levels.mcpServers ? { mcpServers: levels.mcpServers } : {}),
     },
@@ -94,6 +96,15 @@ async function world(levels: Levels = {}) {
     repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
     issueId: "i1", sourceGuidance: "GUIDE", signal: new AbortController().signal,
     harnesses: { "claude-code": harness },
+    // Every run goes to a worker, which launches the job it is sent with the local backend; the job's launch is what these tests are about.
+    // The worker puts the programs under /conveyor/bin; here the fixture's own program stands in for each.
+    execution: {
+      script: localBackend.script,
+      agent: (job) => localBackend.agent({
+        ...job, container: job.container && { ...job.container, remote: undefined },
+        filesystem: { ...job.filesystem, ...(job.filesystem.runtime ? { runtime: job.filesystem.runtime.map((command) => (command.startsWith("/conveyor/bin/") ? mcp : command)) } : {}) },
+      }),
+    } as ExecutionBackend,
     delivery: async () => ({ pullRequest: null, checks: [] }),
     // The lease the service makes: a private context file of the run in the artifacts, named by `--context`.
     mcp: { create: async ({ runId }: { runId: string }) => {
@@ -150,85 +161,12 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(await imageOfRun(only)).toBe("example.com/c:1");
   });
 
-  test("AC-1.3: Bubblewrap is not invoked, not even by the probe of the configured MCP servers", async () => {
-    const w = await world({ root: { image: image(IMAGE) }, bubblewrap: false });
-    const server = w.dir("tools/docs-mcp");
-    await writeFile(server, "#!/bin/sh\n");
-    await chmod(server, 0o755);
-    w.config.settings.mcpServers = { docs: { command: server, args: [], env: {} } } as never;
-    expect((await w.run()).status).toBe("pass");
-    expect(await w.fake.bwrap()).toBe("");
-    expect((await w.fake.runs())).toHaveLength(1);
-    // Without any Bubblewrap on PATH the run still completes: the server is resolved, mounted and started in the container.
-    expect(existsSync(path.join(w.fake.bin, "bwrap"))).toBe(false);
-    expect(mountsOf((await w.fake.runs())[0]!).some((mount) => mount.target === resolveFilesystemPath(server) && mount.readOnly)).toBe(true);
-    expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
-  });
-
-  test("AC-2.2: an image at another repository or stage does not containerize the run", async () => {
-    const other = await world({ other: { image: image(IMAGE) } });
-    await rejection(other.run());
-    expect(await other.fake.bwrap()).not.toBe("");
-    expect(await other.fake.runs()).toHaveLength(0);
-    expect((await other.fake.calls()).some((call) => / run /.test(call))).toBe(false);
-
-    const elsewhere = await world({ elsewhere: { image: image(IMAGE) } });
-    await rejection(elsewhere.run());
-    expect(await elsewhere.fake.bwrap()).not.toBe("");
-    expect((await elsewhere.fake.calls()).some((call) => / run /.test(call))).toBe(false);
-  });
-
-  test("AC-2.1: without an image the run keeps the Bubblewrap launch although a container runtime is configured; no engine is called", async () => {
-    // The configured runtime is only used by an imaged run: this one goes to Bubblewrap (a logging one that fails), and no engine is ever called.
-    const w = await world();
-    await rejection(w.run());
-    expect(await w.fake.bwrap()).toContain("--unshare-pid");
-    expect(await w.fake.bwrap()).toContain("--die-with-parent");
-    expect(await w.fake.calls()).toEqual([]);
-    expect(w.config.settings.containerRuntime).toEqual({ engine: "docker" });
-  });
-
-  test("AC-4.4: an MCP server that cannot be made available fails as an infrastructure error before any container starts", async () => {
-    const missing = await world({ root: { image: image(IMAGE) }, mcpServers: { docs: { command: "/nonexistent/docs-mcp", args: [], env: {} } } });
-    const error = await rejection(missing.run());
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error!.message).toContain("docs");
-    expect(error!.message).toContain("does not exist");
-    expect(missing.fake.containers()).toEqual([]);
-    expect((await missing.fake.calls()).filter((call) => / run /.test(call))).toHaveLength(0);
-    expect(await missing.fake.bwrap()).toBe("");
-    expect(recorded(missing).status).toBe("failed");
-
-    const guarded = await world({ root: { image: image(IMAGE) } });
-    const inState = guarded.dir("artifacts/docs-mcp");
-    await writeFile(inState, "#!/bin/sh\n");
-    await chmod(inState, 0o755);
-    guarded.config.settings.mcpServers = { docs: { command: inState, args: [], env: {} } } as never;
-    const second = await rejection(guarded.run());
-    expect(second).toBeInstanceOf(InfrastructureError);
-    expect(second!.message).toContain("protected service location");
-    expect((await guarded.fake.calls()).filter((call) => / run /.test(call))).toHaveLength(0);
-    expect(recorded(guarded).status).toBe("failed");
-    // A bare name is searched on PATH; one that is not there fails as well, and a symbolic link is mounted at its target.
-    const bare = await world({ root: { image: image(IMAGE) }, mcpServers: { docs: { command: "docs-mcp-absent", args: [], env: {} } } });
-    expect((await rejection(bare.run()))?.message).toContain("does not exist on PATH");
-    const linked = await world({ root: { image: image(IMAGE) } });
-    const target = linked.dir("tools/docs-real");
-    await writeFile(target, "#!/bin/sh\n");
-    await chmod(target, 0o755);
-    await symlink(target, linked.dir("tools/docs-link"));
-    linked.config.settings.mcpServers = { docs: { command: linked.dir("tools/docs-link"), args: [], env: {} } } as never;
-    await linked.run();
-    expect(mountsOf((await linked.fake.runs())[0]!).some((mount) => mount.target === resolveFilesystemPath(target) && mount.readOnly)).toBe(true);
-    expect((await linked.fake.mcpConfig())!.mcpServers.docs!.command).toBe(resolveFilesystemPath(target));
-  });
-
   test("AC-6.1: a container that cannot start is an infrastructure error and no fallback agent runs", async () => {
     const w = await world({ root: { image: image(IMAGE) } });
     await w.fake.behave('echo "cannot start" >&2; status=125');
     const error = await rejection(w.run({ agents: ["kaveh", "shirin"] }));
     expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error!.message).toContain("docker");
+    expect(error!.message).toContain("podman");
     expect(error!.message).toContain("cannot start");
     expect(w.started()).toBe(1);
     expect(await w.fake.runs()).toHaveLength(1);
@@ -247,40 +185,11 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(await w.fake.bwrap()).toBe("");
   });
 
-  test("AC-6.3: an image without a configured container runtime is an infrastructure error and nothing starts", async () => {
-    const w = await world({ root: { image: image(IMAGE) }, runtime: false });
-    const error = await rejection(w.run());
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error!.message).toContain("settings.containerRuntime");
-    expect((await w.fake.calls())).toEqual([]);
-    expect(await w.fake.bwrap()).toBe("");
-  });
-
   test("AC-1.1: the run's container is the harness of an agent task, with the prompt on stdin", async () => {
     const w = await world({ root: { image: image(IMAGE) } });
     await w.run();
     expect(await w.fake.stdin()).toContain("You are Kaveh.");
     expect(valueOf((await w.fake.runs())[0]!, "--workdir")).toBe("/workspace");
-  });
-
-  test("AC-6.3: an image that cannot be prepared, a missing engine or a rootless docker fail as infrastructure errors; nothing starts", async () => {
-    const failures: Array<[string, (w: Awaited<ReturnType<typeof world>>) => Promise<void>, string]> = [
-      ["pull", async (w) => { await w.fake.flag("fail-inspect"); await w.fake.flag("fail-pull"); }, "could not pull image"],
-      ["platform", async (w) => { w.config.settings.image = { reference: IMAGE, pull: "missing", platform: HOST === "linux/amd64" ? "linux/arm64" : "linux/amd64" } as never; }, "requires platform"],
-      ["engine", async (w) => { await rm(path.join(w.fake.bin, "docker")); }, "is not installed"],
-      ["rootless", async (w) => { await w.fake.flag("rootless-docker"); }, "runs rootless or with user-namespace remapping"],
-    ];
-    for (const [, prepare, message] of failures) {
-      const w = await world({ root: { image: image(IMAGE) } });
-      await prepare(w);
-      const error = await rejection(w.run());
-      expect(error).toBeInstanceOf(InfrastructureError);
-      expect(error!.message).toContain(message);
-      expect((await w.fake.calls()).some((call) => / run /.test(call))).toBe(false);
-      expect(w.fake.containers()).toEqual([]);
-      expect(await w.fake.bwrap()).toBe("");
-      expect(recorded(w).status).toBe("failed");
-    }
   });
 
   test("AC-6.6: a harness that is missing or in protected state, and a root service, fail as infrastructure errors; nothing runs on the host", async () => {
@@ -331,16 +240,6 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(JSON.parse(holder!.at(-1)!).forwards.some((forward: { port: number }) => forward.port === Number(w.config.web.listen.split(":").pop()))).toBe(true);
   });
 
-  test("AC-3.1: a server argument naming the working folder names /workspace in the harness's configuration", async () => {
-    const w = await world({ root: { image: image(IMAGE) } });
-    const server = w.dir("tools/docs-mcp");
-    await writeFile(server, "#!/bin/sh\n");
-    await chmod(server, 0o755);
-    w.config.settings.mcpServers = { docs: { command: server, args: ["{workspace}/docs"], env: {} } } as never;
-    await w.run();
-    expect((await w.fake.mcpConfig())!.mcpServers.docs!.args).toEqual(["/workspace/docs"]);
-  });
-
   test("AC-6.4: a run network that cannot be set up is an infrastructure error with nothing left behind, and a later run starts normally", async () => {
     const w = await world({ root: { image: image(IMAGE) } });
     await w.fake.flag("fail-network");
@@ -348,7 +247,7 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(error).toBeInstanceOf(InfrastructureError);
     expect(error!.message).toContain("holder container");
     expect(await w.fake.runs()).toHaveLength(0);
-    expect((await w.fake.calls()).some((call) => / rm --force conveyor-net-/.test(call))).toBe(true);
+    expect((await w.fake.calls()).some((call) => / rm --force (--time \d+ )?conveyor-net-/.test(call))).toBe(true);
     expect(w.fake.containers()).toEqual([]);
     const sockets = await Array.fromAsync(new Bun.Glob("**/*.sock").scan({ cwd: w.dir("artifacts"), dot: true }));
     expect(sockets.filter((socket) => !socket.endsWith("mcp.sock"))).toEqual([]);
@@ -372,39 +271,6 @@ describe("MCP server writableFolders in a container on the coordinator", () => {
     return w;
   }
 
-  test("AC-5.1 / AC-6.1: a read-only run mounts only the named folders read-write under /workspace, creating them first", async () => {
-    const control = await withServer(undefined);
-    expect((await control.run()).status).toBe("pass");
-    const without = mountsOf((await control.fake.runs())[0]!);
-
-    const w = await withServer([".serena/cache", ".serena/memories"]);
-    expect(existsSync(w.dir("ws/.serena"))).toBe(false);
-    expect((await w.run()).status).toBe("pass");
-    const mounts = mountsOf((await w.fake.runs())[0]!);
-    expect(mounts.find((mount) => mount.target === "/workspace")!.readOnly).toBe(true);
-    // Only read-write mounts count: a source install of Conveyor itself is mounted read-only wherever it lies.
-    const under = mounts.filter((mount) => mount.target.startsWith("/workspace/") && !mount.readOnly);
-    expect(under.map((mount) => [mount.target, mount.readOnly])).toEqual([["/workspace/.serena/cache", false], ["/workspace/.serena/memories", false]]);
-    const host = resolveFilesystemPath(w.dir("ws"));
-    expect(under.map((mount) => mount.source)).toEqual([`${host}/.serena/cache`, `${host}/.serena/memories`]);
-    expect(existsSync(w.dir("ws/.serena/cache"))).toBe(true);
-    // Nothing else changed: the other mounts, and their modes, are those of a run without the setting (its paths differ by the world's directory).
-    const rest = (list: typeof mounts, base: string) => list.filter((mount) => !mount.target.startsWith("/workspace/")).map((mount) => [mount.target.replaceAll(base, "<base>").replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/, "<run>"), mount.readOnly]);
-    expect(rest(mounts, w.base)).toEqual(rest(without, control.base));
-  });
-
-  test("AC-14.2: a folder over tracked files is backed by a private directory, never by the checkout's own", async () => {
-    const w = await withServer(["docs"], "workspace-write");
-    const workspace = w.dir("ws");
-    await mkdir(path.join(workspace, "docs"), { recursive: true });
-    await writeFile(path.join(workspace, "docs", "a.txt"), "original");
-    for (const args of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "init"]]) Bun.spawnSync(["git", ...args], { cwd: workspace });
-    expect((await w.run()).status).toBe("pass");
-    const docs = mountsOf((await w.fake.runs())[0]!).find((mount) => mount.target === "/workspace/docs")!;
-    expect(docs.readOnly).toBe(false);
-    expect(docs.source).toBe(path.join(resolveFilesystemPath(`${workspace}.tmp`), "writable-folders", "docs"));
-    expect(docs.source).not.toBe(path.join(resolveFilesystemPath(workspace), "docs"));
-  });
 });
 
 describe("an imaged agent run gets the image's PATH, not the service's (#992)", () => {
@@ -429,7 +295,7 @@ describe("an imaged agent run gets the image's PATH, not the service's (#992)", 
     return environment;
   };
 
-  for (const engine of ENGINES) {
+  for (const engine of ["podman"] as const) {
     test(`AC-1.1: ${engine} gets no PATH, whatever the service's holds`, async () => {
       const w = await world({ root: { image: image(IMAGE), containerRuntime: { engine } } });
       servicePath(w);
@@ -497,22 +363,4 @@ describe("an imaged agent run gets the image's PATH, not the service's (#992)", 
     });
   }
 
-  test("AC-7.1: a run without an image keeps the service's PATH in Bubblewrap", async () => {
-    const w = await world();
-    const service = servicePath(w);
-    await rejection(w.run());
-    expect(await w.fake.bwrap()).toContain("--unshare-pid");
-    expect(new Set(await w.fake.bwrapEnv())).toEqual(new Set([`PATH=${service}`]));
-    expect(await w.fake.calls()).toEqual([]);
-  });
-
-  test("AC-7.2: an image of another repository or stage does not take the service's PATH from a Bubblewrap run", async () => {
-    for (const levels of [{ other: { image: image(IMAGE) } }, { elsewhere: { image: image(IMAGE) } }]) {
-      const w = await world(levels);
-      const service = servicePath(w);
-      await rejection(w.run());
-      expect(new Set(await w.fake.bwrapEnv())).toEqual(new Set([`PATH=${service}`]));
-      expect((await w.fake.calls()).some((call) => / run /.test(call))).toBe(false);
-    }
-  });
 });

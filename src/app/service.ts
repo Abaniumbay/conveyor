@@ -6,7 +6,6 @@ import { log, type LogFields } from "../log/logger";
 import { applyRetention, type RetentionPolicy, type RetentionReport } from "./retention";
 import type { StageOutcome } from "../engine/stage-executor";
 import type { ConveyorConfig } from "../config/load";
-import { resolvePlacement, type PlacedStep } from "../config/run-access";
 import { isNativeStage } from "../config/schema";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { SchedulerCandidate } from "../core/scheduler";
@@ -1971,8 +1970,7 @@ export class ConveyorService {
     const current = cursor?.stage === stageId && cursor.stageEpoch === journal.stageEpoch(issueId);
     const processes = remainingWork(stage, current ? cursor : { list: "actions", taskInstanceId: null })?.filter(startsProcess) ?? [];
     return processes.length > 0 && processes.every((task) =>
-      (task.task === "script.run" || task.task === "agent.run")
-      && resolvePlacement(this.config, { repositoryId, stageId }, task.task === "script.run" ? task.with as PlacedStep : undefined).where === "remote");
+      task.task === "agent.run" || (task.task === "script.run" && (task.with as { sandbox?: boolean }).sandbox !== false));
   }
 
   private isSkippedStage(repositoryId: string, stageId: string): boolean {

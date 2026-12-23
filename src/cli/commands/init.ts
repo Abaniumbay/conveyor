@@ -20,6 +20,10 @@ export const CONFIG_TEMPLATE = `# Conveyor configuration: the single entrypoint.
 
 settings:
   runners: 1
+  # Every agent run and sandboxed script step goes to a worker, which starts it from this image.
+  # Replace the placeholder with your own image.
+  image:
+    reference: example.com/conveyor/work:latest
 
 web:
   listen: 127.0.0.1:7788

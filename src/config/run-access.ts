@@ -2,7 +2,6 @@ import { resolveRunEnvironment } from "../isolation/run-environment";
 import { type ImageSettings } from "./image-settings";
 import { agentEnvironmentLayers } from "./run-environment";
 import { memorySchema, type Resources, type ResourceSettings } from "./resources";
-import { placementOf, type Placement, type PlacementSetting } from "./placement";
 import type { HarnessProfile } from "../harness/types";
 import { isHarnessRunner, isNativeStage, type ConveyorConfigData } from "./schema";
 
@@ -13,10 +12,9 @@ interface AccessLists {
   httpsHosts?: readonly string[] | undefined;
 }
 
-/** A level of `settings` that may name a container image and where script steps run. */
+/** A level of `settings` that may name a container image and the resources of a run. */
 interface ImageLevel {
   image?: ImageSettings | undefined;
-  placement?: PlacementSetting | undefined;
   resources?: ResourceSettings | undefined;
 }
 
@@ -131,13 +129,7 @@ export function resolveStepImage(
 /** A script step as configured: what decides where it can run. */
 export interface PlacedStep {
   sandbox?: boolean | undefined;
-  settings?: (AccessLists & { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; placement?: PlacementSetting | undefined; resources?: ResourceSettings | undefined; services?: readonly string[] | undefined }) | undefined;
-}
-
-/** Where a native script step or, without a step, an agent run of the stage starts: the `settings.placement` of the most specific level that sets one, else `local`. */
-export function resolvePlacement(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }, step: PlacedStep | undefined): Placement {
-  const { repository, stage } = placeOf(config, at);
-  return placementOf(step?.settings?.placement ?? stage?.settings.placement ?? repository?.settings?.placement ?? config.settings?.placement);
+  settings?: (AccessLists & { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; resources?: ResourceSettings | undefined; services?: readonly string[] | undefined }) | undefined;
 }
 
 /** The memory and CPUs of a containerized script step or, without a step, agent run: the `settings.resources` of the most specific level that sets them. */
@@ -149,7 +141,7 @@ export function resolveResources(config: RunAccessLevels, at: { repositoryId?: s
 
 /** Everything that keeps a script step from running on a worker; empty when it can. */
 export function remoteObstacles(config: RunAccessLevels, at: { repositoryId: string; stageId?: string | undefined }, step: PlacedStep | undefined): string[] {
-  return [...(step?.sandbox === false ? ["sandbox: false runs it directly on this host"] : []), ...obstacles(config, resolveStepAccess(config, at, step?.settings), step?.sandbox === false || resolveStepImage(config, at, step) !== undefined)];
+  return [...(step?.sandbox === false ? ["sandbox: false runs it directly on this host"] : []), ...obstacles(resolveStepAccess(config, at, step?.settings), step?.sandbox === false || resolveStepImage(config, at, step) !== undefined, "the root, a repository, a stage or the step")];
 }
 
 /** Everything that keeps an agent's runs in a stage from a worker, given its harness and the MCP servers it resolves; empty when nothing does. */
@@ -164,7 +156,7 @@ export function remoteAgentObstacles(
   return [
     ...(harness.remote ? runnerObstacles(config, at, harness) : [`${harness.name} runs only on this host`]),
     // Its writable folders are caches: a run on a worker gets empty ones.
-    ...obstacles(config, { ...access, writableRoots: [] }, resolveStepImage(config, at, undefined) !== undefined),
+    ...obstacles({ ...access, writableRoots: [] }, resolveStepImage(config, at, undefined) !== undefined, "the root, a repository or a stage"),
     ...servers.map(([name, { toolchainPaths }]) => `the toolchainPaths of the MCP server ${name} name paths of this host (${toolchainPaths!.join(", ")})`),
   ];
 }
@@ -178,11 +170,10 @@ function runnerObstacles(config: RunAccessLevels, at: { repositoryId: string; st
   return harness.remoteObstaclesFor({ runner, model: agent?.model, variables });
 }
 
-function obstacles(config: RunAccessLevels, access: RunAccess, hasImage: boolean): string[] {
+function obstacles(access: RunAccess, hasImage: boolean, imageLevels: string): string[] {
   const hostPaths = (["writableRoots", "toolchainPaths"] as const).filter((key) => access[key].length > 0).map((key) => `settings.${key} names paths of this host (${access[key].join(", ")})`);
   return [
-    ...(config.workers ? [] : ["no worker can connect: set workers in the root configuration"]),
-    ...(hasImage ? [] : ["it has no settings.image, and a worker runs everything in containers"]),
+    ...(hasImage ? [] : [`it has no settings.image, and every run goes to a worker, which runs it in a container: set settings.image at ${imageLevels}`]),
     ...hostPaths,
   ];
 }

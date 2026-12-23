@@ -8,7 +8,6 @@
 // the session when the harness can resume and otherwise starts a fresh attempt that carries the
 // question and answer. Both paths end in the same captured result.
 
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -24,16 +23,12 @@ import { ExecutionLostError, NoWorkerError } from "../execution/types";
 import { recordStep } from "./step-record";
 import type { Harness, HarnessProfile, HarnessRunInput } from "../harness/types";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
-import { ContainerSetupError, hostWorkspacePath, resolveContainerCommand, resolveContainerMcpServers } from "../isolation/agent-container";
+import { ContainerSetupError, hostWorkspacePath } from "../isolation/agent-container";
 import { agentEgressFor } from "../isolation/agent-egress";
-import { probeAgentMcpServers, type AgentMcpProbeOptions, type McpServerSpec } from "../isolation/mcp-probe";
-import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
-import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
 import { checkWritableFolder, writableFolderExcludes, writableFoldersOption } from "../isolation/writable-folders";
-import { resolveFilesystemPath } from "../core/paths";
 import type { RunEnvelope } from "../runner/result";
 import {
-  AGENT_STOP_STATUSES, RETURN_TO_PLANNING, RETURN_TO_REFINEMENT, agentActor, agentMessage, conversationForPrompt, conveyorMessage, reportMcpFailures, failedEnvelope, finishRun,
+  AGENT_STOP_STATUSES, RETURN_TO_PLANNING, RETURN_TO_REFINEMENT, agentActor, agentMessage, conversationForPrompt, conveyorMessage, failedEnvelope, finishRun,
   producerConversationMessage, prompt, startRun, warnOnTokenUsage } from "./agent-support";
 import { agentContainer, workerMcpCommand, workerMcpServers } from "./agent-placement";
 import type { AgentContext } from "./context";
@@ -41,7 +36,7 @@ import { buildHandover, type HandoverDeps } from "./handover";
 import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { TaskDeps } from "./deps";
 import { waitForWorker } from "./worker-wait";
-import { ensureGitExcludes, worktreeGitPaths } from "../workspace/git";
+import { ensureGitExcludes } from "../workspace/git";
 import { ensureWorkspace } from "../workspace/lifecycle";
 import { WorkspaceError, workspaceScratchPath } from "../workspace/manager";
 import { linkExistingChange } from "../codehost/actions";
@@ -288,8 +283,7 @@ async function runAgent(
   }
 
   const stageId = instance.stage;
-  // The run's effective image and placement decide where its harness starts: in a container from it, here or on a worker,
-  // else in Bubblewrap. A run that has to wait for a worker is not one yet.
+  // The run's harness starts in a container of its effective image on a worker. A run that has to wait for a worker is not one yet.
   let container: ReturnType<typeof agentContainer>;
   try {
     container = agentContainer(deps, { stageId, stepId: instance.id, agentId, branch: workspace.branch, harness: { type: runner.type, profile: harness.profile } });
@@ -306,17 +300,16 @@ async function runAgent(
   store.appendRunEvent(runId, "execution", { idempotencyKey: instance.idempotencyKey, agentId });
   // A run placed on a worker learns where it runs once its job is prepared; any other runs on the coordinator.
   const record = recordStep(store, deps.execution, {
-    itemId: issue.id, stageId, stepId: instance.id, attemptKey: instance.idempotencyKey, kind: "agent", runId, machine: container?.remote ? null : { kind: "coordinator" },
+    itemId: issue.id, stageId, stepId: instance.id, attemptKey: instance.idempotencyKey, kind: "agent", runId, machine: null,
   });
   runIds.push(runId);
   const started = performance.now();
-  const runVariables = agentRunVariables(deps.config, { runId, repositoryId: deps.repository.id, itemId: String(issue.id), stageId, agentId, inImage: container !== undefined });
+  const runVariables = agentRunVariables(deps.config, { runId, repositoryId: deps.repository.id, itemId: String(issue.id), stageId, agentId, inImage: true });
   const configuredServers = resolveMcpServers(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   const access = resolveRunAccess(deps.config, { repositoryId: deps.repository.id, stageId, agentId });
   try { const writableFolders = checkedWritableFolders(workspace.path, configuredServers);
     // The servers' commands are resolved once, for the mount and for the harness's configuration alike.
-    const mcpServers = container?.remote ? workerMcpServers(configuredServers)
-      : container ? resolveContainerMcpServers(configuredServers, container.stateLocations) : configuredServers;
+    const mcpServers = workerMcpServers(configuredServers);
     const lease = await deps.mcp.create({
       runId,
       stageId,
@@ -331,18 +324,6 @@ async function runAgent(
     let result: RunEnvelope;
     try {
       const handover = await buildHandover(deps, { runId, stageId, agentId, kind: KIND, workspace: { path: workspace.path, branch: workspace.branch } });
-      // A containerized run never invokes Bubblewrap: its servers were resolved above, and the harness starts them in the container.
-      if (!container) await probeConfiguredMcpServers(store, {
-        issueId: issue.id, stageId, runId, agentId, servers: mcpServers,
-        sandbox: {
-          workspace: workspace.path,
-          env: commandVariables(runVariables),
-          readOnly: agent.workspaceAccess === "read-only",
-          writableRoots: (await agentAccess(agent, workspace.path, access.writableRoots)).writableRoots,
-          toolchainPaths: toolchainFor(deps, access.toolchainPaths, mcpServers).toolchainPaths, writableFolders,
-          egress: egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways).egress,
-        },
-      });
       const settings = runSettings(harness.profile, runner, agent, runVariables.env);
       const wanted = correction?.sessionId ?? (harness.capabilities.sessionResume ? answered?.sessionId : null) ?? null;
       const problem = wanted === null ? null : await harness.sessionProblem?.({ sessionId: wanted, env: settings.env }) ?? null;
@@ -361,14 +342,14 @@ async function runAgent(
         ...settings,
         programVariables: runVariables.programVariables,
         // A container's run network always has the MCP route its repository allows.
-        ...egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, harness?.profile.relayAlways || container !== undefined),
+        ...egressFor(deps, { ...runner, resolvedHttpsHosts: access.httpsHosts }, true),
         // On a worker the working folder has a repository of its own, and no path of this host exists.
-        ...(container?.remote ? (agent.network ? { network: true as const } : {}) : await agentAccess(agent, workspace.path, access.writableRoots)),
+        ...(agent.network ? { network: true as const } : {}),
         temporaryDirectory: workspaceScratchPath(workspace.path),
-        ...await agentExtensions(agent, mcpServers, workspace.path, container ? CONTAINER_WORKSPACE : workspace.path),
-        ...toolchainFor(deps, access.toolchainPaths, mcpServers), ...writableFoldersOption(writableFolders),
-        ...(container ? { container: { ...container, mcpContext: contextFile(lease.configuration.args) } } : {}),
-        mcp: container?.remote ? workerMcpCommand(lease.configuration) : container ? { ...lease.configuration, command: resolveContainerCommand(lease.configuration.command, "the Conveyor MCP command", []) } : lease.configuration,
+        ...await agentExtensions(agent, mcpServers, workspace.path, CONTAINER_WORKSPACE),
+        ...writableFoldersOption(writableFolders),
+        container: { ...container, mcpContext: contextFile(lease.configuration.args) },
+        mcp: workerMcpCommand(lease.configuration),
         interruptGraceMs: deps.config.settings.interruptGraceMs,
         ...(deps.signal ? { signal: deps.signal } : {}),
         ...(deps.execution ? { execution: record.backend } : {}),
@@ -428,7 +409,7 @@ async function runAgent(
       };
     }
     // The harness names files by the paths it saw; a container's working folder is /workspace there.
-    if (container) result = { ...result, artifacts: result.artifacts.map((artifact) => ({ ...artifact, path: hostWorkspacePath(artifact.path, workspace.path) })) };
+    result = { ...result, artifacts: result.artifacts.map((artifact) => ({ ...artifact, path: hostWorkspacePath(artifact.path, workspace.path) })) };
     finishRun(store, runId, interrupted ? "interrupted" : "succeeded", result);
     record.end({ interrupted });
     warnOnTokenUsage(store, deps.config, issue.id, stageId, runId, agentId, result.usage.inputTokens);
@@ -533,25 +514,6 @@ export const agentGroup = defineGroup<AgentTaskDeps>("agent", [
 ]);
 
 /**
- * What an agent may reach beyond its sandbox defaults. A workspace-write agent owns its whole
- * worktree, including the git metadata kept under the main repository's .git, plus any configured
- * roots (package caches) that exist on this machine.
- */
-async function agentAccess(
-  agent: { workspaceAccess: string; network?: boolean },
-  workspace: string,
-  configuredRoots: readonly string[],
-): Promise<{ network?: true; writableRoots?: string[] }> {
-  // Read-only and confined agents never receive writable roots, so those paths cannot reopen
-  // host /tmp writes. Validate roots only when they will be handed to a write-capable runner.
-  const writes = agent.workspaceAccess !== "read-only" && agent.workspaceAccess !== "confined";
-  if (writes) assertNoHostTmpWritableRoots([...configuredRoots]);
-  const roots = !writes ? [] : [...await worktreeGitPaths(workspace), workspaceScratchPath(workspace), ...configuredRoots];
-  const writableRoots = [...new Set(roots)].filter((root) => existsSync(root)).map(resolveFilesystemPath);
-  return { ...(agent.network ? { network: true as const } : {}), ...(writableRoots.length > 0 ? { writableRoots } : {}) };
-}
-
-/**
  * The agent's harness settings and MCP servers, with `{workspace}` in server arguments replaced by the
  * run's worktree. Files the servers write inside the worktree are excluded from git first, so they can
  * never be committed or block a clean-tree check. Settings are non-empty only for a harness whose
@@ -605,19 +567,6 @@ function contextFile(args: readonly string[]): string | undefined {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
-/** Starts each configured MCP server once, as the agent's harness will, and reports any that does not answer. */
-async function probeConfiguredMcpServers(
-  store: RunLogStore & ConversationStore,
-  args: {
-    issueId: string; stageId: string; runId: string; agentId: string; servers: Record<string, McpServerSpec> | undefined;
-    sandbox: AgentMcpProbeOptions;
-  },
-): Promise<void> {
-  if (!args.servers || Object.keys(args.servers).length === 0) return;
-  const failures = await probeAgentMcpServers(args.servers, args.sandbox);
-  reportMcpFailures(store, { ...args, failures });
-}
-
 /**
  * The sandbox mode, approvals, shell and config directory a run starts with, as the harness's profile
  * declares them: from the runner's settings or from the agent's access alone.
@@ -642,22 +591,6 @@ function runSettings(
     ...(profile.optionalShell && agent.shell === false ? { shell: false as const } : {}),
     env: { ...variables, ...configDirectory },
   };
-}
-
-/**
- * The repository's declared toolchain directories and those of the servers the run resolves, with
- * symbolic links resolved, refused when one would expose the service's own state. Re-checked per
- * run: a link can change after configuration loads.
- */
-function toolchainFor(deps: Deps, declared: readonly string[], servers: Record<string, ResolvedMcpServer>): { toolchainPaths?: string[] } {
-  const named = Object.entries(servers).filter(([, server]) => (server.toolchainPaths ?? []).length > 0);
-  if (declared.length === 0 && named.length === 0) return {};
-  const protectedLocations = protectedServiceLocations({ ...deps.config, root: deps.config.root });
-  const paths = [
-    ...resolveToolchainPaths(declared, protectedLocations),
-    ...named.flatMap(([name, server]) => resolveToolchainPaths(server.toolchainPaths!, protectedLocations, `server ${name} toolchainPaths`)),
-  ];
-  return paths.length === 0 ? {} : { toolchainPaths: [...new Set(paths)] };
 }
 
 function egressFor(deps: Deps, runner: { controlPlaneHosts?: string[] | undefined; resolvedHttpsHosts?: readonly string[] | undefined }, sandboxed = false) {

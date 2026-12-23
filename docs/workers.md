@@ -58,7 +58,7 @@ To try a worker without a service, run `conveyor worker --slots 2` in a terminal
 
 Every key is optional, and a worker needs no entry. A public repository's changes can come from anyone, so only a worker with `publicRepositories: true` gets its jobs. A repository whose visibility Conveyor does not know yet counts as public. Changes here apply to the next job; the worker itself keeps running.
 
-Machine `labels`, per-machine `repositories` and the `labels` of a placement were removed: a configuration that sets one fails to load and names its path. `conveyor config migrate` removes them.
+Machine `labels`, per-machine `repositories` and the `placement` setting were removed: a configuration that sets one fails to load and names its path (for `placement`, with the reason that every run now goes to a worker). `conveyor config migrate` removes them.
 
 `conveyor worker list` and the dashboard's **System** panel show each worker as connected, draining or lost, how many of its slots are taken, and the steps it runs now.
 
@@ -125,15 +125,9 @@ The coordinator's own disk space and memory in the System panel use the same two
 
 ## Run a step on a worker
 
-Set `settings.placement` at the root, a repository, a native stage or a `script.run` step. The most specific level wins. It covers script steps and agent runs alike; a stage with `placement: local` keeps its own here.
+Every agent run and every sandboxed `script.run` step goes to a connected worker. There is no setting for it: the coordinator itself never starts either one, in a container or in Bubblewrap. While no worker fits, the step waits until one does. Each needs an effective `settings.image`, set at the root, a repository, a native stage or (for a script step) the step; without one, `conveyor config check` fails and names the step.
 
-| `placement` | Where the step runs |
-| --- | --- |
-| `local` (default) | on the coordinator |
-| `remote` | only on a worker; it waits until one is free |
-| `prefer-remote` | on a worker when one is free, otherwise at once on the coordinator |
-
-`{ where: remote }` means the same as `remote`; its `labels` were removed.
+What stays on the coordinator: Git, pushing, GitHub calls, logins and their relays, steps with `sandbox: false`, check scripts, legacy script stages, and the Operator and stop-summary runs. None of them needs an image or a worker.
 
 ```yaml
 settings:
@@ -144,16 +138,16 @@ stages:
     actions:
       - id: check
         task: script.run
-        with: { script: scripts/check.sh, interpreter: [sh], recovery: replay-safe, settings: { placement: remote } }
+        with: { script: scripts/check.sh, interpreter: [sh], recovery: replay-safe }
 ```
 
 The worker pulls the image for its own architecture and runs the step in rootless Podman, with the same mounts, environment and limits as a container on the coordinator. The container runs in a Podman pod of its own, named after the run (`conveyor-pod-<step>-<random>`). The pod has no network of its own: the container has none, or with `agentEgress` only the run network's proxy and relays, as on the coordinator. The pod is removed, with everything in it, when the step ends, fails, times out or is interrupted. The output arrives live. A step that ends with exit code 0 sends its changes back to the item's worktree; the changes of a failed or interrupted step are dropped.
 
-`settings.containerRuntime` is only about the coordinator.
+`settings.containerRuntime` plays no part for a step or an agent run: a worker uses its own Podman.
 
 ## Run an agent on a worker
 
-Give its stage an image and a placement:
+Give its stage, or the root, an image:
 
 ```yaml
 stages:
@@ -161,7 +155,6 @@ stages:
     concurrency: 2
     settings:
       image: { reference: registry.example.com/my-app-dev:1 }
-      placement: remote
       resources: { memory: 3GiB }
     actions:
       - id: implement
@@ -189,12 +182,12 @@ What a job asks of a worker is its own memory and CPUs plus those of its service
 
 `conveyor config check` names each such step and the reason:
 
-- a step without an image, or with `sandbox: false`;
+- a step without an image (with `sandbox: false` a step stays on the coordinator and needs none);
 - a step with `toolchainPaths`, or a script step with `writableRoots`, because these are paths of the coordinator. Put the tools in the image. Paths set for a whole repository (also with the older `agentToolchainPaths`) count for each of its steps: if only agents need them, move them to those agents' or stages' `settings`;
-- an agent on the pi harness whose login cannot be relayed: a provider other than `openai`, `anthropic` or `openai-codex`, a login of another type than an API key (or, for `openai-codex`, a subscription), a key given as a `!command`, or a missing or malformed login. `conveyor config check` names the provider and the reason; a run that still gets there fails before pi starts. A pi agent that cannot be relayed runs on the coordinator without an image only;
+- an agent on the pi harness whose login cannot be relayed: a provider other than `openai`, `anthropic` or `openai-codex`, a login of another type than an API key (or, for `openai-codex`, a subscription), a key given as a `!command`, or a missing or malformed login. `conveyor config check` names the provider and the reason; a run that still gets there fails before pi starts. A pi agent that cannot be relayed is a configuration error;
 - an agent with an MCP server that has `toolchainPaths`.
 
-A step also fails, before anything starts, when its item has no worktree or the worktree holds protected files. A `prefer-remote` step that cannot run on a worker runs on the coordinator.
+A step also fails, before anything starts, when its item has no worktree or the worktree holds protected files. A step that cannot run on a worker never runs on the coordinator instead.
 
 ## Which worker runs it
 
@@ -202,7 +195,7 @@ A worker must have rootless Podman, the architecture of `settings.image.platform
 
 `settings.resources: { memory: 2GiB, cpus: 1.5 }` says what a containerized step or agent run needs. It is also the most its container gets, on the coordinator too. A step without it gets the `memory` and `cpus` of `workers.machines.<name>`, if set. A machine whose kernel cannot limit a container's memory reports none, so a step that asks for memory never goes there.
 
-**Waiting.** While no worker fits, a `remote` step waits without a time limit. The item shows what is missing, for example `Waiting for a worker: no worker gives a job 4096 MiB of memory`, and gives up its other slots. It is looked at again when a worker connects or finishes a job, and every minute. Only an earlier attempt that may still run on a lost worker makes a `prefer-remote` step wait too.
+**Waiting.** While no worker fits, a step waits without a time limit. The item shows what is missing, for example `Waiting for a worker: no worker gives a job 4096 MiB of memory`, and gives up its other slots. It is looked at again when a worker connects or finishes a job, and every minute. An earlier attempt that may still run on a lost worker makes a step wait too.
 
 **Slots.** A step on a worker takes a slot of that worker and none of `settings.runners`. The `concurrency` of its repository and stage still counts. When the step ends, the item goes on at once, so the coordinator can briefly run more than `settings.runners`, by at most the number of steps that were on workers.
 

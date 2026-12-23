@@ -12,8 +12,7 @@ import type { ConveyorConfig } from "../config/load";
 import type { ImageSettings } from "../config/image-settings";
 import { remoteJobId } from "./agent-placement";
 import { resolvePodServices } from "../config/run-services";
-import { remoteObstacles, resolvePlacement, resolveResources, resolveStepAccess, resolveStepImage } from "../config/run-access";
-import type { PlacementSetting } from "../config/placement";
+import { remoteObstacles, resolveResources, resolveStepAccess, resolveStepImage } from "../config/run-access";
 import type { ResourceSettings } from "../config/resources";
 import { scriptRunVariables } from "../config/run-environment";
 import { resolveFilesystemPath } from "../core/paths";
@@ -41,16 +40,19 @@ export interface SandboxedScriptOptions {
   /** The argv prefix the script path is appended to; `[]` executes the script itself. */
   interpreter: readonly string[] | undefined;
   readableFiles: readonly string[] | undefined;
-  step: { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; environment?: Readonly<Record<string, string | null>> | undefined; writableRoots?: readonly string[] | undefined; toolchainPaths?: readonly string[] | undefined; httpsHosts?: readonly string[] | undefined; resources?: ResourceSettings | undefined; placement?: PlacementSetting | undefined; services?: readonly string[] | undefined } | undefined;
+  step: { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; environment?: Readonly<Record<string, string | null>> | undefined; writableRoots?: readonly string[] | undefined; toolchainPaths?: readonly string[] | undefined; httpsHosts?: readonly string[] | undefined; resources?: ResourceSettings | undefined; services?: readonly string[] | undefined } | undefined;
   /** The item, and the branch of its worktree; a step placed on a worker needs both. */
   item?: { id: string; stepId: string; branch: string | null; baseBranch: string } | undefined;
-  /** Runs the step on this host although it prefers a worker: none is free. */
+  /** Runs the step on this host: only for the base tests of a change, whose copy exists nowhere else. Every script step goes to a worker. */
   here?: boolean | undefined;
   /** The script's configured environment; `HOME` and `TMPDIR` are replaced by private directories. */
   env: Record<string, string>;
   /** The run's interrupt signal: a container is never started for a run interrupted while its image was prepared. */
   signal?: AbortSignal | undefined;
 }
+
+/** Why a sandboxed step without an image cannot run: every run goes to a worker, and a worker starts it from an image. */
+const NO_IMAGE = "it has no settings.image, and every run goes to a worker, which starts it from an image: set settings.image at the root, a repository, a stage or the step";
 
 type SetupOptions = Omit<SandboxedScriptOptions, "instanceKey" | "env" | "step" | "item"> & {
   step: (NonNullable<SandboxedScriptOptions["step"]> & { environment?: Readonly<Record<string, string | null>> | undefined }) | undefined;
@@ -167,31 +169,22 @@ export function checkSandboxedScriptSetup(options: SetupOptions & { skipWorkingF
   try {
     const env = scriptRunVariables(options.config, { repositoryId: options.repositoryId, itemId: "setup-check", stageId: options.stageId, step: options.step?.environment });
     const setup = resolveSetup({ ...options, env });
-    // A step with an image needs neither Bubblewrap nor its interpreter on this host.
-    if (resolveStepImage(options.config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step })) {
-      containerSetup(options, setup, options.skipWorkingFolderChecks);
-      return undefined;
-    }
-    const directory = path.join(options.config.settings.artifacts, "script-check");
-    const filesystem = sandboxFilesystem(options, setup, { directory, home: path.join(directory, "home"), scratch: path.join(directory, "scratch") });
-    scriptFilesystemPlan({ ...filesystem, validateOnly: true, ...(options.skipWorkingFolderChecks === true ? { skipWorkingFolderChecks: true } : {}) });
-    // The launch looks for Bubblewrap on the script's own PATH; the check must reject what it would reject.
-    findBubblewrap(setup.planEnv.PATH);
+    // Every step runs on a worker, in a container of its image.
+    if (!resolveStepImage(options.config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step })) return new Error(NO_IMAGE);
+    containerSetup(options, setup, options.skipWorkingFolderChecks);
     return undefined;
   } catch (error) {
     return error instanceof Error ? error : new Error(String(error));
   }
 }
 
-/** Where a worker gets the step's code, or nothing for a step that runs on this host. Throws when the step is placed on a worker and cannot run there. */
+/** Where a worker gets the step's code, or nothing for the base tests of a change, which run on this host. Throws when the step cannot run on a worker. */
 function remotePlacement(options: SandboxedScriptOptions): RemotePlacement | undefined {
   const { config, repositoryId, stageId, item } = options;
   const step = { settings: options.step };
-  const { where } = resolvePlacement(config, { repositoryId, stageId }, step);
-  if (where === "local" || options.here) return undefined;
+  if (options.here) return undefined;
   const obstacles = remoteObstacles(config, { repositoryId, stageId }, step);
   if (!item?.branch) obstacles.push("the item has no worktree, and the repository folder never leaves this host");
-  if (where === "prefer-remote" && obstacles.length > 0) return undefined;
   if (obstacles.length > 0 || !item?.branch) throw new Error(`the step cannot run on a worker: ${obstacles.join("; ")}`);
   return {
     job: remoteJobId(repositoryId, item.id, stageId, item.stepId), repositoryId, itemId: item.id, stageId, stepId: item.stepId, branch: item.branch, baseBranch: item.baseBranch,
@@ -206,13 +199,15 @@ function remotePlacement(options: SandboxedScriptOptions): RemotePlacement | und
  */
 export async function confinedScriptJob(options: SandboxedScriptOptions): Promise<ScriptConfinement> {
   const { config } = options;
-  const image = resolveStepImage(config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step });
+  // The base tests of a change run here, in a container where the coordinator has an engine and in Bubblewrap where it has none.
+  const image = options.here && !config.settings.containerRuntime ? undefined : resolveStepImage(config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step });
   const key = createHash("sha256").update(options.instanceKey).digest("hex").slice(0, 12);
   const directory = path.join(config.settings.artifacts, `script-${key}`);
   const directories: ScriptDirectories = {
     directory, network: path.join(config.settings.artifacts, `script-net-${key}`), home: path.join(directory, "home"), scratch: path.join(directory, "scratch"),
   };
   const remote = remotePlacement(options);
+  if (!image && !options.here) throw new Error(NO_IMAGE);
   await removeScriptDirectories(directories);
   await mkdir(config.settings.artifacts, { recursive: true });
   if (!image) {
@@ -234,8 +229,6 @@ export async function confinedScriptJob(options: SandboxedScriptOptions): Promis
   // Where the run network is managed it alone supplies the proxy variables (`planEnv` leaves the configured ones out).
   const { PATH: _hostPath, HOME: _home, TMPDIR: _tmp, ...configured } = setup.planEnv;
   const container = containerSetup(options, setup);
-  const { where } = resolvePlacement(config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step });
-  if (remote && container.hidden.length > 0 && where === "prefer-remote") return confinedScriptJob({ ...options, here: true });
   if (remote && container.hidden.length > 0) throw new Error(`the step cannot run on a worker: its working folder holds protected files (${container.hidden.join(", ")})`);
   return {
     confinement: "container", folder: setup.folder, directories, egress: setup.egress, remote,

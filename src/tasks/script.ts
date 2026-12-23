@@ -12,9 +12,8 @@ import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { accessSettingsShape } from "../config/access-settings";
 import { serviceListSchema } from "../config/service-settings";
 import { imageSettingsSchema } from "../config/image-settings";
-import { placementSchema } from "../config/placement";
+import { removedPlacementSchema } from "../config/removed-placement";
 import { resourcesSchema } from "../config/resources";
-import { resolvePlacement } from "../config/run-access";
 import { scriptRunVariables } from "../config/run-environment";
 import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
@@ -63,7 +62,7 @@ const runConfig = z
     /** The argv prefix the script path is appended to; default `bun run`. `[]` executes the script itself. */
     interpreter: z.array(z.string().min(1)).optional(),
     /** The step's settings: `environment` and the access lists, added to the root's, the repository's and the stage's. */
-    settings: z.object({ environment: environmentSettingsSchema.default({}), image: imageSettingsSchema.optional(), placement: placementSchema.optional(), resources: resourcesSchema.optional(), services: serviceListSchema.optional(), ...accessSettingsShape }).strict().optional(),
+    settings: z.object({ environment: environmentSettingsSchema.default({}), image: imageSettingsSchema.optional(), placement: removedPlacementSchema.optional(), resources: resourcesSchema.optional(), services: serviceListSchema.optional(), ...accessSettingsShape }).strict().optional(),
     /** Auxiliary files the sandboxed script may read, absolute once loaded (relative ones resolve like `script`). */
     readableFiles: z.array(z.string().min(1)).optional(),
     /** `false` runs the step directly on the service host. Omitted: the script is confined (default). */
@@ -142,7 +141,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "script.run",
   kind: "act",
   description:
-    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. The script runs confined in Bubblewrap by default (empty filesystem, private home and scratch, the repository's `agentEgress` network policy); `sandbox: false` runs it directly on the service host. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names the container image of a sandboxed step; the most specific level wins. A step with an effective image runs in a container of that image, started by `settings.containerRuntime` (docker or rootless podman) instead of in Bubblewrap: the working folder is mounted read-write at `/workspace` (the working directory), the script is mounted read-only, the process runs as the service user, and the container uses no host network. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the host or in Bubblewrap.",
+    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. A sandboxed step goes to a connected worker, which runs it in a rootless Podman container over its own copy of the working folder (the working folder is mounted read-write at `/workspace`, the working directory, the script is mounted read-only, and the container uses the repository's `agentEgress` network policy); it waits while no worker fits and never starts on the coordinator. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names its container image, set at the root, a repository, a native stage or the step, the most specific level winning; a sandboxed step without an effective image is a configuration error. `sandbox: false` runs the script directly on the service host and needs no image. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the coordinator in a container or Bubblewrap.",
   reads: ["repository", "run"],
   writes: ["script"],
   invalidates: [],
@@ -167,36 +166,29 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         step: config.settings?.environment,
       });
       const folder = workspace ?? repository.folder;
-      const placement = resolvePlacement(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, config);
-      // Where the step runs is known once its job is prepared; a step placed here is on the coordinator from the start.
+      // Where a sandboxed step runs is known once its job is prepared; a step with `sandbox: false` is on the coordinator from the start.
       const record = recordStep(deps.store, deps.execution ?? localBackend, {
         itemId: String(issue.id), stageId: instance.stage, stepId: instance.id, attemptKey: instance.idempotencyKey, kind: "script",
-        machine: placement.where === "remote" ? null : { kind: "coordinator" },
+        machine: config.sandbox === false ? { kind: "coordinator" } : null,
       });
       const execution = record.backend;
       const runStep = async () => {
       let prepared: PreparedExecution;
       if (config.sandbox === false) {
-        if (placement.where === "remote") throw new InfrastructureError(`script.run ${phase}: the step cannot run on a worker: sandbox: false runs it directly on this host`);
         prepared = await execution.script({
           confinement: "host", command: scriptCommand(config.script, config.interpreter),
           workingDirectory: resolveFilesystemPath(folder), environment: resolvePathEnvironment(variables),
         });
       } else {
         try {
-          const confined = (here: boolean) => confinedScriptJob({
+          const confined = () => confinedScriptJob({
             config: deps.config, repositoryId: deps.repository.id, repositoryFolder: repository.folder, workspace,
             stageId: instance.stage, instanceKey: `${instance.id}\0${instance.idempotencyKey}`,
             script: config.script, interpreter: config.interpreter, readableFiles: config.readableFiles, step: config.settings,
             env: variables, signal: deps.signal,
             item: { id: String(issue.id), stepId: instance.id, branch: activeWorkspace?.branch ?? null, baseBranch: deps.repository.baseBranch },
-            here,
           });
-          prepared = await execution.script(await confined(false)).catch(async (error: unknown) => {
-            // A worker that still holds an earlier attempt keeps the step: it must not run twice at once.
-            if (!(error instanceof NoWorkerError) || error.earlierAttempt || placement.where !== "prefer-remote") throw error;
-            return execution.script(await confined(true));
-          });
+          prepared = await execution.script(await confined());
         } catch (error) {
           if (error instanceof NoWorkerError) throw error;
           // A setup failure is infrastructure: it never runs the script on the host and records no result.
