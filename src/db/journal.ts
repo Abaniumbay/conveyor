@@ -290,6 +290,33 @@ export class ExecutionStore {
     });
   }
 
+  /**
+   * Superseded context versions retention may delete: every version but the highest of an item that is closed at the
+   * source, projected done since `before` or earlier, with no open pull request and no open question.
+   */
+  static readonly #EXPIRED_CONTEXT_HISTORY = `FROM context_history h JOIN issues i ON i.id = h.issue_id
+    WHERE i.source_state = 'closed' AND i.projected_state = 'done'
+      AND COALESCE(i.projection_changed_at, i.updated_at) <= ?
+      AND h.version < (SELECT MAX(m.version) FROM context_history m WHERE m.issue_id = h.issue_id)
+      AND NOT EXISTS (SELECT 1 FROM pull_requests p JOIN enrollments e ON e.id = p.enrollment_id WHERE e.issue_id = i.id AND p.state = 'open')
+      AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.status = 'open')`;
+
+  /** How many superseded context versions retention would delete now: items finished at or before `before`. */
+  countExpiredContextHistory(before: string): number {
+    return (this.#db.query(`SELECT COUNT(*) AS count ${ExecutionStore.#EXPIRED_CONTEXT_HISTORY}`).get(before) as { count: number }).count;
+  }
+
+  /**
+   * Deletes at most `limit` expired superseded context versions (see countExpiredContextHistory) in one committed
+   * statement, judging eligibility against the durable state at that moment; returns how many it deleted.
+   */
+  pruneContextHistoryBatch(before: string, limit: number): number {
+    const bounded = Math.max(1, Math.floor(limit));
+    return this.#db
+      .query(`DELETE FROM context_history WHERE id IN (SELECT h.id ${ExecutionStore.#EXPIRED_CONTEXT_HISTORY} ORDER BY h.id LIMIT ?)`)
+      .run(before, bounded).changes;
+  }
+
   contextHistory(issueId: string): ContextHistoryRow[] {
     const rows = this.#db
       .query(

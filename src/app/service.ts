@@ -1,3 +1,4 @@
+import type { DiskSnapshot } from "./disk-snapshot";
 import { randomUUID } from "node:crypto";
 
 import { redactSecrets } from "../config/compose";
@@ -128,6 +129,8 @@ interface ServiceImplementations {
   eventSinks?: EventSink[];
   /** The item source's listener for pull request and check events; none when the source has none. */
   waitEvents?: WaitEventListenerFactory;
+  /** Measures the state directories in the background for `status`; none without one. */
+  diskSnapshot?: DiskSnapshot | undefined;
 }
 
 const SOURCE_GUIDANCE = `GitHub is the source of truth. Use only Conveyor MCP tools for source mutations. Agents never close source issues; Conveyor itself closes only an active completed roll-up parent after its descendant-completion rule passes. Preserve human-authored body text, use managed sections for acceptance criteria, pull-request descriptions, and dependencies, and report blockers with a concrete reason.`;
@@ -226,6 +229,7 @@ export class ConveyorService {
   readonly #mcp: McpGrants;
   /** Steering runs, scheduled Operator checks and stop summaries. */
   readonly #steering: Steering;
+  readonly #diskSnapshot: DiskSnapshot | null;
 
   constructor(
     readonly config: ConveyorConfig,
@@ -234,7 +238,7 @@ export class ConveyorService {
     implementations: ServiceImplementations = {},
   ) {
     this.store = store;
-    this.itemSource = itemSource;
+    this.itemSource = itemSource; this.#diskSnapshot = implementations.diskSnapshot ?? null;
     this.#plugins = implementations.plugins ?? new PluginRegistry([], pluginContext(config));
     this.#webhooks = new WebhookSupervisor({
       config,
@@ -455,7 +459,7 @@ export class ConveyorService {
   static async create(
     config: ConveyorConfig,
     itemSource: ItemSourceClient,
-    implementations: Pick<ServiceImplementations, "plugins" | "codeHosts" | "githubCalls" | "waitEvents" | "execution"> = {},
+    implementations: Pick<ServiceImplementations, "plugins" | "codeHosts" | "githubCalls" | "waitEvents" | "execution" | "diskSnapshot"> = {},
   ): Promise<ConveyorService> {
     await ensureRuntimeDirectories(config);
     const store = await ConveyorStore.open(config.settings.database, {
@@ -564,6 +568,7 @@ export class ConveyorService {
     // starting or stopped, and ping each webhook so its arrival shows deliveries work.
     this.#webhooks.start();
     this.#waitListener?.start();
+    this.#diskSnapshot?.start();
   }
 
   /** A trace of a timer firing: the activity no request or event started. */
@@ -642,8 +647,8 @@ export class ConveyorService {
       webhookDeliveriesMs: this.config.settings.retention.webhookDeliveriesMs ?? null,
       dryRun: options.dryRun === true,
     });
-    if (!report.dryRun && (report.runHistory.events > 0 || report.artifacts.directories > 0 || report.homes.directories > 0 || report.eventLog.events > 0 || report.webhookDeliveries.deliveries > 0)) {
-      log.info("Pruned finished work past retention", { runs: report.runHistory.runs, events: report.runHistory.events, artifactDirectories: report.artifacts.directories, artifactBytes: report.artifacts.bytes, homes: report.homes.directories, homeBytes: report.homes.bytes, eventLog: report.eventLog.events, webhookDeliveries: report.webhookDeliveries.deliveries });
+    if (!report.dryRun && (report.runHistory.events > 0 || report.artifacts.directories > 0 || report.homes.directories > 0 || report.eventLog.events > 0 || report.webhookDeliveries.deliveries > 0 || report.contextHistory.versions > 0)) {
+      log.info("Pruned finished work past retention", { runs: report.runHistory.runs, events: report.runHistory.events, artifactDirectories: report.artifacts.directories, artifactBytes: report.artifacts.bytes, homes: report.homes.directories, homeBytes: report.homes.bytes, eventLog: report.eventLog.events, webhookDeliveries: report.webhookDeliveries.deliveries, contextHistory: report.contextHistory.versions });
     }
     if (!report.dryRun && report.homes.failures.length > 0) {
       log.warn("Could not reclaim some terminal run homes", { homeFailures: report.homes.failures.length, failures: report.homes.failures });
@@ -665,6 +670,7 @@ export class ConveyorService {
     this.#advisoryTimer = null;
     if (this.#githubCallTimer) clearInterval(this.#githubCallTimer);
     this.#githubCallTimer = null;
+    this.#diskSnapshot?.stop();
     this.#webhooks.stop();
     this.#waitListener?.close();
     await Promise.all(this.#sinks.map((sink) => sink.stop()));
@@ -1056,7 +1062,7 @@ export class ConveyorService {
       const configured = this.config.settings.retention;
       return this.applyRetention({
         dryRun: input.dryRun,
-        policy: { runHistoryMs: input.runHistoryMs ?? configured.runHistoryMs, artifactsMs: input.artifactsMs ?? configured.artifactsMs },
+        policy: { runHistoryMs: input.runHistoryMs ?? configured.runHistoryMs, artifactsMs: input.artifactsMs ?? configured.artifactsMs, contextHistoryMs: configured.contextHistoryMs },
       });
     });
   }
@@ -2741,6 +2747,7 @@ export class ConveyorService {
       draining: () => this.draining(),
       githubOutage: () => this.githubOutage(),
       activeWork: () => this.activeWork(),
+      diskUsage: () => this.#diskSnapshot?.sizes() ?? {},
       githubCallReport: () => this.githubCallReport(),
       itemNow: (issueId) => this.itemNow(issueId),
       waitingReason: (issueId) => this.liveIssueStatus(issueId)?.reason ?? null,

@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { prepareAgentLaunch } from "../../execution/local";
@@ -34,6 +34,12 @@ export function relayProviderArguments(url: string): string[] {
   return ["-c", `model_provider=${JSON.stringify(CODEX_RELAY_PROVIDER)}`, "-c", `model_providers.${CODEX_RELAY_PROVIDER}=${provider}`];
 }
 
+/** Writes the commands' environment into the private Codex home's `config.toml`: the engine's arguments are readable by any user of the host, the file is not. */
+async function writeShellEnvironment(codexHome: string, environment: Record<string, string>): Promise<void> {
+  const set = Object.entries(environment).map(([name, value]) => `${JSON.stringify(name)}=${JSON.stringify(value)}`);
+  await appendFile(path.join(codexHome, "config.toml"), `shell_environment_policy.set = {${set.join(",")}}\n`, { mode: 0o600 });
+}
+
 /** The `-c` override that keeps these variables out of every command Codex runs. */
 function shellExclusionArguments(excluded: readonly string[]): string[] {
   return ["-c", `shell_environment_policy.exclude=[${[...new Set(excluded)].map((name) => JSON.stringify(name)).join(",")}]`];
@@ -43,12 +49,12 @@ function shellExclusionArguments(excluded: readonly string[]): string[] {
  * `-c` overrides that keep the control-plane proxy, the private Codex home and the run's
  * `programVariables` (the harness level's environment) out of commands the harness runs.
  */
-export function shellPolicyArguments(dataEnv: Record<string, string>, programVariables: readonly string[] = []): string[] {
+export function shellPolicyArguments(dataEnv: Record<string, string>, programVariables: readonly string[] = [], inConfiguration = false): string[] {
   const set = Object.entries(dataEnv).map(([name, value]) => `${name}=${JSON.stringify(value)}`);
   return [
     ...shellExclusionArguments([...PROXY_VARIABLES, "CODEX_HOME", ...programVariables]),
-    "-c",
-    `shell_environment_policy.set={${set.join(",")}}`,
+    // With private values the whole set is in the home's configuration instead (see `writeShellEnvironment`).
+    ...(inConfiguration ? [] : ["-c", `shell_environment_policy.set={${set.join(",")}}`]),
     "-c",
     "sandbox_workspace_write.network_access=true",
   ];
@@ -100,14 +106,17 @@ export function codexJob(options: CodexLaunchOptions): AgentJob {
     ...base,
     network: { ...egress, controlPlaneHosts: requested.controlPlaneHosts ?? CODEX_CONTROL_PLANE_HOSTS, ...(route ? { relay: route.policy } : {}) },
     container: options.container,
-    async launch({ command, commandEnvironment, relay }) {
+    async launch({ command, commandEnvironment, privateEnvironment, relay }) {
+      const hasPrivate = Object.keys(privateEnvironment ?? {}).length > 0;
       if (!route || !relay) {
-        return { argv: [command, ...options.buildArguments(shellPolicyArguments(commandEnvironment, programVariables))], environment: options.environment };
+        if (hasPrivate) await writeShellEnvironment(options.environment.CODEX_HOME!, { ...commandEnvironment, ...privateEnvironment });
+        return { argv: [command, ...options.buildArguments(shellPolicyArguments(commandEnvironment, programVariables, hasPrivate))], environment: options.environment };
       }
       const environment = { ...options.environment, ...Object.fromEntries(route.placeholderVariables.map((name) => [name, relay.placeholder])) };
       if (route.sandboxRecord) await writeFile(path.join(environment.CODEX_HOME!, "auth.json"), route.sandboxRecord(relay.placeholder), { mode: 0o600 });
+      if (hasPrivate) await writeShellEnvironment(environment.CODEX_HOME!, { ...commandEnvironment, ...privateEnvironment });
       const hidden = [...programVariables, ...route.placeholderVariables, "CONVEYOR_RELAY_URL", "CONVEYOR_RELAY_PLACEHOLDER"];
-      return { argv: [command, ...options.buildArguments([...shellPolicyArguments(commandEnvironment, hidden), ...relayProviderArguments(relay.url)])], environment };
+      return { argv: [command, ...options.buildArguments([...shellPolicyArguments(commandEnvironment, hidden, hasPrivate), ...relayProviderArguments(relay.url)])], environment };
     },
   };
 }

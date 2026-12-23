@@ -1,6 +1,9 @@
 // What a script step and an agent run on a worker have in common: taking the worker, sending the code, following the
 // process across lost connections and ending the job.
 
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+
 import { log } from "../log/logger";
 import { SEND_CODE, sendCode, type CodeReceipt } from "../worker/code-exchange";
 import type { JobRequest, WorkerCoordinator, WorkerJob } from "../worker/coordinator";
@@ -8,6 +11,7 @@ import { OPEN_JOB, outputSchema, readySchema, RUN_JOB, type StopRequest } from "
 import { ExchangeError, Incoming, say } from "../worker/messages";
 import { ConnectionLostError, type MultiplexedStream } from "../worker/multiplexer";
 import type { ImageSettings } from "../config/image-settings";
+import { servicesNeeds } from "../isolation/pod-services";
 import type { RemotePlacement } from "../isolation/script-launch";
 import { ExecutionLostError, type ExecutionProcess } from "./types";
 
@@ -43,10 +47,14 @@ async function finish(job: WorkerJob): Promise<void> {
   throw new Error(`worker ${job.worker} did not confirm that the job ended; it runs nowhere else until the worker does or its lease runs out`);
 }
 
-/** What a placed job asks of its worker. */
+/** Whether a failed setup was a pull of an image that has no build for the worker's architecture, in the words of the engines. */
+export const lacksBuild = (error: unknown): boolean => /no image found in (?:image index|manifest list) for architecture|no matching manifest for /i.test(reasonOf(error));
+
+/** What a placed job asks of its worker: its own container's, and beside it those of its services. */
 export const jobRequest = (remote: RemotePlacement, image: ImageSettings, needs: Pick<JobRequest, "memory" | "cpus" | "harness" | "commands">): JobRequest => ({
   id: remote.job, origin: { repositoryId: remote.repositoryId, itemId: remote.itemId, stageId: remote.stageId, stepId: remote.stepId },
-  ...needs,
+  ...needs, image: image.reference,
+  ...(remote.services && remote.services.length > 0 ? { services: servicesNeeds(remote.services) } : {}),
   architecture: image.platform === undefined ? undefined : image.platform === "linux/arm64" ? "arm64" : "x64",
 });
 
@@ -57,6 +65,14 @@ export async function sendJob(job: WorkerJob, remote: RemotePlacement, workspace
   await opening.end();
   await new Incoming(opening).line(readySchema);
   return sendCode(await job.open(SEND_CODE), { job: remote.job, repository: remote.repositoryId, workspace, branch: remote.branch, baseBranch: remote.baseBranch });
+}
+
+/** Keeps the pod's compose-style file, which the worker described, with the files of the coordinator's runs. It holds no value. */
+export async function keepPodFile(remote: RemotePlacement, compose: { pod: string; document: string } | undefined): Promise<void> {
+  if (!compose || !remote.artifacts) return;
+  const directory = path.join(remote.artifacts, "pods");
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, `${compose.pod}.yaml`), compose.document, { mode: 0o600 });
 }
 
 export const interruptedBeforeStart = () => new Error("the run was interrupted before the container started");

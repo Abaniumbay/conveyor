@@ -128,6 +128,14 @@ export interface CostSummary {
   unavailableRuns: number;
 }
 
+/** What the Done lane counts: closed outside workflow, or a finished roll-up parent. `$workflow` is the workflow clause. */
+const FINISHED_ISSUE_SQL = `(
+        (issues.source_state = 'closed' AND NOT ($workflow)) OR
+        (COALESCE(issues.projected_state, '') IN ('done', 'completed') AND EXISTS (
+          SELECT 1 FROM issue_relationships WHERE parent_id = issues.id
+        ))
+      )`;
+
 /** SQL-side definition of the Done lane used by the dashboard. */
 export interface FinishedIssueCountQuery {
   repositoryIds: readonly string[];
@@ -1439,14 +1447,10 @@ export class ConveyorStore {
     };
   }
 
-  /**
-   * Counts all items qualifying for the dashboard's Done lane in SQLite, without mapping historic
-   * issues into cards. The caller supplies the configured workflow labels because they are config,
-   * not durable database state.
-   */
-  countFinishedIssues(query: FinishedIssueCountQuery): number {
+  /** The SQL for "still in workflow" per repository, with its bindings, shared by the Done count and the board read. */
+  private workflowClause(workflows: FinishedIssueCountQuery["workflows"]): { sql: string; bindings: SQLQueryBindings[] } {
     const bindings: SQLQueryBindings[] = [];
-    const workflowClauses = query.workflows.flatMap(({ repositoryId, stages, sourceStageLabels }) => {
+    const clauses = workflows.flatMap(({ repositoryId, stages, sourceStageLabels }) => {
       if (stages.length === 0) return [];
       const stagePlaceholders = stages.map(() => "?").join(", ");
       const sourceLabelCount = sourceStageLabels.length === 0
@@ -1458,6 +1462,32 @@ export class ConveyorStore {
         AND COALESCE(issues.projected_state, '') NOT IN ('done', 'inconsistent')
         AND (issues.projected_state = 'active' OR ${sourceLabelCount} = 1))`];
     });
+    // A null stage or state makes the comparisons NULL; an item with no workflow position is not in workflow.
+    return { sql: clauses.length > 0 ? `COALESCE(${clauses.join(" OR ")}, 0)` : "0", bindings };
+  }
+
+  /**
+   * Visible issues still in workflow (everything the Done lane does not count), selected in SQLite in
+   * queue order so historical rows are never loaded.
+   */
+  listCurrentIssues(workflows: FinishedIssueCountQuery["workflows"]): StoredIssue[] {
+    const { sql, bindings } = this.workflowClause(workflows);
+    const rows = this.#database.query(`
+      SELECT * FROM issues
+      WHERE COALESCE(issues.projected_state, '') <> 'unlisted'
+        AND NOT (${FINISHED_ISSUE_SQL.replace("$workflow", sql)})
+      ORDER BY queue_rank IS NULL, queue_rank, repository_id, source_number
+    `).all(...bindings) as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapIssue(row));
+  }
+
+  /**
+   * Counts all items qualifying for the dashboard's Done lane in SQLite, without mapping historic
+   * issues into cards. The caller supplies the configured workflow labels because they are config,
+   * not durable database state.
+   */
+  countFinishedIssues(query: FinishedIssueCountQuery): number {
+    const { sql: workflow, bindings } = this.workflowClause(query.workflows);
     const filters: string[] = [];
     if (query.repositoryIds.length > 0) {
       filters.push(`issues.repository_id IN (${query.repositoryIds.map(() => "?").join(", ")})`);
@@ -1481,16 +1511,10 @@ export class ConveyorStore {
       // Keep the six ordinary search fields ahead of the stage-specific actor clauses above.
       bindings.splice(bindings.length - actorClauses.length * 4, 0, pattern, pattern, pattern, pattern, pattern, pattern);
     }
-    const workflow = workflowClauses.length > 0 ? workflowClauses.join(" OR ") : "0";
     const row = this.#database.query(`
       SELECT COUNT(*) AS count
       FROM issues
-      WHERE (
-        (issues.source_state = 'closed' AND NOT (${workflow})) OR
-        (issues.projected_state IN ('done', 'completed') AND EXISTS (
-          SELECT 1 FROM issue_relationships WHERE parent_id = issues.id
-        ))
-      )
+      WHERE ${FINISHED_ISSUE_SQL.replace("$workflow", workflow)}
       AND COALESCE(issues.projected_state, '') <> 'unlisted'
       ${filters.length > 0 ? `AND ${filters.join(" AND ")}` : ""}
     `).get(...bindings) as { count: number };
@@ -2291,14 +2315,17 @@ export class ConveyorStore {
     /** What the delivery reports, as neutral observations recorded with it; none when nothing reacts to it. */
     observations?: readonly Observation[];
   }): boolean {
+    // A delivery about an item (not a change request) is linked to it for retention.
+    const changed = event.repositoryId ? event.observations?.find((observation) => observation.type === "itemSource.itemChanged" && !observation.payload.pullRequest) : undefined;
+    const item = changed && changed.type === "itemSource.itemChanged" ? { repositoryId: event.repositoryId as string, number: changed.payload.number } : null;
     return this.#database.transaction(() => {
       const result = this.#database
         .query(
-          `INSERT INTO source_events(source, delivery_id, event_type, payload_json, received_at)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO source_events(source, delivery_id, event_type, payload_json, received_at, repository_id, item_number)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(source, delivery_id) DO NOTHING`,
         )
-        .run(event.source, event.deliveryId, event.eventType, json(event.payload), now());
+        .run(event.source, event.deliveryId, event.eventType, json(event.payload), now(), item?.repositoryId ?? null, item?.number ?? null);
       if (result.changes !== 1) return false;
       // The plugin that received the delivery is the source of what it reports.
       const scope = { repositoryId: event.repositoryId ?? null, source: event.source };
@@ -2349,21 +2376,31 @@ export class ConveyorStore {
     };
   }
 
-  /** How many stored webhook deliveries were received before `before`. */
+  /**
+   * Webhook deliveries retention may delete: received before `before`, and either not about an item of Conveyor's
+   * or about one that is finished (closed, done or unlisted) with no open pull request and no open question.
+   */
+  static readonly #EXPIRED_SOURCE_EVENTS = `received_at < ? AND NOT EXISTS (
+    SELECT 1 FROM issues i
+    WHERE i.repository_id = source_events.repository_id AND i.source_number = source_events.item_number
+      AND (NOT (i.source_state = 'closed' OR i.projected_state IN ('done', 'unlisted'))
+        OR EXISTS (SELECT 1 FROM pull_requests p JOIN enrollments e ON e.id = p.enrollment_id WHERE e.issue_id = i.id AND p.state = 'open')
+        OR EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.status = 'open')))`;
+
+  /** How many stored webhook deliveries retention would delete now: received before `before`. */
   countSourceEventsBefore(before: string): number {
-    return (this.#database.query("SELECT COUNT(*) AS count FROM source_events WHERE received_at < ?").get(before) as { count: number }).count;
+    return (this.#database.query(`SELECT COUNT(*) AS count FROM source_events WHERE ${ConveyorStore.#EXPIRED_SOURCE_EVENTS}`).get(before) as { count: number }).count;
   }
 
-  /** Deletes stored webhook deliveries received before `before`, one bounded batch per statement so the write lock is held briefly; returns how many. */
-  pruneSourceEvents(before: string, batchSize = SOURCE_EVENT_PRUNE_BATCH): number {
-    let deleted = 0;
-    for (;;) {
-      const { changes } = this.#database
-        .query("DELETE FROM source_events WHERE id IN (SELECT id FROM source_events WHERE received_at < ? LIMIT ?)")
-        .run(before, batchSize);
-      deleted += changes;
-      if (changes < batchSize) return deleted;
-    }
+  /**
+   * Deletes at most `limit` expired stored webhook deliveries (see countSourceEventsBefore) in one committed statement,
+   * judging eligibility against the durable state at that moment; returns how many it deleted.
+   */
+  pruneSourceEventsBatch(before: string, limit = SOURCE_EVENT_PRUNE_BATCH): number {
+    const bounded = Math.min(Math.max(1, Math.floor(limit)), SOURCE_EVENT_PRUNE_BATCH);
+    return this.#database
+      .query(`DELETE FROM source_events WHERE id IN (SELECT id FROM source_events WHERE ${ConveyorStore.#EXPIRED_SOURCE_EVENTS} ORDER BY id LIMIT ?)`)
+      .run(before, bounded).changes;
   }
 
   /** Whether a webhook delivery with this id was stored. */

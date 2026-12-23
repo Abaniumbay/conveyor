@@ -125,9 +125,9 @@ export function claudeJob(options: ClaudeLaunchOptions): AgentJob {
     network: { ...options.egress, controlPlaneHosts: options.egress.controlPlaneHosts ?? CLAUDE_CONTROL_PLANE_HOSTS },
     container: options.container,
     returns: options.sessions ? [options.sessions] : [],
-    async launch({ command, commandEnvironment, relay }) {
+    async launch({ command, commandEnvironment, privateEnvironment, relay }) {
       if (!relay) throw new Error("a Claude Code run requires the credential relay");
-      const prefix = await writeClaudeShellPrefix(path.join(directory, "shell-prefix"), commandEnvironment, options.unset);
+      const prefix = await writeClaudeShellPrefix(path.join(directory, "shell-prefix"), { ...commandEnvironment, ...privateEnvironment }, options.unset);
       return {
         argv: [command, ...options.buildArguments()],
         environment: {

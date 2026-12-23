@@ -11,6 +11,7 @@ import path from "node:path";
 import type { ConveyorConfig } from "../config/load";
 import type { ImageSettings } from "../config/image-settings";
 import { remoteJobId } from "./agent-placement";
+import { resolvePodServices } from "../config/run-services";
 import { remoteObstacles, resolvePlacement, resolveResources, resolveStepAccess, resolveStepImage } from "../config/run-access";
 import type { PlacementSetting } from "../config/placement";
 import type { ResourceSettings } from "../config/resources";
@@ -40,7 +41,7 @@ export interface SandboxedScriptOptions {
   /** The argv prefix the script path is appended to; `[]` executes the script itself. */
   interpreter: readonly string[] | undefined;
   readableFiles: readonly string[] | undefined;
-  step: { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; environment?: Readonly<Record<string, string | null>> | undefined; writableRoots?: readonly string[] | undefined; toolchainPaths?: readonly string[] | undefined; httpsHosts?: readonly string[] | undefined; resources?: ResourceSettings | undefined; placement?: PlacementSetting | undefined } | undefined;
+  step: { image?: (Omit<ImageSettings, "pull"> & { pull?: ImageSettings["pull"] }) | undefined; environment?: Readonly<Record<string, string | null>> | undefined; writableRoots?: readonly string[] | undefined; toolchainPaths?: readonly string[] | undefined; httpsHosts?: readonly string[] | undefined; resources?: ResourceSettings | undefined; placement?: PlacementSetting | undefined; services?: readonly string[] | undefined } | undefined;
   /** The item, and the branch of its worktree; a step placed on a worker needs both. */
   item?: { id: string; stepId: string; branch: string | null; baseBranch: string } | undefined;
   /** Runs the step on this host although it prefers a worker: none is free. */
@@ -192,7 +193,10 @@ function remotePlacement(options: SandboxedScriptOptions): RemotePlacement | und
   if (!item?.branch) obstacles.push("the item has no worktree, and the repository folder never leaves this host");
   if (where === "prefer-remote" && obstacles.length > 0) return undefined;
   if (obstacles.length > 0 || !item?.branch) throw new Error(`the step cannot run on a worker: ${obstacles.join("; ")}`);
-  return { job: remoteJobId(repositoryId, item.id, stageId, item.stepId), repositoryId, itemId: item.id, stageId, stepId: item.stepId, branch: item.branch, baseBranch: item.baseBranch };
+  return {
+    job: remoteJobId(repositoryId, item.id, stageId, item.stepId), repositoryId, itemId: item.id, stageId, stepId: item.stepId, branch: item.branch, baseBranch: item.baseBranch,
+    services: resolvePodServices(config, { repositoryId, stageId }, step), artifacts: config.settings.artifacts,
+  };
 }
 
 /**

@@ -1,6 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 
-import { assertServiceUser, CONTAINER_WORKSPACE, dockerIdentityProblem, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, dockerIdentityProblem, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { ENGINES, fakeEngines, type Engine } from "../support/fake-container-engine";
 import { packageCacheMount, packageCacheVolumeName } from "../../src/isolation/package-cache";
 
 const base = (engine: "docker" | "podman"): ContainerLaunchSpec => ({
@@ -132,5 +135,52 @@ describe("renderContainerArgv", () => {
   test("removal names the container", () => {
     expect(removeContainerArgv("docker", "c1")).toEqual(["rm", "--force", "c1"]);
     expect(removeContainerArgv("podman", "c1")).toEqual(["rm", "--force", "--time", "0", "c1"]);
+  });
+});
+
+describe("removeContainer", () => {
+  const cleanups: Array<() => Promise<unknown> | unknown> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+  const setup = async (engine: Engine, flags: string[] = [], registered = false) => {
+    const fake = await fakeEngines(cleanups, { bubblewrap: false });
+    for (const flag of flags) await fake.flag(flag);
+    if (registered) { await mkdir(path.join(fake.dir, "containers"), { recursive: true }); await writeFile(path.join(fake.dir, "containers", "conveyor-net-aaaa"), ""); }
+    const run = async () => { const started = performance.now(); try { await removeContainer(engine, path.join(fake.bin, engine), "conveyor-net-aaaa", { PATH: fake.bin }, 300); return { error: null, ms: performance.now() - started }; } catch (error) { return { error: (error as Error).message, ms: performance.now() - started }; } };
+    return { fake, run };
+  };
+
+  for (const engine of ENGINES) {
+    test(`AC-1.1: ${engine}: a removal that never answers counts as done once the engine says the container is gone`, async () => {
+      const { fake, run } = await setup(engine, ["rm-hangs"]);
+      const result = await run();
+      expect(result.error).toBeNull();
+      expect(result.ms).toBeLessThan(5_000);
+      const calls = (await fake.calls()).map((call) => call.split(" ")[1]);
+      expect(calls.at(-1)).toBe("inspect");
+      expect(calls).toContain("rm");
+      expect((await fake.calls()).at(-1)).toContain("conveyor-net-aaaa");
+    });
+  }
+
+  test("AC-1.2: an absence the engine does not confirm is never taken for a removal", async () => {
+    const exists = await setup("podman", ["rm-hangs"], true);
+    expect((await exists.run()).error).toMatch(/could not be removed: no answer within 300ms/);
+    const hangs = await setup("podman", ["rm-hangs", "inspect-hangs"], true);
+    const stuck = await hangs.run();
+    expect(stuck.error).toMatch(/could not be removed: no answer within 300ms/);
+    expect(stuck.ms).toBeLessThan(5_000);
+    const refused = await setup("podman", ["rm-hangs", "inspect-fails"]);
+    expect((await refused.run()).error).toMatch(/could not be removed: no answer within 300ms/);
+  });
+
+  test("AC-1.3: a removal that exits 0 or finds no container is done, one that fails on an existing container is not", async () => {
+    const registered = await setup("podman", [], true);
+    expect((await registered.run()).error).toBeNull();
+    expect(registered.fake.containers()).toEqual([]);
+    expect((await (await setup("docker")).run()).error).toBeNull();
+    const busy = await setup("podman", ["rm-fails"], true);
+    const result = await busy.run();
+    expect(result.error).toMatch(/could not be removed: device busy/);
+    expect(busy.fake.containers()).toEqual(["conveyor-net-aaaa"]);
   });
 });
