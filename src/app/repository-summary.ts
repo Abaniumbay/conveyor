@@ -94,7 +94,11 @@ export interface RepositorySummaries {
 export interface BuildRepositorySummariesInput {
   store: ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore & ReportStore;
   config: ConveyorConfig;
-  /** The board already loaded these rows; reuse them instead of issuing another list query. */
+  /**
+   * The board already loaded these rows; reuse them instead of issuing another list query. They are
+   * the board's live items and its Done window, so what history adds (done counts, deliveries,
+   * skipped reviews) is read from the store by targeted queries.
+   */
   issues?: readonly StoredIssue[];
   onboardingErrors?: ReadonlyMap<string, string>;
   reconciliationErrors?: ReadonlyMap<string, string>;
@@ -148,11 +152,21 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
   const questionIssueIds = new Set(store.listOpenQuestions().map((question) => question.issueId));
   const issuesByRepository = new Map<string, StoredIssue[]>();
   const allIssuesByRepository = new Map<string, StoredIssue[]>();
+  const bounded = input.issues !== undefined;
+  const doneCounts = bounded ? store.countDoneIssuesByRepository() : null;
   for (const issue of input.issues ?? store.listIssues()) {
     if (!config.repositories[issue.repositoryId]) continue;
     allIssuesByRepository.set(issue.repositoryId, [...(allIssuesByRepository.get(issue.repositoryId) ?? []), issue]);
     if (issue.projectedState === "unlisted") continue;
     issuesByRepository.set(issue.repositoryId, [...(issuesByRepository.get(issue.repositoryId) ?? []), issue]);
+  }
+  if (bounded) {
+    // Skipped review artifacts can belong to finished items outside the board's window.
+    const known = new Set([...allIssuesByRepository.values()].flat().map((issue) => issue.id));
+    for (const issue of store.listIssuesWithSkippedReviews()) {
+      if (known.has(issue.id) || !config.repositories[issue.repositoryId]) continue;
+      allIssuesByRepository.set(issue.repositoryId, [...(allIssuesByRepository.get(issue.repositoryId) ?? []), issue]);
+    }
   }
   const recordedDeliveries = store.reports().deliveries();
   const reportByRepository = new Map(
@@ -196,7 +210,7 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
         name: stage.name ?? displayName(stage.id),
         count: nonDone.filter((issue) => issue.projectedStage === stage.id).length,
       })),
-      done: doneIssueIds.size,
+      done: doneCounts ? doneCounts.get(id) ?? 0 : doneIssueIds.size,
       items: nonDone.map((issue) => ({
         number: issue.sourceNumber,
         title: issue.title,
@@ -204,7 +218,9 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
         state: stateFor(issue, activeIssueIds, questionIssueIds, store),
       })),
       deliveries: recordedDeliveries
-        .filter((delivery) => delivery.repository_id === id && doneIssueIds.has(delivery.issue_id))
+        .filter((delivery) => delivery.repository_id === id && (bounded
+          ? DONE_STATES.has(store.projectedStateOf(delivery.issue_id) ?? "")
+          : doneIssueIds.has(delivery.issue_id)))
         .slice(0, 10)
         .map((delivery) => ({ number: delivery.source_number, title: delivery.title, deliveredAt: delivery.delivered_at })),
       skippedReviewItems: issuesWithHistory.flatMap((issue) => {
