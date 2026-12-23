@@ -1057,6 +1057,7 @@ task-input release.latest count
 task-input release.latest includePrereleases
 task-input release.latest source
 task-input release.latest source.kind
+task-input release.latest source.name
 task-input release.latest source.repository
 task-input todo.set items
 task-input todo.set items[].id

@@ -7,7 +7,7 @@ import type { ReleaseLookupOptions, ReleaseVersion } from "../../db/release-look
 import type { TaskDeps } from "../deps";
 
 /** The ports a source may reach its upstream through. */
-export type ReleaseSourcePorts = Pick<TaskDeps, "codeHost">;
+export type ReleaseSourcePorts = Pick<TaskDeps, "codeHost" | "packageRegistries">;
 
 /** The upstream answered, and the answer is that there is nothing to return. The message goes to the agent. */
 export class ReleaseLookupError extends Error {
