@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
+
+import { DIRECTORY_SIZE_PROGRAMS, isUnder, observeDirectoryWalks } from "../../support/directory-walks";
 import { collectSystemStatus } from "../../../src/plugins/dashboard/system-status";
 
 describe("collectSystemStatus", () => {
@@ -60,5 +65,33 @@ describe("collectSystemStatus", () => {
       memory: { totalBytes: 16, freeBytes: 8, processBytes: 2, uptimeSeconds: 60 },
     };
     expect((await collectSystemStatus({ ...options, now: () => "2026-12-22T10:00:00.000Z" })).at).toBe("2026-12-22T10:00:00.000Z");
+  });
+});
+
+describe("collectSystemStatus without walking directories", () => {
+  test("AC-7.1: disk figures come from filesystem counters and no directory is walked", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-system-"));
+    const locations = { database: "database", artifacts: "artifacts", temporaryDirectory: "temporary", workspaceScratch: "scratch" } as const;
+    const resolved = Object.fromEntries(Object.entries(locations).map(([key, name]) => [key, path.join(root, name)])) as Record<keyof typeof locations, string>;
+    for (const directory of Object.values(resolved)) {
+      await mkdir(path.join(directory, "a/b/c"), { recursive: true });
+      await writeFile(path.join(directory, "a/b/c/file"), "content");
+    }
+    const walks = await observeDirectoryWalks();
+    try {
+      const status = await collectSystemStatus(resolved);
+      expect(await walks.duRuns()).toEqual([]);
+      expect(walks.spawned.filter((program) => DIRECTORY_SIZE_PROGRAMS.includes(path.basename(program)))).toEqual([]);
+      expect(walks.listed.filter((listed) => isUnder(listed, Object.values(resolved)))).toEqual([]);
+      for (const figure of [status.disk, ...Object.values(status.storage)]) {
+        expect(figure.available).toBe(true);
+        if (!figure.available) continue;
+        expect(figure.totalBytes).toBeGreaterThan(0);
+        expect((figure.usedBytes ?? 0) + (figure.availableBytes ?? 0)).toBe(figure.totalBytes ?? -1);
+      }
+    } finally {
+      await walks.restore();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

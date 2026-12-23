@@ -1,3 +1,6 @@
+import path from "node:path";
+
+import { DiskSnapshot } from "../../app/disk-snapshot";
 import { ConveyorService } from "../../app/service";
 import { webDependencies } from "../../app/web-sources";
 import { ReleaseCoordinator } from "../../control/releases";
@@ -110,7 +113,7 @@ export const serve: Command = {
     const plugins = new PluginRegistry(PLUGINS, pluginContext(config));
     const { client: itemSource, calls: githubCalls, waitEvents } = githubItems(plugins.context);
     let workers: WorkerCoordinator | undefined;
-    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, execution: placedBackend(localBackend, () => workers), ...(waitEvents ? { waitEvents } : {}) });
+    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, diskSnapshot: new DiskSnapshot({ directories: { state: path.dirname(config.settings.database), logs: config.settings.logs, artifacts: config.settings.artifacts, worktrees: config.settings.workspaces, backups: context.paths.backups } }), execution: placedBackend(localBackend, () => workers), ...(waitEvents ? { waitEvents } : {}) });
     // The presentations (web routes, control socket, operator MCP) take narrow sources, never the service.
     const web = service.webSources();
     const control = service.controlSources();

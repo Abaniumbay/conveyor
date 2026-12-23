@@ -60,6 +60,8 @@ export interface ControlSources {
   /** The running GitHub outage and the items waiting on it, or null. */
   githubOutage(): { since: string; waitingItems: string[] } | null;
   activeWork(): ActiveWork;
+  /** The last background-measured bytes of each state directory; a directory without a figure is absent. */
+  diskUsage(): Record<string, number>;
   /** The last hour of GitHub requests and the token's rate limit. */
   githubCallReport(): Promise<GitHubCallReport>;
   /** Where an item is now: its stage, state, why and since when; null for an unknown item. */

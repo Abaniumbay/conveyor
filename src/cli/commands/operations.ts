@@ -26,6 +26,8 @@ interface StatusPayload {
   database: string;
   artifacts?: string;
   temporary?: string;
+  /** Last measured bytes of each state directory; absent from an older service. */
+  disk?: Record<string, number>;
   dashboardUrl: string;
   startedAt: string;
   supervised: boolean;
@@ -39,18 +41,6 @@ interface StatusPayload {
   steering: number;
   stopped: Array<{ item: string; title: string; stage: string | null; state: string | null; reason: string | null }>;
   openQuestions: number;
-}
-
-/** Kilobytes used under each path, by `du`; a missing path is skipped. */
-export async function diskUsage(paths: Record<string, string>): Promise<Record<string, number>> {
-  const usage: Record<string, number> = {};
-  for (const [name, target] of Object.entries(paths)) {
-    const child = Bun.spawn(["du", "-sk", target], { stdout: "pipe", stderr: "ignore", timeout: 60_000 });
-    const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    const kilobytes = Number(stdout.split(/\s/)[0]);
-    if (code === 0 && Number.isFinite(kilobytes)) usage[name] = kilobytes * 1024;
-  }
-  return usage;
 }
 
 export function formatBytes(bytes: number): string {
@@ -100,7 +90,9 @@ export const status: Command = {
     const filesystemPaths = service?.artifacts && service.temporary
       ? { artifacts: service.artifacts, temporary: service.temporary }
       : paths;
-    const [disk, filesystems] = await Promise.all([diskUsage(paths), statusFilesystems(filesystemPaths)]);
+    const filesystems = await statusFilesystems(filesystemPaths);
+    // Sizes come only from the running service's background measurement; nothing is walked here.
+    const disk = service?.disk ?? {};
     if (context.json) {
       printJson(context, {
         installed: BUILD,
@@ -139,7 +131,7 @@ export const status: Command = {
       );
     }
     lines.push(`Auto-upgrade: ${await autoUpgradeSummary()}`);
-    lines.push(`Disk: ${Object.entries(disk).map(([name, bytes]) => `${name} ${formatBytes(bytes)}`).join(", ") || "nothing yet"}`);
+    lines.push(`Disk: ${Object.keys(paths).map((name) => (disk[name] === undefined ? `${name} unavailable` : `${name} ${formatBytes(disk[name])}`)).join(", ")}`);
     lines.push(...filesystems.map((filesystem) =>
       `Filesystem ${filesystem.name}: ${filesystem.status === "warn" ? "WARNING " : ""}${filesystemPressureDetail(filesystem)}`,
     ));
