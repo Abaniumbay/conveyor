@@ -233,27 +233,7 @@ export class DashboardViews {
     const filterWords = (pagination.q ?? "").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     // The board's live items, plus the newest finished items the Done lane can show: history is
     // read through SQLite's indexes, so a repository's years of finished items are never loaded.
-    const finishedQuery: FinishedIssueCountQuery = {
-      repositoryIds: [...filterRepositories],
-      words: filterWords,
-      workflows: Object.entries(this.#config.repositories).map(([repositoryId, repository]) => ({
-        repositoryId,
-        stages,
-        sourceStageLabels: (this.#config.pipelines[repository.pipeline]?.stages ?? []).map((stage) =>
-          this.#config.labels.stageTemplate.replace("{stage}", stage.id),
-        ),
-      })),
-      stageActors: Object.entries(this.#config.repositories).flatMap(([repositoryId, repository]) =>
-        (this.#config.pipelines[repository.pipeline]?.stages ?? []).map((stage) => ({
-          repositoryId,
-          stageId: stage.id,
-          text: actorsForStage(stage.id, repository.pipeline)
-            .flatMap((actor) => [actor.name, actor.title ?? ""])
-            .join(" ")
-            .toLocaleLowerCase(),
-        })),
-      ),
-    };
+    const finishedQuery = this.#finishedQuery(stages, filterRepositories, filterWords, actorsForStage);
     const issues = [...new Map([
       ...this.#store.listBoardIssues(finishedQuery.workflows),
       ...this.#store.listFinishedIssues(finishedQuery, pagination.doneLimit),
@@ -878,6 +858,36 @@ export class DashboardViews {
   recentActivityPage(pagination: DashboardPageSelection): RecentActivityViewModel {
     const repositoryColors = new Map(Object.keys(this.#config.repositories).map((repositoryId, index) => [repositoryId, (index % 8) + 1]));
     return this.#recentActivity(pagination, repositoryColors);
+  }
+
+  /** What the Done lane asks the store for: the filters, each repository's workflow and the actors of its stages. */
+  #finishedQuery(
+    stages: ReturnType<typeof boardStageOrder>,
+    filterRepositories: ReadonlySet<string>,
+    filterWords: readonly string[],
+    actorsForStage: (stageId: string, pipelineId?: string) => StageActorViewModel[],
+  ): FinishedIssueCountQuery {
+    return {
+      repositoryIds: [...filterRepositories],
+      words: filterWords,
+      workflows: Object.entries(this.#config.repositories).map(([repositoryId, repository]) => ({
+        repositoryId,
+        stages,
+        sourceStageLabels: (this.#config.pipelines[repository.pipeline]?.stages ?? []).map((stage) =>
+          this.#config.labels.stageTemplate.replace("{stage}", stage.id),
+        ),
+      })),
+      stageActors: Object.entries(this.#config.repositories).flatMap(([repositoryId, repository]) =>
+        (this.#config.pipelines[repository.pipeline]?.stages ?? []).map((stage) => ({
+          repositoryId,
+          stageId: stage.id,
+          text: actorsForStage(stage.id, repository.pipeline)
+            .flatMap((actor) => [actor.name, actor.title ?? ""])
+            .join(" ")
+            .toLocaleLowerCase(),
+        })),
+      ),
+    };
   }
 
   #recentActivity(

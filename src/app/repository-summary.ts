@@ -150,24 +150,13 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
   const activeRuns = store.listActiveIssueRuns();
   const activeIssueIds = new Set(activeRuns.map((run) => run.issueId));
   const questionIssueIds = new Set(store.listOpenQuestions().map((question) => question.issueId));
-  const issuesByRepository = new Map<string, StoredIssue[]>();
-  const allIssuesByRepository = new Map<string, StoredIssue[]>();
   const bounded = input.issues !== undefined;
   const doneCounts = bounded ? store.countDoneIssuesByRepository() : null;
-  for (const issue of input.issues ?? store.listIssues()) {
-    if (!config.repositories[issue.repositoryId]) continue;
-    allIssuesByRepository.set(issue.repositoryId, [...(allIssuesByRepository.get(issue.repositoryId) ?? []), issue]);
-    if (issue.projectedState === "unlisted") continue;
-    issuesByRepository.set(issue.repositoryId, [...(issuesByRepository.get(issue.repositoryId) ?? []), issue]);
-  }
-  if (bounded) {
-    // Skipped review artifacts can belong to finished items outside the board's window.
-    const known = new Set([...allIssuesByRepository.values()].flat().map((issue) => issue.id));
-    for (const issue of store.listIssuesWithSkippedReviews()) {
-      if (known.has(issue.id) || !config.repositories[issue.repositoryId]) continue;
-      allIssuesByRepository.set(issue.repositoryId, [...(allIssuesByRepository.get(issue.repositoryId) ?? []), issue]);
-    }
-  }
+  const { issuesByRepository, allIssuesByRepository } = groupByRepository(config, input.issues ?? store.listIssues(), bounded ? store : null);
+  // Over the board's window the counts and the done state of a delivery come from the store, not from the rows held.
+  const doneCountOf = (id: string, doneIssueIds: ReadonlySet<string>) => doneCounts?.get(id) ?? doneIssueIds.size;
+  const isDoneIn = (doneIssueIds: ReadonlySet<string>) => (issueId: string) =>
+    bounded ? DONE_STATES.has(store.projectedStateOf(issueId) ?? "") : doneIssueIds.has(issueId);
   const recordedDeliveries = store.reports().deliveries();
   const reportByRepository = new Map(
     buildReport({ store, config, period: "30d", repository: null, now }).byRepository.map((report) => [report.id, report]),
@@ -210,14 +199,14 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
         name: stage.name ?? displayName(stage.id),
         count: nonDone.filter((issue) => issue.projectedStage === stage.id).length,
       })),
-      done: doneCounts ? doneCounts.get(id) ?? 0 : doneIssueIds.size,
+      done: doneCountOf(id, doneIssueIds),
       items: nonDone.map((issue) => ({
         number: issue.sourceNumber,
         title: issue.title,
         stage: issue.projectedStage,
         state: stateFor(issue, activeIssueIds, questionIssueIds, store),
       })),
-      deliveries: recentDeliveries(recordedDeliveries, id, (issueId) => bounded ? DONE_STATES.has(store.projectedStateOf(issueId) ?? "") : doneIssueIds.has(issueId)),
+      deliveries: recentDeliveries(recordedDeliveries, id, isDoneIn(doneIssueIds)),
       skippedReviewItems: issuesWithHistory.flatMap((issue) => {
         const count = reviewFindings.skippedNative(issue.id).length;
         return count === 0 ? [] : [{ number: issue.sourceNumber, title: issue.title, count }];
@@ -283,4 +272,20 @@ function recentDeliveries<T extends { repository_id: string; issue_id: string; s
     recent.push({ number: delivery.source_number, title: delivery.title, deliveredAt: delivery.delivered_at });
   }
   return recent;
+}
+
+/**
+ * Groups the rows by repository, once with the unlisted ones left out and once with all of them. When the rows are the
+ * board's window, skipped review artifacts of finished items outside it are added from the store.
+ */
+function groupByRepository(config: ConveyorConfig, issues: readonly StoredIssue[], history: Pick<BuildRepositorySummariesInput["store"], "listIssuesWithSkippedReviews"> | null) {
+  const issuesByRepository = new Map<string, StoredIssue[]>();
+  const allIssuesByRepository = new Map<string, StoredIssue[]>();
+  const add = (map: Map<string, StoredIssue[]>, issue: StoredIssue) => map.set(issue.repositoryId, [...(map.get(issue.repositoryId) ?? []), issue]);
+  for (const issue of [...issues, ...history?.listIssuesWithSkippedReviews().filter((issue) => !issues.some((known) => known.id === issue.id)) ?? []]) {
+    if (!config.repositories[issue.repositoryId]) continue;
+    add(allIssuesByRepository, issue);
+    if (issue.projectedState !== "unlisted" && issues.includes(issue)) add(issuesByRepository, issue);
+  }
+  return { issuesByRepository, allIssuesByRepository };
 }
