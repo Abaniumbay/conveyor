@@ -949,12 +949,14 @@ describe("board scope (#968)", () => {
     { n: 31, closed: true, labels: stage, stage: "implementation", state: "unlisted" },
     { n: 40, labels: stage, stage: "implementation", state: "completed" },
     { n: 41, labels: stage, stage: "implementation", state: "active" },
+    { n: 42, labels: stage, stage: "implementation", state: null },
+    { n: 43, labels: stage, stage: "implementation", state: "active" },
   ];
-  const current = ["app:1", "app:2", "app:10", "app:11", "app:12", "app:13", "app:14", "app:41"];
+  const current = ["app:1", "app:2", "app:10", "app:11", "app:12", "app:13", "app:14", "app:41", "app:42", "app:43"];
   const history = ["app:20", "app:21", "app:22", "app:23", "app:24", "app:26", "app:40"];
 
   test("the default board lists stopped, paused, backlog and source-closed in-workflow items and omits history and unlisted", async () => {
-    const { ids, cli } = await world(seeds, { children: [[41, 40]] });
+    const { ids, cli } = await world(seeds, { children: [[41, 40], [43, 42]] });
     const listed = await ids();
     expect([...listed].sort()).toEqual([...current].sort());
     expect(listed).not.toContain("app:30");
@@ -984,7 +986,7 @@ describe("board scope (#968)", () => {
   });
 
   test("--all adds the retained history, keeps unlisted out, and the opt-in is strict", async () => {
-    const { ids, get, cli } = await world(seeds, { children: [[41, 40]] });
+    const { ids, get, cli } = await world(seeds, { children: [[41, 40], [43, 42]] });
     const all = await ids("?all=1");
     expect([...all].sort()).toEqual([...current, ...history].sort());
     expect(all).not.toContain("app:30");
@@ -998,12 +1000,37 @@ describe("board scope (#968)", () => {
     expect(text.out).toMatch(/app:26\s+-\s+closed/);
     const json = JSON.parse((await cli("board", "--all", "--json")).out) as Row[];
     expect(json.map((row) => row.item)).toEqual(all);
+    expect(Array.isArray(json)).toBe(true);
+    for (const row of json) {
+      expect(Object.keys(row).sort()).toEqual(["item", "stage", "state", "title", "url", "warning"]);
+      expect(typeof row.state).toBe("string");
+    }
+    expect(json.find((row) => row.item === "app:26")!.state).toBe("closed");
+    expect(json.find((row) => row.item === "app:21")!.state).toBe("offboarded");
+    expect(text.out).toMatch(/app:12 +implementation +active +Item 12/);
+  });
+
+  test("prints No items. when nothing is current, and --all still lists the finished rows", async () => {
+    const w = await world([]);
+    for (const n of [1, 2]) {
+      const issue = w.store.getIssue(`issue-${n}`)!;
+      w.store.upsertIssue({ id: issue.id, repositoryId: "app", sourceNumber: n, sourceUrl: issue.sourceUrl, title: issue.title, body: "", sourceState: "closed", sourceStateReason: "completed", labels: ["conveyor"], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      w.store.setIssueProjection(issue.id, { stage: "implementation", state: "done", warning: null });
+    }
+    expect((await w.cli("board")).out).toContain("No items.");
+    expect((await w.cli("board", "--all")).out).toMatch(/app:1 +implementation +done +Item 1/);
+  });
+
+  test("an open parent with no projected state and a child stays on the default board", async () => {
+    const { ids } = await world(seeds, { children: [[41, 40], [43, 42]] });
+    expect(await ids()).toContain("app:42");
   });
 
   test("the default board and --all differ by exactly the dashboard's finished items", async () => {
-    const w = await world(seeds, { children: [[41, 40]] });
+    const w = await world(seeds, { children: [[41, 40], [43, 42]] });
     const finished = (await w.ids("?all=1")).filter((item) => !current.includes(item));
     const done = dashboardViews(w.service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 50, runId: null, issueId: null }).done.totalIssues;
+    expect([...finished].sort()).toEqual([...history].sort());
     expect(finished).toHaveLength(done);
   });
 

@@ -130,7 +130,7 @@ export interface CostSummary {
 /** What the Done lane counts: closed outside workflow, or a finished roll-up parent. `$workflow` is the workflow clause. */
 const FINISHED_ISSUE_SQL = `(
         (issues.source_state = 'closed' AND NOT ($workflow)) OR
-        (issues.projected_state IN ('done', 'completed') AND EXISTS (
+        (COALESCE(issues.projected_state, '') IN ('done', 'completed') AND EXISTS (
           SELECT 1 FROM issue_relationships WHERE parent_id = issues.id
         ))
       )`;

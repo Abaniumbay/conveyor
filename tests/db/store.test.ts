@@ -1694,8 +1694,11 @@ describe("listCurrentIssues", () => {
     add("a", 7, { state: "unlisted" });
     add("b", 1, { closed: true, labels: label, stage: "build", state: "active" });
     add("b", 2, {});
+    add("a", 8, {});
+    add("a", 9, { state: "active" });
+    store.replaceRelationships("a9", { parentId: "a8", siblingOrder: null }, []);
     const workflows = [{ repositoryId: "a", stages: ["build"], sourceStageLabels: label }, { repositoryId: "b", stages: [], sourceStageLabels: label }];
-    expect(store.listCurrentIssues(workflows).map((issue) => issue.id)).toEqual(["a3", "a2", "a1", "b2"]);
+    expect(store.listCurrentIssues(workflows).map((issue) => issue.id)).toEqual(["a3", "a2", "a1", "a8", "a9", "b2"]);
     const all = store.listIssues().filter((issue) => issue.projectedState !== "unlisted").length;
     expect(all - store.listCurrentIssues(workflows).length).toBe(store.countFinishedIssues({ repositoryIds: [], words: [], workflows, stageActors: [] }));
   });
