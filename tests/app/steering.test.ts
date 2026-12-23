@@ -989,6 +989,31 @@ describe("Steering", () => {
     expect(calls.moves).toEqual(["issue-1:up", "issue-1:before:issue-2"]);
   });
 
+  test("AC-6.5: with no worker and no settings.image, the Operator and the stop summary still start here and complete", async () => {
+    const steered: { execution?: unknown }[] = [];
+    const harness: Harness = {
+      id: "codex", capabilities: { sessionResume: true }, profile: codexProfile,
+      run: async (input) => { steered.push(input); return { sessionId: "s", usage: SUMMARY.usage, durationMs: 1, exitCode: 0, stderr: "", stageResult: { outcome: "success", summary: "ok" } } as never; },
+      steer: async (input) => { steered.push(input); return SUMMARY; },
+    };
+    const { world, steering } = await setup({ harness });
+    expect(world.config.settings.image).toBeUndefined();
+    expect(world.config.workers).toBeUndefined();
+    const operator = await steering.start("Tidy the board");
+    await steering.waitFor(operator);
+    expect(world.store.getRun(operator)).toMatchObject({ status: "succeeded", result: { summary: "Done" } });
+    world.items.add(1, ["conveyor", "conveyor:implementation", "conveyor:blocked"]);
+    world.seed(1, { stage: "implementation", state: "blocked" });
+    steering.startStopSummary("issue-1", "stop-1");
+    await steering.waitForStopSummaries();
+    expect(steered).toHaveLength(2);
+    // Started by the harness on this machine: no worker backend is handed to it.
+    for (const input of steered) expect(input.execution).toBeUndefined();
+    const events = world.store.listRunsByKind("steering").flatMap((run) => world.store.listRunEvents(run.id)).map((event) => event.type);
+    expect(events).not.toContain("operator.stopSummaryFailed");
+    expect(events).toContain("report");
+  });
+
   test("each stop gets one summary run, and a run without a harness records why it failed", async () => {
     const { world, steering } = await setup();
     world.items.add(1, ["conveyor", "conveyor:implementation", "conveyor:blocked"]);

@@ -415,34 +415,29 @@ The script protocol (JSON request on stdin, JSON result on stdout, and `observe`
 scripts) is the same for every interpreter; see [tasks.md](tasks.md#script-protocol).
 `conveyor doctor` checks that every interpreter the configuration uses is installed.
 
-A native `script.run` step runs confined in Bubblewrap by default, for both `apply` and `observe`.
-The script sees an empty filesystem holding only what it is granted, in its own process namespace:
+A native `script.run` step runs on a [worker](workers.md#run-a-step-on-a-worker), in a rootless Podman container
+started from its effective `settings.image`, for both `apply` and `observe` (see [Container launch](#container-launch)).
+It never starts in Bubblewrap or in a container on the coordinator. The script sees only what it is granted:
 
-- the working folder (the item's workspace, or the repository folder when there is none), writable;
+- the working folder (the worker's copy of the item's workspace), writable;
 - the script file and the files in `with.readableFiles`, each read-only and exact: only that file,
   never its folder. A relative entry resolves like `with.script`, against the directory of the
   configuration document that holds the step; a missing entry or a directory fails setup;
-- the interpreter, read-only, found on the script's `PATH`;
-- the union of the `settings.writableRoots` (writable) and `settings.toolchainPaths` (read-only)
-  of the root, the repository, the effective native stage and the step (`with.settings`), in that
-  order, each entry once. A grant that would expose Conveyor's own state is refused;
 - a private `HOME` and `TMPDIR`, removed when the run ends.
 
-The script's environment is unchanged: the `settings.environment` of the same four levels plus the
-`CONVEYOR_*` run context, with `HOME` and `TMPDIR` replaced by the private directories. The request on
+The script's environment is the `settings.environment` of the root, the repository, the effective native stage and the step
+(`with.settings`) plus the `CONVEYOR_*` run context, with `HOME` and `TMPDIR` replaced by the private directories. The request on
 stdin, the JSON result on stdout, exit 75 and `transient: true`, and the idempotency key do not change.
 
-Network: a repository without `agentEgress` leaves the script on the host network. A repository with
-`agentEgress` gives the script its own network namespace. It reaches only the union of the
-`settings.httpsHosts` of the four levels (and the repository's `agentEgress.httpsHosts`) through a
-proxy; `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY` are set for it and replace the service's own. A script never receives a credential relay or
-an MCP route.
+Network: a repository without `agentEgress` gives the script no network. A repository with
+`agentEgress` lets it reach only the union of the `settings.httpsHosts` of the four levels (and the repository's
+`agentEgress.httpsHosts`) through a proxy; `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY` are set for it. A script never receives a
+credential relay or an MCP route.
 
-If the sandbox cannot be set up (Bubblewrap missing, an interpreter that is not installed, a declared
-file that does not exist, a grant that exposes Conveyor's state), the step fails as an infrastructure
-error, which the stage retries with `settings.retries` like an agent run. The script never runs on the
-host as a fallback, and no result is recorded. Interrupting or pausing the item ends the script's
-whole process tree.
+If the step cannot be set up (an interpreter that is not installed, a declared file that does not exist), it fails as an
+infrastructure error, which the stage retries with `settings.retries` like an agent run. While no worker fits, the step waits.
+The script never runs on the coordinator as a fallback, and no result is recorded. Interrupting or pausing the item ends the
+script's whole process tree.
 
 ```yaml
 - id: deployScript
@@ -460,14 +455,13 @@ whole process tree.
 To run a step directly on the host, as before, state it with `with: { sandbox: false }`. It is the
 only opt-out. `sandbox` accepts only a boolean. `conveyor config check` lists each effective native
 script step that runs on the host by repository, stage and step as explicit host execution
-(`sandbox: false`); `--json` adds the same list as `scriptSteps`. Sandboxed steps are not listed.
+(`sandbox: false`); `--json` adds the same list as `scriptSteps`. Sandboxed steps run on a worker and are not listed.
 Legacy script stages and check scripts are not affected: they keep running on the host.
 `conveyor config check` also checks, without launching it, that each effective sandboxed step can be
 set up, and reports each step that cannot by repository, stage and step with the reason, for example
 a script under a protected service location or an interpreter that is not installed. No item or
 workspace exists at check time, so the repository folder stands in for the working folder and the
-working-folder checks are skipped. Script steps and agents placed on a [worker](workers.md) are reported when no worker
-could ever run them. `--json` lists the failing steps as `sandboxSetupErrors`
+working-folder checks are skipped. A sandboxed script step or an agent step with no effective `settings.image`, or one that no worker could ever run, is reported. `--json` lists the failing steps as `sandboxSetupErrors`
 (`repository`, `stage`, `step`, `reason`) and sets `valid` to `false`. Any such error makes the exit
 code 3 in text and JSON mode. Configured secrets are redacted from the reason, and a text line escapes
 line breaks in it; the host-step lines are still printed. Steps with `sandbox: false` and the packaged placeholder scripts are
@@ -475,7 +469,7 @@ not checked.
 `conveyor config check` also lists each effective sandboxed native script step that has an effective
 image (resolved from the step, the native stage, the repository and the root, most specific first)
 with its repository, stage, step and image reference, one line per step; `--json` adds the list as
-`images` (`repository`, `stage`, `step`, `image`). Steps without an image and `sandbox: false` steps
+`images` (`repository`, `stage`, `step`, `image`). `sandbox: false` steps
 are not listed. A reference without a digest can change under the same tag, so `config check` warns
 for each such step, naming repository, stage, step and reference, and `--json` lists the warnings as
 `imageWarnings`. The warning does not change validity or the exit code. Pin images with a digest
@@ -516,7 +510,7 @@ stage's and the step's own `settings.environment`, plus the service's `HOME` and
 A sandboxed native `script.run` step runs on a worker, in a rootless Podman container started from its effective image, for
 both `apply` and `observe`. A step without an effective image is a configuration error, and `sandbox: false` still runs on the host.
 
-- The image is prepared first (see `settings.containerRuntime` below). The container then starts with `--platform` set to
+- The worker prepares the image first. The container then starts with `--platform` set to
   the host platform and `--pull never`, so preparation is the only pull; the image's entrypoint is cleared so the
   interpreter runs as given; `--security-opt no-new-privileges` is set; and `--rm` removes it when it exits.
 - The working folder (the item workspace, or the repository folder without one) is bind-mounted read-write at
@@ -535,26 +529,26 @@ both `apply` and `observe`. A step without an effective image is a configuration
   the engine's own proxy variables are not inherited. The host's `PATH` names host directories, so the image's own `PATH`
   applies unless `PATH` is set explicitly in `settings.environment`.
 - The container never joins the host network, publishes a port or gets extra privileges. Without `agentEgress` it has no network
-  (`--network none`). With `agentEgress` it has the same policy as a Bubblewrap script: its only routes are the run's egress proxy,
+  (`--network none`). With `agentEgress` it has this policy: its only routes are the run's egress proxy,
   which lets port 443 reach exactly the resolved `httpsHosts`, with the
-  same `HTTPS_PROXY` and `NO_PROXY` variables a Bubblewrap launch gives. It never gets a credential relay, a
+  `HTTPS_PROXY` and `NO_PROXY` variables set. It never gets a credential relay, a
   control-plane proxy or an MCP route. A second, short-lived holder container of the same image has no network of its own and runs
   Conveyor's executable, mounted read-only, to turn the run's host sockets into loopback ports; the script's container joins the
   holder's network (`--network container:<holder>`) and mounts nothing of Conveyor. The image therefore needs no Conveyor tooling, but
   the executable must run in it (a glibc image for the packaged Bun). A run network that cannot be set up (a service socket that
   is not a socket, a path that is too long, a holder that does not start) is an infrastructure error: the script does not start, and
-  nothing falls back to the host network, `--network none` or Bubblewrap. Caches are not part of this launch, except the optional package cache below.
+  nothing falls back to the host network or `--network none`. Caches are not part of this launch, except the optional package cache below.
 - A repository that sets `settings.packageCache` also gets its own named volume mounted read-write at the configured `target` (see [Package cache](#package-cache)); without it nothing named is mounted.
 - Host paths are granted only through the access lists, as bind mounts at the same path inside the container: each
   `writableRoots` entry read-write, each `toolchainPaths` entry read-only, and each `readableFiles` entry read-only as that
-  exact file (its folder is not mounted). So a migration from the Bubblewrap sandbox can be gradual. Nothing else of the host
+  exact file (its folder is not mounted). Nothing else of the host
   is mounted: only the working folder, the script, the private `HOME` and `TMPDIR` and these grants. A grant that exposes
-  a protected service location or the configuration folder, or that the Bubblewrap launch would refuse, fails setup with the
+  a protected service location or the configuration folder fails setup with the
   same message as an infrastructure error, before anything starts and with no fallback. `HOME` and `TMPDIR` are fresh for every
   run and are not shared between runs.
 - A missing engine, an image that cannot be prepared and a container that cannot start (the engine exits 125, 126 or 127 without the
   script having written anything) are setup failures: an infrastructure error, retried under `settings.retries`. A script that exits
-  with one of those statuses after producing output failed on its own. The script never runs on the host or in Bubblewrap,
+  with one of those statuses after producing output failed on its own. The script never runs on the coordinator,
   and no result is recorded. A run interrupted while its image is prepared starts no container.
 - When the step ends, or is interrupted, the container is force-removed and the removal is confirmed within the
   interrupt grace; a container that cannot be removed is an infrastructure error.
@@ -595,7 +589,7 @@ repository or stage does not apply. Without one the run is a configuration error
   one, the allowlists are empty); the MCP route follows the same rule as for Bubblewrap (`allowLoopbackMcp` when `agentEgress` is
   declared). A login that cannot be routed through the relay (a Codex login of an unsupported shape, or a pi login other than an `openai` or
   `anthropic` API key, stored in `auth.json` or taken from the key variable, or an `openai-codex` subscription login, which are relayed) fails the setup as an
-  infrastructure error naming its provider instead of being copied into the container: run such an agent without an image. A configured MCP server's environment reaches the container only through the private
+  infrastructure error naming its provider instead of being copied into the container. A configured MCP server's environment reaches the container only through the private
   home, never the engine's arguments.
 - **Environment.** The run's environment is passed through a private file. The host's `PATH` names host directories, so the
   image's own `PATH` applies unless `PATH` is set explicitly in `settings.environment`, here and on a worker. The image should
@@ -606,9 +600,9 @@ repository or stage does not apply. Without one the run is a configuration error
 - **Workers and limits.** Every agent run goes to a [worker](workers.md#run-an-agent-on-a-worker) and needs an effective
   `settings.image`: the worker has its own harness installation and gets neither a login nor any path of this host.
   `settings.resources` limits its container.
-- **Failures.** An image that cannot be prepared, a missing `settings.containerRuntime`, a root service, a run network that cannot
+- **Failures.** An image that cannot be prepared, a root service, a run network that cannot
   be set up, a harness that cannot be made available and a container that cannot start (exit 125, 126 or 127 with no output) are
-  infrastructure errors retried under `settings.retries`. The run never falls back to Bubblewrap, the host or another agent. The
+  infrastructure errors retried under `settings.retries`. The run never falls back to the coordinator or another agent. The
   pre-run probe of MCP servers is not run through Bubblewrap for such a run. When the run ends or is interrupted the container is
   force-removed by name; a removal that fails is reported.
 
@@ -785,7 +779,7 @@ stages:
 
 ### Container image
 
-`settings.image` names the OCI image a sandboxed native `script.run` step or an agent run runs in (see [Agent runs](#agent-runs) for the latter): `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image, needs none, and runs directly on the host. Every other `script.run` step and every `agent.run` step goes to a [worker](workers.md#run-a-step-on-a-worker) and needs an effective `settings.image`: without one `conveyor config check` fails with an error that names the step and the levels where the image can be set. The packaged defaults set none; `conveyor init` writes a root `settings.image` with a placeholder reference that you replace. A run waits while no worker fits and never starts on this machine, in a container or in Bubblewrap. The check also reports each step that cannot run on a worker, with the reason: `settings.toolchainPaths` or, for a script step, `settings.writableRoots` naming paths of this host, or an agent's MCP server with `toolchainPaths`. `settings.placement` was removed: a configuration that sets it fails to load, saying that every run now goes to a worker, and `conveyor config migrate` removes it.
+`settings.image` names the OCI image a sandboxed native `script.run` step or an agent run runs in (see [Agent runs](#agent-runs) for the latter): `{ reference: string, pull?: "missing" | "always", platform?: "linux/amd64" | "linux/arm64" }`. `pull` defaults to `missing`; `platform` has no default and names a platform the step requires. It is set at the root `settings`, in `repositories.<id>.settings`, in a native stage's `settings` and in the `settings` of a `script.run` step. The most specific level that sets it wins, as a whole object: the order is root, repository, stage, step, and fields are never merged across levels (unlike the access lists, which are unions). A step with `sandbox: false` has no effective image, needs none, and runs directly on the host. Every other `script.run` step and every `agent.run` step goes to a [worker](workers.md#run-a-step-on-a-worker) and needs an effective `settings.image`: without one `conveyor config check` fails with an error that names the step and the levels where the image can be set. The packaged defaults set none; `conveyor init` writes a root `settings.image` with a placeholder reference that you replace. A run waits while no worker fits and never starts on this machine, in a container or in Bubblewrap. The check also reports each step that cannot run on a worker, with the reason: `settings.toolchainPaths` or, for a script step, `settings.writableRoots` naming paths of this host, or an agent's MCP server with `toolchainPaths`. The `placement` setting was removed: a configuration that sets it fails to load, saying that every run now goes to a worker, and `conveyor config migrate` removes it.
 
 `settings.resources` is `{ memory?: string, cpus?: number }`, for example `{ memory: 2GiB, cpus: 1.5 }`: what a containerized `script.run` step or agent run needs and may use at most. It is set at the root, a repository, a native stage and a step, and the most specific level wins as a whole. The container gets these limits (`--memory` without extra swap, `--cpus`) on the worker. Without it there is no limit. `sandbox: false` steps ignore it.
 
@@ -1414,7 +1408,7 @@ harnesses:
 
 - **Provider and model.** `provider` is passed as `--provider` with the agent's `model` (pi needs both), or becomes pi's default provider for an agent without one.
 - **Its own configuration.** `configDir` is the service's pi agent directory (default `~/.pi/agent`). Each run gets a private copy of its `auth.json` and `models.json` with Conveyor's own settings and MCP servers (except for a relayed login, below); the operator's other pi settings, extensions, skills and MCP servers are not used. A repository's own `.pi/` configuration is never loaded; its `AGENTS.md` is.
-- **Relayed API keys.** In a Bubblewrap run or in a container (a pi agent with an effective image), an API key for the built-in `openai` or `anthropic` provider stays on the service and goes through the credential relay, with or without `agentEgress` (without it the run still gets a sandbox network holding only the relay, with empty `httpsHosts`). The key is the stored `api_key` login of the provider in the service's `auth.json` (pi uses it before the environment), else the provider's key variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) from the harness entry's `settings.environment` or the runner's `credentialVariables`. The run's private `auth.json` then holds only a per-run placeholder for that provider and its `models.json` only the provider's `baseUrl`, pointing at the relay, with the model definitions the service's `models.json` configures for that provider and nothing else (no other provider, no key, no header); the service's other logins and `models.json` secrets never enter the run. The key variables of the provider are not passed to the run (the variable the key came from holds the placeholder), and a routed run never writes its private `auth.json` back, so the stored login stays as it is. Relay use does not widen `agentEgress`. The built-in `openai-codex` subscription login is relayed the same way: a well-formed `oauth` entry (`access`, `refresh`, `expires` in milliseconds) of the service's `auth.json` stays on the service, and the model request goes through the relay to the ChatGPT backend with the stored access token. The run's private `auth.json` holds a placeholder OAuth record for `openai-codex` (the placeholder as its access token, shaped like the token pi decodes for its account header, so it carries the entry's non-secret account id and nothing secret; a constant that is no token as its refresh token; a far-future expiry; and the `accountId`), so pi never refreshes it, and pi's `settings.json` selects its HTTP transport so every request goes through the relay. Model definitions the service configured for the provider lose their own `baseUrl`, so none can address the backend directly, and the service's `OPENAI_API_KEY` is not passed to the run. The subscription is relayed when the runner's `provider` is `openai-codex` or, without a `provider`, the agent's model is named `openai-codex/<model>`; a run that does not use it never receives it in its private copy of `auth.json` (and a login it leaves out is never written back over the service's), and a run is refused when any of its mounts (judged on the effective filesystem plan) would show the file the login is stored in. The relayed account is the one the run started with: a login of another account written during the run fails its requests. The service refreshes an access token whose stored `expires` has passed against `auth.openai.com`, one refresh at a time per `auth.json` however many runs meet the same expired login, and commits only that entry (atomically, mode `0600`, every other field and provider untouched) while holding pi's own `auth.json.lock`, keeping a login the host changed meanwhile. A reply that is not a usable token and lifetime is refused like a failed refresh. Under `agentEgress` the default control-plane hosts of a relayed subscription do not include `auth.openai.com`; a runner's own `controlPlaneHosts` are kept as written. A failed refresh fails the model request with a 502 without contacting the backend. The relay forwards only pi's model request to the subscription backend (`POST` to `/codex/responses`): any other method or path is refused with a 403 before any token is read or refreshed, so a process holding the placeholder cannot use the login for the rest of the ChatGPT account API. The `chatgpt-account-id` header the backend sees is set on the coordinator from the same login the token came from (the token's account claim, else the stored `accountId`), replacing whatever the run sent. A login the relay cannot serve (any other provider, another provider's OAuth subscription login, a key written as a `!command`) keeps the private copy described above. In a container run a login the relay cannot serve (that, or a `credentialVariables` entry other than the provider's key variables) fails the setup naming the provider instead: run such an agent without an image.
+- **Relayed API keys.** In a Bubblewrap run or in a container (a pi agent with an effective image), an API key for the built-in `openai` or `anthropic` provider stays on the service and goes through the credential relay, with or without `agentEgress` (without it the run still gets a sandbox network holding only the relay, with empty `httpsHosts`). The key is the stored `api_key` login of the provider in the service's `auth.json` (pi uses it before the environment), else the provider's key variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) from the harness entry's `settings.environment` or the runner's `credentialVariables`. The run's private `auth.json` then holds only a per-run placeholder for that provider and its `models.json` only the provider's `baseUrl`, pointing at the relay, with the model definitions the service's `models.json` configures for that provider and nothing else (no other provider, no key, no header); the service's other logins and `models.json` secrets never enter the run. The key variables of the provider are not passed to the run (the variable the key came from holds the placeholder), and a routed run never writes its private `auth.json` back, so the stored login stays as it is. Relay use does not widen `agentEgress`. The built-in `openai-codex` subscription login is relayed the same way: a well-formed `oauth` entry (`access`, `refresh`, `expires` in milliseconds) of the service's `auth.json` stays on the service, and the model request goes through the relay to the ChatGPT backend with the stored access token. The run's private `auth.json` holds a placeholder OAuth record for `openai-codex` (the placeholder as its access token, shaped like the token pi decodes for its account header, so it carries the entry's non-secret account id and nothing secret; a constant that is no token as its refresh token; a far-future expiry; and the `accountId`), so pi never refreshes it, and pi's `settings.json` selects its HTTP transport so every request goes through the relay. Model definitions the service configured for the provider lose their own `baseUrl`, so none can address the backend directly, and the service's `OPENAI_API_KEY` is not passed to the run. The subscription is relayed when the runner's `provider` is `openai-codex` or, without a `provider`, the agent's model is named `openai-codex/<model>`; a run that does not use it never receives it in its private copy of `auth.json` (and a login it leaves out is never written back over the service's), and a run is refused when any of its mounts (judged on the effective filesystem plan) would show the file the login is stored in. The relayed account is the one the run started with: a login of another account written during the run fails its requests. The service refreshes an access token whose stored `expires` has passed against `auth.openai.com`, one refresh at a time per `auth.json` however many runs meet the same expired login, and commits only that entry (atomically, mode `0600`, every other field and provider untouched) while holding pi's own `auth.json.lock`, keeping a login the host changed meanwhile. A reply that is not a usable token and lifetime is refused like a failed refresh. Under `agentEgress` the default control-plane hosts of a relayed subscription do not include `auth.openai.com`; a runner's own `controlPlaneHosts` are kept as written. A failed refresh fails the model request with a 502 without contacting the backend. The relay forwards only pi's model request to the subscription backend (`POST` to `/codex/responses`): any other method or path is refused with a 403 before any token is read or refreshed, so a process holding the placeholder cannot use the login for the rest of the ChatGPT account API. The `chatgpt-account-id` header the backend sees is set on the coordinator from the same login the token came from (the token's account claim, else the stored `accountId`), replacing whatever the run sent. A login the relay cannot serve (any other provider, another provider's OAuth subscription login, a key written as a `!command`) keeps the private copy described above. In a container run a login the relay cannot serve (that, or a `credentialVariables` entry other than the provider's key variables) fails the setup naming the provider.
 - **Tools.** pi's tools follow the agent's access: `read`, `grep`, `find`, `ls` and `bash`, plus `edit` and `write` for `workspace-write`. `shell: false` withholds `bash`, and a `workspace-write` pi agent needs `network: true`, as for Claude Code.
 - **Stages.** pi agents run `agent.run` stages only (no legacy stages, legacy checks or the Operator) and take no harness keys in `settings`.
 - **The official installer.** `command: pi` may name the installer's launcher (`~/.pi/agent/bin/pi`, directly or through a link on `PATH`). Conveyor reads `~/.pi/agent/install/current-version` as the launcher does (a name of letters, digits, `.`, `_`, `+` and `-`, neither `.` nor `..`), runs that release's `node_modules/.bin/pi` itself with the Node the installer brought (`$XDG_DATA_HOME/pi-node/current/bin/node`, default `~/.local/share/pi-node`) when it is there and `node` on `PATH` otherwise, and mounts only that release directory and that Node, never the launcher or the rest of `~/.pi/agent`, which holds the login.

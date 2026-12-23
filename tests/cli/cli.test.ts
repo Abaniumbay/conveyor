@@ -1636,6 +1636,22 @@ describe("config check native script steps", () => {
     expect(JSON.parse(json.out).scriptSteps).toEqual([]);
   });
 
+  test("AC-3.3: with no image anywhere, legacy script stages and check scripts are not errors", async () => {
+    const copy = path.join(await temporary(), "legacy");
+    await cp(LEGACY, copy, { recursive: true });
+    const core = path.join(copy, "00-core.yaml");
+    await writeFile(core, (await readFile(core, "utf8")).replace(/^  image: \{ reference: [^\n]*\n/m, ""));
+    expect(await readFile(core, "utf8")).not.toContain("image:");
+    const json = await cli("config", "check", "--json", "--config", copy, "--home", await temporary());
+    const parsed = JSON.parse(json.out) as { sandboxSetupErrors: { stage: string; step: string; reason: string }[]; scriptSteps: unknown[] };
+    expect(json.code).toBe(EXIT.ok);
+    expect(parsed.sandboxSetupErrors).toEqual([]);
+    expect(parsed.scriptSteps).toEqual([]);
+    const text = await readFile(path.join(copy, "20-pipeline.yaml"), "utf8");
+    expect(text).toContain("deploy-service.ts");
+    expect(await readFile(path.join(copy, "10-agents.yaml"), "utf8")).toContain("refinement-exit.ts");
+  });
+
   testSetup("AC-6.2 AC-8.2: other tasks produce no line, and the packaged defaults have no script steps", async () => {
     const other = `{ id: build, concurrency: 1, actions: [{ id: write, task: item.criteriaDefined }, ${ACTION("only", false)}, ${ACTION("quiet")}], exit-gate: [{ id: ok, task: script.succeeded, with: { run: only } }] }`;
     const root = await home([other], { app: "" });

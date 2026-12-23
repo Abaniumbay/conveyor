@@ -80,7 +80,8 @@ describe("docs/configuration.md step images", () => {
     for (const key of ["repository", "stage", "step", "image"]) expect(paragraph).toContain(`\`${key}\``);
     expect(paragraph).toContain("`imageWarnings`");
     expect(paragraph).toMatch(/does not change validity or the exit code/);
-    expect(paragraph).toMatch(/Steps without an image and `sandbox: false` steps\s+are not listed/);
+    expect(paragraph).toMatch(/`sandbox: false` steps\s+are not listed/);
+    expect(paragraph).not.toMatch(/Steps without an image/);
     expect(paragraph).toContain("@sha256:");
   });
 });
@@ -136,6 +137,28 @@ describe("docs/configuration.md services", () => {
     expect(section).not.toContain("must have the effective placement `remote`");
     expect(section).not.toContain("placement");
     for (const error of ["undeclared service", "missing readiness check", "duplicate port", "reserved loopback port"]) expect(section).toContain(error);
+  });
+});
+
+describe("AC-1.5 the operator documentation describes the result", () => {
+  const read = (file: string) => readFile(path.join(import.meta.dir, "../..", file), "utf8");
+  test("AC-1.5: configuration.md says every run goes to a worker and needs an image, with no placement setting", async () => {
+    const text = await read("docs/configuration.md");
+    const image = text.split("\n").find((line) => line.startsWith("`settings.image` names the OCI image"))!;
+    expect(image).toContain("Every other `script.run` step and every `agent.run` step goes to a [worker]");
+    expect(image).toContain("needs an effective `settings.image`");
+    const keys = text.split("\n").filter((line) => /^`settings\.[a-zA-Z]+` /.test(line)).map((line) => line.slice(0, line.indexOf(" ")));
+    expect(keys).not.toContain("`settings.placement`");
+    expect(text).not.toContain("settings.placement");
+    expect(text).not.toContain("placement: remote");
+    expect(text).not.toContain("runs confined in Bubblewrap by default");
+    expect(text).not.toContain("run such an agent without an image");
+  });
+  test("AC-1.5: workers.md and SPEC.md carry no placement setting", async () => {
+    for (const file of ["docs/workers.md", "SPEC.md"]) {
+      const text = await read(file);
+      for (const old of ["placement: local", "prefer-remote", "settings.placement"]) expect(text).not.toContain(old);
+    }
   });
 });
 

@@ -28,8 +28,16 @@ describe("settings.placement was removed", () => {
       expect(message).toContain("placement");
     }
     expect(messages[0]).toContain("repositories.repo.settings.placement");
-    expect(messages[3]).toContain("settings.placement");
+    expect(messages[1]).toContain("pipelines.repo.stages.0.settings.placement");
+    expect(messages[2]).toContain("pipelines.repo.stages[0].actions[0]: invalid with for script.run: settings.placement:");
+    expect(messages[3]).toContain("- settings.placement:");
     expect(new Set(messages.map((message) => message.split("\n")[1])).size).toBe(4);
+  });
+
+  test("AC-1.2 a pipeline-mode stage of another repository names its own path", async () => {
+    const message = await rejection({ repositories: { repo: {}, other: {} }, stagesOf: { other: { review: { placement: "local" } } } });
+    expect(message).toContain("pipelines.other.stages.1.settings.placement");
+    expect(message).toContain(REASON);
   });
 
   test("AC-1.3 a configuration without placement loads, and a key called placement outside a settings block is kept", async () => {

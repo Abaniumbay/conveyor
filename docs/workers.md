@@ -58,7 +58,7 @@ To try a worker without a service, run `conveyor worker --slots 2` in a terminal
 
 Every key is optional, and a worker needs no entry. A public repository's changes can come from anyone, so only a worker with `publicRepositories: true` gets its jobs. A repository whose visibility Conveyor does not know yet counts as public. Changes here apply to the next job; the worker itself keeps running.
 
-Machine `labels`, per-machine `repositories` and `settings.placement` were removed: a configuration that sets one fails to load and names its path (for `placement`, with the reason that every run now goes to a worker). `conveyor config migrate` removes them.
+Machine `labels`, per-machine `repositories` and the `placement` setting were removed: a configuration that sets one fails to load and names its path (for `placement`, with the reason that every run now goes to a worker). `conveyor config migrate` removes them.
 
 `conveyor worker list` and the dashboard's **System** panel show each worker as connected, draining or lost, how many of its slots are taken, and the steps it runs now.
 

@@ -113,12 +113,12 @@ async function world({ mcpServers, timeoutMs, ...options }: Options = {}) {
       return { configuration: { command: conveyor, args: ["__mcp", "--context", context] }, close: () => undefined };
     } },
   } as unknown as TaskDeps;
-  const run = async (scenario: string, { agents = ["kaveh"], signal, resumed = false }: { agents?: string[]; signal?: AbortSignal; resumed?: boolean } = {}) => {
+  const run = async (scenario: string, { agents = ["kaveh"], signal, resumed = false, key = "key-1" }: { agents?: string[]; signal?: AbortSignal; resumed?: boolean; key?: string } = {}) => {
     await writeFile(dir("scenario.sh"), `${scenario}\n`);
     return runTask(registry.require("agent.run"), {
       context: { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement", stageEpoch: 1, maxAttempts: 3, enteredAt: "2026-01-01T00:00:00Z" } },
       deps: { ...deps, ...(signal ? { signal } : {}) }, config: { agents },
-      instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed },
+      instance: { id: "implement", stage: "implementation", idempotencyKey: key, resumed },
     });
   };
   const tool = (name: string, input: unknown) => runTask(registry.require(name), {
@@ -580,6 +580,27 @@ describe("every agent run goes to a worker", () => {
     const small = await world({ stage: { resources: { memory: "1GiB" } } });
     expect((await small.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
     expect(small.startedHere).toEqual([]);
+  });
+
+  test("AC-6.2: while the only worker is busy with an agent run, a second one waits, starts nothing here and runs once the first ends", async () => {
+    const w = await world({ stage: { resources: { memory: "6GiB" } } });
+    const first = w.run(`cat > /dev/null; ${w.wait("go")}; ${claudeResult()}`);
+    await w.noted("starts");
+    const second = `cat > /dev/null; ${claudeResult()}`;
+    expect(await w.run(second, { key: "key-2" })).toMatchObject({ status: "pending", message: expect.stringContaining("Waiting for a worker"), unlimited: true });
+    expect(w.startedHere).toEqual([]);
+    expect(await w.starts()).toBe(1);
+    expect(w.executions()).toHaveLength(1);
+    expect(w.runsOf()).toHaveLength(1);
+    await w.tell("go");
+    expect((await first).status).toBe("pass");
+    await until(() => w.store.workers().activeLeases().length === 0);
+    expect((await w.run(second, { key: "key-2" })).status).toBe("pass");
+    expect(w.startedHere).toEqual([]);
+    expect(w.onWorkers()).toHaveLength(2);
+    const [machine] = buildReport({ store: w.store, config: w.config, period: "7d", repository: null, now: new Date() }).byMachine;
+    expect(machine).toMatchObject({ kind: "worker", name: "pi", steps: 2 });
+    expect(machine!.avgWaitMs).toBeGreaterThan(0);
   });
 
   test("AC-6.4: Codex takes the same route as Claude Code", async () => {
