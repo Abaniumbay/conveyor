@@ -9,7 +9,7 @@ import { z } from "zod";
  * refusal (`challenge`, `refused` and the `facts.protocol` of `hello`) never change: with them a worker of any version
  * learns which release to install.
  */
-export const WORKER_PROTOCOL_VERSION = 4;
+export const WORKER_PROTOCOL_VERSION = 5;
 
 /** The only path the worker endpoint serves. */
 export const WORKER_PATH = "/worker";
@@ -89,11 +89,13 @@ export const MAX_LOG_DETAILS = 4_000;
 export const workerMessageSchema = z.discriminatedUnion("type", [
   /** Uses an enrollment token, once, to register the worker's own key. */
   z.object({ type: z.literal("join"), token: text(200), publicKey: encoded, signature: encoded }).strict(),
-  /** Proves the registered key; `leases` are the jobs still running here. */
-  z.object({ type: z.literal("hello"), workerId: id, signature: encoded, facts: workerFactsSchema, draining: z.boolean(), leases: z.array(id).max(64) }).strict(),
+  /** Proves the registered key; `leases` are the jobs still running here, `abandoned` those this process gave up stopping. */
+  z.object({ type: z.literal("hello"), workerId: id, signature: encoded, facts: workerFactsSchema, draining: z.boolean(), leases: z.array(id).max(64), abandoned: z.array(id).max(64).default([]) }).strict(),
   z.object({ type: z.literal("heartbeat"), sequence: z.number().int().nonnegative(), draining: z.boolean() }).strict(),
   /** The job of this lease ended, or was stopped, and nothing of it runs here any more. */
   z.object({ type: z.literal("released"), leaseId: id }).strict(),
+  /** The worker gave up stopping the job of this lease: it may still run, and the lease no longer holds a slot. */
+  z.object({ type: z.literal("lost"), leaseId: id }).strict(),
   /** A warning or an error of the worker itself, for the coordinator's log; `at` is when it happened. */
   /** How busy the machine is; the coordinator stamps it with its own clock. */
   z.object({ type: z.literal("load"), ...loadShape }).strict().refine(withinTotals, ONLY_WITHIN_TOTALS),

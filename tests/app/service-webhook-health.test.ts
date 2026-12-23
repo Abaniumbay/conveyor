@@ -391,3 +391,33 @@ describe("repository sync", () => {
     store.close();
   });
 });
+
+describe("webhook delivery retention in the service", () => {
+  const recent = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  test("a duplicate inside the redelivery window is still recognized and nothing is redelivered after cleanup", async () => {
+    const { conveyor, store, calls } = await service({ deliveries: () => [{ id: "11", guid: "in-window", deliveredAt: recent(5), statusCode: 504, redelivery: false }] });
+    store.recordSourceEvent({ source: "github", deliveryId: "in-window", eventType: "issues", payload: {} });
+    store.sqlite().query("UPDATE source_events SET received_at = ? WHERE delivery_id = 'in-window'").run(new Date(Date.now() - 23 * 3_600_000).toISOString());
+    // A period below the 24h minimum, passed directly, still keeps the window.
+    await applyRetention({ store, artifacts: "/nonexistent", policy: { runHistoryMs: null, artifactsMs: null }, webhookDeliveriesMs: 3_600_000 });
+    expect(store.recordSourceEvent({ source: "github", deliveryId: "in-window", eventType: "issues", payload: {} })).toBe(false);
+    await conveyor.redeliverMissed("app");
+    expect(calls.redelivered).toEqual([]);
+    expect(store.events().read({ type: "webhook.received" })).toHaveLength(1);
+    store.close();
+  });
+
+  test("a request queued while the service's multi-batch prune runs is answered between batches", async () => {
+    const { conveyor, store } = await service();
+    const insert = store.sqlite().query("INSERT INTO source_events(source, delivery_id, event_type, payload_json, received_at) VALUES ('github', ?, 'issues', '{}', ?)");
+    const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
+    store.sqlite().transaction(() => { for (let index = 0; index < 2500; index += 1) insert.run(`bulk-${index}`, old); })();
+    const pass = conveyor.applyRetention();
+    const answered = await new Promise<boolean>((resolve) => setTimeout(() => resolve(conveyor.webhooksHealthy("app")), 0));
+    const remainingWhenAnswered = (store.sqlite().query("SELECT COUNT(*) AS n FROM source_events").get() as { n: number }).n;
+    expect(answered).toBe(true);
+    expect(remainingWhenAnswered).toBeGreaterThan(0);
+    expect((await pass).webhookDeliveries).toEqual({ deliveries: 2500 });
+    store.close();
+  });
+});

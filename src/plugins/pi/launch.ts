@@ -274,8 +274,8 @@ export function piJob(options: PiLaunchOptions): AgentJob {
     ...base,
     network: { ...egress, controlPlaneHosts: options.controlPlaneHosts, ...(route ? { relay: route.policy } : {}) },
     container: options.container,
-    async launch({ commandEnvironment, relay }) {
-      await writePiCommandEnvironment(file, { unset: options.unset, dataEnv: commandEnvironment });
+    async launch({ commandEnvironment, privateEnvironment, relay }) {
+      await writePiCommandEnvironment(file, { unset: options.unset, dataEnv: { ...commandEnvironment, ...privateEnvironment } });
       if (!route) return { ...launch, files: [file] };
       if (!relay) throw new Error("a routed pi run requires the credential relay");
       await route.install(relay);

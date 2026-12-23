@@ -189,6 +189,39 @@ async function baseTestsSetting(root: string, settings: Record<string, unknown> 
   return { ...settings, baseTests: { command, report: "reports/junit.xml", testFiles: ["feature.txt"] } };
 }
 
+/** The packaged stage list with the check-only stages a test asks for; the packaged `quality` stage is their model. */
+async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean }): Promise<unknown[]> {
+  const packaged = parse(await readFile(path.join(EXAMPLES, "config/stages.yaml"), "utf8")) as Array<{ id: string }>;
+  const quality = packaged.find((stage) => stage.id === "quality")!;
+  const ciGate = { ...quality, id: "ci-gate", "exit-gate": [{ id: "ciGate", task: "ci.passed", wait: { timeout: "3h", poll: "1m" } }] };
+  const stages = options.ciGateStage ? packaged.flatMap((stage) => stage.id === "review" ? [ciGate, stage] : [stage]) : packaged;
+  return stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
+}
+
+/** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
+async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
+  interruptGrace?: string; settings?: Record<string, unknown>; managedWebhook?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean;
+}): Promise<string> {
+  const ownStages = options.ciGateStage || options.checkOnlyStageBefore ? await stagesWith(options) : null;
+  const entrypoint = path.join(directory, "conveyor.yaml");
+  await writeFile(entrypoint, [
+    stringify({
+      settings: {
+        database: path.join(root, "data/conveyor.sqlite"), logs: path.join(root, "data/logs"),
+        workspaces: path.join(root, "data/worktrees"), artifacts: path.join(root, "data/artifacts"),
+        ...(options.interruptGrace === undefined ? {} : { interruptGrace: options.interruptGrace }),
+        ...options.settings,
+      },
+      ...(options.managedWebhook ? { web: { publicUrl: "https://conveyor.example.com" } } : {}),
+      repositories: { conveyor: repository },
+      ...(ownStages ? { stages: ownStages } : {}),
+    }),
+    ...["providers", "harnesses", "agents", ...(ownStages ? [] : ["stages"])].map((section) => `${section}: !include builtin:${section}.yaml`),
+    "",
+  ].join("\n"));
+  return entrypoint;
+}
+
 export async function deliveryWorld(options: {
   requireDescription?: boolean;
   pauseBeforeChangeEnsure?: boolean;
@@ -205,6 +238,14 @@ export async function deliveryWorld(options: {
   publicLifecycle?: boolean;
   /** Called with the name of every request the service makes to GitHub, as it is made. */
   onGithubCall?: (method: string) => void | Promise<void>;
+  /** Conveyor manages the repository's webhook, so periodic ticks do not read the repository. Default: polling. */
+  managedWebhook?: boolean;
+  /** Called once GitHub carries the labels the engine wrote, before the engine learns that the write succeeded. */
+  afterLabelWrite?: (labels: readonly string[]) => void | Promise<void>;
+  /** Puts a check-only stage `before-<stage>`, whose gate passes at once, directly before each of these stages. */
+  checkOnlyStageBefore?: readonly string[];
+  /** Adds a check-only `ci-gate` stage before review, as a repository that gates on CI in its own stage does. */
+  ciGateStage?: boolean;
   /** Every agent invocation fails with this error before doing any work, as a crashed runner does. */
   agentFailure?: Error;
   /** The summary every agent run reports, in place of "<stage> done". */
@@ -264,20 +305,7 @@ export async function deliveryWorld(options: {
       verify: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
     },
   };
-  const entrypoint = path.join(directory, "conveyor.yaml");
-  await writeFile(entrypoint, [
-    stringify({
-      settings: {
-        database: path.join(root, "data/conveyor.sqlite"), logs: path.join(root, "data/logs"),
-        workspaces: path.join(root, "data/worktrees"), artifacts: path.join(root, "data/artifacts"),
-        ...(options.interruptGrace === undefined ? {} : { interruptGrace: options.interruptGrace }),
-        ...options.settings,
-      },
-      repositories: { conveyor: repository },
-    }),
-    ...["providers", "harnesses", "agents", "stages"].map((section) => `${section}: !include builtin:${section}.yaml`),
-    "",
-  ].join("\n"));
+  const entrypoint = await writeConfiguration(root, directory, repository, options);
   const config = await loadConfig(entrypoint, undefined, { home: root });
   const store = await ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
   store.upsertRepository({ id: "conveyor", configName: "conveyor", source: "github", address: "owner/conveyor", folder, configHash: config.hash });
@@ -331,6 +359,7 @@ export async function deliveryWorld(options: {
       ];
       labelWrites.push([...labels]);
       sourceIssue = { ...sourceIssue, labels: [...labels], updatedAt: new Date(Math.max(Date.now(), Date.parse(sourceIssue.updatedAt) + 1)).toISOString() };
+      await options.afterLabelWrite?.(labels);
     },
     addComment: async () => 1,
     listIssues: async () => sourceIssue ? [sourceIssue] : [],
