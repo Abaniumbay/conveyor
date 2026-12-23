@@ -218,8 +218,13 @@ failing home still produces its own warning.
 
 `webhookDeliveries` bounds how long the payload of each received webhook delivery is kept (default
 `7d`). It cannot be shorter than 24 hours, the window in which Conveyor checks for missed deliveries;
-a shorter value is a configuration error. Older deliveries are deleted in bounded batches by the
-daily pass and by `conveyor cleanup`, which reports how many it deleted (or, with `--dry-run`, would delete).
+a shorter value is a configuration error, and no pass deletes a delivery received in the last 24 hours.
+Older deliveries are deleted by the daily pass and by `conveyor cleanup`, which reports how many it
+deleted (or, with `--dry-run`, would delete). A delivery about an item that is still open, has an open
+pull request or has an open question is kept; deliveries about finished items, and ones not tied to an item
+(including those stored before this was recorded), expire by age. Each pass deletes at most 1,000
+deliveries per transaction, commits, and lets queued work run before judging the remainder again, so an
+interrupted pass simply continues with the remaining rows next time.
 
 ## Periodic Operator checks
 

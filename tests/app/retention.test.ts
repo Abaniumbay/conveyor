@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -344,9 +345,9 @@ describe("webhook delivery retention", () => {
     const sqlite = store.sqlite();
     const query = sqlite.query.bind(sqlite);
     sqlite.query = ((sql: string) => { if (sql.startsWith("DELETE FROM source_events")) statements.push(sql); return query(sql); }) as typeof sqlite.query;
-    const deleted = store.pruneSourceEvents(daysAgo(7), 10);
+    const deleted = store.pruneSourceEventsBatch(daysAgo(7), 10) + store.pruneSourceEventsBatch(daysAgo(7), 10) + store.pruneSourceEventsBatch(daysAgo(7), 10);
     expect(deleted).toBe(27);
-    expect(statements.length).toBeGreaterThanOrEqual(3);
+    expect(statements.length).toBe(3);
     expect(store.hasSourceEvent("github", "new-1")).toBe(true);
   });
 
@@ -370,5 +371,227 @@ describe("webhook delivery retention", () => {
     expect(reopened.hasSourceEvent("github", "old-1")).toBe(false);
     expect(reopened.hasSourceEvent("github", "new-1")).toBe(true);
     reopened.close();
+  });
+});
+
+describe("webhook delivery retention batches", () => {
+  const WEEK = 7 * DAY;
+  const policy = { runHistoryMs: null, artifactsMs: null };
+  const changed = (number: number, pullRequest = false) => ({ type: "itemSource.itemChanged" as const, payload: { repository: "o/app", number, action: "edited", pullRequest, item: null, actors: null } });
+  const record = (store: ConveyorStore, id: string, number: number | null, ago: number) => {
+    store.recordSourceEvent({ source: "github", deliveryId: id, eventType: "issues", payload: {}, ...(number === null ? {} : { repositoryId: "app", observations: [changed(number)] }) });
+    store.sqlite().query("UPDATE source_events SET received_at = ? WHERE delivery_id = ?").run(new Date(NOW.getTime() - ago).toISOString(), id);
+  };
+  const bulk = (store: ConveyorStore, count: number, prefix: string, ago: number, number: number | null = null) => {
+    const insert = store.sqlite().query("INSERT INTO source_events(source, delivery_id, event_type, payload_json, received_at, repository_id, item_number) VALUES ('github', ?, 'issues', '{}', ?, ?, ?)");
+    store.sqlite().transaction(() => { for (let index = 0; index < count; index += 1) insert.run(`${prefix}-${index}`, new Date(NOW.getTime() - ago).toISOString(), number === null ? null : "app", number); })();
+  };
+  const count = (reader: Database) => (reader.query("SELECT COUNT(*) AS n FROM source_events").get() as { n: number }).n;
+  const reader = (database: string) => new Database(database, { readonly: true });
+  /** Records each delete's row count; `afterFirst` queues a macrotask (like a request arriving) the moment the first batch has run. */
+  const spyDeletes = (store: ConveyorStore, afterFirst?: () => void) => {
+    const changes: number[] = [];
+    const sqlite = store.sqlite();
+    const query = sqlite.query.bind(sqlite);
+    sqlite.query = ((sql: string) => {
+      const statement = query(sql);
+      if (!sql.startsWith("DELETE FROM source_events")) return statement;
+      return new Proxy(statement, { get: (target, key) => key === "run" ? (...args: never[]) => { const result = (target.run as (...a: never[]) => { changes: number })(...args); changes.push(result.changes); if (changes.length === 1 && afterFirst) setTimeout(afterFirst, 0); return result; } : (target as never)[key] });
+    }) as typeof sqlite.query;
+    return changes;
+  };
+  const run = (store: ConveyorStore, artifacts: string, extra: { webhookDeliveriesMs?: number; dryRun?: boolean } = {}) => applyRetention({ store, artifacts, policy, webhookDeliveriesMs: WEEK, now: NOW, ...extra });
+
+  async function cli(root: string, retention: string, ...args: string[]) {
+    const home = path.join(root, "home");
+    await mkdir(path.join(home, "config"), { recursive: true });
+    await writeFile(path.join(home, "config/conveyor.yaml"), ["settings:", `  database: ${path.join(root, "state/conveyor.sqlite")}`, `  artifacts: ${path.join(root, "artifacts")}`, ...(retention ? ["  retention:", `    webhookDeliveries: ${retention}`] : []), "providers: !include builtin:providers.yaml", ""].join("\n"));
+    const out: string[] = [];
+    expect(await runCli(["cleanup", "--home", home, ...args], { out: (text) => out.push(text), err: () => {}, environment: {}, interactive: false })).toBe(0);
+    return out.join("\n");
+  }
+
+  test("AC-1.1 deliveries of finished items past 7 days are deleted, newer ones kept, CLI text unchanged", async () => {
+    const { root, store, artifacts } = await world();
+    record(store, "fin-old", 1, 8 * DAY);
+    record(store, "done-old", 2, 8 * DAY);
+    record(store, "fin-new", 1, 6 * DAY);
+    const report = await run(store, artifacts);
+    expect(report.webhookDeliveries).toEqual({ deliveries: 2 });
+    expect(store.hasSourceEvent("github", "fin-old")).toBe(false);
+    expect(store.hasSourceEvent("github", "done-old")).toBe(false);
+    expect(store.hasSourceEvent("github", "fin-new")).toBe(true);
+    record(store, "cli-old", 1, 9 * DAY);
+    record(store, "cli-old-2", 2, 9 * DAY);
+    store.close();
+    expect(await cli(root, "")).toContain("Deleted 2 stored webhook deliveries past the webhook retention.");
+  });
+
+  test("AC-1.2 evidence an open item, open pull request or open question needs is kept; unassociated rows expire", async () => {
+    const { store, artifacts } = await world();
+    store.upsertIssue({ id: "pr", repositoryId: "app", sourceNumber: 4, sourceUrl: "u/4", title: "pr", body: "", sourceState: "closed", sourceStateReason: null, labels: [], sourceUpdatedAt: daysAgo(100) });
+    store.setIssueProjection("pr", { stage: "review", state: "done", warning: null });
+    store.activateEnrollment("pr");
+    store.upsertPullRequest({ issueId: "pr", id: "pr-1", number: 40, url: "u/pull/40", state: "open" });
+    store.upsertIssue({ id: "asking", repositoryId: "app", sourceNumber: 5, sourceUrl: "u/5", title: "asking", body: "", sourceState: "open", sourceStateReason: null, labels: [], sourceUpdatedAt: daysAgo(100) });
+    store.setIssueProjection("asking", { stage: "review", state: "done", warning: null });
+    store.openQuestion({ issueId: "asking", runId: null, prompt: "?", reason: "r", options: [] });
+    for (const [id, number] of [["closed", 1], ["parked", 3], ["pr", 4], ["asking", 5], ["orphan", null]] as const) record(store, id, number, 30 * DAY);
+    const before = JSON.stringify(store.sqlite().query("SELECT delivery_id FROM source_events ORDER BY id").all());
+    expect((await run(store, artifacts, { dryRun: true })).webhookDeliveries).toEqual({ deliveries: 2 });
+    expect(JSON.stringify(store.sqlite().query("SELECT delivery_id FROM source_events ORDER BY id").all())).toBe(before);
+    expect((await run(store, artifacts)).webhookDeliveries).toEqual({ deliveries: 2 });
+    for (const kept of ["parked", "pr", "asking"]) expect(store.hasSourceEvent("github", kept)).toBe(true);
+    for (const gone of ["closed", "orphan"]) expect(store.hasSourceEvent("github", gone)).toBe(false);
+    store.close();
+  });
+
+  test("a delivery about a change request is not tied to an item and expires by age", async () => {
+    const { store, artifacts } = await world();
+    store.recordSourceEvent({ source: "github", deliveryId: "pr-delivery", eventType: "pull_request", payload: {}, repositoryId: "app", observations: [changed(3, true)] });
+    store.sqlite().query("UPDATE source_events SET received_at = ?").run(daysAgo(30));
+    expect((await run(store, artifacts)).webhookDeliveries).toEqual({ deliveries: 1 });
+    store.close();
+  });
+
+  test("AC-2.1 a configured longer period keeps deliveries inside it and deletes older ones", async () => {
+    const { root, store, artifacts } = await world();
+    record(store, "d10", 1, 10 * DAY); record(store, "d13", 1, 13 * DAY); record(store, "d15", 1, 15 * DAY);
+    expect((await run(store, artifacts, { webhookDeliveriesMs: 14 * DAY })).webhookDeliveries).toEqual({ deliveries: 1 });
+    expect(["d10", "d13", "d15"].map((id) => store.hasSourceEvent("github", id))).toEqual([true, true, false]);
+    expect((await run(store, artifacts)).webhookDeliveries).toEqual({ deliveries: 2 });
+    record(store, "c10", 1, 10 * DAY); record(store, "c15", 1, 15 * DAY);
+    store.close();
+    expect(await cli(root, "14d")).toContain("Deleted 1 stored webhook delivery past the webhook retention.");
+  });
+
+  test("AC-2.2 the 24 hour minimum keeps a delivery just inside it", async () => {
+    const { store, artifacts } = await world();
+    record(store, "edge-in", 1, DAY - 60_000); record(store, "edge-out", 1, DAY + 3_600_000);
+    expect((await run(store, artifacts, { webhookDeliveriesMs: DAY })).webhookDeliveries).toEqual({ deliveries: 1 });
+    expect([store.hasSourceEvent("github", "edge-in"), store.hasSourceEvent("github", "edge-out")]).toEqual([true, false]);
+    store.close();
+  });
+
+  test("AC-3.1 a delivery inside the redelivery window is recognized after cleanup, even with a period below 24h", async () => {
+    const { store, artifacts } = await world();
+    record(store, "in-window", 1, 23 * 3_600_000); record(store, "ancient", 1, 30 * DAY);
+    for (const period of [WEEK, 3_600_000]) {
+      await run(store, artifacts, { webhookDeliveriesMs: period });
+      expect(store.hasSourceEvent("github", "in-window")).toBe(true);
+      expect(store.recordSourceEvent({ source: "github", deliveryId: "in-window", eventType: "issues", payload: {} })).toBe(false);
+    }
+    expect(store.hasSourceEvent("github", "ancient")).toBe(false);
+    expect(store.events().read({ type: "webhook.received" }).filter((event) => (event.payload as { deliveryId: string }).deliveryId === "in-window")).toHaveLength(1);
+    store.close();
+  });
+
+  test("AC-3.2 a delivery inside the window survives a pass of several batches", async () => {
+    const { store, artifacts } = await world();
+    bulk(store, 2500, "bulk", 40 * DAY);
+    record(store, "window", 1, 2 * 3_600_000);
+    expect((await run(store, artifacts)).webhookDeliveries).toEqual({ deliveries: 2500 });
+    expect(store.hasSourceEvent("github", "window")).toBe(true);
+    expect(store.recordSourceEvent({ source: "github", deliveryId: "window", eventType: "issues", payload: {} })).toBe(false);
+    store.close();
+  });
+
+  test("AC-4.1 no transaction deletes more than 1,000 rows and each batch is committed before the next", async () => {
+    const { database, store, artifacts } = await world();
+    bulk(store, 2500, "bulk", 40 * DAY); bulk(store, 3, "fresh", DAY);
+    const seen = spyDeletes(store);
+    const second = reader(database);
+    const counts = [count(second)];
+    let done = false;
+    const poll = () => { if (done) return; const now = count(second); if (now !== counts[counts.length - 1]) counts.push(now); setTimeout(poll, 0); };
+    setTimeout(poll, 0);
+    const report = await run(store, artifacts);
+    done = true;
+    if (count(second) !== counts[counts.length - 1]) counts.push(count(second));
+    expect(report.webhookDeliveries).toEqual({ deliveries: 2500 });
+    expect(seen.every((changes) => changes <= 1000)).toBe(true);
+    expect(counts).toEqual([2503, 1503, 503, 3]);
+    second.close(); store.close();
+  });
+
+  test("AC-4.1 the 1,000 boundary: 1000 rows take one batch, 1001 take two", async () => {
+    for (const [rows, batches] of [[1000, [1000]], [1001, [1000, 1]]] as const) {
+      const { store, artifacts } = await world();
+      bulk(store, rows, "bulk", 40 * DAY);
+      const seen = spyDeletes(store);
+      expect((await run(store, artifacts)).webhookDeliveries).toEqual({ deliveries: rows });
+      expect(seen.filter((changes) => changes > 0)).toEqual([...batches]);
+      store.close();
+    }
+  });
+
+  test("AC-4.2 report keys and dry-run text are unchanged", async () => {
+    const { root, store, artifacts } = await world();
+    record(store, "old", 1, 30 * DAY);
+    expect(Object.keys(await run(store, artifacts, { dryRun: true })).sort()).toEqual(["artifacts", "dryRun", "eventLog", "homes", "runHistory", "webhookDeliveries"]);
+    store.close();
+    expect(await cli(root, "", "--dry-run")).toContain("Would delete 1 stored webhook delivery past the webhook retention.");
+  });
+
+  test("AC-5.1 a queued task runs after the first batch commits and before the second deletes", async () => {
+    const { database, store, artifacts } = await world();
+    bulk(store, 2500, "bulk", 40 * DAY);
+    const second = reader(database);
+    let resolveTask!: (value: { remaining: number; deletes: number }) => void;
+    const task = new Promise<{ remaining: number; deletes: number }>((resolve) => { resolveTask = resolve; });
+    const seen: number[] = spyDeletes(store, () => resolveTask({ remaining: count(second), deletes: seen.length }));
+    expect((await run(store, artifacts)).webhookDeliveries).toEqual({ deliveries: 2500 });
+    expect(await task).toEqual({ remaining: 1500, deletes: 1 });
+    second.close(); store.close();
+  });
+
+  test("AC-6.1 a pass interrupted between batches leaves whole batches and the next run finishes", async () => {
+    const { database, store, artifacts } = await world();
+    bulk(store, 2500, "bulk", 40 * DAY); bulk(store, 5, "fresh", DAY);
+    spyDeletes(store, () => store.close());
+    await run(store, artifacts).catch(() => null);
+    const second = reader(database);
+    expect(count(second)).toBe(1505);
+    second.close();
+    const reopened = await ConveyorStore.open(database);
+    expect((await run(reopened, artifacts)).webhookDeliveries).toEqual({ deliveries: 1500 });
+    expect(reopened.sqlite().query("SELECT delivery_id FROM source_events WHERE delivery_id NOT LIKE 'fresh-%'").all()).toEqual([]);
+    expect((await run(reopened, artifacts)).webhookDeliveries).toEqual({ deliveries: 0 });
+    reopened.close();
+  });
+
+  test("AC-6.2 rows whose item reopened between batches are not deleted and the report counts only real deletions", async () => {
+    const { database, store, artifacts } = await world();
+    bulk(store, 1500, "item", 40 * DAY, 1); bulk(store, 1500, "plain", 40 * DAY);
+    spyDeletes(store, () => {
+      store.sqlite().query("UPDATE issues SET source_state = 'open', projected_state = 'executing' WHERE id = 'closed'").run();
+      store.recordSourceEvent({ source: "github", deliveryId: "late", eventType: "issues", payload: {} });
+    });
+    const second = reader(database);
+    const before = count(second);
+    const report = await run(store, artifacts);
+    const survivors = (store.sqlite().query("SELECT COUNT(*) AS n FROM source_events WHERE delivery_id LIKE 'item-%'").get() as { n: number }).n;
+    expect(survivors).toBeGreaterThanOrEqual(500);
+    expect(report.webhookDeliveries.deliveries).toBe(before + 1 - count(second));
+    expect(report.webhookDeliveries.deliveries).toBe(3000 - survivors);
+    expect(store.hasSourceEvent("github", "late")).toBe(true);
+    second.close(); store.close();
+  });
+
+  test("AC-7.1 a dry run leaves every delivery in place and reports what a pass would delete", async () => {
+    const { root, database, store, artifacts } = await world();
+    bulk(store, 2500, "bulk", 40 * DAY); record(store, "fin", 1, 30 * DAY); record(store, "open", 3, 30 * DAY); record(store, "fresh", 1, DAY / 2);
+    const snapshot = JSON.stringify(store.sqlite().query("SELECT delivery_id FROM source_events ORDER BY id").all());
+    const seen = spyDeletes(store);
+    const report = await run(store, artifacts, { dryRun: true });
+    expect(report.dryRun).toBe(true);
+    expect(report.webhookDeliveries).toEqual({ deliveries: 2501 });
+    expect(seen).toEqual([]);
+    expect(JSON.stringify(store.sqlite().query("SELECT delivery_id FROM source_events ORDER BY id").all())).toBe(snapshot);
+    store.close();
+    expect(await cli(root, "", "--dry-run")).toContain("Would delete 2501 stored webhook deliveries past the webhook retention.");
+    const after = reader(database);
+    expect(JSON.stringify(after.query("SELECT delivery_id FROM source_events ORDER BY id").all())).toBe(snapshot);
+    after.close();
   });
 });
