@@ -61,7 +61,7 @@ describe("ConveyorStore", () => {
 
     expect(store.pragma("journal_mode")).toEqual([{ journal_mode: "wal" }]);
     expect(store.pragma("foreign_keys")).toEqual([{ foreign_keys: 1 }]);
-    expect(store.schemaVersion()).toBe(64);
+    expect(store.schemaVersion()).toBe(65);
 
     store.close();
   });
@@ -114,7 +114,7 @@ describe("ConveyorStore", () => {
     store.close();
 
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(64);
+    expect(store.schemaVersion()).toBe(65);
     // The load table is back, the worker kept its row and has no load.
     expect(store.workers().get(id)).toMatchObject({ name: "pi", load: null });
     expect(store.workers().recordLoad(id, { cpuLoad: 1, memoryUsedBytes: 1, memoryTotalBytes: 2, diskFreeBytes: 1, diskTotalBytes: 2 }, new Date().toISOString())).toBe(true);
@@ -449,7 +449,7 @@ describe("ConveyorStore", () => {
     store.sqlite().exec("DROP INDEX worker_leases_unconfirmed; ALTER TABLE worker_leases DROP COLUMN unconfirmed; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; ALTER TABLE source_events DROP COLUMN repository_id; ALTER TABLE source_events DROP COLUMN item_number; DROP TABLE criterion_test_evidence_lookups; DROP TABLE release_lookups; DELETE FROM schema_migrations WHERE version >= 60;");
     store.close();
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(64);
+    expect(store.schemaVersion()).toBe(65);
     expect(store.criterionTestEvidence("issue")).toMatchObject([{ criterionId: "a", baseSatisfiedReason: null, tests: [{ name: "old", file: "tests/a.test.ts" }] }]);
     store.close();
   });
@@ -493,7 +493,7 @@ describe("ConveyorStore", () => {
       expect(store.schemaVersion()).toBe(63);
       store.close();
       const upgraded = await ConveyorStore.open(database);
-      expect(upgraded.schemaVersion()).toBe(64);
+      expect(upgraded.schemaVersion()).toBe(65);
       expect(upgraded.criterionTestEvidence("issue")).toEqual([entry("a")]);
       upgraded.close();
     });

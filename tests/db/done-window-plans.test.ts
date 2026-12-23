@@ -140,13 +140,13 @@ describe("the Done window and count queries", () => {
     // A database from before the migration: no such index, the previous schema version, its rows in place.
     const path = w.store.filename();
     const before = w.store.listIssues().length;
-    w.store.sqlite().exec(`${names.map((name) => `DROP INDEX ${name};`).join(" ")} DROP INDEX runs_running_idx; DROP INDEX stage_states_running_idx; DROP INDEX runs_kind_started_idx; DELETE FROM schema_migrations WHERE version = 64;`);
+    w.store.sqlite().exec(`${names.map((name) => `DROP INDEX ${name};`).join(" ")} DROP INDEX runs_running_idx; DROP INDEX stage_states_running_idx; DROP INDEX runs_kind_started_idx; DELETE FROM schema_migrations WHERE version = 65;`);
     expect(indexes(w.store)).not.toContain("issues_done_window_idx");
     w.store.close();
     const { ConveyorStore } = await import("../../src/db/store");
     const upgraded = await ConveyorStore.open(path);
     try {
-      expect(upgraded.schemaVersion()).toBe(64);
+      expect(upgraded.schemaVersion()).toBe(65);
       for (const name of names) expect(indexes(upgraded)).toContain(name);
       expect(upgraded.listIssues()).toHaveLength(before);
       const sql = "SELECT * FROM issues INDEXED BY issues_done_window_idx WHERE issues.source_state = 'closed' ORDER BY issues.source_updated_at DESC, issues.repository_id, issues.source_number DESC LIMIT 50";
