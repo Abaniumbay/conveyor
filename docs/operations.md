@@ -375,8 +375,10 @@ or retention has deleted rows.
 1. Stop the service: `sudo conveyor service stop --drain` (waits for running work first).
 2. Back up: copy `~/.conveyor/state/conveyor.sqlite` (and its `-wal` file, if present) somewhere safe;
    `conveyor upgrade` also keeps backups in `~/.conveyor/backups/`.
-3. Check free disk space: compaction needs at least the database's current size, plus its `-wal` file,
-   free on the same disk (`conveyor status` shows the sizes).
+3. Check free disk space: compaction needs free space of roughly twice the database's current size (the compacted
+   copy goes through the `-wal` file) on the disk holding the database, plus a temporary copy of the
+   compacted data in the temp directory (`TMPDIR`, which can point to a roomier disk). Worst case is
+   about three times the database size in total (`conveyor status` shows the sizes).
 4. Run `conveyor db vacuum`. It prints the size before and after and verifies SQLite's integrity check.
    If the database is missing, at another schema, corrupt or in use by another process it fails and
    leaves the file as it was; restore from the backup if it reports a failed integrity check.

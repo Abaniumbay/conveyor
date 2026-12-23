@@ -332,7 +332,7 @@ Run events and artifact directories follow the configured retention policy for r
 
 Compact the database file offline to return free pages to the disk.
 
-Offline maintenance: the service must be stopped first (conveyor service stop), and the command refuses while it runs. Back up first (conveyor upgrade keeps backups; or copy state/conveyor.sqlite) and have free disk space of at least the database's size plus its -wal file. It prunes and migrates nothing and does not read settings.retention; run conveyor cleanup first to free rows, this returns the space. Start the service again with conveyor service start.
+Offline maintenance: the service must be stopped first (conveyor service stop), and the command refuses while it runs. Back up first (conveyor upgrade keeps backups; or copy state/conveyor.sqlite) and have free disk space of roughly twice the database's size on its disk, plus a temporary copy of the compacted data in the temp directory (TMPDIR, which can point to a roomier disk). It prunes and migrates nothing and does not read settings.retention; run conveyor cleanup first to free rows, this returns the space. Start the service again with conveyor service start.
 
 ### `conveyor diagnostics export`
 
