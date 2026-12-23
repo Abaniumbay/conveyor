@@ -52,7 +52,11 @@ type Socket = ServerWebSocket<Connection>;
 export interface JobRequest extends Omit<WorkerNeeds, "repository"> {
   id: string;
   origin: JobOrigin;
+  /** What the job's services ask for beside the job's own container: the worker holds both, but only the container gets the job's limits. */
+  services?: { memory?: number | undefined; cpus?: number | undefined } | undefined;
 }
+
+const sum = (own: number | undefined, services: number | undefined) => (own === undefined && services === undefined ? undefined : (own ?? 0) + (services ?? 0));
 
 /** A job a worker holds, from its grant until nothing of it runs there any more. */
 export interface WorkerJob {
@@ -172,7 +176,8 @@ export class WorkerCoordinator {
   }
 
   /** The best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
-  #choose({ id, origin, ...needs }: JobRequest): { worker: Candidate; name: string } {
+  #choose({ id, origin, services, ...own }: JobRequest): { worker: Candidate; name: string } {
+    const needs = { ...own, memory: sum(own.memory, services?.memory), cpus: sum(own.cpus, services?.cpus) };
     const { workers, visibility } = this.#options;
     const { repositoryId } = origin;
     const holder = workers.activeLeases().find((lease) => lease.jobId === id) ?? workers.unconfirmedHolder(id);
@@ -191,12 +196,12 @@ export class WorkerCoordinator {
 
   /** Gives a job to the best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
   take(request: JobRequest): WorkerJob {
-    const { id, origin, ...needs } = request;
+    const { id, origin, services, ...needs } = request;
     const { worker: { id: workerId, facts, machine }, name } = this.#choose(request);
     const lease = this.grant(workerId, id, origin);
     if (!lease) throw new NoWorkerError("every worker that fits is busy");
-    // Only what the job asked for is held, not the limit it gets by default.
-    this.#running.get(lease.id)!.asked = { memory: needs.memory ?? 0, cpus: needs.cpus ?? 0 };
+    // Only what the job asked for is held, its services' included, not the limit it gets by default.
+    this.#running.get(lease.id)!.asked = { memory: sum(needs.memory, services?.memory) ?? 0, cpus: sum(needs.cpus, services?.cpus) ?? 0 };
     return this.#job(lease, name, {
       // A machine that does not report an amount cannot hold a container to it.
       memory: needs.memory ?? (facts.memory === undefined ? undefined : machine?.memory),

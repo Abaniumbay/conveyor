@@ -23,6 +23,7 @@ import { cliGit } from "../../src/workspace/git";
 import { forwardsOf, mountsOf } from "../support/fake-container-engine";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
 import { agentSpecSchema, PREPARE_AGENT } from "../../src/worker/job-protocol";
+import { parse } from "yaml";
 import { until } from "../support/worker-world";
 
 setDefaultTimeout(60_000);
@@ -816,5 +817,139 @@ describe("a session that goes on elsewhere", () => {
     expect(await contents(stored(w, "kaveh"))).toEqual({ "s1.jsonl": '{"turn":1}\n' });
     expect((await w.run(goesOn(w, "kaveh"), { resumed: true })).status).toBe("pass");
     expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
+  });
+});
+
+describe("services of an agent run on a worker", () => {
+  type World = Awaited<ReturnType<typeof world>>;
+  const service = (extra: Record<string, unknown> = {}) => ({
+    image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "100ms", timeout: "5s" }, values: {}, ...extra,
+  });
+  const ask = (port: number) => `bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}; cat <&3"`;
+  /** What the agent's shell command at port 5432 gets, as the harness runs a command: through the shell prefix. */
+  const command = (text: string) => `"$CLAUDE_CODE_SHELL_PREFIX" '${text}'`;
+  const using = { services: { postgres: service() }, stage: { services: ["postgres"] } };
+  const served = async (w: World) => w.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+  const runsOf = async (w: World, prefix: string) => (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith(prefix)));
+  const filesOf = async (w: World, pod: string) => {
+    const found: string[] = [];
+    for (const entry of await readdir(w.config.settings.artifacts, { recursive: true, withFileTypes: true })) {
+      const file = path.join(entry.parentPath, entry.name);
+      if (entry.isFile() && (await readFile(file, "utf8")).includes(pod)) found.push(file);
+    }
+    return found;
+  };
+
+  test("AC-2.1 the agent's shell commands reach a listed service on 127.0.0.1, in the run's pod", async () => {
+    const w = await world(using);
+    await served(w);
+    const running = w.run(`cat > /dev/null\n${command(ask(5432))} > ${w.seen}/reach\n${w.wait("go")}\n${claudeResult()}`);
+    await w.noted("reach");
+    const [pod] = await w.podman.pods();
+    expect(await w.podman.members(pod!)).toHaveLength(2);
+    expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
+    await w.tell("go");
+    expect((await running).status).toBe("pass");
+    expect(await w.note("reach")).toBe("pong");
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("AC-2.2 an agent run uses its stage's list, and a stage that lists none starts no service", async () => {
+    const w = await world({ services: { postgres: service() } });
+    await served(w);
+    const running = w.run(`cat > /dev/null\n${command(ask(5432))} > ${w.seen}/reach 2>/dev/null || true\n${w.wait("go")}\n${claudeResult()}`);
+    await w.noted("reach");
+    const [pod] = await w.podman.pods();
+    expect(await w.podman.members(pod!)).toHaveLength(1);
+    await w.tell("go");
+    expect((await running).status).toBe("pass");
+    expect(await w.note("reach")).toBe("");
+    const calls = await w.podman.calls();
+    expect(await runsOf(w, "conveyor-service-")).toEqual([]);
+    expect(calls.filter((call) => call[0] === "exec")).toEqual([]);
+  });
+
+  test("AC-2.3 an agent job's services are validated as a script job's", () => {
+    const base = { job: "a", image: { reference: "example.com/app:1", pull: "missing" }, harness: "claude-code", releaseManifest: null, arguments: [], environment: {}, writable: false, home: "/h", scratch: "/s", result: null, emptyFolders: [], files: [], programs: {}, httpsHosts: [], controlPlaneHosts: [], mcpPort: null, relay: null, resources: {}, graceMs: 1 };
+    const valid = { name: "postgres", image: { reference: "example.com/db:1", pull: "missing" }, ports: [5432], environment: { A: "b" }, readiness: { command: ["pg_isready"], intervalMs: 1000, timeoutMs: 60000 }, resources: { memory: 1073741824, cpus: 1 }, values: { DATABASE_URL: "x" } };
+    expect(agentSpecSchema.safeParse({ ...base, services: [valid] }).success).toBe(true);
+    const without = agentSpecSchema.safeParse(base);
+    expect(without.success && without.data.services).toEqual([]);
+    const accepted = (services: unknown[]) => agentSpecSchema.safeParse({ ...base, services }).success;
+    for (const bad of [
+      { extra: 1 }, { ports: [0] }, { ports: [65536] }, { ports: [1.5] }, { ports: [80, 80] }, { name: "" }, { name: "../x" }, { name: "a b" },
+      { image: { reference: "--privileged", pull: "missing" } }, { image: { reference: "a b", pull: "missing" } },
+      { readiness: { ...valid.readiness, command: [] } }, { readiness: { ...valid.readiness, command: [""] } }, { readiness: { ...valid.readiness, intervalMs: 0 } }, { readiness: { ...valid.readiness, timeoutMs: -1 } },
+      { resources: { memory: -1 } }, { environment: { "": "x" } }, { environment: { "A=B": "x" } }, { environment: { A: 1 } }, { values: { "": "x" } }, { values: { "A=B": "x" } }, { values: { A: 1 } },
+    ]) expect([bad, accepted([{ ...valid, ...bad }])]).toEqual([bad, false]);
+    expect(accepted([valid, { ...valid, name: "other" }])).toBe(false);
+    expect(accepted([valid, { ...valid, ports: [1] }])).toBe(false);
+  });
+
+  test("AC-3.3 the harness starts only after every service is ready", async () => {
+    const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: { command: ["sh", "-c", `test -e ${seen}/ready`], interval: "100ms", timeout: "20s" } }) }), stage: { services: ["postgres"] } });
+    const running = w.run(`cat > /dev/null\n${claudeResult()}`);
+    await Bun.sleep(1_000);
+    expect(await w.starts()).toBe(0);
+    expect(await runsOf(w, "conveyor-agent-")).toEqual([]);
+    expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
+    await w.tell("ready");
+    expect((await running).status).toBe("pass");
+    expect(await w.starts()).toBe(1);
+  });
+
+  test("AC-4.5 a service that is never ready ends the run as a setup failure that names it, before the harness starts", async () => {
+    const w = await world({ services: { postgres: service({ readiness: { command: ["false"], interval: "200ms", timeout: "2s" } }) }, stage: { services: ["postgres"] } });
+    const error = await failure(w.run(claudeResult()));
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error.message).toContain("postgres");
+    expect(await w.starts()).toBe(0);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  const withValues = { services: { postgres: service({ values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" } }) }, stage: { services: ["postgres"] } };
+
+  test("AC-5.3 the harness and the commands it runs both see the connection values", async () => {
+    const w = await world(withValues);
+    const outcome = await w.run(`cat > /dev/null\nprintenv DATABASE_URL > ${w.seen}/harness\n${command("printenv DATABASE_URL")} > ${w.seen}/command\n${claudeResult()}`);
+    expect(outcome.status).toBe("pass");
+    expect(await w.note("harness")).toBe("postgres://postgres:test@127.0.0.1:5432/postgres\n");
+    expect(await w.note("command")).toBe("postgres://postgres:test@127.0.0.1:5432/postgres\n");
+  });
+
+  test("AC-5.4 Codex's commands get them through its environment policy", async () => {
+    const w = await world(withValues);
+    const outcome = await w.run(`cat > /dev/null\nprintf '%s\\n' "$@" > ${w.seen}/args\ncat "$CODEX_HOME/config.toml" > ${w.seen}/configuration\n${CODEX_RESULT}`, { agents: ["codex"] });
+    expect(outcome.status).toBe("pass");
+    // The value is in the run's private Codex home, never in the arguments of Codex or of the engine.
+    const value = "postgres://postgres:test@127.0.0.1:5432/postgres";
+    expect(await w.note("args")).not.toContain(value);
+    expect(JSON.stringify(await w.podman.calls())).not.toContain(value);
+    expect(await w.note("configuration")).toContain(`"DATABASE_URL"="${value}"`);
+  });
+
+  test("AC-6.3 the file of an agent run holds the pod, its container and the service, and no value or credential", async () => {
+    const w = await world({ services: { postgres: service({ environment: { POSTGRES_PASSWORD: "pw-s3cret-1" }, values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" } }) }, stage: { services: ["postgres"] } });
+    expect((await w.run(`cat > /dev/null\nprintenv CLAUDE_CODE_OAUTH_TOKEN > ${w.seen}/placeholder\n${claudeResult()}`)).status).toBe("pass");
+    const [create] = await podCalls(w, "create");
+    const files = await filesOf(w, flag(create!, "--name")!);
+    expect(files).toHaveLength(1);
+    const text = await readFile(files[0]!, "utf8");
+    const document = parse(text) as { name: string; services: Record<string, { image: string; ports?: string[]; environment?: string[] }> };
+    expect(document.name).toBe(flag(create!, "--name")!);
+    expect(document.services.postgres).toMatchObject({ image: "example.com/db:1", ports: ["5432"], environment: ["POSTGRES_PASSWORD"] });
+    expect(Object.values(document.services).map(({ image }) => image).sort()).toEqual(["example.com/app:1", "example.com/db:1"]);
+    const placeholder = (await w.note("placeholder")).trim();
+    expect(placeholder).not.toBe("");
+    for (const value of ["pw-s3cret-1", "postgres://", SECRET, placeholder]) expect(text).not.toContain(value);
+  });
+
+  test("AC-7.6 the services' memory counts toward the run's: a run that does not fit waits, and one that does runs", async () => {
+    const big = await world({ services: { postgres: service({ resources: { memory: "4GiB" } }) }, stage: { services: ["postgres"], resources: { memory: "5GiB" } } });
+    expect(await big.run(claudeResult())).toMatchObject({ status: "pending", message: "Waiting for a worker: no worker gives a job 9216 MiB of memory" });
+    expect(await big.starts()).toBe(0);
+    expect((await big.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "create")).toEqual([]);
+    const small = await world({ services: { postgres: service({ resources: { memory: "2GiB" } }) }, stage: { services: ["postgres"], resources: { memory: "5GiB" } } });
+    expect((await small.run(`cat > /dev/null\n${claudeResult()}`)).status).toBe("pass");
   });
 });

@@ -717,7 +717,7 @@ The same levels take `settings.mcpServers` (root, repository, stage, harness ent
 
 ### Services
 
-A repository declares named services under `repositories.<id>.services`, and a native stage or a `script.run` step lists the ones it needs in `settings.services`. This is configuration only: `conveyor config check` validates it, and nothing starts a service yet. Later releases start each listed service in the run's own pod, so a run gets a fresh service and nothing is shared between runs (unlike `agentEgress.localServices`, which reaches long-running containers on the coordinator).
+A repository declares named services under `repositories.<id>.services`, and a native stage or a `script.run` step lists the ones it needs in `settings.services`. `conveyor config check` validates it. A run on a [worker](workers.md#services-in-the-pod) starts each listed service in its own pod, so a run gets a fresh service and nothing is shared between runs (unlike `agentEgress.localServices`, which reaches long-running containers on the coordinator).
 
 ```yaml
 repositories:
@@ -745,6 +745,12 @@ stages:
 - Service names are letters, digits, `_` and `-`. `services` is a repository key; it is not a `settings` key of the root or the repository.
 
 **Which services a step uses.** A step's own `with.settings.services` when set (an empty list means none), otherwise its native stage's `settings.services`, otherwise none. The most specific level wins as a whole; lists are never merged. An `agent.run` step uses its stage's list.
+
+**What a run does with them.** On the worker, each listed service starts from its image in the run's pod, with its `environment` and `resources`, next to the run's container. The run's commands (the script, or the agent's shell commands) reach it on `127.0.0.1:<port>`. The run's own container starts only after every service's `readiness` command has passed. A service whose check does not pass within its `timeout`, or that cannot start, fails the step as a setup failure whose message names the service; it is retried under `settings.retries`, nothing falls back to this machine or to a run without its services, and the pod is removed with everything in it. Each `values` entry is set in the run's environment under its declared name: for a script, and for an agent both in the harness and in the commands it runs. No port is published and nothing is privileged; the services add no route out beyond the run's own network policy.
+
+**What the coordinator keeps.** A run with services leaves a compose-style file, `pods/<pod name>.yaml` below `settings.artifacts`: the pod's name and, for the run's container (`run`) and each service, its image, ports and the *names* of its environment variables. It never holds a value of an environment variable or a connection value.
+
+**What a job asks of a worker.** The memory and CPUs a job asks for are those of the step (or agent run) plus those of each listed service's `resources`, so a job that fits alone but not with its services waits. The step's container still gets only its own limits.
 
 **Placement.** Services run only on workers, so a step that lists services must have the effective placement `remote` (`prefer-remote` and `local` do not qualify). This holds until every run can run on a worker.
 

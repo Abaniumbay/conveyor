@@ -29,7 +29,7 @@ export interface ContainerVolume {
  * The container's network. `none` is the default; `container` joins the network namespace of another container of
  * the run (the run network's holder). A container never joins the host network.
  */
-export type ContainerNetwork = { mode: "none" } | { mode: "named"; name: string } | { mode: "container"; name: string };
+export type ContainerNetwork = { mode: "none" } | { mode: "named"; name: string } | { mode: "container"; name: string } | { mode: "pod" };
 
 export interface ContainerLaunchSpec {
   engine: ContainerEngine;
@@ -75,7 +75,8 @@ function mountArgument(mount: ContainerMount | ContainerVolume): string {
   return `${mount.source}:${mount.target}${mount.readOnly ? ":ro" : ""}`;
 }
 
-function networkArguments(network: ContainerNetwork): string[] {
+export function networkArguments(network: ContainerNetwork): string[] {
+  if (network.mode === "pod") return [];
   return ["--network", network.mode === "none" ? "none" : network.mode === "container" ? `container:${network.name}` : network.name];
 }
 
@@ -137,17 +138,24 @@ export function removeContainerArgv(engine: ContainerEngine, name: string): stri
   return ["rm", "--force", ...(engine === "podman" ? ["--time", "0"] : []), name];
 }
 
-export async function runEngine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+export async function runEngine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   const child = Bun.spawn([executable, ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const finished = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   // A hung client may leave grandchildren holding its pipes: the bound must not wait for them.
   const hung = new Promise<null>((resolve) => { timer = setTimeout(() => { child.kill("SIGKILL"); resolve(null); }, timeoutMs); });
+  // An interrupted caller does not wait for the client: it is killed and the call ends as a timeout does.
+  const stop = () => { child.kill("SIGKILL"); clearTimeout(timer); aborted(); };
+  let aborted = () => {};
+  const interrupted = new Promise<null>((resolve) => { aborted = () => resolve(null); });
+  if (signal?.aborted) stop();
+  else signal?.addEventListener("abort", stop, { once: true });
   try {
-    const result = await Promise.race([finished, hung]);
+    const result = await Promise.race([finished, hung, interrupted]);
     return result === null ? { code: null, stdout: "", stderr: "", timedOut: true } : { code: result[2], stdout: result[0], stderr: result[1], timedOut: false };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
   }
 }
 
@@ -214,11 +222,13 @@ export const podName = (key: string, suffix: string): string => `${POD_PREFIX}${
 export const jobPodKey = (job: string): string => createHash("sha256").update(job).digest("hex").slice(0, 12);
 
 /**
- * Creates the pod a run's containers live in. It shares no namespace, so it has no network of its own: each container
- * of it still chooses its own network (none, or the run network's holder).
+ * Creates the pod a run's containers live in. By default it shares no namespace, so it has no network of its own: each
+ * container of it still chooses its own network (none, or the run network's holder). With `sharedNetwork` its members
+ * share one network namespace that has loopback and nothing else, and none of them names a network.
  */
-export async function createPod(executable: string, name: string, owner: string | undefined, env: Record<string, string>, timeoutMs: number): Promise<void> {
-  const created = await runEngine(executable, ["pod", "create", "--name", name, ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), "--share", "none"], env, timeoutMs);
+export async function createPod(executable: string, name: string, owner: string | undefined, env: Record<string, string>, timeoutMs: number, sharedNetwork = false): Promise<void> {
+  const share = sharedNetwork ? ["--share", "net", "--network", "none"] : ["--share", "none"];
+  const created = await runEngine(executable, ["pod", "create", "--name", name, ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), ...share], env, timeoutMs);
   if (created.code !== 0) throw new Error(`pod ${name} could not be created${created.timedOut ? ` within ${timeoutMs}ms` : ""}: ${created.stderr.trim() || `exit ${created.code}`}`);
 }
 
