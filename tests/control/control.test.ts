@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/pr
 import net from "node:net";
 import path from "node:path";
 
-import { DiskSnapshot, type DirectoryMeasure } from "../../src/app/disk-snapshot";
+import { DiskSnapshot, DISK_SNAPSHOT_INTERVAL_MS, type DirectoryMeasure } from "../../src/app/disk-snapshot";
 import { ConveyorService } from "../../src/app/service";
 import { EXIT } from "../../src/cli/args";
 import { systemd } from "../../src/cli/commands/service";
@@ -788,6 +788,7 @@ describe("status disk sizes from the coordinator's snapshot", () => {
   function snapshotOf(sizes: Record<string, number | Error> | (() => Promise<Record<string, number | Error>>)) {
     const counts: Record<string, number> = {};
     let fire: (() => void) | null = null;
+    let now = 1_000_000;
     const measure: DirectoryMeasure = async (name) => {
       counts[name] = (counts[name] ?? 0) + 1;
       const answers = typeof sizes === "function" ? await sizes() : sizes;
@@ -797,9 +798,10 @@ describe("status disk sizes from the coordinator's snapshot", () => {
     };
     const snapshot = new DiskSnapshot({
       directories: Object.fromEntries(NAMES.map((name) => [name, `/${name}`])), measure,
+      now: () => now,
       schedule: (run) => { fire = run; return () => { fire = null; }; },
     });
-    return { snapshot, counts, nextPass: async () => { fire!(); await Bun.sleep(20); } };
+    return { snapshot, counts, nextPass: async () => { now += DISK_SNAPSHOT_INTERVAL_MS; fire!(); await Bun.sleep(20); } };
   }
   const started = async (snapshot: DiskSnapshot) => { snapshot.start(); cleanups.push(() => snapshot.stop()); await Bun.sleep(20); };
   const walksObserved = async () => {
@@ -895,5 +897,18 @@ describe("status disk sizes from the coordinator's snapshot", () => {
     }
     expect(counts).toEqual(before);
     expect(await walks.duRuns()).toEqual([]);
+  });
+
+  test("AC-3.1 AC-5.5: the real service lifecycle starts the snapshot and close stops it", async () => {
+    const { snapshot, counts, nextPass } = snapshotOf({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
+    const { service, cli } = await running({ diskSnapshot: snapshot });
+    service.start();
+    await Bun.sleep(50);
+    expect(JSON.parse((await cli("status", "--json")).out).disk).toEqual({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
+    expect(Object.keys(service.controlSources().diskUsage()).sort()).toEqual([...NAMES].sort());
+    await service.close();
+    const before = { ...counts };
+    await expect(nextPass()).rejects.toBeDefined();
+    expect(counts).toEqual(before);
   });
 });

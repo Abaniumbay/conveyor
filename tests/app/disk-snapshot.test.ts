@@ -119,6 +119,28 @@ describe("DiskSnapshot", () => {
     snapshot.stop();
   });
 
+  test("AC-5.2: every directory starts at least an interval after its own previous start, even when an earlier one speeds up", async () => {
+    const clock = world();
+    const starts: Record<string, number[]> = {};
+    const calls: Record<string, number> = {};
+    const measure: DirectoryMeasure = async (name) => {
+      (starts[name] ??= []).push(clock.now());
+      calls[name] = (calls[name] ?? 0) + 1;
+      // logs is slow in the first pass and fast afterwards, which used to pull artifacts closer.
+      if (name === "logs" && calls[name] === 1) await new Promise<void>((resolve) => clock.schedule(resolve, 2 * MINUTE));
+      return 1;
+    };
+    const snapshot = new DiskSnapshot({ directories: DIRECTORIES, measure, ...clock });
+    snapshot.start();
+    await settle();
+    await clock.advance(20 * MINUTE);
+    snapshot.stop();
+    for (const name of Object.keys(DIRECTORIES)) {
+      expect(starts[name]!.length).toBeGreaterThan(2);
+      for (let i = 1; i < starts[name]!.length; i += 1) expect(starts[name]![i]! - starts[name]![i - 1]!).toBeGreaterThanOrEqual(DISK_SNAPSHOT_INTERVAL_MS);
+    }
+  });
+
   test("AC-3.3 AC-5.4: a failed measurement keeps the last good figure and is not retried inside the interval", async () => {
     const clock = world();
     const measured = counting((name, call) => (name === "state" ? (call === 1 ? 4096 : new Error("boom")) : name === "logs" ? 100 : name === "artifacts" && call === 1 ? new Error("boom") : 5));

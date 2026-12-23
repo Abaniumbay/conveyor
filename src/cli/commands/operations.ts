@@ -57,12 +57,20 @@ export function formatBytes(bytes: number): string {
 /** The state locations from the configuration, or the home layout when it does not load. */
 export async function statePaths(context: CommandContext): Promise<{ state: string; logs: string; artifacts: string; worktrees: string; backups: string }> {
   const config = await loadConfig(context.paths.config, null, { home: context.paths.home }).catch(() => null);
+  return stateDirectories(config, context.paths);
+}
+
+/** The five state directories by the name status reports them under; shared with the coordinator's measurements. */
+export function stateDirectories(
+  config: { settings: { database: string; logs: string; artifacts: string; workspaces: string } } | null,
+  paths: { state: string; logs: string; artifacts: string; worktrees: string; backups: string },
+): { state: string; logs: string; artifacts: string; worktrees: string; backups: string } {
   return {
-    state: config ? path.dirname(config.settings.database) : context.paths.state,
-    logs: config?.settings.logs ?? context.paths.logs,
-    artifacts: config?.settings.artifacts ?? context.paths.artifacts,
-    worktrees: config?.settings.workspaces ?? context.paths.worktrees,
-    backups: context.paths.backups,
+    state: config ? path.dirname(config.settings.database) : paths.state,
+    logs: config?.settings.logs ?? paths.logs,
+    artifacts: config?.settings.artifacts ?? paths.artifacts,
+    worktrees: config?.settings.workspaces ?? paths.worktrees,
+    backups: paths.backups,
   };
 }
 

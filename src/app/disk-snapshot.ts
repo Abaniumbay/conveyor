@@ -36,7 +36,9 @@ export class DiskSnapshot {
   readonly #schedule: (run: () => void, ms: number) => () => void;
   readonly #intervalMs: number;
   readonly #sizes = new Map<string, number>();
+  readonly #lastStart = new Map<string, number>();
   #cancel: (() => void) | null = null;
+  #cancelWait: (() => void) | null = null;
   #started = false;
   #stopped = false;
 
@@ -67,12 +69,27 @@ export class DiskSnapshot {
     this.#stopped = true;
     this.#cancel?.();
     this.#cancel = null;
+    this.#cancelWait?.();
+  }
+
+  /** Waits until a directory's own interval has passed since it was last measured; false when stopped meanwhile. */
+  async #waitFor(name: string): Promise<boolean> {
+    const last = this.#lastStart.get(name);
+    const wait = last === undefined ? 0 : last + this.#intervalMs - this.#now();
+    if (wait > 0) {
+      await new Promise<void>((resolve) => {
+        const cancel = this.#schedule(() => { this.#cancelWait = null; resolve(); }, wait);
+        this.#cancelWait = () => { cancel(); this.#cancelWait = null; resolve(); };
+      });
+    }
+    return !this.#stopped;
   }
 
   async #pass(): Promise<void> {
     const startedAt = this.#now();
     for (const [name, directory] of Object.entries(this.#directories)) {
-      if (this.#stopped) return;
+      if (!(await this.#waitFor(name))) return;
+      this.#lastStart.set(name, this.#now());
       try {
         const bytes = await this.#measure(name, directory);
         if (this.#stopped) return;
