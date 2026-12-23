@@ -21,6 +21,8 @@ const DEMO_PASSWORD = "demo-password-12chars";
 const DEMO_TIMEOUT = 30_000;
 const DEMO_TIME = "2026-09-15T12:00:00.000Z";
 const DEMO_WORKER = "pi";
+// CPU, memory and free disk of the coordinator, in the order the Workers section shows them.
+const DEMO_COORDINATOR_LOAD = ["12%", "2.1 GB", "48 GB"];
 const DEMO_FINISHED_TIME = "2026-09-15T12:01:32.000Z";
 const DEMO_CRITERIA_BODY = [
   "Deterministic demo item used only to regenerate documentation screenshots.",
@@ -605,19 +607,24 @@ async function stabilize(page: Page): Promise<void> {
     content:
       "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}",
   });
-  // Live refreshes re-render elapsed times; keep them pinned for the capture.
-  await page.evaluate(() => {
-    const pin = () =>
+  // Live refreshes re-render elapsed times and the load of this machine; keep them pinned for the capture.
+  await page.evaluate((load) => {
+    const pin = () => {
       document.querySelectorAll("[data-relative-time], time").forEach((node) => {
         if (node.textContent !== "demo time") node.textContent = "demo time";
       });
+      document.querySelectorAll(".worker-host .load-figures dd").forEach((node, index) => {
+        const value = load[index];
+        if (value !== undefined && node.textContent !== value) node.textContent = value;
+      });
+    };
     pin();
     new MutationObserver(pin).observe(document.body, {
       childList: true,
       subtree: true,
       characterData: true,
     });
-  });
+  }, DEMO_COORDINATOR_LOAD);
   await page.evaluate(() => document.fonts.ready);
   // The header shows "Connecting" until the live stream opens; capture only the settled state.
   await page

@@ -55,8 +55,9 @@ A pull request is ready when:
    [`docs/public-surface.txt`](docs/public-surface.txt) without a breaking fragment; review catches
    the rest (changed meaning, defaults, output).
 4. **Dashboard layout changes regenerate the screenshots.** Run `bun run docs:screenshots` and
-   commit the regenerated images in `docs/screenshots/` in the same pull request. The Check workflow
-   regenerates them twice and fails when they differ.
+   commit the regenerated images in `docs/screenshots/` in the same pull request. For changes
+   that touch the dashboard, the Screenshots workflow generates them twice and fails when the two
+   runs differ. It does not notice committed images that are out of date, so look at them yourself.
 5. **Generated documentation is regenerated.** Run `bun run docs:tasks` after changing a task,
    `bun run docs:cli` after changing a command or its options, `bun run docs:events` after changing
    an event, and `bun run docs:surface` after any of those or a change to a configuration key,

@@ -27,10 +27,10 @@ test("AC-7.1 the Check job runs the quality command after the tests with the LCO
   expect(run).toMatch(/if \[\[ -e coverage\/main\/lcov\.info \]\][\s\S]*--baseline-lcov coverage\/main\/lcov\.info/);
   expect(names).toContain("Check changed production-line coverage");
   expect(names).toContain("Store main LCOV");
-  expect(Object.keys(flow.jobs)).toEqual(["check", "package", "screenshots"]);
+  expect(Object.keys(flow.jobs)).toEqual(["check", "package"]);
   const workflows = await readdir(path.join(REPO, ".github/workflows"));
   expect(workflows.filter((file) => /\.ya?ml$/.test(file)).sort()).toEqual([
-    "check.yml", "release-start.yml", "release-tag.yml", "release.yml",
+    "check.yml", "release-start.yml", "release-tag.yml", "release.yml", "screenshots.yml",
   ]);
 });
 
