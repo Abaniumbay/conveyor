@@ -1524,7 +1524,7 @@ export class ConveyorStore {
       bindings.splice(bindings.length - actorClauses.length * 4, 0, pattern, pattern, pattern, pattern, pattern, pattern);
     }
     return {
-      where: `issues.source_state = 'closed' AND NOT (${workflow}) AND COALESCE(issues.projected_state, '') <> 'unlisted'${filters.length > 0 ? ` AND ${filters.join(" AND ")}` : ""}`,
+      where: `issues.source_state = 'closed' AND NOT COALESCE((${workflow}), 0) AND COALESCE(issues.projected_state, '') <> 'unlisted'${filters.length > 0 ? ` AND ${filters.join(" AND ")}` : ""}`,
       bindings,
     };
   }

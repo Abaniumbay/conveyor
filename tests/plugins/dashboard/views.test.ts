@@ -2826,7 +2826,7 @@ describe("ConveyorService dashboard", () => {
       payload: { message: "Step 7" },
     });
     expect(dashboard.backlog.map((issue) => issue.number)).toEqual([26]);
-    expect(dashboard.done).toMatchObject({ totalIssues: 26 });
+    expect(dashboard.done).toMatchObject({ totalIssues: 25 });
     expect(dashboard.done.issues).toHaveLength(20);
     expect(dashboard.done.issues[0]).toMatchObject({
       number: 25,
