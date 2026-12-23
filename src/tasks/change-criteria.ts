@@ -313,6 +313,22 @@ export const uncheckCriterion = criterionTool(
   (approvals, input, _reviewer, issueId) => approvals.withdraw(issueId, input.criterionId),
 );
 
+/** Why the entries cannot be recorded: each criterion, planned case and lookup they name must exist on the item. Null when all do. */
+function evidenceRefusal(deps: Deps, entries: RecordEvidenceInput["criteria"]): string | null {
+  const body = deps.store.getIssue(deps.issueId)?.body ?? "";
+  const known = new Map(criteriaOf(body).map((criterion) => [criterion.id, criterion]));
+  for (const entry of entries) {
+    const criterion = known.get(entry.criterionId);
+    if (!criterion) return `Unknown criterion "${entry.criterionId}"`;
+    if ("manual" in entry && !criterion.manual) return `Criterion "${entry.criterionId}" is not marked [Manual]`;
+  }
+  const planned = new Set((testPlanOf(body)?.cases ?? []).map((plannedCase) => plannedCase.id));
+  const tested = entries.flatMap((entry) => "tests" in entry ? [entry] : []);
+  const unplanned = tested.flatMap((entry) => entry.tests).find((test) => test.caseId !== undefined && !planned.has(test.caseId));
+  if (unplanned) return `Case "${unplanned.caseId}" is not in the test plan`;
+  return unknownLookups(deps.store, deps.issueId, tested.flatMap((entry) => entry.lookups ?? []));
+}
+
 /** Atomically replaces only the supplied criterion evidence entries. */
 export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, Deps> = {
   name: "change.recordCriterionTests",
@@ -321,21 +337,8 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
   reads: [], writes: [], invalidates: ["change"], mutating: true, journal: false,
   input: recordEvidenceInput,
   async run({ deps, input }: TaskArgs<unknown, RecordEvidenceInput, Deps>) {
-    const known = new Map(criteriaOf(deps.store.getIssue(deps.issueId)?.body ?? "").map((criterion) => [criterion.id, criterion]));
-    for (const entry of input!.criteria) {
-      const criterion = known.get(entry.criterionId);
-      if (!criterion) return fail(`Unknown criterion "${entry.criterionId}"; no evidence was recorded`);
-      if ("manual" in entry && !criterion.manual) return fail(`Criterion "${entry.criterionId}" is not marked [Manual]; no evidence was recorded`);
-    }
-    const planned = new Set((testPlanOf(deps.store.getIssue(deps.issueId)?.body ?? "")?.cases ?? []).map((plannedCase) => plannedCase.id));
-    for (const entry of input!.criteria) {
-      if (!("tests" in entry)) continue;
-      for (const test of entry.tests) {
-        if (test.caseId !== undefined && !planned.has(test.caseId)) return fail(`Case "${test.caseId}" is not in the test plan; no evidence was recorded`);
-      }
-    }
-    const unknown = unknownLookups(deps.store, deps.issueId, input!.criteria.flatMap((entry) => "tests" in entry ? entry.lookups ?? [] : []));
-    if (unknown) return fail(`${unknown}; no evidence was recorded`);
+    const refusal = evidenceRefusal(deps, input!.criteria);
+    if (refusal) return fail(`${refusal}; no evidence was recorded`);
     const evidence = (headSha: string | null) => input!.criteria.map((entry) => ({
       criterionId: entry.criterionId, manual: "manual" in entry, tests: "tests" in entry ? entry.tests.map((test) => {
         const recorded: { name: string; file: string; line?: number; description?: string; caseId?: string } = { name: test.name, file: test.file };

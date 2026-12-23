@@ -47,7 +47,7 @@ const resolveInput = z.object({
   /** What changed (fixed) or why nothing changed (invalid); posted as the reply on the finding. */
   comment: z.string().trim().min(1).max(2000),
   /** Release lookups recorded on the item that back the answer; the reply names each one. */
-  lookups: lookupIds.optional(),
+  lookups: lookupIds.default([]),
 }).strict();
 const listInput = z.object({ state: z.enum(["open", "resolved", "dismissed", "withdrawn"]).optional() }).strict();
 const dismissInput = z.object({ findingId: z.string().min(1), reason: z.string().trim().min(1).max(2000) }).strict();
@@ -193,8 +193,7 @@ const resolveFinding: TaskDefinition<unknown, z.output<typeof resolveInput>, Dep
     const findings = findingsOf(deps);
     const finding = findings.get(deps.issueId, input!.findingId);
     if (!finding) return fail(`Unknown finding "${input!.findingId}"; read change.listFindings`);
-    const cited = input!.lookups ?? [];
-    const unknown = unknownLookups(deps.store, deps.issueId, cited);
+    const unknown = unknownLookups(deps.store, deps.issueId, input!.lookups);
     if (unknown) return fail(`${unknown}; finding ${finding.id} was not resolved`);
     if (finding.state === "resolved") return pass({ findingId: finding.id, state: "resolved" });
     if (finding.state !== "open") return fail(`Finding ${finding.id} is ${finding.state}, not open`);
@@ -203,7 +202,7 @@ const resolveFinding: TaskDefinition<unknown, z.output<typeof resolveInput>, Dep
     const host = stored ? codeHostOf(deps) : null;
     const head = stored ? await host!.getChange({ address: deps.repository.address, id: stored.id }).then((change) => change.headSha, () => null) : null;
     const message = resolutionMessage(input!.verdict, displayNameOf(actor, deps), head, input!.comment)
-      + lookupsReply(citedLookups(deps.store, deps.issueId, cited));
+      + lookupsReply(citedLookups(deps.store, deps.issueId, input!.lookups));
     if (finding.source === "human") {
       // An imported finding follows its native thread, so the thread must be answered and resolved first.
       if (!stored || !finding.providerKey) return fail(`Finding ${finding.id} cannot be resolved: it has no change or native review reference`);
