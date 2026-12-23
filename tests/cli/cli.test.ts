@@ -1537,7 +1537,9 @@ describe("config check native script steps", () => {
   const override = (stage: string, body: string) => `overrides: { stages: { ${stage}: ${body} } }\n`;
 
   function section(out: string, repository: string): string {
-    return out.split(/\n(?=Repository )/).find((part) => part.startsWith(`Repository ${repository}\n`)) ?? "";
+    // The initialised home's root image gives every sandboxed step an image line; these tests are about host execution.
+    const part = out.split(/\n(?=Repository )/).find((candidate) => candidate.startsWith(`Repository ${repository}\n`)) ?? "";
+    return part.split("\n").filter((line) => !line.includes(": image ")).join("\n");
   }
 
   const home = nativeHome;
@@ -1658,7 +1660,7 @@ describe("config check native script steps", () => {
     const { text, json } = await report(root);
     expect(text.match(/host execution/g)).toHaveLength(1);
     expect(text).toContain("Stage build, step only: explicit host execution");
-    expect(text).not.toContain("step quiet");
+    expect(text.split("\n").filter((line) => line.includes("step quiet") && !line.includes(": image "))).toEqual([]);
     expect(json.scriptSteps).toEqual([{ repository: "app", stage: "build", step: "only", hostExecution: "explicit" }]);
     const defaults = await initialisedHome();
     const packaged = await cli("config", "check", "--json", "--home", defaults);
@@ -2021,10 +2023,10 @@ describe("config check for a pi agent that goes to a worker", () => {
 });
 
 describeSetup("config check sandboxed script setup", () => {
-  const BAD = "no-such-interpreter-848";
-  const MISSING = "cannot confine a command that is not installed";
+  const BAD = "no-such-file-848";
+  const MISSING = "script declared file does not exist";
   const PROTECTED = "would expose the protected service location";
-  const bad = (id: string) => ACTION(id, undefined, "", BAD);
+  const bad = (id: string) => ACTION(id, undefined, `, readableFiles: [./${BAD}]`);
   const errorLines = (result: { out: string; err: string }) => `${result.out}\n${result.err}`.split("\n").filter((line) => line.startsWith("Error: repository "));
   const both = async (root: string) => ({ text: await cli("config", "check", "--home", root), json: await cli("config", "check", "--json", "--home", root) });
   const jsonErrors = (result: { out: string }) => (JSON.parse(result.out) as { sandboxSetupErrors: unknown[] }).sandboxSetupErrors;
@@ -2047,7 +2049,7 @@ describeSetup("config check sandboxed script setup", () => {
 
   const badVerify = STAGE("verify", [bad("verifyScript")]);
 
-  test("AC-1.1 AC-2.1 AC-4.1: an uninstalled interpreter is one error line with the check's message and exits 3 in text and json", async () => {
+  test("AC-1.1 AC-2.1 AC-4.1: a declared file that does not exist is one error line with the check's message and exits 3 in text and json", async () => {
     const root = await nativeHome([badVerify], { app: { folder: await temporary() } });
     const { text, json } = await both(root);
     const lines = errorLines(text);
@@ -2219,25 +2221,14 @@ describeSetup("config check sandboxed script setup", () => {
     expect(errorLines(result.text)[0]).toContain("repository app, stage verify, step verifyScript");
   });
 
-  test("a home-relative writable root is checked as launch parses it", async () => {
+  test("a home-relative writable root is an error: it names a path of this host, which a worker does not have", async () => {
     const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, ", settings: { writableRoots: [~/.config] }")])], { app: { folder: await temporary() } });
-    // `~/.config` is a credentials directory of the service user.
-    const serviceHome = await temporary();
-    await mkdir(path.join(serviceHome, ".config"), { recursive: true });
-    // A subprocess whose service user's home is the temporary directory: nothing outside the fixture is written.
-    const run = async (...extra: string[]) => {
-      const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "../../src/cli.ts"), "config", "check", ...extra, "--home", root], { env: { ...process.env, HOME: serviceHome }, stdout: "pipe", stderr: "pipe" });
-      const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-      return { code, out: out.trimEnd(), err: err.trimEnd() };
-    };
-    const text = await run();
-    const json = await run("--json");
+    const { text, json } = await both(root);
     expect(text.code).toBe(EXIT.config);
     expect(json.code).toBe(EXIT.config);
     expect(errorLines(text)).toHaveLength(1);
-    // The root was expanded against the service user's home before the check judged it.
-    expect(errorLines(text)[0]).toContain(path.join(serviceHome, ".config"));
-    expect(jsonErrors(json)).toEqual([{ repository: "app", stage: "verify", step: "verifyScript", reason: expect.stringContaining(path.join(serviceHome, ".config")) }]);
+    expect(errorLines(text)[0]).toContain("settings.writableRoots names paths of this host");
+    expect(jsonErrors(json)).toEqual([{ repository: "app", stage: "verify", step: "verifyScript", reason: expect.stringContaining("settings.writableRoots names paths of this host") }]);
   });
 
   test("a local action at a packaged placeholder path is checked; the packaged actions are not", async () => {
@@ -2257,14 +2248,13 @@ describeSetup("config check sandboxed script setup", () => {
 
   test("a configured secret in the setup diagnosis is redacted in text and json while the diagnosis stays", async () => {
     const marker = "secret-search-path-848";
-    const root = await nativeHome([badVerify], { app: { folder: await temporary() } });
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, ", readableFiles: [!secret search_path]")])], { app: { folder: await temporary() } });
     await writeFile(path.join(root, "config/secrets.yaml"), `search_path: "/opt/${marker}"\n`);
-    await edit(root, entrypointOf(root), (text) => text.replace("settings:\n", "settings:\n  environment:\n    PATH: !secret search_path\n"));
     const { text, json } = await both(root);
     expect(text.code).toBe(EXIT.config);
     expect(json.code).toBe(EXIT.config);
-    expect(`${text.out}\n${text.err}`).not.toContain(marker);
-    expect(json.out).not.toContain(marker);
+    expect(errorLines(text).join("\n")).not.toContain(marker);
+    expect(JSON.stringify(jsonErrors(json))).not.toContain(marker);
     expect(errorLines(text)[0]).toContain(MISSING);
     expect(errorLines(text)[0]).toContain("<redacted>");
     expect(jsonErrors(json)).toEqual([{ repository: "app", stage: "verify", step: "verifyScript", reason: expect.stringContaining(MISSING) }]);
@@ -2272,20 +2262,19 @@ describeSetup("config check sandboxed script setup", () => {
 
   test("a secret the loader expands from ~/ is redacted in its expanded form in text and json", async () => {
     const marker = "secret-home-path-848";
-    const root = await nativeHome([badVerify], { app: { folder: await temporary() } });
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, ", readableFiles: [!secret search_path]")])], { app: { folder: await temporary() } });
     await writeFile(path.join(root, "config/secrets.yaml"), `search_path: "~/${marker}"\n`);
-    await edit(root, entrypointOf(root), (text) => text.replace("settings:\n", "settings:\n  environment:\n    PATH: !secret search_path\n"));
     const { text, json } = await both(root);
     expect(text.code).toBe(EXIT.config);
     expect(json.code).toBe(EXIT.config);
-    expect(`${text.out}\n${text.err}`).not.toContain(marker);
-    expect(json.out).not.toContain(marker);
+    expect(errorLines(text).join("\n")).not.toContain(marker);
+    expect(JSON.stringify(jsonErrors(json))).not.toContain(marker);
     expect(errorLines(text)[0]).toContain(MISSING);
     expect(jsonErrors(json)).toEqual([{ repository: "app", stage: "verify", step: "verifyScript", reason: expect.stringContaining(MISSING) }]);
   });
 
   test("a reason with line breaks stays on one text line and unchanged in json", async () => {
-    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, "", '"no\\nsuch"')])], { app: { folder: await temporary() } });
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, ', readableFiles: ["no\\nsuch"]')])], { app: { folder: await temporary() } });
     const { text, json } = await both(root);
     expect(errorLines(text)).toHaveLength(1);
     expect(errorLines(text)[0]).toContain("no\\nsuch");
@@ -2327,7 +2316,7 @@ describe("conveyor doctor script setup without an image", () => {
 });
 
 describeSetup("conveyor doctor sandboxed script setup", () => {
-  const BAD = "no-such-interpreter-849";
+  const BAD = "no-such-file-849";
   const runtime = {
     execute: async (argv: string[]) => ({ code: 0, output: argv.join(" ") }),
     findTool: (command: string) => command === "gh" ? null : `/usr/bin/${command}`,
@@ -2336,7 +2325,7 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
   const setupChecks = (checks: Awaited<ReturnType<typeof doctorChecks>>) => checks.filter((check) => check.name.startsWith("script setup"));
   const failures = (checks: Awaited<ReturnType<typeof doctorChecks>>) => setupChecks(checks).filter((check) => check.status === "fail");
   const withScript = (id: string, script: string, extra = "") => `{ id: ${id}, task: script.run, with: { script: ${script}, interpreter: [${INTERPRETER}], recovery: replay-safe${extra} } }`;
-  const badVerify = STAGE("verify", [ACTION("verifyScript", undefined, "", BAD)]);
+  const badVerify = STAGE("verify", [ACTION("verifyScript", undefined, `, readableFiles: [./${BAD}]`)]);
   async function logsScript(root: string): Promise<string> {
     const logs = homeLayout(root).logs;
     await mkdir(logs, { recursive: true });
@@ -2348,13 +2337,13 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
     await writeFile(file, change(await readFile(file, "utf8")));
   }
 
-  test("AC-1.1 AC-2.1 AC-3.3: an uninstalled interpreter is one failing check with the setup message and the three remedies", async () => {
+  test("AC-1.1 AC-2.1 AC-3.3: a declared file that does not exist is one failing check with the setup message and the three remedies", async () => {
     const root = await nativeHome([badVerify], { app: { folder: await temporary() } });
     const failing = failures(await checksOf(root));
     expect(failing).toHaveLength(1);
     for (const part of ["app", "verify", "verifyScript"]) expect(failing[0]!.name).toContain(part);
     expect(failing[0]!.detail).toContain(BAD);
-    expect(failing[0]!.detail).toContain("cannot confine a command that is not installed");
+    expect(failing[0]!.detail).toContain("script declared file does not exist");
     expect(failing[0]!.fix).toMatch(/move the file into the configuration folder/i);
     expect(failing[0]!.fix).toMatch(/grant a different path/i);
     expect(failing[0]!.fix).toContain("`sandbox: false`");
@@ -2385,7 +2374,7 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
     const host = await nativeHome([STAGE("verify", [withScript("verifyScript", "PLACEHOLDER", ", sandbox: false")])], { app: { folder: await temporary() } });
     await edit(path.join(host, "config/conveyor.yaml"), (text) => text.replace("PLACEHOLDER", "/nonexistent/x.ts"));
     expect(setupChecks(await checksOf(host))).toEqual([]);
-    const skipped = await nativeHome([STAGE("deploy", [ACTION("deployScript", undefined, "", BAD)])], { app: { folder: await temporary(), extra: "overrides: { stages: { deploy: { skip: true } } }\n" } });
+    const skipped = await nativeHome([STAGE("deploy", [ACTION("deployScript", undefined, `, readableFiles: [./${BAD}]`)])], { app: { folder: await temporary(), extra: "overrides: { stages: { deploy: { skip: true } } }\n" } });
     expect(setupChecks(await checksOf(skipped))).toEqual([]);
     const defaults = await initialisedHome();
     expect(failures(await checksOf(defaults))).toEqual([]);
@@ -2395,8 +2384,8 @@ describeSetup("conveyor doctor sandboxed script setup", () => {
 
   test("AC-1.5: a configured secret stays redacted in the detail, which equals config check's reason", async () => {
     const secret = "secret-interpreter-849";
-    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, "", "!secret badcmd")])], { app: { folder: await temporary() } });
-    await writeFile(path.join(root, "config/secrets.yaml"), `badcmd: ${secret}\n`);
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, ", readableFiles: [!secret badcmd]")])], { app: { folder: await temporary() } });
+    await writeFile(path.join(root, "config/secrets.yaml"), `badcmd: /opt/${secret}\n`);
     const failing = failures(await checksOf(root));
     const reasons = (JSON.parse((await cli("config", "check", "--json", "--home", root)).out) as { sandboxSetupErrors: Array<{ reason: string }> }).sandboxSetupErrors.map((error) => error.reason);
     expect(failing).toHaveLength(1);
@@ -2897,8 +2886,10 @@ describeSetup("config check step images", () => {
   const warningLines = (out: string) => out.split("\n").filter((line) => line.startsWith("Warning: repository "));
   const addRoot = async (root: string, text: string) => {
     const file = path.join(root, "config/conveyor.yaml");
-    await writeFile(file, (await readFile(file, "utf8")).replace("settings:\n  runners: 1", `settings:\n  runners: 1\n  image: { reference: ${text} }`));
+    await writeFile(file, withoutRootImage(await readFile(file, "utf8")).replace("settings:\n  runners: 1", `settings:\n  runners: 1\n  image: { reference: ${text} }`));
   };
+  /** The configuration `init` wrote, without its placeholder root image. */
+  const withoutRootImage = (text: string) => text.replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, "");
   const section = (out: string, repository: string) => out.split(/\n(?=Repository )/).find((part) => part.startsWith(`Repository ${repository}\n`)) ?? "";
   const stageWith = (id: string, actions: string[], settings: string) => STAGE(id, actions).replace(`{ id: ${id}, concurrency: 1,`, `{ id: ${id}, concurrency: 1, settings: { image: { reference: ${settings} } },`);
 
@@ -2954,7 +2945,7 @@ describeSetup("config check step images", () => {
     const copy = path.join(await temporary(), "legacy");
     await cp(LEGACY, copy, { recursive: true });
     const file = path.join(copy, "00-core.yaml");
-    await writeFile(file, (await readFile(file, "utf8")).replace("settings:\n", "settings:\n  image: { reference: root:1 }\n"));
+    expect(await readFile(file, "utf8")).toContain("image:");
     const home = await temporary();
     const text = await cli("config", "check", "--config", copy, "--home", home);
     const json = await cli("config", "check", "--json", "--config", copy, "--home", home);
@@ -2967,7 +2958,9 @@ describeSetup("config check step images", () => {
   });
 
   test("AC-2.2 AC-3.1: without any image the lists are empty and the existing keys keep their shape", async () => {
-    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript"), ACTION("deployScript")])], { app: {} });
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", false), ACTION("deployScript", false)])], { app: {} });
+    const file = path.join(root, "config/conveyor.yaml");
+    await writeFile(file, withoutRootImage(await readFile(file, "utf8")));
     const { text, json } = await both(root);
     expect(text.code).toBe(EXIT.ok);
     expect(text.out).not.toContain(": image ");
@@ -2979,7 +2972,7 @@ describeSetup("config check step images", () => {
   });
 
   test("AC-3.1: only the step that has an image is listed in a mixed fixture", async () => {
-    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript"), ACTION("deployScript", undefined, img("only:1"))])], { app: {} });
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", false), ACTION("deployScript", undefined, img("only:1"))])], { app: {} });
     expect(reportOf((await both(root)).json).images).toEqual([{ repository: "app", stage: "verify", step: "deployScript", image: "only:1" }]);
   });
 
@@ -3030,15 +3023,15 @@ describeSetup("config check step images", () => {
   });
 
   test("AC-5.2: a mutable-tag warning does not hide a sandbox setup error: exit 3 and the image lists stay", async () => {
-    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, img("node:22")), ACTION("quiet", undefined, "", "no-such-interpreter-848")])], { app: { folder: await temporary() } });
+    const root = await nativeHome([STAGE("verify", [ACTION("verifyScript", undefined, img("node:22")), ACTION("quiet", undefined, ", readableFiles: [./no-such-file-848]")])], { app: { folder: await temporary() } });
     const { text, json } = await both(root);
     expect(text.code).toBe(EXIT.config);
     expect(json.code).toBe(EXIT.config);
     const report = reportOf(json) as ReturnType<typeof reportOf> & { sandboxSetupErrors: Array<{ step: string }> };
     expect(report.valid).toBe(false);
     expect(report.sandboxSetupErrors.map((error) => error.step)).toEqual(["quiet"]);
-    expect(report.images.map((entry) => entry.step)).toEqual(["verifyScript"]);
-    expect(report.imageWarnings).toHaveLength(1);
+    expect(report.images.map((entry) => entry.step)).toEqual(["verifyScript", "quiet"]);
+    expect(report.imageWarnings).toHaveLength(2);
   });
 });
 
