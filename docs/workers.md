@@ -218,6 +218,8 @@ Every job a worker holds has a **lease**. The coordinator records it before the 
 
 While the worker is away, a running step waits; when it returns, the output goes on where it stopped. An agent's tool call or model request that was under way is neither lost nor made twice. Once the lease is lost, the step fails as an infrastructure error. An agent run then starts again from the last code and session the coordinator has; it does not fall back to another agent. A `replay-safe` step runs again. A `reconcile` step is asked first what happened, as after a restart. No attempt starts before the previous one has ended on its worker.
 
+A worker that cannot stop a job keeps trying (every 5 seconds) but not for ever: 2 minutes after its first attempt it gives the job up, logs that once, and tells the coordinator, which records the lease as lost and frees the slot. A removal of a container that does not answer counts as done when the engine then says the container does not exist. Because a given-up job may still run, the same job is not started again on any worker until the worker process restarts (it removes what it started) and reconnects without it, or the worker is revoked; the step waits with the reason "an earlier attempt has not ended yet". The same failure is logged at most once a minute per job. A worker that gave up while it was disconnected reports it at its next connection.
+
 Interrupting or pausing the item, and a timeout, remove the container on the worker. A coordinator that restarted no longer waits for the old jobs, so a returning worker stops them and the steps start again. A worker that crashed removes its leftover pods, containers and folders when it starts, before it takes a job; it does not start when it cannot.
 
 ## How code travels

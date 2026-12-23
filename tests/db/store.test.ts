@@ -61,7 +61,7 @@ describe("ConveyorStore", () => {
 
     expect(store.pragma("journal_mode")).toEqual([{ journal_mode: "wal" }]);
     expect(store.pragma("foreign_keys")).toEqual([{ foreign_keys: 1 }]);
-    expect(store.schemaVersion()).toBe(60);
+    expect(store.schemaVersion()).toBe(61);
 
     store.close();
   });
@@ -110,11 +110,11 @@ describe("ConveyorStore", () => {
     workers.createEnrollment("pi", "hash", new Date(Date.now() + 60_000).toISOString());
     const { id } = workers.join("hash", "key")!;
     workers.grantLease(id, "job-1", { repositoryId: "repo", itemId: "issue", stageId: "implementation", stepId: "implement" });
-    store.sqlite().exec("DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; ALTER TABLE workers DROP COLUMN release_at; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 56;");
+    store.sqlite().exec("DROP INDEX worker_leases_unconfirmed; ALTER TABLE worker_leases DROP COLUMN unconfirmed; DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; ALTER TABLE workers DROP COLUMN release_at; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 56;");
     store.close();
 
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(60);
+    expect(store.schemaVersion()).toBe(61);
     // The load table is back, the worker kept its row and has no load.
     expect(store.workers().get(id)).toMatchObject({ name: "pi", load: null });
     expect(store.workers().recordLoad(id, { cpuLoad: 1, memoryUsedBytes: 1, memoryTotalBytes: 2, diskFreeBytes: 1, diskTotalBytes: 2 }, new Date().toISOString())).toBe(true);
@@ -446,10 +446,10 @@ describe("ConveyorStore", () => {
     store.upsertRepository({ id: "repo", configName: "sample", source: "github", address: "owner/sample", folder: "workspace/sample", configHash: "hash" });
     store.upsertIssue({ id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "Evidence", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00.000Z" });
     store.replaceCriterionTestEvidence("issue", [{ criterionId: "a", manual: false, tests: [{ name: "old", file: "tests/a.test.ts" }], baseSatisfiedReason: null, recordedHead: "h", sourceLinkHead: "h", recordedAt: "2026-01-01T00:00:00.000Z" }]);
-    store.sqlite().exec("ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 60;");
+    store.sqlite().exec("DROP INDEX worker_leases_unconfirmed; ALTER TABLE worker_leases DROP COLUMN unconfirmed; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; DELETE FROM schema_migrations WHERE version >= 60;");
     store.close();
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(60);
+    expect(store.schemaVersion()).toBe(61);
     expect(store.criterionTestEvidence("issue")).toMatchObject([{ criterionId: "a", baseSatisfiedReason: null, tests: [{ name: "old", file: "tests/a.test.ts" }] }]);
     store.close();
   });
