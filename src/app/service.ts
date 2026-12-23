@@ -1295,9 +1295,9 @@ export class ConveyorService {
   private wakeClearedFollowUps(repositoryId: string, before: ReadonlyMap<string, string>): void {
     if (this.store.repositoryPause(repositoryId)) return;
     const journal = this.store.executions();
-    for (const issue of this.store.listIssues(repositoryId)) {
-      const previousBody = before.get(issue.id);
-      if (previousBody === undefined || followUpsFromBody(previousBody).length === 0 || followUpsFromBody(issue.body).length !== 0) continue;
+    for (const [issueId, previousBody] of before) {
+      const issue = this.store.getIssue(issueId);
+      if (!issue || followUpsFromBody(previousBody).length === 0 || followUpsFromBody(issue.body).length !== 0) continue;
       if (this.hasWaitingFollowUp(issue)) {
         journal.onStageChange(issue.id);
       }
@@ -1829,7 +1829,7 @@ export class ConveyorService {
   /** Reconciliation resets warnings; a parked item's pending message is re-applied from its journal. */
   private restorePendingStatus(repositoryId: string): void {
     if (this.store.repositoryPause(repositoryId)) return;
-    for (const issue of this.store.listIssues(repositoryId)) {
+    for (const issue of this.store.listLiveIssues(repositoryId)) {
       if (issue.projectedState !== "active" || issue.warning) continue;
       const message = this.store.executions().pendingMessage(issue.id);
       if (message === null) continue;
@@ -2297,12 +2297,11 @@ export class ConveyorService {
     const repository = this.config.repositories[repositoryId];
     if (!repository) return;
     const ciDisabled = repository.ci?.mode === "disabled";
-    const stored = ciDisabled
-      ? new Map<string, ReturnType<ConveyorStore["listIndicators"]>[number]>()
-      : new Map(this.store.listIndicators().filter((entry) => entry.id === CI_INDICATOR_ID).map((entry) => [entry.issueId, entry]));
-    for (const issue of this.store.listIssues(repositoryId)) {
+    const issues = scope === null
+      ? this.store.listIssues(repositoryId)
+      : [...scope].flatMap((number) => this.store.getIssueByNumber(repositoryId, number) ?? []);
+    for (const issue of issues) {
       if (issue.sourceState !== "open") continue;
-      if (scope !== null && !scope.has(issue.sourceNumber)) continue;
       const pullRequest = this.store.getCurrentPullRequest(issue.id);
       if (!pullRequest || pullRequest.state !== "open" || pullRequest.mergedAt) continue;
       try {
@@ -2310,7 +2309,7 @@ export class ConveyorService {
         if (!head) continue;
         this.setLiveChangeHead(issue.id, head);
         if (ciDisabled) continue;
-        const current = stored.get(issue.id);
+        const current = ciDisabled ? undefined : this.store.listIndicators(issue.id).find((entry) => entry.id === CI_INDICATOR_ID);
         // A stored indicator is kept only while it is for the current head and no longer "starting".
         if (current?.headSha === head && current.progress !== "starting") continue;
         const change = { repository: repository.address, changeId: String(pullRequest.number), url: pullRequest.url };

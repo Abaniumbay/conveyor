@@ -321,9 +321,9 @@ export class RepositorySync {
     const repository = this.#deps.config.repositories[repositoryId];
     if (!repository || store.repositoryPause(repositoryId)) return;
     const awaiting = (issueId: string) => store.getStageState(issueId)?.status === "awaiting-source";
-    for (const issue of store.listIssues(repositoryId)) {
+    for (const issue of store.listIssuesAtStageStatus({ repositoryId, status: "awaiting-source" })) {
       // Removing the paused label is itself a delivery, which makes the item ready.
-      if (issue.projectedState === "paused" || issue.projectedState === "unlisted" || !awaiting(issue.id)) continue;
+      if (issue.projectedState === "paused" || issue.projectedState === "unlisted") continue;
       try {
         await this.withRepositoryLock(repositoryId, async () => {
           // A delivery may have settled the item while this waited for the lock.
@@ -437,14 +437,12 @@ export class RepositorySync {
     // before anything makes another GitHub request, and without a read or a sync.
     if (isEventOf(event, "itemSource.itemChanged") && !event.payload.pullRequest && (event.payload.action === "deleted" || event.payload.action === "transferred")) {
       const gone = event.payload.number;
-      for (const issue of store.listIssues(repositoryId)) {
-        if (issue.sourceNumber === gone && issue.projectedState !== "unlisted") void this.#deps.purge(issue.id);
-      }
+      const issue = store.getIssueByNumber(repositoryId, gone);
+      if (issue && issue.projectedState !== "unlisted") void this.#deps.purge(issue.id);
       return;
     }
     const named = (numbers: readonly number[]) => {
-      const wanted = new Set(numbers);
-      return store.listIssues(repositoryId).filter((issue) => wanted.has(issue.sourceNumber));
+      return [...new Set(numbers)].flatMap((number) => store.getIssueByNumber(repositoryId, number) ?? []);
     };
     const work: Promise<void> = withEventContext({ actor: { kind: "webhook", id: event.actor.id } }, () => withCallSource("webhook", async () => {
       await this.#deps.applyCiEvent(repositoryId, event)
@@ -532,10 +530,16 @@ export class RepositorySync {
       await this.#deps.relabelOldPausedItems(id);
       // What Conveyor held before the read, so a `changed` pass re-reads relationships only for issues
       // GitHub reports changed (the listing overlaps the last read and returns some unchanged ones).
-      const before = new Map(store.listIssues(id).map((issue) => [issue.id, { body: issue.body, sourceUpdatedAt: issue.sourceUpdatedAt }]));
+      // Only the listed issues are read from the store: the rest of the history is not enumerated.
+      const before = new Map<string, { body: string; sourceUpdatedAt: string }>();
+      const applied: number[] = [];
       const listing = this.#issueListing(id, kind);
       const result = await reconcileRepository({
         ...this.#reconcileInput(id, repository),
+        onApply: (prior, sourceIssue) => {
+          applied.push(sourceIssue.number);
+          if (prior) before.set(prior.id, { body: prior.body, sourceUpdatedAt: prior.sourceUpdatedAt });
+        },
         ...(options.verifyTrust ? { verifyTrust: true } : {}),
         ...(listing.since !== undefined ? { since: listing.since } : {}),
       });
@@ -544,13 +548,16 @@ export class RepositorySync {
       const since = listing.since;
       const scope = since === undefined
         ? null
-        : new Set(store.listIssues(id).filter((issue) => issue.sourceUpdatedAt >= since && before.get(issue.id)?.sourceUpdatedAt !== issue.sourceUpdatedAt).map((issue) => issue.sourceNumber));
+        : new Set(applied.flatMap((number) => {
+          const issue = store.getIssueByNumber(id, number);
+          return issue && issue.sourceUpdatedAt >= since && before.get(issue.id)?.sourceUpdatedAt !== issue.sourceUpdatedAt ? [issue.sourceNumber] : [];
+        }));
       // A paused repository may refresh its projection, but cannot reconcile work that would
       // mutate source state or discard a worktree.
       if (store.repositoryPause(id)) return result.seen;
       await this.#deps.reconcileRelationships(id, repository.address, scope);
       if (scope !== null) await this.#deps.backfillCiIndicators(id, scope);
-      await this.#syncIssueFields(id, repository);
+      await this.#syncIssueFields(id, repository, scope);
       this.#deps.wakeClearedFollowUps(id, new Map([...before].map(([issueId, previous]) => [issueId, previous.body])));
       this.#deps.restorePendingStatus(id);
       if (this.#repositoryErrors.delete(id)) store.events().append("repository.healthChanged", { check: "reconcile", healthy: true }, { repositoryId: id });
@@ -619,7 +626,7 @@ export class RepositorySync {
       if (!repository) return;
       // A newer delivery or reconcile may have recorded the issue while the create call returned or
       // this waited for the lock: an older state changes nothing.
-      const prior = store.listIssues(repositoryId).find((issue) => issue.sourceNumber === created.number);
+      const prior = store.getIssueByNumber(repositoryId, created.number) ?? undefined;
       if (prior && Date.parse(prior.sourceUpdatedAt) > Date.parse(created.updatedAt)) return;
       const self = { login: "conveyor" };
       await reconcileRepository({
@@ -655,11 +662,15 @@ export class RepositorySync {
   }
 
   /** Read the configured issue-field values of enrolled issues that changed since they were last read. */
-  async #syncIssueFields(repositoryId: string, repository: Repository): Promise<void> {
+  async #syncIssueFields(repositoryId: string, repository: Repository, scope: ReadonlySet<number> | null): Promise<void> {
     const { config, store } = this.#deps;
     const refinement = repository.refinement;
     if (!refinement || refinement.fields.length === 0) return;
-    for (const issue of store.listIssues(repositoryId)) {
+    // An incremental pass reads the fields of the issues it applied; only a full pass weighs every stored item.
+    const issues = scope === null
+      ? store.listIssues(repositoryId)
+      : [...scope].flatMap((number) => store.getIssueByNumber(repositoryId, number) ?? []);
+    for (const issue of issues) {
       if (issue.sourceState !== "open" || !issue.labels.includes(config.labels.enrollment)) continue;
       if (issue.metadata.fieldsSyncedAt === issue.sourceUpdatedAt) continue;
       try {
@@ -690,8 +701,8 @@ export class RepositorySync {
 
   /** Just before the newest change Conveyor stored for a repository; undefined when it stored none. */
   #storedSince(repositoryId: string): string | undefined {
-    let newest = Number.NEGATIVE_INFINITY;
-    for (const issue of this.#deps.store.listIssues(repositoryId)) newest = Math.max(newest, Date.parse(issue.sourceUpdatedAt));
+    const stored = this.#deps.store.newestSourceUpdatedAt(repositoryId);
+    const newest = stored === null ? Number.NaN : Date.parse(stored);
     return Number.isFinite(newest) ? new Date(newest - ISSUE_LISTING_OVERLAP_MS).toISOString() : undefined;
   }
 
@@ -703,11 +714,12 @@ export class RepositorySync {
       await this.#refreshIssues(repositoryId, options.only);
       return;
     }
-    const followUpBodies = this.#followUpBodies(repositoryId);
+    const followUpBodies = new Map<string, string>();
     const listing = this.#issueListing(repositoryId, options.partial === true ? "changed" : "full");
     await reconcileRepository({
       ...this.#reconcileInput(repositoryId, repository),
       ...(listing.since !== undefined ? { since: listing.since } : {}),
+      onApply: (prior) => { if (prior) followUpBodies.set(prior.id, prior.body); },
       ...(options.includeIssueNumbers !== undefined ? { includeIssueNumbers: options.includeIssueNumbers } : {}),
     });
     listing.finish();
@@ -727,14 +739,14 @@ export class RepositorySync {
     const { store } = this.#deps;
     const repository = this.#deps.config.repositories[repositoryId];
     if (!repository) return;
-    const followUpBodies = this.#followUpBodies(repositoryId);
+    const followUpBodies = this.#followUpBodies(repositoryId, numbers);
     const issues = (await Promise.all([...new Set(numbers)].map(async (number) => {
       try {
         return await this.#deps.source.getIssue(repository.address, number);
       } catch (error) {
         if (!isIssueGone(error)) throw error;
         // 404/410: the issue is gone, which is the same as having no Conveyor labels.
-        const stored = store.listIssues(repositoryId).find((issue) => issue.sourceNumber === number);
+        const stored = store.getIssueByNumber(repositoryId, number);
         if (stored && stored.projectedState !== "unlisted") void this.#deps.purge(stored.id);
         return null;
       }
@@ -758,8 +770,12 @@ export class RepositorySync {
     store.events().append("repository.reconciled", { issueNumbers: [...scope] }, { repositoryId });
   }
 
-  #followUpBodies(repositoryId: string): Map<string, string> {
-    return new Map(this.#deps.store.listIssues(repositoryId).map((issue) => [issue.id, issue.body]));
+  /** The bodies the named issues have now, to compare once a pass has read them again. */
+  #followUpBodies(repositoryId: string, numbers: readonly number[]): Map<string, string> {
+    return new Map([...new Set(numbers)].flatMap((number) => {
+      const issue = this.#deps.store.getIssueByNumber(repositoryId, number);
+      return issue ? [[issue.id, issue.body] as [string, string]] : [];
+    }));
   }
 
   /**
@@ -776,8 +792,8 @@ export class RepositorySync {
   async #applyIssueDeliveryLocked(repositoryId: string, repository: Repository, change: DeliveredIssue): Promise<boolean> {
     const { store } = this.#deps;
     const number = change.issue.number;
-    const prior = store.listIssues(repositoryId).find((issue) => issue.sourceNumber === number);
-    const followUpBodies = this.#followUpBodies(repositoryId);
+    const prior = store.getIssueByNumber(repositoryId, number) ?? undefined;
+    const followUpBodies = this.#followUpBodies(repositoryId, [number]);
     // Deliveries can arrive out of order: an older state of the issue changes nothing. Timestamps have
     // one-second resolution, so a delivery stamped the same second as the stored state (Conveyor's own
     // writes land together) is not newer either. An unlisted item (a dependency placeholder carries
@@ -794,7 +810,7 @@ export class RepositorySync {
     // A run that must not go on (the item was closed, paused, left Conveyor) stops before closed-item
     // recovery makes any GitHub call for it.
     await this.#deps.runsEnded(this.#deps.interruptIneligibleRuns());
-    const applied = store.listIssues(repositoryId).find((issue) => issue.sourceNumber === number);
+    const applied = store.getIssueByNumber(repositoryId, number) ?? undefined;
     if (change.issue.state === "closed" && applied) await this.#deps.recoverClosedItem(repositoryId, applied, change.issue);
     if (store.repositoryPause(repositoryId)) return true;
     // A newly discovered or rediscovered item has no parent or dependencies yet: load them before the
@@ -858,10 +874,10 @@ export class RepositorySync {
         ...(entry.issueNumbers === null ? {} : { includeIssueNumbers: [...entry.issueNumbers] }),
       });
       this.#deps.schedule();
-      const issues = this.#deps.store.listIssues(repositoryId);
-      this.#deps.refreshStatusComments((entry.issueNumbers === null
-        ? issues
-        : issues.filter((issue) => entry.issueNumbers!.has(issue.sourceNumber))).map((issue) => issue.id));
+      const issues = entry.issueNumbers === null
+        ? this.#deps.store.listIssues(repositoryId)
+        : [...entry.issueNumbers].flatMap((number) => this.#deps.store.getIssueByNumber(repositoryId, number) ?? []);
+      this.#deps.refreshStatusComments(issues.map((issue) => issue.id));
     }).catch((error) => log.error("Repository reconciliation failed", { repository: repositoryId }, error));
     this.#webhookReconciles.set(repositoryId, entry.done);
     void entry.done.then(() => {

@@ -1363,6 +1363,65 @@ export class ConveyorStore {
     return rows.map((row) => this.mapIssue(row));
   }
 
+  /**
+   * The items a scheduling pass may start: active, ranked, and at a ready or retry-ready stage state. A closed
+   * source is no reason to skip one (its post-merge steps still run); a finished item is never read.
+   */
+  listSchedulableIssues(): StoredIssue[] {
+    const rows = this.#database
+      .query(
+        `SELECT i.* FROM stage_states s JOIN issues i ON i.id = s.issue_id
+         WHERE s.status IN ('ready', 'retry-ready') AND i.projected_state = 'active' AND i.queue_rank IS NOT NULL
+         ORDER BY i.queue_rank, i.repository_id, i.source_number`,
+      )
+      .all() as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapIssue(row));
+  }
+
+  /** The items of a repository whose stage state has this status, optionally only those in this projected state. */
+  listIssuesAtStageStatus(input: { repositoryId: string; status: string; projectedState?: string }): StoredIssue[] {
+    const rows = this.#database
+      .query(
+        `SELECT i.* FROM stage_states s JOIN issues i ON i.id = s.issue_id
+         WHERE s.status = ? AND i.repository_id = ? AND (? IS NULL OR i.projected_state = ?)
+         ORDER BY i.queue_rank IS NULL, i.queue_rank, i.source_number`,
+      )
+      .all(input.status, input.repositoryId, input.projectedState ?? null, input.projectedState ?? null) as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapIssue(row));
+  }
+
+  /** The items of a repository with an active enrollment whose source is not closed: the ones that can hold an in-progress slot. */
+  listInFlightCandidates(repositoryId: string): StoredIssue[] {
+    const rows = this.#database
+      .query(
+        `SELECT i.* FROM enrollments e JOIN issues i ON i.id = e.issue_id
+         WHERE e.status = 'active' AND i.repository_id = ? AND i.source_state <> 'closed'
+         GROUP BY i.id
+         ORDER BY i.queue_rank IS NULL, i.queue_rank, i.source_number`,
+      )
+      .all(repositoryId) as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapIssue(row));
+  }
+
+  /** Every item of a repository except finished history: a closed source whose projection is done. */
+  listLiveIssues(repositoryId: string): StoredIssue[] {
+    const rows = this.#database
+      .query(
+        `SELECT * FROM issues WHERE repository_id = ? AND NOT (source_state = 'closed' AND projected_state = 'done')
+         ORDER BY queue_rank IS NULL, queue_rank, source_number`,
+      )
+      .all(repositoryId) as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapIssue(row));
+  }
+
+  /** The newest source change stored for a repository, finished items included; null when it stored none. */
+  newestSourceUpdatedAt(repositoryId: string): string | null {
+    const row = this.#database
+      .query("SELECT MAX(source_updated_at) AS newest FROM issues WHERE repository_id = ?")
+      .get(repositoryId) as { newest: string | null } | null;
+    return row?.newest ?? null;
+  }
+
   /** Visible stopped items that have not changed workflow position since `before`. */
   listRecoveryCandidates(repositoryId: string, before: string): StoredIssue[] {
     const rows = this.#database
@@ -3497,6 +3556,17 @@ export class ConveyorStore {
       )
       .all() as Array<Record<string, SQLQueryBindings>>;
     return rows.map((row) => this.mapQuestion(row));
+  }
+
+  /** The open question of an item (it has at most one). */
+  getOpenQuestionForIssue(issueId: string): StoredQuestion | null {
+    const row = this.#database
+      .query(
+        `SELECT q.*, a.answer_json, a.source AS answer_source FROM questions q LEFT JOIN answers a ON a.question_id = q.id
+         WHERE q.issue_id = ? AND q.status = 'open'`,
+      )
+      .get(issueId) as Record<string, SQLQueryBindings> | null;
+    return row ? this.mapQuestion(row) : null;
   }
 
   /** Answered questions from prior runs of this item and stage, including pre-conversation data. */
