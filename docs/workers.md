@@ -29,7 +29,7 @@ You need a 64-bit Linux machine (x64 or arm64) with systemd, and an ordinary acc
    sudo loginctl enable-linger pi
    ```
 
-   Every container Conveyor starts runs with Podman's init process (`--init`), so that commands a job leaves behind are reaped and do not use up the container's process limit. Podman needs an init binary for it: `catatonit`, or the one `init_path` names in `containers.conf`. Without it every launch fails; `conveyor worker doctor` checks it.
+   The agent, script-step and run-network holder containers Conveyor starts run with Podman's init process (`--init`), so that commands a job leaves behind are reaped and do not use up the container's process limit. Podman needs an init binary for it: `catatonit`, or the one `init_path` names in `containers.conf`. Without it those launches fail; `conveyor worker doctor` checks it.
 
 2. Raspberry Pi OS only: let the kernel limit a container's memory. Add ` cgroup_enable=memory cgroup_memory=1` to the end of the one line in `/boot/firmware/cmdline.txt`, and restart the machine. Without it, a step that asks for memory never runs there.
 3. Install Conveyor as that account, without `sudo`, so that the worker can upgrade itself. Use the coordinator's version.

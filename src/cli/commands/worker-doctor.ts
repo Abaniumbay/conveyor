@@ -5,7 +5,7 @@ import { access, constants, mkdtemp, readFile, rm, stat, statfs } from "node:fs/
 import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser, removeContainerArgv, runEngine } from "../../isolation/container-launch";
+import { assertServiceUser, removeContainer, runEngine } from "../../isolation/container-launch";
 import { probeCoordinator } from "../../worker/client";
 import { coordinatorUrl } from "../../worker/protocol";
 import { EXIT } from "../args";
@@ -48,7 +48,7 @@ async function podmanCheck(version: string | null, info: PodmanInfo | Error): Pr
   return check("ok", version);
 }
 
-/** Podman's `--init` needs an init binary on the host: a container of an empty root folder shows whether it can start with one, without an image. */
+/** Podman's `--init` needs an init binary on the host: creating (not starting) a container of an empty root folder shows whether it can have one, without an image. */
 async function initCheck(): Promise<DoctorCheck> {
   const name = "Init process";
   const installInit = "install an init binary: sudo apt install catatonit (Debian, Ubuntu, Raspberry Pi OS), or set init_path in containers.conf";
@@ -56,17 +56,20 @@ async function initCheck(): Promise<DoctorCheck> {
   const container = `conveyor-doctor-${randomUUID()}`;
   const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
   try {
-    const { code, stderr, timedOut } = await runEngine("podman", ["run", "--init", "--rm", "--name", container, "--rootfs", folder, "/conveyor-probe"], environment, 30_000);
-    if (timedOut) return { name, status: "fail", detail: "starting a container with an init process took more than 30 seconds", fix: "run podman info and solve what it reports" };
-    // The folder is empty, so the probe's command cannot run: init that starts and then fails to execute it works.
-    if (code === 0 || /failed to exec pid1/i.test(stderr)) return { name, status: "ok", detail: "a container can be started with an init process" };
+    const { code, stderr, timedOut } = await runEngine("podman", ["create", "--init", "--name", container, "--rootfs", folder, "/conveyor-probe"], environment, 30_000);
+    try {
+      // The client may have been killed before it finished: the container is removed, and confirmed gone, whatever happened.
+      await removeContainer("podman", "podman", container, environment, 30_000);
+    } catch (error) {
+      return { name, status: "fail", detail: `the container of the init probe could not be removed: ${error instanceof Error ? error.message : String(error)}`, fix: `run podman rm --force ${container}` };
+    }
+    if (timedOut) return { name, status: "fail", detail: "creating a container with an init process took more than 30 seconds", fix: "run podman info and solve what it reports" };
+    if (code === 0) return { name, status: "ok", detail: "a container can be started with an init process" };
     const message = stderr.trim().slice(0, 300);
     return /catatonit|init binary|init_path|podman-init/i.test(stderr)
       ? { name, status: "fail", detail: `a container cannot be started with an init process: ${message}`, fix: installInit }
-      : { name, status: "fail", detail: `a container with an init process could not be tried: ${message}`, fix: "run podman run --init --rm --rootfs <an empty folder> /probe and solve what it reports" };
+      : { name, status: "fail", detail: `a container with an init process could not be tried: ${message}`, fix: "run podman create --init --rootfs <an empty folder> /probe and solve what it reports" };
   } finally {
-    // The client may have been killed before it removed the container.
-    await runEngine("podman", removeContainerArgv("podman", container), environment, 30_000).catch(() => undefined);
     await rm(folder, { recursive: true, force: true });
   }
 }

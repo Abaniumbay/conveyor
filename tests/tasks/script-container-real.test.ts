@@ -3,14 +3,13 @@
 // root, and a small image for the host platform already present locally under the tag below. Nothing here pulls:
 // to run it, load any small shell image (busybox) and tag it `conveyor-test-busybox:local` for the engine.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, readlinkSync, statSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { superviseProcess } from "../../src/execution/supervise";
-import type { ExecutionProcess } from "../../src/execution/types";
 import { removeContainer, renderContainerArgv, runEngine } from "../../src/isolation/container-launch";
 import { packageCacheVolumeName } from "../../src/isolation/package-cache";
 import { hostPlatform } from "../../src/isolation/image-preparation";
@@ -41,7 +40,7 @@ afterEach(async () => {
 });
 
 /** `grants` builds the step's extra configuration (access lists, declared files) from the run's base folder, where it may create its host paths. */
-async function runIn(engine: string, body: string, grants?: (base: string) => Promise<Record<string, unknown>>, agentEgress?: Record<string, unknown>, repositoryId = "repo", repositories?: Record<string, Record<string, unknown>>) {
+async function runIn(engine: string, body: string, grants?: (base: string) => Promise<Record<string, unknown>>, agentEgress?: Record<string, unknown>, repositoryId = "repo", repositories?: Record<string, Record<string, unknown>>, run?: { signal?: AbortSignal; interruptGrace?: string; workspaceMade?: (workspace: string) => void }) {
   const base = await shortTemporaryDirectory("cv-real-", { visibleInSandbox: true });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const [workspace, repository, scripts] = ["ws", "repo", "scripts"].map((name) => path.join(base, name)) as [string, string, string];
@@ -49,9 +48,11 @@ async function runIn(engine: string, body: string, grants?: (base: string) => Pr
   await writeFile(path.join(workspace, "seen.txt"), "seen");
   const config = await load({
     ...(agentEgress || repositories ? { repositories: { ...Object.fromEntries(Object.entries(repositories ?? {}).map(([id, settings]) => [id, { settings }])), ...(agentEgress ? { repo: { ...(repositories?.repo ? { settings: repositories.repo } : {}), extra: { agentEgress } } } : {}) } } : {}),
-    root: { artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`, image: { reference: IMAGE }, containerRuntime: { engine } },
+    root: { artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`, image: { reference: IMAGE }, containerRuntime: { engine }, ...(run?.interruptGrace ? { interruptGrace: run.interruptGrace } : {}) },
   });
+  run?.workspaceMade?.(workspace);
   const deps = {
+    ...(run?.signal ? { signal: run.signal } : {}),
     store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace }) },
     config, repository: { id: repositoryId, address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1",
   };
@@ -181,7 +182,12 @@ for (const engine of ENGINES) {
           output += decoder.decode(chunk.value);
         }
       };
-      return { name, child, printed, output: () => output };
+      /** Everything the command printed, once the container has ended. */
+      const drained = async () => {
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) output += decoder.decode(chunk.value);
+        return output;
+      };
+      return { name, child, printed, drained, output: () => output };
     }
     /** The names of the container's engine that are left. */
     const left = (name: string) => {
@@ -190,46 +196,75 @@ for (const engine of ENGINES) {
       return found.stdout.toString().trim();
     };
 
+    /** Runs `cmd` in the running container; the output is all that is looked at. */
+    const inside = (name: string, cmd: string) => Bun.spawnSync([engine, "exec", name, "sh", "-c", cmd], { stdout: "pipe", stderr: "pipe" });
+
     test("AC-5.1: no zombie is left by 200 orphaned commands, and without the init process there are some", async () => {
-      // Each orphan outlives its parent, which exits at once; PID 1 then never waits for anything (it becomes `sleep`), so only an init process reaps them. A separate process counts the zombies.
-      const script = `i=0; while [ $i -lt 200 ]; do (sh -c 'sleep 1' &) ; i=$((i+1)); done; echo spawned; exec sleep 30`;
+      // The orphans wait at a barrier (/tmp/go) so that none ends while PID 1 is still the launching shell, which would reap what it adopted.
+      // Once PID 1 is a command that never waits (`sleep`) or an init process, the barrier opens: only an init process reaps what then ends.
+      const script = `i=0; while [ $i -lt 200 ]; do (sh -c 'while [ ! -e /tmp/go ]; do sleep 1; done' &); i=$((i+1)); done; echo spawned; exec sleep 60`;
       const zombies = async (init: boolean) => {
         const run = await launch(script, { init });
         await run.printed("spawned");
-        await Bun.sleep(3_000);
-        const counted = Bun.spawnSync([engine, "exec", run.name, "sh", "-c", `n=0; for s in /proc/[0-9]*/stat; do case "$(cat $s 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo zombies=$n`], { stdout: "pipe", stderr: "pipe" });
+        let pid1 = "";
+        for (const end = Date.now() + 20_000; Date.now() < end; await Bun.sleep(200)) {
+          const found = inside(run.name, "cat /proc/1/comm");
+          pid1 = found.exitCode === 0 ? found.stdout.toString().trim() : "";
+          if (pid1 !== "" && pid1 !== "sh") break;
+        }
+        expect(pid1).not.toBe("");
+        expect(pid1).not.toBe("sh");
+        expect(inside(run.name, "touch /tmp/go").exitCode).toBe(0);
+        // Each orphan looks for the barrier once a second.
+        await Bun.sleep(4_000);
+        const counted = inside(run.name, `n=0; for s in /proc/[0-9]*/stat; do case "$(cat $s 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo zombies=$n`);
         expect(counted.exitCode).toBe(0);
+        const number = /^zombies=(\d+)$/m.exec(counted.stdout.toString());
+        expect(number).not.toBeNull();
         await removeContainer(engine, engine, run.name, environment, 30_000);
-        return Number(counted.stdout.toString().trim().replace("zombies=", ""));
+        return Number(number![1]);
       };
       expect(await zombies(true)).toBe(0);
       expect(await zombies(false)).toBeGreaterThan(0);
     });
 
-    test("AC-6.1: the exit code of the command is the container's exit code, with the init process as PID 1", async () => {
-      const run = await launch("echo pid1=$(cat /proc/1/comm); exit 3");
+    test("AC-6.1: the exit code of the command is the container's exit code, with the engine's init process as PID 1", async () => {
+      const run = await launch("c=$(cat /proc/1/comm) || exit 4; echo pid1=$c; exit 3");
       expect(await run.child.exited).toBe(3);
-      await run.printed("pid1=");
-      // The command is `sh`: another PID 1 is the init process.
-      expect(run.output()).not.toContain("pid1=sh");
+      const output = await run.drained();
+      const pid1 = /^pid1=(\S+)$/m.exec(output)?.[1];
+      // The command is `sh`: PID 1 is the engine's init process, docker-init (tini) or catatonit, or what init_path names.
+      expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
     });
 
-    for (const [what, command] of [["a command", "exec sleep 300"], ["a command that ignores the stop request", "trap '' TERM; while :; do sleep 1; done"]] as const) {
-      test(`AC-7.1: the shared stop path ends ${what} within the grace and leaves no container`, async () => {
-        const run = await launch(`echo ready; ${command}`);
-        await run.printed("ready");
-        const process: ExecutionProcess = { stdout: run.child.stdout, stderr: run.child.stderr, exited: run.child.exited, terminate: () => run.child.kill("SIGTERM"), kill: () => run.child.kill("SIGKILL") };
+    for (const [what, command, resists] of [["a command", "exec sleep 300", false], ["a command that ignores the stop request", "trap '' TERM; while :; do sleep 1; done", true]] as const) {
+      test(`AC-7.1: interrupting a script step that runs ${what} ends it within the grace and leaves no container`, async () => {
+        const key = createHash("sha256").update("deploy\0key-1").digest("hex").slice(0, 12);
         const stop = new AbortController();
-        const supervised = superviseProcess(process, { signal: stop.signal, interruptGraceMs: 2_000 });
+        let workspace = "";
+        // Ready when the workload can receive the signal (after the trap) and PID 1 is the engine's init process.
+        const ready = async () => {
+          const marker = path.join(workspace, "ready");
+          for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(100)) {
+            const text = await readFile(marker, "utf8").catch(() => "");
+            if (text.endsWith("\n")) return text.trim();
+          }
+          throw new Error("the step did not become ready");
+        };
+        const step = runIn(engine, `${resists ? "trap '' TERM; " : ""}echo "pid1=$(cat /proc/1/comm)" > /workspace/ready; ${command}`, undefined, undefined, "repo", undefined, { signal: stop.signal, interruptGrace: "2s", workspaceMade: (made) => { workspace = made; } });
+        const settled = step.then(() => null, (error: unknown) => error);
+        const marker = await ready();
+        expect(marker).toMatch(engine === "docker" ? /^pid1=(docker-init|tini)$/ : /^pid1=(catatonit|tini|podman-init|dumb-init|init)$/);
         const started = Date.now();
         stop.abort();
-        const outcome = await supervised;
-        // What a run's close() does next.
-        await removeContainer(engine, engine, run.name, environment, 30_000);
-        expect(outcome.interrupted).toBe(true);
-        expect(outcome.timedOut).toBe(false);
-        expect(Date.now() - started).toBeLessThan(2_000 + 5_000);
-        expect(left(run.name)).toBe("");
+        const error = await settled;
+        const took = Date.now() - started;
+        // Before the fallback teardown of the test.
+        expect(left(`conveyor-script-${key}`)).toBe("");
+        expect(String(error)).toContain("interrupted");
+        expect(took).toBeLessThan(2_000 + 5_000);
+        // A workload that ignores the stop request lives until the grace is over.
+        if (resists) expect(took).toBeGreaterThanOrEqual(1_800);
       });
     }
   });

@@ -452,12 +452,14 @@ describe("change.baseTestsRun without Bubblewrap", () => {
 
 /** A fake docker on PATH: its `run` records the host source of the `/workspace` mount and what `src/prod.ts` held in it, then writes the report there. */
 describe("change.baseTestsRun in a container", () => {
-  async function engine(w: World, executable = "docker") {
+  async function engine(w: World, executables: readonly string[] = ["docker"]) {
     const bin = w.at("bin");
     await mkdir(bin, { recursive: true });
     const log = w.at("engine.log");
-    const script = `#!/bin/sh
+    const script = (executable: string) => `#!/bin/sh
 echo "$*" >> "${log}"
+# One line per call, each argument ended by a unit separator, so argument boundaries are kept.
+{ printf '%s\\037' "$@"; echo; } >> "${log}.${executable}"
 [ "$1" = "info" ] && { echo '["name=seccomp,profile=builtin"]'; exit 0; }
 [ "$1" = "image" ] && { echo "${process.arch === "arm64" ? "linux/arm64" : "linux/amd64"}"; exit 0; }
 [ "$1" = "rm" ] && exit 0
@@ -471,10 +473,13 @@ if [ "$1" = "run" ]; then
 fi
 exit 2
 `;
-    await writeFile(path.join(bin, executable), script);
-    await chmod(path.join(bin, executable), 0o755);
+    for (const executable of executables) {
+      await writeFile(path.join(bin, executable), script(executable));
+      await chmod(path.join(bin, executable), 0o755);
+    }
     process.env.PATH = `${bin}:${originalPath}`;
-    return async () => (existsSync(log) ? (await readFile(log, "utf8")).split("\n").filter(Boolean) : []);
+    const lines = async (file: string) => (existsSync(file) ? (await readFile(file, "utf8")).split("\n").filter(Boolean) : []);
+    return Object.assign(() => lines(log), { argvOf: async (executable: string) => (await lines(`${log}.${executable}`)).map((line) => line.split("\x1f").slice(0, -1)) });
   }
 
   test("AC-3.5: with an image the command runs once in a container whose /workspace is the base copy", async () => {
@@ -491,15 +496,18 @@ exit 2
     expect(existsSync(src)).toBe(false);
   });
   const initIn = async (executable: "docker" | "podman") => {
+    const other = executable === "docker" ? "podman" : "docker";
     const w = await world({ repository: { image: { reference: "example.com/app:1" } }, root: { containerRuntime: { engine: executable } } });
-    const calls = await engine(w, executable);
+    const calls = await engine(w, ["docker", "podman"]);
     expect((await w.run()).status).toBe("pass");
-    const started = (await calls()).filter((line) => /^run /.test(line));
+    const started = (await calls.argvOf(executable)).filter(([command]) => command === "run");
     expect(started).toHaveLength(1);
-    const words = started[0]!.split(" ");
-    expect(words.filter((word) => word === "--init")).toHaveLength(1);
-    expect(words.indexOf("--init")).toBeLessThan(words.indexOf("example.com/app:1"));
-    for (const kept of ["--rm", "--entrypoint"]) expect(words).toContain(kept);
+    const argv = started[0]!;
+    expect(argv.filter((word) => word === "--init")).toHaveLength(1);
+    expect(argv.indexOf("--init")).toBeLessThan(argv.indexOf("example.com/app:1"));
+    expect(argv).toContain("--rm");
+    expect(argv[argv.indexOf("--entrypoint") + 1]).toBe("");
+    expect(await calls.argvOf(other)).toEqual([]);
   };
   test("AC-3.1: with docker configured the base tests' run request has one --init before the image", () => initIn("docker"));
   test("AC-3.1: with podman configured the base tests' run request has one --init before the image", () => initIn("podman"));

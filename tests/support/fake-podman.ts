@@ -143,15 +143,12 @@ if (command === "rm") {
 }
 const placed = (mounts) => (value) => { const mount = mounts.find(([, target]) => value === target || value.startsWith(target + "/")); return mount ? mount[0] + value.slice(mount[1].length) : value; };
 ${EXEC_PROGRAM}
-if (command !== "run") process.exit(2);
-// The doctor's probe of the init process: a container of an empty root folder.
-if (rest.includes("--rootfs")) {
-  // Present while it runs, removed on exit as --rm has it.
-  const probe = rest[rest.indexOf("--name") + 1];
-  writeFileSync(containers + probe, JSON.stringify({ pid: null, owner: null, network: null, pod: null, mounts: [] }));
-  if (rest.includes("--rm")) rmSync(containers + probe, { force: true });
+// The doctor's probe of the init process: a container of an empty root folder is created, not started.
+if (command === "create" && rest.includes("--init") && rest.includes("--rootfs")) {
+  writeFileSync(containers + rest[rest.indexOf("--name") + 1], JSON.stringify({ pid: null, owner: null, network: null, pod: null, mounts: [] }));
   process.exit(0);
 }
+if (command !== "run") process.exit(2);
 const flags = {}; let at = 0;
 for (; rest[at].startsWith("-"); at += 1) {
   if (["--rm", "--interactive", "--detach", "--init"].includes(rest[at]) || rest[at].includes("=")) continue;

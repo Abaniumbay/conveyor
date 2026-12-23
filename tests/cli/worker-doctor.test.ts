@@ -110,31 +110,34 @@ describe("conveyor worker doctor", () => {
   });
   test("without an init binary for Podman it says so and how to add it", async () => {
     const w = await world();
-    await (async (w) => { await w.podmanControl.failing("run --init", { code: 125, message: "catatonit not found in $PATH" }); })(w);
+    await (async (w) => { await w.podmanControl.failing("create --init", { code: 125, message: "catatonit not found in $PATH" }); })(w);
     const found = await w.problems();
     expect(found.problems).toHaveLength(1);
     expect(found.problems[0]).toMatch(/^fail Init process: a container cannot be started with an init process: Error: catatonit not found in \$PATH → install an init binary: sudo apt install catatonit .*init_path in containers\.conf$/);
     expect(found.code).toBe(EXIT.failure);
   });
-  test("an init that starts but cannot run the empty probe folder's command passes", async () => {
+  test("an init probe container that cannot be removed is a failure, not an ok", async () => {
     const w = await world();
-    await w.podmanControl.failing("run --init", { code: 127, message: "catatonit: failed to exec pid1: No such file or directory" });
-    expect((await w.problems()).problems).toEqual([]);
+    await w.podmanControl.failing("rm --force", { code: 1, message: "storage temporarily busy" });
+    const found = await w.problems();
+    expect(found.problems).toHaveLength(1);
+    expect(found.problems[0]).toMatch(/^fail Init process: the container of the init probe could not be removed: .*storage temporarily busy → run podman rm --force conveyor-doctor-/);
+    expect(found.code).toBe(EXIT.failure);
   });
   test("another failure of the init probe is reported as one that could not be tried, not as a missing init", async () => {
     const w = await world();
-    await w.podmanControl.failing("run --init", { code: 126, message: "crun: open executable: Permission denied" });
+    await w.podmanControl.failing("create --init", { code: 126, message: "crun: open executable: Permission denied" });
     const found = await w.problems();
     expect(found.problems).toHaveLength(1);
-    expect(found.problems[0]).toMatch(/^fail Init process: a container with an init process could not be tried: .*Permission denied → run podman run --init/);
+    expect(found.problems[0]).toMatch(/^fail Init process: a container with an init process could not be tried: .*Permission denied → run podman create --init/);
     expect(found.code).toBe(EXIT.failure);
   });
   test("the init probe is a named container that is removed whatever happened", async () => {
     const w = await world();
-    await w.podmanControl.failing("run --init", { code: 125, message: "catatonit not found in $PATH" });
+    await w.podmanControl.failing("create --init", { code: 125, message: "catatonit not found in $PATH" });
     await w.problems();
     const calls = await w.podmanControl.calls();
-    const run = calls.find(([command, ...rest]) => command === "run" && rest.includes("--init"))!;
+    const run = calls.find(([command, ...rest]) => command === "create" && rest.includes("--init"))!;
     const name = run[run.indexOf("--name") + 1]!;
     expect(name).toMatch(/^conveyor-doctor-/);
     expect(calls).toContainEqual(["rm", "--force", "--time", "0", name]);
