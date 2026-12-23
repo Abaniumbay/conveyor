@@ -9,7 +9,7 @@ import { z } from "zod";
  * refusal (`challenge`, `refused` and the `facts.protocol` of `hello`) never change: with them a worker of any version
  * learns which release to install.
  */
-export const WORKER_PROTOCOL_VERSION = 5;
+export const WORKER_PROTOCOL_VERSION = 6;
 
 /** The only path the worker endpoint serves. */
 export const WORKER_PATH = "/worker";

@@ -19,6 +19,7 @@ import path from "node:path";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
 import { localBackend } from "../../execution/local";
 import { superviseProcess, type SupervisedExit } from "../../execution/supervise";
+import { processLimitCause } from "../../execution/process-limit";
 import type { PreparedExecution } from "../../execution/types";
 import { cleanupSanitizedHome, prepareAgentEnvironment } from "../../isolation/environment";
 import { defaultRunVariables } from "../../isolation/run-environment";
@@ -506,7 +507,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     if (exitCode !== 0 || responseError) {
       // pi exits 0 in JSON mode even when the model request failed, so the response decides too.
       const kind = USAGE_LIMIT_PATTERN.test(detail) ? "usage-limit" : "process";
-      throw failure(exitCode !== 0 ? `pi exited with code ${exitCode}${detail ? `: ${detail}` : ""}` : `pi's model request failed: ${detail}`, kind);
+      throw failure(exitCode !== 0 ? `pi exited with code ${exitCode}${processLimitCause(child.processLimit)}${detail ? `: ${detail}` : ""}` : `pi's model request failed: ${detail}`, kind);
     }
     if (invalidLine) throw failure(`pi emitted invalid JSONL: ${invalidLine}`, "protocol");
     if (!sessionId) throw failure("pi finished without a session header", "protocol");

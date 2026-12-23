@@ -15,12 +15,13 @@ import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
+import type { ProcessLimitWatch } from "../execution/types";
 import type { ImageSettings } from "../config/image-settings";
 import { resolveFilesystemPath } from "../core/paths";
 import { sourceCheckoutRuntime } from "../self";
 import { startHolder } from "./container-holder";
 import type { PodService } from "./pod-services";
-import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, createPod, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, runEngine, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
+import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, createPod, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, runEngine, watchProcessLimit, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { agentLaunchCommand, checkToolchainPath, linkedGitPaths, standaloneRelease, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
 import type { RemotePlacement } from "./script-launch";
@@ -400,6 +401,8 @@ export interface AgentContainerLaunch {
   command(options: { environment: Record<string, string>; argv: readonly string[]; filesystem: AgentFilesystemOptions }): SandboxedCommand;
   /** Runs another command in the started container, as the harness's commands do; throws when it fails. */
   execute(command: readonly string[]): Promise<void>;
+  /** Starts watching the started container's process limit (see `watchProcessLimit`); a container that has not started has nothing to watch. */
+  watchProcessLimit(): ProcessLimitWatch;
   /** Stops and removes the harness's container; an already absent one is fine, a failed removal throws. */
   close(): Promise<void>;
 }
@@ -455,6 +458,10 @@ export function agentContainerLaunch(options: {
       } catch (error) {
         throw setup(error);
       }
+    },
+    watchProcessLimit() {
+      if (!name) throw new Error("the harness's container has not started");
+      return watchProcessLimit(container.engine, prepared.executable, name, prepared.env);
     },
     async execute(command) {
       if (!name) throw new Error("the harness's container has not started");

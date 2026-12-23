@@ -14,6 +14,7 @@ import path from "node:path";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
 import { localBackend } from "../../execution/local";
 import { superviseProcess, type SupervisedExit } from "../../execution/supervise";
+import { processLimitCause } from "../../execution/process-limit";
 import type { PreparedExecution } from "../../execution/types";
 import { assertContainerStarted } from "../../isolation/agent-container";
 import { prepareAgentEnvironment } from "../../isolation/environment";
@@ -402,7 +403,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       if (loginFailure === "renew") throw new ClaudeCodeRunnerError("the Claude Code login has expired and cannot be refreshed: renew it with `claude login`", "process", exitCode, stderr);
       if (loginFailure === "unavailable") throw new ClaudeCodeRunnerError("Claude Code could not start: the login refresh endpoint was unreachable or failed; the run is retried", "protocol", exitCode, stderr);
       const kind = USAGE_LIMIT_PATTERN.test(`${detail}\n${raw.slice(-4_000)}`) ? "usage-limit" : "process";
-      throw new ClaudeCodeRunnerError(`Claude Code exited with code ${exitCode}${detail ? `: ${detail}` : ""}`, kind, exitCode, stderr);
+      throw new ClaudeCodeRunnerError(`Claude Code exited with code ${exitCode}${processLimitCause(child.processLimit)}${detail ? `: ${detail}` : ""}`, kind, exitCode, stderr);
     }
     if (invalidLine) throw new ClaudeCodeRunnerError(`Claude Code emitted invalid JSONL: ${invalidLine}`, "protocol", exitCode, stderr);
     if (!final) throw new ClaudeCodeRunnerError("Claude Code finished without a result event", "protocol", exitCode, stderr);

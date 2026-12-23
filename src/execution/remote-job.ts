@@ -110,6 +110,8 @@ export class RemoteProcess implements ExecutionProcess {
   readonly exited: Promise<number>;
   /** The exit code, once the worker reported that the container is gone. */
   exitCode: number | null = null;
+  /** The process limit the worker saw the container reach, once it reported a failed run. */
+  processLimit: number | null = null;
   #stop: StopRequest | null = null;
   #stream: MultiplexedStream | null = null;
   #started = false;
@@ -132,8 +134,9 @@ export class RemoteProcess implements ExecutionProcess {
     this.stderr = output("stderr");
     this.exited = this.#end.promise;
     acrossConnections(job, RUN_JOB, (stream) => this.#follow(stream)).then(
-      async (exit) => {
+      async ({ exit, processLimit }) => {
         this.exitCode = exit;
+        this.processLimit = processLimit ?? null;
         clearTimeout(this.#giveUp);
         await bringBack();
         this.#settle(() => this.#end.resolve(exit));
@@ -163,7 +166,7 @@ export class RemoteProcess implements ExecutionProcess {
     if (this.#stream) void say(this.#stream, { stop }).catch(() => undefined);
   }
 
-  async #follow(stream: MultiplexedStream): Promise<number> {
+  async #follow(stream: MultiplexedStream): Promise<{ exit: number; processLimit?: number | undefined }> {
     const incoming = new Incoming(stream);
     await say(stream, { job: this.id, input: this.#started ? null : this.input.byteLength, from: this.#received });
     if (!this.#started) await stream.write(this.input);
@@ -172,7 +175,7 @@ export class RemoteProcess implements ExecutionProcess {
     try {
       for (;;) {
         const message = await incoming.line(outputSchema);
-        if ("exit" in message) return message.exit;
+        if ("exit" in message) return message;
         if ("started" in message) this.#started = true;
         else if ("stdout" in message) await this.#receive(incoming, "stdout", message.stdout);
         else await this.#receive(incoming, "stderr", message.stderr);

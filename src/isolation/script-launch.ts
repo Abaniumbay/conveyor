@@ -6,8 +6,9 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import type { ProcessLimitWatch } from "../execution/types";
 import type { ImageSettings } from "../config/image-settings";
-import { assertDockerIdentityMapped, CONTAINER_WORKSPACE, createPod, podName, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount, type ContainerNetwork, type ContainerVolume } from "./container-launch";
+import { assertDockerIdentityMapped, CONTAINER_WORKSPACE, createPod, podName, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, watchProcessLimit, withoutInheritedProxies, type ContainerMount, type ContainerNetwork, type ContainerVolume } from "./container-launch";
 import { startContainerNetwork } from "./container-network";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { prepareCacheVolume } from "./package-cache";
@@ -101,7 +102,7 @@ export type ScriptConfinement = SandboxScriptJob | ContainerScriptJob;
 
 export interface ConfinedScript extends ScriptLaunch {
   /** Set when the script runs in a container: the engine whose start failures are setup failures. */
-  container?: { engine: string };
+  container?: { engine: string; watchProcessLimit?: () => ProcessLimitWatch };
   /** Releases the forwarding endpoints and removes the run's private directories. */
   close(): Promise<void>;
 }
@@ -249,7 +250,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
       command: [...job.interpreter, scriptTarget],
     })];
     return {
-      argv, env, container: { engine: runtime.engine },
+      argv, env, container: { engine: runtime.engine, watchProcessLimit: () => watchProcessLimit(runtime.engine, executable, name, env) },
       close: async () => {
         // The pod goes first, with what is in it: the holder cannot be removed while a container uses its network.
         // A removal that fails throws before the holder and the run folders are touched, so the leftover stays visible.

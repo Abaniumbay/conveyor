@@ -3,6 +3,10 @@
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+import type { ProcessLimitWatch } from "../execution/types";
 import type { ContainerEngine } from "./image-preparation";
 import { PROXY_VARIABLES } from "./sandbox";
 
@@ -260,4 +264,49 @@ export async function removeOwnedContainers(executable: string, owner: string, e
   // Podman refuses to remove a container while others use its network, so those go first.
   const holds = (name: string) => name.startsWith(NETWORK_HOLDER_PREFIX);
   for (const name of [...names.filter((name) => !holds(name)), ...names.filter(holds)]) await removeContainer("podman", executable, name, env, timeoutMs);
+}
+
+/** Where the kernel mounts the control groups; the engine reports a container's cgroup relative to it. */
+const CGROUP_ROOT = "/sys/fs/cgroup";
+const WATCH_MS = 100;
+const INSPECT_MS = 5_000;
+
+/**
+ * Watches a Podman container's own pids accounting. The kernel counts the forks its pids controller rejected in the
+ * cgroup's `pids.events` (`max N`) and the limit is its `pids.max`. `--rm` removes the container and its cgroup the moment
+ * the command ends, so they are sampled while it runs, and once more when the watch is finished. A rejection that happens and ends the container between two samples is not seen. A watch never fails the run.
+ */
+export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>): ProcessLimitWatch {
+  const stopped = new AbortController();
+  let folder: string | null = null;
+  let limit: number | null = null;
+  let rejected = false;
+  const sample = async (): Promise<void> => {
+    if (folder === null) return;
+    const [events, max] = await Promise.all([readFile(path.join(folder, "pids.events"), "utf8").catch(() => null), readFile(path.join(folder, "pids.max"), "utf8").catch(() => null)]);
+    // The limit is kept from the last time it could be read.
+    const value = max === null ? NaN : Number(max.trim());
+    if (Number.isInteger(value) && value > 0) limit = value;
+    const count = events === null ? 0 : Number(/^max (\d+)$/m.exec(events)?.[1] ?? 0);
+    if (count > 0) rejected = true;
+  };
+  const watching = engine !== "podman" ? Promise.resolve() : (async () => {
+    while (!stopped.signal.aborted) {
+      if (folder === null) {
+        const found = await runEngine(executable, ["inspect", "--type", "container", "--format", "{{.State.CgroupPath}}", name], env, INSPECT_MS, stopped.signal);
+        const cgroup = found.code === 0 ? found.stdout.trim() : "";
+        if (cgroup) folder = path.join(CGROUP_ROOT, cgroup);
+      }
+      await sample();
+      await Bun.sleep(WATCH_MS);
+    }
+  })().catch(() => undefined);
+  return {
+    async finish() {
+      stopped.abort();
+      await watching;
+      await sample().catch(() => undefined);
+      return rejected ? limit : null;
+    },
+  };
 }

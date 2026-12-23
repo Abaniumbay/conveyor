@@ -72,6 +72,38 @@ appendFileSync(directory + "/environments.log", JSON.stringify([name, variables]
 const env = Object.fromEntries(variables.split("\\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), here(line.slice(line.indexOf("=") + 1))]));
 `;
 
+/**
+ * The control group of a run container: a folder of the fake's own that holds the kernel's `pids.events` and `pids.max`, which
+ * `inspect` reports relative to the cgroup root as the engine does. Only a run container has one, and only while `reachesProcessLimit` is set.
+ */
+const CGROUPS = `if (command === "inspect") {
+  const container = rest.at(-1);
+  if (!existsSync(containers + container) || !existsSync(directory + "/cgroups/" + container)) { console.error("Error: no such container " + container); process.exit(125); }
+  writeFileSync(directory + "/cgroups/" + container + "/inspected", "");
+  console.log(relative("/sys/fs/cgroup", directory + "/cgroups/" + container));
+  process.exit(0);
+}
+`;
+
+const CGROUP_SETUP = `// A run container of a test that made it reach its process limit: its cgroup holds the kernel's count of rejected forks.
+const cgroup = directory + "/cgroups/" + name;
+const pids = (name.startsWith("conveyor-agent-") || name.startsWith("conveyor-script-")) && existsSync(directory + "/pids.json") ? read(directory + "/pids.json") : null;
+if (pids) {
+  mkdirSync(cgroup, { recursive: true });
+  writeFileSync(cgroup + "/pids.events", "max " + pids.count + "\\n");
+  writeFileSync(cgroup + "/pids.max", pids.limit + "\\n");
+}
+`;
+
+const CGROUP_TEARDOWN = `const code = await child.exited;
+if (pids) {
+  // The engine's watcher is given the time it needs to look; the cgroup then goes with the container, as with --rm.
+  for (let waited = 0; !existsSync(cgroup + "/inspected") && waited < 5000; waited += 20) await Bun.sleep(20);
+  await Bun.sleep(300);
+  rmSync(cgroup, { recursive: true, force: true });
+}
+`;
+
 /** The part of the stand-in that runs a command in a container. */
 const EXEC_PROGRAM = `if (command === "exec") {
   // \`exec <container> <command>\` runs in a service container, with the environment it was given; \`exec --workdir <folder> <container> <command>\` in a run's.
@@ -110,7 +142,8 @@ const SERVICE_PROGRAM = `if (name.startsWith("conveyor-service-")) {
  * one, a container outlives a client that is killed and goes only with `rm`.
  */
 const PROGRAM = (directory: string) => `#!${process.execPath}
-import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { relative } from "node:path";
 const directory = ${JSON.stringify(directory)};
 const containers = directory + "/containers/";
 const pods = directory + "/pods/";
@@ -143,7 +176,7 @@ if (command === "rm") {
 }
 const placed = (mounts) => (value) => { const mount = mounts.find(([, target]) => value === target || value.startsWith(target + "/")); return mount ? mount[0] + value.slice(mount[1].length) : value; };
 ${EXEC_PROGRAM}
-// The doctor's probe of the init process: a container of an empty root folder is created, not started.
+${CGROUPS}// The doctor's probe of the init process: a container of an empty root folder is created, not started.
 if (command === "create" && rest.includes("--init") && rest.includes("--rootfs")) {
   writeFileSync(containers + rest[rest.indexOf("--name") + 1], JSON.stringify({ pid: null, owner: null, network: null, pod: null, mounts: [] }));
   process.exit(0);
@@ -182,11 +215,10 @@ const record = JSON.stringify({ pid: 0, owner, network, pod, mounts }).replace("
 const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
 const child = Bun.spawn(["/bin/sh", "-c", start, "sh", containers + name, record, ...rest.slice(at + 1).map(here)], { cwd: here(flags["--workdir"][0]), env: { PATH: process.env.PATH, ...env }, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 process.on("SIGTERM", () => child.kill("SIGTERM"));
-const relay = async (from, to) => { for await (const chunk of from) await Bun.write(to, chunk); };
+${CGROUP_SETUP}const relay = async (from, to) => { for await (const chunk of from) await Bun.write(to, chunk); };
 void (async () => { for await (const chunk of process.stdin) child.stdin.write(chunk); child.stdin.end(); })().catch(() => {});
 await Promise.all([relay(child.stdout, Bun.stdout), relay(child.stderr, Bun.stderr)]);
-const code = await child.exited;
-rmSync(containers + name, { force: true });
+${CGROUP_TEARDOWN}rmSync(containers + name, { force: true });
 process.exit(code);
 `;
 
@@ -234,6 +266,10 @@ export async function fakePodman(directory: string) {
       const failures = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
       return writeFile(file, JSON.stringify({ ...failures, [command]: { code: failure.code ?? 125, message: failure.message ?? "the engine refused", times: failure.times } }));
     },
+    /** From now on the run containers (not the holders and probes) report that their pids controller rejected `count` forks and that their limit is `limit`; a count of zero is a limit never reached. */
+    reachesProcessLimit: (reached: { limit: number; count?: number }) => writeFile(path.join(directory, "pids.json"), JSON.stringify({ limit: reached.limit, count: reached.count ?? 1 })),
+    /** The run containers report nothing about a process limit again. */
+    staysUnderProcessLimit: () => rm(path.join(directory, "pids.json"), { force: true }),
     /** The engine healthy again. */
     healthy: () => rm(path.join(directory, "failing.json"), { force: true }),
     containers: () => readdir(path.join(directory, "containers")),

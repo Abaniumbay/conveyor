@@ -160,5 +160,6 @@ export const outputSchema = z.union([
   z.object({ stdout: count.max(OUTPUT_CHUNK) }).strict(),
   z.object({ stderr: count.max(OUTPUT_CHUNK) }).strict(),
   /** The process ended and its container is gone. */
-  z.object({ exit: z.number().int() }).strict(),
+  /** `processLimit`: its container reached this process limit during the run; sent only for a run that ended non-zero. */
+  z.object({ exit: z.number().int(), processLimit: z.number().int().positive().optional() }).strict(),
 ]);
