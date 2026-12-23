@@ -95,6 +95,36 @@ export async function startRunNetwork(options: { directory: string; policy: Agen
   }
 }
 
+/** Creates the run's pod, when it has one, and the holder in it. A setup that fails closes the proxies and removes the pod. */
+async function startPodAndHolder(options: {
+  container: AgentContainer;
+  prepared: Parameters<typeof startAgentHolder>[0]["prepared"];
+  directory: string;
+  forwards: Parameters<typeof startAgentHolder>[0]["forwards"];
+  proxies: { close(): Promise<void> }[];
+}): Promise<Awaited<ReturnType<typeof startAgentHolder>>> {
+  const { container, prepared, directory, forwards, proxies } = options;
+  let podStarted = false;
+  try {
+    // Every forwarded socket is live before the holder is asked to reach it.
+    const missing = forwards.find((forward) => !existsSync(forward.socket));
+    if (missing) throw new ContainerSetupError(`the loopback port ${missing.port} is forwarded to ${missing.socket}, which does not exist`);
+    if (container.pod) {
+      podStarted = true;
+      await startAgentPod(container, prepared);
+    }
+    return await startAgentHolder({ container, prepared, directory, forwards });
+  } catch (error) {
+    let leftover: unknown;
+    if (podStarted) await removePod(prepared.executable, container.pod!, prepared.env, container.graceMs).catch((failed) => (leftover = failed));
+    await Promise.all(proxies.map((proxy) => proxy.close()));
+    if (leftover === undefined) throw error;
+    // The pod stays and nothing retries it: say so next to the reason the setup failed.
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ContainerSetupError(`${reason}; ${leftover instanceof Error ? leftover.message : String(leftover)}`, { cause: error });
+  }
+}
+
 async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Promise<RunNetwork> {
   const { directory, policy, container } = options;
   const dataSocket = path.join(directory, "data.sock");
@@ -160,27 +190,9 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   };
   let launch: ReturnType<typeof agentContainerLaunch> | undefined;
   let holder: Awaited<ReturnType<typeof startAgentHolder>> | undefined;
-  let podStarted = false;
   if (container && prepared) {
     const { forwards } = runPortPlan(portOptions);
-    try {
-      // Every forwarded socket is live before the holder is asked to reach it.
-      const missing = forwards.find((forward) => !existsSync(forward.socket));
-      if (missing) throw new ContainerSetupError(`the loopback port ${missing.port} is forwarded to ${missing.socket}, which does not exist`);
-      if (container.pod) {
-        podStarted = true;
-        await startAgentPod(container, prepared);
-      }
-      holder = await startAgentHolder({ container, prepared, directory, forwards });
-    } catch (error) {
-      let leftover: unknown;
-      if (podStarted) await removePod(prepared.executable, container.pod!, prepared.env, container.graceMs).catch((failed) => (leftover = failed));
-      await Promise.all(proxies.map((proxy) => proxy.close()));
-      if (leftover === undefined) throw error;
-      // The pod stays and nothing retries it: say so next to the reason the setup failed.
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new ContainerSetupError(`${reason}; ${leftover instanceof Error ? leftover.message : String(leftover)}`, { cause: error });
-    }
+    holder = await startPodAndHolder({ container, prepared, directory, forwards, proxies });
     launch = agentContainerLaunch({ container, prepared, holder, directory, forwarded: forwards.map((forward) => forward.socket) });
   }
   let closed: Promise<void> | undefined;
