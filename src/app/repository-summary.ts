@@ -94,7 +94,11 @@ export interface RepositorySummaries {
 export interface BuildRepositorySummariesInput {
   store: ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore & ReportStore;
   config: ConveyorConfig;
-  /** The board already loaded these rows; reuse them instead of issuing another list query. */
+  /**
+   * The board already loaded these rows; reuse them instead of issuing another list query. They are
+   * the board's live items and its Done window, so what history adds (done counts, deliveries,
+   * skipped reviews) is read from the store by targeted queries.
+   */
   issues?: readonly StoredIssue[];
   onboardingErrors?: ReadonlyMap<string, string>;
   reconciliationErrors?: ReadonlyMap<string, string>;
@@ -146,14 +150,13 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
   const activeRuns = store.listActiveIssueRuns();
   const activeIssueIds = new Set(activeRuns.map((run) => run.issueId));
   const questionIssueIds = new Set(store.listOpenQuestions().map((question) => question.issueId));
-  const issuesByRepository = new Map<string, StoredIssue[]>();
-  const allIssuesByRepository = new Map<string, StoredIssue[]>();
-  for (const issue of input.issues ?? store.listIssues()) {
-    if (!config.repositories[issue.repositoryId]) continue;
-    allIssuesByRepository.set(issue.repositoryId, [...(allIssuesByRepository.get(issue.repositoryId) ?? []), issue]);
-    if (issue.projectedState === "unlisted") continue;
-    issuesByRepository.set(issue.repositoryId, [...(issuesByRepository.get(issue.repositoryId) ?? []), issue]);
-  }
+  const bounded = input.issues !== undefined;
+  const doneCounts = bounded ? store.countDoneIssuesByRepository() : null;
+  const { issuesByRepository, allIssuesByRepository } = groupByRepository(config, input.issues ?? store.listIssues(), bounded ? store : null);
+  // Over the board's window the counts and the done state of a delivery come from the store, not from the rows held.
+  const doneCountOf = (id: string, doneIssueIds: ReadonlySet<string>) => doneCounts?.get(id) ?? doneIssueIds.size;
+  const isDoneIn = (doneIssueIds: ReadonlySet<string>) => (issueId: string) =>
+    bounded ? DONE_STATES.has(store.projectedStateOf(issueId) ?? "") : doneIssueIds.has(issueId);
   const recordedDeliveries = store.reports().deliveries();
   const reportByRepository = new Map(
     buildReport({ store, config, period: "30d", repository: null, now }).byRepository.map((report) => [report.id, report]),
@@ -184,37 +187,29 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       address: repository.address,
       addressUrl: codeHost?.type === "github" ? `https://github.com/${repository.address}` : null,
       color: (index % 8) + 1,
-      health: error !== null ? "degraded" : startupState === null ? "healthy" : "starting",
+      health: healthOf(error, startupState),
       startup: startupState,
       error,
       errorSummary: error === null ? null : concise(error, 240),
       lastReconciledAt,
-      pause: pause === null ? null : { actor: pause.actor, pausedAt: pause.pausedAt, reason: pause.reason },
+      pause: pause && { actor: pause.actor, pausedAt: pause.pausedAt, reason: pause.reason },
       backlog: nonDone.filter((issue) => issue.projectedStage === null).length,
       stages: stages.map((stage) => ({
         id: stage.id,
-        name: stage.name ?? displayName(stage.id),
+        name: stageNameOf(stage),
         count: nonDone.filter((issue) => issue.projectedStage === stage.id).length,
       })),
-      done: doneIssueIds.size,
+      done: doneCountOf(id, doneIssueIds),
       items: nonDone.map((issue) => ({
         number: issue.sourceNumber,
         title: issue.title,
         stage: issue.projectedStage,
         state: stateFor(issue, activeIssueIds, questionIssueIds, store),
       })),
-      deliveries: recordedDeliveries
-        .filter((delivery) => delivery.repository_id === id && doneIssueIds.has(delivery.issue_id))
-        .slice(0, 10)
-        .map((delivery) => ({ number: delivery.source_number, title: delivery.title, deliveredAt: delivery.delivered_at })),
-      skippedReviewItems: issuesWithHistory.flatMap((issue) => {
-        const count = reviewFindings.skippedNative(issue.id).length;
-        return count === 0 ? [] : [{ number: issue.sourceNumber, title: issue.title, count }];
-      }),
+      deliveries: recentDeliveries(recordedDeliveries, id, isDoneIn(doneIssueIds)),
+      skippedReviewItems: skippedReviewItemsOf(issuesWithHistory, reviewFindings),
       capacity: {
-        busy: new Set(activeRuns
-          .filter((run) => run.repository === id && !isLightweightRepositoryStage(config, run.repository, run.stageId))
-          .map((run) => run.issueId)).size,
+        busy: busyIssueCount(config, activeRuns, id),
         slots: repository.concurrency,
       },
       setup: {
@@ -222,24 +217,13 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
         baseBranch: repository.baseBranch,
         itemProvider: source?.type ?? repository.source,
         itemSync: itemSyncOf(source, config),
-        webhooks: itemSyncOf(source, config) === "polling" ? null : input.webhookHealth?.get(id) === true ? "healthy" : "unhealthy",
-        githubCalls: (() => {
-          const bySource = input.githubCalls?.byRepository[repository.address.toLowerCase()] ?? {};
-          const entries = Object.entries(bySource).map(([callSource, count]) => ({ source: callSource, count: count ?? 0 })).sort((left, right) => right.count - left.count);
-          return { total: entries.reduce((sum, entry) => sum + entry.count, 0), bySource: entries };
-        })(),
+        webhooks: webhooksOf(itemSyncOf(source, config), input.webhookHealth?.get(id)),
+        githubCalls: githubCallsOf(input.githubCalls, repository.address),
         ciProvider,
         ciMode: ci.mode,
         systemLabels: [...(repository.systemLabels ?? [])],
       },
-      trust: {
-        visibility: observedTrust?.visibility ?? "unknown",
-        checkedAt: observedTrust?.checkedAt ?? null,
-        warning: observedTrust ? observedTrust.warning : "Repository visibility has not yet been checked.",
-        permissionThreshold: publicRepositoryTrustPolicy.permissionThreshold,
-        extraTrustedLogins: [...(repository.extraTrustedLogins ?? [])],
-        ignoredInputCategories: [...publicRepositoryTrustPolicy.ignoredInputCategories],
-      },
+      trust: trustOf(observedTrust, repository.extraTrustedLogins),
       report30d: {
         delivered: report.delivered,
         inputTokens: report.inputTokens,
@@ -257,4 +241,84 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       agentEgressHosts: [...(repository.agentEgress?.httpsHosts ?? [])],
     })),
   };
+}
+
+/** Whether the repository is failing, still starting or healthy. */
+function healthOf(error: string | null, startupState: RepositoryStartupState | null) {
+  return error !== null ? "degraded" as const : startupState === null ? "healthy" as const : "starting" as const;
+}
+
+/** How many issues of the repository have an active run outside the lightweight stages. */
+function busyIssueCount(config: ConveyorConfig, runs: ReadonlyArray<{ repository: string; stageId: string; issueId: string }>, repositoryId: string): number {
+  return new Set(runs
+    .filter((run) => run.repository === repositoryId && !isLightweightRepositoryStage(config, run.repository, run.stageId))
+    .map((run) => run.issueId)).size;
+}
+
+/** A stage's configured name, or one derived from its id. */
+function stageNameOf(stage: { id: string; name?: string | undefined }): string {
+  return stage.name ?? displayName(stage.id);
+}
+
+/** Review artifacts skipped for each item, leaving out items with none. */
+function skippedReviewItemsOf(issues: readonly StoredIssue[], findings: { skippedNative(issueId: string): readonly unknown[] }) {
+  return issues.flatMap((issue) => {
+    const count = findings.skippedNative(issue.id).length;
+    return count === 0 ? [] : [{ number: issue.sourceNumber, title: issue.title, count }];
+  });
+}
+
+/** Webhook health, which only applies to a source that is not polled. */
+function webhooksOf(itemSync: string, healthy: boolean | undefined) {
+  return itemSync === "polling" ? null : healthy === true ? "healthy" as const : "unhealthy" as const;
+}
+
+/** The repository's GitHub call counts, busiest source first. */
+function githubCallsOf(calls: BuildRepositorySummariesInput["githubCalls"], address: string) {
+  const bySource = calls?.byRepository[address.toLowerCase()] ?? {};
+  const entries = Object.entries(bySource).map(([source, count]) => ({ source, count: count ?? 0 })).sort((left, right) => right.count - left.count);
+  return { total: entries.reduce((sum, entry) => sum + entry.count, 0), bySource: entries };
+}
+
+/** The repository's trust summary from the last observed visibility check. */
+function trustOf(observed: ReturnType<BuildRepositorySummariesInput["store"]["repositoryTrustStatus"]>, extraTrustedLogins: readonly string[] | undefined) {
+  return {
+    visibility: observed?.visibility ?? "unknown",
+    checkedAt: observed?.checkedAt ?? null,
+    warning: observed ? observed.warning : "Repository visibility has not yet been checked.",
+    permissionThreshold: publicRepositoryTrustPolicy.permissionThreshold,
+    extraTrustedLogins: [...(extraTrustedLogins ?? [])],
+    ignoredInputCategories: [...publicRepositoryTrustPolicy.ignoredInputCategories],
+  };
+}
+
+/** The repository's ten newest delivered items that are still done, stopping at the tenth so the reads do not grow with history. */
+function recentDeliveries<T extends { repository_id: string; issue_id: string; source_number: number; title: string; delivered_at: string }>(
+  deliveries: readonly T[],
+  repositoryId: string,
+  isDone: (issueId: string) => boolean,
+): Array<{ number: number; title: string; deliveredAt: string }> {
+  const recent: Array<{ number: number; title: string; deliveredAt: string }> = [];
+  for (const delivery of deliveries) {
+    if (recent.length >= 10) break;
+    if (delivery.repository_id !== repositoryId || !isDone(delivery.issue_id)) continue;
+    recent.push({ number: delivery.source_number, title: delivery.title, deliveredAt: delivery.delivered_at });
+  }
+  return recent;
+}
+
+/**
+ * Groups the rows by repository, once with the unlisted ones left out and once with all of them. When the rows are the
+ * board's window, skipped review artifacts of finished items outside it are added from the store.
+ */
+function groupByRepository(config: ConveyorConfig, issues: readonly StoredIssue[], history: Pick<BuildRepositorySummariesInput["store"], "listIssuesWithSkippedReviews"> | null) {
+  const issuesByRepository = new Map<string, StoredIssue[]>();
+  const allIssuesByRepository = new Map<string, StoredIssue[]>();
+  const add = (map: Map<string, StoredIssue[]>, issue: StoredIssue) => map.set(issue.repositoryId, [...(map.get(issue.repositoryId) ?? []), issue]);
+  for (const issue of [...issues, ...history?.listIssuesWithSkippedReviews().filter((issue) => !issues.some((known) => known.id === issue.id)) ?? []]) {
+    if (!config.repositories[issue.repositoryId]) continue;
+    add(allIssuesByRepository, issue);
+    if (issue.projectedState !== "unlisted" && issues.includes(issue)) add(issuesByRepository, issue);
+  }
+  return { issuesByRepository, allIssuesByRepository };
 }

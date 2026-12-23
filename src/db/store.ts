@@ -1524,11 +1524,11 @@ export class ConveyorStore {
   }
 
   /**
-   * Counts all items qualifying for the dashboard's Done lane in SQLite, without mapping historic
-   * issues into cards. The caller supplies the configured workflow labels because they are config,
-   * not durable database state.
+   * The SQL condition of the dashboard's Done lane for source-closed items: closed, listed, no longer
+   * in the configured workflow, matching the repository and search filters. The caller supplies the
+   * configured workflow labels because they are config, not durable database state.
    */
-  countFinishedIssues(query: FinishedIssueCountQuery): number {
+  private finishedCondition(query: FinishedIssueCountQuery): { where: string; bindings: SQLQueryBindings[] } {
     const { sql: workflow, bindings } = this.workflowClause(query.workflows);
     const filters: string[] = [];
     if (query.repositoryIds.length > 0) {
@@ -1553,14 +1553,87 @@ export class ConveyorStore {
       // Keep the six ordinary search fields ahead of the stage-specific actor clauses above.
       bindings.splice(bindings.length - actorClauses.length * 4, 0, pattern, pattern, pattern, pattern, pattern, pattern);
     }
-    const row = this.#database.query(`
-      SELECT COUNT(*) AS count
-      FROM issues
-      WHERE ${FINISHED_ISSUE_SQL.replace("$workflow", workflow)}
-      AND COALESCE(issues.projected_state, '') <> 'unlisted'
-      ${filters.length > 0 ? `AND ${filters.join(" AND ")}` : ""}
-    `).get(...bindings) as { count: number };
+    return {
+      where: `issues.source_state = 'closed' AND NOT COALESCE((${workflow}), 0) AND COALESCE(issues.projected_state, '') <> 'unlisted'${filters.length > 0 ? ` AND ${filters.join(" AND ")}` : ""}`,
+      bindings,
+    };
+  }
+
+  /**
+   * Counts the source-closed items of the dashboard's Done lane in SQLite, without mapping historic
+   * issues into cards. Finished roll-up parents still open at the source are not counted here: the
+   * caller holds them and decides whether their children are done.
+   */
+  countFinishedIssues(query: FinishedIssueCountQuery): number {
+    const { where, bindings } = this.finishedCondition(query);
+    const row = this.#database.query(`SELECT COUNT(*) AS count FROM issues WHERE ${where}`).get(...bindings) as { count: number };
     return Number(row.count);
+  }
+
+  /**
+   * The newest `limit` source-closed items of the Done lane, by last source update (newest first),
+   * then repository id, then source number (highest first). The index orders and bounds the read.
+   */
+  listFinishedIssues(query: FinishedIssueCountQuery, limit: number): StoredIssue[] {
+    if (limit <= 0) return [];
+    const { where, bindings } = this.finishedCondition(query);
+    const rows = this.#database.query(`
+      SELECT * FROM issues INDEXED BY issues_done_window_idx
+       WHERE ${where}
+       ORDER BY issues.source_updated_at DESC, issues.repository_id, issues.source_number DESC
+       LIMIT ?`).all(...bindings, limit) as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapIssue(row));
+  }
+
+  /**
+   * The listed items the live board works with: everything except source-closed items that finished
+   * (state closed, done or completed) outside the configured workflow. Each part reads an index.
+   */
+  listBoardIssues(workflows: FinishedIssueCountQuery["workflows"]): StoredIssue[] {
+    const bindings: SQLQueryBindings[] = [];
+    const legs = [
+      // Open items.
+      `SELECT * FROM issues WHERE (source_state < 'closed' OR source_state > 'closed') AND COALESCE(projected_state, '') <> 'unlisted'`,
+      // Closed items whose state is none of the finished ones: every state except closed, completed and done.
+      `SELECT * FROM issues WHERE source_state = 'closed' AND projected_state IS NOT NULL AND projected_state <> 'unlisted'
+         AND (projected_state < 'closed' OR (projected_state > 'closed' AND projected_state < 'completed')
+           OR (projected_state > 'completed' AND projected_state < 'done') OR projected_state > 'done')`,
+    ];
+    // Closed items that remain in a configured workflow stage.
+    for (const { repositoryId, stages } of workflows) {
+      if (stages.length === 0) continue;
+      legs.push(`SELECT * FROM issues WHERE source_state = 'closed' AND repository_id = ? AND projected_stage IN (${stages.map(() => "?").join(", ")})
+        AND COALESCE(projected_state, '') NOT IN ('done', 'inconsistent', 'unlisted')`);
+      bindings.push(repositoryId, ...stages);
+    }
+    const rows = this.#database.query(legs.join(" UNION ")).all(...bindings) as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapIssue(row)).sort((left, right) =>
+      Number(left.queueRank === null) - Number(right.queueRank === null) ||
+      (left.queueRank ?? 0) - (right.queueRank ?? 0) ||
+      (left.repositoryId < right.repositoryId ? -1 : left.repositoryId > right.repositoryId ? 1 : 0) ||
+      left.sourceNumber - right.sourceNumber);
+  }
+
+  /** How many items of each repository are done or completed, from an index. */
+  countDoneIssuesByRepository(): Map<string, number> {
+    const rows = this.#database.query(
+      `SELECT repository_id, COUNT(*) AS count FROM issues WHERE projected_state IN ('done', 'completed') GROUP BY repository_id`,
+    ).all() as Array<{ repository_id: string; count: number }>;
+    return new Map(rows.map((row) => [row.repository_id, Number(row.count)]));
+  }
+
+  /** The projected state of one item, without reading its record; null for an unknown item. */
+  projectedStateOf(issueId: string): string | null {
+    const row = this.#database.query("SELECT projected_state FROM issues WHERE id = ?").get(issueId) as { projected_state: string | null } | null;
+    return row?.projected_state ?? null;
+  }
+
+  /** The items with skipped review artifacts, in the order `listIssues` gives. */
+  listIssuesWithSkippedReviews(): StoredIssue[] {
+    const rows = this.#database.query(`
+      SELECT * FROM issues WHERE id IN (SELECT issue_id FROM skipped_review_artifacts)
+       ORDER BY queue_rank IS NULL, queue_rank, repository_id, source_number`).all() as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapIssue(row));
   }
 
   replaceRelationships(

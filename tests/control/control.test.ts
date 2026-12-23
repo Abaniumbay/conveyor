@@ -1184,7 +1184,8 @@ describe("board scope (#968)", () => {
     const finished = (await w.ids("?all=1")).filter((item) => !current.includes(item));
     const done = dashboardViews(w.service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 50, runId: null, issueId: null }).done.totalIssues;
     expect([...finished].sort()).toEqual([...history].sort());
-    expect(finished).toHaveLength(done);
+    // app:40 is a done roll-up parent whose child is still active: --all lists it, but the Done lane only counts roll-ups whose children are done (#967).
+    expect(finished.filter((item) => item !== "app:40")).toHaveLength(done);
   });
 
   test("keeps queue order with null ranks last and the row shape", async () => {
