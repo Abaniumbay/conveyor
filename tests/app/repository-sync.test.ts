@@ -17,9 +17,9 @@ async function setup(options: { webhook?: boolean } = {}) {
     purged: [] as string[], scheduled: 0, refreshed: [] as string[][], relationships: [] as Array<number[] | null>,
     forgotten: [] as number[][], interrupts: 0, resumedPurges: 0, labels: 0, registered: 0, created: [] as string[],
     recovered: [] as string[], scratch: 0, answers: 0, ciEvents: [] as string[], listings: [] as Array<string | undefined>,
-    order: [] as string[],
+    order: [] as string[], issueReads: [] as string[],
   };
-  const failures = { listing: null as Error | null, labels: null as Error | null, relationships: null as Error | null, relationshipDelay: 0 };
+  const failures = { issue: null as number | null, listing: null as Error | null, labels: null as Error | null, relationships: null as Error | null, relationshipDelay: 0 };
   const source = {
     ...world.items.client,
     listIssues: async (_address: string, listing?: { since?: string }) => {
@@ -27,6 +27,12 @@ async function setup(options: { webhook?: boolean } = {}) {
       if (failures.listing) throw failures.listing;
       return [...world.items.issues.values()].map((issue) => ({ ...issue, labels: [...issue.labels] }));
     },
+    getIssue: async (address: string, number: number) => {
+      calls.issueReads.push(`read ${number}`);
+      if (failures.issue === number) throw new Error("HTTP 502: Bad Gateway");
+      return world.items.client.getIssue(address, number);
+    },
+    forgetIssue: (_address: string, number: number) => { calls.issueReads.push(`forget ${number}`); },
     getIssueProvenance: async () => ({ enrollment: { login: "maintainer" }, title: { login: "maintainer" }, body: { login: "maintainer" } }),
     ensureLabels: async () => {
       calls.labels += 1;
@@ -169,6 +175,80 @@ describe("reconciling", () => {
     expect(calls.listings).toEqual([]);
     expect(events("service.reconciled")).toEqual([]);
     expect(calls.resumedPurges).toBe(1);
+  });
+
+  test("a periodic pass reads afresh only the items of a webhook repository that wait for their new stage's labels", async () => {
+    const { world, sync, calls, events } = await setup({ webhook: true });
+    const seed = (number: number, status: string, projection: { stage: string; state: string }) => {
+      world.items.add(number, ["conveyor", "conveyor:review"]);
+      world.seed(number, projection);
+      world.store.setStageState({ issueId: `issue-${number}`, stageId: "review", status, feedbackCycle: 0, configHash: "h" });
+    };
+    seed(1, "awaiting-source", { stage: "implementation", state: "active" });
+    seed(2, "running", { stage: "review", state: "active" });
+    seed(3, "awaiting-source", { stage: "review", state: "paused" });
+    seed(4, "error", { stage: "review", state: "active" });
+
+    await sync.reconcileAll({ skipFresh: true });
+
+    // The held copy is dropped before the read: it can miss a change whose delivery was lost.
+    expect(calls.issueReads).toEqual(["forget 1", "read 1"]);
+    expect(calls.listings).toEqual([]);
+    expect(events("service.reconciled")).toEqual([]);
+    expect([1, 2, 3, 4].map((number) => world.store.getStageState(`issue-${number}`)?.status)).toEqual(["ready", "running", "awaiting-source", "error"]);
+
+    await sync.reconcileAll({ skipFresh: true });
+    expect(calls.issueReads).toEqual(["forget 1", "read 1"]);
+  });
+
+  test("an item waiting for its new stage's labels that cannot be read is read again on the next pass and holds back no other", async () => {
+    const { world, sync, calls, failures } = await setup({ webhook: true });
+    for (const number of [1, 2]) {
+      world.items.add(number, ["conveyor", "conveyor:review"]);
+      world.seed(number, { stage: "implementation", state: "active" });
+      world.store.setStageState({ issueId: `issue-${number}`, stageId: "review", status: "awaiting-source", feedbackCycle: 0, configHash: "h" });
+    }
+    const status = (number: number) => world.store.getStageState(`issue-${number}`)?.status;
+    failures.issue = 1;
+
+    await sync.reconcileAll({ skipFresh: true });
+    expect([status(1), status(2)]).toEqual(["awaiting-source", "ready"]);
+    expect(sync.repositoryReady("repo")).toBe(true);
+
+    failures.issue = null;
+    await sync.reconcileAll({ skipFresh: true });
+    expect(status(1)).toBe("ready");
+    expect(calls.issueReads).toEqual(["forget 1", "read 1", "forget 2", "read 2", "forget 1", "read 1"]);
+  });
+
+  test("an item a delivery settles while the periodic pass waits for the repository is not read", async () => {
+    const { world, sync, calls } = await setup({ webhook: true });
+    world.items.add(1, ["conveyor", "conveyor:review"]);
+    world.seed(1, { stage: "implementation", state: "active" });
+    const setStatus = (status: string) => world.store.setStageState({ issueId: "issue-1", stageId: "review", status, feedbackCycle: 0, configHash: "h" });
+    setStatus("awaiting-source");
+
+    let pass!: Promise<void>;
+    await sync.withRepositoryLock("repo", async () => {
+      pass = sync.outsideLocks(() => sync.reconcileAll({ skipFresh: true }));
+      await Bun.sleep(5);
+      setStatus("ready");
+    });
+    await pass;
+
+    expect(calls.issueReads).toEqual([]);
+  });
+
+  test("a periodic pass reads no waiting item of a paused repository", async () => {
+    const { world, sync, calls } = await setup({ webhook: true });
+    world.items.add(1, ["conveyor", "conveyor:review"]);
+    world.seed(1, { stage: "implementation", state: "active" });
+    world.store.setStageState({ issueId: "issue-1", stageId: "review", status: "awaiting-source", feedbackCycle: 0, configHash: "h" });
+    world.store.pauseRepository("repo", "operator", "Maintenance");
+
+    await sync.reconcileAll({ skipFresh: true });
+
+    expect(calls.issueReads).toEqual([]);
   });
 
   test("a webhook repository lists only what changed: since its last listing, or after a restart its newest stored change", async () => {
