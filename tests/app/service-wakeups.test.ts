@@ -856,12 +856,12 @@ describe("in-progress waiters under changed stages", () => {
 
 describe("steps on workers", () => {
   /** An item whose next step is the script, while another item holds the only runner of this host. */
-  async function scriptNext(placement: "local" | "remote" | "prefer-remote", cursor = "runScript") {
+  async function scriptNext(cursor = "runScript", host = false) {
     const { config, first } = await setup(false, false, "script");
     Object.assign(config.settings, { runners: 1 });
     config.repositories.repo!.concurrency = 2;
     const script = config.plans!.find((plan) => plan.repositoryId === "repo")!.stages.find(({ id }) => id === "implementation")!.actions.find(({ id }) => id === "runScript")!;
-    Object.assign(script.with, { settings: { placement } });
+    if (host) Object.assign(script.with, { sandbox: false });
     addRunningHolder(first.store, config);
     parkInExitGate(first.store, { list: "actions", taskInstanceId: cursor });
     const workers = first.store.workers();
@@ -871,23 +871,21 @@ describe("steps on workers", () => {
   }
 
   test("an item that only starts steps on workers needs no runner of this host", async () => {
-    const { first } = await scriptNext("remote");
+    const { first } = await scriptNext();
     schedule(first.service);
     expect(first.executed).toEqual(["issue"]);
     await first.service.close();
   });
 
   test("an item that may still start something here waits for a runner", async () => {
-    for (const [placement, cursor] of [["local", "runScript"], ["prefer-remote", "runScript"], ["remote", "implement"]] as const) {
-      const { first } = await scriptNext(placement, cursor);
-      schedule(first.service);
-      expect(first.executed).toEqual([]);
-      await first.service.close();
-    }
+    const { first } = await scriptNext("runScript", true);
+    schedule(first.service);
+    expect(first.executed).toEqual([]);
+    await first.service.close();
   });
 
   test("an item gives its runner up while its step is on a worker, and the next item starts at once", async () => {
-    const { first, workers, worker } = await scriptNext("local");
+    const { first, workers, worker } = await scriptNext("runScript", true);
     workers.grantLease(worker, "other", { repositoryId: "repo", itemId: "another", stageId: "implementation", stepId: "runScript" });
     await Bun.sleep(0);
     expect(first.executed).toEqual([]);

@@ -92,7 +92,7 @@ async function loadWorldConfig(root: string, folder: string, options: ChildPlann
       settings: {
         database: path.join(root, "data/conveyor.sqlite"), logs: path.join(root, "data/logs"),
         workspaces: path.join(root, "data/worktrees"), artifacts: path.join(root, "data/artifacts"),
-        runners: options.runners ?? 8,
+        runners: options.runners ?? 8, image: { reference: "example.com/app:1" },
       },
       repositories: { conveyor: { items: "github", code: "github", address: "owner/conveyor", folder, baseBranch: "main", concurrency: options.repositoryConcurrency ?? 8, systemLabels: ["backend"], ci: { provider: "actions", mode: "required", junit: { artifact: "junit", path: "**/junit.xml" } } } },
     }),
