@@ -199,7 +199,8 @@ function remotePlacement(options: SandboxedScriptOptions): RemotePlacement | und
  */
 export async function confinedScriptJob(options: SandboxedScriptOptions): Promise<ScriptConfinement> {
   const { config } = options;
-  const image = resolveStepImage(config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step });
+  // The base tests of a change run here, in a container where the coordinator has an engine and in Bubblewrap where it has none.
+  const image = options.here && !config.settings.containerRuntime ? undefined : resolveStepImage(config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step });
   const key = createHash("sha256").update(options.instanceKey).digest("hex").slice(0, 12);
   const directory = path.join(config.settings.artifacts, `script-${key}`);
   const directories: ScriptDirectories = {
