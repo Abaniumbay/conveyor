@@ -269,7 +269,7 @@ interface Step { name?: string; run?: string; if?: string; "continue-on-error"?:
 
 test("AC-7.1 the Check job installs the pinned lizard before the tests and the quality step", async () => {
   const flow = parse(await readFile(path.join(REPO, ".github/workflows/check.yml"), "utf8")) as { jobs: Record<string, { steps: Step[] }> };
-  expect(Object.keys(flow.jobs)).toEqual(["check", "package", "screenshots"]);
+  expect(Object.keys(flow.jobs)).toEqual(["check", "package"]);
   const steps = flow.jobs.check!.steps;
   const install = steps.findIndex((step) => /pip install\b.*-r\s+\S+/.test(step.run ?? ""));
   expect(install).toBeGreaterThanOrEqual(0);
