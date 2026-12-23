@@ -113,14 +113,14 @@ describe("github mirror retention", () => {
       return new Proxy(statement, { get: (target, key) => key === "run" ? (...args: never[]) => { const result = (target.run as (...a: never[]) => { changes: number })(...args); deletes.push(result.changes); return result; } : (target as never)[key] });
     }) as typeof sqlite.query;
     const before = new Date(NOW.getTime() - 30 * DAY).toISOString();
-    let total = 0;
+    const sizes: number[] = [];
     for (;;) {
       const removed = store.pruneGithubMirrorBatch(before, 10);
-      total += removed;
+      sizes.push(removed);
       if (removed < 10) break;
     }
-    expect(total).toBe(27);
-    expect(deletes.length).toBeGreaterThanOrEqual(3);
+    expect(sizes).toEqual([10, 10, 7]);
+    expect(deletes.length).toBe(27);
     for (let index = 0; index < 3; index += 1) expect(has(issueKey(7, `/new${index}`))).toBe(true);
     store.close();
   });
@@ -311,15 +311,19 @@ describe("github mirror retention", () => {
     store.close();
   });
 
-  test("AC-6.1 legacy rows without provenance survive a reopen and stay readable", async () => {
+  test("AC-6.1 legacy rows without provenance survive the migration and stay readable", async () => {
     const first = await world();
     first.issue(7, "closed", true);
     first.pull(7, 9, "merged");
+    // Return the database to its shape before provenance existed, so reopening really runs the migration.
+    first.store.sqlite().exec("DROP INDEX github_mirror_updated_idx; ALTER TABLE github_mirror DROP COLUMN owners_json; DELETE FROM schema_migrations WHERE version >= 63;");
     const insert = first.store.sqlite().query("INSERT INTO github_mirror(key, kind, version, data, updated_at) VALUES (?, ?, 1, ?, ?)");
     insert.run(CHECKS, "checks", '{"check_runs":[]}', new Date(ago(400)).toISOString());
     insert.run(LOG, "log", '"text"', new Date(ago(400)).toISOString());
     first.store.close();
     const second = await world(first.root);
+    const columns = second.store.sqlite().query("PRAGMA table_info(github_mirror)").all() as Array<{ name: string }>;
+    expect(columns.map((column) => column.name)).toContain("owners_json");
     expect(await second.run()).toBe(0);
     expect(second.store.githubMirror().get(CHECKS)).toEqual({ kind: "checks", version: 1, value: { check_runs: [] }, at: ago(400) });
     expect(second.store.githubMirror().get(LOG)).toEqual({ kind: "log", version: 1, value: "text", at: ago(400) });

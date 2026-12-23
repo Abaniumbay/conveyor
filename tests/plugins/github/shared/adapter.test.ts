@@ -70,6 +70,20 @@ class DependencyTransport implements GitHubTransport {
 
 const SET = { address: "owner/repo", issueNumber: 1 };
 
+describe("GitHubAdapter attribution of reads to a change", () => {
+  test("listCheckRuns and jobLog carry the change as owner only when one is given", async () => {
+    const transport = new FakeTransport({ check_runs: [] }, { check_runs: [] }, "log", "log");
+    const adapter = new GitHubAdapter(transport, "conveyor");
+    await adapter.listCheckRuns("owner/repo", "abc", 18);
+    await adapter.listCheckRuns("owner/repo", "abc");
+    await adapter.jobLog("owner/repo", 5, 18);
+    await adapter.jobLog("owner/repo", 5);
+    expect(transport.requests.map((request) => request.owners)).toEqual([["change:18"], undefined, ["change:18"], undefined]);
+    expect("owners" in transport.requests[1]!).toBe(false);
+    expect("owners" in transport.requests[3]!).toBe(false);
+  });
+});
+
 describe("GitHubAdapter.setDependencies", () => {
   test("adds only the missing blockers", async () => {
     const transport = new DependencyTransport([2]);
