@@ -311,7 +311,15 @@ for (const engine of ENGINES) {
           instance: { id: "base-tests", stage: "implementation", idempotencyKey: `stop-${process.pid}-${Date.now()}`, resumed: false },
         }).then(() => null, (error: unknown) => error);
         let id = "";
-        cleanups.push(async () => { if (id) await removeContainer(engine, engine, id, environment, 30_000).catch(() => undefined); });
+        // Runs first (before the store is closed and the fixture deleted), whatever failed earlier: stop the task, wait for it within a bound, then remove every container of this fixture, captured or not.
+        cleanups.unshift(async () => {
+          stop.abort();
+          const settled = await Promise.race([task.then(() => true), Bun.sleep(30_000).then(() => false)]);
+          for (const candidate of new Set([id, ...containers().filter((found) => !before.has(found) && mine(found))].filter(Boolean))) {
+            await removeContainer(engine, engine, candidate, environment, 30_000).catch(() => undefined);
+          }
+          if (!settled) throw new Error("the base-test task did not settle within 30s of the abort");
+        });
         // Running: a new container exists, its PID 1 is the engine's init process and the workload (past its trap) is alive in it.
         for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {
           const fresh = containers().filter((candidate) => !before.has(candidate) && mine(candidate));
