@@ -41,12 +41,12 @@ function sources(change: (sources: SurfaceSources) => void = () => {}): SurfaceS
 }
 
 /** A repository whose main has the base surface, and a branch whose head has `head` and the given fragments. */
-async function pullRequest(head: SurfaceSources, fragments: Record<string, string> = {}): Promise<string> {
+async function pullRequest(head: SurfaceSources, fragments: Record<string, string> = {}, base: SurfaceSources = sources()): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-breaking-"));
   directories.push(root);
   git(root, "init", "--quiet", "--initial-branch", "main");
   await mkdir(path.join(root, "docs"));
-  await writeFile(path.join(root, "docs", "public-surface.txt"), renderPublicSurface(sources()));
+  await writeFile(path.join(root, "docs", "public-surface.txt"), renderPublicSurface(base));
   git(root, "add", ".");
   git(root, "commit", "--quiet", "--message", "base");
   git(root, "switch", "--quiet", "--create", "feature");
@@ -75,6 +75,17 @@ describe("a removed public name needs a breaking fragment", () => {
     const result = await checkBreakingChanges(root, "main");
     expect(result.passed).toBe(true);
     expect(result.breakingFragments).toEqual(["changes/1-x.md"]);
+  });
+
+  test("AC-5.4: removing the agentEgress service list needs a breaking Removed fragment, and one that names it passes", async () => {
+    const egress = (fields: z.ZodRawShape) => sources((s) => { s.config = z.object({ repositories: z.record(z.string(), z.object({ agentEgress: z.object(fields).strict() }).strict()) }).strict(); });
+    const base = egress({ httpsHosts: z.array(z.string()), localServices: z.array(z.object({ name: z.string() }).strict()) });
+    const head = egress({ httpsHosts: z.array(z.string()) });
+    const without = await checkBreakingChanges(await pullRequest(head, { "954-x.md": NOT_BREAKING }, base), "main");
+    expect(without.passed).toBe(false);
+    expect(without.removed).toEqual(["config repositories.<name>.agentEgress.localServices", "config repositories.<name>.agentEgress.localServices[].name"]);
+    const withFragment = await checkBreakingChanges(await pullRequest(head, { "954-x.md": BREAKING }, base), "main");
+    expect(withFragment.passed).toBe(true);
   });
 
   test("a removed CLI command fails", async () => {

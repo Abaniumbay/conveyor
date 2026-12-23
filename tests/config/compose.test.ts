@@ -194,12 +194,12 @@ ${DEFAULTS}repositories: !include_dir_named repositories/
   test("AC-1.4: a repository from an included file is rejected for the removed localServices, named by its id", async () => {
     const paths = await home({
       "conveyor.yaml": `${DEFAULTS}repositories: !include_dir_named repositories/\n`,
-      "repositories/meal-planner.yaml": `${repository("/tmp/meal-planner")}agentEgress:
+      "repositories/meal-planner.yaml": `${repository("/tmp/meal-planner").replace("agentEgress: { allowLoopbackMcp: true }\n", `agentEgress:
   localServices:
     - name: postgres
       socket: /run/postgresql/.s.PGSQL.5432
       endpoint: 127.0.0.1:5432
-`,
+`)}`,
     });
     const message = await failure(loadConfig(paths.entrypoint, null, { home: paths.home }));
     expect(message).toContain("repositories.meal-planner.agentEgress.localServices");
