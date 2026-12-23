@@ -2283,14 +2283,17 @@ export class ConveyorStore {
     /** What the delivery reports, as neutral observations recorded with it; none when nothing reacts to it. */
     observations?: readonly Observation[];
   }): boolean {
+    // A delivery about an item (not a change request) is linked to it for retention.
+    const changed = event.repositoryId ? event.observations?.find((observation) => observation.type === "itemSource.itemChanged" && !observation.payload.pullRequest) : undefined;
+    const item = changed && changed.type === "itemSource.itemChanged" ? { repositoryId: event.repositoryId as string, number: changed.payload.number } : null;
     return this.#database.transaction(() => {
       const result = this.#database
         .query(
-          `INSERT INTO source_events(source, delivery_id, event_type, payload_json, received_at)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO source_events(source, delivery_id, event_type, payload_json, received_at, repository_id, item_number)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(source, delivery_id) DO NOTHING`,
         )
-        .run(event.source, event.deliveryId, event.eventType, json(event.payload), now());
+        .run(event.source, event.deliveryId, event.eventType, json(event.payload), now(), item?.repositoryId ?? null, item?.number ?? null);
       if (result.changes !== 1) return false;
       // The plugin that received the delivery is the source of what it reports.
       const scope = { repositoryId: event.repositoryId ?? null, source: event.source };
@@ -2341,21 +2344,31 @@ export class ConveyorStore {
     };
   }
 
-  /** How many stored webhook deliveries were received before `before`. */
+  /**
+   * Webhook deliveries retention may delete: received before `before`, and either not about an item of Conveyor's
+   * or about one that is finished (closed, done or unlisted) with no open pull request and no open question.
+   */
+  static readonly #EXPIRED_SOURCE_EVENTS = `received_at < ? AND NOT EXISTS (
+    SELECT 1 FROM issues i
+    WHERE i.repository_id = source_events.repository_id AND i.source_number = source_events.item_number
+      AND (NOT (i.source_state = 'closed' OR i.projected_state IN ('done', 'unlisted'))
+        OR EXISTS (SELECT 1 FROM pull_requests p JOIN enrollments e ON e.id = p.enrollment_id WHERE e.issue_id = i.id AND p.state = 'open')
+        OR EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.status = 'open')))`;
+
+  /** How many stored webhook deliveries retention would delete now: received before `before`. */
   countSourceEventsBefore(before: string): number {
-    return (this.#database.query("SELECT COUNT(*) AS count FROM source_events WHERE received_at < ?").get(before) as { count: number }).count;
+    return (this.#database.query(`SELECT COUNT(*) AS count FROM source_events WHERE ${ConveyorStore.#EXPIRED_SOURCE_EVENTS}`).get(before) as { count: number }).count;
   }
 
-  /** Deletes stored webhook deliveries received before `before`, one bounded batch per statement so the write lock is held briefly; returns how many. */
-  pruneSourceEvents(before: string, batchSize = SOURCE_EVENT_PRUNE_BATCH): number {
-    let deleted = 0;
-    for (;;) {
-      const { changes } = this.#database
-        .query("DELETE FROM source_events WHERE id IN (SELECT id FROM source_events WHERE received_at < ? LIMIT ?)")
-        .run(before, batchSize);
-      deleted += changes;
-      if (changes < batchSize) return deleted;
-    }
+  /**
+   * Deletes at most `limit` expired stored webhook deliveries (see countSourceEventsBefore) in one committed statement,
+   * judging eligibility against the durable state at that moment; returns how many it deleted.
+   */
+  pruneSourceEventsBatch(before: string, limit = SOURCE_EVENT_PRUNE_BATCH): number {
+    const bounded = Math.min(Math.max(1, Math.floor(limit)), SOURCE_EVENT_PRUNE_BATCH);
+    return this.#database
+      .query(`DELETE FROM source_events WHERE id IN (SELECT id FROM source_events WHERE ${ConveyorStore.#EXPIRED_SOURCE_EVENTS} ORDER BY id LIMIT ?)`)
+      .run(before, bounded).changes;
   }
 
   /** Whether a webhook delivery with this id was stored. */

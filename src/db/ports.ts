@@ -61,7 +61,7 @@ export type MirrorStore = Pick<ConveyorStore, "githubMirror">;
 
 /** Stored webhook deliveries. */
 export type DeliveryLogStore = Pick<ConveyorStore,
-  "recordSourceEvent" | "sourceEvent" | "hasSourceEvent" | "countSourceEventsBefore" | "pruneSourceEvents"
+  "recordSourceEvent" | "sourceEvent" | "hasSourceEvent" | "countSourceEventsBefore" | "pruneSourceEventsBatch"
 >;
 
 /** Dashboard accounts, push notifications and operator MCP tokens. */

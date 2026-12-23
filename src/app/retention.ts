@@ -67,6 +67,32 @@ function runHome(artifacts: string, runId: string): { directory: string; home: s
   return path.dirname(directory) === root && path.dirname(home) === directory ? { directory, home } : null;
 }
 
+/** The longest a delivery may be redelivered after it was first received; deliveries inside it are never pruned. */
+const REDELIVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** The most rows one deletion transaction removes. */
+export const RETENTION_BATCH_SIZE = 1_000;
+
+/**
+ * The shared batch contract of retention: each `deleteBatch` call deletes at most the limit and commits; between
+ * full batches the pass yields to the event loop (a timer, so queued control work and I/O run) and the next batch
+ * judges eligibility again. Stops at the first short batch; an interrupted pass leaves only whole batches deleted.
+ */
+export async function pruneInBatches(deleteBatch: (limit: number) => number): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const deleted = deleteBatch(RETENTION_BATCH_SIZE);
+    total += deleted;
+    if (deleted < RETENTION_BATCH_SIZE) return total;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+/** Stored webhook deliveries retention removes (or, on a dry run, would remove); the redelivery window is already applied to `cutoff`. */
+async function retainWebhookDeliveries(store: DeliveryLogStore, cutoff: Date, dryRun: boolean): Promise<number> {
+  const before = cutoff.toISOString();
+  return dryRun ? store.countSourceEventsBefore(before) : pruneInBatches((limit) => store.pruneSourceEventsBatch(before, limit));
+}
+
 export async function applyRetention(input: {
   store: RunLogStore & DeliveryLogStore & EventStore;
   artifacts: string;
@@ -176,8 +202,7 @@ export async function applyRetention(input: {
     report.eventLog.events = input.store.events().prune("", tracesBefore);
   }
   if (input.webhookDeliveriesMs !== undefined && input.webhookDeliveriesMs !== null) {
-    const before = new Date(now.getTime() - input.webhookDeliveriesMs).toISOString();
-    report.webhookDeliveries.deliveries = dryRun ? input.store.countSourceEventsBefore(before) : input.store.pruneSourceEvents(before);
+    report.webhookDeliveries.deliveries = await retainWebhookDeliveries(input.store, new Date(now.getTime() - Math.max(input.webhookDeliveriesMs, REDELIVERY_WINDOW_MS)), dryRun);
   }
   return report;
 }

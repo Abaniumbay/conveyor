@@ -1346,4 +1346,13 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX worker_leases_unconfirmed ON worker_leases(job_id) WHERE unconfirmed = 1;
     `,
   },
+  {
+    version: 62,
+    sql: `
+      -- The item a delivery reports on (itemChanged, not a change request), so retention keeps what an open item needs.
+      -- Deliveries from before name none and expire by age alone.
+      ALTER TABLE source_events ADD COLUMN repository_id TEXT;
+      ALTER TABLE source_events ADD COLUMN item_number INTEGER;
+    `,
+  },
 ];
