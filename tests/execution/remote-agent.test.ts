@@ -559,6 +559,51 @@ describe("a worker that is away, lost or missing", () => {
   });
 });
 
+describe("every agent run goes to a worker", () => {
+  test("AC-6.1: an agent run goes to the connected worker, with no placement setting, and nothing starts on the coordinator", async () => {
+    const w = await world();
+    expect("placement" in w.config.settings).toBe(false);
+    expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    expect(w.onWorkers()).toMatchObject([{ kind: "agent" }]);
+    expect(await w.starts()).toBe(1);
+    expect(w.startedHere).toEqual([]);
+    expect(await harnessRun(w)).toBeDefined();
+  });
+
+  test("AC-6.2: a run that no worker has room for waits and does not start here, and runs once one has", async () => {
+    const big = await world({ stage: { resources: { memory: "64GiB" } } });
+    expect(await big.run(claudeResult())).toMatchObject({ status: "pending", message: expect.stringContaining("Waiting for a worker"), unlimited: true });
+    expect(big.startedHere).toEqual([]);
+    expect(await big.starts()).toBe(0);
+    expect(big.runsOf()).toEqual([]);
+    expect(big.executions()).toEqual([]);
+    const small = await world({ stage: { resources: { memory: "1GiB" } } });
+    expect((await small.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    expect(small.startedHere).toEqual([]);
+  });
+
+  test("AC-6.4: Codex takes the same route as Claude Code", async () => {
+    const w = await world();
+    expect((await w.run(`cat > /dev/null; ${CODEX_RESULT}`, { agents: ["codex"] })).status).toBe("pass");
+    expect(w.onWorkers()).toMatchObject([{ kind: "agent" }]);
+    expect(w.startedHere).toEqual([]);
+  });
+
+  test("AC-4.4: a run with no effective image fails before it starts, and starts nothing anywhere", async () => {
+    const w = await world({ root: { image: undefined } });
+    const error = await failure(w.run(claudeResult()));
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error.message).toContain("kaveh");
+    expect(error.message).toContain("settings.image");
+    expect(w.startedHere).toEqual([]);
+    expect(await w.starts()).toBe(0);
+    expect(w.runsOf()).toEqual([]);
+    expect(w.onWorkers()).toEqual([]);
+    expect(w.executions()).toEqual([]);
+    expect(w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseGranted")).toEqual([]);
+  });
+});
+
 describe("the MCP servers of an agent on a worker", () => {
   const server = (command: string) => ({ docs: { command, args: ["--root", "{workspace}"] } });
 
