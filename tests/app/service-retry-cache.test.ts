@@ -27,6 +27,7 @@ function config(root: string, ciRetryRoute = false, implementationAgent = false)
       artifacts: path.join(root, "artifacts"),
       workspaces: path.join(root, "workspaces"),
       runners: 1,
+      image: { reference: "example.com/app:1" },
     },
     sources: { github: { type: "github" } },
     runners: implementationAgent ? { codex: { type: "codex" } } : {},
