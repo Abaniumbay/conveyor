@@ -111,10 +111,10 @@ export async function startPodServices(options: PodServicesOptions): Promise<voi
     const started = await runEngine(executable, serviceArgv(options, service, environmentFile), env, graceMs);
     if (started.code !== 0) throw new Error(`the service ${service.name} could not start${started.timedOut ? ` within ${graceMs}ms` : ""}: ${started.stderr.trim() || `exit ${started.code}`}`);
   }
-  const began = Date.now();
   for (const service of services) {
     const { command, intervalMs, timeoutMs } = service.readiness;
-    const deadline = began + timeoutMs;
+    // Each service has its own limit, counted from its own first check.
+    const deadline = Date.now() + timeoutMs;
     for (;;) {
       if (signal?.aborted) throw interrupted();
       const left = deadline - Date.now();

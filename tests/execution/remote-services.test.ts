@@ -187,6 +187,16 @@ describe("services of a script step on a worker", () => {
       for (const name of ["postgres", "mailpit"]) expect(calls.findLastIndex((call) => exec(call) && call[1]!.endsWith(`-${name}`))).toBeLessThan(script);
     });
 
+    test("AC-4.6 each service's limit counts from its own check, not from the first service's", async () => {
+      const slow = (seen: string) => ({ ...gate(seen, "db-ready"), timeout: "20s" });
+      const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: slow(seen) }), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025], readiness: { command: ["true"], interval: "100ms", timeout: "2s" } }) }) });
+      const step = w.run(starting(w), { settings: { services: ["postgres", "mailpit"] } });
+      await Bun.sleep(3_000);
+      await writeFile(`${w.seen}/db-ready`, "");
+      expect(resultOf(await step).passed).toBe(true);
+      expect(existsSync(`${w.seen}/starts`)).toBe(true);
+    });
+
     test("AC-3.4 a step interrupted while it waits for a check never starts its container and leaves nothing", async () => {
       const w = await world({ services: { postgres: service({ readiness: { command: ["false"], interval: "100ms", timeout: "60s" } }) } });
       const stop = new AbortController();
