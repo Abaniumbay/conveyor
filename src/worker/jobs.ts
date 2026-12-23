@@ -31,7 +31,7 @@ type StreamName = (typeof STREAMS)[number];
 /** A run's output on disk, so a connection that was lost can read on where it stopped. */
 class Output {
   readonly written = { stdout: 0, stderr: 0 };
-  end: { exit: number } | { error: string } | null = null;
+  end: { exit: number; processLimit?: number } | { error: string } | null = null;
   #changed = Promise.withResolvers<void>();
 
   private constructor(private readonly files: Record<StreamName, FileHandle>, private readonly limit: number) {}
@@ -317,12 +317,16 @@ export class WorkerJobs {
     const process = prepared.start(input);
     job.process = process;
     const keep = async (name: StreamName) => { for await (const bytes of process[name]) await output.append(name, bytes); };
+    const watch = prepared.container?.watchProcessLimit?.();
     return (async () => {
       try {
         const exit = await Promise.all([keep("stdout"), keep("stderr")]).then(() => process.exited);
+        // Asked before the close, which removes what is left of the container; only a run that failed is told.
+        const limit = await watch?.finish();
         await prepared.close();
-        output.finish({ exit });
+        output.finish(exit !== 0 && limit ? { exit, processLimit: limit } : { exit });
       } catch (error) {
+        await watch?.finish().catch(() => undefined);
         process.kill();
         // The coordinator only learns that the job did not end; the reason (a pod that stays) is kept here.
         log.warn("A job could not be closed", {}, error);

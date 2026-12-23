@@ -1130,3 +1130,103 @@ describe("services of an agent run on a worker", () => {
     expect((await small.run(`cat > /dev/null\n${claudeResult()}`)).status).toBe("pass");
   });
 });
+
+describe("an agent run whose container reached its process limit", () => {
+  const CRASH = "cat > /dev/null; echo crashed >&2; exit 133";
+  const LIMIT = /process limit/i;
+  const harnesses = [["Claude Code", "kaveh"], ["Codex", "codex"]] as const;
+
+  test("AC-1.1 AC-2.1: a harness that then exits non-zero fails with an error that says so and names the limit, and nothing is left", async () => {
+    for (const [name, agent] of harnesses) {
+      const w = await world();
+      await w.podman.reachesProcessLimit({ limit: 512 });
+      const error = await failure(w.run(CRASH, { agents: [agent] }));
+      expect(error.message).toMatch(LIMIT);
+      expect(error.message).toContain("512");
+      expect(error.message).toContain(`${name} exited with code 133`);
+      expect(error.message).not.toBe(`${name} exited with code 133: crashed`);
+      expect(error.message).not.toMatch(/interrupted|timed out/);
+      expect(w.runsOf().map(({ status }) => status)).toEqual(["failed"]);
+      expect(await w.leftovers()).toEqual(NOTHING);
+    }
+  });
+
+  test("AC-1.2: the limit named is the one the container had", async () => {
+    const messages: string[] = [];
+    for (const limit of [2048, 4096]) {
+      const w = await world();
+      await w.podman.reachesProcessLimit({ limit });
+      messages.push((await failure(w.run("cat > /dev/null; exit 139"))).message);
+    }
+    expect(messages[0]).toMatch(LIMIT);
+    expect(messages[0]).toContain("2048");
+    expect(messages[0]).not.toContain("4096");
+    expect(messages[1]).toMatch(LIMIT);
+    expect(messages[1]).toContain("4096");
+    expect(messages[1]).not.toContain("2048");
+  });
+
+  test("AC-1.3: a crash with no output at all is still named", async () => {
+    const w = await world();
+    await w.podman.reachesProcessLimit({ limit: 512 });
+    const error = await failure(w.run("exit 139"));
+    expect(error.message).toMatch(LIMIT);
+    expect(error.message).toContain("512");
+    expect(error.message).not.toMatch(/exited with code 139$/);
+  });
+
+  test("AC-5.1: a harness that exits non-zero on a container that never reached it keeps today's error", async () => {
+    for (const [name, agent] of harnesses) {
+      const w = await world();
+      const error = await failure(w.run(CRASH, { agents: [agent] }));
+      expect(error.message).toBe(`${name} exited with code 133: crashed`);
+      expect(error.message).not.toMatch(/process limit|pids/i);
+    }
+  });
+
+  test("AC-5.2: a zero count is no limit, and a limit reached by an earlier run does not reach a later one", async () => {
+    const w = await world();
+    await w.podman.reachesProcessLimit({ limit: 512, count: 0 });
+    const zero = await failure(w.run(CRASH));
+    await w.podman.reachesProcessLimit({ limit: 512 });
+    const reached = await failure(w.run(CRASH));
+    await w.podman.staysUnderProcessLimit();
+    const later = await failure(w.run(CRASH));
+    expect(zero.message).toBe("Claude Code exited with code 133: crashed");
+    expect(reached.message).toMatch(LIMIT);
+    expect(reached.message).toContain("512");
+    expect(later.message).toBe("Claude Code exited with code 133: crashed");
+  });
+
+  test("AC-5.3: an interrupted run keeps its interrupted error", async () => {
+    const w = await world();
+    const stop = new AbortController();
+    const interrupted = failure(w.run(`cat > /dev/null; touch ${w.seen}/ready; exec sleep 100`, { signal: stop.signal }));
+    await w.noted("ready");
+    stop.abort();
+    const error = await interrupted;
+    expect(error.message).toContain("interrupted");
+    expect(error.message).not.toMatch(/process limit|pids/i);
+  });
+
+  test("AC-6.1: a harness that still finishes successfully is a success", async () => {
+    for (const [scenario, agent] of [[`cat > /dev/null; ${claudeResult()}`, "kaveh"], [CODEX_RESULT, "codex"]] as const) {
+      const w = await world();
+      await w.podman.reachesProcessLimit({ limit: 512 });
+      const outcome = await w.run(scenario, { agents: [agent] });
+      expect(outcome.status).toBe("pass");
+      expect(JSON.stringify(outcome)).not.toMatch(/process limit/i);
+      expect(w.runsOf().map(({ status }) => status)).toEqual(["succeeded"]);
+      expect(await w.leftovers()).toEqual(NOTHING);
+    }
+  });
+
+  test("AC-6.2: a harness that reports its own failure while exiting 0 keeps that failure", async () => {
+    const w = await world();
+    await w.podman.reachesProcessLimit({ limit: 512 });
+    const bad = print({ type: "result", session_id: "s1", structured_output: { version: 1, outcome: "nonsense" }, usage: {} });
+    const error = await failure(w.run(`cat > /dev/null; ${bad}`));
+    expect(error.message).toContain("Claude Code structured output failed validation");
+    expect(error.message).not.toMatch(/process limit/i);
+  });
+});

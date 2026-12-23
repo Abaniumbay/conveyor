@@ -905,3 +905,31 @@ describe("what the Reports machines show of real steps", () => {
     expect(w.executions()).toHaveLength(1);
   });
 });
+
+describe("a step on a worker whose container reached its process limit", () => {
+  const ended = (w: Awaited<ReturnType<typeof world>>, body: string) => w.run(body).then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message.replaceAll(w.base, "") }));
+
+  test("AC-4.1: a command that then exits non-zero fails with an error that says so and names the limit", async () => {
+    const w = await world({});
+    await w.podman.reachesProcessLimit({ limit: 512 });
+    const end = await ended(w, "cat > /dev/null; echo broken >&2; exit 3") as { message: string };
+    expect(end.message).toMatch(/process limit/i);
+    expect(end.message).toContain("512");
+    expect(end.message).toContain("process exited with code 3");
+    expect(w.startedHere).toEqual([]);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("AC-4.2: a command that still succeeds is not turned into a failure", async () => {
+    const w = await world({});
+    await w.podman.reachesProcessLimit({ limit: 512 });
+    const end = await ended(w, `cat > /dev/null; ${OK}`);
+    expect(end).toMatchObject({ passed: true });
+    expect(JSON.stringify(end)).not.toMatch(/process limit/i);
+  });
+
+  test("AC-5.1: a command that exits non-zero on a container that never reached it keeps today's error", async () => {
+    const w = await world({});
+    expect(await ended(w, "cat > /dev/null; echo broken >&2; exit 3")).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as never);
+  });
+});

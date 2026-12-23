@@ -22,12 +22,20 @@ export class NoWorkerError extends Error {
   }
 }
 
+/** Watches a container's own pids accounting while it runs, since `--rm` removes the container and its cgroup with it. */
+export interface ProcessLimitWatch {
+  /** Stops watching; the limit the container reached while it ran, or null when it never rejected a fork. */
+  finish(): Promise<number | null>;
+}
+
 /** A started process: its output as it is written, its end, and the two ways to stop it. */
 export interface ExecutionProcess {
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
   /** Resolves with the exit code when the process ended; rejects with an `ExecutionLostError` when that can never be known. */
   readonly exited: Promise<number>;
+  /** Once it exited non-zero: the process limit its container reached during the run; null or absent when it never reached it. */
+  readonly processLimit?: number | null | undefined;
   /** Asks the process to stop; safe after it ended. */
   terminate(): void;
   /** Ends the process at once; safe after it ended. */
@@ -39,7 +47,7 @@ export interface PreparedExecution {
   /** The worker that runs the job; absent when it runs here, on the coordinator. */
   readonly worker?: { id: string; name: string } | undefined;
   /** Present when the process starts in a container: the engine whose start failures are infrastructure errors. */
-  readonly container?: { engine: string } | undefined;
+  readonly container?: { engine: string; watchProcessLimit?: (() => ProcessLimitWatch) | undefined } | undefined;
   /** Runs another command in the running container of an agent run; absent without one. */
   execute?(command: readonly string[]): Promise<void>;
   /** Starts the process with `input` on its stdin, closed after it. Called at most once. */

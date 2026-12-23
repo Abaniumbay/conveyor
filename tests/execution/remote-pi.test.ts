@@ -763,3 +763,33 @@ describe("services of a pi agent on a worker", () => {
     expect(env.DATABASE_URL).toBe("postgres://postgres:test@127.0.0.1:5432/postgres");
   });
 });
+
+describe("a pi agent whose container reached its process limit", () => {
+  const CRASH = "await Bun.stdin.text(); process.exit(133);";
+
+  test("AC-3.1: a pi that then exits non-zero fails with an error that says so and names the limit", async () => {
+    const w = await world({ auth: { openai: { type: "api_key", key: "sk-real-openai" } }, script: () => CRASH });
+    await w.podman.reachesProcessLimit({ limit: 512 });
+    const error = await failure(w.run({ provider: "openai", requests: [] }));
+    expect(error.message).toMatch(/process limit/i);
+    expect(error.message).toContain("512");
+    expect(error.message).toContain("pi exited with code 133");
+  });
+
+  test("AC-5.1: a pi that exits non-zero on a container that never reached it keeps today's error", async () => {
+    const w = await world({ auth: { openai: { type: "api_key", key: "sk-real-openai" } }, script: () => CRASH });
+    const error = await failure(w.run({ provider: "openai", requests: [] }));
+    expect(error.message).toBe("pi exited with code 133");
+    expect(error.message).not.toMatch(/process limit|pids/i);
+  });
+
+  test("AC-6.1: a pi that still finishes successfully is a success", async () => {
+    const w = await world({ auth: { openai: { type: "api_key", key: "sk-real-openai" } } });
+    await w.podman.reachesProcessLimit({ limit: 512 });
+    const outcome = await w.run({ provider: "openai", requests: [{ path: "/responses" }] });
+    expect(outcome).toMatchObject(result);
+    expect(JSON.stringify(outcome)).not.toMatch(/process limit/i);
+    expect(w.runsOf().map(({ status }) => status)).toEqual(["succeeded"]);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+});

@@ -6,6 +6,7 @@ import type net from "node:net";
 
 import { resolvePathEnvironment } from "../core/paths";
 import { agentContainerLaunch, ContainerSetupError, prepareAgentContainer, startAgentHolder, startAgentPod, validateAgentMounts, type AgentContainer } from "./agent-container";
+import type { ProcessLimitWatch } from "../execution/types";
 import { removePod } from "./container-launch";
 import { startPodServices } from "./pod-services";
 import { startCredentialRelay, type RelayAllowance } from "./credential-relay";
@@ -60,7 +61,7 @@ export interface RunNetwork {
   /** Present when the policy configures a credential relay. */
   relay?: RunRelay;
   /** Present when the harness runs in a container: the engine whose start failures are infrastructure errors. */
-  container?: { engine: string };
+  container?: { engine: string; watchProcessLimit?: () => ProcessLimitWatch };
   /** Runs another command in the harness's container; only with one. */
   execute?: (command: readonly string[]) => Promise<void>;
   /** The data-plane proxy variables for the commands the harness runs. */
@@ -194,7 +195,7 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
   let closed: Promise<void> | undefined;
   return {
     ...(relay ? { relay } : {}),
-    ...(container ? { container: { engine: container.engine } } : {}),
+    ...(container ? { container: { engine: container.engine, ...(launch ? { watchProcessLimit: launch.watchProcessLimit } : {}) } } : {}),
     ...(launch ? { execute: launch.execute } : {}),
     commandEnvironment: runPortPlan(portOptions).dataEnv,
     wrap(env, build, filesystem) {

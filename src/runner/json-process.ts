@@ -2,6 +2,7 @@ import { producerResultSchema, EMPTY_USAGE, UNAVAILABLE_COST, type RunEnvelope }
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { localBackend } from "../execution/local";
 import { superviseProcess, type SupervisionLimits } from "../execution/supervise";
+import { processLimitCause } from "../execution/process-limit";
 import type { ExecutionBackend, ExecutionProcess } from "../execution/types";
 
 export interface JsonProcessInput {
@@ -81,7 +82,7 @@ export async function collectProcess(started: ExecutionProcess, limits: Supervis
 
   if (timedOut) throw new RunnerProcessError(processErrorMessage(`process timed out after ${limits.timeoutMs}ms`, stderr), exitCode, stderr);
   if (interrupted) throw new RunnerProcessError(processErrorMessage("process was interrupted", stderr), exitCode, stderr);
-  if (exitCode !== 0) throw new RunnerProcessError(processErrorMessage(`process exited with code ${exitCode}`, stderr), exitCode, stderr, stdout);
+  if (exitCode !== 0) throw new RunnerProcessError(processErrorMessage(`process exited with code ${exitCode}${processLimitCause(started.processLimit)}`, stderr), exitCode, stderr, stdout);
   return { stdout, stderr, exitCode, durationMs };
 }
 

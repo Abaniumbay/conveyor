@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
 import { localBackend } from "../../execution/local";
 import { superviseProcess, type SupervisedExit } from "../../execution/supervise";
+import { processLimitCause } from "../../execution/process-limit";
 import type { ExecutionBackend, ExecutionProcess, PreparedExecution } from "../../execution/types";
 import { cleanupSanitizedHome } from "../../isolation/environment";
 import { serviceCodexHome, syncCodexHome } from "./home";
@@ -461,7 +462,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
       ? "usage-limit"
       : "process";
     throw withCleanupError(new CodexRunnerError(
-      `Codex exited with code ${exitCode}${failureDetail ? `: ${failureDetail}` : ""}`,
+      `Codex exited with code ${exitCode}${processLimitCause(child.processLimit)}${failureDetail ? `: ${failureDetail}` : ""}`,
       kind,
       exitCode,
       stderr,
