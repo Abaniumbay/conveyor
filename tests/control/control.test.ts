@@ -911,3 +911,145 @@ describe("status disk sizes from the coordinator's snapshot", () => {
     expect(counts).toEqual(before);
   });
 });
+
+describe("board scope (#968)", () => {
+  type Row = { item: string; title: string; stage: string | null; state: string; warning: string | null; url: string };
+  interface Seed { n: number; closed?: boolean; reason?: string; labels?: string[]; stage?: string | null; state?: string | null; rank?: number | null }
+  async function world(seeds: Seed[], options: { children?: Array<[number, number]> } = {}) {
+    const w = await running();
+    for (const s of seeds) {
+      const id = `issue-${s.n}`;
+      w.store.upsertIssue({ id, repositoryId: "app", sourceNumber: s.n, sourceUrl: `https://example.com/${s.n}`, title: `Item ${s.n}`, body: "", sourceState: s.closed ? "closed" : "open", sourceStateReason: s.reason ?? null, labels: s.labels ?? ["conveyor"], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      w.store.setIssueProjection(id, { stage: s.stage ?? null, state: s.state ?? null, warning: s.n === 50 ? "careful" : null });
+      if (s.rank !== undefined && s.rank !== null) w.store.setQueueRank(id, s.rank);
+    }
+    for (const [child, parent] of options.children ?? []) w.store.replaceRelationships(`issue-${child}`, { parentId: `issue-${parent}`, siblingOrder: null }, []);
+    const handler = createControlHandler(w.service.controlSources(), { supervised: false } as never);
+    const get = async (query = "") => {
+      const response = await handler(new Request(`http://x/v1/board${query}`));
+      return { status: response.status, rows: (await response.json()) as Row[] };
+    };
+    const ids = async (query = "") => (await get(query)).rows.map((row) => row.item);
+    return { ...w, get, ids, handler };
+  }
+  const stage = ["conveyor", "conveyor:implementation"];
+  const seeds: Seed[] = [
+    { n: 10, labels: ["conveyor"], stage: "implementation", state: "active" },
+    { n: 11, labels: stage, stage: "implementation", state: "paused" },
+    { n: 12, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "active" },
+    { n: 13, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "blocked" },
+    { n: 14, closed: true, reason: "completed", labels: ["conveyor"], stage: "implementation", state: "active" },
+    { n: 20, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "done" },
+    { n: 21, closed: true, reason: "not_planned", labels: ["conveyor"], stage: null, state: "offboarded" },
+    { n: 22, closed: true, reason: "not_planned", labels: ["conveyor"], stage: "implementation", state: "blocked" },
+    { n: 23, closed: true, reason: "not_planned", labels: stage, stage: "retired", state: "blocked" },
+    { n: 24, closed: true, reason: "not_planned", labels: stage, stage: "implementation", state: "inconsistent" },
+    { n: 26, closed: true, reason: "not_planned", labels: ["conveyor"], stage: null, state: null },
+    { n: 30, labels: stage, stage: "implementation", state: "unlisted" },
+    { n: 31, closed: true, labels: stage, stage: "implementation", state: "unlisted" },
+    { n: 40, labels: stage, stage: "implementation", state: "completed" },
+    { n: 41, labels: stage, stage: "implementation", state: "active" },
+  ];
+  const current = ["app:1", "app:2", "app:10", "app:11", "app:12", "app:13", "app:14", "app:41"];
+  const history = ["app:20", "app:21", "app:22", "app:23", "app:24", "app:26", "app:40"];
+
+  test("the default board lists stopped, paused, backlog and source-closed in-workflow items and omits history and unlisted", async () => {
+    const { ids, cli } = await world(seeds, { children: [[41, 40]] });
+    const listed = await ids();
+    expect([...listed].sort()).toEqual([...current].sort());
+    expect(listed).not.toContain("app:30");
+    expect(listed).not.toContain("app:31");
+    const text = (await cli("board")).out;
+    expect(text).toMatch(/app:1\s+implementation\s+blocked\s+Item 1/);
+    expect(text).toMatch(/app:11\s+implementation\s+paused/);
+    expect(text).toMatch(/app:12\s+implementation\s+active/);
+    for (const item of history) expect(text).not.toContain(item);
+  });
+
+  test("a closed item with active state and no stage label stays; blocked with none or two labels leaves", async () => {
+    const { ids } = await world(seeds);
+    const listed = await ids();
+    expect(listed).toContain("app:14");
+    expect(listed).not.toContain("app:22");
+    expect(await ids("?all=1")).toEqual(expect.arrayContaining(["app:14", "app:22"]));
+  });
+
+  test("a running item reports running in the default view", async () => {
+    const w = await world(seeds);
+    const sources = w.service.controlSources();
+    const handler = createControlHandler({ ...sources, activeWork: () => ({ ...sources.activeWork(), items: [{ issueId: "issue-11", repositoryId: "app", stageId: "implementation" }] }) }, { supervised: false } as never);
+    const rows = (await (await handler(new Request("http://x/v1/board"))).json()) as Row[];
+    expect(rows.find((row) => row.item === "app:11")!.state).toBe("running");
+    expect(rows.find((row) => row.item === "app:10")!.state).toBe("active");
+  });
+
+  test("--all adds the retained history, keeps unlisted out, and the opt-in is strict", async () => {
+    const { ids, get, cli } = await world(seeds, { children: [[41, 40]] });
+    const all = await ids("?all=1");
+    expect([...all].sort()).toEqual([...current, ...history].sort());
+    expect(all).not.toContain("app:30");
+    expect(await ids()).not.toContain("app:20");
+    expect((await get("?all=yes")).status).toBe(400);
+    expect((await get("?all=")).status).toBe(400);
+    const text = await cli("board", "--all");
+    expect(text.code).toBe(0);
+    expect(text.out).toMatch(/app:20\s+implementation\s+done/);
+    expect(text.out).toMatch(/app:21\s+-\s+offboarded/);
+    expect(text.out).toMatch(/app:26\s+-\s+closed/);
+    const json = JSON.parse((await cli("board", "--all", "--json")).out) as Row[];
+    expect(json.map((row) => row.item)).toEqual(all);
+  });
+
+  test("the default board and --all differ by exactly the dashboard's finished items", async () => {
+    const w = await world(seeds, { children: [[41, 40]] });
+    const finished = (await w.ids("?all=1")).filter((item) => !current.includes(item));
+    const done = dashboardViews(w.service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 50, runId: null, issueId: null }).done.totalIssues;
+    expect(finished).toHaveLength(done);
+  });
+
+  test("keeps queue order with null ranks last and the row shape", async () => {
+    const w = await world([
+      { n: 60, labels: stage, stage: "implementation", state: "blocked", rank: 30 },
+      { n: 61, labels: stage, stage: "implementation", state: "blocked", rank: 10 },
+      { n: 62, labels: stage, stage: "implementation", state: "blocked" },
+      { n: 63, labels: stage, stage: "implementation", state: "blocked", rank: 20 },
+      { n: 64, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "done", rank: 5 },
+      { n: 65, closed: true, reason: "completed", labels: stage, stage: "implementation", state: "done", rank: 15 },
+      { n: 50, labels: stage, stage: "implementation", state: "blocked", rank: 99 },
+    ]);
+    const { rows } = await w.get();
+    expect(rows.map((row) => row.item)).toEqual(["app:1", "app:2", "app:61", "app:63", "app:60", "app:50", "app:62"]);
+    for (const row of rows) expect(Object.keys(row).sort()).toEqual(["item", "stage", "state", "title", "url", "warning"]);
+    const all = (await w.get("?all=1")).rows.map((row) => row.item);
+    expect(all.indexOf("app:64")).toBeLessThan(all.indexOf("app:65"));
+    expect(all.indexOf("app:65")).toBeLessThan(all.indexOf("app:63"));
+    const text = (await w.cli("board", "--all")).out;
+    expect(text).toMatch(/app:50\s+implementation\s+blocked\s+Item 50\n\s+! careful/);
+  });
+
+  test("the default board does not load historical issue rows from SQLite", async () => {
+    const many: Seed[] = Array.from({ length: 500 }, (_, index) => ({ n: 1000 + index, closed: true, reason: index % 2 ? "completed" : "not_planned", labels: ["conveyor"], stage: index % 2 ? "implementation" : null, state: index % 2 ? "done" : "offboarded" }));
+    const w = await world(many);
+    const loaded: string[] = [];
+    const sources = w.service.controlSources();
+    const store = new Proxy(sources.store, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args);
+          if (property === "listIssues" || property === "listCurrentIssues") loaded.push(...(result as Array<{ id: string }>).map((issue) => issue.id));
+          if (property === "getIssue" && result) loaded.push((result as { id: string }).id);
+          return result;
+        };
+      },
+    });
+    const handler = createControlHandler({ ...sources, store }, { supervised: false } as never);
+    const ids = async (query = "") => ((await (await handler(new Request(`http://x/v1/board${query}`))).json()) as Row[]).map((row) => row.item);
+    expect(await ids()).toEqual(["app:1", "app:2"]);
+    expect(loaded.filter((id) => Number(id.replace("issue-", "")) >= 1000)).toEqual([]);
+    expect(loaded.length).toBe(2);
+    expect(await ids("?all=1")).toHaveLength(502);
+    expect(loaded.length).toBe(504);
+  });
+});

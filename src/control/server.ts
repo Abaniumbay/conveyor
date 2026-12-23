@@ -17,6 +17,7 @@ import type { StepExecution } from "../db/step-executions";
 import type { ControlSources } from "../app/control-sources";
 import { CommandForbiddenError, CommandInputError, CommandUnavailableError, type CommandActor } from "../commands/bus";
 import type { CommandInput } from "../commands/registry";
+import { boardStageOrder } from "../core/pipeline";
 import { MAX_SOCKET_PATH } from "../isolation/run-network";
 import { log } from "../log/logger";
 import { readReleaseState } from "../release/state";
@@ -150,9 +151,28 @@ export function status(sources: ControlSources, info: ControlInfo) {
   };
 }
 
-function board(sources: ControlSources) {
+/** The default board's workflow definition, the same one the dashboard's Done lane uses. */
+function boardWorkflows(sources: ControlSources) {
+  const stages = boardStageOrder(Object.values(sources.config.pipelines));
+  return Object.entries(sources.config.repositories).map(([repositoryId, repository]) => ({
+    repositoryId,
+    stages,
+    sourceStageLabels: (sources.config.pipelines[repository.pipeline]?.stages ?? []).map((stage) =>
+      sources.config.labels.stageTemplate.replace("{stage}", stage.id)),
+  }));
+}
+
+/** `?all=1` opts in to retained history; any other value is a 400 rather than silently all. */
+function boardAll(url: URL): boolean {
+  const value = url.searchParams.get("all");
+  if (value === null) return false;
+  if (value === "1") return true;
+  throw new ControlError("all must be 1 when given", 400);
+}
+
+function board(sources: ControlSources, all: boolean) {
   const running = new Set(sources.activeWork().items.map((item) => item.issueId));
-  return sources.store.listIssues()
+  return (all ? sources.store.listIssues() : sources.store.listCurrentIssues(boardWorkflows(sources)))
     .filter((issue) => issue.projectedState !== "unlisted")
     .sort((left, right) => (left.queueRank ?? Infinity) - (right.queueRank ?? Infinity))
     .map((issue) => ({
@@ -273,7 +293,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
     const route = `${request.method} ${url.pathname}`;
     try {
       if (route === "GET /v1/status") return json(status(sources, info));
-      if (route === "GET /v1/board") return json(board(sources));
+      if (route === "GET /v1/board") return json(board(sources, boardAll(url)));
       if (route === "GET /v1/github-calls") return json(await sources.githubCallReport());
       if (route === "GET /v1/reports/findings") {
         const repository = url.searchParams.get("repository");

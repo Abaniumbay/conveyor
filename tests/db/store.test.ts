@@ -1673,3 +1673,30 @@ describe("ConveyorStore", () => {
     store.close();
   });
 });
+
+describe("listCurrentIssues", () => {
+  test("selects in-workflow visible issues in queue order and is the complement of the Done count", async () => {
+    const store = await openStore();
+    for (const repositoryId of ["a", "b"]) store.upsertRepository({ id: repositoryId, configName: repositoryId, source: "github", address: `o/${repositoryId}`, folder: "/x", configHash: "h" });
+    const add = (repositoryId: string, number: number, patch: { closed?: boolean; labels?: string[]; stage?: string | null; state?: string | null; rank?: number }) => {
+      const id = `${repositoryId}${number}`;
+      store.upsertIssue({ id, repositoryId, sourceNumber: number, sourceUrl: `https://x/${id}`, title: id, body: "", sourceState: patch.closed ? "closed" : "open", sourceStateReason: null, labels: patch.labels ?? [], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      store.setIssueProjection(id, { stage: patch.stage ?? null, state: patch.state ?? null, warning: null });
+      if (patch.rank !== undefined) store.setQueueRank(id, patch.rank);
+    };
+    const label = ["conveyor:build"];
+    add("a", 1, { state: "done" });
+    add("a", 2, { closed: true, labels: label, stage: "build", state: "blocked", rank: 2 });
+    add("a", 3, { closed: true, stage: "build", state: "active", rank: 1 });
+    add("a", 4, { closed: true, labels: label, stage: "build", state: "done" });
+    add("a", 5, { closed: true, stage: "build", state: "blocked" });
+    add("a", 6, { closed: true, labels: label, stage: "build", state: "inconsistent" });
+    add("a", 7, { state: "unlisted" });
+    add("b", 1, { closed: true, labels: label, stage: "build", state: "active" });
+    add("b", 2, {});
+    const workflows = [{ repositoryId: "a", stages: ["build"], sourceStageLabels: label }, { repositoryId: "b", stages: [], sourceStageLabels: label }];
+    expect(store.listCurrentIssues(workflows).map((issue) => issue.id)).toEqual(["a3", "a2", "a1", "b2"]);
+    const all = store.listIssues().filter((issue) => issue.projectedState !== "unlisted").length;
+    expect(all - store.listCurrentIssues(workflows).length).toBe(store.countFinishedIssues({ repositoryIds: [], words: [], workflows, stageActors: [] }));
+  });
+});

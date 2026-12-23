@@ -127,6 +127,14 @@ export interface CostSummary {
   unavailableRuns: number;
 }
 
+/** What the Done lane counts: closed outside workflow, or a finished roll-up parent. `$workflow` is the workflow clause. */
+const FINISHED_ISSUE_SQL = `(
+        (issues.source_state = 'closed' AND NOT ($workflow)) OR
+        (issues.projected_state IN ('done', 'completed') AND EXISTS (
+          SELECT 1 FROM issue_relationships WHERE parent_id = issues.id
+        ))
+      )`;
+
 /** SQL-side definition of the Done lane used by the dashboard. */
 export interface FinishedIssueCountQuery {
   repositoryIds: readonly string[];
@@ -1431,14 +1439,10 @@ export class ConveyorStore {
     };
   }
 
-  /**
-   * Counts all items qualifying for the dashboard's Done lane in SQLite, without mapping historic
-   * issues into cards. The caller supplies the configured workflow labels because they are config,
-   * not durable database state.
-   */
-  countFinishedIssues(query: FinishedIssueCountQuery): number {
+  /** The SQL for "still in workflow" per repository, with its bindings, shared by the Done count and the board read. */
+  private workflowClause(workflows: FinishedIssueCountQuery["workflows"]): { sql: string; bindings: SQLQueryBindings[] } {
     const bindings: SQLQueryBindings[] = [];
-    const workflowClauses = query.workflows.flatMap(({ repositoryId, stages, sourceStageLabels }) => {
+    const clauses = workflows.flatMap(({ repositoryId, stages, sourceStageLabels }) => {
       if (stages.length === 0) return [];
       const stagePlaceholders = stages.map(() => "?").join(", ");
       const sourceLabelCount = sourceStageLabels.length === 0
@@ -1450,6 +1454,32 @@ export class ConveyorStore {
         AND COALESCE(issues.projected_state, '') NOT IN ('done', 'inconsistent')
         AND (issues.projected_state = 'active' OR ${sourceLabelCount} = 1))`];
     });
+    // A null stage or state makes the comparisons NULL; an item with no workflow position is not in workflow.
+    return { sql: clauses.length > 0 ? `COALESCE(${clauses.join(" OR ")}, 0)` : "0", bindings };
+  }
+
+  /**
+   * Visible issues still in workflow (everything the Done lane does not count), selected in SQLite in
+   * queue order so historical rows are never loaded.
+   */
+  listCurrentIssues(workflows: FinishedIssueCountQuery["workflows"]): StoredIssue[] {
+    const { sql, bindings } = this.workflowClause(workflows);
+    const rows = this.#database.query(`
+      SELECT * FROM issues
+      WHERE COALESCE(issues.projected_state, '') <> 'unlisted'
+        AND NOT (${FINISHED_ISSUE_SQL.replace("$workflow", sql)})
+      ORDER BY queue_rank IS NULL, queue_rank, repository_id, source_number
+    `).all(...bindings) as Array<Record<string, SQLQueryBindings>>;
+    return rows.map((row) => this.mapIssue(row));
+  }
+
+  /**
+   * Counts all items qualifying for the dashboard's Done lane in SQLite, without mapping historic
+   * issues into cards. The caller supplies the configured workflow labels because they are config,
+   * not durable database state.
+   */
+  countFinishedIssues(query: FinishedIssueCountQuery): number {
+    const { sql: workflow, bindings } = this.workflowClause(query.workflows);
     const filters: string[] = [];
     if (query.repositoryIds.length > 0) {
       filters.push(`issues.repository_id IN (${query.repositoryIds.map(() => "?").join(", ")})`);
@@ -1473,16 +1503,10 @@ export class ConveyorStore {
       // Keep the six ordinary search fields ahead of the stage-specific actor clauses above.
       bindings.splice(bindings.length - actorClauses.length * 4, 0, pattern, pattern, pattern, pattern, pattern, pattern);
     }
-    const workflow = workflowClauses.length > 0 ? workflowClauses.join(" OR ") : "0";
     const row = this.#database.query(`
       SELECT COUNT(*) AS count
       FROM issues
-      WHERE (
-        (issues.source_state = 'closed' AND NOT (${workflow})) OR
-        (issues.projected_state IN ('done', 'completed') AND EXISTS (
-          SELECT 1 FROM issue_relationships WHERE parent_id = issues.id
-        ))
-      )
+      WHERE ${FINISHED_ISSUE_SQL.replace("$workflow", workflow)}
       AND COALESCE(issues.projected_state, '') <> 'unlisted'
       ${filters.length > 0 ? `AND ${filters.join(" AND ")}` : ""}
     `).get(...bindings) as { count: number };
