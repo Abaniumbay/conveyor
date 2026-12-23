@@ -37,7 +37,10 @@ async function hostListener(host: string, reply = "") {
 const registry = createTaskRegistry();
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
+  // Every cleanup runs, even when an earlier one fails; the first failure is reported afterwards.
+  const failures: unknown[] = [];
+  for (const cleanup of cleanups.splice(0)) await cleanup().catch((error: unknown) => { failures.push(error); });
+  if (failures.length > 0) throw failures[0];
 });
 
 /** `grants` builds the step's extra configuration (access lists, declared files) from the run's base folder, where it may create its host paths. */
@@ -315,7 +318,11 @@ for (const engine of ENGINES) {
         cleanups.unshift(async () => {
           stop.abort();
           const settled = await Promise.race([task.then(() => true), Bun.sleep(30_000).then(() => false)]);
-          for (const candidate of new Set([id, ...containers().filter((found) => !before.has(found) && mine(found))].filter(Boolean))) {
+          // The captured id is removed whether or not discovery works.
+          const known = id ? [id] : [];
+          let discovered: string[] = [];
+          try { discovered = containers().filter((found) => !before.has(found) && mine(found)); } catch { /* discovery failed: the captured id is still removed below */ }
+          for (const candidate of new Set([...known, ...discovered])) {
             await removeContainer(engine, engine, candidate, environment, 30_000).catch(() => undefined);
           }
           if (!settled) throw new Error("the base-test task did not settle within 30s of the abort");
