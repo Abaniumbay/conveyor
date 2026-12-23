@@ -919,9 +919,13 @@ describe("services of an agent run on a worker", () => {
 
   test("AC-5.4 Codex's commands get them through its environment policy", async () => {
     const w = await world(withValues);
-    const outcome = await w.run(`cat > /dev/null\nprintf '%s\\n' "$@" > ${w.seen}/args\n${CODEX_RESULT}`, { agents: ["codex"] });
+    const outcome = await w.run(`cat > /dev/null\nprintf '%s\\n' "$@" > ${w.seen}/args\ncat "$CODEX_HOME/config.toml" > ${w.seen}/configuration\n${CODEX_RESULT}`, { agents: ["codex"] });
     expect(outcome.status).toBe("pass");
-    expect(await w.note("args")).toContain('DATABASE_URL="postgres://postgres:test@127.0.0.1:5432/postgres"');
+    // The value is in the run's private Codex home, never in the arguments of Codex or of the engine.
+    const value = "postgres://postgres:test@127.0.0.1:5432/postgres";
+    expect(await w.note("args")).not.toContain(value);
+    expect(JSON.stringify(await w.podman.calls())).not.toContain(value);
+    expect(await w.note("configuration")).toContain(`"DATABASE_URL"="${value}"`);
   });
 
   test("AC-6.3 the file of an agent run holds the pod, its container and the service, and no value or credential", async () => {

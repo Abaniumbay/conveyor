@@ -138,17 +138,24 @@ export function removeContainerArgv(engine: ContainerEngine, name: string): stri
   return ["rm", "--force", ...(engine === "podman" ? ["--time", "0"] : []), name];
 }
 
-export async function runEngine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+export async function runEngine(executable: string, args: string[], env: Record<string, string>, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   const child = Bun.spawn([executable, ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const finished = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   // A hung client may leave grandchildren holding its pipes: the bound must not wait for them.
   const hung = new Promise<null>((resolve) => { timer = setTimeout(() => { child.kill("SIGKILL"); resolve(null); }, timeoutMs); });
+  // An interrupted caller does not wait for the client: it is killed and the call ends as a timeout does.
+  const stop = () => { child.kill("SIGKILL"); clearTimeout(timer); aborted(); };
+  let aborted = () => {};
+  const interrupted = new Promise<null>((resolve) => { aborted = () => resolve(null); });
+  if (signal?.aborted) stop();
+  else signal?.addEventListener("abort", stop, { once: true });
   try {
-    const result = await Promise.race([finished, hung]);
+    const result = await Promise.race([finished, hung, interrupted]);
     return result === null ? { code: null, stdout: "", stderr: "", timedOut: true } : { code: result[2], stdout: result[0], stderr: result[1], timedOut: false };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
   }
 }
 

@@ -202,6 +202,20 @@ describe("services of a script step on a worker", () => {
       expect(await w.leftovers()).toEqual(NOTHING);
     });
 
+    test("AC-3.4 a check that hangs does not hold an interrupted run: it returns in seconds and leaves nothing", async () => {
+      const w = await world({ services: { postgres: service({ readiness: { command: ["sleep", "30"], interval: "100ms", timeout: "60s" } }) } });
+      const stop = new AbortController();
+      const began = Date.now();
+      const step = failure(w.run(starting(w), { ...using, signal: stop.signal }));
+      while ((await execs(w)).length === 0) await Bun.sleep(20);
+      stop.abort();
+      expect((await step).message).toContain("interrupted");
+      await until(() => w.store.workers().activeLeases().length === 0);
+      expect(Date.now() - began).toBeLessThan(10_000);
+      expect(await w.runs()).toEqual([]);
+      expect(await w.leftovers()).toEqual(NOTHING);
+    });
+
     const never = { image: { reference: "example.com/db:1" }, environment: { POSTGRES_PASSWORD: "pw-s3cret-1" }, values: { DATABASE_URL: "postgres://u:pw-s3cret-1@127.0.0.1:5432/db" }, readiness: { command: ["false"], interval: "200ms", timeout: "2s" } };
 
     test("AC-4.1 a check that does not pass in time is a setup failure that names the service, never starts the script and leaves nothing", async () => {

@@ -120,7 +120,8 @@ export async function startPodServices(options: PodServicesOptions): Promise<voi
       const left = deadline - Date.now();
       if (left <= 0) throw new Error(`the service ${service.name} was not ready within ${timeoutMs}ms: its readiness check did not pass`);
       // What the check prints is not kept: it may hold the service's credentials.
-      const checked = await runEngine(executable, ["exec", containerName(options.suffix, service.name), ...command], env, left);
+      const checked = await runEngine(executable, ["exec", containerName(options.suffix, service.name), ...command], env, left, signal);
+      if (signal?.aborted) throw interrupted();
       if (checked.code === 0) break;
       await pause(Math.min(intervalMs, Math.max(0, deadline - Date.now())), signal);
     }

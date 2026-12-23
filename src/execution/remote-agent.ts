@@ -77,8 +77,8 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
     const { relay } = routes;
     // The ports follow from what the run uses, so the worker comes to the same ones.
     const { dataEnv } = runPortPlan({ dataProxySocket: "", controlProxySocket: "", ...(policy.mcp ? { mcp: policy.mcp } : {}), ...(relay ? { relay: { port: relay.port, socket: "" } } : {}) });
-    // The agent's own commands get the services' connection values with the proxy variables.
-    const launch = await job.launch({ command: filesystem.command, commandEnvironment: { ...dataEnv, ...serviceValues(remote.services) }, ...(relay ? { relay } : {}) });
+    // The agent's own commands get the services' connection values, which stay out of the engine's arguments.
+    const launch = await job.launch({ command: filesystem.command, commandEnvironment: dataEnv, privateEnvironment: serviceValues(remote.services), ...(relay ? { relay } : {}) });
     const inContainer = workspaceMapper(folder);
     const files = readableFiles(container, [...(filesystem.readable ?? []), ...(launch.files ?? [])]);
     const preparing = await worker.open(PREPARE_AGENT);
