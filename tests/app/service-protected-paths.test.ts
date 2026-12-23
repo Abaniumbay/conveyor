@@ -471,7 +471,7 @@ test("a configured manual approval recorded before the upgrade stays valid for i
 
   // The database as the previous release left it: the receipt exists, migration 52 has not run.
   let store = await ConveyorStore.open(w.config.settings.database);
-  store.sqlite().exec(`${UNDO_HEAD_APPROVALS} DROP INDEX github_mirror_updated_idx; ALTER TABLE github_mirror DROP COLUMN owners_json; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; ALTER TABLE source_events DROP COLUMN repository_id; ALTER TABLE source_events DROP COLUMN item_number; DROP TABLE criterion_test_evidence_lookups; DROP TABLE release_lookups; DELETE FROM schema_migrations WHERE version >= 52;`);
+  store.sqlite().exec(`${UNDO_HEAD_APPROVALS} DROP INDEX issues_live_idx; DROP INDEX issue_relationships_child_idx; DROP INDEX issues_source_updated_idx; DROP INDEX enrollments_active_idx; DROP INDEX stage_transitions_pending_idx; DROP INDEX runs_running_idx; DROP INDEX stage_states_status_idx; DROP INDEX github_mirror_updated_idx; ALTER TABLE github_mirror DROP COLUMN owners_json; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; ALTER TABLE source_events DROP COLUMN repository_id; ALTER TABLE source_events DROP COLUMN item_number; DROP TABLE criterion_test_evidence_lookups; DROP TABLE release_lookups; DELETE FROM schema_migrations WHERE version >= 52;`);
   store.close();
 
   store = await ConveyorStore.open(w.config.settings.database);
