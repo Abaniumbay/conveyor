@@ -196,7 +196,7 @@ describe("the Done total", () => {
     const model = w.snapshot();
     expect(model.system.doneTotal).toBe(120);
     // The repository summary's done count comes from the database, not from the loaded window.
-    expect(model.repositories.alpha?.done).toBe(120);
+    expect(model.repositories.alpha?.done).toBe(121); // every projected-done item, the roll-up parent included
     expect(w.doneCards()).toHaveLength(50);
     const board = dashboardViews(w.service).dashboard("csrf");
     expect(board.done.totalIssues).toBe(120);
