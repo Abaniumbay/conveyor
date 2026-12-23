@@ -207,10 +207,7 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
         state: stateFor(issue, activeIssueIds, questionIssueIds, store),
       })),
       deliveries: recentDeliveries(recordedDeliveries, id, isDoneIn(doneIssueIds)),
-      skippedReviewItems: issuesWithHistory.flatMap((issue) => {
-        const count = reviewFindings.skippedNative(issue.id).length;
-        return count === 0 ? [] : [{ number: issue.sourceNumber, title: issue.title, count }];
-      }),
+      skippedReviewItems: skippedReviewItemsOf(issuesWithHistory, reviewFindings),
       capacity: {
         busy: new Set(activeRuns
           .filter((run) => run.repository === id && !isLightweightRepositoryStage(config, run.repository, run.stageId))
@@ -222,24 +219,13 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
         baseBranch: repository.baseBranch,
         itemProvider: source?.type ?? repository.source,
         itemSync: itemSyncOf(source, config),
-        webhooks: itemSyncOf(source, config) === "polling" ? null : input.webhookHealth?.get(id) === true ? "healthy" : "unhealthy",
-        githubCalls: (() => {
-          const bySource = input.githubCalls?.byRepository[repository.address.toLowerCase()] ?? {};
-          const entries = Object.entries(bySource).map(([callSource, count]) => ({ source: callSource, count: count ?? 0 })).sort((left, right) => right.count - left.count);
-          return { total: entries.reduce((sum, entry) => sum + entry.count, 0), bySource: entries };
-        })(),
+        webhooks: webhooksOf(itemSyncOf(source, config), input.webhookHealth?.get(id)),
+        githubCalls: githubCallsOf(input.githubCalls, repository.address),
         ciProvider,
         ciMode: ci.mode,
         systemLabels: [...(repository.systemLabels ?? [])],
       },
-      trust: {
-        visibility: observedTrust?.visibility ?? "unknown",
-        checkedAt: observedTrust?.checkedAt ?? null,
-        warning: observedTrust ? observedTrust.warning : "Repository visibility has not yet been checked.",
-        permissionThreshold: publicRepositoryTrustPolicy.permissionThreshold,
-        extraTrustedLogins: [...(repository.extraTrustedLogins ?? [])],
-        ignoredInputCategories: [...publicRepositoryTrustPolicy.ignoredInputCategories],
-      },
+      trust: trustOf(observedTrust, repository.extraTrustedLogins),
       report30d: {
         delivered: report.delivered,
         inputTokens: report.inputTokens,
@@ -256,6 +242,38 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       folder: repository.folder,
       agentEgressHosts: [...(repository.agentEgress?.httpsHosts ?? [])],
     })),
+  };
+}
+
+/** Review artifacts skipped for each item, leaving out items with none. */
+function skippedReviewItemsOf(issues: readonly StoredIssue[], findings: { skippedNative(issueId: string): readonly unknown[] }) {
+  return issues.flatMap((issue) => {
+    const count = findings.skippedNative(issue.id).length;
+    return count === 0 ? [] : [{ number: issue.sourceNumber, title: issue.title, count }];
+  });
+}
+
+/** Webhook health, which only applies to a source that is not polled. */
+function webhooksOf(itemSync: string, healthy: boolean | undefined) {
+  return itemSync === "polling" ? null : healthy === true ? "healthy" as const : "unhealthy" as const;
+}
+
+/** The repository's GitHub call counts, busiest source first. */
+function githubCallsOf(calls: BuildRepositorySummariesInput["githubCalls"], address: string) {
+  const bySource = calls?.byRepository[address.toLowerCase()] ?? {};
+  const entries = Object.entries(bySource).map(([source, count]) => ({ source, count: count ?? 0 })).sort((left, right) => right.count - left.count);
+  return { total: entries.reduce((sum, entry) => sum + entry.count, 0), bySource: entries };
+}
+
+/** The repository's trust summary from the last observed visibility check. */
+function trustOf(observed: ReturnType<BuildRepositorySummariesInput["store"]["repositoryTrustStatus"]>, extraTrustedLogins: readonly string[] | undefined) {
+  return {
+    visibility: observed?.visibility ?? "unknown",
+    checkedAt: observed?.checkedAt ?? null,
+    warning: observed ? observed.warning : "Repository visibility has not yet been checked.",
+    permissionThreshold: publicRepositoryTrustPolicy.permissionThreshold,
+    extraTrustedLogins: [...(extraTrustedLogins ?? [])],
+    ignoredInputCategories: [...publicRepositoryTrustPolicy.ignoredInputCategories],
   };
 }
 
