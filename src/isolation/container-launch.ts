@@ -29,7 +29,7 @@ export interface ContainerVolume {
  * The container's network. `none` is the default; `container` joins the network namespace of another container of
  * the run (the run network's holder). A container never joins the host network.
  */
-export type ContainerNetwork = { mode: "none" } | { mode: "named"; name: string } | { mode: "container"; name: string };
+export type ContainerNetwork = { mode: "none" } | { mode: "named"; name: string } | { mode: "container"; name: string } | { mode: "pod" };
 
 export interface ContainerLaunchSpec {
   engine: ContainerEngine;
@@ -75,7 +75,8 @@ function mountArgument(mount: ContainerMount | ContainerVolume): string {
   return `${mount.source}:${mount.target}${mount.readOnly ? ":ro" : ""}`;
 }
 
-function networkArguments(network: ContainerNetwork): string[] {
+export function networkArguments(network: ContainerNetwork): string[] {
+  if (network.mode === "pod") return [];
   return ["--network", network.mode === "none" ? "none" : network.mode === "container" ? `container:${network.name}` : network.name];
 }
 
@@ -214,11 +215,13 @@ export const podName = (key: string, suffix: string): string => `${POD_PREFIX}${
 export const jobPodKey = (job: string): string => createHash("sha256").update(job).digest("hex").slice(0, 12);
 
 /**
- * Creates the pod a run's containers live in. It shares no namespace, so it has no network of its own: each container
- * of it still chooses its own network (none, or the run network's holder).
+ * Creates the pod a run's containers live in. By default it shares no namespace, so it has no network of its own: each
+ * container of it still chooses its own network (none, or the run network's holder). With `sharedNetwork` its members
+ * share one network namespace that has loopback and nothing else, and none of them names a network.
  */
-export async function createPod(executable: string, name: string, owner: string | undefined, env: Record<string, string>, timeoutMs: number): Promise<void> {
-  const created = await runEngine(executable, ["pod", "create", "--name", name, ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), "--share", "none"], env, timeoutMs);
+export async function createPod(executable: string, name: string, owner: string | undefined, env: Record<string, string>, timeoutMs: number, sharedNetwork = false): Promise<void> {
+  const share = sharedNetwork ? ["--share", "net", "--network", "none"] : ["--share", "none"];
+  const created = await runEngine(executable, ["pod", "create", "--name", name, ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), ...share], env, timeoutMs);
   if (created.code !== 0) throw new Error(`pod ${name} could not be created${created.timedOut ? ` within ${timeoutMs}ms` : ""}: ${created.stderr.trim() || `exit ${created.code}`}`);
 }
 

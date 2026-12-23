@@ -7,6 +7,7 @@ import type net from "node:net";
 import { resolvePathEnvironment } from "../core/paths";
 import { agentContainerLaunch, ContainerSetupError, prepareAgentContainer, startAgentHolder, startAgentPod, validateAgentMounts, type AgentContainer } from "./agent-container";
 import { removePod } from "./container-launch";
+import { startPodServices } from "./pod-services";
 import { startCredentialRelay, type RelayAllowance } from "./credential-relay";
 import { startTcpRelay } from "./tcp-relay";
 
@@ -113,7 +114,22 @@ async function startPodAndHolder(options: {
       podStarted = true;
       await startAgentPod(container, prepared);
     }
-    return await startAgentHolder({ container, prepared, directory, forwards });
+    const holder = await startAgentHolder({ container, prepared, directory, forwards });
+    try {
+      if (container.services && container.services.length > 0) {
+        if (!container.pod) throw new ContainerSetupError("services need a pod");
+        await startPodServices({
+          services: container.services, engine: container.engine, executable: prepared.executable, env: prepared.env, pod: container.pod, owner: container.owner,
+          network: { mode: "container", name: holder.name }, directory, suffix: randomBytes(4).toString("hex"), graceMs: container.graceMs, signal: container.signal,
+        });
+      }
+    } catch (error) {
+      // The pod goes first, with the services in it: the holder cannot be removed while a container uses its network.
+      await removePod(prepared.executable, container.pod!, prepared.env, container.graceMs).catch(() => undefined);
+      await holder.close().catch(() => undefined);
+      throw error instanceof ContainerSetupError ? error : new ContainerSetupError(error instanceof Error ? error.message : String(error), { cause: error });
+    }
+    return holder;
   } catch (error) {
     let leftover: unknown;
     if (podStarted) await removePod(prepared.executable, container.pod!, prepared.env, container.graceMs).catch((failed) => (leftover = failed));

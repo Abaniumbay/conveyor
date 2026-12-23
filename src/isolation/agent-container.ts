@@ -19,6 +19,7 @@ import type { ImageSettings } from "../config/image-settings";
 import { resolveFilesystemPath } from "../core/paths";
 import { sourceCheckoutRuntime } from "../self";
 import { startHolder } from "./container-holder";
+import type { PodService } from "./pod-services";
 import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, createPod, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, runEngine, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { agentLaunchCommand, checkToolchainPath, linkedGitPaths, standaloneRelease, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
@@ -55,6 +56,8 @@ export interface AgentContainer {
   remote?: RemoteAgentPlacement | undefined;
   /** Set: the name of the Podman pod the harness's container runs in; it is created with the run network and removed with it. */
   pod?: string | undefined;
+  /** The services the run lists: each starts in the pod, on the holder's network, and is ready before the harness starts. Needs `pod`. */
+  services?: readonly PodService[] | undefined;
 }
 
 /** Where a run on a worker finds Conveyor's command and those of its MCP servers. */

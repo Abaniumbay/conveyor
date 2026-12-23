@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import type { ImageSettings } from "../config/image-settings";
 import { resolveFilesystemPath } from "../core/paths";
 import { assertNoStateInside, ContainerSetupError, workspaceMapper, type AgentContainer, type RemoteAgentPlacement } from "../isolation/agent-container";
+import { serviceValues } from "../isolation/pod-services";
 import { startCredentialRelay } from "../isolation/credential-relay";
 import { DEFAULT_RELAY_PORT, MAX_SOCKET_PATH, type AgentNetworkPolicy } from "../isolation/run-network";
 import { runPortPlan } from "../isolation/sandbox";
@@ -19,7 +20,7 @@ import type { JobRequest, WorkerJob } from "../worker/coordinator";
 import { MAX_AGENT_OUTPUT_BYTES, MAX_FILE_BYTES, PREPARE_AGENT, preparedSchema, RETURN_FILES, type AgentSpecInput } from "../worker/job-protocol";
 import { Incoming, say, sendFile } from "../worker/messages";
 import { isReturned, placePrivateFiles, receivePrivateFiles, sendPrivateFiles, type PrivatePath, type PrivateRoots } from "../worker/private-files";
-import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, lacksBuild, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
+import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, keepPodFile, lacksBuild, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
 import { NoWorkerError, type AgentJob, type PreparedExecution, type WorkingCopy } from "./types";
 
 /** The largest bundle an agent run may send back. */
@@ -76,7 +77,8 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
     const { relay } = routes;
     // The ports follow from what the run uses, so the worker comes to the same ones.
     const { dataEnv } = runPortPlan({ dataProxySocket: "", controlProxySocket: "", ...(policy.mcp ? { mcp: policy.mcp } : {}), ...(relay ? { relay: { port: relay.port, socket: "" } } : {}) });
-    const launch = await job.launch({ command: filesystem.command, commandEnvironment: dataEnv, ...(relay ? { relay } : {}) });
+    // The agent's own commands get the services' connection values with the proxy variables.
+    const launch = await job.launch({ command: filesystem.command, commandEnvironment: { ...dataEnv, ...serviceValues(remote.services) }, ...(relay ? { relay } : {}) });
     const inContainer = workspaceMapper(folder);
     const files = readableFiles(container, [...(filesystem.readable ?? []), ...(launch.files ?? [])]);
     const preparing = await worker.open(PREPARE_AGENT);
@@ -88,7 +90,7 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
       files: files.map(({ source: _source, ...file }) => file), programs: remote.programs,
       httpsHosts: [...policy.httpsHosts], controlPlaneHosts: [...policy.controlPlaneHosts],
       mcpPort: policy.mcp?.port ?? null, relay: relay ? { port: relay.port, placeholder: relay.placeholder } : null,
-      resources: worker.limits, graceMs: container.graceMs,
+      resources: worker.limits, services: [...(remote.services ?? [])], graceMs: container.graceMs,
     } satisfies AgentSpecInput);
     for (const { source } of files) await sendFile(preparing, source);
     await sendPrivateFiles(preparing, roots, [{ root: "home", path: "." }, { root: "result", path: "." }]);
@@ -98,6 +100,7 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
       worker.lacks(image.reference, prepared.missing);
       throw new NoWorkerError(`worker ${worker.worker} and the image ${image.reference} do not have the command${prepared.missing.length > 1 ? "s" : ""} ${prepared.missing.join(", ")}`);
     }
+    await keepPodFile(remote, prepared.compose);
     return { engine: prepared.engine, receipt };
   };
 

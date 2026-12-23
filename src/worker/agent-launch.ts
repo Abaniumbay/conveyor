@@ -10,6 +10,7 @@ import type { ExecutionBackend, PreparedExecution } from "../execution/types";
 import { programPath } from "../isolation/agent-container";
 import { jobPodKey, OWNER_LABEL, podName, runEngine } from "../isolation/container-launch";
 import { prepareImage } from "../isolation/image-preparation";
+import { serviceValues } from "../isolation/pod-services";
 import { writableFolderExcludes, writableFolderLaunch } from "../isolation/writable-folders";
 import { selfCommand } from "../self";
 import { ensureGitExcludes } from "../workspace/git";
@@ -40,6 +41,8 @@ export interface AgentLaunchOptions {
   harness: string | undefined;
   open: Parameters<typeof serveRoute>[0]["open"];
   owner: string;
+  /** The name of the run's pod; absent: one named after the job. */
+  pod?: string | undefined;
   signal: AbortSignal;
 }
 
@@ -120,9 +123,9 @@ export async function prepareAgentRun(options: AgentLaunchOptions): Promise<Prep
       directory: network,
       network: { httpsHosts: spec.httpsHosts, controlPlaneHosts: spec.controlPlaneHosts, ...(mcp ? { mcp } : {}), ...(relay ? { relay } : {}) },
       // The worker names every mount itself; a service with state of its own does not run here.
-      container: { engine: "podman", image: spec.image, graceMs: spec.graceMs, stateLocations: [], signal, owner, pod: podName(jobPodKey(spec.job), randomBytes(4).toString("hex")), resources: spec.resources, targets },
+      container: { engine: "podman", image: spec.image, graceMs: spec.graceMs, stateLocations: [], signal, owner, pod: options.pod ?? podName(jobPodKey(spec.job), randomBytes(4).toString("hex")), services: spec.services, resources: spec.resources, targets },
       stopDescendants: true,
-      launch: ({ command }) => ({ argv: [...(own?.launched ?? [command]), ...spec.arguments], environment: spec.environment }),
+      launch: ({ command }) => ({ argv: [...(own?.launched ?? [command]), ...spec.arguments], environment: { ...spec.environment, ...serviceValues(spec.services) } }),
     });
     return { ...prepared, close: async () => { try { await prepared.close(); } finally { await closeRoutes(); } } };
   } catch (error) {

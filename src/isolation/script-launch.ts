@@ -7,10 +7,11 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ImageSettings } from "../config/image-settings";
-import { assertDockerIdentityMapped, CONTAINER_WORKSPACE, createPod, podName, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount, type ContainerVolume } from "./container-launch";
+import { assertDockerIdentityMapped, CONTAINER_WORKSPACE, createPod, podName, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerMount, type ContainerNetwork, type ContainerVolume } from "./container-launch";
 import { startContainerNetwork } from "./container-network";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { prepareCacheVolume } from "./package-cache";
+import { serviceValues, startPodServices, type PodService } from "./pod-services";
 import type { EgressInput } from "./run-network";
 import { scriptFilesystemPlan, type ScriptFilesystemOptions } from "./script-filesystem";
 import { startScriptLaunch, type ScriptLaunch } from "./script-network";
@@ -72,8 +73,10 @@ export interface ContainerScriptJob extends ConfinementBase {
   graceMs: number;
   /** Ends the preparation when the run is interrupted: a container is never started for an interrupted run. */
   signal?: AbortSignal | undefined;
-  /** Set: the container runs in a Podman pod of its own, named after the step and removed with it (a worker's step). */
-  pod?: boolean | undefined;
+  /** Set: the container runs in a Podman pod of its own, removed with it (a worker's step). A string names the pod; else it is named after the step. */
+  pod?: boolean | string | undefined;
+  /** The services the step lists: each starts in the pod and is ready before the container starts. Needs `pod`. */
+  services?: readonly PodService[] | undefined;
   /** Set: the step runs on a worker, which gets the code of the working folder. */
   remote?: RemotePlacement | undefined;
 }
@@ -88,6 +91,10 @@ export interface RemotePlacement {
   stepId: string;
   branch: string;
   baseBranch: string;
+  /** The services the job lists: they start in its pod on the worker, and their resources count toward what the job asks. */
+  services?: readonly PodService[] | undefined;
+  /** Where the coordinator keeps the files of its runs; the pod's compose-style file goes below it. */
+  artifacts?: string | undefined;
 }
 
 export type ScriptConfinement = SandboxScriptJob | ContainerScriptJob;
@@ -178,14 +185,25 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
   try {
     if (signal?.aborted) throw new Error("the run was interrupted before the container started");
     const suffix = randomBytes(4).toString("hex");
+    const services = job.services ?? [];
+    if (services.length > 0 && !job.pod) throw new Error("services need a pod");
+    // Without a run network the pod itself is the one network of the container and its services: loopback and nothing else.
+    const sharedNetwork = services.length > 0 && runNetwork.network.mode === "none";
+    const network: ContainerNetwork = sharedNetwork ? { mode: "pod" } : runNetwork.network;
     if (job.pod) {
       if (runtime.engine !== "podman") throw new Error("a pod needs podman");
       // Named before it is created: a pod that fails half-way is still removed.
-      pod = podName(job.key, suffix);
-      await createPod(executable, pod, runtime.owner, env, graceMs);
+      pod = typeof job.pod === "string" ? job.pod : podName(job.key, suffix);
+      await createPod(executable, pod, runtime.owner, env, graceMs, sharedNetwork);
+    }
+    if (pod && services.length > 0) {
+      await startPodServices({ services, engine: runtime.engine, executable, env, pod, owner: runtime.owner, network, directory: job.directories.directory, suffix, graceMs, signal });
+      // Nothing that is configured for the run may start before every check has passed; the run's container is only built from here.
+      if (signal?.aborted) throw new Error("the run was interrupted before the container started");
     }
     const environment = withoutInheritedProxies(runtime.engine, {
       ...containerEnvironment(job),
+      ...serviceValues(services),
       ...runNetwork.environment,
       HOME: CONTAINER_HOME,
       TMPDIR: CONTAINER_SCRATCH,
@@ -203,7 +221,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
       platform: hostPlatform(),
       workdir: CONTAINER_WORKSPACE,
       mounts,
-      network: runNetwork.network,
+      network,
       environment,
       environmentFile,
       user,

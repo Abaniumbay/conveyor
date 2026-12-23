@@ -11,7 +11,7 @@ import { receiveCode, RETURN_CODE } from "../worker/code-exchange";
 import { MAX_FILE_BYTES, MAX_OUTPUT_BYTES, PREPARE_JOB, preparedScriptSchema as preparedSchema, type ScriptSpec } from "../worker/job-protocol";
 import { Incoming, say, sendFile } from "../worker/messages";
 import { agentRequest, prepareRemoteAgent } from "./remote-agent";
-import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, lacksBuild, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
+import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, keepPodFile, lacksBuild, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
 import { NoWorkerError, type ExecutionBackend, type PreparedExecution, type ScriptJob, type WorkingCopy } from "./types";
 
 export type { RemoteWorkers };
@@ -36,6 +36,7 @@ function describe(script: RemoteScript): { spec: Omit<ScriptSpec, "resources">; 
     script: inside(script.script) ?? { name: path.basename(script.script), ...content(script.script) },
     files: script.grants.map((grant) => (grant.target.startsWith(`${CONTAINER_WORKSPACE}/`) ? inside(grant.source) : null) ?? { target: grant.target, ...content(grant.source) }),
     environment: containerEnvironment(script),
+    services: [...(script.remote.services ?? [])],
     httpsHosts: script.egress ? [...script.egress.httpsHosts] : null,
     cache: script.cache ?? null, graceMs: script.graceMs,
   };
@@ -56,7 +57,9 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
     await say(preparing, { ...spec, resources: job.limits } satisfies ScriptSpec);
     for (const file of files) await sendFile(preparing, file);
     await preparing.end();
-    return { ...await new Incoming(preparing).line(preparedSchema), receipt: code };
+    const prepared = await new Incoming(preparing).line(preparedSchema);
+    await keepPodFile(remote, prepared.compose);
+    return { engine: prepared.engine, receipt: code };
   }).catch((error: unknown) => {
     if (!lacksBuild(error)) throw new Error(`worker ${job.worker}: ${reasonOf(error)}`, { cause: error });
     job.unbuilt(image.reference);
