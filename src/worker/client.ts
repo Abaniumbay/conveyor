@@ -109,6 +109,12 @@ export interface WorkerClientOptions {
   loadSampler?: () => LoadSample | null | Promise<LoadSample | null>;
   /** The pause between load reports; never below `WORKER_LOAD_INTERVAL_MS`. */
   loadIntervalMs?: number;
+  /** How long a job may fail to stop, from the first attempt, before the worker gives it up. */
+  stopBudgetMs?: number;
+  /** The pause before a failed stop is tried again. */
+  stopRetryMs?: number;
+  /** The least time between two log lines about the same job's failing stop. */
+  stopLogPaceMs?: number;
 }
 
 interface Held {
@@ -117,10 +123,23 @@ interface Held {
   stopping: Promise<void> | null;
   /** When a failed attempt is repeated. */
   retryAt: number | null;
+  /** When the first attempt to stop it began. */
+  since: number | null;
+  /** When its failure was last logged. */
+  loggedAt: number | null;
 }
 
 /** A job that could not be stopped is tried again after this. */
-const STOP_RETRY_MS = 5_000;
+export const STOP_RETRY_MS = 5_000;
+
+/** A job that cannot be stopped within this time from the first attempt is given up: the coordinator frees its slot. */
+export const STOP_BUDGET_MS = 120_000;
+
+/** The same job's failing stop is logged at most this often. */
+export const STOP_LOG_PACE_MS = 60_000;
+
+/** How many given-up leases are reported at each connection. */
+const MAX_ABANDONED = 64;
 
 /** How many log lines wait for a connection; older ones are dropped. */
 const MAX_WAITING_LINES = 100;
@@ -142,6 +161,10 @@ export class WorkerClient {
   /** Those who wait until this worker drained and has no job left. */
   readonly #idle = new Set<() => void>();
   readonly #lines: WorkerLogLine[] = [];
+  /** Leases of jobs this process gave up stopping: reported at every connection, so the coordinator never starts them again. */
+  readonly #abandoned = new Set<string>();
+  /** Jobs that ended while no connection could say so; said at the next one. */
+  readonly #unreported = new Set<string>();
 
   constructor(options: WorkerClientOptions) {
     this.#options = options;
@@ -150,12 +173,15 @@ export class WorkerClient {
   /** Takes a job under its lease. `stop` ends it, and resolves when nothing of it runs any more. */
   hold(leaseId: string, stop: Held["stop"]): void {
     if (this.#ended.has(leaseId)) throw new Error("the job was already stopped");
-    this.#held.set(leaseId, { stop, stopping: null, retryAt: null });
+    this.#held.set(leaseId, { stop, stopping: null, retryAt: null, since: null, loggedAt: null });
   }
 
   /** The job ended by itself. */
   release(leaseId: string): void {
-    if (this.#held.delete(leaseId)) this.#current?.session.send({ type: "released", leaseId });
+    if (!this.#held.delete(leaseId)) return;
+    // A connection that already sent its hello hears it in order; otherwise the next hello and welcome carry it.
+    if (this.#current) this.#current.session.send({ type: "released", leaseId });
+    else this.#unreported.add(leaseId);
   }
 
   /** Opens a stream to the coordinator, waiting for a lost connection to return; rejects when `signal` aborts. */
@@ -214,7 +240,7 @@ export class WorkerClient {
   /** Stays connected until `signal` aborts; rejects with a `WorkerRefusedError` when the coordinator will not have this worker. */
   async run(signal: AbortSignal): Promise<void> {
     const pauses = this.#options.retryMs ?? RETRY_MS;
-    const deadline = setInterval(() => { this.#giveUpExpired(); this.#retryStops(); }, 100);
+    const deadline = setInterval(() => { this.#giveUpExpired(); this.#retryStops(); }, Math.min(100, this.#options.stopRetryMs ?? 100));
     try {
       for (let attempt = 0; !signal.aborted; attempt += 1) {
         const welcomed = await this.#connect(signal).catch(async (error: unknown) => {
@@ -263,7 +289,7 @@ export class WorkerClient {
           welcomed = true;
           this.#leaseMs = message.leaseMs;
           this.#renewed = sent.get(-1)!;
-          for (const lease of this.leases()) if (!message.keep.includes(lease)) void this.#stop(lease);
+          this.#settleAtWelcome(session, message.keep);
           let sequence = 0;
           limitSilence = () => {
             clearTimeout(silence);
@@ -317,7 +343,7 @@ export class WorkerClient {
     try {
       sent.set(-1, { ...clocks(), draining: this.#draining });
       session.send({
-        type: "hello", workerId: identity.workerId, facts, draining: this.#draining, leases: this.leases(),
+        type: "hello", workerId: identity.workerId, facts, draining: this.#draining, leases: [...this.leases(), ...this.#unreported].slice(0, 64), abandoned: [...this.#abandoned].slice(-MAX_ABANDONED),
         signature: signProof(identity.privateKey, identity.coordinator, session.nonce, { hello: { workerId: identity.workerId } }),
       });
       await ended.promise;
@@ -372,14 +398,44 @@ export class WorkerClient {
 
   async #end(leaseId: string, job: Held): Promise<void> {
     job.retryAt = null;
+    job.since ??= performance.now();
+    const budget = this.#options.stopBudgetMs ?? STOP_BUDGET_MS;
+    const left = job.since + budget - performance.now();
+    if (left <= 0) return this.#giveUp(leaseId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await job.stop();
+      // An attempt that never returns is cut off at the deadline; whatever it does later is not looked at.
+      const attempt = (async () => job.stop())();
+      attempt.catch(() => undefined);
+      const timeout = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), left); });
+      if ((await Promise.race([attempt.then(() => "stopped" as const), timeout])) === "late") return this.#giveUp(leaseId);
       this.release(leaseId);
     } catch (error) {
       // Still held and reported, so the coordinator never counts it as ended.
-      job.retryAt = performance.now() + STOP_RETRY_MS;
-      log.error("A job could not be stopped", { lease: leaseId }, error);
+      const at = performance.now();
+      job.retryAt = Math.min(at + (this.#options.stopRetryMs ?? STOP_RETRY_MS), job.since + budget);
+      if (job.loggedAt === null || at - job.loggedAt >= (this.#options.stopLogPaceMs ?? STOP_LOG_PACE_MS)) {
+        job.loggedAt = at;
+        log.error("A job could not be stopped", { lease: leaseId }, error);
+      }
+    } finally {
+      clearTimeout(timer);
     }
+  }
+
+  /** Sends the ends reached while offline, and stops the leases the coordinator no longer keeps. */
+  #settleAtWelcome(session: { send: (message: { type: "released"; leaseId: string }) => void }, keep: string[]): void {
+    for (const lease of [...this.#unreported]) session.send({ type: "released", leaseId: lease });
+    this.#unreported.clear();
+    for (const lease of this.leases()) if (!keep.includes(lease)) void this.#stop(lease);
+  }
+
+  /** The job cannot be stopped in time: the lease no longer holds a slot, and the coordinator is told it was lost. */
+  #giveUp(leaseId: string): void {
+    if (!this.#held.delete(leaseId)) return;
+    this.#abandoned.add(leaseId);
+    log.error("The worker gave up stopping a job", { lease: leaseId });
+    this.#current?.session.send({ type: "lost", leaseId });
   }
 }
 

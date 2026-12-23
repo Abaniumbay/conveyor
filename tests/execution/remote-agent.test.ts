@@ -4,6 +4,8 @@ import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Harness } from "../../src/harness/types";
+import { log, type LogRecord } from "../../src/log/logger";
+import { jobPodKey, podName } from "../../src/isolation/container-launch";
 import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { runClaudeCode } from "../../src/plugins/claude-code/claude-code";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
@@ -11,15 +13,17 @@ import { claudeSessionProblem } from "../../src/plugins/claude-code/sessions";
 import { runCodex } from "../../src/plugins/codex/codex";
 import { codexSessionProblem } from "../../src/plugins/codex/home";
 import { codexProfile } from "../../src/plugins/codex/profile";
+import { remoteJobId } from "../../src/tasks/agent-placement";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 import { buildReport } from "../../src/app/reports";
 import { joinCoordinator } from "../../src/worker/client";
 import { cliGit } from "../../src/workspace/git";
-import { mountsOf } from "../support/fake-container-engine";
+import { forwardsOf, mountsOf } from "../support/fake-container-engine";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
 import { agentSpecSchema, PREPARE_AGENT } from "../../src/worker/job-protocol";
+import { parse } from "yaml";
 import { until } from "../support/worker-world";
 
 setDefaultTimeout(60_000);
@@ -52,10 +56,12 @@ async function contents(directory: string): Promise<Record<string, string>> {
 interface Options extends RemoteWorldOptions {
   placement?: unknown;
   mcpServers?: Record<string, unknown>;
+  /** The harness's own timeout. */
+  timeoutMs?: number;
 }
 
 /** The item's `agent.run` with the real runners, whose executables run a shell script each test gives. */
-async function world({ placement = "remote", mcpServers, ...options }: Options = {}) {
+async function world({ placement = "remote", mcpServers, timeoutMs, ...options }: Options = {}) {
   const w = await remoteWorld(cleanups, {
     harnesses: { "claude-code": "2.1.0", codex: "0.50.0" },
     ...options,
@@ -93,7 +99,7 @@ async function world({ placement = "remote", mcpServers, ...options }: Options =
   cleanups.push(() => tools.stop(true));
 
   const harnesses: Record<string, Harness> = {
-    "claude-code": { id: "claude-code", capabilities: { sessionResume: true }, profile: claudeCodeProfile, sessionProblem: ({ sessionId }) => claudeSessionProblem({ sessionId, env: { CLAUDE_CONFIG_DIR: claudeConfig } }), run: (input) => runClaudeCode({ ...input, env: { ...input.env, CLAUDE_CONFIG_DIR: claudeConfig } }) },
+    "claude-code": { id: "claude-code", capabilities: { sessionResume: true }, profile: claudeCodeProfile, sessionProblem: ({ sessionId }) => claudeSessionProblem({ sessionId, env: { CLAUDE_CONFIG_DIR: claudeConfig } }), run: (input) => runClaudeCode({ ...input, ...(timeoutMs ? { timeoutMs } : {}), env: { ...input.env, CLAUDE_CONFIG_DIR: claudeConfig } }) },
     codex: { id: "codex", capabilities: { sessionResume: true }, profile: codexProfile, sessionProblem: ({ sessionId }) => codexSessionProblem({ sessionId, env: { CODEX_HOME: codexHome } }), run: (input) => runCodex({ ...input, env: { ...input.env, CODEX_HOME: codexHome } }) },
   };
   const deps = {
@@ -145,6 +151,10 @@ interface Streamed {
 /** What the configuration allows on a worker. */
 const MACHINE = { publicRepositories: false };
 
+const flag = (call: readonly string[], name: string) => call[call.indexOf(name) + 1];
+const podCalls = async (w: Awaited<ReturnType<typeof world>>, action: string) => (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === action);
+const harnessRun = async (w: Awaited<ReturnType<typeof world>>) => (await w.podman.calls()).find((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")))!;
+
 const failure = async (promise: Promise<unknown>) => promise.then(() => { throw new Error("it did not fail"); }, (error: Error) => error);
 
 describe("an agent run on a worker", () => {
@@ -183,6 +193,8 @@ describe("an agent run on a worker", () => {
     expect(w.runsOf().map(({ status }) => status)).toEqual(["succeeded"]);
     expect(await w.starts()).toBe(1);
     expect(await w.leftovers()).toEqual(NOTHING);
+    // The run's pod was removed, and not before its code and session had come back (they are in place above).
+    expect(await podCalls(w, "rm")).toHaveLength(1);
     expect(w.executions()).toEqual([{
       id: expect.any(String), itemId: "i1", stageId: "implementation", stepId: "implement", kind: "agent", runId: w.runsOf()[0]!.id,
       machine: { kind: "worker", workerId: w.identity.workerId, name: "pi" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done",
@@ -216,6 +228,7 @@ describe("an agent run on a worker", () => {
     expect(w.toolCalls).toEqual(["call"]);
     // The relay answered, and refuses everything but the run's own placeholder.
     expect(await w.note("answers")).toBe("answered 401");
+    expect(flag(await harnessRun(w), "--pod")).toStartWith("conveyor-pod-");
     expect((await w.leftovers()).folders).toEqual([]);
   });
 
@@ -267,10 +280,12 @@ describe("an agent run on a worker", () => {
     const failed = await failure(w.run(`cat > /dev/null; ${commit("one.txt", "one")}; exit 3`));
     expect(failed.message).toContain("exited with code 3");
     expect(git(w.workspace, "log", "-1", "--format=%s")).toBe("one");
+    expect(await w.leftovers()).toEqual(NOTHING);
 
     const stop = new AbortController();
     const interrupted = failure(w.run(`cat > /dev/null; ${commit("two.txt", "two")}; touch ${w.seen}/ready; exec sleep 100`, { signal: stop.signal }));
     await w.noted("ready");
+    expect(await w.podman.pods()).toHaveLength(1);
     stop.abort();
     expect((await interrupted).message).toContain("interrupted");
     expect(git(w.workspace, "log", "-1", "--format=%s")).toBe("two");
@@ -280,6 +295,143 @@ describe("an agent run on a worker", () => {
       { outcome: "interrupted", machine: { kind: "worker", workerId: w.identity.workerId, name: "pi" }, ended: true },
       { outcome: "failed", machine: { kind: "worker", workerId: w.identity.workerId, name: "pi" }, ended: true },
     ]);
+  });
+});
+
+describe("the pod of an agent run on a worker", () => {
+  const held = (w: Awaited<ReturnType<typeof world>>) => `cat > /dev/null; touch ${w.seen}/ready; ${w.wait("go")}; ${claudeResult()}`;
+
+  test("the harness runs in a pod named after the run, created before it and removed with it", async () => {
+    const w = await world();
+    const running = w.run(held(w));
+    await w.noted("ready");
+    const [pod] = await w.podman.pods();
+    expect(await w.podman.pods()).toHaveLength(1);
+    expect(pod).toStartWith(podName(jobPodKey(remoteJobId("repo", "i1", "implementation", "implement")), ""));
+    const calls = await w.podman.calls();
+    const creates = calls.filter((call) => call[0] === "pod" && call[1] === "create");
+    expect(creates).toEqual([["pod", "create", "--name", pod!, "--label", expect.stringContaining(w.identity.workerId), "--share", "none"]]);
+    const run = await harnessRun(w);
+    expect(calls.findIndex((call) => call[0] === "pod" && call[1] === "create")).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.includes(flag(run, "--name")!)));
+    expect(flag(run, "--pod")).toBe(pod!);
+    expect(await w.podman.members(pod!)).toEqual([flag(run, "--name")!]);
+    await w.tell("go");
+    expect((await running).status).toBe("pass");
+    expect(await podCalls(w, "rm")).toEqual([["pod", "rm", "--force", "--time", "0", pod!]]);
+  });
+
+  test("the pod brings no network: the harness joins the holder, which forwards the relay and the MCP port", async () => {
+    const w = await world();
+    expect((await w.run(`cat > /dev/null; printf %s "$CONVEYOR_RELAY_URL" > ${w.seen}/relay-url; ${claudeResult()}`)).status).toBe("pass");
+    const run = await harnessRun(w);
+    expect(flag(run, "--network")).toStartWith("container:conveyor-net-");
+    expect(run.join(" ")).not.toMatch(/--network[= ]host|--net=host|--publish/);
+    const holder = (await w.podman.calls()).find((call) => call[0] === "run" && call.includes(flag(run, "--network")!.slice("container:".length)))!;
+    // The harness reaches the model at the placeholder base URL; the holder forwards exactly that port to the relay socket.
+    const relayUrl = await readFile(path.join(w.seen, "relay-url"), "utf8");
+    const relayPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)/.exec(relayUrl)?.[1]);
+    expect(relayPort).toBeGreaterThan(0);
+    const forwards = forwardsOf(holder);
+    expect(forwards.filter((forward) => forward.socket.endsWith("/model.sock")).map((forward) => forward.port)).toEqual([relayPort]);
+    expect(forwards.filter((forward) => forward.socket.endsWith("/mcp.sock"))).toHaveLength(1);
+  });
+
+  test("two runs have two pods, and every pod removed is the run's own", async () => {
+    const w = await world();
+    for (let round = 0; round < 2; round++) expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    const names = (await podCalls(w, "create")).map((call) => flag(call, "--name"));
+    expect(new Set(names).size).toBe(2);
+    for (const name of names) expect(name).toStartWith(podName(jobPodKey(remoteJobId("repo", "i1", "implementation", "implement")), ""));
+    expect((await podCalls(w, "rm")).map((call) => call.at(-1))).toEqual(names);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("Codex returns its session although its pod is removed", async () => {
+    const w = await world();
+    expect((await w.run(`cat > /dev/null; mkdir -p "$CODEX_HOME/sessions/2026"; echo turn > "$CODEX_HOME/sessions/2026/rollout-c1.jsonl"; ${CODEX_RESULT}`, { agents: ["codex"] })).status).toBe("pass");
+    expect(await readFile(path.join(w.codexHome, "sessions/2026/rollout-c1.jsonl"), "utf8")).toBe("turn\n");
+    expect(await podCalls(w, "rm")).toHaveLength(1);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("a pod or a holder the engine refuses ends the run as a setup failure and leaves nothing", async () => {
+    for (const command of ["pod create", "run holder"]) {
+      const w = await world();
+      await w.podman.failing(command, { code: 125, message: "the engine refused" });
+      const error = await failure(w.run(claudeResult()));
+      expect(error.message).toContain("the engine refused");
+      expect(await w.starts()).toBe(0);
+      expect(await w.leftovers()).toEqual(NOTHING);
+    }
+  });
+
+  test("a setup failure whose pod cannot be removed names the pod and the engine's reason", async () => {
+    const w = await world();
+    await w.podman.failing("run holder", { code: 125, message: "the engine refused" });
+    await w.podman.failing("pod rm", { code: 2, message: "device busy" });
+    const error = await failure(w.run(claudeResult()));
+    expect(error.message).toContain("the engine refused");
+    expect(error.message).toContain("device busy");
+    expect(error.message).toContain("could not be removed");
+    await w.podman.healthy();
+  });
+
+  test("a harness the engine refuses to start leaves no pod", async () => {
+    const w = await world();
+    await w.podman.failing("run --pod", { code: 125, message: "image not known" });
+    await failure(w.run(claudeResult()));
+    expect(await w.starts()).toBe(0);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("a pod the engine cannot remove is reported with its reason, and the lease stays until it is gone", async () => {
+    const w = await world();
+    await w.podman.failing("pod rm", { code: 2, message: "device busy" });
+    const records: LogRecord[] = [];
+    const detach = log.attach({ write: (record) => records.push(record) });
+    const error = await failure(w.run(claudeResult())).finally(detach);
+    // The worker keeps the reason where an operator can read it: the pod and what the engine said.
+    const [pod] = await w.podman.pods();
+    expect(records.some((record) => record.level === "warn" && String(record.error).includes(`pod ${pod} could not be removed`) && String(record.error).includes("device busy"))).toBe(true);
+    // The run is not reported as ended cleanly: the worker did not confirm that its job is gone.
+    expect(error.message).toContain("did not confirm that the job ended");
+    expect((await w.leftovers()).pods).toHaveLength(1);
+    expect((await w.leftovers()).leases).toBe(1);
+    await w.podman.healthy();
+    // The job's own stop tries again, and now the pod goes.
+    for (let tries = 0; tries < 100 && (await w.leftovers()).leases > 0; tries++) await Bun.sleep(100);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("a run that times out leaves no pod", async () => {
+    const w = await world({ timeoutMs: 300 });
+    const error = await failure(w.run(`cat > /dev/null; touch ${w.seen}/ready; exec sleep 100`));
+    expect(error.message).toContain("timed out after 300ms");
+    expect(await w.starts()).toBe(1);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("a harness that ignores the stop request is killed and leaves no pod", async () => {
+    const w = await world();
+    const stop = new AbortController();
+    const stubborn = failure(w.run(`trap '' TERM; cat > /dev/null; touch ${w.seen}/stuck; while :; do sleep 1; done`, { signal: stop.signal }));
+    await w.noted("stuck");
+    expect(await w.podman.pods()).toHaveLength(1);
+    stop.abort();
+    expect((await stubborn).message).toContain("interrupted");
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("a lost worker removes the pod when its lease ends", async () => {
+    const w = await world({ connection: { heartbeatMs: 25, leaseMs: 400 } });
+    const running = failure(w.run(`cat > /dev/null; touch ${w.seen}/ready; exec sleep 100`));
+    await w.noted("ready");
+    expect(await w.podman.pods()).toHaveLength(1);
+    w.cut();
+    expect((await running).message).toContain("was lost");
+    w.restore();
+    for (let wait = 0; wait < 100 && JSON.stringify(await w.leftovers()) !== JSON.stringify(NOTHING); wait++) await Bun.sleep(50);
+    expect(await w.leftovers()).toEqual(NOTHING);
   });
 });
 
@@ -293,6 +445,12 @@ describe("git tools while an agent runs on a worker", () => {
     ].join("\n"));
     await w.noted("first");
     expect((await w.tool("workspace.push", {})).status).toBe("pass");
+    // The push ran in the harness's container, which is in the run's pod.
+    const exec = (await w.podman.calls()).find((call) => call[0] === "exec")!;
+    const [pod] = await w.podman.pods();
+    const harness = flag(await harnessRun(w), "--name")!;
+    expect(exec).toContain(harness);
+    expect(await w.podman.members(pod!)).toContain(harness);
     expect(git(origin, "log", "-1", "--format=%s", BRANCH)).toBe("first");
     await w.tell("pushed");
     expect((await running).status).toBe("pass");
@@ -416,6 +574,7 @@ describe("the MCP servers of an agent on a worker", () => {
     // The job never got as far as being prepared, so the run does not name the worker.
     expect(w.onWorkers()).toEqual([]);
     expect(await w.leftovers()).toEqual(NOTHING);
+    expect(await w.podman.pods()).toEqual([]);
     expect(await w.starts()).toBe(0);
 
     await w.podman.imageHas("docs-server");
@@ -658,5 +817,139 @@ describe("a session that goes on elsewhere", () => {
     expect(await contents(stored(w, "kaveh"))).toEqual({ "s1.jsonl": '{"turn":1}\n' });
     expect((await w.run(goesOn(w, "kaveh"), { resumed: true })).status).toBe("pass");
     expect(await w.note("found")).toBe('loose\nhalf\n{"turn":1}\n');
+  });
+});
+
+describe("services of an agent run on a worker", () => {
+  type World = Awaited<ReturnType<typeof world>>;
+  const service = (extra: Record<string, unknown> = {}) => ({
+    image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "100ms", timeout: "5s" }, values: {}, ...extra,
+  });
+  const ask = (port: number) => `bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}; cat <&3"`;
+  /** What the agent's shell command at port 5432 gets, as the harness runs a command: through the shell prefix. */
+  const command = (text: string) => `"$CLAUDE_CODE_SHELL_PREFIX" '${text}'`;
+  const using = { services: { postgres: service() }, stage: { services: ["postgres"] } };
+  const served = async (w: World) => w.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+  const runsOf = async (w: World, prefix: string) => (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith(prefix)));
+  const filesOf = async (w: World, pod: string) => {
+    const found: string[] = [];
+    for (const entry of await readdir(w.config.settings.artifacts, { recursive: true, withFileTypes: true })) {
+      const file = path.join(entry.parentPath, entry.name);
+      if (entry.isFile() && (await readFile(file, "utf8")).includes(pod)) found.push(file);
+    }
+    return found;
+  };
+
+  test("AC-2.1 the agent's shell commands reach a listed service on 127.0.0.1, in the run's pod", async () => {
+    const w = await world(using);
+    await served(w);
+    const running = w.run(`cat > /dev/null\n${command(ask(5432))} > ${w.seen}/reach\n${w.wait("go")}\n${claudeResult()}`);
+    await w.noted("reach");
+    const [pod] = await w.podman.pods();
+    expect(await w.podman.members(pod!)).toHaveLength(2);
+    expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
+    await w.tell("go");
+    expect((await running).status).toBe("pass");
+    expect(await w.note("reach")).toBe("pong");
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("AC-2.2 an agent run uses its stage's list, and a stage that lists none starts no service", async () => {
+    const w = await world({ services: { postgres: service() } });
+    await served(w);
+    const running = w.run(`cat > /dev/null\n${command(ask(5432))} > ${w.seen}/reach 2>/dev/null || true\n${w.wait("go")}\n${claudeResult()}`);
+    await w.noted("reach");
+    const [pod] = await w.podman.pods();
+    expect(await w.podman.members(pod!)).toHaveLength(1);
+    await w.tell("go");
+    expect((await running).status).toBe("pass");
+    expect(await w.note("reach")).toBe("");
+    const calls = await w.podman.calls();
+    expect(await runsOf(w, "conveyor-service-")).toEqual([]);
+    expect(calls.filter((call) => call[0] === "exec")).toEqual([]);
+  });
+
+  test("AC-2.3 an agent job's services are validated as a script job's", () => {
+    const base = { job: "a", image: { reference: "example.com/app:1", pull: "missing" }, harness: "claude-code", releaseManifest: null, arguments: [], environment: {}, writable: false, home: "/h", scratch: "/s", result: null, emptyFolders: [], files: [], programs: {}, httpsHosts: [], controlPlaneHosts: [], mcpPort: null, relay: null, resources: {}, graceMs: 1 };
+    const valid = { name: "postgres", image: { reference: "example.com/db:1", pull: "missing" }, ports: [5432], environment: { A: "b" }, readiness: { command: ["pg_isready"], intervalMs: 1000, timeoutMs: 60000 }, resources: { memory: 1073741824, cpus: 1 }, values: { DATABASE_URL: "x" } };
+    expect(agentSpecSchema.safeParse({ ...base, services: [valid] }).success).toBe(true);
+    const without = agentSpecSchema.safeParse(base);
+    expect(without.success && without.data.services).toEqual([]);
+    const accepted = (services: unknown[]) => agentSpecSchema.safeParse({ ...base, services }).success;
+    for (const bad of [
+      { extra: 1 }, { ports: [0] }, { ports: [65536] }, { ports: [1.5] }, { ports: [80, 80] }, { name: "" }, { name: "../x" }, { name: "a b" },
+      { image: { reference: "--privileged", pull: "missing" } }, { image: { reference: "a b", pull: "missing" } },
+      { readiness: { ...valid.readiness, command: [] } }, { readiness: { ...valid.readiness, command: [""] } }, { readiness: { ...valid.readiness, intervalMs: 0 } }, { readiness: { ...valid.readiness, timeoutMs: -1 } },
+      { resources: { memory: -1 } }, { environment: { "": "x" } }, { environment: { "A=B": "x" } }, { environment: { A: 1 } }, { values: { "": "x" } }, { values: { "A=B": "x" } }, { values: { A: 1 } },
+    ]) expect([bad, accepted([{ ...valid, ...bad }])]).toEqual([bad, false]);
+    expect(accepted([valid, { ...valid, name: "other" }])).toBe(false);
+    expect(accepted([valid, { ...valid, ports: [1] }])).toBe(false);
+  });
+
+  test("AC-3.3 the harness starts only after every service is ready", async () => {
+    const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: { command: ["sh", "-c", `test -e ${seen}/ready`], interval: "100ms", timeout: "20s" } }) }), stage: { services: ["postgres"] } });
+    const running = w.run(`cat > /dev/null\n${claudeResult()}`);
+    await Bun.sleep(1_000);
+    expect(await w.starts()).toBe(0);
+    expect(await runsOf(w, "conveyor-agent-")).toEqual([]);
+    expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
+    await w.tell("ready");
+    expect((await running).status).toBe("pass");
+    expect(await w.starts()).toBe(1);
+  });
+
+  test("AC-4.5 a service that is never ready ends the run as a setup failure that names it, before the harness starts", async () => {
+    const w = await world({ services: { postgres: service({ readiness: { command: ["false"], interval: "200ms", timeout: "2s" } }) }, stage: { services: ["postgres"] } });
+    const error = await failure(w.run(claudeResult()));
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error.message).toContain("postgres");
+    expect(await w.starts()).toBe(0);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  const withValues = { services: { postgres: service({ values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" } }) }, stage: { services: ["postgres"] } };
+
+  test("AC-5.3 the harness and the commands it runs both see the connection values", async () => {
+    const w = await world(withValues);
+    const outcome = await w.run(`cat > /dev/null\nprintenv DATABASE_URL > ${w.seen}/harness\n${command("printenv DATABASE_URL")} > ${w.seen}/command\n${claudeResult()}`);
+    expect(outcome.status).toBe("pass");
+    expect(await w.note("harness")).toBe("postgres://postgres:test@127.0.0.1:5432/postgres\n");
+    expect(await w.note("command")).toBe("postgres://postgres:test@127.0.0.1:5432/postgres\n");
+  });
+
+  test("AC-5.4 Codex's commands get them through its environment policy", async () => {
+    const w = await world(withValues);
+    const outcome = await w.run(`cat > /dev/null\nprintf '%s\\n' "$@" > ${w.seen}/args\ncat "$CODEX_HOME/config.toml" > ${w.seen}/configuration\n${CODEX_RESULT}`, { agents: ["codex"] });
+    expect(outcome.status).toBe("pass");
+    // The value is in the run's private Codex home, never in the arguments of Codex or of the engine.
+    const value = "postgres://postgres:test@127.0.0.1:5432/postgres";
+    expect(await w.note("args")).not.toContain(value);
+    expect(JSON.stringify(await w.podman.calls())).not.toContain(value);
+    expect(await w.note("configuration")).toContain(`"DATABASE_URL"="${value}"`);
+  });
+
+  test("AC-6.3 the file of an agent run holds the pod, its container and the service, and no value or credential", async () => {
+    const w = await world({ services: { postgres: service({ environment: { POSTGRES_PASSWORD: "pw-s3cret-1" }, values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" } }) }, stage: { services: ["postgres"] } });
+    expect((await w.run(`cat > /dev/null\nprintenv CLAUDE_CODE_OAUTH_TOKEN > ${w.seen}/placeholder\n${claudeResult()}`)).status).toBe("pass");
+    const [create] = await podCalls(w, "create");
+    const files = await filesOf(w, flag(create!, "--name")!);
+    expect(files).toHaveLength(1);
+    const text = await readFile(files[0]!, "utf8");
+    const document = parse(text) as { name: string; services: Record<string, { image: string; ports?: string[]; environment?: string[] }> };
+    expect(document.name).toBe(flag(create!, "--name")!);
+    expect(document.services.postgres).toMatchObject({ image: "example.com/db:1", ports: ["5432"], environment: ["POSTGRES_PASSWORD"] });
+    expect(Object.values(document.services).map(({ image }) => image).sort()).toEqual(["example.com/app:1", "example.com/db:1"]);
+    const placeholder = (await w.note("placeholder")).trim();
+    expect(placeholder).not.toBe("");
+    for (const value of ["pw-s3cret-1", "postgres://", SECRET, placeholder]) expect(text).not.toContain(value);
+  });
+
+  test("AC-7.6 the services' memory counts toward the run's: a run that does not fit waits, and one that does runs", async () => {
+    const big = await world({ services: { postgres: service({ resources: { memory: "4GiB" } }) }, stage: { services: ["postgres"], resources: { memory: "5GiB" } } });
+    expect(await big.run(claudeResult())).toMatchObject({ status: "pending", message: "Waiting for a worker: no worker gives a job 9216 MiB of memory" });
+    expect(await big.starts()).toBe(0);
+    expect((await big.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "create")).toEqual([]);
+    const small = await world({ services: { postgres: service({ resources: { memory: "2GiB" } }) }, stage: { services: ["postgres"], resources: { memory: "5GiB" } } });
+    expect((await small.run(`cat > /dev/null\n${claudeResult()}`)).status).toBe("pass");
   });
 });

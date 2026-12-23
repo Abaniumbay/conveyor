@@ -5,7 +5,7 @@ import { selectWorkers, type Candidate, type MachineSettings, type WorkerNeeds }
 const GIB = 1024 ** 3;
 const machine = (settings: Partial<MachineSettings> = {}): MachineSettings => ({ publicRepositories: false, ...settings });
 const candidate = (id: string, settings: Partial<Omit<Candidate, "facts">> & { facts?: Partial<Candidate["facts"]> } = {}): Candidate => ({
-  id, machine: machine(), jobs: 0, draining: false, knowsRepository: false, lacks: () => undefined, ...settings,
+  id, machine: machine(), jobs: 0, held: { memory: 0, cpus: 0 }, draining: false, knowsRepository: false, lacks: () => undefined, unbuilt: () => false, ...settings,
   facts: { protocol: 1, version: "1.0.0", architecture: "arm64", slots: 2, engine: { name: "podman", version: "5.0.0" }, harnesses: {}, memory: 4 * GIB, cpus: 4, ...settings.facts },
 });
 const needs = (settings: Partial<WorkerNeeds> = {}): WorkerNeeds => ({ repository: { id: "app", visibility: "private" }, ...settings });
@@ -97,6 +97,89 @@ describe("which of them", () => {
     expect(chosen([candidate("a", { draining: true })])).toBe("every worker that fits is draining");
   });
   test("one that has the repository's code comes first, then the one with the most room", () => {
-    expect(chosen([candidate("a", { jobs: 1 }), candidate("b"), candidate("c", { jobs: 1, knowsRepository: true })])).toEqual(["c", "b", "a"]);
+    expect(chosen([candidate("a", { jobs: 1 }), candidate("b"), candidate("c", { jobs: 1, knowsRepository: true })])).toEqual(["b", "c", "a"]);
+  });
+  test("the most free slots first, also when only the other one ran the repository", () => {
+    const a = candidate("a", { jobs: 1, facts: { slots: 4 } });
+    const b = candidate("b", { jobs: 0, knowsRepository: true });
+    expect(chosen([b, a])).toEqual(["a", "b"]);
+    expect(chosen([a, b])).toEqual(["a", "b"]);
+  });
+  test("free slots are slots minus jobs, with the slots the operator allows, not a ratio", () => {
+    const a = candidate("a", { facts: { slots: 8 }, machine: machine({ slots: 2 }) });
+    const b = candidate("b", { jobs: 1, facts: { slots: 4 } });
+    const c = candidate("c", { jobs: 6, facts: { slots: 8 } });
+    const result = chosen([a, b, c]) as string[];
+    expect(result[0]).toBe("b");
+    expect([...result.slice(1)].sort()).toEqual(["a", "c"]);
+  });
+  test("with equally many free slots, the worker that ran the repository comes first", () => {
+    expect(chosen([candidate("a", { jobs: 1 }), candidate("b", { jobs: 1, knowsRepository: true })])).toEqual(["b", "a"]);
+    const c = candidate("c", { jobs: 2, knowsRepository: true, facts: { slots: 4 } });
+    const d = candidate("d", { facts: { slots: 2 } });
+    expect(chosen([d, c])).toEqual(["c", "d"]);
+  });
+  test("nothing else orders equally free workers: their order stays", () => {
+    const x = candidate("x", { jobs: 1 });
+    const y = candidate("y", { jobs: 3, facts: { slots: 4 } });
+    expect(chosen([x, y])).toEqual(["x", "y"]);
+    expect(chosen([y, x])).toEqual(["y", "x"]);
+  });
+  test("a full worker that has the code is not chosen over one with a free slot", () => {
+    expect(chosen([candidate("full", { jobs: 2, knowsRepository: true }), candidate("other", { jobs: 1 })])).toEqual(["other"]);
+    expect(chosen([candidate("full", { jobs: 2, knowsRepository: true })])).toBe("every worker that fits is busy");
+  });
+});
+
+describe("what the running jobs hold", () => {
+  const held = (memory: number, cpus = 0) => ({ memory, cpus });
+  test("the memory they asked for is not free", () => {
+    const a = candidate("a", { jobs: 1, held: held(3 * GIB) });
+    expect(chosen([a], needs({ memory: 2 * GIB }))).toContain("2048 MiB of memory");
+    expect(chosen([a], needs({ memory: GIB }))).toEqual(["a"]);
+    expect(chosen([a], needs({ memory: GIB + 1 }))).toContain("MiB of memory");
+  });
+  test("a job goes to the worker that still has the memory, and the operator's cap bounds the offer", () => {
+    expect(chosen([candidate("a", { jobs: 1, held: held(3 * GIB) }), candidate("b")], needs({ memory: 2 * GIB }))).toEqual(["b"]);
+    const c = candidate("c", { jobs: 1, held: held(GIB), facts: { memory: 8 * GIB }, machine: machine({ memory: 2 * GIB }) });
+    expect(chosen([c], needs({ memory: GIB }))).toEqual(["c"]);
+    expect(chosen([c], needs({ memory: GIB + 1 }))).toContain("MiB of memory");
+  });
+  test("a limit the machine gives a job is not held, and a job that asks for no memory is never refused for it", () => {
+    expect(chosen([candidate("first", { machine: machine({ memory: GIB }) })], needs({ memory: GIB }))).toEqual(["first"]);
+    expect(chosen([candidate("second", { jobs: 1, held: held(4 * GIB) })], needs())).toEqual(["second"]);
+  });
+  test("when every worker lacks the memory, the reason names it and it is not busy", () => {
+    const full = (id: string) => candidate(id, { jobs: 1, held: held(3 * GIB) });
+    const reason = chosen([full("a"), full("b")], needs({ memory: 2 * GIB }));
+    expect(reason).toContain("2048 MiB of memory");
+    expect(reason).not.toContain("busy");
+  });
+  test("the CPUs they asked for are not free, fractions count", () => {
+    const a = candidate("a", { jobs: 1, held: held(0, 3) });
+    expect(chosen([a], needs({ cpus: 2 }))).toBe("no worker gives a job 2 CPUs");
+    expect(chosen([a], needs({ cpus: 1 }))).toEqual(["a"]);
+    expect(chosen([a], needs({ cpus: 1.5 }))).toBe("no worker gives a job 1.5 CPUs");
+    expect(chosen([a, candidate("b")], needs({ cpus: 2 }))).toEqual(["b"]);
+  });
+  test("the operator's CPU cap bounds the offer, and a worker that reports no CPUs gets no job that asks for some", () => {
+    const a = candidate("a", { jobs: 1, held: held(0, 1), facts: { cpus: 8 }, machine: machine({ cpus: 2 }) });
+    expect(chosen([a], needs({ cpus: 1 }))).toEqual(["a"]);
+    expect(chosen([a], needs({ cpus: 1.5 }))).toBe("no worker gives a job 1.5 CPUs");
+    const { cpus: _cpus, ...facts } = candidate("b").facts;
+    expect(chosen([{ ...candidate("b"), facts }], needs({ cpus: 1 }))).toContain("CPUs");
+    expect(chosen([{ ...candidate("b"), facts }])).toEqual(["b"]);
+  });
+});
+
+describe("an image without a build for the architecture", () => {
+  const unbuilt = (id: string) => candidate(id, { unbuilt: (image) => image === "app:1" });
+  test("a worker is passed over for that image only", () => {
+    expect(chosen([unbuilt("a"), candidate("b")], needs({ image: "app:1" }))).toEqual(["b"]);
+    const reason = chosen([unbuilt("a")], needs({ image: "app:1" }));
+    expect(reason).toContain("app:1");
+    expect(reason).toContain("build");
+    expect(chosen([unbuilt("a")], needs({ image: "app:2" }))).toEqual(["a"]);
+    expect(chosen([unbuilt("a")], needs())).toEqual(["a"]);
   });
 });

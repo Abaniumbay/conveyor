@@ -48,6 +48,7 @@ export const cleanup: Command = {
       `${verb} ${report.homes.directories} run home${report.homes.directories === 1 ? "" : "s"} (${formatBytes(report.homes.bytes)}).`,
       `${verb} ${report.eventLog.events} recorded event${report.eventLog.events === 1 ? "" : "s"} past the event log's retention.`,
       `${verb} ${report.webhookDeliveries.deliveries} stored webhook deliver${report.webhookDeliveries.deliveries === 1 ? "y" : "ies"} past the webhook retention.`,
+      `${verb} ${report.contextHistory.versions} superseded context version${report.contextHistory.versions === 1 ? "" : "s"} of finished items past the context history retention.`,
       ...(report.homes.failures.length > 0 ? [`Could not delete ${report.homes.failures.length} run home${report.homes.failures.length === 1 ? "" : "s"}: ${report.homes.failures.join("; ")}`] : []),
     ].join("\n"));
   },

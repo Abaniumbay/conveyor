@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 
 import { resolveMcpServers } from "../config/mcp-servers";
+import { resolvePodServices } from "../config/run-services";
 import { remoteAgentObstacles, resolvePlacement, resolveResources, resolveRunAccess, resolveStepImage } from "../config/run-access";
 import { NoWorkerError } from "../execution/types";
 import type { HarnessProfile } from "../harness/types";
@@ -56,6 +57,7 @@ export function agentContainer(deps: Pick<TaskDeps, "config" | "repository" | "i
       branch: place.branch, baseBranch: repository.baseBranch, harness: place.harness.type,
       emptyFolders: config.agents[place.agentId]?.workspaceAccess === "workspace-write" ? resolveRunAccess(config, { ...at, agentId: place.agentId }).writableRoots : [],
       programs: Object.fromEntries(Object.entries(servers).map(([name, { command }]) => [name, command])),
+      services: resolvePodServices(config, at, undefined), artifacts: config.settings.artifacts,
     },
   };
   try {
