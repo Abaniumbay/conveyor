@@ -93,6 +93,8 @@ export const scriptSpecSchema = z.object({
   graceMs,
 }).strict();
 export type ScriptSpec = z.output<typeof scriptSpecSchema>;
+/** What a coordinator sends: `services` is left out when the job lists none, so an older worker still reads the job. */
+export type ScriptSpecInput = z.input<typeof scriptSpecSchema>;
 
 const port = z.number().int().min(1).max(65_535);
 const programName = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
@@ -131,7 +133,7 @@ export const agentSpecSchema = z.object({
   graceMs,
 }).strict();
 export type AgentSpec = z.output<typeof agentSpecSchema>;
-/** What a coordinator sends: `writableFolders` is left out when none are named, so an older worker still reads the job. */
+/** What a coordinator sends: `writableFolders` and `services` are left out when none are named, so an older worker still reads the job. */
 export type AgentSpecInput = z.input<typeof agentSpecSchema>;
 
 /** The pod's setup as a compose-style file, which the coordinator keeps with the run's files. */

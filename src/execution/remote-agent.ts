@@ -90,7 +90,7 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
       files: files.map(({ source: _source, ...file }) => file), programs: remote.programs,
       httpsHosts: [...policy.httpsHosts], controlPlaneHosts: [...policy.controlPlaneHosts],
       mcpPort: policy.mcp?.port ?? null, relay: relay ? { port: relay.port, placeholder: relay.placeholder } : null,
-      resources: worker.limits, services: [...(remote.services ?? [])], graceMs: container.graceMs,
+      resources: worker.limits, ...(remote.services && remote.services.length > 0 ? { services: [...remote.services] } : {}), graceMs: container.graceMs,
     } satisfies AgentSpecInput);
     for (const { source } of files) await sendFile(preparing, source);
     await sendPrivateFiles(preparing, roots, [{ root: "home", path: "." }, { root: "result", path: "." }]);

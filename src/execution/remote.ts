@@ -8,7 +8,7 @@ import { resolveFilesystemPath } from "../core/paths";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { containerEnvironment, type ContainerScriptJob } from "../isolation/script-launch";
 import { receiveCode, RETURN_CODE } from "../worker/code-exchange";
-import { MAX_FILE_BYTES, MAX_OUTPUT_BYTES, PREPARE_JOB, preparedScriptSchema as preparedSchema, type ScriptSpec } from "../worker/job-protocol";
+import { MAX_FILE_BYTES, MAX_OUTPUT_BYTES, PREPARE_JOB, preparedScriptSchema as preparedSchema, type ScriptSpecInput } from "../worker/job-protocol";
 import { Incoming, say, sendFile } from "../worker/messages";
 import { agentRequest, prepareRemoteAgent } from "./remote-agent";
 import { acrossConnections, closeJob, interruptedBeforeStart, jobRequest, keepPodFile, lacksBuild, reasonOf, RemoteProcess, sendJob, setUpJob, type RemoteWorkers } from "./remote-job";
@@ -22,7 +22,7 @@ const MAX_RETURNED_BYTES = 512 * 1024 * 1024;
 type RemoteScript = ContainerScriptJob & { remote: NonNullable<ContainerScriptJob["remote"]> };
 
 /** What to run, with every path of this host replaced by its content or by its place in the working folder. */
-function describe(script: RemoteScript): { spec: Omit<ScriptSpec, "resources">; files: string[] } {
+function describe(script: RemoteScript): { spec: Omit<ScriptSpecInput, "resources">; files: string[] } {
   const { folder } = script;
   const files: string[] = [];
   const content = (file: string) => {
@@ -36,7 +36,7 @@ function describe(script: RemoteScript): { spec: Omit<ScriptSpec, "resources">; 
     script: inside(script.script) ?? { name: path.basename(script.script), ...content(script.script) },
     files: script.grants.map((grant) => (grant.target.startsWith(`${CONTAINER_WORKSPACE}/`) ? inside(grant.source) : null) ?? { target: grant.target, ...content(grant.source) }),
     environment: containerEnvironment(script),
-    services: [...(script.remote.services ?? [])],
+    ...(script.remote.services && script.remote.services.length > 0 ? { services: [...script.remote.services] } : {}),
     httpsHosts: script.egress ? [...script.egress.httpsHosts] : null,
     cache: script.cache ?? null, graceMs: script.graceMs,
   };
@@ -54,7 +54,7 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
   const { engine, receipt } = await setUpJob(job, signal, async () => {
     const code = await sendJob(job, remote, script.folder);
     const preparing = await job.open(PREPARE_JOB);
-    await say(preparing, { ...spec, resources: job.limits } satisfies ScriptSpec);
+    await say(preparing, { ...spec, resources: job.limits } satisfies ScriptSpecInput);
     for (const file of files) await sendFile(preparing, file);
     await preparing.end();
     const prepared = await new Incoming(preparing).line(preparedSchema);
