@@ -278,6 +278,23 @@ function priorityRefusal(type: string, priority: string | null, escalation: stri
   return null;
 }
 
+/** The code host copy of a recorded finding; the record stands (and blocks the gate) when it cannot be created. */
+async function projectNewFinding(deps: Deps, changeId: string, finding: Finding, input: CommentInput): Promise<TaskResult> {
+  const recorded = { findingId: finding.id, type: finding.type, priority: finding.priority, criterionIds: finding.criterionIds };
+  try {
+    const projected = await codeHostOf(deps).createFinding({
+      address: deps.repository.address, id: changeId, findingId: finding.id, body: input.body, headSha: input.headSha, type: finding.type,
+      ...(finding.priority ? { priority: finding.priority } : {}),
+      ...(input.path ? { path: input.path } : {}), ...(input.line ? { line: input.line } : {}),
+    });
+    findingsOf(deps).project(finding.id, projected.url, projected.projection);
+    return pass({ ...recorded, url: projected.url });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return pass({ ...recorded, url: "", projection: `Recorded, but the code host comment could not be created: ${message}` });
+  }
+}
+
 const comment: TaskDefinition<unknown, CommentInput, Deps> = {
   name: "change.comment",
   kind: "tool",
@@ -289,7 +306,7 @@ const comment: TaskDefinition<unknown, CommentInput, Deps> = {
     const { deps, input } = args;
     const type = input!.type ?? DEFAULT_FINDING_TYPE;
     const priority = input!.priority ?? null;
-    const escalation = input!.escalation?.trim() ? input!.escalation.trim() : null;
+    const escalation = input!.escalation?.trim() || null;
     const refused = priorityRefusal(type, priority, escalation, args.instance?.stage);
     if (refused) return fail(refused);
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
@@ -301,19 +318,7 @@ const comment: TaskDefinition<unknown, CommentInput, Deps> = {
       path: input!.path ?? null, line: input!.line ?? null, body: input!.body,
       type, priority, escalation: type === "performance" && priority !== "P3" ? escalation : null, criterionIds: [...new Set(input!.criteria ?? [])],
     });
-    try {
-      const projected = await codeHostOf(deps).createFinding({
-        address: deps.repository.address, id: stored.id, findingId: finding.id, body: input!.body, headSha: input!.headSha, type: finding.type,
-        ...(finding.priority ? { priority: finding.priority } : {}),
-        ...(input!.path ? { path: input!.path } : {}), ...(input!.line ? { line: input!.line } : {}),
-      });
-      findings.project(finding.id, projected.url, projected.projection);
-      return pass({ findingId: finding.id, url: projected.url, type: finding.type, priority: finding.priority, criterionIds: finding.criterionIds });
-    } catch (error) {
-      // The record stands (and blocks the gate); only the code host copy is missing.
-      const message = error instanceof Error ? error.message : String(error);
-      return pass({ findingId: finding.id, url: "", type: finding.type, priority: finding.priority, criterionIds: finding.criterionIds, projection: `Recorded, but the code host comment could not be created: ${message}` });
-    }
+    return projectNewFinding(deps, stored.id, finding, input!);
   },
 };
 

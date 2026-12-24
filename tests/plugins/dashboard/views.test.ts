@@ -2753,7 +2753,6 @@ describe("ConveyorService dashboard", () => {
     expect(reclassifications()).toHaveLength(1);
     await expect(service.commands.dispatch("finding.reclassify", { issueId: "github:owner/repo#31", findingId: finding.id, type: "bug" }, { ...superuser, role: "user" })).rejects.toThrow();
     expect(findingStore.get("github:owner/repo#31", finding.id)?.type).toBe("security");
-
     store.setIssueProjection("github:owner/repo#31", {
       stage: null,
       state: "unlisted",
