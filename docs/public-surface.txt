@@ -975,6 +975,11 @@ task-input change.recordCriterionTests criteria[].tests[].file
 task-input change.recordCriterionTests criteria[].tests[].line
 task-input change.recordCriterionTests criteria[].tests[].name
 task-input change.recordCriterionTests headSha
+task-input change.recordCriterionTests remove
+task-input change.recordCriterionTests remove[].caseId
+task-input change.recordCriterionTests remove[].criterionId
+task-input change.recordCriterionTests remove[].file
+task-input change.recordCriterionTests remove[].name
 task-input change.resolveFinding comment
 task-input change.resolveFinding findingId
 task-input change.resolveFinding lookups
