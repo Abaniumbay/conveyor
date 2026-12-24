@@ -286,3 +286,110 @@ describe("GitHub finding thread resolution", () => {
     expect(transport.requests[1]).toMatchObject({ method: "POST", path: "repos/o/r/pulls/5/comments/101/replies" });
   });
 });
+
+describe("GitHub finding priority and advisory projection", () => {
+  const threads = (resolved = false) => ({ data: { repository: { pullRequest: { reviewThreads: { nodes: [
+    { id: "T9", isResolved: resolved, comments: { nodes: [{ id: "C9", databaseId: 11, author: { login: "conveyor" }, body: "<!-- conveyor:finding:F1 -->\nx", url: "u", path: "a.ts", line: 1, createdAt: "t", pullRequestReview: null }] } },
+  ] } } } } });
+  const resolveReply = { data: { resolveReviewThread: { thread: { isResolved: true } } } };
+  const advisory = { address: "o/r", id: ID, findingId: "F1", body: "Fix it", type: "style" as const, priority: "P3" as const, message: "Not fixed: P3 advisory" };
+  const bodyOf = (request: GitHubTransportRequest | undefined) => (request!.body as { body: string }).body;
+  const resolveRequests = (transport: FakeTransport) => transport.requests.filter((request) => JSON.stringify(request.body).includes("resolveReviewThread"));
+
+  test("AC-43.1: an inline finding comment shows the priority next to the type", async () => {
+    const { transport, host: h } = host([{ id: 11, html_url: "https://x/c11" }]);
+    await h.createFinding({ address: "o/r", id: ID, findingId: "F1", body: "Fix it", headSha: "h1", path: "a.ts", line: 4, type: "bug", priority: "P2" });
+    expect(transport.requests[0]).toMatchObject({ path: "repos/o/r/pulls/5/comments" });
+    expect(bodyOf(transport.requests[0])).toContain("Type: `bug` · Priority: `P2`");
+  });
+
+  test("AC-44.1: a change-level finding comment shows the priority", async () => {
+    const { transport, host: h } = host([{ id: 12, html_url: "https://x/c12" }]);
+    await h.createFinding({ address: "o/r", id: ID, findingId: "F1", body: "Fix it", headSha: "h1", type: "bug", priority: "P1" });
+    expect(transport.requests[0]).toMatchObject({ path: "repos/o/r/issues/5/comments" });
+    expect(bodyOf(transport.requests[0])).toContain("Priority: `P1`");
+  });
+
+  test("AC-44.2: the fallback comment for a rejected position shows the location and the priority", async () => {
+    const { transport, host: h } = host([unprocessable, { id: 12, html_url: "https://x/c12" }]);
+    await h.createFinding({ address: "o/r", id: ID, findingId: "F1", body: "Fix it", headSha: "h1", path: "a.ts", line: 400, type: "style", priority: "P3" });
+    expect(bodyOf(transport.requests[1])).toContain("a.ts:400");
+    expect(bodyOf(transport.requests[1])).toContain("Priority: `P3`");
+  });
+
+  test("AC-44.3: the priority survives a managed comment being rewritten on resolution", async () => {
+    const { transport, host: h } = host([{}, {}]);
+    await h.resolveFindingProjection({ address: "o/r", id: ID, findingId: "F1", projection: "comment:22", body: "Fix it", type: "bug", priority: "P2", actor: "k", verdict: "fixed", message: "Done" });
+    expect(transport.requests[0]).toMatchObject({ method: "PATCH", path: "repos/o/r/issues/comments/22" });
+    expect(bodyOf(transport.requests[0])).toContain("Type: `bug` · Priority: `P2`");
+  });
+
+  test("AC-40.2: resolving a finding whose thread is already resolved replies and does not resolve it again", async () => {
+    const { transport, host: h } = host([threads(true), {}, {}]);
+    await h.resolveFindingProjection({ address: "o/r", id: ID, findingId: "F1", projection: "inline:11", body: "Fix it", actor: "kaveh", verdict: "fixed", message: "👍 Fixed" });
+    expect(transport.requests[1]).toMatchObject({ method: "POST", path: "repos/o/r/pulls/5/comments/11/replies" });
+    expect(transport.requests[2]).toMatchObject({ path: "repos/o/r/pulls/comments/11/reactions" });
+    expect(resolveRequests(transport)).toHaveLength(0);
+  });
+
+  test("AC-40.3: a change-level comment shown as not fixed turns into the fixed answer", async () => {
+    const { transport, host: h } = host([{}, {}, {}, {}]);
+    await h.projectAdvisoryFinding({ ...advisory, projection: "comment:12" });
+    await h.resolveFindingProjection({ address: "o/r", id: ID, findingId: "F1", projection: "comment:12", body: "Fix it", type: "style", priority: "P3", actor: "k", verdict: "fixed", message: "👍 Fixed by Kaveh: renamed" });
+    const fixed = bodyOf(transport.requests[1]);
+    expect(fixed).toContain("👍 Fixed by Kaveh: renamed");
+    expect(fixed).not.toContain("Not fixed");
+    expect(fixed).toContain("Priority: `P3`");
+  });
+
+  test("AC-45.1: a change-level advisory finding is edited to show not fixed, keeping its text, type and priority", async () => {
+    const { transport, host: h } = host([{}]);
+    await h.projectAdvisoryFinding({ ...advisory, projection: "comment:12" });
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests[0]).toMatchObject({ method: "PATCH", path: "repos/o/r/issues/comments/12" });
+    const edited = bodyOf(transport.requests[0]);
+    expect(edited).toContain("Not fixed: P3 advisory");
+    expect(edited).toContain("Fix it");
+    expect(edited).toContain("Type: `style` · Priority: `P3`");
+  });
+
+  test("AC-45.2: an inline advisory finding gets a not-fixed reply and its comment stays", async () => {
+    const { transport, host: h } = host([threads(), {}, resolveReply]);
+    await h.projectAdvisoryFinding({ ...advisory, projection: "inline:11" });
+    expect(transport.requests[1]).toMatchObject({ method: "POST", path: "repos/o/r/pulls/5/comments/11/replies" });
+    expect(bodyOf(transport.requests[1])).toContain("Not fixed: P3 advisory");
+    expect(transport.requests.some((request) => request.method === "DELETE")).toBe(false);
+  });
+
+  test("AC-46.1: the thread of an advisory inline finding is resolved on the host", async () => {
+    const { transport, host: h } = host([threads(), {}, resolveReply]);
+    await h.projectAdvisoryFinding({ ...advisory, projection: "inline:11" });
+    const resolves = resolveRequests(transport);
+    expect(resolves).toHaveLength(1);
+    expect(resolves[0]!.body).toMatchObject({ variables: { thread: "T9" } });
+  });
+
+  test("AC-46.2: repeating it on a resolved thread sends no resolve and no second reply", async () => {
+    const alreadyAnswered = { data: { repository: { pullRequest: { reviewThreads: { nodes: [
+      { id: "T9", isResolved: true, comments: { nodes: [
+        { id: "C9", databaseId: 11, author: { login: "conveyor" }, body: "<!-- conveyor:finding:F1 -->\nx", url: "u", path: "a.ts", line: 1, createdAt: "t", pullRequestReview: null },
+        { id: "C10", databaseId: 12, author: { login: "conveyor" }, body: "Not fixed: P3 advisory\n\n<!-- conveyor:reply -->", url: "u", path: "a.ts", line: 1, createdAt: "t", pullRequestReview: null },
+      ] } },
+    ] } } } } };
+    const { transport, host: h } = host([alreadyAnswered, alreadyAnswered]);
+    await h.projectAdvisoryFinding({ ...advisory, projection: "inline:11" });
+    await h.projectAdvisoryFinding({ ...advisory, projection: "inline:11" });
+    expect(resolveRequests(transport)).toHaveLength(0);
+    expect(transport.requests.filter((request) => request.method === "POST" && request.path !== "graphql")).toHaveLength(0);
+  });
+
+  test("AC-35.3: the thread state names the finding Conveyor started it for, and a human thread names none", async () => {
+    const own = thread({ id: "T1" }, { author: { login: "conveyor" }, body: "<!-- conveyor:finding:F1 -->\n**Review finding**" });
+    const human = thread({ id: "T2", isResolved: true }, { databaseId: 102, url: "https://x/t2" });
+    const { host: h } = host([graphql(own, human)]);
+    const states = await h.listReviewThreadStates({ address: "o/r", id: ID });
+    expect(states[0]).toMatchObject({ providerKey: "thread:T1", findingId: "F1", counted: true, resolved: false });
+    expect(states[1]).toMatchObject({ providerKey: "thread:T2", counted: true, resolved: true });
+    expect(states[1]!.findingId).toBeUndefined();
+  });
+});
