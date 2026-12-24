@@ -12,7 +12,7 @@ import { DEFAULT_REVIEW_PRIORITY_POLICY, findingBlocks, type ReviewPriorityPolic
 import type { ReleaseLookup } from "../db/release-lookups";
 import { threadIsOpen } from "../db/review-threads";
 import type { ChangeContext } from "./context";
-import { fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition } from "./contract";
+import { fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 import { citedLookups, lookupIds, lookupText, unknownLookups } from "./release-citations";
 
@@ -268,6 +268,16 @@ export async function importNativeReview(deps: Deps, changeId: string, headSha: 
   }
 }
 
+/** Why a finding's priority is refused, or null when it is valid. Checked before anything is recorded or projected. */
+function priorityRefusal(type: string, priority: string | null, escalation: string | null, stage: string | undefined): string | null {
+  if (priority === null && stage === REVIEW_STAGE) return "A review finding needs a priority: pass priority P1, P2 or P3 next to its type";
+  if (type === "security" && priority !== null && priority !== "P1") return `A security finding is always P1; it cannot be ${priority}`;
+  if (type === "performance" && (priority === "P1" || priority === "P2") && escalation === null) {
+    return `A performance finding above P3 needs an escalation explaining why it matters more; ${priority} was given without one`;
+  }
+  return null;
+}
+
 const comment: TaskDefinition<unknown, CommentInput, Deps> = {
   name: "change.comment",
   kind: "tool",
@@ -280,15 +290,8 @@ const comment: TaskDefinition<unknown, CommentInput, Deps> = {
     const type = input!.type ?? DEFAULT_FINDING_TYPE;
     const priority = input!.priority ?? null;
     const escalation = input!.escalation?.trim() ? input!.escalation.trim() : null;
-    if (priority === null && args.instance?.stage === REVIEW_STAGE) {
-      return fail("A review finding needs a priority: pass priority P1, P2 or P3 next to its type");
-    }
-    if (type === "security" && priority !== null && priority !== "P1") {
-      return fail(`A security finding is always P1; it cannot be ${priority}`);
-    }
-    if (type === "performance" && (priority === "P1" || priority === "P2") && escalation === null) {
-      return fail(`A performance finding above P3 needs an escalation explaining why it matters more; ${priority} was given without one`);
-    }
+    const refused = priorityRefusal(type, priority, escalation, args.instance?.stage);
+    if (refused) return fail(refused);
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
     if (!stored) return fail(NO_CHANGE);
     const author = actorOf("change.comment", args);
@@ -314,6 +317,22 @@ const comment: TaskDefinition<unknown, CommentInput, Deps> = {
   },
 };
 
+/** An imported finding follows its native thread, so the thread must be answered and resolved first. */
+async function resolveImported(
+  deps: Deps, finding: Finding, stored: { id: string } | null | undefined, actor: string, verdict: "fixed" | "invalid", message: string,
+): Promise<TaskResult> {
+  if (!stored || !finding.providerKey) return fail(`Finding ${finding.id} cannot be resolved: it has no change or native review reference`);
+  try {
+    await codeHostOf(deps).resolveNativeFinding({
+      address: deps.repository.address, id: stored.id, providerKey: finding.providerKey, verdict, message,
+    });
+  } catch (error) {
+    return fail(`Could not resolve the review thread of finding ${finding.id}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  findingsOf(deps).resolve(deps.issueId, finding.id, actor);
+  return pass({ findingId: finding.id, state: "resolved", verdict });
+}
+
 const resolveFinding: TaskDefinition<unknown, z.output<typeof resolveInput>, Deps> = {
   name: "change.resolveFinding",
   kind: "tool",
@@ -338,19 +357,7 @@ const resolveFinding: TaskDefinition<unknown, z.output<typeof resolveInput>, Dep
     const head = stored ? await host!.getChange({ address: deps.repository.address, id: stored.id }).then((change) => change.headSha, () => null) : null;
     const message = resolutionMessage(input!.verdict, displayNameOf(actor, deps), head, input!.comment)
       + lookupsReply(citedLookups(deps.store, deps.issueId, input!.lookups));
-    if (finding.source === "human") {
-      // An imported finding follows its native thread, so the thread must be answered and resolved first.
-      if (!stored || !finding.providerKey) return fail(`Finding ${finding.id} cannot be resolved: it has no change or native review reference`);
-      try {
-        await host!.resolveNativeFinding({
-          address: deps.repository.address, id: stored.id, providerKey: finding.providerKey, verdict: input!.verdict, message,
-        });
-      } catch (error) {
-        return fail(`Could not resolve the review thread of finding ${finding.id}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      findings.resolve(deps.issueId, finding.id, actor);
-      return pass({ findingId: finding.id, state: "resolved", verdict: input!.verdict });
-    }
+    if (finding.source === "human") return resolveImported(deps, finding, stored, actor, input!.verdict, message);
     findings.resolve(deps.issueId, finding.id, actor);
     if (finding.projection && stored) {
       try {
@@ -387,7 +394,7 @@ function lookupsReply(lookups: readonly ReleaseLookup[]): string {
 const listFindings: TaskDefinition<unknown, z.output<typeof listInput>, Deps> = {
   name: "change.listFindings",
   kind: "tool",
-  description: "List the review findings of the change (id, author, state, location, URL, text, type, priority), optionally only those in one state, reviewRound, the round the review gate decides next, and blockingPriorities, the priorities that block in that round under the configured policy (P1 always; a finding without a priority always blocks). An open finding has blocking: true when it was one of the findings that blocked the last review decision, and blocking: false when it is advisory (still open, not fixed) or came after that decision; a finding without a priority always blocks.",
+  description: "List the review findings of the change (id, author, state, location, URL, text, type, priority), optionally only those in one state, reviewRound, the round the review gate decides next, and blockingPriorities, the priorities that block in that round under the configured policy (P1 always; a finding without a priority always blocks). An open finding has blocking: true when it blocked the last review decision or the configured policy makes it block in that round (a finding without a priority, or a P1, always does), and blocking: false when it is advisory (still open, not fixed).",
   reads: [], writes: [], invalidates: [],
   input: listInput,
   async run({ deps, input }) {
@@ -403,8 +410,11 @@ const listFindings: TaskDefinition<unknown, z.output<typeof listInput>, Deps> = 
     const rounds = deps.store.reviewRounds();
     const latest = rounds.latest(deps.issueId);
     const policy = policyOf(deps);
-    // The findings that blocked the last decision are recorded with it; before any decision, the policy says.
-    const blocks = (finding: Pick<Finding, "id" | "priority">): boolean => latest ? latest.blockers.includes(finding.id) : findingBlocks(finding.priority, rounds.current(deps.issueId), policy);
+    // A finding blocks when it blocked the last decision (recorded with it) or the policy makes it block in that round (so a finding
+    // without a priority, or one raised to P1 since, blocks); before any decision, the policy says. The dashboard follows the same rule.
+    const blocks = (finding: Pick<Finding, "id" | "priority">): boolean => latest
+      ? latest.blockers.includes(finding.id) || findingBlocks(finding.priority, latest.round, policy)
+      : findingBlocks(finding.priority, rounds.current(deps.issueId), policy);
     return pass({
       reviewRound: rounds.current(deps.issueId),
       blockingPriorities: blockingPriorities(rounds.current(deps.issueId), policy),

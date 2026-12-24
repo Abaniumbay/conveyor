@@ -241,6 +241,11 @@ const envelope = (summary: string): RunEnvelope => ({
  * The repository's `settings.baseTests` with a stub command that reports the linked test `feature` as passed on the base
  * unless `feature.txt` (kept at its change-head content in the copy) says `fails-on-base`, in which case it reports it failed.
  */
+/** Whether the review agent approves the criteria: unless the world says otherwise, and when a required description is the one given. */
+function approvesCriteria(options: { reviewApproves?: boolean; requireDescription?: boolean }, description: string | undefined): boolean {
+  return options.reviewApproves !== false && (!options.requireDescription || description === REQUIRED_DESCRIPTION);
+}
+
 async function baseTestsSetting(root: string, settings: Record<string, unknown> | undefined): Promise<Record<string, unknown>> {
   const command = path.join(root, "base-tests.ts");
   await writeFile(command, [
@@ -566,7 +571,7 @@ export async function deliveryWorld(options: {
         const issue = store.getIssue("issue")!;
         const body = (await host.getChange({ address: "owner/conveyor", id: "github:owner/conveyor#pr-5" })).body ?? "";
         const description = parseManagedSections(body).sections.description;
-        if (options.reviewApproves !== false && (!options.requireDescription || description === REQUIRED_DESCRIPTION)) {
+        if (approvesCriteria(options, description)) {
           const approvals = new CriterionApprovals(store.sqlite());
           for (const criterion of criteriaOf(issue.body)) {
             approvals.approve({

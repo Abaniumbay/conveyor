@@ -16,7 +16,6 @@ import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { DASHBOARD_SNAPSHOT_SELECTION } from "../../../src/plugins/dashboard/views";
 import { applyDashboardPatch, normalizeDashboard } from "../../../src/web/model";
 import { ReviewFindings } from "../../../src/db/review-findings";
-import { ReviewRounds } from "../../../src/db/review-rounds";
 import { ItemTodos } from "../../../src/db/todos";
 import { ConsoleSink, type LogRecord, log } from "../../../src/log/logger";
 import { parseManagedSections } from "../../../src/source/managed-sections";
@@ -2755,34 +2754,6 @@ describe("ConveyorService dashboard", () => {
     await expect(service.commands.dispatch("finding.reclassify", { issueId: "github:owner/repo#31", findingId: finding.id, type: "bug" }, { ...superuser, role: "user" })).rejects.toThrow();
     expect(findingStore.get("github:owner/repo#31", finding.id)?.type).toBe("security");
 
-    // AC-41.1: each finding carries its priority; the imported one has none and always blocks.
-    const issue31 = "github:owner/repo#31";
-    const first = findingStore.create({ issueId: issue31, runId: null, author: "reviewer", headSha: "head", body: "Blocking", type: "bug", priority: "P1" });
-    const second = findingStore.create({ issueId: issue31, runId: null, author: "reviewer", headSha: "head", body: "Limited impact", type: "bug", priority: "P2" });
-    const third = findingStore.create({ issueId: issue31, runId: null, author: "reviewer", headSha: "head", body: "Style", type: "style", priority: "P3" });
-    const done = findingStore.create({ issueId: issue31, runId: null, author: "reviewer", headSha: "head", body: "Closed", type: "style", priority: "P3" });
-    findingStore.resolve(issue31, done.id, "kaveh");
-    const listed = () => new Map(dashboardViews(service).issueJourney(issue31)!.findings.map((entry) => [entry.id, entry]));
-    expect(listed().get(first.id)).toMatchObject({ priority: "P1" });
-    expect(listed().get(second.id)).toMatchObject({ priority: "P2" });
-    expect(listed().get(finding.id)!.priority).toBeUndefined();
-    // AC-42.1: review has not decided yet, so only the P3 does not block; the unprioritized and the P1 do.
-    expect(listed().get(third.id)).toMatchObject({ state: "open", advisory: true });
-    expect(listed().get(first.id)!.advisory).toBeUndefined();
-    expect(listed().get(second.id)!.advisory).toBeUndefined();
-    expect(listed().get(finding.id)!.advisory).toBeUndefined();
-    expect(listed().get(done.id)).toMatchObject({ state: "resolved" });
-    expect(listed().get(done.id)!.advisory).toBeUndefined();
-    // After four reviews decided, the P2 no longer blocks either.
-    for (const epoch of [1, 2, 3, 4]) new ReviewRounds(store.sqlite()).record(issue31, epoch, "2026-09-29T04:00:00Z", []);
-    expect(listed().get(second.id)).toMatchObject({ state: "open", advisory: true });
-    expect(listed().get(first.id)!.advisory).toBeUndefined();
-    // AC-5.3: the operator action behind the dashboard route makes a reclassified-as-security finding P1, so it blocks again.
-    const reclassified = await service.commands.dispatch("finding.reclassify", { issueId: issue31, findingId: second.id, type: "security" }, superuser);
-    expect(reclassified).toMatchObject({ result: { changed: true } });
-    expect(findingStore.get(issue31, second.id)).toMatchObject({ type: "security", priority: "P1" });
-    expect(listed().get(second.id)).toMatchObject({ type: "security", priority: "P1" });
-    expect(listed().get(second.id)!.advisory).toBeUndefined();
     store.setIssueProjection("github:owner/repo#31", {
       stage: null,
       state: "unlisted",
@@ -3889,6 +3860,19 @@ describe("finding priorities on the Journey", () => {
     expect(entries.get("Style")).toMatchObject({ id: advisory.id, state: "open", advisory: true, priority: "P3" });
     expect(entries.get("Blocked round 1")).toMatchObject({ state: "resolved" });
     expect(entries.get("Blocked round 1")!.advisory).toBeUndefined();
+    store.close();
+  });
+
+  test("AC-42.1: a P2 stops blocking after four decided rounds, and a finding reclassified as security blocks again", async () => {
+    const { store, journey } = await journeyWorld();
+    const p2 = create(store, "Limited", "bug", "P2");
+    const listed = () => journey().findings.find((entry) => entry.id === p2.id)!;
+    expect(listed().advisory).toBeUndefined();
+    for (const round of [1, 2, 3, 4]) store.reviewRounds().record("item", round, "2026-10-01T01:00:00Z", []);
+    expect(listed()).toMatchObject({ state: "open", advisory: true });
+    store.findings().reclassify("item", p2.id, "security", "human:operator");
+    expect(listed()).toMatchObject({ type: "security", priority: "P1" });
+    expect(listed().advisory).toBeUndefined();
     store.close();
   });
 

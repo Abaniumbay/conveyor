@@ -636,7 +636,7 @@ describe("what the implementer sees after a return", () => {
     expect(openOf(seen.at(-1)!).map((finding) => [finding.source, finding.blocking])).toEqual([["human", true]]);
   });
 
-  test("AC-39.4: the findings marked as blocking are the ones recorded with the decision, not recomputed from today's findings", async () => {
+  test("AC-39.4: a finding that blocked the decision, or that the policy makes block in that round (no priority, raised to P1), is marked as blocking", async () => {
     const seen: ListedFinding[][] = [];
     const w = await start({
       rounds: [[P1], [P1], [P1], [P1, P3]], seen,
@@ -650,6 +650,6 @@ describe("what the implementer sees after a return", () => {
     });
     await driveReviews(w, 4);
     const listed = openOf(seen.at(-1)!);
-    expect(listed.map((finding) => [finding.priority ?? "none", finding.blocking])).toEqual([["P1", true], ["P1", false], ["none", false]]);
+    expect(listed.map((finding) => [finding.priority ?? "none", finding.blocking])).toEqual([["P1", true], ["P1", true], ["none", true]]);
   });
 });
