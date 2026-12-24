@@ -10,6 +10,169 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.31.0] - 2026-12-24
+
+Merged since v0.30.0:
+
+- A run whose container hit its process limit fails with an error that says so (#1039)
+- Agent and script containers start with an init process that reaps orphans (#1038)
+- Verify coordinator performance under sustained load (#1035)
+- Scheduler and routine reconciliation skip finished history (#1032)
+- Every agent run and script step runs on a worker; placement is removed (#1030)
+- Run the screenshot check only when the dashboard changes (#1031)
+- The live dashboard reads a bounded window of finished items (#1029)
+- Caravan tests against per-run services; agentEgress.localServices is removed (#1027)
+- Release lookups are cached for an hour and limited per run (#973) (#1013)
+- Expire GitHub mirror entries owned by finished work (#1026)
+- Agents take version facts from release lookups, not web search (#977) (#1016)
+- Agents resolve a container image tag to its digest for each platform (#976) (#1019)
+- Implementers cite release lookups as criterion evidence and in finding replies (#975) (#1014)
+- Agents look up latest package versions on npm, PyPI, crates.io, pub.dev and Espressif (#974) (#1017)
+- Agents look up a GitHub repository's latest release through Conveyor (#972) (#1007)
+- An agent run in an image gets the image's PATH, not the service's (#992) (#1012)
+- Children created past the dependency check wait for their blockers (#1010)
+- Status and Needs you show items that wait over 15 minutes for their source (#979) (#1009)
+- Items waiting for their new stage's labels start on the next tick (#978) (#1008)
+- Keep the latest context for finished items after retention (#1025)
+- A run's declared services start in its pod and its commands reach them (#1023)
+- Conveyor board shows current work by default (#1024)
+- Webhook retention yields between bounded delivery batches (#1022)
+- Conveyor status reports disk use without walking directories (#1020)
+- Operators reclaim SQLite disk space after coordinator cleanup (#1021)
+- Agent runs on a worker run in a per-run pod that is removed when they end (#1011)
+- Worker leases end when job stop retries are exhausted (#1015)
+- Document the coordinator performance baseline procedure (#962) (#1018)
+- Jobs go to the worker with the most free capacity that fits them (#1006)
+- Implementation gate fails when a criterion test passes on the base branch (#1005)
+- Script steps on a worker run in a per-run pod that is removed when they end (#1003)
+- Workers no longer have machine labels or repository lists (#1004)
+- Conveyor runs an item's linked tests against the base branch's production code (#1002)
+- Children without blockers start planning once a slot is free (#1000)
+- Repositories declare services that stages and steps list (#948) (#1001)
+- The coordinator's machine runs its own worker under a separate account (#999)
+- Conveyor prepares a scratch copy of a worktree with production code at the merge base (#943) (#998)
+- Dependents start as soon as their blockers merge (#996)
+- Implementers record a criterion as already satisfied on the base branch (#997)
+- Toolchain pins match the shared agent images and dependencies are latest (#991)
+- Refinement warns when an item's children form a long dependency chain (#995)
+- System panel and worker list warn about worker problems (#994)
+- Codex runs never stop for approval and fail on usage limits as such (#993)
+- Operator stop-summary runs on Codex start outside a Git checkout (#990)
+- System panel and worker page show each machine's load and history (#988)
+- Reports show steps, run time, failures, losses and wait per machine (#989)
+- MCP servers can write designated folders in read-only worktrees (#986)
+- A worker's page shows when it was away, drained or upgraded, and `worker show` prints it (#987)
+- Claude Code records full token usage for each run (#985)
+- CLI names the machine in item history, item logs and status (#984)
+- pi resumes answered questions on a different machine (#983)
+- A worker's page lists the steps it ran and how they ended (#932)
+- Workers report CPU load, memory and free disk to the coordinator (#918) (#981)
+- pi runs on workers with coordinator-held logins (#980)
+- pi runs in coordinator containers with relayed logins (#938)
+- Board and Active work name the machine of running and waiting steps (#930)
+- pi relays and refreshes OpenAI subscription logins (#927)
+- An item's Activity names the machine each run and step ran on (#931)
+- Codex's own installation works in containers on the coordinator (#888) (#915)
+- pi relays API-key logins from Bubblewrap (#914)
+
+### Added
+
+- A pi agent can now run on a worker (`settings.placement: remote` or `prefer-remote`) when it logs in with an `openai` or `anthropic` API key or the `openai-codex` subscription. The worker runs its own pi in a container and holds only a per-run placeholder; the model requests go through the connection to the coordinator, which keeps the login and refreshes an expired subscription token. A login that cannot be relayed fails `conveyor config check` for a `remote` step, naming the provider and the reason, and fails the run's setup before pi starts. A worker advertises pi when its `pi --version` answers.
+
+- The System panel shows the CPU load, memory in use and free disk space of the coordinator and of each worker, with how long ago a worker reported them; a worker that has not reported says "No values known". A worker's page shows the same values and, below them, its values over the last 24 hours (by the hour) and the last 7 days (by the day), as a table with plain bars.
+
+- The System panel and `conveyor worker list` (also with `--json`) name a worker's problems, each with a sentence that says what to do: little disk space (free disk below 15%), little memory (more than 90% in use), an unstable connection (lost 3 or more times within the hour), a different release for more than 30 minutes, and a configured worker lost for more than 5 minutes. The coordinator's own disk and memory use the same thresholds. A problem goes as soon as its condition no longer holds.
+
+- The Reports page shows, for each machine that ran steps in the selected period, the steps that ran there, their run time, the share that failed, the share lost with the worker and, for a worker, how long its steps waited for a worker before starting (#921). The coordinator has its own row, revoked workers stay under the name they had, and steps with no recorded machine are not counted. The wait is recorded from now on; earlier steps show a dash.
+
+- With a `workers` endpoint configured, the board and the header's Active work name the machine of each running step: the worker's name, or the coordinator. A card whose step waits for a worker shows since when it waits and what is missing, and the item's own page shows the same. Without a `workers` endpoint nothing changes.
+
+- The dashboard's System panel opens its Workers section with one line: how many workers are connected and how many of their slots are in use. Each worker links to its own page, which lists the steps it ran, the newest first and in pages, with their item, stage, step, start, duration and how each ended: done, failed, interrupted, or lost with the worker. The same page is served as JSON at `/api/v1/workers/<name>` and through the control API at `GET /v1/workers/<name>`.
+
+- A worker's page now shows a timeline, newest first: when the worker connected, was lost, was drained and resumed, and when its release changed, with the release before and after (recorded from now on). `conveyor worker show <name>` prints the worker's state, slots, steps and timeline; `--json` prints the same data as the control API, and `--before` pages through the steps.
+
+- An MCP server's settings take `writableFolders`, folders of the worktree it may write in every run, also when the agent's worktree is read-only (Serena: `[.serena/cache, .serena/memories]`). Only those folders become writable; their contents are excluded from Git and from the change, and on a worker they are dropped with the job. A read-only agent still needs the server's `readOnlyTools`.
+
+- `change.baseTestsRun` runs an item's linked criterion tests once against the base branch's production code, in a confined scratch copy, and records every JUnit case for the change head. A repository enables it with `settings.baseTests`; without it the record says the base run is not configured.
+
+- The implementation exit gate fails a criterion test that already passes on the base branch's production code, naming the criterion, the test and its file, so it returns to implementation before quality and review. Criteria recorded as already satisfied on the base branch are skipped, and repositories without `settings.baseTests` are unaffected.
+
+- A worker can run beside the coordinator under its own account: `docs/workers.md` has the setup, which connects directly to `workers.listen` without the reverse proxy. `conveyor worker install` refuses the account the coordinator runs as. `conveyor doctor` on a coordinator with a `workers` endpoint fails until a worker of its own machine is connected, and `conveyor worker doctor` on that machine fails when the worker's account can read the coordinator's Conveyor home. A worker now reports a hash of its machine's id in its handshake (an optional fact, so workers of the previous release still connect); it feeds that check only.
+
+- A run's declared services start in its pod on a worker (#953). Each service listed for a script step or an agent run starts from its image, with its environment and resources, and the run's container starts only after every readiness check passed. The run reaches a service on `127.0.0.1:<port>`; its connection values are set in the run's environment, also for the agent's own commands. A readiness check that does not pass in time fails the step as a setup failure naming the service. The coordinator keeps a compose-style file of the pod, with variable names and no values, and a job asks a worker for its services' memory and CPUs too.
+
+- `conveyor db vacuum` compacts the stopped coordinator database and returns its free pages to the disk (#965). It refuses while the service runs, prunes nothing and checks SQLite's integrity before and after. The operations guide lists the preparation: stop the service, back up, check free disk space, and start it again afterwards.
+
+- `settings.retention.githubMirror` (default `30d`) deletes cached GitHub reads owned only by finished work (item closed on GitHub, no open pull request, no pending question) once they were last written longer ago than that. Entries shared with open work, listings and rows whose owner cannot be established are kept; `conveyor cleanup` reports how many it deleted.
+
+- Agents can look up a GitHub repository's latest release with the new tool `release.latest`, without network access of their own: Conveyor asks GitHub with its own credentials and returns the tag, the commit SHA the tag points to, the release URL and the publish date. Every lookup is recorded on the item, and `release.listLookups` lists them. Agents without a `tasks` list get both tools; an agent with one gets them when you add them to it.
+
+- Release lookups spare Conveyor's own GitHub quota: `release.latest` reuses an answer for one hour across all items and runs, and one run can make at most 30 calls. A reused answer is still recorded on the item that asked, with the time GitHub gave it. A lookup GitHub cannot answer fails; an expired answer is never returned instead.
+
+- Agents can look up the latest version of a package on npm, PyPI, crates.io, pub.dev and Espressif's component registry with `release.latest`, without network access of their own: Conveyor asks the registry itself, without credentials, and returns the highest stable version that was not yanked or retracted, its page and its publish date. The machine Conveyor runs on must reach `registry.npmjs.org`, `pypi.org`, `crates.io`, `pub.dev` and `components.espressif.com` for this; do not add these hosts to an agent's `httpsHosts`.
+
+- Agents can cite recorded release lookups as evidence. `change.recordCriterionTests` takes `lookups` on a tests entry, and the pull request checklist then names each lookup's source, version and URL under the criterion. `change.resolveFinding` takes `lookups` too, and the reply on the finding also says when each lookup was made. An id must be a lookup recorded on the same item; any other id fails and changes nothing.
+
+- Agents can resolve a public container image's tag on Docker Hub or `ghcr.io` to digests with `release.latest`, for example to pin a base image, without network access of their own. Conveyor asks the registry itself, without credentials, and returns the digest of the tag's index and that of each requested platform's manifest. The machine Conveyor runs on must reach `registry-1.docker.io`, `auth.docker.io`, `ghcr.io` and the hosts these redirect image downloads to; do not add them to an agent's `httpsHosts`.
+
+- An item that Conveyor moved to its next stage, but whose source still does not show that stage after more than 15 minutes, is now visible: `conveyor status` lists it in a new `Awaiting source` section with its stage and since when it waits, `conveyor status --json` and the operator MCP's `conveyor_status` carry it as `awaitingSource` (`service.awaitingSource` in the CLI's output), and the dashboard's **Needs you** list shows it with the same facts. Before, such an item only looked active while it held a slot.
+
+### Changed
+
+- **Breaking:** A pi agent in Bubblewrap that logs in with an `openai` or `anthropic` API key (from the service's pi `auth.json`, `credentialVariables` or `settings.environment`) no longer holds that key: the model request goes through the coordinator's credential relay, and the agent only holds a placeholder. Without `agentEgress` such a run now has no network other than the relay, where it used to have unrestricted networking. Operators whose agents need other destinations (package registries, web access) must configure `agentEgress` with those hosts. Other providers and OAuth logins are unchanged, except the `openai-codex` subscription login, which is relayed as well (see the next entry).
+
+- **Breaking:** A pi agent in Bubblewrap that logs in with the `openai-codex` subscription (an `oauth` entry in the service's pi `auth.json`) no longer holds that login: its model requests go through the coordinator's credential relay to the ChatGPT backend, and the agent only holds a placeholder. The coordinator refreshes an expired access token itself, once for all concurrent runs, and writes the refreshed entry back to `auth.json` without touching other providers' entries. Without `agentEgress` such a run now has no network other than the relay, where it used to have unrestricted networking; operators whose agents need other destinations must configure `agentEgress` with those hosts. A run no longer writes a refreshed subscription login back from its private home, and a run that does not use the subscription no longer gets it in its private copy of `auth.json`. A relayed run is refused when one of its mounts would show the file the login is stored in. Other providers' OAuth logins are unchanged. The relay forwards only the model request (`POST /codex/responses`) for the subscription, refusing any other request with a 403 before a token is read or refreshed, and the account header sent to the backend is set on the coordinator from the login, not by the run.
+
+- A pi agent with an effective `settings.image` now runs in a coordinator container when it logs in with an `openai` or `anthropic` API key (stored in pi's `auth.json` or taken from the provider's key variable) or the `openai-codex` subscription. The login goes through the coordinator's credential relay as in Bubblewrap: the container only holds a per-run placeholder, and the coordinator refreshes an expired subscription token. A login the relay cannot serve (another provider, another provider's OAuth login, a `!command` key, a malformed subscription entry, or a credential variable for another provider) still fails the container's setup, now with a diagnostic naming the provider; run such an agent without an image. A run without `agentEgress` keeps the container network policy with empty allowlists.
+
+- An item's Technical logs now show which machine ran each agent run and each `script.run` step (the coordinator, or the worker by the name it had then), when it started and ended, and how it ended: done, failed, interrupted, or lost with the worker. Script steps appear in the list beside the runs. Runs from before this release show no machine. The Journey tab no longer has its "Steps on workers" list.
+
+- `conveyor item history` now also lists the item's runs and script steps with how each ended and the machine it ran on, and `--json` adds them as `runs`. `conveyor item logs` names the machine on each event, with `machine` in its `--json` lines. `conveyor status` names the machine of each running entry, with `machine` per entry of `service.active`. Runs without a recorded machine, and installations without a workers endpoint, name none.
+
+- Dependents start as soon as their blockers pass the merge stage, instead of waiting for deploy, verify and cleanup. A change to a blocker's stage or state now reconsiders held dependents and wakes a parked `dependencies` gate at once, without waiting for the reconcile timer.
+
+- **Breaking:** Workers no longer have machine labels or repository lists. Any connected, enrolled worker may take a job of a private repository, with no `workers.machines` entry; a public repository, or one whose visibility is not known, still goes only to a worker with `publicRepositories: true`. `workers.machines.<name>.labels`, `workers.machines.<name>.repositories` and the `labels` of the long form of `placement` were removed: a configuration that sets one fails to load with an error that names its path. Run `conveyor config migrate` to remove them. The dashboard no longer says a worker "accepts no repository yet".
+
+- A step or agent run now goes to the connected worker with the most free slots that still has the memory and CPUs it asks for, after what the worker's running steps asked for is subtracted. Only between equally free workers does one that already ran the repository come first. A worker whose pull of an image fails because the image has no build for its architecture is passed over for that image until it connects again, and the step waits with that reason.
+
+- A scheduling pass and the routine reconcile no longer read every finished item from the database: they look up live work by index, so their cost stays flat as closed history grows. A reopened old issue is still picked up, and an item whose issue is closed but still has a post-merge step still runs.
+
+- The live dashboard reads only the 50 newest finished items and the items still in progress from the database, instead of loading every stored item on each rebuild. Older finished items, the Done total, search, load more, item links and reports are unchanged, and a new migration adds the indexes they read through.
+
+- `conveyor board` lists current work by default: items still in workflow, including stopped, paused and backlog items and source-closed items that still need workflow cleanup (#968). Finished Done items and items closed outside the workflow are history; `conveyor board --all` lists them again. The Done count also counts closed items that have no stage.
+
+- The packaged implementers (Kaveh, Jamshid) and reviewers (Shaghayegh, Shirin) can use `release.latest` and `release.listLookups`. Their instructions now take version facts (a latest release, tag, commit SHA, package version or image digest) from those lookups, and say that a version found by web search alone isn't evidence. No agent gets network access to GitHub or a registry for this. If you keep your own copy of `agents.yaml` or of these instructions, add the two tools and the rule there.
+
+- **Breaking:** Every agent, script-step and run-network holder container Conveyor starts, and the container of the base tests of a change, now runs with an init process as PID 1, so commands that a test suite leaves behind (mostly `git`) are reaped instead of staying as zombies until the container stops. Before, long runs could use up the container's process limit and end with "Claude Code exited with code 133/139". Docker uses its own `docker-init`. Podman needs an init binary on the machine: operators of workers, and of a coordinator with `settings.containerRuntime` set to Podman, who have none must install `catatonit` (Debian, Ubuntu, Raspberry Pi OS: `sudo apt install catatonit`) or set `init_path` in `containers.conf`, or those container launches fail. `conveyor worker doctor` now has an "Init process" check that reports a Podman that cannot start a container with an init process, with this fix.
+
+- A run or script step on a worker whose container reached its process limit and then failed now says so: its error reads, for example, "Claude Code exited with code 139 because its container reached its process limit of 2048 processes and threads". The worker reads the container's own count of rejected forks (`pids.events`) while the run lives; a run that succeeded, and a run whose container never reached the limit, keep their errors.
+
+### Removed
+
+- **Breaking:** `repositories.<id>.agentEgress.localServices` is removed: a configuration that still sets it, even to an empty list, no longer loads, and the error names the key's path and points to the repository's `services`. Declare the test databases and other services a run needs as repository `services` (each run starts its own, on `127.0.0.1` in its pod) and run `conveyor config migrate`, which removes the key and names each removed path, before you upgrade. The `check-agent-egress` operator script no longer probes services.
+
+- **Breaking:** `settings.placement` is removed at every level: a configuration that still sets it no longer loads, and the error names the path and says every run now goes to a worker. Every agent run and every sandboxed `script.run` step now goes to a connected worker and never starts in a container or Bubblewrap on the coordinator; while no worker fits, the step waits. Before you upgrade, run `conveyor config migrate` (it removes each `placement` and names its path), set `settings.image` where a sandboxed script step or an agent step has none (root, repository, stage or step; a missing image is now a configuration error), and keep at least one worker connected. `settings.toolchainPaths`, script `settings.writableRoots` and MCP servers with `toolchainPaths` on such steps are now configuration errors. Steps with `sandbox: false`, check scripts and legacy script stages still run on the coordinator.
+
+### Fixed
+
+- Codex runs in a container on the coordinator when it was installed with its own installer, below `~/.codex`. Before, such a run failed with "would expose the protected service location", and Codex had to be copied elsewhere.
+
+- A pi session whose question is answered on another machine is resumed from its own record. Records are matched by the exact session id, so a record of a session whose id merely ends with the resumed one (`x_s1` for `s1`) is never mistaken for it, and never replaced by the resumed run.
+
+- A Claude Code run now records the tokens of every model message it made (each message counted once, and a resumed session counts only its own messages) instead of the smaller figure in the final `result` event, which covered only part of a long run. A run that reports no per-message usage still records the `result` figure.
+
+- Codex runs now start in a folder that is not a Git checkout, which is where the Operator's stop-summary runs work. Every stop-summary run on the Codex harness had failed with "Not inside a trusted directory". A stop-summary run now shows in the item's Activity, and a failed one shows Codex's own message as its reason. It is still not retried, and the item's stop reason on the dashboard is unchanged.
+
+- Children created by work breakdown are enrolled in the queue at once and start planning as soon as a slot is free, instead of waiting for `settings.reconcileInterval` or a webhook. `docs/configuration.md` now explains what holds a child without blockers at planning.
+
+- A worker that cannot stop a job no longer retries for ever and keeps its slot. After 2 minutes it gives the job up, logs it once and the coordinator records the lease as lost, so the slot is free again; the same job does not start anywhere until the worker restarts. A container removal that never answers counts as done when the engine says the container is gone, and a failed network cleanup is retried afresh. The failure is logged at most once a minute per job. Workers and the coordinator must run the same release (worker protocol 5).
+
+- An item that advanced to its next stage no longer waits indefinitely, holding its repository's in-progress slot, when the webhook delivery of its new stage label was handled too early or never arrived. In a repository whose webhook Conveyor manages, every `settings.reconcileInterval` now reads such an item from GitHub and starts its next stage, unless the item is paused. Pausing and resuming the item by hand is no longer needed.
+
+- A child created past the dependency check, as `childrenStartAt: next` does, now waits for its blockers at every stage when `item.dependenciesMet` is configured with `after`. Before, such a child could be planned and implemented before its blockers had merged. After the upgrade, a child already at a later stage with an unmet blocker is held until the blocker passes the `after` stage, closes or is done. An item that did pass the check is still not stopped when a blocker is sent back.
+
+- **Breaking:** An agent that runs in a container (`settings.image`), on the coordinator or on a worker, now gets the image's own `PATH`. Before, it got the `PATH` of the coordinator's service, so tools the image installs (such as Flutter or Java) were not found and host directories came first. A `PATH` set to a value in `settings.environment` at any level is still passed as written; an empty `PATH` leaves the image's. Operators whose image relies on directories that only the service's `PATH` names (for example a tool folder mounted with `toolchainPaths`) must set `PATH` explicitly in `settings.environment` of that repository, stage or agent. Script steps in a container already behaved this way, and runs without an image keep the service's `PATH`.
+
 ## [0.30.0] - 2026-12-20
 
 Work can now run on other machines. A machine joins as a worker over one outgoing connection, and script steps and Claude Code or Codex agents run there in rootless Podman containers. The coordinator keeps every credential and is the only one that pushes code.
