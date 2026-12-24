@@ -40,6 +40,8 @@ export function fakeCommandBus(service: Record<string, unknown>): { commands: Co
   register("item.retry", "retryIssue", (fn, input, actor) => fn(input.issueId, input.note, actor.name));
   register("item.resume", "resumeIssue", (fn, input, actor) => fn(input.issueId, actor.name));
   register("item.pause", "pauseIssue", (fn, input, actor) => fn(input.issueId, actor.name));
+  register("item.promote", "promoteIssue", (fn, input) => fn(input.issueId));
+  register("item.unpromote", "unpromoteIssue", (fn, input) => fn(input.issueId));
   register("item.resumeRollup", "resumeRollupParent", (fn, input) => fn(input.issueId));
   register("finding.reclassify", "reclassifyFinding", (fn, input, actor) => fn(input.issueId, input.findingId, input.type, actor.name));
   register("finding.dismiss", "dismissFinding", (fn, input, actor) => fn(input.issueId, input.findingId, input.reason, actor.name));

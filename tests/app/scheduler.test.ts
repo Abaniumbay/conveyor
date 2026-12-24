@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import path from "node:path";
 
 import { Scheduler, type RunningStage } from "../../src/app/scheduler";
+import { ConveyorStore } from "../../src/db/store";
 import type { SchedulerCandidate } from "../../src/core/scheduler";
 import { compileRepositories } from "../../src/tasks/plan";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
@@ -1237,6 +1239,30 @@ describe("an operator's promotion decides who gets a freed slot", () => {
     world.store.unpromoteIssue(later);
     scheduler.schedule();
     expect(calls.launched).toEqual([earlier]);
+  });
+
+  test("AC-10.2 a promotion read back from the database file after a restart still decides the pass", async () => {
+    const { world, calls, running, ready } = await limited({ runners: 1, stage: 5, repository: 5 });
+    const earlier = ready(1);
+    const later = ready(2);
+    world.store.promoteIssue(later);
+    const restarted = await ConveyorStore.open(path.join(world.root, "conveyor.sqlite"));
+    try {
+      const scheduler = new Scheduler({
+        config: world.config, store: restarted, running: () => running, shuttingDown: () => false, draining: () => false, repositoryReady: () => true,
+        isLightweightStage: () => false, isSkippedStage: () => false, isGateOnlyExecution: () => false, isRemoteExecution: () => false, itemsOnWorkers: () => new Set(),
+        hasResumableQuestionExecution: () => false, childCreationRetryQueued: () => false, schedulePass: () => {},
+        launch: (issue, candidate) => { calls.launched.push(issue.id); running.set(issue.id, { repositoryId: issue.repositoryId, stageId: candidate.stageId, lightweight: false, gateOnly: false }); },
+        refreshStatusComments: () => {}, timerFired: () => {},
+      });
+      expect(restarted.promotionOf(later)).toBe(1);
+      scheduler.schedule();
+      scheduler.close();
+      expect(calls.launched).toEqual([later]);
+      expect(calls.launched).not.toContain(earlier);
+    } finally {
+      restarted.close();
+    }
   });
 
   test("AC-12.2 a promoted item keeps its precedence in the stage it moves to", async () => {

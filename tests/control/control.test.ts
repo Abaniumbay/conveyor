@@ -1234,3 +1234,169 @@ describe("board scope (#968)", () => {
     expect(loaded.length).toBe(504);
   });
 });
+
+describe("promoting an item", () => {
+  /** The running service with both items ready, a dashboard handler for each role and what the fake GitHub was asked to change. */
+  async function promoting() {
+    const context = await running();
+    const { store, config, issues } = context;
+    for (const id of ["issue-1", "issue-2"]) {
+      store.setIssueProjection(id, { stage: "implementation", state: "active", warning: null });
+      store.setStageState({ issueId: id, stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: config.hash });
+    }
+    const source = () => JSON.stringify(issues);
+    const sourceBefore = source();
+    const web = (role: "superuser" | "user") => {
+      const account = { id: role, username: role, role, avatar: "🦊", sessionVersion: 1, passwordHash: "unused" };
+      const auth = createWebAuth({ passwordHash: undefined, sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes", accountById: () => account, accountByUsername: () => account });
+      const session = auth.createSession({ id: role, username: role, role, avatar: "🦊", sessionVersion: 1 })!;
+      const handler = createWebHandler(webDependenciesOf(context.service, auth, role));
+      const post = (action: "promote" | "unpromote", issue = "issue-1", csrf: string | null = session.csrfToken) => handler(new Request(`http://localhost/api/issues/${issue}/${action}`, {
+        method: "POST",
+        headers: { cookie: session.cookie, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        body: csrf === null ? "" : new URLSearchParams({ csrf }).toString(),
+      }));
+      return { post, session };
+    };
+    const shown = async (reference: string) => JSON.parse((await context.cli("item", "show", reference, "--json")).out) as { promoted: boolean; blocker: string | null };
+    const accepted = (after: number) => store.events().read({ afterSeq: after, type: "command.accepted" }).map((event) => event.payload);
+    return { ...context, source, sourceBefore, web, shown, accepted };
+  }
+
+  test("AC-3.1 AC-41.1 the CLI promotes an item in the running service, writes nothing to the source, and show says so only for that item", async () => {
+    const { cli, store, source, sourceBefore, shown, accepted } = await promoting();
+    const plain = (await cli("item", "show", "app:2")).out;
+    const after = store.events().latestSeq();
+    const promoted = await cli("item", "promote", "app:1");
+    expect(promoted.code).toBe(0);
+    expect(promoted.out).toBe("app:1 promoted.");
+    expect(await shown("app:1")).toMatchObject({ promoted: true });
+    expect(store.promotionOf("issue-1")).toBe(1);
+    expect(store.events().read({ afterSeq: after, type: "command.accepted" }).map((event) => [event.payload, event.actor.kind])).toEqual([[{ command: "item.promote" }, "cli"]]);
+    expect(source()).toBe(sourceBefore);
+    const text = (await cli("item", "show", "app:1")).out;
+    expect(text).toContain("Promoted: it goes first wherever items wait for a slot");
+    expect(text).toContain("conveyor item unpromote app:1");
+    expect((await cli("item", "show", "app:2")).out).toBe(plain);
+    expect(plain).not.toMatch(/promot/i);
+    expect(accepted(after)).toHaveLength(1);
+  });
+
+  test("AC-4.1 the CLI undoes a promotion", async () => {
+    const { cli, store, shown } = await promoting();
+    await cli("item", "promote", "app:1");
+    const after = store.events().latestSeq();
+    const undone = await cli("item", "unpromote", "app:1");
+    expect(undone.code).toBe(0);
+    expect(undone.out).toBe("app:1 is no longer promoted.");
+    expect(await shown("app:1")).toMatchObject({ promoted: false });
+    expect(store.promotionOf("issue-1")).toBeNull();
+    expect(store.events().read({ afterSeq: after, type: "command.accepted" }).map((event) => event.payload)).toEqual([{ command: "item.unpromote" }]);
+  });
+
+  test("AC-4.2 AC-5.1 promoting or undoing an unknown item fails with an item-not-found message and changes nothing", async () => {
+    const { cli, store } = await promoting();
+    const after = store.events().latestSeq();
+    for (const reference of ["app:99", "nonsense"]) {
+      for (const action of ["promote", "unpromote"]) {
+        const result = await cli("item", action, reference);
+        expect(result.code).toBe(EXIT.failure);
+        expect(result.err).toContain(`no item ${reference}`);
+      }
+    }
+    expect(store.listPromotions()).toEqual([]);
+    expect(store.events().read({ afterSeq: after, type: "command.accepted" })).toEqual([]);
+  });
+
+  test("AC-1.3 the CLI refuses an item that is done, and says why", async () => {
+    const { cli, store } = await promoting();
+    store.setIssueProjection("issue-2", { stage: "implementation", state: "done", warning: null });
+    const result = await cli("item", "promote", "app:2");
+    expect(result.code).not.toBe(EXIT.ok);
+    expect(result.err).toContain("unfinished enrolled item without children");
+    expect(store.promotionOf("issue-2")).toBeNull();
+  });
+
+  test("AC-14.2 promoting an item again through the CLI keeps its place", async () => {
+    const { cli, store } = await promoting();
+    for (const reference of ["app:1", "app:2", "app:1"]) expect((await cli("item", "promote", reference)).code).toBe(0);
+    expect(store.listPromotions().map((entry) => entry.issueId)).toEqual(["issue-1", "issue-2"]);
+    expect(store.events().read({ type: "item.promoted" })).toHaveLength(2);
+  });
+
+  test("AC-37.1 item show of a promoted item that waits for a blocker says it is promoted and names the blocker", async () => {
+    const { cli, store, shown } = await promoting();
+    store.replaceRelationships("issue-2", null, ["issue-1"]);
+    await cli("item", "promote", "app:2");
+    const text = (await cli("item", "show", "app:2")).out;
+    expect(text).toContain("Promoted:");
+    expect(text).toContain("Blocker: Waiting for dependencies: #1");
+    expect(await shown("app:2")).toMatchObject({ promoted: true, blocker: expect.stringContaining("#1") });
+  });
+
+  test("AC-36.1 the item page data of a promoted item that waits for a blocker says so and names the blocker by number", async () => {
+    const { cli, service, store } = await promoting();
+    store.replaceRelationships("issue-2", null, ["issue-1"]);
+    await cli("item", "promote", "app:2");
+    const views = dashboardViews(service);
+    expect(views.issueDetails("token", "issue-2")).toMatchObject({ promoted: true, waiting: { kind: "waiting", reason: "Waiting for dependencies: #1" } });
+    expect(views.issueJourney("issue-2")?.now).toMatchObject({ state: "waiting", reason: "Waiting for dependencies: #1" });
+    expect(views.issueDetails("token", "issue-1")).toMatchObject({ promoted: false });
+  });
+
+  test("AC-1.1 AC-2.1 a superuser's dashboard request promotes and then undoes the promotion in the running service", async () => {
+    const { service, store, web, shown, source, sourceBefore } = await promoting();
+    const { post } = web("superuser");
+    const after = store.events().latestSeq();
+    expect((await post("promote")).status).toBe(202);
+    expect(await shown("app:1")).toMatchObject({ promoted: true });
+    expect(dashboardViews(service).issueDetails("token", "issue-1")).toMatchObject({ promoted: true });
+    expect(store.promotionOf("issue-1")).toBe(1);
+    expect((await post("unpromote")).status).toBe(202);
+    expect(await shown("app:1")).toMatchObject({ promoted: false });
+    expect(dashboardViews(service).issueDetails("token", "issue-1")).toMatchObject({ promoted: false });
+    expect(store.promotionOf("issue-1")).toBeNull();
+    expect(store.events().read({ afterSeq: after, type: "command.accepted" }).map((event) => event.payload)).toEqual([{ command: "item.promote" }, { command: "item.unpromote" }]);
+    expect(source()).toBe(sourceBefore);
+  });
+
+  test("AC-6.1 AC-7.1 a signed-in user without the superuser role gets 403 and nothing changes", async () => {
+    const { store, web } = await promoting();
+    const { post } = web("user");
+    const after = store.events().latestSeq();
+    expect((await post("promote")).status).toBe(403);
+    expect(store.promotionOf("issue-1")).toBeNull();
+    store.promoteIssue("issue-1");
+    expect((await post("unpromote")).status).toBe(403);
+    expect(store.promotionOf("issue-1")).toBe(1);
+    expect(store.events().read({ afterSeq: after, type: "command.accepted" })).toEqual([]);
+  });
+
+  test("a superuser's request for an item that is not promotable or does not exist is refused", async () => {
+    const { store, web } = await promoting();
+    const { post } = web("superuser");
+    store.setIssueProjection("issue-2", { stage: "implementation", state: "done", warning: null });
+    expect((await post("promote", "issue-2")).status).toBe(400);
+    expect((await post("promote", "issue-99")).status).toBe(404);
+    expect(store.listPromotions()).toEqual([]);
+  });
+
+  test("AC-10.2 AC-11.1 a promotion survives a restart over the same database, and an undone one stays undone", async () => {
+    const { cli, home, config, store, issues } = await promoting();
+    await cli("item", "promote", "app:2");
+    await cli("item", "promote", "app:1");
+    await cli("item", "unpromote", "app:1");
+    store.close();
+    const reopened = await ConveyorStore.open(path.join(home, "state/conveyor.sqlite"));
+    const github = { async getIssue(_address: string, number: number) { return issues.find((issue) => issue.number === number)!; }, async listIssues() { return issues; }, async listSubIssues() { return []; }, async listDependencies() { return []; } };
+    const restarted = new ConveyorService(config, reopened, github as never);
+    restarted.drain("tests");
+    cleanups.push(async () => { await restarted.close(); });
+    const handler = createControlHandler(restarted.controlSources(), { supervised: false } as never);
+    const read = async (reference: string) => (await (await handler(new Request(`http://x/v1/items/${reference}`))).json()) as { promoted: boolean };
+    expect(await read("app:2")).toMatchObject({ promoted: true });
+    expect(await read("app:1")).toMatchObject({ promoted: false });
+    expect(reopened.listPromotions().map((entry) => entry.issueId)).toEqual(["issue-2"]);
+    expect(reopened.events().read({ type: "item.promoted" }).filter((event) => event.issueId === "issue-1")).toHaveLength(1);
+  });
+});

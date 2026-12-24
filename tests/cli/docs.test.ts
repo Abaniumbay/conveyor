@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { renderCliDocs } from "../../scripts/generate-cli-docs";
+import { runCli } from "../../src/cli/main";
 
 describe("docs/cli.md", () => {
   test("matches the generator output", async () => {
@@ -13,11 +14,28 @@ describe("docs/cli.md", () => {
 
   test("documents every visible command and the exit codes", () => {
     const text = renderCliDocs();
-    for (const command of ["init", "doctor", "config migrate", "service install", "item retry", "questions answer", "upgrade", "rollback", "logs", "diagnostics export"]) {
+    for (const command of ["init", "doctor", "config migrate", "service install", "item retry", "item promote", "item unpromote", "questions answer", "upgrade", "rollback", "logs", "diagnostics export"]) {
       expect(text).toContain(`### \`conveyor ${command}`);
     }
     expect(text).not.toContain("check-config");
     expect(text).toContain("| 5 | The service refused the request");
+  });
+});
+
+describe("promotion in the CLI", () => {
+  test("AC-3.2 item promote and item unpromote are listed in the help with a summary", async () => {
+    const out: string[] = [];
+    const code = await runCli(["--help"], { out: (text) => out.push(text), err: () => {}, environment: {}, interactive: false });
+    const help = out.join("\n");
+    expect(code).toBe(0);
+    expect(help).toMatch(/item promote\s+promote an item so that it goes first/);
+    expect(help).toMatch(/item unpromote\s+end an item's promotion/);
+    const detail: string[] = [];
+    await runCli(["item", "promote", "--help"], { out: (text) => detail.push(text), err: () => {}, environment: {}, interactive: false });
+    expect(detail.join("\n")).toContain("conveyor item promote <item>");
+    const docs = renderCliDocs();
+    expect(docs).toContain("### `conveyor item promote <item>`");
+    expect(docs).toContain("### `conveyor item unpromote <item>`");
   });
 });
 

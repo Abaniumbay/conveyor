@@ -110,3 +110,56 @@ describe("service commands", () => {
     store.close();
   });
 });
+
+describe("promotion commands", () => {
+  async function items() {
+    const context = await service();
+    const { store } = context;
+    const add = (number: number, state: string, stage: string | null = "implementation") => {
+      const id = `item-${number}`;
+      store.upsertIssue({ id, repositoryId: "repo", sourceNumber: number, sourceUrl: `https://example.com/${number}`, title: "T", body: "B", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-10-17T00:00:00Z" });
+      store.setIssueProjection(id, { stage, state, warning: null });
+      return id;
+    };
+    return { ...context, add };
+  }
+
+  test("AC-1.3 an item that is done, a roll-up parent, one that left Conveyor and an unknown item are refused, and nothing is stored", async () => {
+    const { conveyor, store, add, actor, alice } = await items();
+    const done = add(1, "done");
+    const parent = add(2, "active");
+    store.replaceRelationships(add(3, "active"), { parentId: parent, siblingOrder: null }, []);
+    const left = add(4, "unlisted", null);
+    const before = store.events().latestSeq();
+    for (const issueId of [done, parent, left, "item-99"]) {
+      await expect(conveyor.commands.dispatch("item.promote", { issueId }, actor(alice, "superuser"))).rejects.toBeInstanceOf(Error);
+      expect(store.promotionOf(issueId)).toBeNull();
+    }
+    expect(store.listPromotions()).toEqual([]);
+    expect(store.events().read({ afterSeq: before }).filter((event) => event.type === "item.promoted")).toEqual([]);
+    store.close();
+  });
+
+  test("an unfinished enrolled leaf item is promoted without any write to the source, and the promotion is undone", async () => {
+    const { conveyor, store, add, actor, alice, sourceCalls } = await items();
+    const id = add(1, "active");
+    await conveyor.commands.dispatch("item.promote", { issueId: id }, actor(alice, "superuser"));
+    expect(store.promotionOf(id)).toBe(1);
+    expect(sourceCalls).toEqual([]);
+    await conveyor.commands.dispatch("item.unpromote", { issueId: id }, actor(alice, "superuser"));
+    expect(store.promotionOf(id)).toBeNull();
+    expect(sourceCalls).toEqual([]);
+    store.close();
+  });
+
+  test("AC-6.1 AC-7.1 a user without the superuser role can neither promote nor undo", async () => {
+    const { conveyor, store, add, actor, alice } = await items();
+    const id = add(1, "active");
+    await expect(conveyor.commands.dispatch("item.promote", { issueId: id }, actor(alice))).rejects.toBeInstanceOf(CommandForbiddenError);
+    expect(store.promotionOf(id)).toBeNull();
+    store.promoteIssue(id);
+    await expect(conveyor.commands.dispatch("item.unpromote", { issueId: id }, actor(alice))).rejects.toBeInstanceOf(CommandForbiddenError);
+    expect(store.promotionOf(id)).toBe(1);
+    store.close();
+  });
+});

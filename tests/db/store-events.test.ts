@@ -82,6 +82,14 @@ describe("item events", () => {
     const { store, types } = await world();
     expect(types(() => store.setQueueRank(ISSUE, 10))).toEqual(["item.queueChanged"]);
   });
+  test("a promotion and the end of one", async () => {
+    const { store, types } = await world();
+    store.setIssueProjection(ISSUE, { stage: "review", state: "active", warning: null });
+    expect(types(() => store.promoteIssue(ISSUE))).toEqual(["item.promoted"]);
+    expect(types(() => store.promoteIssue(ISSUE))).toEqual([]);
+    expect(types(() => store.unpromoteIssue(ISSUE))).toEqual(["item.unpromoted"]);
+    expect(types(() => store.unpromoteIssue(ISSUE))).toEqual([]);
+  });
   test("a relationship change", async () => {
     const { store, types } = await world();
     store.upsertIssue({ ...issueProjection(), id: "github:owner/my-app#2", sourceNumber: 2 });
