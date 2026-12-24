@@ -289,6 +289,55 @@ agentEgress:
     expect(result.err).toContain("- repositories/broken.yaml: ");
   });
 
+  describe("review priority policy", () => {
+    async function withPolicy(lines: string): Promise<string> {
+      const home = await initialisedHome();
+      const entrypoint = path.join(home, "config/conveyor.yaml");
+      await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("settings:\n", `settings:\n  reviewPriorities:\n${lines}`));
+      return home;
+    }
+    const check = async (lines: string) => {
+      const home = await withPolicy(lines);
+      const plain = await cli("config", "check", "--home", home);
+      const json = await cli("config", "check", "--json", "--home", home);
+      expect(json.code).toBe(plain.code);
+      return plain;
+    };
+
+    test("AC-29.1: a negative early-round count is rejected and named", async () => {
+      const result = await check("    earlyRounds: -1\n");
+      expect(result.code).toBe(EXIT.config);
+      expect(result.err).toContain("settings.reviewPriorities.earlyRounds");
+    });
+
+    test("AC-29.2: zero early rounds is valid", async () => {
+      expect((await check("    earlyRounds: 0\n")).code).toBe(EXIT.ok);
+    });
+
+    test("AC-30.1: a fractional early-round count is rejected", async () => {
+      const result = await check("    earlyRounds: 2.5\n");
+      expect(result.code).toBe(EXIT.config);
+      expect(result.err).toContain("settings.reviewPriorities.earlyRounds");
+      expect(result.err).toContain("integer");
+    });
+
+    test("AC-31.1: a blocking priority outside P1-P3 in the early set is rejected", async () => {
+      for (const value of ["P4", "P0", "high"]) {
+        const result = await check(`    blockEarly: [P1, ${value}]\n`);
+        expect(result.code).toBe(EXIT.config);
+        expect(result.err).toContain("settings.reviewPriorities.blockEarly");
+        expect(result.err).toContain("P1");
+      }
+    });
+
+    test("AC-31.2: the later set is validated the same way, and valid sets pass", async () => {
+      const invalid = await check("    blockLater: [P1, P5]\n");
+      expect(invalid.code).toBe(EXIT.config);
+      expect(invalid.err).toContain("settings.reviewPriorities.blockLater");
+      expect((await check("    blockEarly: [P1, P2, P3]\n    blockLater: [P1]\n")).code).toBe(EXIT.ok);
+    });
+  });
+
   describe("run access lists", () => {
     const DEPRECATED = ["agent writableRoots is deprecated", "agentToolchainPaths.paths is deprecated", "agentEgress.httpsHosts is deprecated"];
 

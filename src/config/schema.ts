@@ -230,7 +230,7 @@ const settingsSchema = z
     reviewPriorities: z
       .object({
         /** The first review rounds that use `blockEarly`; later rounds use `blockLater`. */
-        earlyRounds: z.number().int().nonnegative().default(3),
+        earlyRounds: z.number().int("must be a non-negative integer").nonnegative("must be a non-negative integer").default(3),
         blockEarly: z.array(z.enum(FINDING_PRIORITIES)).default(["P1", "P2"]),
         blockLater: z.array(z.enum(FINDING_PRIORITIES)).default(["P1"]),
       })
