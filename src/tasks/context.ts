@@ -210,6 +210,8 @@ export interface ChangeContext {
   closedFindings?: { resolved: number; dismissed: number; withdrawn: number };
   /** The review round the finding gate decides now, and which priorities block in it. Absent in a snapshot saved before priorities: the default policy applies. */
   reviewRound?: number;
+  /** The round of the last review that reached a decision; 0 before any. */
+  reviewDecidedRound?: number;
   reviewPolicy?: ReviewPriorityPolicy;
   /** The code host's review threads as last imported; `importedHeadSha` is null before the first import. */
   reviewThreads: {

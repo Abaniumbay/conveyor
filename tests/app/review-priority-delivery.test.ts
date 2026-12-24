@@ -36,14 +36,40 @@ const deps = (w: DeliveryWorld) => ({
   issueId: "issue", sourceGuidance: "", git: {} as never, workspaces: {} as never, codeHost: w.host,
 });
 
-/** A tool call as an agent of `stage` makes it, through the real dispatcher. */
-async function tool(w: DeliveryWorld, name: string, input: unknown, stage: string, actor = stage === "review" ? reviewer : kaveh): Promise<any> {
+/** A tool call as an agent of `stage` makes it, through the real dispatcher; its output stays unknown until a caller checks the shape it needs. */
+async function call(w: DeliveryWorld, name: string, input: unknown, stage: string, actor = stage === "review" ? reviewer : kaveh): Promise<unknown> {
   const run = w.store.listRunsForStage("issue", stage, "producer")[0];
   if (!run) throw new Error(`no ${stage} run`);
   return dispatchTool(
     { name, input, actor, grant: { runId: run.id, stageId: stage, issueScoped: true, actor, tasks: new Set([name]) } },
     { registry, deps: () => deps(w) as never, liveHeadSha: async () => (w.store.getCurrentPullRequest("issue") ? w.host.headSha : null), store: w.store },
   );
+}
+
+function objectOf(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${what} did not return an object: ${JSON.stringify(value)}`);
+  return value as Record<string, unknown>;
+}
+
+/** change.comment: the id of the finding it recorded. */
+async function comment(w: DeliveryWorld, input: unknown, stage: string): Promise<string> {
+  const output = objectOf(await call(w, "change.comment", input, stage), "change.comment");
+  if (typeof output.findingId !== "string") throw new Error(`change.comment recorded no finding: ${JSON.stringify(output)}`);
+  return output.findingId;
+}
+
+/** change.listFindings: every finding with the fields the driver arranges later rounds from, each checked. */
+async function listFindings(w: DeliveryWorld, stage: string): Promise<ListedFinding[]> {
+  const output = objectOf(await call(w, "change.listFindings", {}, stage), "change.listFindings");
+  if (!Array.isArray(output.findings)) throw new Error(`change.listFindings returned no findings: ${JSON.stringify(output)}`);
+  return output.findings.map((entry) => {
+    const finding = objectOf(entry, "a listed finding");
+    if (typeof finding.id !== "string" || typeof finding.state !== "string" || typeof finding.source !== "string") throw new Error(`a listed finding has an unexpected shape: ${JSON.stringify(finding)}`);
+    // A finding recorded outside review, imported or stored before priorities existed has none.
+    if (finding.priority !== undefined && finding.priority !== null && typeof finding.priority !== "string") throw new Error(`a listed finding has a bad priority: ${JSON.stringify(finding)}`);
+    if (finding.blocking !== undefined && typeof finding.blocking !== "boolean") throw new Error(`a listed finding has a bad blocking mark: ${JSON.stringify(finding)}`);
+    return { id: finding.id, state: finding.state, source: finding.source, ...(typeof finding.priority === "string" ? { priority: finding.priority } : {}), ...(finding.blocking === undefined ? {} : { blocking: finding.blocking }) };
+  });
 }
 
 interface Scenario {
@@ -58,6 +84,8 @@ interface Scenario {
   /** The finding lists the implementer read at the start of each of its runs after the first. */
   seen?: ListedFinding[][];
   failReviewAttempts?: number;
+  /** Runs in an implementation run after a return, just before it lists the findings. */
+  beforeList?: (event: HookEvent) => void | Promise<void>;
 }
 
 const POLICY = (policy: { earlyRounds?: number; blockEarly?: string[]; blockLater?: string[] }) => ({ maxReturns: 10, reviewPriorities: policy });
@@ -74,20 +102,20 @@ async function start(scenario: Scenario): Promise<DeliveryWorld> {
       if (event.stage === "review") {
         if ((scenario.failReviewAttempts ?? 0) >= event.count) throw new Error("runner crashed");
         for (const [index, finding] of (scenario.rounds[event.count - 1] ?? []).entries()) {
-          const output = await tool(w, "change.comment", {
+          recorded.push(await comment(w, {
             body: `Round ${event.count} finding ${index + 1}`, headSha: w.host.headSha, type: finding.type ?? "bug", priority: finding.priority,
             ...(finding.inline ? { path: "feature.txt", line: 1 } : {}),
-          }, "review");
-          recorded.push(output.findingId);
+          }, "review"));
         }
         await scenario.onReview?.(event, recorded);
       }
       if (event.stage === "implementation" && event.count >= 2) {
-        const listed = (await tool(w, "change.listFindings", {}, "implementation")).findings as ListedFinding[];
+        await scenario.beforeList?.(event);
+        const listed = await listFindings(w, "implementation");
         scenario.seen?.push(listed);
         for (const finding of listed.filter((entry) => entry.state === "open")) {
           if (!(scenario.resolve ?? ((entry) => entry.blocking === true))(finding)) continue;
-          await tool(w, "change.resolveFinding", { findingId: finding.id, verdict: "fixed", comment: "Fixed" }, "implementation");
+          await call(w, "change.resolveFinding", { findingId: finding.id, verdict: "fixed", comment: "Fixed" }, "implementation");
         }
       }
     },
@@ -150,18 +178,32 @@ describe("review rounds and the priority policy through a whole delivery", () =>
   });
 
   test("AC-17.1: reviews interrupted before the finding gate decides do not consume a round", async () => {
-    const w = await start({ rounds: [[], [], [], [P2]], failReviewAttempts: 3 });
-    // Each interrupted attempt is an infrastructure retry of the same stage entry.
-    for (let attempt = 0; attempt < 60 && !(w.agentRuns.filter((stage) => stage === "review").length >= 4 && outcomes(w).at(-1) === IMPLEMENT); attempt++) {
-      await w.drive(1).catch(() => {});
+    // The harness crashes in the first three review attempts; Conveyor's own infrastructure retry runs the review again each time.
+    const w = await start({
+      rounds: [[], [], [], [P2]], failReviewAttempts: 3,
+      settings: { retries: { infrastructureAttempts: 5, usageLimitAttempts: 5, minBackoff: "1ms", maxBackoff: "2ms" } },
+    });
+    const warnings = new Set<string>();
+    const deadline = Date.now() + 30_000;
+    while (w.store.reviewRounds().decided("issue") < 1 && Date.now() < deadline) {
       const state = w.store.getStageState("issue")!;
-      if (state.stageId === "review" && state.status !== "ready" && state.status !== "awaiting-source") {
-        w.store.setStageState({ issueId: "issue", stageId: "review", status: "ready", feedbackCycle: 0, configHash: w.config.hash });
+      if (state.status === "error") {
+        // Conveyor's retry timer marks the stage ready again after its backoff; nothing here does.
+        warnings.add(w.store.getIssue("issue")!.warning ?? "");
+        await Bun.sleep(5);
+        continue;
       }
+      await w.drive(1).catch(() => {});
     }
-    await driveReviews(w, 1);
+    // Three interruptions were met and announced on the item; no review had decided before the fourth.
+    expect([...warnings].filter((warning) => warning.includes("runner crashed"))).not.toHaveLength(0);
     expect(w.agentRuns.filter((stage) => stage === "review")).toHaveLength(4);
-    expect(outcomes(w).at(-1)).toBe(IMPLEMENT);
+    // The fourth attempt is the first decision, so it is round 1: the lone P2 blocks and the item goes back to implementation.
+    expect(w.store.reviewRounds().decided("issue")).toBe(1);
+    expect(w.store.reviewRounds().latest("issue")!.round).toBe(1);
+    await w.drive(300, () => w.store.getStageState("issue")!.stageId === IMPLEMENT);
+    expect(w.store.getStageState("issue")!.stageId).toBe(IMPLEMENT);
+    expect(w.host.merges).toHaveLength(0);
     expect(findingsOf(w).map((finding) => finding.priority)).toEqual(["P2"]);
   });
 
@@ -391,10 +433,18 @@ describe("advisory findings and the review thread gate", () => {
     expect(open(w)).toHaveLength(1);
   });
 
-  test("AC-35.2: the thread gate still blocks on a blocking Conveyor finding's thread and on a human thread", async () => {
-    const blocking = await start({ rounds: [[inline(P1)]] });
+  test("AC-35.2: the thread gate still blocks on a Conveyor finding's thread that is not an open advisory finding's, and on a human thread", async () => {
+    // The finding is closed in Conveyor but its thread was left open on the host: only the thread gate can stop the review.
+    const blocking = await start({
+      rounds: [[inline(P1)]], resolve: () => false,
+      onReview: async (_event, recorded) => { blocking.store.findings().resolve("issue", recorded[0]!, "reviewer"); },
+    });
     await driveReviews(blocking, 1);
     expect(outcomes(blocking)).toEqual([IMPLEMENT]);
+    expect(blocking.store.reviewRounds().latest("issue")!.blockers).toEqual([]);
+    const stopped = dashboardViews(blocking.service).issueConversation("issue")!.messages.map((entry) => entry.message).join("\n");
+    expect(stopped).toContain("review thread");
+    expect(stopped).toContain("https://example.test/thread/1");
     await blocking.close();
     const human = await start({
       rounds: [[inline(P3)]], resolve: () => false,
@@ -477,12 +527,61 @@ describe("advisory findings and the review thread gate", () => {
 
   test("AC-45.4: a failing advisory projection does not strand the item and is retried until it succeeds", async () => {
     const w = await start({ rounds: [[inline(P3)]] });
-    w.host.advisoryFailures = 1;
+    // Two transient failures: the review exit's attempt and the merge stage's retry both meet the outage.
+    w.host.advisoryFailures = 2;
+    await w.drive(300, () => w.host.advisoryAttempts >= 1);
+    const finding = open(w)[0]!;
+    expect(w.store.getSourceMutationByKey(`finding-advisory:${finding.id}`)).toMatchObject({ status: "failed" });
+    expect(w.host.advisory).toHaveLength(0);
     await w.drive(300, () => w.host.merges.length > 0);
-    expect(outcomes(w)).toEqual(["merge"]);
+    expect(w.host.advisoryAttempts).toBe(3);
     expect(w.host.advisoryFailures).toBe(0);
     expect(w.host.advisory).toHaveLength(1);
-    expect(w.store.getSourceMutationByKey(`finding-advisory:${open(w)[0]!.id}`)).toMatchObject({ status: "succeeded" });
+    expect(w.store.getSourceMutationByKey(`finding-advisory:${finding.id}`)).toMatchObject({ status: "succeeded" });
+    expect(outcomes(w)).toEqual(["merge"]);
+  });
+
+  test("AC-45.5: a finding whose code host comment was never created gets it, and is then shown as not fixed", async () => {
+    const w = await start({ rounds: [[inline(P3)]] });
+    w.host.createFailures = 1;
+    await w.drive(300, () => w.host.merges.length > 0);
+    const [finding] = open(w);
+    expect(w.host.projected.map((entry) => entry.findingId)).toEqual([finding!.id]);
+    expect(w.host.advisory.map((entry) => entry.findingId)).toEqual([finding!.id]);
+    expect(w.store.getSourceMutationByKey(`finding-advisory:${finding!.id}`)).toMatchObject({ status: "succeeded" });
+  });
+
+  test("AC-45.6: the advisory findings are shown as not fixed as soon as review advances, before the merge stage runs", async () => {
+    const w = await start({ rounds: [[inline(P3)]] });
+    await w.drive(300, () => w.host.advisory.length > 0);
+    expect(w.host.advisory).toHaveLength(1);
+    expect(w.executed).not.toContain("merge");
+    expect(w.store.getStageState("issue")!.stageId).toBe("merge");
+  });
+
+  test("AC-37.4: a counted reply that arrives before the projection is not answered or settled by it, and still blocks the merge", async () => {
+    const w = await start({
+      rounds: [[inline(P3)]],
+      // The review exit's projection meets an outage; a maintainer replies before the merge stage retries it.
+      onExecute: async (event) => { if (event.stage === "merge" && event.count === 1) event.host.commentOnFindingThread(open(w)[0]!.id, { counted: true, own: false }); },
+    });
+    w.host.advisoryFailures = 1;
+    await w.drive(300, () => w.executed.includes("merge") && w.executed.at(-1) === IMPLEMENT);
+    expect(w.host.merges).toHaveLength(0);
+    expect(w.host.advisory).toHaveLength(0);
+    expect(w.host.findingThreads.get(open(w)[0]!.id)!.resolved).toBe(false);
+    const sent = dashboardViews(w.service).issueConversation("issue")!.messages.map((entry) => entry.message).join("\n");
+    expect(sent).toContain("https://example.test/thread/1");
+  });
+
+  test("AC-36.3: the merge recheck judges the thread by the round that decided, not the next round, when the projection is down", async () => {
+    // P3 is advisory in round 1 and would block from round 2 on.
+    const w = await start({ rounds: [[inline(P3)]], settings: POLICY({ earlyRounds: 1, blockLater: ["P1", "P3"] }) });
+    w.host.advisoryFailures = 1000;
+    await w.drive(300, () => w.host.merges.length > 0);
+    expect(w.host.merges).toHaveLength(1);
+    expect(w.host.findingThreads.get(open(w)[0]!.id)!.resolved).toBe(false);
+    expect(outcomes(w)).toEqual(["merge"]);
   });
 
   test("AC-46.3: on advance the thread is resolved on the host while the finding stays open", async () => {
@@ -492,6 +591,16 @@ describe("advisory findings and the review thread gate", () => {
     expect(w.host.resolvedThreads).toEqual([finding!.id]);
     expect(finding!.state).toBe("open");
     expect(w.store.findings().events(finding!.id).map((event) => event.kind)).not.toContain("resolved");
+  });
+});
+
+describe("what the dashboard shows after review advanced", () => {
+  test("AC-42.1: an advisory finding is still listed on the Journey, open and marked advisory, and the finding that blocked is resolved", async () => {
+    const w = await start({ rounds: [[P1], [P3]] });
+    await driveReviews(w, 2);
+    expect(outcomes(w)).toEqual([IMPLEMENT, "merge"]);
+    const entries = dashboardViews(w.service).issueJourney("issue")!.findings;
+    expect(entries.map((entry) => [entry.priority, entry.state, entry.advisory])).toEqual([["P1", "resolved", undefined], ["P3", "open", true]]);
   });
 });
 
@@ -525,5 +634,22 @@ describe("what the implementer sees after a return", () => {
     });
     await driveReviews(w, 1);
     expect(openOf(seen.at(-1)!).map((finding) => [finding.source, finding.blocking])).toEqual([["human", true]]);
+  });
+
+  test("AC-39.4: the findings marked as blocking are the ones recorded with the decision, not recomputed from today's findings", async () => {
+    const seen: ListedFinding[][] = [];
+    const w = await start({
+      rounds: [[P1], [P1], [P1], [P1, P3]], seen,
+      beforeList: async (event) => {
+        if (event.count !== 5) return;
+        // After the return of round 4: the P3 is reclassified as security (so P1) and a new finding without a priority arrives.
+        const p3 = open(w).find((finding) => finding.priority === "P3")!;
+        w.store.findings().reclassify("issue", p3.id, "security", "human:operator");
+        w.store.findings().create({ issueId: "issue", runId: null, author: "reviewer", headSha: "old", body: "Arrived after the decision" });
+      },
+    });
+    await driveReviews(w, 4);
+    const listed = openOf(seen.at(-1)!);
+    expect(listed.map((finding) => [finding.priority ?? "none", finding.blocking])).toEqual([["P1", true], ["P1", false], ["none", false]]);
   });
 });

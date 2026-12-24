@@ -24,17 +24,23 @@ export class ReviewRounds {
   }
 
   /**
-   * Records the decision of the review running at `epoch`; repeating it changes nothing. Returns the round.
-   * The caller fences the epoch (`ExecutionStore.recordGateDecision`).
+   * Records the decision of the review running at `epoch` with the findings that blocked it; repeating it changes nothing.
+   * Returns the round. The caller runs it in the transaction that fences the epoch and stores the gate's outcome.
    */
-  record(issueId: string, epoch: number, at: string): number {
+  record(issueId: string, epoch: number, at: string, blockers: readonly string[]): number {
     return this.#db.transaction(() => {
       const existing = this.#db.query("SELECT round FROM review_gate_decisions WHERE issue_id = ? AND stage_epoch = ?").get(issueId, epoch) as { round: number } | null;
       if (existing) return existing.round;
       const round = this.decided(issueId) + 1;
-      this.#db.query("INSERT INTO review_gate_decisions(issue_id, stage_epoch, round, decided_at) VALUES (?, ?, ?, ?)").run(issueId, epoch, round, at);
+      this.#db.query("INSERT INTO review_gate_decisions(issue_id, stage_epoch, round, decided_at, blockers) VALUES (?, ?, ?, ?, ?)").run(issueId, epoch, round, at, JSON.stringify(blockers));
       return round;
     })();
+  }
+
+  /** The latest decision: its round and the findings that blocked it; null before any review decided. */
+  latest(issueId: string): { round: number; blockers: string[] } | null {
+    const row = this.#db.query("SELECT round, blockers FROM review_gate_decisions WHERE issue_id = ? ORDER BY round DESC LIMIT 1").get(issueId) as { round: number; blockers: string } | null;
+    return row ? { round: row.round, blockers: JSON.parse(row.blockers) as string[] } : null;
   }
 
   #epoch(issueId: string): number {

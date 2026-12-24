@@ -332,25 +332,42 @@ describe("GitHub finding priority and advisory projection", () => {
     expect(resolveRequests(transport)).toHaveLength(0);
   });
 
+  const managed = (heading = "**Review finding**", where = "") => ({
+    body: `<!-- conveyor:finding:F1 -->\n${heading}${where}\nType: \`style\` · Priority: \`P3\`\n\nFix it\n\n<!-- conveyor:comment:abc -->`,
+  });
+
   test("AC-40.3: a change-level comment shown as not fixed turns into the fixed answer", async () => {
-    const { transport, host: h } = host([{}, {}, {}, {}]);
+    const { transport, host: h } = host([managed(), {}, {}, {}]);
     await h.projectAdvisoryFinding({ ...advisory, projection: "comment:12" });
     await h.resolveFindingProjection({ address: "o/r", id: ID, findingId: "F1", projection: "comment:12", body: "Fix it", type: "style", priority: "P3", actor: "k", verdict: "fixed", message: "👍 Fixed by Kaveh: renamed" });
-    const fixed = bodyOf(transport.requests[1]);
+    expect(bodyOf(transport.requests[1])).toContain("Not fixed: P3 advisory");
+    const fixed = bodyOf(transport.requests[2]);
     expect(fixed).toContain("👍 Fixed by Kaveh: renamed");
     expect(fixed).not.toContain("Not fixed");
     expect(fixed).toContain("Priority: `P3`");
   });
 
   test("AC-45.1: a change-level advisory finding is edited to show not fixed, keeping its text, type and priority", async () => {
-    const { transport, host: h } = host([{}]);
+    const { transport, host: h } = host([managed(), {}]);
     await h.projectAdvisoryFinding({ ...advisory, projection: "comment:12" });
-    expect(transport.requests).toHaveLength(1);
-    expect(transport.requests[0]).toMatchObject({ method: "PATCH", path: "repos/o/r/issues/comments/12" });
-    const edited = bodyOf(transport.requests[0]);
+    // The comment is read first, then edited; nothing is deleted and no thread is touched.
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[0]).toMatchObject({ method: "GET", path: "repos/o/r/issues/comments/12" });
+    expect(transport.requests[1]).toMatchObject({ method: "PATCH", path: "repos/o/r/issues/comments/12" });
+    const edited = bodyOf(transport.requests[1]);
     expect(edited).toContain("Not fixed: P3 advisory");
     expect(edited).toContain("Fix it");
     expect(edited).toContain("Type: `style` · Priority: `P3`");
+  });
+
+  test("AC-45.1: the location of a fallback comment is kept, and a comment already showing not fixed is not written again", async () => {
+    const fallback = host([managed("**Review finding**", " (a.ts:400)"), {}]);
+    await fallback.host.projectAdvisoryFinding({ ...advisory, projection: "comment:12" });
+    expect(bodyOf(fallback.transport.requests[1])).toContain("Not fixed: P3 advisory (a.ts:400)");
+    // A replay after a write that reached GitHub before Conveyor recorded it finds the message and does nothing.
+    const replay = host([{ body: bodyOf(fallback.transport.requests[1]) }]);
+    await replay.host.projectAdvisoryFinding({ ...advisory, projection: "comment:12" });
+    expect(replay.transport.requests.map((request) => request.method)).toEqual(["GET"]);
   });
 
   test("AC-45.2: an inline advisory finding gets a not-fixed reply and its comment stays", async () => {
@@ -383,6 +400,22 @@ describe("GitHub finding priority and advisory projection", () => {
     expect(transport.requests.filter((request) => request.method === "POST" && request.path !== "graphql")).toHaveLength(0);
   });
 
+  test("AC-37.4: a thread with a counted reply nobody answered is left as it is", async () => {
+    const own = thread({}, { databaseId: 11, author: { login: "conveyor" }, body: "<!-- conveyor:finding:F1 -->\nx" });
+    const reply = { ...own.comments.nodes[0]!, id: "C2", databaseId: 12, author: { login: "alice" }, body: "Why is this fine?" };
+    const unanswered = host([graphql({ ...own, comments: { nodes: [own.comments.nodes[0], reply] } })]);
+    await expect(unanswered.host.projectAdvisoryFinding({ ...advisory, projection: "inline:11" })).rejects.toThrow("not answered");
+    expect(unanswered.transport.requests).toHaveLength(1);
+    // An account that does not count, or Conveyor's own answer after the reply, does not hold it back.
+    const stranger = host([graphql({ ...own, comments: { nodes: [own.comments.nodes[0], { ...reply, author: { login: "drive-by" } }] } }), {}, resolveReply], async (input) => input.login === "alice");
+    await stranger.host.projectAdvisoryFinding({ ...advisory, projection: "inline:11" });
+    expect(resolveRequests(stranger.transport)).toHaveLength(1);
+    const answered = { ...reply, id: "C3", databaseId: 13, author: { login: "conveyor" }, body: "Explained\n\n<!-- conveyor:reply -->" };
+    const own2 = host([graphql({ ...own, comments: { nodes: [own.comments.nodes[0], reply, answered] } }), {}, resolveReply]);
+    await own2.host.projectAdvisoryFinding({ ...advisory, projection: "inline:11" });
+    expect(resolveRequests(own2.transport)).toHaveLength(1);
+  });
+
   test("AC-35.3: the thread state names the finding Conveyor started it for, and a human thread names none", async () => {
     const own = thread({ id: "T1" }, { author: { login: "conveyor" }, body: "<!-- conveyor:finding:F1 -->\n**Review finding**" });
     const human = thread({ id: "T2", isResolved: true }, { databaseId: 102, url: "https://x/t2" });
@@ -391,5 +424,8 @@ describe("GitHub finding priority and advisory projection", () => {
     expect(states[0]).toMatchObject({ providerKey: "thread:T1", findingId: "F1", counted: true, resolved: false });
     expect(states[1]).toMatchObject({ providerKey: "thread:T2", counted: true, resolved: true });
     expect(states[1]!.findingId).toBeUndefined();
+    // Whose words are on each thread: Conveyor's finding is its own, the person's comment counts and is not its own.
+    expect(states[0]!.comments).toMatchObject([{ own: true }]);
+    expect(states[1]!.comments).toEqual([{ own: false, counted: true }]);
   });
 });

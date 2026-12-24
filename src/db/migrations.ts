@@ -1466,6 +1466,8 @@ export const migrations: readonly Migration[] = [
         stage_epoch INTEGER NOT NULL,
         round INTEGER NOT NULL,
         decided_at TEXT NOT NULL,
+        -- The findings that blocked the decision (a JSON array of finding ids): what the implementer is told blocked that round.
+        blockers TEXT NOT NULL DEFAULT '[]',
         PRIMARY KEY (issue_id, stage_epoch)
       );
     `,

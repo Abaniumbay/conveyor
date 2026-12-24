@@ -347,6 +347,7 @@ export class GitHubCodeHost implements CodeHost {
 
   async projectAdvisoryFinding(input: {
     address: string; id: string; findingId: string; projection: string; body: string; type?: FindingType; priority?: FindingPriority; message: string;
+    extraTrustedLogins?: readonly string[];
   }): Promise<void> {
     const [kind, rawId] = input.projection.split(":");
     const commentId = Number(rawId);
@@ -356,12 +357,24 @@ export class GitHubCodeHost implements CodeHost {
       const thread = (await this.github.listReviewThreads(input.address, number))
         .find((candidate) => candidate.comments.nodes[0]?.databaseId === commentId);
       if (!thread) throw new Error(`review thread of comment ${commentId} was not found`);
-      if (!thread.comments.nodes.some((comment) => comment.body.includes(input.message))) {
+      // Settling the thread would answer a counted reply that nobody has read: leave it open for the thread check.
+      const counts = this.#counter(input.address, input.extraTrustedLogins ?? []);
+      let lastOwn = -1;
+      const nodes = thread.comments.nodes;
+      nodes.forEach((comment, at) => { if (comment.body.includes(OWN_MARKER) || comment.body.includes(REPLY_MARKER)) lastOwn = at; });
+      for (const comment of nodes.slice(lastOwn + 1)) {
+        if (await counts(comment.author)) throw new Error(`review thread of comment ${commentId} has a reply that is not answered yet; it is left open`);
+      }
+      if (!nodes.some((comment) => comment.body.includes(input.message))) {
         await this.github.replyToReviewComment(input.address, number, commentId, withReplyMarker(input.message));
       }
       if (!thread.isResolved) await this.github.resolveReviewThread(thread.id);
     } else {
-      await this.github.updateComment(input.address, commentId, findingComment(input.findingId, input.body, null, input.type, input.message, input.priority));
+      // Observe first: a rewrite that already happened is not repeated, and the location a fallback comment shows is kept.
+      const current = await this.github.getCommentBody(input.address, commentId);
+      if (current.includes(input.message)) return;
+      const where = /^\*\*[^\n(]*\*\*(?: \(([^)\n]+)\))?/m.exec(current.replace(/^<!--[^\n]*-->\n/, ""))?.[1] ?? null;
+      await this.github.updateComment(input.address, commentId, findingComment(input.findingId, input.body, where, input.type, input.message, input.priority));
     }
   }
 
@@ -390,20 +403,25 @@ export class GitHubCodeHost implements CodeHost {
     return (await this.github.deleteBranchRef(input.address, input.branch)) ? "deleted" : "absent";
   }
 
-  async listReviewThreadStates(input: { address: string; id: string; extraTrustedLogins?: readonly string[] }): Promise<ReviewThreadState[]> {
-    const threads = await this.github.listReviewThreads(input.address, reference(input.address, input.id));
-    const extraTrustedLogins = input.extraTrustedLogins ?? [];
+  /** Whether an account's comments count (the owner, a contributor, a bot), remembered per login for one pass. */
+  #counter(address: string, extraTrustedLogins: readonly string[]): (author: { login: string; __typename?: string } | null) => Promise<boolean> | boolean {
     const trustByLogin = new Map<string, Promise<boolean>>();
-    const counts = (author: { login: string; __typename?: string } | null): Promise<boolean> | boolean => {
+    return (author) => {
       if (author === null) return false;
       if (isBot(author)) return true;
       const key = author.login.toLowerCase();
       const existing = trustByLogin.get(key);
       if (existing !== undefined) return existing;
-      const decision = this.trust.isTrusted({ address: input.address, login: author.login, extraTrustedLogins });
+      const decision = this.trust.isTrusted({ address, login: author.login, extraTrustedLogins });
       trustByLogin.set(key, decision);
       return decision;
     };
+  }
+
+  async listReviewThreadStates(input: { address: string; id: string; extraTrustedLogins?: readonly string[] }): Promise<ReviewThreadState[]> {
+    const threads = await this.github.listReviewThreads(input.address, reference(input.address, input.id));
+    const extraTrustedLogins = input.extraTrustedLogins ?? [];
+    const counts = this.#counter(input.address, extraTrustedLogins);
     const states: ReviewThreadState[] = [];
     for (const thread of threads) {
       const first = thread.comments.nodes[0];

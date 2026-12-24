@@ -1049,6 +1049,12 @@ export class GitHubAdapter implements ItemSourceClient {
     });
   }
 
+  /** The markdown of an issue comment, as it is on GitHub now. */
+  async getCommentBody(address: string, commentId: number): Promise<string> {
+    const comment = await this.transport.request<{ body?: string | null }>({ method: "GET", path: `repos/${address}/issues/comments/${commentId}` });
+    return comment.body ?? "";
+  }
+
   async updateComment(address: string, commentId: number, markdown: string): Promise<void> {
     await this.transport.request<unknown>({ method: "PATCH", path: `repos/${address}/issues/comments/${commentId}`, body: { body: markdown } });
   }

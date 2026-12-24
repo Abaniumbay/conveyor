@@ -806,6 +806,7 @@ task breakdown.planComplete
 task breakdown.reviewPlan
 task breakdown.reviewed
 task breakdown.setPlan
+task change.advisoryProjected
 task change.baseTestsFailed
 task change.baseTestsRun
 task change.checkCriterion
@@ -898,6 +899,7 @@ task-config change.ensure closingReference
 task-config change.ensure criteriaChecklist
 task-config change.merge method
 task-config change.protectedPathsApproved paths
+task-config change.reviewThreadsResolved round
 task-config ci.passed logLines
 task-config ci.passed settleSeconds
 task-config ci.settled logLines

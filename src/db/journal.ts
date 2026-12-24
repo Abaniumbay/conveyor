@@ -163,6 +163,11 @@ interface CiGateObservationRow {
   created_at: string;
 }
 
+/** The finding gate's decision: the findings that blocked it (none when it passed). */
+export interface ReviewDecision {
+  blockers: readonly string[];
+}
+
 export class ExecutionStore {
   readonly #db: Database;
   readonly #limit: number;
@@ -183,11 +188,6 @@ export class ExecutionStore {
   #fence(issueId: string, expectedEpoch: number): void {
     const actual = this.stageEpoch(issueId);
     if (actual !== expectedEpoch) throw new StaleEpochError(issueId, expectedEpoch, actual);
-  }
-
-  /** Records that the review of this stage epoch reached its finding gate's decision; returns its round. */
-  recordGateDecision(issueId: string, epoch: number): number {
-    return this.#fenced(issueId, epoch, () => new ReviewRounds(this.#db).record(issueId, epoch, this.#timestamp()));
   }
 
   #fenced<T>(issueId: string, expectedEpoch: number, work: () => T): T {
@@ -567,19 +567,26 @@ export class ExecutionStore {
     );
   }
 
-  completeExecution(id: string, result: unknown, expectedEpoch: number): TaskExecutionRecord {
+  /** `decision` marks the finding gate's outcome of a review: its round is recorded in the same fenced transaction as the outcome. */
+  completeExecution(id: string, result: unknown, expectedEpoch: number, decision?: ReviewDecision): TaskExecutionRecord {
     return this.#update(id, expectedEpoch, (record) => {
       this.#unsubscribe("execution_id = ?", id);
       this.#events.append("task.passed", { executionId: id, taskInstanceId: record.taskInstanceId }, { issueId: record.itemId });
+      if (decision) this.#decide(record, decision);
     }, "state = 'completed', result_json = ?", JSON.stringify(result ?? null));
   }
 
   /** A failure ends the wait, including a timeout, which fails the task with its last message. */
-  failExecution(id: string, result: unknown, expectedEpoch: number): TaskExecutionRecord {
+  failExecution(id: string, result: unknown, expectedEpoch: number, decision?: ReviewDecision): TaskExecutionRecord {
     return this.#update(id, expectedEpoch, (record) => {
       this.#unsubscribe("execution_id = ?", id);
       this.#events.append("task.failed", { executionId: id, taskInstanceId: record.taskInstanceId }, { issueId: record.itemId });
+      if (decision) this.#decide(record, decision);
     }, "state = 'failed', result_json = ?", JSON.stringify(result ?? null));
+  }
+
+  #decide(record: TaskExecutionRecord, decision: ReviewDecision): void {
+    new ReviewRounds(this.#db).record(record.itemId, record.stageEpoch, this.#timestamp(), decision.blockers);
   }
 
   #unsubscribe(where: "execution_id = ?" | "issue_id = ?", value: string): void {

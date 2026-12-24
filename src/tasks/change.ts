@@ -65,6 +65,7 @@ function toContext(delivery: ChangeDelivery, deps: Deps): ChangeContext {
     projectionError: projectedChecklist(change.body ?? "").error,
     ...boundedReview(deps),
     reviewRound: deps.store.reviewRounds().current(deps.issueId),
+    reviewDecidedRound: deps.store.reviewRounds().latest(deps.issueId)?.round ?? 0,
     reviewPolicy: policyOf(deps),
   };
 }

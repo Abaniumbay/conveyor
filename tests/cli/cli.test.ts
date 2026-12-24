@@ -301,13 +301,15 @@ agentEgress:
       const plain = await cli("config", "check", "--home", home);
       const json = await cli("config", "check", "--json", "--home", home);
       expect(json.code).toBe(plain.code);
+      // Both output modes fail the same way and name the same setting and reason.
+      if (plain.code !== EXIT.ok) expect(json.err).toBe(plain.err);
       return plain;
     };
 
     test("AC-29.1: a negative early-round count is rejected and named", async () => {
       const result = await check("    earlyRounds: -1\n");
       expect(result.code).toBe(EXIT.config);
-      expect(result.err).toContain("settings.reviewPriorities.earlyRounds");
+      expect(result.err).toContain("settings.reviewPriorities.earlyRounds: must be a non-negative integer");
     });
 
     test("AC-29.2: zero early rounds is valid", async () => {
@@ -317,23 +319,23 @@ agentEgress:
     test("AC-30.1: a fractional early-round count is rejected", async () => {
       const result = await check("    earlyRounds: 2.5\n");
       expect(result.code).toBe(EXIT.config);
-      expect(result.err).toContain("settings.reviewPriorities.earlyRounds");
-      expect(result.err).toContain("integer");
+      expect(result.err).toContain("settings.reviewPriorities.earlyRounds: must be a non-negative integer");
     });
 
     test("AC-31.1: a blocking priority outside P1-P3 in the early set is rejected", async () => {
       for (const value of ["P4", "P0", "high"]) {
         const result = await check(`    blockEarly: [P1, ${value}]\n`);
         expect(result.code).toBe(EXIT.config);
-        expect(result.err).toContain("settings.reviewPriorities.blockEarly");
-        expect(result.err).toContain("P1");
+        expect(result.err).toContain("settings.reviewPriorities.blockEarly.1");
+        expect(result.err).toContain('expected one of "P1"|"P2"|"P3"');
       }
     });
 
     test("AC-31.2: the later set is validated the same way, and valid sets pass", async () => {
       const invalid = await check("    blockLater: [P1, P5]\n");
       expect(invalid.code).toBe(EXIT.config);
-      expect(invalid.err).toContain("settings.reviewPriorities.blockLater");
+      expect(invalid.err).toContain("settings.reviewPriorities.blockLater.1");
+      expect(invalid.err).toContain('expected one of "P1"|"P2"|"P3"');
       expect((await check("    blockEarly: [P1, P2, P3]\n    blockLater: [P1]\n")).code).toBe(EXIT.ok);
     });
   });

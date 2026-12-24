@@ -191,7 +191,7 @@ export interface CodeHost {
   /**
    * Shows a finding that did not block the review as not fixed, and settles its thread: `message` as a reply on an inline
    * comment (whose thread is then resolved) or as the heading of a managed comment. The finding itself stays open in Conveyor.
-   * Safe to repeat: a reply already there is not posted again, a resolved thread is not resolved again.
+   * Safe to repeat: a reply already there is not posted again, a resolved thread is not resolved again. A thread with a counted reply nobody answered is left as it is and the call throws, so that reply still blocks.
    */
   projectAdvisoryFinding(input: {
     address: string;
@@ -202,6 +202,8 @@ export interface CodeHost {
     type?: FindingType;
     priority?: FindingPriority;
     message: string;
+    /** Accounts whose replies count, as for `listReviewThreadStates`. */
+    extraTrustedLogins?: readonly string[];
   }): Promise<void>;
   /**
    * Answers and resolves a finding imported from the native review (`providerKey` from

@@ -565,10 +565,14 @@ describe("reference release lookups", () => {
     test("AC-12.1: changes-requested is only for findings that block the current round", () => {
       const step = reviewer().split("\n").find((line) => line.startsWith("8. Return `changes-requested`"))!;
       expect(step).toMatch(/only together with at least one finding that blocks in the current round/);
-      expect(step).toMatch(/P1 finding, or a P2 finding while the early review rounds last/);
+      // The rule of the round comes from the effective policy, with the defaults as the example.
+      expect(step).toMatch(/`blockingPriorities` lists the priorities that block in it under the configured policy/);
+      expect(step).toMatch(/by default a P1 finding, or a P2 finding within the early rounds/);
+      expect(step).toMatch(/the configured sets may add P3 early or P2 later/);
+      expect(step).toMatch(/without a priority[^.]*always blocks/);
       expect(step).toMatch(/still recorded[^.]*only findings are such ones returns `done`/);
       const expected = section("Expected result");
-      expect(expected).toMatch(/`changes-requested` only for fixable implementation defects that block in the current round \(P1, or P2 within the early rounds\)/);
+      expect(expected).toMatch(/`changes-requested` only for fixable implementation defects that block in the current round \(the priorities in `blockingPriorities` of `change.listFindings`: by default P1, or P2 within the early rounds, and any finding without a priority\)/);
       expect(expected).toMatch(/the only ones the result is `done`/);
     });
 

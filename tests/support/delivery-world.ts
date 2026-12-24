@@ -110,6 +110,10 @@ export interface FakeHost extends CodeHost {
   resolvedThreads: string[];
   /** The next `projectAdvisoryFinding` calls that throw. */
   advisoryFailures: number;
+  /** How many `projectAdvisoryFinding` calls the host received, failed ones included. */
+  advisoryAttempts: number;
+  /** The next `createFinding` calls that throw, as a code host outage does. */
+  createFailures: number;
   /** The repository file reads answer "missing", as a head without the linked test does. */
   filesMissing: boolean;
   /** Someone comments on the thread of a finding. */
@@ -137,6 +141,8 @@ function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: s
     advisory: [],
     resolvedThreads: [],
     advisoryFailures: 0,
+    advisoryAttempts: 0,
+    createFailures: 0,
     filesMissing: false,
     commentOnFindingThread(findingId, comment) {
       const thread = host.findingThreads.get(findingId);
@@ -186,6 +192,7 @@ function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: s
       };
     },
     async createFinding(input) {
+      if (host.createFailures > 0) { host.createFailures -= 1; throw new Error("GitHub is down"); }
       const n = host.projected.length + 1;
       const projection = input.path !== undefined && input.line !== undefined ? `inline:${n}` : `comment:${n}`;
       host.projected.push({ findingId: input.findingId, projection, ...(input.priority ? { priority: input.priority } : {}) });
@@ -203,9 +210,15 @@ function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: s
     },
     async resolveNativeFinding() {},
     async projectAdvisoryFinding(input) {
+      host.advisoryAttempts += 1;
       if (host.advisoryFailures > 0) { host.advisoryFailures -= 1; throw new Error("GitHub is down"); }
-      host.advisory.push({ findingId: input.findingId, projection: input.projection, ...(input.priority ? { priority: input.priority } : {}) });
       const thread = host.findingThreads.get(input.findingId);
+      // As the GitHub adapter: a counted reply nobody answered is not answered here, and its thread stays open.
+      if (thread) {
+        const lastOwn = thread.comments.reduce((index, comment, at) => comment.own ? at : index, -1);
+        if (thread.comments.slice(lastOwn + 1).some((comment) => comment.counted && !comment.own)) throw new Error("the thread has a reply that is not answered");
+      }
+      host.advisory.push({ findingId: input.findingId, projection: input.projection, ...(input.priority ? { priority: input.priority } : {}) });
       if (thread && !thread.resolved) { thread.resolved = true; thread.comments.push({ counted: true, own: true }); host.resolvedThreads.push(input.findingId); }
     },
     async deleteBranch() { return "deleted" as const; },

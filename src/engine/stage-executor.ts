@@ -314,10 +314,12 @@ export class StageExecutor {
         }
         if (result.status === "pending" && !result.approval && expired(running.deadlineAt)) result = timeoutFail(result.message);
       }
-      if (result.status === "pass") journal.completeExecution(record.id, result, run.epoch);
-      else if (result.status === "fail") journal.failExecution(record.id, result, run.epoch);
-      if (list === "exit-gate" && definition.reviewDecision && (result.status === "pass" || result.status === "fail")) {
-        journal.recordGateDecision(issueId, run.epoch);
+      // The finding gate's outcome and its review round are stored together, so a decision is never without its round.
+      const decides = list === "exit-gate" && definition.reviewDecision === true;
+      if (result.status === "pass") journal.completeExecution(record.id, result, run.epoch, decides ? { blockers: [] } : undefined);
+      else if (result.status === "fail") {
+        const blockers = (result.details as { blockers?: unknown } | null | undefined)?.blockers;
+        journal.failExecution(record.id, result, run.epoch, decides ? { blockers: Array.isArray(blockers) ? blockers.map(String) : [] } : undefined);
       }
     }
 

@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { ConveyorStore } from "../../src/db/store";
+import { createTaskRegistry } from "../../src/tasks/catalogue";
+import { dispatchTool } from "../../src/tasks/dispatch";
 import { ManualGateApprovals } from "../../src/db/manual-gates";
 import { ReviewFindings } from "../../src/db/review-findings";
 import { CriterionApprovals } from "../../src/db/review-records";
@@ -194,6 +196,22 @@ describe("ConveyorStore", () => {
     expect(store.schemaVersion()).toBe(69);
     expect(new ReviewFindings(store.sqlite()).get("issue", "finding")).toMatchObject({ state: "open", priority: null, escalation: null });
     expect(store.reviewRounds().decided("issue")).toBe(0);
+    // The tool the implementer reads it through reports the same row: open, unprioritized, and blocking.
+    store.createRun({ id: "run1", issueId: "issue", stageId: "implementation", attempt: 1, kind: "agent", status: "running", configHash: "h", startedAt: "2026-10-20T00:00:00.000Z" });
+    const actor = { id: "kaveh", name: "Kaveh", title: "Implementer" };
+    const listed = await dispatchTool(
+      { name: "change.listFindings", input: {}, actor, grant: { runId: "run1", stageId: "implementation", issueScoped: true, actor, tasks: new Set(["change.listFindings"]) } },
+      {
+        registry: createTaskRegistry(), store,
+        deps: () => ({
+          store, config: { repositories: {} }, items: {}, repository: { id: "repo", address: "owner/my-app", folder: "repository", baseBranch: "main" },
+          issueId: "issue", sourceGuidance: "", git: {}, workspaces: {}, codeHost: null, run: { id: "run1", actor: null },
+        }) as never,
+        liveHeadSha: async () => null,
+      },
+    ) as { findings: Array<{ id: string; state: string; priority: string | null; blocking?: boolean }> };
+    expect(listed.findings).toHaveLength(1);
+    expect(listed.findings[0]).toMatchObject({ id: "finding", state: "open", priority: null, blocking: true });
     store.close();
   });
 
