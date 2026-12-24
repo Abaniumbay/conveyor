@@ -107,9 +107,13 @@ async function runPod(base: string) {
     const { pod, holder } = await runPod(base);
     const container = await spec(base, ["sh", "-c", "echo hi > /workspace/made.txt"], { pod, network: { mode: "container", name: holder.name } });
     cleanups.push(() => removeContainer("podman", "podman", container.name, env, 30_000));
+    const probe = await spec(base, ["sh", "-c", "cat /proc/self/uid_map; ls -ldn /workspace; id; echo hi > /workspace/probe.txt"], { pod, network: { mode: "container", name: holder.name } });
+    cleanups.push(() => removeContainer("podman", "podman", probe.name, env, 30_000));
+    const diag = await launch(renderContainerArgv(probe));
+    const info = podman(["pod", "inspect", pod]).stdout.toString();
     const { stderr, code } = await launch(renderContainerArgv(container));
     expect(stderr).not.toContain("cannot be set together");
-    expect(code).toBe(0);
+    expect({ code, stderr, diag, info, argv: renderContainerArgv(container).join(" ") }).toMatchObject({ code: 0 });
     const file = path.join(base, "ws", "made.txt");
     expect(await readFile(file, "utf8")).toBe("hi\n");
     const { uid, gid } = await stat(file);
