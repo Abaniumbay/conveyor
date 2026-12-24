@@ -316,7 +316,7 @@ describe("the pod of an agent run on a worker", () => {
     expect(pod).toStartWith(podName(jobPodKey(remoteJobId("repo", "i1", "implementation", "implement")), ""));
     const calls = await w.podman.calls();
     const creates = calls.filter((call) => call[0] === "pod" && call[1] === "create");
-    expect(creates).toEqual([["pod", "create", "--name", pod!, "--label", expect.stringContaining(w.identity.workerId), "--share", "none"]]);
+    expect(creates).toEqual([["pod", "create", "--name", pod!, "--userns=keep-id", "--label", expect.stringContaining(w.identity.workerId), "--share", "none"]]);
     const run = await harnessRun(w);
     expect(calls.findIndex((call) => call[0] === "pod" && call[1] === "create")).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.includes(flag(run, "--name")!)));
     expect(flag(run, "--pod")).toBe(pod!);
@@ -333,11 +333,17 @@ describe("the pod of an agent run on a worker", () => {
     expect(runs.length).toBeGreaterThan(0);
     for (const run of runs) {
       expect(run.filter((argument) => argument === "--init")).toHaveLength(1);
-      for (const kept of ["--rm", "--interactive", "--userns=keep-id", "--env-file"]) expect(run).toContain(kept);
+      for (const kept of ["--rm", "--interactive", "--http-proxy=false", "--env-file"]) expect(run).toContain(kept);
+      expect(run.some((argument) => argument.startsWith("--userns"))).toBe(false);
+      expect(flag(run, "--user")).toBe(`${process.getuid!()}:${process.getgid!()}`);
       expect(flag(run, "--name")).toStartWith("conveyor-agent-");
       expect(run.indexOf("--init")).toBeLessThan(run.indexOf("--env-file"));
     }
     expect(flag(runs[0]!, "--network")).toStartWith("container:conveyor-net-");
+    // AC-1.2: the run's holder sits outside the pod and keeps the user namespace itself.
+    const [holder] = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-")));
+    expect(holder).toContain("--userns=keep-id");
+    expect(holder).not.toContain("--pod");
     expect(JSON.stringify(await w.podman.calls())).not.toContain(SECRET);
     // AC-1.3: the environment file is the only way variables reach the container.
     for (const run of runs) expect(variableArguments(run)).toEqual([]);

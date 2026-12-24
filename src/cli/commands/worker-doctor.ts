@@ -1,11 +1,12 @@
 // conveyor worker doctor: what this machine needs to run jobs for a coordinator, and how to add what is missing.
 
 import { randomUUID } from "node:crypto";
-import { access, constants, mkdtemp, readFile, rm, stat, statfs } from "node:fs/promises";
+import { access, constants, mkdir, mkdtemp, readFile, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser, removeContainer, runEngine } from "../../isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, createPod, podName, removeContainer, removePod, renderContainerArgv, runEngine } from "../../isolation/container-launch";
+import { hostPlatform } from "../../isolation/image-preparation";
 import { probeCoordinator } from "../../worker/client";
 import { coordinatorUrl } from "../../worker/protocol";
 import { EXIT } from "../args";
@@ -26,6 +27,8 @@ export const machine = {
   /** A file of the system, or null. */
   read: (file: string): Promise<string | null> => readFile(file, "utf8").catch(() => null),
   exists: (file: string): Promise<boolean> => stat(file).then(() => true, () => false),
+  /** How long the pod probe waits for each engine call. */
+  engineTimeoutMs: 30_000,
   freeBytes: async (folder: string): Promise<number> => { const { bavail, bsize } = await statfs(folder); return bavail * bsize; },
 };
 
@@ -85,6 +88,54 @@ async function initCheck(): Promise<DoctorCheck> {
   } finally {
     await rm(folder, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/**
+ * A run starts its containers in a pod, and an engine may refuse the pod's or the container's options (Podman 4 refuses a user namespace on a
+ * container that joins a pod). The probe creates a pod and, in it, a container of an empty root folder with the options of a run, and does not start it.
+ */
+export async function podCheck(user: ReturnType<typeof machine.user>): Promise<DoctorCheck> {
+  const name = "Pod";
+  const fix = "run podman pod create, then podman create --pod <that pod> --rootfs <an empty folder> /probe, and solve what it reports; Podman 4.0 or later is needed";
+  const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  const limit = machine.engineTimeoutMs;
+  const pod = podName("doctor", randomUUID());
+  const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  let folder: string | null = null;
+  let problem: string | null = null;
+  try {
+    folder = await mkdtemp(path.join(tmpdir(), "conveyor-pod-"));
+    const root = path.join(folder, "root");
+    await mkdir(root);
+    await writeFile(path.join(folder, "environment"), "");
+    await createPod("podman", pod, undefined, environment, limit);
+    const argv = renderContainerArgv({
+      engine: "podman", name: `conveyor-doctor-${randomUUID()}`, pod, image: root, platform: hostPlatform(), workdir: CONTAINER_WORKSPACE, mounts: [],
+      network: { mode: "none" }, environment: {}, environmentFile: path.join(folder, "environment"), user, command: ["/conveyor-probe"],
+    });
+    // Created, not started: the root folder has no program.
+    const created = argv.slice(argv.indexOf("run") + 1);
+    created.splice(created.indexOf(root), 0, "--rootfs");
+    const attempt = await runEngine("podman", ["create", ...created], environment, limit);
+    if (attempt.timedOut) problem = `creating a container in a pod timed out after ${limit}ms`;
+    else if (attempt.code !== 0) problem = `a container could not be created in a pod: ${attempt.stderr.trim().slice(0, 300) || `exit ${attempt.code}`}`;
+  } catch (error) {
+    problem = `a pod could not be tried: ${reason(error).slice(0, 300)}`;
+  }
+  try {
+    // The pod takes its container with it; the client may have been killed or failed before it finished, so the removal is confirmed whatever happened.
+    await removePod("podman", pod, environment, limit);
+  } catch (error) {
+    problem = `${problem ? `${problem}; ` : ""}the pod of the probe could not be removed: ${reason(error)}`;
+  }
+  if (folder) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+  return problem === null ? { name, status: "ok", detail: "a container can be started in a pod" } : { name, status: "fail", detail: problem, fix };
+}
+
+/** The pod probe needs what the init probe needs (a temporary folder, an init binary) and a service account: where those fail, the other checks already say so. */
+async function containerChecks(user: ReturnType<typeof machine.user>): Promise<DoctorCheck[]> {
+  const init = await initCheck();
+  return init.status === "ok" && user.uid !== 0 ? [init, await podCheck(user)] : [init];
 }
 
 async function userNamespaceCheck({ name, uid }: ReturnType<typeof machine.user>): Promise<DoctorCheck> {
@@ -175,7 +226,7 @@ export async function workerChecks(home: string): Promise<DoctorCheck[]> {
     accountCheck(user),
     ...(await coordinatorHomeCheck(user)),
     podman,
-    ...(works && podman.status === "ok" ? [await initCheck()] : []),
+    ...(works && podman.status === "ok" ? await containerChecks(user) : []),
     await userNamespaceCheck(user),
     await lingeringCheck(user.name),
     ...(works ? await limitChecks(works) : []),

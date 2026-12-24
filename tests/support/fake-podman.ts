@@ -11,11 +11,12 @@ if (existsSync(directory + "/failing.json")) {
   const failing = JSON.parse(readFileSync(directory + "/failing.json", "utf8"));
   for (const [key, failure] of Object.entries(failing)) {
     const words = key.split(" ");
-    const matches = key === "pull " + argv.at(-1) ? command === "pull" : key === "run --pod" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-script-") || word.startsWith("conveyor-agent-")) : key === "run --pod service" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-service-")) : key === "run holder" ? command === "run" && argv.some((word) => word.startsWith("conveyor-net-")) : argv.slice(0, words.length).join(" ") === key;
+    const matches = key === "pull " + argv.at(-1) ? command === "pull" : key === "run --pod" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-script-") || word.startsWith("conveyor-agent-")) : key === "run --pod service" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-service-")) : key === "create --pod" ? command === "create" && rest.includes("--pod") : key === "run holder" ? command === "run" && argv.some((word) => word.startsWith("conveyor-net-")) : argv.slice(0, words.length).join(" ") === key;
     if (!matches) continue;
     if (failure.times !== undefined && failure.failed >= failure.times) continue;
     failure.failed = (failure.failed ?? 0) + 1;
     writeFileSync(directory + "/failing.json", JSON.stringify(failing));
+    if (failure.hangs) await Bun.sleep(600_000);
     console.error("Error: " + failure.message);
     process.exit(failure.code);
   }
@@ -26,7 +27,8 @@ const PODS = `if (command === "pod") {
   const name = rest.at(-1);
   if (action === "create") {
     const flags = {};
-    for (let at = 1; at < rest.length; at += 2) (flags[rest[at]] ??= []).push(rest[at + 1]);
+    // A flag is \`--flag value\` or the single token \`--flag=value\`.
+    for (let at = 1; at < rest.length; at += 1) { if (rest[at].includes("=")) (flags[rest[at].split("=")[0]] ??= []).push(rest[at].slice(rest[at].indexOf("=") + 1)); else { (flags[rest[at]] ??= []).push(rest[at + 1]); at += 1; } }
     if (existsSync(pods + flags["--name"][0])) { console.error("Error: the pod name " + flags["--name"][0] + " is already in use"); process.exit(125); }
     writeFileSync(pods + flags["--name"][0], JSON.stringify({ owner: flags["--label"]?.[0].split("=")[1] ?? null }));
     console.log(flags["--name"][0]);
@@ -178,10 +180,16 @@ const placed = (mounts) => (value) => { const mount = mounts.find(([, target]) =
 ${EXEC_PROGRAM}
 ${CGROUPS}// The doctor's probe of the init process: a container of an empty root folder is created, not started.
 if (command === "create" && rest.includes("--init") && rest.includes("--rootfs")) {
-  writeFileSync(containers + rest[rest.indexOf("--name") + 1], JSON.stringify({ pid: null, owner: null, network: null, pod: null, mounts: [] }));
+  const pod = rest.includes("--pod") ? rest[rest.indexOf("--pod") + 1] : null;
+  // As Podman 4: the user namespace is the pod's, a container that joins a pod may not name one.
+  if (pod && rest.some((word) => word === "--userns" || word.startsWith("--userns="))) { console.error("Error: --userns and --pod cannot be set together"); process.exit(125); }
+  if (pod && !existsSync(pods + pod)) { console.error("Error: no such pod " + pod); process.exit(125); }
+  writeFileSync(containers + rest[rest.indexOf("--name") + 1], JSON.stringify({ pid: null, owner: null, network: null, pod, mounts: [] }));
   process.exit(0);
 }
 if (command !== "run") process.exit(2);
+// As Podman 4: the user namespace is the pod's, a container that joins a pod may not name one.
+if (rest.includes("--pod") && rest.some((word) => word === "--userns" || word.startsWith("--userns="))) { console.error("Error: --userns and --pod cannot be set together"); process.exit(125); }
 const flags = {}; let at = 0;
 for (; rest[at].startsWith("-"); at += 1) {
   if (["--rm", "--interactive", "--detach", "--init"].includes(rest[at]) || rest[at].includes("=")) continue;
@@ -260,11 +268,11 @@ export async function fakePodman(directory: string) {
       await writeFile(path.join(directory, "pods", name), JSON.stringify({ owner }));
       for (const member of members) await writeFile(path.join(directory, "containers", member), JSON.stringify({ pid: null, owner, network: null, pod: name }));
     },
-    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, `run --pod` (a container of a pod), `run holder` (the run network's holder), or `pull <image reference>` for one image. */
-    failing: (command: string, failure: { code?: number; message?: string; times?: number } = {}) => {
+    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, `run --pod` (a container of a pod), `run holder` (the run network's holder), `create --pod` (the doctor's probe container of a pod; with `hangs` it never answers), or `pull <image reference>` for one image. */
+    failing: (command: string, failure: { code?: number; message?: string; times?: number; hangs?: boolean } = {}) => {
       const file = path.join(directory, "failing.json");
       const failures = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-      return writeFile(file, JSON.stringify({ ...failures, [command]: { code: failure.code ?? 125, message: failure.message ?? "the engine refused", times: failure.times } }));
+      return writeFile(file, JSON.stringify({ ...failures, [command]: { code: failure.code ?? 125, message: failure.message ?? "the engine refused", times: failure.times, hangs: failure.hangs } }));
     },
     /** From now on the run containers (not the holders and probes) report that their pids controller rejected `count` forks and that their limit is `limit`; a count of zero is a limit never reached. */
     reachesProcessLimit: (reached: { limit: number; count?: number }) => writeFile(path.join(directory, "pids.json"), JSON.stringify({ limit: reached.limit, count: reached.count ?? 1 })),

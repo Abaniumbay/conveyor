@@ -121,6 +121,41 @@ jobs:
           bun run scripts/release.ts prepare "$version"
           bun test tests/release
           test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain)"
+  podman:
+    name: Real Podman 4.9
+    # Ubuntu 24.04 ships Podman 4.9, the oldest Podman 4 that workers run on, which refuses a user namespace on a container
+    # that joins a pod. The tests of the real engine must run here: a skipped one fails the job.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CONVEYOR_REQUIRE_REAL_ENGINE: podman
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup-bubblewrap
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.15"
+      - name: Install pinned lizard
+        run: pip install -r quality/requirements.txt
+      - name: Install Podman from the release's package
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes podman uidmap catatonit
+          podman --version
+          podman --version | grep -E '^podman version 4\.9\.'
+      - name: Provide the test image
+        run: |
+          set -euo pipefail
+          podman pull docker.io/library/busybox:glibc
+          podman tag docker.io/library/busybox:glibc conveyor-test-busybox:local
+          podman image inspect conveyor-test-busybox:local > /dev/null
+      - name: Run the real-Podman tests
+        run: bun test tests/isolation/pod-userns-real.test.ts tests/tasks/script-container-real.test.ts tests/support/container-engine.test.ts
   package:
     name: Package and smoke test
     runs-on: ubuntu-latest

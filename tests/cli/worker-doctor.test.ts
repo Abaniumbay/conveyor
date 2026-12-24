@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { EXIT } from "../../src/cli/args";
@@ -71,9 +71,11 @@ describe("conveyor worker doctor", () => {
     const { code, checks } = await w.doctor();
     expect(checks.filter(({ status }) => status !== "ok")).toEqual([]);
     expect(code).toBe(EXIT.ok);
-    expect(checks.map(({ name }) => name)).toEqual(["Account", "Podman", "Init process", "User namespaces", "Lingering", "Memory limit", "CPU limit", "Disk space for code", "Disk space for images", "Harnesses", "Upgrades", "Connection", "Clock"]);
+    expect(checks.map(({ name }) => name)).toEqual(["Account", "Podman", "Init process", "Pod", "User namespaces", "Lingering", "Memory limit", "CPU limit", "Disk space for code", "Disk space for images", "Harnesses", "Upgrades", "Connection", "Clock"]);
     expect(checks.find(({ name }) => name === "Init process")?.status).toBe("ok");
+    expect(checks.find(({ name }) => name === "Pod")?.status).toBe("ok");
     expect(await w.podmanControl.containers()).toEqual([]);
+    expect(await w.podmanControl.pods()).toEqual([]);
     expect(w.coordinator.presence(w.identity.workerId)).toBe("connected");
     expect(w.coordinator.store.events().read({ limit: 100 }).filter(({ type }) => type === "worker.presenceChanged")).toHaveLength(1);
   });
@@ -187,7 +189,7 @@ describe("conveyor worker doctor", () => {
   });
 
   describe("on the coordinator's machine", () => {
-    const NAMES = ["Account", "Coordinator's home", "Podman", "Init process", "User namespaces", "Lingering", "Memory limit", "CPU limit", "Disk space for code", "Disk space for images", "Harnesses", "Upgrades", "Connection", "Clock"];
+    const NAMES = ["Account", "Coordinator's home", "Podman", "Init process", "Pod", "User namespaces", "Lingering", "Memory limit", "CPU limit", "Disk space for code", "Disk space for images", "Harnesses", "Upgrades", "Connection", "Clock"];
     /** The unit of a coordinator that runs as `user` with its home in a folder of this test with `mode`. */
     async function coordinator(w: Awaited<ReturnType<typeof world>>, user: string, mode: number | null) {
       const units = path.join(w.home, "units");
@@ -248,5 +250,86 @@ describe("conveyor worker doctor", () => {
       expect(check(checks)).toBeUndefined();
       expect(code).toBe(EXIT.ok);
     });
+  });
+});
+
+describe("the pod check of conveyor worker doctor", () => {
+  const podCalls = async (w: Awaited<ReturnType<typeof world>>) => (await w.podmanControl.calls()).filter((call) => call.includes("--pod") || (call[0] === "pod" && ["create", "rm"].includes(call[1]!)));
+  const nothingLeft = async (w: Awaited<ReturnType<typeof world>>) => { expect(await w.podmanControl.pods()).toEqual([]); expect(await w.podmanControl.containers()).toEqual([]); };
+
+  test("AC-12.1 AC-14.1: it creates a pod and a container in it with the options a run uses, finds them accepted and removes both", async () => {
+    const w = await world();
+    const { code, checks } = await w.doctor();
+    expect(code).toBe(EXIT.ok);
+    expect(checks.filter(({ name }) => name === "Pod")).toEqual([{ name: "Pod", status: "ok", detail: "a container can be started in a pod" }]);
+    const calls = await podCalls(w);
+    const [create, probe, removal] = calls;
+    expect(create!.slice(0, 2)).toEqual(["pod", "create"]);
+    expect(create).toContain("--userns=keep-id");
+    const pod = create![create!.indexOf("--name") + 1]!;
+    expect(calls).toHaveLength(3);
+    expect(probe![0]).toBe("create");
+    expect(probe![probe!.indexOf("--pod") + 1]).toBe(pod);
+    expect(probe![probe!.indexOf("--user") + 1]).toBe("1000:1000");
+    expect(probe).toContain("--http-proxy=false");
+    expect(probe!.some((argument) => argument.startsWith("--userns"))).toBe(false);
+    expect(removal).toEqual(["pod", "rm", "--force", "--time", "0", pod]);
+    await nothingLeft(w);
+  });
+
+  test("AC-13.1 AC-14.2: a container Podman refuses in the pod fails the check with the engine's error and a fix, and nothing is left", async () => {
+    const w = await world();
+    await w.podmanControl.failing("create --pod", { code: 125, message: "--userns and --pod cannot be set together" });
+    const { code, problems } = await w.problems();
+    expect(code).toBe(EXIT.failure);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^fail Pod: a container could not be created in a pod: Error: --userns and --pod cannot be set together → \S.+/);
+    expect((await podCalls(w)).at(-1)!.slice(0, 5)).toEqual(["pod", "rm", "--force", "--time", "0"]);
+    await nothingLeft(w);
+  });
+
+  test("AC-13.2 AC-14.2: a pod Podman refuses to create fails the check with the engine's error and a fix", async () => {
+    const w = await world();
+    await w.podmanControl.failing("pod create", { code: 125, message: "cannot create pod: some engine message" });
+    const { code, problems } = await w.problems();
+    expect(code).toBe(EXIT.failure);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^fail Pod: .*some engine message.* → \S.+/);
+    await nothingLeft(w);
+  });
+
+  test("AC-14.2: a pod that cannot be removed is reported, not hidden", async () => {
+    const w = await world();
+    await w.podmanControl.failing("pod rm", { code: 125, message: "pod is busy" });
+    const { code, problems } = await w.problems();
+    expect(code).toBe(EXIT.failure);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^fail Pod: the pod of the probe could not be removed: .*pod is busy/);
+  });
+
+  test("AC-14.3: a probe that never answers fails the check as timed out and leaves nothing", async () => {
+    const w = await world();
+    machine.engineTimeoutMs = 700;
+    await w.podmanControl.failing("create --pod", { hangs: true });
+    const { code, problems } = await w.problems();
+    expect(code).toBe(EXIT.failure);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^fail Pod: creating a container in a pod timed out after 700ms → \S.+/);
+    await nothingLeft(w);
+  });
+
+  test("AC-12.1: the check is not tried when Podman itself is missing", async () => {
+    const w = await world();
+    await rm(path.join(w.podman, "bin", "podman"));
+    const { checks } = await w.doctor();
+    expect(checks.map(({ name }) => name)).not.toContain("Pod");
+  });
+
+  test("AC-15.1: the check builds its pod and container with the code a run uses and holds no copy of the options", async () => {
+    const source = await readFile(path.join(import.meta.dir, "../../src/cli/commands/worker-doctor.ts"), "utf8");
+    expect(source).toMatch(/import \{[^}]*\bcreatePod\b[^}]*\brenderContainerArgv\b[^}]*\} from "..\/..\/isolation\/container-launch"/);
+    expect(source).toContain("await createPod(");
+    expect(source).toContain("renderContainerArgv(");
+    for (const literal of ["--userns", "--http-proxy", "--share", "--security-opt", '"pod", "create"']) expect(source).not.toContain(literal);
   });
 });

@@ -27,7 +27,7 @@ test("AC-7.1 the Check job runs the quality command after the tests with the LCO
   expect(run).toMatch(/if \[\[ -e coverage\/main\/lcov\.info \]\][\s\S]*--baseline-lcov coverage\/main\/lcov\.info/);
   expect(names).toContain("Check changed production-line coverage");
   expect(names).toContain("Store main LCOV");
-  expect(Object.keys(flow.jobs)).toEqual(["check", "package"]);
+  expect(Object.keys(flow.jobs)).toEqual(["check", "podman", "package"]);
   const workflows = await readdir(path.join(REPO, ".github/workflows"));
   expect(workflows.filter((file) => /\.ya?ml$/.test(file)).sort()).toEqual([
     "check.yml", "release-start.yml", "release-tag.yml", "release.yml", "screenshots.yml",
@@ -56,4 +56,21 @@ test("AC-9.1 AGENTS.md lists the quality command to run before pushing", async (
   const section = text.slice(text.indexOf("## 2. Commands"), text.indexOf("## 3."));
   expect(section.split("\n").some((line) => line.startsWith("|") && line.includes("`bun run quality`") && line.includes("before pushing"))).toBe(true);
   expect(section).toContain("`bun run check` must pass before you push");
+});
+
+test("AC-16.1 AC-17.1 the Check workflow has a Podman 4.9 job that runs the real-Podman tests and fails when they are skipped", async () => {
+  const flow = await workflow() as Workflow & { jobs: Record<string, { "runs-on"?: string; env?: Record<string, string> }> };
+  const jobs = Object.values(flow.jobs).filter((job) => job["runs-on"] === "ubuntu-24.04");
+  expect(jobs).toHaveLength(1);
+  const [job] = jobs;
+  expect(flow.jobs.check).toMatchObject({ "runs-on": "ubuntu-latest" });
+  const steps = (job as unknown as { steps: Step[] }).steps;
+  const install = steps.find((step) => step.run?.includes("apt-get install"))!;
+  expect(install.run).toMatch(/apt-get install --yes podman\b/);
+  expect(install.run).toMatch(/podman --version \| grep -E '\^podman version 4\\\.9\\\.'/);
+  const image = steps.find((step) => step.run?.includes("conveyor-test-busybox:local"))!;
+  expect(image.run).toContain("podman tag");
+  const tests = steps.find((step) => step.run?.startsWith("bun test"))!;
+  for (const file of ["tests/isolation/pod-userns-real.test.ts", "tests/tasks/script-container-real.test.ts"]) expect(tests.run).toContain(file);
+  expect(job!.env?.CONVEYOR_REQUIRE_REAL_ENGINE).toBe("podman");
 });

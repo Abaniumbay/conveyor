@@ -1,0 +1,210 @@
+// Real rootless Podman checks of the user namespace of a pod: a container that joins the run's pod gets the service
+// user's ids from the pod, not from an option of its own (Podman 4 refuses one), and a container without a pod gets
+// them from `--userns=keep-id`. Skipped, with the reason printed, unless Podman is usable here; CONVEYOR_REQUIRE_REAL_ENGINE=podman
+// (set by the Podman 4.9 job of the Check workflow) makes an unusable Podman an error instead. Nothing here pulls: the
+// local test image is the only one used, and every pod, container and derived image is removed afterwards.
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import net from "node:net";
+import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { podCheck } from "../../src/cli/commands/worker-doctor";
+import { startHolder } from "../../src/isolation/container-holder";
+import { CONTAINER_WORKSPACE, createPod, podName, removeContainer, removePod, renderContainerArgv, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { hostPlatform } from "../../src/isolation/image-preparation";
+import type { EgressInput } from "../../src/isolation/run-network";
+import type { PodService } from "../../src/isolation/pod-services";
+import { startScriptConfinement } from "../../src/isolation/script-launch";
+import { TEST_IMAGE, unusableReason } from "../support/container-engine";
+import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+
+setDefaultTimeout(120_000);
+const reason = unusableReason("podman");
+if (reason) console.warn(`SKIPPED real-Podman user namespace tests: ${reason}`);
+
+const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+const USER = { uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000 };
+const SERVICE_IMAGE = "conveyor-test-service:local";
+const PORT = 5432;
+
+const cleanups: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => {
+  const failures: unknown[] = [];
+  for (const cleanup of cleanups.splice(0).reverse()) await Promise.resolve(cleanup()).catch((error: unknown) => { failures.push(error); });
+  if (failures.length > 0) throw failures[0];
+});
+
+async function directory(prefix = "cv-pod-"): Promise<string> {
+  const created = await shortTemporaryDirectory(prefix, { visibleInSandbox: true, socketPath: "net/service-65535.sock" });
+  cleanups.push(() => rm(created, { recursive: true, force: true }));
+  return created;
+}
+
+const podman = (args: string[]) => Bun.spawnSync(["podman", ...args], { stdout: "pipe", stderr: "pipe", env });
+const listed = (args: string[]) => podman(args).stdout.toString().split("\n").map((line) => line.trim()).filter(Boolean);
+const leftovers = () => [...listed(["pod", "ps", "--format", "{{.Name}}"]), ...listed(["ps", "--all", "--format", "{{.Names}}"])].filter((name) => name.startsWith("conveyor-"));
+
+/** Runs the argv with the engine and collects what it printed. */
+async function launch(argv: string[]) {
+  const child = Bun.spawn(["podman", ...argv], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  return { stdout, stderr, code };
+}
+
+/** The launch of a container of a run: the specification an agent run or a script step builds, with a command. */
+async function spec(base: string, command: string[], extra: Partial<ContainerLaunchSpec> = {}): Promise<ContainerLaunchSpec> {
+  const workspace = path.join(base, "ws");
+  await mkdir(workspace, { recursive: true });
+  await chmod(workspace, 0o755);
+  const environmentFile = path.join(base, "environment");
+  await writeFile(environmentFile, "", { mode: 0o600 });
+  return {
+    engine: "podman", name: `conveyor-agent-${Math.random().toString(16).slice(2, 10)}`, image: TEST_IMAGE, platform: hostPlatform(), workdir: CONTAINER_WORKSPACE,
+    mounts: [{ source: workspace, target: CONTAINER_WORKSPACE, readOnly: false }], network: { mode: "none" }, environment: {}, environmentFile, user: USER, command, ...extra,
+  };
+}
+
+/** The run's pod and, outside it, the run network's holder, as an agent run starts them. */
+async function runPod(base: string) {
+  const pod = podName("userns-test", Math.random().toString(16).slice(2, 10));
+  await mkdir(path.join(base, "net"), { recursive: true });
+  cleanups.push(() => removePod("podman", pod, env, 30_000));
+  await createPod("podman", pod, undefined, env, 30_000);
+  const holder = await startHolder({
+    directory: path.join(base, "net"), forwards: [],
+    engine: { engine: "podman", executable: "podman", env, image: TEST_IMAGE, platform: hostPlatform(), user: USER, timeoutMs: 30_000, readyTimeoutMs: 30_000 },
+  });
+  cleanups.push(() => holder.close());
+  return { pod, holder };
+}
+
+(reason ? describe.skip : describe)("the user namespace of a container in a pod and of one without, in a real podman", () => {
+  test("AC-7.1: the harness container in the run's pod, in the holder's network, starts and runs as the service user", async () => {
+    const base = await directory();
+    const { pod, holder } = await runPod(base);
+    const container = await spec(base, ["sh", "-c", "id -u; id -g"], { pod, network: { mode: "container", name: holder.name } });
+    const argv = renderContainerArgv(container);
+    cleanups.push(() => removeContainer("podman", "podman", container.name, env, 30_000));
+    const { stdout, stderr, code } = await launch(argv);
+    expect(stderr).not.toContain("--userns and --pod cannot be set together");
+    expect(code).toBe(0);
+    expect(stdout.trim().split("\n")).toEqual([String(USER.uid), String(USER.gid)]);
+  });
+
+  test("AC-8.1: a file a container of the pod writes to /workspace belongs on the host to the service user", async () => {
+    const base = await directory();
+    const { pod, holder } = await runPod(base);
+    const container = await spec(base, ["sh", "-c", "echo hi > /workspace/made.txt"], { pod, network: { mode: "container", name: holder.name } });
+    cleanups.push(() => removeContainer("podman", "podman", container.name, env, 30_000));
+    const { stderr, code } = await launch(renderContainerArgv(container));
+    expect(stderr).not.toContain("cannot be set together");
+    expect(code).toBe(0);
+    const file = path.join(base, "ws", "made.txt");
+    expect(await readFile(file, "utf8")).toBe("hi\n");
+    const { uid, gid } = await stat(file);
+    expect([uid, gid]).toEqual([USER.uid, USER.gid]);
+  });
+
+  test("AC-11.1: a container without a pod keeps --userns=keep-id and writes files of the service user", async () => {
+    const base = await directory();
+    const container = await spec(base, ["sh", "-c", "id -u; echo hi > /workspace/made.txt"]);
+    const argv = renderContainerArgv(container);
+    expect(argv).toContain("--userns=keep-id");
+    cleanups.push(() => removeContainer("podman", "podman", container.name, env, 30_000));
+    const { stdout, code } = await launch(argv);
+    expect(code).toBe(0);
+    expect(stdout.trim()).toBe(String(USER.uid));
+    const { uid, gid } = await stat(path.join(base, "ws", "made.txt"));
+    expect([uid, gid]).toEqual([USER.uid, USER.gid]);
+  });
+});
+
+/** An image that serves "pong" on the port, built from the test image without running anything and removed afterwards. */
+async function serviceImage(): Promise<PodService> {
+  const base = await directory("cv-svc-");
+  await writeFile(path.join(base, "Containerfile"), `FROM ${TEST_IMAGE}\nCMD ["sh", "-c", "mkdir -p /www && echo pong > /www/index.html && exec httpd -f -p ${PORT} -h /www"]\n`);
+  const built = podman(["build", "--pull=never", "--tag", SERVICE_IMAGE, "--file", path.join(base, "Containerfile"), base]);
+  if (built.exitCode !== 0) throw new Error(`the test service image could not be built: ${built.stderr.toString()}`);
+  cleanups.push(() => { podman(["rmi", "--force", SERVICE_IMAGE]); });
+  return {
+    name: "web", image: { reference: SERVICE_IMAGE, pull: "missing" }, ports: [PORT], environment: {}, values: {},
+    readiness: { command: ["wget", "-q", "-O", "/dev/null", `http://127.0.0.1:${PORT}/`], intervalMs: 200, timeoutMs: 30_000 },
+  };
+}
+
+/** A script step with the service, started as a worker starts it; the script asks the service on 127.0.0.1. */
+async function serviceStep(egress: EgressInput | undefined) {
+  const web = await serviceImage();
+  const base = await directory();
+  const [folder, scripts] = [path.join(base, "ws"), path.join(base, "scripts")];
+  await Promise.all([mkdir(folder), mkdir(scripts)]);
+  const script = path.join(scripts, "ask.sh");
+  await writeFile(script, `wget -q -O - http://127.0.0.1:${PORT}/\n`);
+  const confinement = await startScriptConfinement({
+    confinement: "container", pod: true, key: "ask", folder, script, interpreter: ["sh"], grants: [], hidden: [], user: USER,
+    directories: { directory: path.join(base, "run"), network: path.join(base, "net"), home: path.join(base, "run/home"), scratch: path.join(base, "run/scratch") },
+    egress, runtime: { engine: "podman", owner: "pod-userns-test" }, image: { reference: TEST_IMAGE, pull: "missing" }, environment: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+    cache: undefined, resources: undefined, graceMs: 30_000, services: [web],
+  });
+  cleanups.push(() => confinement.close());
+  const child = Bun.spawn(confinement.argv, { env: confinement.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [stdout, , code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  await confinement.close();
+  return { stdout, code };
+}
+
+/** A policy whose names resolve to an unroutable address that `dial` replaces with a local listener. */
+async function policy(): Promise<EgressInput> {
+  const server = net.createServer((connection) => { connection.on("error", () => undefined); connection.end(""); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as net.AddressInfo).port;
+  return { httpsHosts: ["registry.example.com"], controlPlaneHosts: undefined, resolve: async () => ["203.0.113.7"], dial: () => net.connect(port, "127.0.0.1") };
+}
+
+(reason ? describe.skip : describe)("the services of a script step in the pod of a real podman", () => {
+  test("AC-9.1: without an egress policy the service in the pod's own loopback network is ready and the script reaches it on 127.0.0.1", async () => {
+    const before = leftovers();
+    const { stdout, code } = await serviceStep(undefined);
+    expect({ code, stdout: stdout.trim() }).toEqual({ code: 0, stdout: "pong" });
+    expect(leftovers()).toEqual(before);
+  });
+
+  test("AC-10.1: with an egress policy the service and the script share the holder's network outside the pod and the script reaches the service on 127.0.0.1", async () => {
+    const before = leftovers();
+    const { stdout, code } = await serviceStep(await policy());
+    expect({ code, stdout: stdout.trim() }).toEqual({ code: 0, stdout: "pong" });
+    expect(leftovers()).toEqual(before);
+  });
+});
+
+/** A `podman` first on PATH that refuses a container of a pod as Podman 4 refuses a user namespace on one. */
+async function refusingPodman(): Promise<void> {
+  const bin = await directory("cv-refuse-");
+  const real = Bun.which("podman")!;
+  const program = path.join(bin, "podman");
+  await writeFile(program, `#!/bin/sh\ncase " $* " in *" --pod "*) echo "Error: --userns and --pod cannot be set together" >&2; exit 125;; esac\nexec "${real}" "$@"\n`);
+  await chmod(program, 0o755);
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}:${before}`;
+  cleanups.push(() => { process.env.PATH = before; });
+}
+
+(reason ? describe.skip : describe)("the pod check of the worker doctor in a real podman", () => {
+  const account = { name: "tester", ...USER };
+
+  test("AC-12.2 AC-14.4: the check is ok and leaves no pod and no container", async () => {
+    const before = leftovers();
+    const check = await podCheck(account);
+    expect(check).toMatchObject({ name: "Pod", status: "ok" });
+    expect(leftovers()).toEqual(before);
+  });
+
+  test("AC-14.4: a refusal of the container fails the check with the engine's error and leaves nothing", async () => {
+    const before = leftovers();
+    await refusingPodman();
+    const check = await podCheck(account);
+    expect(check).toMatchObject({ name: "Pod", status: "fail", detail: expect.stringContaining("--userns and --pod cannot be set together") });
+    expect(leftovers()).toEqual(before);
+  });
+});

@@ -92,6 +92,18 @@ describe("a step on a worker", () => {
     expect(argv!.indexOf("--init")).toBeLessThan(argv!.indexOf("--name"));
   });
 
+  test("AC-6.2: a script step without services runs in a pod that has the user namespace, and its container names none", async () => {
+    const w = await world({});
+    expect(resultOf(await w.run(`cat > /dev/null; ${OK}`)).passed).toBe(true);
+    const creates = (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "create");
+    expect(creates).toHaveLength(1);
+    expect(creates[0]).toContain("--userns=keep-id");
+    const [argv] = await w.runs();
+    expect(argv).toContain("--pod");
+    expect(argv![argv!.indexOf("--user") + 1]).toBe(`${process.getuid!()}:${process.getgid!()}`);
+    expect(argv!.some((argument) => argument.startsWith("--userns"))).toBe(false);
+  });
+
   test("AC-2.2: a crashed script step is still an InfrastructureError, its container started with the init process and nothing is left", async () => {
     const w = await world({});
     const end = await w.run("cat > /dev/null; echo broken >&2; exit 3").then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message.replaceAll(w.base, "") }));

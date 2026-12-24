@@ -24,6 +24,13 @@ async function start(engine: (typeof ENGINES)[number]) {
 }
 
 describe("startHolder", () => {
+  test("AC-3.2: the holder is outside every pod, so a podman holder keeps --userns=keep-id", async () => {
+    const { fake } = await start("podman");
+    const [run] = (await fake.calls()).filter((call) => call.split(" ")[1] === "run");
+    expect(run).toContain("--userns=keep-id");
+    expect(run).not.toContain("--pod");
+  });
+
   test("AC-1.4: closing a holder whose removal hangs but whose container is gone completes", async () => {
     const { fake, holder } = await start("podman");
     await rm(path.join(fake.dir, "containers", holder.name));

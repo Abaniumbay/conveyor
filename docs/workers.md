@@ -31,6 +31,8 @@ You need a 64-bit Linux machine (x64 or arm64) with systemd, and an ordinary acc
 
    The agent, script-step and run-network holder containers Conveyor starts run with Podman's init process (`--init`), so that commands a job leaves behind are reaped and do not use up the container's process limit. Podman needs an init binary for it: `catatonit`, or the one `init_path` names in `containers.conf`. Without it those launches fail; `conveyor worker doctor` checks it.
 
+   Containers keep the service user's ids through Podman's `keep-id` user namespace. A container in a run's pod gets it from its pod, which Conveyor creates with `podman pod create --userns=keep-id`, because Podman 4 refuses `--userns` on a container that joins a pod; a container without a pod, such as a run network's holder, gets `--userns=keep-id` itself.
+
 2. Raspberry Pi OS only: let the kernel limit a container's memory. Add ` cgroup_enable=memory cgroup_memory=1` to the end of the one line in `/boot/firmware/cmdline.txt`, and restart the machine. Without it, a step that asks for memory never runs there.
 3. Install Conveyor as that account, without `sudo`, so that the worker can upgrade itself. Use the coordinator's version.
 
@@ -87,7 +89,7 @@ Here the coordinator runs as `conveyor` and the worker as `worker1`; use your ow
 
 ## Operate a worker
 
-**Health.** `conveyor worker doctor` on the worker checks its account, Podman, that Podman can start a container with an init process, user namespaces, lingering, the memory and CPU limits, disk space, the harnesses, whether it can upgrade itself, the connection and the clock. It changes nothing, and you can run it beside a running worker. It exits with 1 when the worker cannot work.
+**Health.** `conveyor worker doctor` on the worker checks its account, Podman, that Podman can start a container with an init process, that it can create a pod and a container in it with the options a run uses (the pod check, which removes what it created), user namespaces, lingering, the memory and CPU limits, disk space, the harnesses, whether it can upgrade itself, the connection and the clock. It changes nothing, and you can run it beside a running worker. It exits with 1 when the worker cannot work.
 
 **Drain.** Before you work on a machine, run `conveyor worker drain pi` on the coordinator, or press **Drain** in the dashboard's System panel. Its running jobs finish and it gets no new ones. `conveyor worker resume pi` ends that. A drain stays until you resume it, also when either side restarts.
 
