@@ -99,7 +99,7 @@ describe("a step on a worker", () => {
     expect(creates).toHaveLength(1);
     expect(creates[0]).toContain("--userns=keep-id");
     const [argv] = await w.runs();
-    expect(argv).toContain("--pod");
+    expect(argv![argv!.indexOf("--pod") + 1]).toBe(creates[0]![creates[0]!.indexOf("--name") + 1]!);
     expect(argv![argv!.indexOf("--user") + 1]).toBe(`${process.getuid!()}:${process.getgid!()}`);
     expect(argv!.some((argument) => argument.startsWith("--userns"))).toBe(false);
   });

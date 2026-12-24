@@ -340,6 +340,8 @@ describe("working folder, script and user", () => {
         const [argv] = await fake.runs();
         expect(values(argv!, "--user")).toEqual([mapping]);
         expect(argv!.includes("--userns=keep-id")).toBe(engine === "podman");
+        // A script step without a pod: the user namespace is the container's own.
+        expect(argv).not.toContain("--pod");
         expect(argv!.join(" ")).not.toMatch(/--user[= ]0\b|--user[= ]root|-u root|--privileged|--userns=host|--cap-add/);
         expect(valueOf(argv!, "--security-opt")).toBe("no-new-privileges");
       }

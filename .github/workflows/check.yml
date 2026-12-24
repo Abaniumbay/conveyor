@@ -135,12 +135,6 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - uses: ./.github/actions/setup-bubblewrap
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.15"
-      - name: Install pinned lizard
-        run: pip install -r quality/requirements.txt
       - name: Install Podman from the release's package
         run: |
           set -euo pipefail
@@ -151,8 +145,16 @@ jobs:
       - name: Provide the test image
         run: |
           set -euo pipefail
-          podman pull docker.io/library/busybox:glibc
-          podman tag docker.io/library/busybox:glibc conveyor-test-busybox:local
+          # A small image of this machine's own files, so that nothing is pulled: BusyBox's applets, and the libraries of the Bun
+          # executable that a run's network holder mounts into the image and runs there.
+          sudo apt-get install --yes busybox-static
+          root="$(mktemp -d)"
+          mkdir -p "$root/bin" "$root/usr/bin" "$root/etc"
+          install -m 0755 /usr/bin/busybox "$root/bin/busybox"
+          for applet in $("$root/bin/busybox" --list); do ln -sf busybox "$root/bin/$applet"; done
+          ldd "$(command -v bun)" | tr -s ' \t' '\n\n' | grep '^/' | sort -u | while read -r library; do cp --parents -L "$library" "$root"; done
+          install -d -m 1777 "$root/tmp"
+          tar -C "$root" -c . | podman import - conveyor-test-busybox:local
           podman image inspect conveyor-test-busybox:local > /dev/null
       - name: Run the real-Podman tests
         run: bun test tests/isolation/pod-userns-real.test.ts tests/tasks/script-container-real.test.ts tests/support/container-engine.test.ts

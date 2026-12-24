@@ -9,6 +9,8 @@ import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { localBackend } from "../../src/execution/local";
+import type { ExecutionBackend } from "../../src/execution/types";
 import { removeContainer, renderContainerArgv } from "../../src/isolation/container-launch";
 import { packageCacheVolumeName } from "../../src/isolation/package-cache";
 import { hostPlatform } from "../../src/isolation/image-preparation";
@@ -55,7 +57,12 @@ async function runIn(engine: string, body: string, grants?: (base: string) => Pr
     root: { artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`, image: { reference: IMAGE }, containerRuntime: { engine } },
   });
   const deps = {
-    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace }) },
+    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace, branch: "conveyor/7" }),
+      // The record of a step: nothing here reads it.
+      stepExecutions: () => ({ start: () => "execution-1", setMachine: () => undefined, discard: () => undefined, waitForWorker: () => undefined, finish: () => undefined }),
+    },
+    // Every step goes to a worker, which launches the job it is sent with the local backend; the real launch of the job is what these tests are about.
+    execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend,
     config, repository: { id: repositoryId, address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1",
   };
   const extra = grants ? await grants(base) : {};

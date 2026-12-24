@@ -24,7 +24,6 @@ if (reason) console.warn(`SKIPPED real-Podman user namespace tests: ${reason}`);
 
 const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
 const USER = { uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000 };
-const SERVICE_IMAGE = "conveyor-test-service:local";
 const PORT = 5432;
 
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
@@ -41,7 +40,12 @@ async function directory(prefix = "cv-pod-"): Promise<string> {
 }
 
 const podman = (args: string[]) => Bun.spawnSync(["podman", ...args], { stdout: "pipe", stderr: "pipe", env });
-const listed = (args: string[]) => podman(args).stdout.toString().split("\n").map((line) => line.trim()).filter(Boolean);
+/** The lines a listing prints; a listing the engine failed is an error, never an empty list. */
+const listed = (args: string[]) => {
+  const done = podman(args);
+  if (done.exitCode !== 0) throw new Error(`podman ${args.join(" ")} failed (exit ${done.exitCode}): ${done.stderr.toString().trim()}`);
+  return done.stdout.toString().split("\n").map((line) => line.trim()).filter(Boolean);
+};
 const leftovers = () => [...listed(["pod", "ps", "--format", "{{.Name}}"]), ...listed(["ps", "--all", "--format", "{{.Names}}"])].filter((name) => name.startsWith("conveyor-"));
 
 /** Runs the argv with the engine and collects what it printed. */
@@ -119,27 +123,36 @@ async function runPod(base: string) {
   });
 });
 
-/** An image that serves "pong" on the port, built from the test image without running anything and removed afterwards. */
+/** An image that serves "pong" on the port, built from the test image without pulling and removed afterwards; its tag is its own. */
 async function serviceImage(): Promise<PodService> {
+  const tag = `conveyor-test-service-${Math.random().toString(16).slice(2, 12)}:local`;
   const base = await directory("cv-svc-");
-  await writeFile(path.join(base, "Containerfile"), `FROM ${TEST_IMAGE}\nCMD ["sh", "-c", "mkdir -p /www && echo pong > /www/index.html && exec httpd -f -p ${PORT} -h /www"]\n`);
-  const built = podman(["build", "--pull=never", "--tag", SERVICE_IMAGE, "--file", path.join(base, "Containerfile"), base]);
+  await mkdir(path.join(base, "www"));
+  await writeFile(path.join(base, "www", "index.html"), "pong\n");
+  await chmod(path.join(base, "www", "index.html"), 0o644);
+  // The page is part of the image: the service runs as the service user and has no folder of its own to write.
+  await writeFile(path.join(base, "Containerfile"), `FROM ${TEST_IMAGE}\nCOPY www /www\nCMD ["httpd", "-f", "-v", "-p", "${PORT}", "-h", "/www"]\n`);
+  const built = podman(["build", "--pull=never", "--tag", tag, "--file", path.join(base, "Containerfile"), base]);
   if (built.exitCode !== 0) throw new Error(`the test service image could not be built: ${built.stderr.toString()}`);
-  cleanups.push(() => { podman(["rmi", "--force", SERVICE_IMAGE]); });
+  cleanups.push(() => {
+    const removed = podman(["rmi", "--force", tag]);
+    if (removed.exitCode !== 0) throw new Error(`the test service image ${tag} could not be removed: ${removed.stderr.toString().trim()}`);
+  });
   return {
-    name: "web", image: { reference: SERVICE_IMAGE, pull: "missing" }, ports: [PORT], environment: {}, values: {},
-    readiness: { command: ["wget", "-q", "-O", "/dev/null", `http://127.0.0.1:${PORT}/`], intervalMs: 200, timeoutMs: 30_000 },
+    name: "web", image: { reference: tag, pull: "missing" }, ports: [PORT], environment: {}, values: {},
+    // Ready when the page itself is served, not merely when something listens.
+    readiness: { command: ["sh", "-c", `wget -q -O - http://127.0.0.1:${PORT}/ | grep -q pong`], intervalMs: 200, timeoutMs: 30_000 },
   };
 }
 
-/** A script step with the service, started as a worker starts it; the script asks the service on 127.0.0.1. */
-async function serviceStep(egress: EgressInput | undefined) {
+/** A script step with the service, started as a worker starts it; the script asks the service on 127.0.0.1 directly, with no proxy. */
+async function serviceStep(egress: EgressInput | undefined, observe?: (started: { argv: string[]; containers: string[] }) => void) {
   const web = await serviceImage();
   const base = await directory();
   const [folder, scripts] = [path.join(base, "ws"), path.join(base, "scripts")];
   await Promise.all([mkdir(folder), mkdir(scripts)]);
   const script = path.join(scripts, "ask.sh");
-  await writeFile(script, `wget -q -O - http://127.0.0.1:${PORT}/\n`);
+  await writeFile(script, `printf 'GET / HTTP/1.0\\r\\n\\r\\n' | nc 127.0.0.1 ${PORT} | tail -n 1\n`);
   const confinement = await startScriptConfinement({
     confinement: "container", pod: true, key: "ask", folder, script, interpreter: ["sh"], grants: [], hidden: [], user: USER,
     directories: { directory: path.join(base, "run"), network: path.join(base, "net"), home: path.join(base, "run/home"), scratch: path.join(base, "run/scratch") },
@@ -147,10 +160,11 @@ async function serviceStep(egress: EgressInput | undefined) {
     cache: undefined, resources: undefined, graceMs: 30_000, services: [web],
   });
   cleanups.push(() => confinement.close());
+  observe?.({ argv: confinement.argv, containers: listed(["ps", "--all", "--format", "{{.Names}}\t{{.PodName}}"]) });
   const child = Bun.spawn(confinement.argv, { env: confinement.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const [stdout, , code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   await confinement.close();
-  return { stdout, code };
+  return { stdout, stderr, code };
 }
 
 /** A policy whose names resolve to an unroutable address that `dial` replaces with a local listener. */
@@ -163,17 +177,44 @@ async function policy(): Promise<EgressInput> {
 }
 
 (reason ? describe.skip : describe)("the services of a script step in the pod of a real podman", () => {
+  /** The containers of the step by kind, each with the pod it is in ("" for none). */
+  const kinds = (containers: string[]) => {
+    const rows = containers.map((line) => line.split("\t") as [string, string]);
+    const of = (prefix: string) => rows.filter(([name]) => name.startsWith(prefix));
+    return { holders: of("conveyor-net-"), services: of("conveyor-service-") };
+  };
+
   test("AC-9.1: without an egress policy the service in the pod's own loopback network is ready and the script reaches it on 127.0.0.1", async () => {
     const before = leftovers();
-    const { stdout, code } = await serviceStep(undefined);
-    expect({ code, stdout: stdout.trim() }).toEqual({ code: 0, stdout: "pong" });
+    let seen: { argv: string[]; containers: string[] } | undefined;
+    const { stdout, stderr, code } = await serviceStep(undefined, (started) => { seen = started; });
+    expect({ code, stdout: stdout.trim() }, stderr).toEqual({ code: 0, stdout: "pong" });
+    // The pod has its own network: no holder, and neither the service nor the script names a network.
+    const { holders, services } = kinds(seen!.containers);
+    expect(holders).toEqual([]);
+    expect(services).toHaveLength(1);
+    expect(services[0]![1]).not.toBe("");
+    expect(seen!.argv).not.toContain("--network");
     expect(leftovers()).toEqual(before);
   });
 
-  test("AC-10.1: with an egress policy the service and the script share the holder's network outside the pod and the script reaches the service on 127.0.0.1", async () => {
+  test("AC-10.1: with an egress policy the holder is outside the pod, the service and the script join its network, and the script reaches the service on 127.0.0.1", async () => {
     const before = leftovers();
-    const { stdout, code } = await serviceStep(await policy());
-    expect({ code, stdout: stdout.trim() }).toEqual({ code: 0, stdout: "pong" });
+    let seen: { argv: string[]; containers: string[] } | undefined;
+    let mode = "";
+    const { stdout, stderr, code } = await serviceStep(await policy(), (started) => {
+      seen = started;
+      const service = kinds(started.containers).services[0]?.[0];
+      mode = service ? listed(["inspect", "--format", "{{.HostConfig.NetworkMode}}", service])[0] ?? "" : "";
+    });
+    expect({ code, stdout: stdout.trim() }, stderr).toEqual({ code: 0, stdout: "pong" });
+    const { holders, services } = kinds(seen!.containers);
+    expect(holders).toHaveLength(1);
+    expect(holders[0]![1]).toBe("");
+    expect(services).toHaveLength(1);
+    expect(services[0]![1]).not.toBe("");
+    expect(mode).toStartWith("container:");
+    expect(seen!.argv[seen!.argv.indexOf("--network") + 1]).toBe(`container:${holders[0]![0]}`);
     expect(leftovers()).toEqual(before);
   });
 });

@@ -240,21 +240,24 @@ describe("the user namespace of a Podman launch", () => {
     }
   });
 
-  test("AC-4.1: a Docker launch names no user namespace and keeps its user, with and without a pod", () => {
-    expect(renderContainerArgv(base("docker"))).toEqual([
+  test("AC-4.1: a Docker launch names no user namespace and keeps its user, with and without a pod and an OCI runtime", () => {
+    const plain = [
       "run", "--rm", "--interactive", "--init", "--name", "c1", "--user", "1000:1001", "--security-opt", "no-new-privileges",
       "--platform", "linux/amd64", "--pull", "never", "--entrypoint", "", "--network", "none", "--workdir", "/workspace",
       "--volume", "/host/ws:/workspace", "--volume", "/host/job.ts:/conveyor/script/job.ts:ro", "--env-file", "/host/env",
       "example.com/app:1", "bun", "run", "/conveyor/script/job.ts",
-    ]);
-    for (const spec of [{ ...base("docker"), pod: "p1" }, { ...base("docker"), ociRuntime: "runc" }]) {
-      const argv = renderContainerArgv(spec);
+    ];
+    /** The plain list with `added` right after the container's name, where the launch puts them. */
+    const withAfterName = (...added: string[]) => [...plain.slice(0, 6), ...added, ...plain.slice(6)];
+    expect(renderContainerArgv(base("docker"))).toEqual(plain);
+    expect(renderContainerArgv({ ...base("docker"), pod: "p1" })).toEqual(withAfterName("--pod", "p1"));
+    const runtime = renderContainerArgv({ ...base("docker"), ociRuntime: "runc" });
+    expect(runtime).toEqual(withAfterName("--runtime", "runc"));
+    expect(runtime.indexOf("--runtime")).toBeGreaterThan(runtime.indexOf("run"));
+    for (const argv of [plain, withAfterName("--pod", "p1"), runtime]) {
       expect(argv.some((argument) => argument.startsWith("--userns"))).toBe(false);
-      expect(argv[argv.indexOf("--user") + 1]).toBe("1000:1001");
       expect(argv).not.toContain("--http-proxy=false");
     }
-    const runtime = renderContainerArgv({ ...base("docker"), ociRuntime: "runc" });
-    expect(runtime.indexOf("--runtime")).toBeGreaterThan(runtime.indexOf("run"));
   });
 });
 

@@ -316,9 +316,13 @@ describe("the pod of an agent run on a worker", () => {
     expect(pod).toStartWith(podName(jobPodKey(remoteJobId("repo", "i1", "implementation", "implement")), ""));
     const calls = await w.podman.calls();
     const creates = calls.filter((call) => call[0] === "pod" && call[1] === "create");
-    expect(creates).toEqual([["pod", "create", "--name", pod!, "--userns=keep-id", "--label", expect.stringContaining(w.identity.workerId), "--share", "none"]]);
+    expect(creates).toEqual([["pod", "create", "--name", pod!, "--userns=keep-id", "--label", `conveyor.owner=${w.identity.workerId}`, "--share", "none"]]);
     const run = await harnessRun(w);
-    expect(calls.findIndex((call) => call[0] === "pod" && call[1] === "create")).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.includes(flag(run, "--name")!)));
+    // The pod exists before any container is made: the holder and the harness.
+    const created = calls.findIndex((call) => call[0] === "pod" && call[1] === "create");
+    expect(created).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-"))));
+    expect(created).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.includes(flag(run, "--name")!)));
+    expect(created).toBeLessThan(calls.findIndex((call) => call[0] === "run" || call[0] === "create"));
     expect(flag(run, "--pod")).toBe(pod!);
     expect(await w.podman.members(pod!)).toEqual([flag(run, "--name")!]);
     await w.tell("go");
@@ -343,6 +347,7 @@ describe("the pod of an agent run on a worker", () => {
     // AC-1.2: the run's holder sits outside the pod and keeps the user namespace itself.
     const [holder] = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-")));
     expect(holder).toContain("--userns=keep-id");
+    expect(holder).not.toContain("--pod");
     expect(holder).not.toContain("--pod");
     expect(JSON.stringify(await w.podman.calls())).not.toContain(SECRET);
     // AC-1.3: the environment file is the only way variables reach the container.

@@ -100,11 +100,16 @@ describe("services of a script step on a worker", () => {
       expect(members).toHaveLength(2);
       // Podman 4 refuses a user namespace on a container of a pod: the pod has it, whether it shares its network or not.
       expect(create!.filter((argument) => argument === "--userns=keep-id")).toHaveLength(1);
-      for (const call of members) expect(call.some((argument) => argument.startsWith("--userns"))).toBe(false);
+      const pod = create![create!.indexOf("--name") + 1]!;
+      for (const call of members) {
+        expect(call.some((argument) => argument.startsWith("--userns"))).toBe(false);
+        expect(flag(call, "--pod")).toBe(pod);
+      }
       const networks = members.map((call) => (call.includes("--network") ? flag(call, "--network") : undefined));
       if (egress) {
         const holder = (await runsOf(w, "conveyor-net-"))[0]!;
-        expect(create).toContain("none");
+        expect(create!.slice(create!.indexOf("--share"))).toEqual(["--share", "none"]);
+        expect(holder).not.toContain("--pod");
         expect(networks).toEqual([`container:${flag(holder, "--name")}`, `container:${flag(holder, "--name")}`]);
       } else {
         expect(create!.slice(create!.indexOf("--share"))).toEqual(["--share", "net", "--network", "none"]);

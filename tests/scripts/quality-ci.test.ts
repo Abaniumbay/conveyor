@@ -6,7 +6,7 @@ import { parse } from "yaml";
 const REPO = path.resolve(import.meta.dir, "../..");
 
 interface Step { name?: string; run?: string; uses?: string; if?: string; "continue-on-error"?: unknown; with?: Record<string, string> }
-interface Workflow { jobs: Record<string, { name?: string; steps: Step[]; "continue-on-error"?: unknown }> }
+interface Workflow { jobs: Record<string, { name?: string; "runs-on"?: string; env?: Record<string, string>; steps: Step[]; "continue-on-error"?: unknown }> }
 
 async function workflow(): Promise<Workflow> {
   return parse(await readFile(path.join(REPO, ".github/workflows/check.yml"), "utf8")) as Workflow;
@@ -59,17 +59,18 @@ test("AC-9.1 AGENTS.md lists the quality command to run before pushing", async (
 });
 
 test("AC-16.1 AC-17.1 the Check workflow has a Podman 4.9 job that runs the real-Podman tests and fails when they are skipped", async () => {
-  const flow = await workflow() as Workflow & { jobs: Record<string, { "runs-on"?: string; env?: Record<string, string> }> };
+  const flow = await workflow();
   const jobs = Object.values(flow.jobs).filter((job) => job["runs-on"] === "ubuntu-24.04");
   expect(jobs).toHaveLength(1);
   const [job] = jobs;
   expect(flow.jobs.check).toMatchObject({ "runs-on": "ubuntu-latest" });
-  const steps = (job as unknown as { steps: Step[] }).steps;
+  const steps = job!.steps;
   const install = steps.find((step) => step.run?.includes("apt-get install"))!;
   expect(install.run).toMatch(/apt-get install --yes podman\b/);
   expect(install.run).toMatch(/podman --version \| grep -E '\^podman version 4\\\.9\\\.'/);
   const image = steps.find((step) => step.run?.includes("conveyor-test-busybox:local"))!;
-  expect(image.run).toContain("podman tag");
+  expect(image.run).toContain("podman import");
+  expect(image.run).not.toMatch(/podman pull|docker\.io|\.io\//);
   const tests = steps.find((step) => step.run?.startsWith("bun test"))!;
   for (const file of ["tests/isolation/pod-userns-real.test.ts", "tests/tasks/script-container-real.test.ts"]) expect(tests.run).toContain(file);
   expect(job!.env?.CONVEYOR_REQUIRE_REAL_ENGINE).toBe("podman");
