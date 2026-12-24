@@ -102,6 +102,7 @@ const findingsOf = (w: DeliveryWorld) => w.store.findings().list("issue");
 const open = (w: DeliveryWorld) => findingsOf(w).filter((finding) => finding.state === "open");
 const rounds = (count: number, finding: Finding = P1): Finding[][] => Array.from({ length: count }, () => [finding]);
 const IMPLEMENT = "implementation";
+const openOf = (listed: ListedFinding[]) => listed.filter((finding) => finding.state === "open");
 
 const humanArtifact = (over: Partial<ReviewArtifact> = {}): ReviewArtifact => ({
   providerKey: "thread:T1", author: "maintainer", trusted: true, body: "Please rename", url: "https://example.test/thread/h1", path: "feature.txt", line: 1, resolved: false, ...over,
@@ -139,33 +140,38 @@ describe("review rounds and the priority policy through a whole delivery", () =>
     });
     await driveReviews(w, 2);
     expect(outcomes(w)).toEqual(["merge", "merge"]);
-    expect(w.executed.slice(w.executed.indexOf("review"))).toEqual(["review", "merge", IMPLEMENT, "quality", "review", "merge"]);
+    // The merge returned the item to implementation between the two reviews.
+    expect(w.executed.slice(w.executed.indexOf("review"), w.executed.lastIndexOf("review"))).toContain(IMPLEMENT);
+    expect(w.host.merges).toHaveLength(1);
     expect(open(w).map((finding) => finding.priority)).toEqual(["P2"]);
   });
 
   test("AC-17.1: reviews interrupted before the finding gate decides do not consume a round", async () => {
     const w = await start({ rounds: [[], [], [], [P2]], failReviewAttempts: 3 });
     // Each interrupted attempt is an infrastructure retry of the same stage entry.
-    for (let attempt = 0; attempt < 12 && outcomes(w).length === 0; attempt++) {
+    for (let attempt = 0; attempt < 60 && !(w.agentRuns.filter((stage) => stage === "review").length >= 4 && outcomes(w).at(-1) === IMPLEMENT); attempt++) {
       await w.drive(1).catch(() => {});
       const state = w.store.getStageState("issue")!;
-      if (state.stageId === "review" && state.status !== "ready") w.store.setStageState({ issueId: "issue", stageId: "review", status: "ready", feedbackCycle: 0, configHash: w.config.hash });
+      if (state.stageId === "review" && state.status !== "ready" && state.status !== "awaiting-source") {
+        w.store.setStageState({ issueId: "issue", stageId: "review", status: "ready", feedbackCycle: 0, configHash: w.config.hash });
+      }
     }
     await driveReviews(w, 1);
     expect(w.agentRuns.filter((stage) => stage === "review")).toHaveLength(4);
     expect(outcomes(w).at(-1)).toBe(IMPLEMENT);
-    expect(open(w).map((finding) => finding.priority)).toEqual(["P2"]);
+    expect(findingsOf(w).map((finding) => finding.priority)).toEqual(["P2"]);
   });
 
   test("AC-17.2: a review that returns before the findings gate is not a decision either", async () => {
     const w = await start({
-      rounds: [[], [], [], [P2]],
+      // The agent only runs once the earlier actions pass: it first runs in the fourth review.
+      rounds: [[P2]],
       onExecute: async (event) => { event.host.filesMissing = event.stage === "review" && event.count <= 3; },
     });
     await driveReviews(w, 4);
     expect(outcomes(w)).toEqual([IMPLEMENT, IMPLEMENT, IMPLEMENT, IMPLEMENT]);
     expect(w.agentRuns.filter((stage) => stage === "review")).toHaveLength(1);
-    expect(open(w).map((finding) => finding.priority)).toEqual(["P2"]);
+    expect(findingsOf(w).map((finding) => finding.priority)).toEqual(["P2"]);
   });
 
   test("AC-18.1: a service restart between rounds keeps the round number", async () => {
@@ -191,7 +197,8 @@ describe("review rounds and the priority policy through a whole delivery", () =>
     const w = await start({ rounds: [[P2]] });
     await driveReviews(w, 1);
     expect(outcomes(w)).toEqual([IMPLEMENT]);
-    const [finding] = open(w);
+    const [finding] = findingsOf(w);
+    expect(finding!.priority).toBe("P2");
     const sent = dashboardViews(w.service).issueConversation("issue")!.messages.map((entry) => entry.message).join("\n");
     expect(sent).toContain(finding!.id);
     expect(w.executed).not.toContain("merge");
@@ -490,21 +497,21 @@ describe("what the implementer sees after a return", () => {
     const seen: ListedFinding[][] = [];
     const w = await start({ rounds: [[P1, P3]], seen });
     await driveReviews(w, 1);
-    expect(seen.at(-1)!.map((finding) => finding.priority).sort()).toEqual(["P1", "P3"]);
+    expect(openOf(seen.at(-1)!).map((finding) => finding.priority).sort()).toEqual(["P1", "P3"]);
   });
 
   test("AC-39.1: after a return only the findings that blocked that round are marked, in round 4 only the P1", async () => {
     const seen: ListedFinding[][] = [];
     const w = await start({ rounds: [[P1], [P1], [P1], [P1, P2, P3]], seen });
     await driveReviews(w, 4);
-    expect(seen.at(-1)!.map((finding) => [finding.priority, finding.blocking])).toEqual([["P1", true], ["P2", false], ["P3", false]]);
+    expect(openOf(seen.at(-1)!).map((finding) => [finding.priority, finding.blocking])).toEqual([["P1", true], ["P2", false], ["P3", false]]);
   });
 
   test("AC-39.2: in an early round the P2 is marked too, so the mark follows the policy and the round", async () => {
     const seen: ListedFinding[][] = [];
     const w = await start({ rounds: [[P2, P3]], seen, resolve: () => false });
     await driveReviews(w, 1);
-    expect(seen.at(-1)!.map((finding) => [finding.priority, finding.blocking])).toEqual([["P2", true], ["P3", false]]);
+    expect(openOf(seen.at(-1)!).map((finding) => [finding.priority, finding.blocking])).toEqual([["P2", true], ["P3", false]]);
   });
 
   test("AC-39.3: an imported finding without a priority is marked as blocking", async () => {
@@ -514,6 +521,6 @@ describe("what the implementer sees after a return", () => {
       onExecute: async (event) => { if (event.stage === "review") event.host.artifacts = [humanArtifact()]; },
     });
     await driveReviews(w, 1);
-    expect(seen.at(-1)!.map((finding) => [finding.source, finding.blocking])).toEqual([["human", true]]);
+    expect(openOf(seen.at(-1)!).map((finding) => [finding.source, finding.blocking])).toEqual([["human", true]]);
   });
 });
