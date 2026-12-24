@@ -109,7 +109,11 @@ describe("services of a script step on a worker", () => {
       if (egress) {
         const holder = (await runsOf(w, "conveyor-net-"))[0]!;
         expect(create!.slice(create!.indexOf("--share"))).toEqual(["--share", "none"]);
-        expect(holder).not.toContain("--pod");
+        // The holder is a member of the pod: Podman 4.9 lets a member only join the network of a container of its own pod.
+        expect(flag(holder, "--pod")).toBe(pod);
+        expect(flag(holder, "--network")).toBe("none");
+        expect(holder.some((argument) => argument.startsWith("--userns"))).toBe(false);
+        expect(calls.findIndex((call) => call[0] === "pod" && call[1] === "create")).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.includes(flag(holder, "--name")!)));
         expect(networks).toEqual([`container:${flag(holder, "--name")}`, `container:${flag(holder, "--name")}`]);
       } else {
         expect(create!.slice(create!.indexOf("--share"))).toEqual(["--share", "net", "--network", "none"]);

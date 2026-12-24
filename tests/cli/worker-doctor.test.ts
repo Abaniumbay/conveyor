@@ -24,6 +24,15 @@ afterEach(async () => {
 const GIB = 1024 ** 3;
 const INFO = { host: { cgroupControllers: ["cpu", "memory", "pids"], memTotal: 4 * GIB, cpus: 4 }, store: { graphRoot: "/images" } };
 
+/** AC-12.1: with Podman missing, too old or broken the pod probe is not tried: no check of it and no pod or container of it. */
+async function expectNoPodProbe(w: Awaited<ReturnType<typeof world>>) {
+  const { checks } = await w.doctor();
+  expect(checks.map(({ name }) => name)).not.toContain("Pod");
+  const calls = await w.podmanControl.calls();
+  expect(calls.filter((call) => call[0] === "pod" && call[1] === "create")).toEqual([]);
+  expect(calls.filter((call) => call[0] === "run" && call.includes("--pod"))).toEqual([]);
+}
+
 /** A machine that has everything, and is joined to a coordinator that runs. */
 async function world() {
   const home = await shortTemporaryDirectory("conveyor-doctor-", { socketPath: "run/control.sock" });
@@ -103,6 +112,7 @@ describe("conveyor worker doctor", () => {
     expect(found.problems).toHaveLength(1);
     expect(found.problems[0]).toMatch(/^fail Podman: 5\.0\.0 does not work .* → run podman info/s);
     expect(found.code).toBe(EXIT.failure);
+    await expectNoPodProbe(w);
   });
   test("without Podman it says so and how to add it", async () => {
     const w = await world();
@@ -111,6 +121,7 @@ describe("conveyor worker doctor", () => {
     expect(found.problems).toHaveLength(1);
     expect(found.problems[0]).toMatch(/^fail Podman: not installed → .*apt install podman uidmap/);
     expect(found.code).toBe(EXIT.failure);
+    await expectNoPodProbe(w);
   });
   test("without an init binary for Podman it says so and how to add it", async () => {
     const w = await world();
@@ -128,6 +139,7 @@ describe("conveyor worker doctor", () => {
     expect(found.problems).toHaveLength(1);
     expect(found.problems[0]).toMatch(/^fail Podman: 3\.4\.4 is too old → install Podman 4 or later$/);
     expect(found.code).toBe(EXIT.failure);
+    await expectNoPodProbe(w);
   });
   test("an unavailable temporary folder fails only the init check and the report is finished", async () => {
     const w = await world();
@@ -308,7 +320,9 @@ describe("the pod check of conveyor worker doctor", () => {
     const failed = checks.filter(({ status }) => status !== "ok");
     expect(failed).toHaveLength(1);
     expect(failed[0]).toMatchObject({ name: "Pod", status: "fail", detail: expect.stringContaining("a container could not be run in a pod: Error: --userns and --pod cannot be set together") });
-    expect(failed[0]!.fix).toMatch(/\S/);
+    expect(failed[0]!.fix).toMatch(/pod that keeps the service user's ids/);
+    expect(failed[0]!.fix).toMatch(/podman pod rm --force --time 0 conveyor-pod-/);
+    expect(failed[0]!.fix).not.toMatch(/--rootfs/);
     expect((await podCalls(w)).at(-1)!.slice(0, 5)).toEqual(REMOVAL);
     await nothingLeft(w);
   });
@@ -321,7 +335,8 @@ describe("the pod check of conveyor worker doctor", () => {
     const failed = checks.filter(({ status }) => status !== "ok");
     expect(failed).toHaveLength(1);
     expect(failed[0]).toMatchObject({ name: "Pod", status: "fail", detail: expect.stringContaining("some engine message") });
-    expect(failed[0]!.fix).toMatch(/pod create/);
+    expect(failed[0]!.fix).toMatch(/user namespace mapping/);
+    expect(failed[0]!.fix).not.toMatch(/--rootfs/);
     expect((await podCalls(w)).at(-1)!.slice(0, 5)).toEqual(REMOVAL);
     await nothingLeft(w);
   });

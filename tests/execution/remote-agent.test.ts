@@ -324,7 +324,9 @@ describe("the pod of an agent run on a worker", () => {
     expect(created).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.includes(flag(run, "--name")!)));
     expect(created).toBeLessThan(calls.findIndex((call) => call[0] === "run" || call[0] === "create"));
     expect(flag(run, "--pod")).toBe(pod!);
-    expect(await w.podman.members(pod!)).toEqual([flag(run, "--name")!]);
+    const holderName = flag(run, "--network")!.slice("container:".length);
+    expect((await w.podman.members(pod!)).sort()).toEqual([flag(run, "--name")!, holderName].sort());
+    expect(calls.find((call) => call[0] === "run" && call.includes(holderName))).toContain(pod!);
     await w.tell("go");
     expect((await running).status).toBe("pass");
     expect(await podCalls(w, "rm")).toEqual([["pod", "rm", "--force", "--time", "0", pod!]]);
@@ -344,11 +346,13 @@ describe("the pod of an agent run on a worker", () => {
       expect(run.indexOf("--init")).toBeLessThan(run.indexOf("--env-file"));
     }
     expect(flag(runs[0]!, "--network")).toStartWith("container:conveyor-net-");
-    // AC-1.2: the run's holder sits outside the pod and keeps the user namespace itself.
+    // AC-1.2 AC-2.2: the run's holder is a member of the pod too (Podman 4.9 lets a member only join the network of one of its own pod): no user namespace of its own, the service account's user.
     const [holder] = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-")));
-    expect(holder).toContain("--userns=keep-id");
-    expect(holder).not.toContain("--pod");
-    expect(holder).not.toContain("--pod");
+    expect(holder!.some((argument) => argument.startsWith("--userns"))).toBe(false);
+    expect(flag(holder!, "--pod")).toStartWith("conveyor-pod-");
+    expect(flag(holder!, "--network")).toBe("none");
+    expect(flag(holder!, "--user")).toBe(`${process.getuid!()}:${process.getgid!()}`);
+    expect(holder).toContain("--http-proxy=false");
     expect(JSON.stringify(await w.podman.calls())).not.toContain(SECRET);
     // AC-1.3: the environment file is the only way variables reach the container.
     for (const run of runs) expect(variableArguments(run)).toEqual([]);
@@ -1034,7 +1038,8 @@ describe("services of an agent run on a worker", () => {
     const running = w.run(`cat > /dev/null\n${command(ask(5432))} > ${w.seen}/reach\n${w.wait("go")}\n${claudeResult()}`);
     await w.noted("reach");
     const [pod] = await w.podman.pods();
-    expect(await w.podman.members(pod!)).toHaveLength(2);
+    // The harness, its service and the run network's holder, which is a member of the pod.
+    expect(await w.podman.members(pod!)).toHaveLength(3);
     expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
     await w.tell("go");
     expect((await running).status).toBe("pass");
@@ -1048,7 +1053,7 @@ describe("services of an agent run on a worker", () => {
     const running = w.run(`cat > /dev/null\n${command(ask(5432))} > ${w.seen}/reach 2>/dev/null || true\n${w.wait("go")}\n${claudeResult()}`);
     await w.noted("reach");
     const [pod] = await w.podman.pods();
-    expect(await w.podman.members(pod!)).toHaveLength(1);
+    expect(await w.podman.members(pod!)).toHaveLength(2);
     await w.tell("go");
     expect((await running).status).toBe("pass");
     expect(await w.note("reach")).toBe("");

@@ -121,6 +121,15 @@ describe("a step on a worker", () => {
       const [argv] = await w.runs();
       const holders = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-")));
       for (const call of [argv!, ...holders]) expect(call).toContain(`conveyor.owner=${w.identity.workerId}`);
+      // AC-6.2: the pod keeps the user namespace; the script and, with a policy, the holder are its members and name none themselves.
+      const [create] = (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "create");
+      expect(create).toContain("--userns=keep-id");
+      const pod = create![create!.indexOf("--name") + 1]!;
+      for (const call of [argv!, ...holders]) {
+        expect(call[call.indexOf("--pod") + 1]).toBe(pod);
+        expect(call.some((argument) => argument.startsWith("--userns"))).toBe(false);
+      }
+      for (const holder of holders) expect(holder[holder.indexOf("--network") + 1]).toBe("none");
       expect(await w.leftovers()).toEqual(NOTHING);
       return { network: argv![argv!.indexOf("--network") + 1], holders: holders.length, proxy: (await readFile(path.join(w.workspace, "proxy.txt"), "utf8")).trim() };
     };

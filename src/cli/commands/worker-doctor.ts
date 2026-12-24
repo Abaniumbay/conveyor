@@ -127,14 +127,15 @@ export async function podCheck(user: ReturnType<typeof machine.user>): Promise<D
   try {
     folder = await mkdtemp(path.join(tmpdir(), "conveyor-pod-"));
     const root = path.join(folder, "root");
-    await mkdir(root);
+    // The root folder holds the working directory the run's options declare, and the program.
+    await mkdir(path.join(root, CONTAINER_WORKSPACE.slice(1)), { recursive: true });
     await writeFile(path.join(root, "conveyor-probe"), probeProgram(), { mode: 0o755 });
     await writeFile(path.join(folder, "environment"), "");
     try {
       await createPod("podman", pod, undefined, environment, limit);
     } catch (error) {
       problem = `a pod could not be created: ${reason(error).slice(0, 300)}`;
-      fix = "run podman info and podman pod create --name <a new name>, solve what they report, and remove that pod with podman pod rm --force --time 0 <its name>; Podman 4.0 or later is needed";
+      fix = `Podman refused to create a pod that keeps the service user's ids (the user namespace mapping a run gives its pod): solve what the message says (run podman info; Podman 4.0 or later is needed; a rootless Podman needs uidmap and subuid and subgid ranges), then run conveyor worker doctor again; if a pod named ${pod} is left, remove it with podman pod rm --force --time 0 ${pod}`;
     }
     if (problem === null) {
       const argv = renderContainerArgv({
@@ -146,10 +147,10 @@ export async function podCheck(user: ReturnType<typeof machine.user>): Promise<D
       const attempt = await runEngine("podman", argv, environment, limit);
       if (attempt.timedOut) {
         problem = `running a container in a pod timed out after ${limit}ms`;
-        fix = "run podman info, end any podman process that hangs, and solve what it reports";
+        fix = `a container that joins a pod made with the user namespace mapping did not start in time: run podman info, end any podman process that hangs, and solve what it reports, then run conveyor worker doctor again; if a pod named ${pod} is left, remove it with podman pod rm --force --time 0 ${pod}`;
       } else if (attempt.code !== 0) {
         problem = `a container could not be run in a pod: ${attempt.stderr.trim().slice(0, 300) || `exit ${attempt.code}`}`;
-        fix = "upgrade Podman or its configuration as the message says (a rootless Podman needs uidmap, subuid and subgid ranges, and an init binary such as catatonit)";
+        fix = `a container could not join the pod that keeps the service user's ids: upgrade Podman or its configuration as the message says (a rootless Podman needs uidmap, subuid and subgid ranges, and an init binary such as catatonit), then run conveyor worker doctor again; if a pod named ${pod} is left, remove it with podman pod rm --force --time 0 ${pod}`;
       }
     }
   } catch (error) {

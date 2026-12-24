@@ -194,6 +194,8 @@ if (command === "run" && rest.includes("--rootfs")) {
   if (pod && rest.slice(0, rest.indexOf("--rootfs")).some((word) => word.startsWith("--userns"))) { console.error("Error: --userns and --pod cannot be set together"); process.exit(125); }
   if (pod && !existsSync(pods + pod)) { console.error("Error: no such pod " + pod); process.exit(125); }
   const root = rest[rest.indexOf("--rootfs") + 1];
+  const workdir = rest[rest.indexOf("--workdir") + 1];
+  if (workdir && !existsSync(root + workdir)) { console.error('Error: workdir "' + workdir + '" does not exist'); process.exit(126); }
   if (!existsSync(root + rest.at(-1))) { console.error("Error: no such program " + rest.at(-1)); process.exit(127); }
   process.exit(0);
 }
@@ -216,6 +218,12 @@ const owner = flags["--label"]?.[0].split("=")[1] ?? null;
 const network = flags["--network"]?.[0] ?? null;
 const pod = flags["--pod"]?.[0] ?? null;
 if (pod && !existsSync(pods + pod)) { console.error("Error: no such pod " + pod); process.exit(125); }
+// As Podman 4.9: a member of a pod may only take the network of a container of the same pod.
+if (pod && network?.startsWith("container:")) {
+  const other = network.slice("container:".length);
+  const record = existsSync(containers + other) ? read(containers + other) : null;
+  if (record && record.pod !== pod) { console.error("Error: dependency container " + other + " is not a member of the pod " + pod); process.exit(125); }
+}
 const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, network, pod, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
 if (name.startsWith("conveyor-net-")) {
   register(null);

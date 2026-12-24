@@ -144,36 +144,17 @@ export function containerEnvironment({ folder, environment }: Pick<ContainerScri
   return Object.fromEntries(Object.entries(environment).map(([name, value]) => [name, inContainer(value)]));
 }
 
-interface PodOpening {
-  job: ContainerScriptJob;
-  runtime: { engine: ContainerEngine; owner?: string | undefined };
-  executable: string;
-  env: Record<string, string>;
-  graceMs: number;
-  signal: AbortSignal | undefined;
-  suffix: string;
-  services: readonly PodService[];
-  sharedNetwork: boolean;
-  network: ContainerNetwork;
-  /** Called with the pod's name before it is created: a pod that fails half-way is still removed. */
-  named: (pod: string) => void;
-}
-
-/** Creates the run's pod, when the job has one, and starts its services; returns once every one is ready. */
-async function openPod(opening: PodOpening): Promise<void> {
-  const { job, runtime, executable, env, graceMs, signal, suffix, services } = opening;
+/** Creates the run's pod, when the job has one. It exists before the run network's holder, which is a member of it: Podman 4 lets a member of a pod only join the network of a container of the same pod. */
+async function createJobPod(job: ContainerScriptJob, runtime: { engine: ContainerEngine; owner?: string | undefined }, executable: string, env: Record<string, string>, graceMs: number, suffix: string, services: readonly PodService[], named: (pod: string) => void): Promise<string | undefined> {
   if (services.length > 0 && !job.pod) throw new Error("services need a pod");
-  if (!job.pod) return;
+  if (!job.pod) return undefined;
   if (runtime.engine !== "podman") throw new Error("a pod needs podman");
   const pod = typeof job.pod === "string" ? job.pod : podName(job.key, suffix);
-  opening.named(pod);
-  await createPod(executable, pod, runtime.owner, env, graceMs, opening.sharedNetwork);
-  if (services.length === 0) return;
-  await startPodServices({ services, engine: runtime.engine, executable, env, pod, owner: runtime.owner, network: opening.network, directory: job.directories.directory, suffix, graceMs, signal });
-  // Nothing that is configured for the run may start before every check has passed; the run's container is only built from here.
-  if (signal?.aborted) throw new Error("the run was interrupted before the container started");
+  named(pod);
+  // Without a run network the pod itself is the one network of the container and its services: loopback and nothing else.
+  await createPod(executable, pod, runtime.owner, env, graceMs, services.length > 0 && !job.egress);
+  return pod;
 }
-
 
 /**
  * The container launch: the image is prepared first, then the engine starts it with the working folder at
@@ -206,22 +187,27 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     ...(cache ? [cache] : []),
     ...job.hidden.map((location) => ({ source: "/dev/null", target: path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, location)), readOnly: true })),
   ];
-  // Without a policy the container has no network; with one it joins the run network that routes to the proxy and the declared services.
-  const runNetwork = await startContainerNetwork({
-    directory: job.directories.network,
-    egress: job.egress,
-    signal,
-    engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, owner: runtime.owner, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs, readyTimeoutMs: NETWORK_READY_MS },
-  });
+  const suffix = randomBytes(4).toString("hex");
+  const services = job.services ?? [];
   let pod: string | undefined;
+  let runNetwork: Awaited<ReturnType<typeof startContainerNetwork>> | undefined;
   try {
+    pod = await createJobPod(job, runtime, executable, env, graceMs, suffix, services, (name) => { pod = name; });
+    // Without a policy the container has no network; with one it joins the run network that routes to the proxy and the declared services.
+    runNetwork = await startContainerNetwork({
+      directory: job.directories.network,
+      egress: job.egress,
+      signal,
+      pod,
+      engine: { engine: runtime.engine, ociRuntime: runtime.ociRuntime, owner: runtime.owner, executable, env, image: image.reference, platform: hostPlatform(), user, timeoutMs: graceMs, readyTimeoutMs: NETWORK_READY_MS },
+    });
     if (signal?.aborted) throw new Error("the run was interrupted before the container started");
-    const suffix = randomBytes(4).toString("hex");
-    const services = job.services ?? [];
-    // Without a run network the pod itself is the one network of the container and its services: loopback and nothing else.
-    const sharedNetwork = services.length > 0 && runNetwork.network.mode === "none";
-    const network: ContainerNetwork = sharedNetwork ? { mode: "pod" } : runNetwork.network;
-    await openPod({ job, runtime, executable, env, graceMs, signal, suffix, services, sharedNetwork, network, named: (name) => { pod = name; } });
+    const network: ContainerNetwork = services.length > 0 && runNetwork.network.mode === "none" ? { mode: "pod" } : runNetwork.network;
+    if (pod && services.length > 0) {
+      await startPodServices({ services, engine: runtime.engine, executable, env, pod, owner: runtime.owner, network, directory: job.directories.directory, suffix, graceMs, signal });
+      // Nothing that is configured for the run may start before every check has passed; the run's container is only built from here.
+      if (signal?.aborted) throw new Error("the run was interrupted before the container started");
+    }
     const environment = withoutInheritedProxies(runtime.engine, {
       ...containerEnvironment(job),
       ...serviceValues(services),
@@ -260,7 +246,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
           await removeContainer(runtime.engine, executable, name, env, graceMs);
         } finally {
           try {
-            await runNetwork.close();
+            await runNetwork?.close();
           } finally {
             await release();
           }
@@ -269,7 +255,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     };
   } catch (error) {
     if (pod) await removePod(executable, pod, env, graceMs).catch(() => undefined);
-    await runNetwork.close().catch(() => undefined);
+    await runNetwork?.close().catch(() => undefined);
     throw error;
   }
 }
