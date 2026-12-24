@@ -1392,6 +1392,13 @@ describe("criteria checks", () => {
     expect((await run("change.criteriaChecked", { context: ctx({ item: item as never, change: stale }) })).status).toBe("fail");
   });
 
+  test("AC-47.3: an unapproved manual criterion does not block when the only open finding is advisory", async () => {
+    const advisory = { id: "f1", providerKey: null, author: "reviewer", source: "agent" as const, headSha: "head1", state: "open" as const, path: null, line: null, url: "", type: "style" as const, priority: "P3" as const, criterionIds: [] };
+    const context = ctx({ item: item as never, change: change({ criteria: [crit("a", true), crit("b", true), crit("m", false)], findings: [advisory] }) });
+    expect((await run("change.criteriaChecked", { context })).status).toBe("pass");
+    expect((await run("change.findingsResolved", { context })).status).toBe("pass");
+  });
+
   test("both are pure checks reading item and change", () => {
     for (const name of ["change.criteriaInSync", "change.criteriaChecked"]) {
       const def = registry.require(name);

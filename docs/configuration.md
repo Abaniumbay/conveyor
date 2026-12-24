@@ -873,6 +873,10 @@ settings:
   artifacts: /srv/conveyor/state/artifacts
   reconcileInterval: 5m
   maxReturns: 5
+  reviewPriorities:               # which review finding priorities send an item back to implementation (P1 always does)
+    earlyRounds: 3                # reviews 1..N use blockEarly; later reviews use blockLater (a whole number, 0 or more)
+    blockEarly: [P1, P2]          # priorities that block in the early rounds
+    blockLater: [P1]              # priorities that block after them
   agentRunTokenWarning: 15000000   # warn (never stop) when one agent run uses more input tokens
   dependencyChainWarning: 3        # a chain of children longer than this posts a conversation warning (never blocks)
   history:
@@ -1257,6 +1261,14 @@ new head before a fresh review can pass. A stale checkpoint or approval therefor
 authorize a merge. A pull request merged elsewhere still passes idempotently; a closed pull
 request, permission or branch-protection refusal stops with its distinct reason, while a
 transient code-host error uses infrastructure retry handling.
+
+### Review finding priorities
+
+Every review finding has a priority next to its type: `P1` (security, data loss, a real bug people will hit, or an unmet criterion), `P2` (a real problem with limited impact, or a test that misses a likely mistake) or `P3` (an unlikely edge case, performance, style, a small test or docs improvement). `change.comment` refuses a finding from a review run without one; outside review it is optional. A `security` finding is always `P1`, and a `performance` finding is `P3` unless the reviewer gives an `escalation` explaining why it matters more. Reclassifying a finding as `security` makes it `P1`.
+
+`settings.reviewPriorities` says which priorities send the item back to implementation. A review counts as a round once it reaches the finding gate's decision (a pass or a fail); an interrupted or retried review, or one that returns before the gate, does not. Rounds `1` to `earlyRounds` use `blockEarly`, later rounds use `blockLater`. The defaults are the table of the issue: `P1` always blocks, `P2` blocks in the first three rounds, `P3` never blocks. `earlyRounds` must be a whole number of 0 or more and the sets may only list `P1`, `P2` and `P3`; `conveyor config check` rejects anything else. `P1` blocks whatever the sets say. A finding without a priority (stored before priorities existed, imported from a person or a review bot, or recorded outside review) always blocks.
+
+A finding that does not block stays open and is shown as **Not fixed** on the item's Journey tab and on the pull request: when the review advances, the packaged merge stage's `change.projectAdvisoryFindings` action marks its comment (or replies on its thread) and resolves the thread on the code host, once per finding. A person's new comment on such a thread blocks as before. Implementers may close these findings with `change.resolveFinding`; `change.listFindings` gives each open finding's `priority` and whether it `blocking` in the last round.
 
 ### Legacy configuration (deprecated, still supported)
 

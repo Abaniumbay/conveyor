@@ -395,6 +395,10 @@ config settings.retries.infrastructureAttempts
 config settings.retries.maxBackoff
 config settings.retries.minBackoff
 config settings.retries.usageLimitAttempts
+config settings.reviewPriorities
+config settings.reviewPriorities.blockEarly
+config settings.reviewPriorities.blockLater
+config settings.reviewPriorities.earlyRounds
 config settings.runners
 config settings.taskDefaults
 config settings.taskDefaults.wait
@@ -820,6 +824,7 @@ task change.load
 task change.merge
 task change.mergeable
 task change.merged
+task change.projectAdvisoryFindings
 task change.protectedPathsApproved
 task change.qualityPassed
 task change.recordCriterionTests
@@ -947,9 +952,11 @@ task-input change.checkCriterion criterionId
 task-input change.checkCriterion headSha
 task-input change.comment body
 task-input change.comment criteria
+task-input change.comment escalation
 task-input change.comment headSha
 task-input change.comment line
 task-input change.comment path
+task-input change.comment priority
 task-input change.comment type
 task-input change.dismissFinding findingId
 task-input change.dismissFinding reason
