@@ -1449,4 +1449,25 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 69,
+    sql: `
+      -- A review finding's priority (P1-P3) and, for a performance finding above P3, why it matters more. Rows stored before this
+      -- have neither: such a finding always blocks the review.
+      ALTER TABLE findings ADD COLUMN priority TEXT;
+      ALTER TABLE findings ADD COLUMN escalation TEXT;
+      -- Which finding a review thread belongs to when Conveyor started it, and whether a counted comment by someone else came after
+      -- Conveyor's last one.
+      ALTER TABLE review_thread_evidence ADD COLUMN finding_id TEXT;
+      ALTER TABLE review_thread_evidence ADD COLUMN unanswered INTEGER NOT NULL DEFAULT 0;
+      -- One row per review that reached its finding gate's decision, keyed by the review's stage epoch: the review round is the count.
+      CREATE TABLE IF NOT EXISTS review_gate_decisions (
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        stage_epoch INTEGER NOT NULL,
+        round INTEGER NOT NULL,
+        decided_at TEXT NOT NULL,
+        PRIMARY KEY (issue_id, stage_epoch)
+      );
+    `,
+  },
 ];

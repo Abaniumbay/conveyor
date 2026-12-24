@@ -1,4 +1,4 @@
-import type { FindingType } from "../engine/finding-types";
+import type { FindingPriority, FindingType } from "../engine/finding-types";
 
 export interface ChangeRequest {
   id: string;
@@ -86,6 +86,8 @@ export interface ReviewThreadState {
   /** Whether the thread blocks a merge while open: started by the owner or a contributor, a bot, or Conveyor. */
   counted: boolean;
   resolved: boolean;
+  /** The finding Conveyor started the thread for; absent for any other thread. */
+  findingId?: string;
   /** Every comment in order; `own` ones are Conveyor's answers, `counted` ones are by a counted account. */
   comments: Array<{ counted: boolean; own: boolean }>;
 }
@@ -165,6 +167,7 @@ export interface CodeHost {
     headSha: string;
     /** Shown in the projected comment. */
     type?: FindingType;
+    priority?: FindingPriority;
     path?: string;
     line?: number;
   }): Promise<{ url: string; projection: string }>;
@@ -180,8 +183,24 @@ export interface CodeHost {
     projection: string;
     body: string;
     type?: FindingType;
+    priority?: FindingPriority;
     actor: string;
     verdict: FindingVerdict;
+    message: string;
+  }): Promise<void>;
+  /**
+   * Shows a finding that did not block the review as not fixed, and settles its thread: `message` as a reply on an inline
+   * comment (whose thread is then resolved) or as the heading of a managed comment. The finding itself stays open in Conveyor.
+   * Safe to repeat: a reply already there is not posted again, a resolved thread is not resolved again.
+   */
+  projectAdvisoryFinding(input: {
+    address: string;
+    id: string;
+    findingId: string;
+    projection: string;
+    body: string;
+    type?: FindingType;
+    priority?: FindingPriority;
     message: string;
   }): Promise<void>;
   /**

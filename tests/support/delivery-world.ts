@@ -156,6 +156,7 @@ function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: s
     async createFinding() { return { url: "https://example.test/finding", projection: "comment:1" }; },
     async resolveFindingProjection() {},
     async resolveNativeFinding() {},
+    async projectAdvisoryFinding() {},
     async deleteBranch() { return "deleted" as const; },
     async listReviewArtifacts() { return []; },
     async listReviewThreadStates() { return []; },

@@ -116,6 +116,8 @@
   icon: "🔀"
   concurrency: 1
   actions:
+    # Shows the findings that did not block the review as not fixed and settles their threads, so they do not hold the merge.
+    - { id: advisoryFindings, task: change.projectAdvisoryFindings }
     # Re-checked after manual approval: a thread reopened or answered since the review gate fails here.
     - { id: reviewThreads, task: change.reviewThreadsResolved, onFail: { return: implementation } }
     - { id: mergeReviewedHead, task: change.merge, with: { method: squash }, onFail: { return: implementation } }

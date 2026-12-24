@@ -129,6 +129,7 @@ async function service(options: { second?: boolean; pipeline?: "merge-action" | 
     async createFinding() { throw new Error("not expected"); },
     async resolveFindingProjection() { throw new Error("not expected"); },
     async resolveNativeFinding() { throw new Error("not expected"); },
+    async projectAdvisoryFinding() { throw new Error("not expected"); },
     async deleteBranch() { throw new Error("not expected"); },
     async listReviewArtifacts() { throw new Error("not expected"); },
     async listReviewThreadStates() { throw new Error("not expected"); },

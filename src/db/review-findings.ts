@@ -8,9 +8,9 @@ import { randomUUID } from "node:crypto";
 
 import type { FINDING_CHANGES } from "../events/catalogue";
 import { eventLog } from "./event-log";
-import { DEFAULT_FINDING_TYPE, isFindingType, type FindingType } from "../engine/finding-types";
+import { DEFAULT_FINDING_TYPE, isFindingPriority, isFindingType, type FindingPriority, type FindingType } from "../engine/finding-types";
 
-export { DEFAULT_FINDING_TYPE, FINDING_TYPES, type FindingType } from "../engine/finding-types";
+export { DEFAULT_FINDING_TYPE, FINDING_PRIORITIES, FINDING_TYPES, type FindingPriority, type FindingType } from "../engine/finding-types";
 
 type FindingChange = (typeof FINDING_CHANGES)[number];
 
@@ -30,6 +30,10 @@ export interface Finding {
   url: string;
   body: string;
   type: FindingType;
+  /** P1-P3; null for a finding recorded outside review, imported from the code host or stored before priorities existed. Such a finding always blocks. */
+  priority: FindingPriority | null;
+  /** Why a performance finding above P3 matters more; null otherwise. */
+  escalation: string | null;
   criterionIds: string[];
   /** How the finding is projected on the code host (opaque to this module). */
   projection: unknown;
@@ -55,7 +59,7 @@ export interface NativeArtifact {
 interface Row {
   id: string; issue_id: string; run_id: string | null; provider_key: string | null; author: string; source: string;
   head_sha: string; state: string; path: string | null; line: number | null; url: string; body: string;
-  type: string; criterion_ids_json: string;
+  type: string; criterion_ids_json: string; priority: string | null; escalation: string | null;
   projection_json: string | null; dismissal_json: string | null; withdrawal_json: string | null;
 }
 
@@ -80,6 +84,18 @@ function inputFindingType(value: string | undefined): FindingType {
   return value;
 }
 
+function findingPriority(value: string | null): FindingPriority | null {
+  if (value === null) return null;
+  if (!isFindingPriority(value)) throw new Error(`Unknown stored review finding priority: ${value}`);
+  return value;
+}
+
+function inputPriority(value: string | null | undefined): FindingPriority | null {
+  if (value === undefined || value === null) return null;
+  if (!isFindingPriority(value)) throw new TypeError(`Unknown review finding priority: ${value}`);
+  return value;
+}
+
 function inputCriterionIds(value: readonly string[] | undefined): string[] {
   if (value === undefined) return [];
   if (value.some((id) => typeof id !== "string")) throw new TypeError("Review finding criterion IDs must be strings.");
@@ -99,7 +115,8 @@ function toFinding(row: Row): Finding {
     id: row.id, issueId: row.issue_id, runId: row.run_id, providerKey: row.provider_key, author: row.author,
     source: row.source === "human" ? "human" : "agent", headSha: row.head_sha, state: row.state as FindingState,
     path: row.path, line: row.line, url: row.url, body: row.body, projection: parse(row.projection_json) ?? null,
-    type: findingType(row.type), criterionIds: parseCriterionIds(row.criterion_ids_json),
+    type: findingType(row.type), priority: findingPriority(row.priority), escalation: row.escalation,
+    criterionIds: parseCriterionIds(row.criterion_ids_json),
   };
   const dismissal = parse(row.dismissal_json) as Finding["dismissal"];
   const withdrawal = parse(row.withdrawal_json) as Finding["withdrawal"];
@@ -127,22 +144,24 @@ export class ReviewFindings {
   #insert(input: {
     issueId: string; runId: string | null; providerKey: string | null; author: string; source: "agent" | "human";
     headSha: string; path: string | null; line: number | null; url: string; body: string; type: FindingType; criterionIds: string[]; at: string;
+    priority?: FindingPriority | null; escalation?: string | null;
   }): Finding {
     const id = randomUUID();
     this.#db
-      .query(`INSERT INTO findings(id, issue_id, run_id, provider_key, author, source, head_sha, state, path, line, url, body, type, criterion_ids_json, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, input.issueId, input.runId, input.providerKey, input.author, input.source, input.headSha, input.path, input.line, input.url, input.body, input.type, JSON.stringify(input.criterionIds), input.at);
+      .query(`INSERT INTO findings(id, issue_id, run_id, provider_key, author, source, head_sha, state, path, line, url, body, type, criterion_ids_json, created_at, priority, escalation)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.issueId, input.runId, input.providerKey, input.author, input.source, input.headSha, input.path, input.line, input.url, input.body, input.type, JSON.stringify(input.criterionIds), input.at, input.priority ?? null, input.escalation ?? null);
     this.#event(id, "created", input.author, input.at);
     return this.get(input.issueId, id)!;
   }
 
   /** An agent's finding: open, before any projection to the code host. */
-  create(input: { issueId: string; runId: string | null; author: string; headSha: string; path?: string | null; line?: number | null; body: string; type?: FindingType; criterionIds?: readonly string[]; at?: string }): Finding {
+  create(input: { issueId: string; runId: string | null; author: string; headSha: string; path?: string | null; line?: number | null; body: string; type?: FindingType; criterionIds?: readonly string[]; at?: string; priority?: FindingPriority | null; escalation?: string | null }): Finding {
     return this.#db.transaction(() => this.#insert({
       issueId: input.issueId, runId: input.runId, providerKey: null, author: input.author, source: "agent", headSha: input.headSha,
       path: input.path ?? null, line: input.line ?? null, url: "", body: input.body,
       type: inputFindingType(input.type), criterionIds: inputCriterionIds(input.criterionIds), at: input.at ?? new Date().toISOString(),
+      priority: inputPriority(input.priority), escalation: input.escalation ?? null,
     }))();
   }
 
@@ -220,7 +239,8 @@ export class ReviewFindings {
       if (row === null) throw new Error(`Finding ${id} was not found on this issue.`);
       const from = findingType(row.type);
       if (from === next) return false;
-      this.#db.query("UPDATE findings SET type = ? WHERE issue_id = ? AND id = ?").run(next, issueId, id);
+      // A security finding is always P1, whatever it was before; a finding without a priority stays without one.
+      this.#db.query("UPDATE findings SET type = ?, priority = CASE WHEN ? = 'security' AND priority IS NOT NULL THEN 'P1' ELSE priority END WHERE issue_id = ? AND id = ?").run(next, next, issueId, id);
       this.#event(id, "reclassified", actor, at, null, { from, to: next });
       return true;
     })();

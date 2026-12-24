@@ -214,6 +214,7 @@ repositories:
     async createFinding() { throw new Error("not expected"); },
     async resolveFindingProjection() { throw new Error("not expected"); },
     async resolveNativeFinding() { throw new Error("not expected"); },
+    async projectAdvisoryFinding() { throw new Error("not expected"); },
     async deleteBranch() { throw new Error("not expected"); },
     async listReviewArtifacts() { return []; },
     async listReviewThreadStates() { return []; },

@@ -18,6 +18,10 @@ export interface ReviewThreadEvidence {
   resolved: boolean;
   /** A counted comment arrived on the resolved thread and was not answered. */
   newComment: boolean;
+  /** The Conveyor finding this thread was started for; absent for other threads. */
+  findingId?: string;
+  /** A counted comment by someone else came after Conveyor's last comment on the thread. */
+  unanswered?: boolean;
 }
 
 export interface ReviewThreadRecord {
@@ -28,7 +32,7 @@ export interface ReviewThreadRecord {
 
 interface Row {
   provider_key: string; author: string | null; url: string; counted: number; resolved: number;
-  comment_count: number; acknowledged_count: number; new_comment: number;
+  comment_count: number; acknowledged_count: number; new_comment: number; finding_id: string | null; unanswered: number;
 }
 
 /** Whether a thread is open for the merge: counted and unresolved, or resolved with an unanswered counted comment. */
@@ -74,14 +78,26 @@ export class ReviewThreads {
           : before === undefined || before.resolved === 0 || answered ? count
             : before.acknowledged_count;
         const newComment = state.resolved && state.comments.slice(acknowledged).some((comment) => comment.counted && !comment.own);
-        this.#db.query(`INSERT INTO review_thread_evidence(issue_id, provider_key, author, url, counted, resolved, comment_count, acknowledged_count, new_comment)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(issueId, state.providerKey, state.author, state.url, state.counted ? 1 : 0, state.resolved ? 1 : 0, count, acknowledged, newComment ? 1 : 0);
+        // Whoever else wrote last after Conveyor's own words (its finding is the first comment, so a lone one is never unanswered).
+        const lastOwn = state.comments.reduce((index, comment, at) => comment.own ? at : index, -1);
+        const unanswered = state.comments.slice(lastOwn + 1).some((comment) => comment.counted && !comment.own);
+        this.#db.query(`INSERT INTO review_thread_evidence(issue_id, provider_key, author, url, counted, resolved, comment_count, acknowledged_count, new_comment, finding_id, unanswered)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(issueId, state.providerKey, state.author, state.url, state.counted ? 1 : 0, state.resolved ? 1 : 0, count, acknowledged, newComment ? 1 : 0, state.findingId ?? null, unanswered ? 1 : 0);
       }
       this.#db.query(`INSERT INTO review_thread_imports(issue_id, head_sha, imported_at) VALUES (?, ?, ?)
         ON CONFLICT(issue_id) DO UPDATE SET head_sha = excluded.head_sha, imported_at = excluded.imported_at`).run(issueId, headSha, at);
       return this.get(issueId);
     })();
+  }
+
+  /**
+   * Records that Conveyor resolved the thread of a finding itself: every comment on it so far is settled, so a counted
+   * comment that arrives afterwards opens it again.
+   */
+  settleFindingThread(issueId: string, findingId: string): void {
+    this.#db.query("UPDATE review_thread_evidence SET resolved = 1, acknowledged_count = comment_count, new_comment = 0, unanswered = 0 WHERE issue_id = ? AND finding_id = ?")
+      .run(issueId, findingId);
   }
 
   get(issueId: string): ReviewThreadRecord {
@@ -92,6 +108,7 @@ export class ReviewThreads {
       threads: rows.map((row) => ({
         providerKey: row.provider_key, author: row.author, url: row.url, counted: row.counted === 1,
         resolved: row.resolved === 1, newComment: row.new_comment === 1,
+        ...(row.finding_id ? { findingId: row.finding_id } : {}), ...(row.unanswered === 1 ? { unanswered: true } : {}),
       })),
     };
   }

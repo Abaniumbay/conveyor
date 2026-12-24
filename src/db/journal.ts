@@ -5,6 +5,7 @@ import type { Database } from "bun:sqlite";
 
 import { boundSnapshotLogs } from "../app/ci-gate";
 import { boundReviewHistory } from "./review-threads";
+import { ReviewRounds } from "./review-rounds";
 import { eventLog, type EventLog } from "./event-log";
 import type { WaitFor, WaitKind } from "../events/topics";
 import type { Feedback, TaskContext, TaskExecutionRecord } from "../tasks/context";
@@ -182,6 +183,11 @@ export class ExecutionStore {
   #fence(issueId: string, expectedEpoch: number): void {
     const actual = this.stageEpoch(issueId);
     if (actual !== expectedEpoch) throw new StaleEpochError(issueId, expectedEpoch, actual);
+  }
+
+  /** Records that the review of this stage epoch reached its finding gate's decision; returns its round. */
+  recordGateDecision(issueId: string, epoch: number): number {
+    return this.#fenced(issueId, epoch, () => new ReviewRounds(this.#db).record(issueId, epoch, this.#timestamp()));
   }
 
   #fenced<T>(issueId: string, expectedEpoch: number, work: () => T): T {

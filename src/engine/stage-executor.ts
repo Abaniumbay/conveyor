@@ -316,6 +316,9 @@ export class StageExecutor {
       }
       if (result.status === "pass") journal.completeExecution(record.id, result, run.epoch);
       else if (result.status === "fail") journal.failExecution(record.id, result, run.epoch);
+      if (list === "exit-gate" && definition.reviewDecision && (result.status === "pass" || result.status === "fail")) {
+        journal.recordGateDecision(issueId, run.epoch);
+      }
     }
 
     if (result.status === "pass") {

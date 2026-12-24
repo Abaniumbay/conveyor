@@ -12,7 +12,7 @@ import { parseManagedSections } from "../source/managed-sections";
 import type { ChangeContext } from "./context";
 import { defineGroup, fail, pass, pending, type TaskArgs, type TaskDefinition } from "./contract";
 import { checkCriterion, criterionTestsPassed, criterionTestsVerified, criteriaChecked, criteriaInSync, criteriaView, projectedChecklist, recordCriterionTests, syncChecklist, uncheckCriterion, type ChangeCriteriaDeps } from "./change-criteria";
-import { findingsResolved, findingsView, reviewThreadsResolved, findingTools, importNativeReview, type ChangeFindingsDeps } from "./change-findings";
+import { findingsResolved, findingsView, reviewThreadsResolved, findingTools, advisoryTasks, policyOf, importNativeReview, type ChangeFindingsDeps } from "./change-findings";
 import type { TaskDeps, TaskStore } from "./deps";
 
 /**
@@ -20,7 +20,7 @@ import type { TaskDeps, TaskStore } from "./deps";
  * workspace, the delivery state and the whole code host (opening a change pushes the branch too).
  */
 export type ChangeTaskDeps = ChangeCriteriaDeps & ChangeFindingsDeps & Pick<TaskDeps, "delivery"> & {
-  store: Pick<TaskStore, "getActiveWorkspace" | "getIssue" | "getCurrentPullRequest" | "reviewThreads" | "upsertPullRequest">;
+  store: Pick<TaskStore, "getActiveWorkspace" | "getIssue" | "getCurrentPullRequest" | "reviewThreads" | "reviewRounds" | "upsertPullRequest">;
   codeHost?: CodeHost | null;
 };
 
@@ -64,6 +64,8 @@ function toContext(delivery: ChangeDelivery, deps: Deps): ChangeContext {
     projectedCriterionIds: [...projectedChecklist(change.body ?? "").checked.keys()],
     projectionError: projectedChecklist(change.body ?? "").error,
     ...boundedReview(deps),
+    reviewRound: deps.store.reviewRounds().current(deps.issueId),
+    reviewPolicy: policyOf(deps),
   };
 }
 
@@ -265,4 +267,4 @@ const setMetadata: TaskDefinition<unknown, z.output<typeof metadataInput>, Deps>
   },
 };
 
-export const changeGroup = defineGroup<ChangeTaskDeps>("change", [load, ensure, merge, headUnchanged, mergeable, merged, criteriaInSync, criteriaChecked, criterionTestsVerified, criterionTestsPassed, get, setMetadata, checkCriterion, uncheckCriterion, recordCriterionTests, findingsResolved, reviewThreadsResolved, ...findingTools]);
+export const changeGroup = defineGroup<ChangeTaskDeps>("change", [load, ensure, merge, headUnchanged, mergeable, merged, criteriaInSync, criteriaChecked, criterionTestsVerified, criterionTestsPassed, get, setMetadata, checkCriterion, uncheckCriterion, recordCriterionTests, findingsResolved, reviewThreadsResolved, ...findingTools, ...advisoryTasks]);

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { agentGrantableTools } from "../mcp/tools";
 import { agentToolchainPathsSchema } from "../isolation/toolchain-paths";
 import { agentEgressSchema, validateHttpsHosts } from "../isolation/egress-policy";
+import { FINDING_PRIORITIES } from "../engine/finding-types";
 import { DEFAULT_RUN_ENVIRONMENT, environmentSettingsSchema, type EnvironmentSettings } from "../isolation/run-environment";
 import { AGENT_DENIED_TOOLS, canonicalToolName } from "../tasks/aliases";
 
@@ -225,6 +226,16 @@ const settingsSchema = z
     interruptGrace: durationSchema.prefault("10s"),
     retries: retrySchema,
     maxReturns: z.number().int().nonnegative().default(5),
+    /** Which review finding priorities send an item back to implementation: P1 always does. */
+    reviewPriorities: z
+      .object({
+        /** The first review rounds that use `blockEarly`; later rounds use `blockLater`. */
+        earlyRounds: z.number().int().nonnegative().default(3),
+        blockEarly: z.array(z.enum(FINDING_PRIORITIES)).default(["P1", "P2"]),
+        blockLater: z.array(z.enum(FINDING_PRIORITIES)).default(["P1"]),
+      })
+      .strict()
+      .prefault({}),
     /** Input tokens (cached included) above which a finished agent run posts a warning; the run is never stopped. */
     agentRunTokenWarning: z.number().int().positive().default(15_000_000),
     /** Children whose dependsOn chain is longer than this get a conversation warning; it never blocks. */
