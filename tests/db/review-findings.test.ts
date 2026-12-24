@@ -209,3 +209,29 @@ describe("ReviewFindings.reclassify", () => {
     expect(() => findings.reclassify("i1", "missing", "bug", "operator")).toThrow();
   });
 });
+
+describe("ReviewFindings.reclassify and priority", () => {
+  test("AC-5.1: reclassifying a prioritized finding as security makes it P1 and audits it", async () => {
+    const findings = await open();
+    const finding = findings.create({ ...created, type: "bug", priority: "P3" });
+    expect(findings.reclassify("i1", finding.id, "security", "human:amir")).toBe(true);
+    expect(findings.get("i1", finding.id)).toMatchObject({ type: "security", priority: "P1" });
+    expect(findings.events(finding.id).at(-1)).toMatchObject({ kind: "reclassified", actor: "human:amir" });
+  });
+
+  test("AC-5.2: reclassifying to another type leaves the priority alone", async () => {
+    const findings = await open();
+    const style = findings.create({ ...created, type: "style", priority: "P3" });
+    const bug = findings.create({ ...created, type: "bug", priority: "P2" });
+    findings.reclassify("i1", style.id, "docs", "operator");
+    findings.reclassify("i1", bug.id, "design", "operator");
+    expect(findings.get("i1", style.id)?.priority).toBe("P3");
+    expect(findings.get("i1", bug.id)?.priority).toBe("P2");
+  });
+
+  test("a finding created without a priority has none, and an unknown one is refused", async () => {
+    const findings = await open();
+    expect(findings.create(created).priority).toBeNull();
+    expect(() => findings.create({ ...created, priority: "P4" as never })).toThrow();
+  });
+});
