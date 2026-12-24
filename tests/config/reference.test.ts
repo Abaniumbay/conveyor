@@ -68,7 +68,7 @@ describe("reference configuration", () => {
     const config = await loadReference();
     const merge = config.plans[0]!.stages.find((stage) => stage.id === "merge")!;
 
-    expect(merge.actions.map((task) => task.task)).toEqual(["change.reviewThreadsResolved", "change.merge"]);
+    expect(merge.actions.map((task) => task.task)).toEqual(["change.projectAdvisoryFindings", "change.reviewThreadsResolved", "change.merge"]);
     expect(merge.exitGate).toHaveLength(1);
     expect(merge.exitGate[0]).toMatchObject({
       task: "change.merged",
@@ -88,7 +88,7 @@ describe("reference configuration", () => {
     const config = await loadReference();
     const merge = config.plans[0]!.stages.find((stage) => stage.id === "merge")!;
     expect(merge.actions.map((task) => task.task).indexOf("change.reviewThreadsResolved")).toBe(merge.actions.map((task) => task.task).indexOf("change.merge") - 1);
-    expect(merge.actions[0]).toMatchObject({ onFail: { return: "implementation" } });
+    expect(merge.actions.find((task) => task.id === "reviewThreads")).toMatchObject({ onFail: { return: "implementation" } });
   });
 
   test("has no AI verifier, no checks and no legacy stages", async () => {
@@ -525,6 +525,57 @@ describe("reference release lookups", () => {
     expect(rule).toBeDefined();
     expect(rule).toMatch(/version facts[^.]*recorded lookups[^.]*`release\.listLookups`/i);
     expect(rule).toMatch(/web search alone (isn't|is not) evidence/);
+  });
+
+  describe("reviewer instructions on finding priority", () => {
+    const reviewer = () => BUILTIN_FILES["instructions/reviewer.md"]!;
+    const section = (heading: string) => {
+      const text = reviewer();
+      const start = text.indexOf(`## ${heading}`);
+      return text.slice(start, text.indexOf("\n## ", start + 1));
+    };
+
+    test("AC-9.1: priorities P1, P2 and P3 use the issue's impact definitions and say what each blocks", () => {
+      const priorities = section("Finding priorities");
+      const bullet = (rank: string) => priorities.split("\n").find((line) => line.startsWith(`- \`${rank}\``))!;
+      expect(bullet("P1")).toMatch(/security[^.]*data loss[^.]*real bug people will hit[^.]*unmet acceptance criterion[\s\S]*always blocks/i);
+      expect(bullet("P2")).toMatch(/real problem with limited impact[^.]*test that misses a likely mistake[\s\S]*blocks in the early review rounds/i);
+      expect(bullet("P3")).toMatch(/unlikely edge case[^.]*performance[^.]*style[^.]*small test or docs improvement[\s\S]*never blocks/i);
+    });
+
+    test("AC-9.2: the type rules and the priority on every finding are stated", () => {
+      const types = section("Finding types");
+      expect(types).toMatch(/`security`[^\n]*always P1/);
+      expect(types).toMatch(/`performance`[^\n]*P3 unless you explain in the `escalation` field why it matters more/);
+      expect(section("Finding priorities")).toMatch(/Every finding is recorded with a `priority` next to its `type`/);
+      expect(types).toContain("Pass `type` and `priority` to `change.comment`");
+    });
+
+    test("AC-10.1: an edge-case finding must state how likely the case is, and likelihood decides the priority with the consequence", () => {
+      const edge = section("Finding priorities").split("\n\n").find((paragraph) => paragraph.includes("edge case") && paragraph.startsWith("A finding about"))!;
+      expect(edge).toMatch(/must say how likely the case is/);
+      expect(edge).toMatch(/likelihood together with the consequence decides the priority/);
+    });
+
+    test("AC-11.1: an edge-case finding must state what happens when the case occurs", () => {
+      const edge = section("Finding priorities").split("\n\n").find((paragraph) => paragraph.startsWith("A finding about"))!;
+      expect(edge).toMatch(/what happens when it occurs/);
+    });
+
+    test("AC-12.1: changes-requested is only for findings that block the current round", () => {
+      const step = reviewer().split("\n").find((line) => line.startsWith("8. Return `changes-requested`"))!;
+      expect(step).toMatch(/only together with at least one finding that blocks in the current round/);
+      expect(step).toMatch(/P1 finding, or a P2 finding while the early review rounds last/);
+      expect(step).toMatch(/still recorded[^.]*only findings are such ones returns `done`/);
+      const expected = section("Expected result");
+      expect(expected).toMatch(/`changes-requested` only for fixable implementation defects that block in the current round \(P1, or P2 within the early rounds\)/);
+      expect(expected).toMatch(/the only ones the result is `done`/);
+    });
+
+    test("AC-12.2: the unconditional blocking sentence is gone", () => {
+      expect(reviewer()).not.toContain("An open finding blocks the review gate and returns the issue to the implementer");
+      expect(reviewer()).toContain("A P1 finding always blocks the review gate");
+    });
   });
 
   test("AC-6.1: no packaged agent or harness reaches a code host, package registry or image registry itself", async () => {
