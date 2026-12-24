@@ -1,7 +1,7 @@
 // Review finding priorities through a whole delivery: real stage executor, store, service and packaged pipeline, with fakes only
 // for CI, the code host and the harness. The round driver (RD) is the review agent's hook: it records each round's findings through
 // the real change.comment tool and the implementer's hook closes the blocking ones through change.resolveFinding.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test as bunTest } from "bun:test";
 
 import type { ReviewArtifact } from "../../src/codehost/types";
 import type { FindingPriority } from "../../src/engine/finding-types";
@@ -10,6 +10,9 @@ import { runTask } from "../../src/tasks/contract";
 import { dispatchTool } from "../../src/tasks/dispatch";
 import { dashboardViews } from "../support/dashboard";
 import { deliveryWorld, type DeliveryWorld, type HookEvent } from "../support/delivery-world";
+
+// A whole delivery per case can take several seconds on a shared host: the limit is a hang guard.
+const test = (name: string, body: () => Promise<void>) => bunTest(name, body, 120_000);
 
 let world: DeliveryWorld | null = null;
 afterEach(async () => { await world?.close(); world = null; });
