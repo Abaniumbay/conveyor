@@ -331,7 +331,7 @@ describe("working folder, script and user", () => {
     expect(output(ok).passed).toBe(true);
   });
 
-  test("AC-3.2 and AC-4.2: docker maps the service user with --user; podman keeps the id; nothing asks for root", async () => {
+  test("AC-3.2: docker maps the service user with --user; podman keeps the id; nothing asks for root", async () => {
     const mapping = `${process.getuid!()}:${process.getgid!()}`;
     for (const engine of ENGINES) {
       for (const ociRuntime of [undefined, "runsc"]) {
@@ -340,6 +340,8 @@ describe("working folder, script and user", () => {
         const [argv] = await fake.runs();
         expect(values(argv!, "--user")).toEqual([mapping]);
         expect(argv!.includes("--userns=keep-id")).toBe(engine === "podman");
+        // A script step without a pod: the user namespace is the container's own.
+        expect(argv).not.toContain("--pod");
         expect(argv!.join(" ")).not.toMatch(/--user[= ]0\b|--user[= ]root|-u root|--privileged|--userns=host|--cap-add/);
         expect(valueOf(argv!, "--security-opt")).toBe("no-new-privileges");
       }
@@ -702,7 +704,7 @@ describe("the run network of a container", () => {
     }
   });
 
-  test("AC-1.3 and AC-2.2: with a policy the script joins its holder's namespace, and nothing the engine starts joins the host's", async () => {
+  test("AC-3.2 AC-1.3 and AC-2.2: with a policy the script joins its holder's namespace, nothing the engine starts joins the host's, and without a pod each keeps its own user namespace", async () => {
     for (const engine of ENGINES) {
       const fake = await fakes();
       expect(output(await (await world({ engine, agentEgress: POLICY })).run()).passed).toBe(true);
@@ -713,6 +715,11 @@ describe("the run network of a container", () => {
       expect(valueOf(holder!, "--network")).toBe("none");
       expect(valueOf(script!, "--network")).toBe(`container:${valueOf(holder!, "--name")}`);
       expect(valueOf(script!, "--network")).not.toMatch(/^(host|bridge)$/);
+      // No pod: the script and its holder each get the keep-id mapping themselves on Podman, and none on Docker.
+      for (const argv of [script!, holder!]) {
+        expect(argv).not.toContain("--pod");
+        expect(argv.filter((argument) => argument.startsWith("--userns"))).toEqual(engine === "podman" ? ["--userns=keep-id"] : []);
+      }
       // The holder is gone when the step ends.
       expect(fake.containers()).toEqual([]);
       expect((await fake.calls()).some((call) => /rm --force (--time 0 )?conveyor-net-/.test(call))).toBe(true);

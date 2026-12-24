@@ -121,6 +121,55 @@ jobs:
           bun run scripts/release.ts prepare "$version"
           bun test tests/release
           test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain)"
+  podman:
+    name: Real Podman 4.9
+    # Ubuntu 24.04 ships Podman 4.9, the oldest Podman 4 that workers run on, which refuses a user namespace on a container
+    # that joins a pod. The tests of the real engine must run here: a skipped one fails the job.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CONVEYOR_REQUIRE_REAL_ENGINE: podman
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup-bubblewrap
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.15"
+      - name: Install pinned lizard
+        run: pip install -r quality/requirements.txt
+      - name: Install Podman from the release's package
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes podman uidmap catatonit
+          podman --version
+          podman --version | grep -E '^podman version 4\.9\.'
+      - name: Provide the test image
+        run: |
+          set -euo pipefail
+          # A small image of this machine's own files, so that nothing is pulled: BusyBox's applets, and the libraries of the Bun
+          # executable that a run's network holder mounts into the image and runs there.
+          sudo apt-get install --yes busybox-static
+          root="$(mktemp -d)"
+          mkdir -p "$root/bin" "$root/usr/bin" "$root/etc"
+          install -m 0755 /usr/bin/busybox "$root/bin/busybox"
+          # The executable itself stays as installed: a link of its own name to itself would break every applet.
+          for applet in $("$root/bin/busybox" --list); do
+            if [ ! -e "$root/bin/$applet" ] && [ ! -L "$root/bin/$applet" ]; then ln -s busybox "$root/bin/$applet"; fi
+          done
+          ldd "$(command -v bun)" | tr -s ' \t' '\n\n' | grep '^/' | sort -u | while read -r library; do cp --parents -L "$library" "$root"; done
+          install -d -m 1777 "$root/tmp"
+          tar -C "$root" -c . | podman import - conveyor-test-busybox:local
+          podman image inspect conveyor-test-busybox:local > /dev/null
+          # The image must run a shell and the HTTP server the tests start in it, before any test depends on them.
+          podman run --rm --pull never conveyor-test-busybox:local sh -c 'httpd --help 2>&1 | head -n 1; echo shell-ok' | grep shell-ok
+          podman run --rm --pull never conveyor-test-busybox:local sh -c 'command -v httpd'
+      - name: Run the real-Podman tests
+        run: bun test tests/isolation/pod-userns-real.test.ts tests/isolation/container-network.test.ts tests/tasks/script-container-real.test.ts tests/support/container-engine.test.ts
   package:
     name: Package and smoke test
     runs-on: ubuntu-latest

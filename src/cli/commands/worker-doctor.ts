@@ -1,11 +1,12 @@
 // conveyor worker doctor: what this machine needs to run jobs for a coordinator, and how to add what is missing.
 
 import { randomUUID } from "node:crypto";
-import { access, constants, mkdtemp, readFile, rm, stat, statfs } from "node:fs/promises";
+import { access, constants, mkdir, mkdtemp, readFile, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser, removeContainer, runEngine } from "../../isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, createPod, podName, removeContainer, removePod, renderContainerArgv, runEngine } from "../../isolation/container-launch";
+import { hostPlatform } from "../../isolation/image-preparation";
 import { probeCoordinator } from "../../worker/client";
 import { coordinatorUrl } from "../../worker/protocol";
 import { EXIT } from "../args";
@@ -26,6 +27,8 @@ export const machine = {
   /** A file of the system, or null. */
   read: (file: string): Promise<string | null> => readFile(file, "utf8").catch(() => null),
   exists: (file: string): Promise<boolean> => stat(file).then(() => true, () => false),
+  /** How long the pod probe waits for each engine call. */
+  engineTimeoutMs: 30_000,
   freeBytes: async (folder: string): Promise<number> => { const { bavail, bsize } = await statfs(folder); return bavail * bsize; },
 };
 
@@ -85,6 +88,90 @@ async function initCheck(): Promise<DoctorCheck> {
   } finally {
     await rm(folder, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/** A static program that exits with 0 (Linux, 64-bit), for the machine's own processor: the probe's root folder holds nothing else. */
+function probeProgram(): Buffer {
+  const machines: Record<string, { machine: number; code: number[] }> = {
+    x64: { machine: 0x3e, code: [0x31, 0xff, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05] },
+    arm64: { machine: 0xb7, code: [0x00, 0x00, 0x80, 0xd2, 0xa8, 0x0b, 0x80, 0xd2, 0x01, 0x00, 0x00, 0xd4] },
+  };
+  const found = machines[process.arch];
+  if (!found) throw new Error(`no probe program for the ${process.arch} processor`);
+  const file = Buffer.alloc(120 + found.code.length);
+  file.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+  file.writeUInt16LE(2, 16); file.writeUInt16LE(found.machine, 18); file.writeUInt32LE(1, 20);
+  file.writeBigUInt64LE(0x400078n, 24); file.writeBigUInt64LE(64n, 32);
+  file.writeUInt16LE(64, 52); file.writeUInt16LE(56, 54); file.writeUInt16LE(1, 56);
+  file.writeUInt32LE(1, 64); file.writeUInt32LE(5, 68);
+  file.writeBigUInt64LE(0x400000n, 80); file.writeBigUInt64LE(0x400000n, 88);
+  file.writeBigUInt64LE(BigInt(file.length), 96); file.writeBigUInt64LE(BigInt(file.length), 104); file.writeBigUInt64LE(0x1000n, 112);
+  Buffer.from(found.code).copy(file, 120);
+  return file;
+}
+
+/**
+ * A run starts its containers in a pod, and an engine may refuse the pod's or the container's options (Podman 4 refuses a user namespace on a
+ * container that joins a pod). The probe creates a pod and runs a container in it with the options of a run: its root folder holds one program that exits at once.
+ */
+export async function podCheck(user: ReturnType<typeof machine.user>): Promise<DoctorCheck> {
+  const name = "Pod";
+  const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  const limit = machine.engineTimeoutMs;
+  const pod = podName("doctor", randomUUID());
+  const container = `conveyor-doctor-${randomUUID()}`;
+  const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  let folder: string | null = null;
+  let problem: string | null = null;
+  let fix = "";
+  try {
+    folder = await mkdtemp(path.join(tmpdir(), "conveyor-pod-"));
+    const root = path.join(folder, "root");
+    // The root folder holds the working directory the run's options declare, and the program.
+    await mkdir(path.join(root, CONTAINER_WORKSPACE.slice(1)), { recursive: true });
+    await writeFile(path.join(root, "conveyor-probe"), probeProgram(), { mode: 0o755 });
+    await writeFile(path.join(folder, "environment"), "");
+    try {
+      await createPod("podman", pod, undefined, environment, limit);
+    } catch (error) {
+      problem = `a pod could not be created: ${reason(error).slice(0, 300)}`;
+      fix = `Podman refused to create a pod that keeps the service user's ids (the user namespace mapping a run gives its pod): solve what the message says (run podman info; Podman 4.0 or later is needed; a rootless Podman needs uidmap and subuid and subgid ranges), then run conveyor worker doctor again; if a pod named ${pod} is left, remove it with podman pod rm --force --time 0 ${pod}`;
+    }
+    if (problem === null) {
+      const argv = renderContainerArgv({
+        engine: "podman", name: container, pod, image: root, platform: hostPlatform(), workdir: CONTAINER_WORKSPACE, mounts: [],
+        network: { mode: "none" }, environment: {}, environmentFile: path.join(folder, "environment"), user, command: ["/conveyor-probe"],
+      });
+      // The root folder stands for the image: the engine runs it with its own root file system.
+      argv.splice(argv.indexOf(root), 0, "--rootfs");
+      const attempt = await runEngine("podman", argv, environment, limit);
+      if (attempt.timedOut) {
+        problem = `running a container in a pod timed out after ${limit}ms`;
+        fix = `a container that joins a pod made with the user namespace mapping did not start in time: run podman info, end any podman process that hangs, and solve what it reports, then run conveyor worker doctor again; if a pod named ${pod} is left, remove it with podman pod rm --force --time 0 ${pod}`;
+      } else if (attempt.code !== 0) {
+        problem = `a container could not be run in a pod: ${attempt.stderr.trim().slice(0, 300) || `exit ${attempt.code}`}`;
+        fix = `a container could not join the pod that keeps the service user's ids: upgrade Podman or its configuration as the message says (a rootless Podman needs uidmap, subuid and subgid ranges, and an init binary such as catatonit), then run conveyor worker doctor again; if a pod named ${pod} is left, remove it with podman pod rm --force --time 0 ${pod}`;
+      }
+    }
+  } catch (error) {
+    problem = `a pod could not be tried: ${reason(error).slice(0, 300)}`;
+    fix = "make TMPDIR name a folder this account can write to, and run podman info";
+  }
+  try {
+    // The pod takes its container with it; the client may have been killed or failed before it finished, so the removal is confirmed whatever happened.
+    await removePod("podman", pod, environment, limit);
+  } catch (error) {
+    problem = `${problem ? `${problem}; ` : ""}the pod of the probe could not be removed: ${reason(error)}`;
+    fix = `${fix ? `${fix}; then ` : ""}run podman pod rm --force --time 0 ${pod}`;
+  }
+  if (folder) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+  return problem === null ? { name, status: "ok", detail: "a container can be started in a pod" } : { name, status: "fail", detail: problem, fix };
+}
+
+/** The pod probe needs what the init probe needs (a temporary folder, an init binary) and a service account: where those fail, the other checks already say so. */
+async function containerChecks(user: ReturnType<typeof machine.user>): Promise<DoctorCheck[]> {
+  const init = await initCheck();
+  return init.status === "ok" && user.uid !== 0 ? [init, await podCheck(user)] : [init];
 }
 
 async function userNamespaceCheck({ name, uid }: ReturnType<typeof machine.user>): Promise<DoctorCheck> {
@@ -175,7 +262,7 @@ export async function workerChecks(home: string): Promise<DoctorCheck[]> {
     accountCheck(user),
     ...(await coordinatorHomeCheck(user)),
     podman,
-    ...(works && podman.status === "ok" ? [await initCheck()] : []),
+    ...(works && podman.status === "ok" ? await containerChecks(user) : []),
     await userNamespaceCheck(user),
     await lingeringCheck(user.name),
     ...(works ? await limitChecks(works) : []),

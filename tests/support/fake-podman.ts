@@ -11,11 +11,17 @@ if (existsSync(directory + "/failing.json")) {
   const failing = JSON.parse(readFileSync(directory + "/failing.json", "utf8"));
   for (const [key, failure] of Object.entries(failing)) {
     const words = key.split(" ");
-    const matches = key === "pull " + argv.at(-1) ? command === "pull" : key === "run --pod" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-script-") || word.startsWith("conveyor-agent-")) : key === "run --pod service" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-service-")) : key === "run holder" ? command === "run" && argv.some((word) => word.startsWith("conveyor-net-")) : argv.slice(0, words.length).join(" ") === key;
+    const matches = key === "pull " + argv.at(-1) ? command === "pull" : key === "run --pod" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-script-") || word.startsWith("conveyor-agent-") || word.startsWith("conveyor-doctor-")) : key === "run --pod service" ? command === "run" && rest.includes("--pod") && argv.some((word) => word.startsWith("conveyor-service-")) : key === "run holder" ? command === "run" && argv.some((word) => word.startsWith("conveyor-net-")) : argv.slice(0, words.length).join(" ") === key;
     if (!matches) continue;
     if (failure.times !== undefined && failure.failed >= failure.times) continue;
     failure.failed = (failure.failed ?? 0) + 1;
     writeFileSync(directory + "/failing.json", JSON.stringify(failing));
+    if (failure.hangs) {
+      // A client that never answers has already made its container: it is in its pod when the wait ends.
+      const at = argv.indexOf("--name");
+      if (command === "run" && at >= 0) writeFileSync(directory + "/containers/" + argv[at + 1], JSON.stringify({ pid: null, owner: null, network: null, pod: rest.includes("--pod") ? rest[rest.indexOf("--pod") + 1] : null, mounts: [] }));
+      await Bun.sleep(600_000);
+    }
     console.error("Error: " + failure.message);
     process.exit(failure.code);
   }
@@ -26,7 +32,8 @@ const PODS = `if (command === "pod") {
   const name = rest.at(-1);
   if (action === "create") {
     const flags = {};
-    for (let at = 1; at < rest.length; at += 2) (flags[rest[at]] ??= []).push(rest[at + 1]);
+    // A flag is \`--flag value\` or the single token \`--flag=value\`.
+    for (let at = 1; at < rest.length; at += 1) { if (rest[at].includes("=")) (flags[rest[at].split("=")[0]] ??= []).push(rest[at].slice(rest[at].indexOf("=") + 1)); else { (flags[rest[at]] ??= []).push(rest[at + 1]); at += 1; } }
     if (existsSync(pods + flags["--name"][0])) { console.error("Error: the pod name " + flags["--name"][0] + " is already in use"); process.exit(125); }
     writeFileSync(pods + flags["--name"][0], JSON.stringify({ owner: flags["--label"]?.[0].split("=")[1] ?? null }));
     console.log(flags["--name"][0]);
@@ -137,6 +144,34 @@ const SERVICE_PROGRAM = `if (name.startsWith("conveyor-service-")) {
   process.exit(0);
 }`;
 
+/** The doctor's probe of a pod, and what the engine refuses of it. */
+const POD_PROBE = `// The doctor's probe of a pod: a container of a root folder that holds one program, which ends at once, so its \`--rm\` leaves nothing.
+if (command === "run" && rest.includes("--rootfs")) {
+  const pod = rest.includes("--pod") ? rest[rest.indexOf("--pod") + 1] : null;
+  if (pod && rest.slice(0, rest.indexOf("--rootfs")).some((word) => word.startsWith("--userns"))) { console.error("Error: --userns and --pod cannot be set together"); process.exit(125); }
+  if (pod && !existsSync(pods + pod)) { console.error("Error: no such pod " + pod); process.exit(125); }
+  const root = rest[rest.indexOf("--rootfs") + 1];
+  const workdir = rest[rest.indexOf("--workdir") + 1];
+  if (workdir && !existsSync(root + workdir)) { console.error('Error: workdir "' + workdir + '" does not exist'); process.exit(126); }
+  if (!existsSync(root + rest.at(-1))) { console.error("Error: no such program " + rest.at(-1)); process.exit(127); }
+  process.exit(0);
+}
+`;
+
+/** The user namespace rule of a pod's members. */
+const POD_USERNS = `// As Podman 4: the user namespace is the pod's, a container that joins a pod may not name one (in any spelling, among the engine's own arguments).
+if (flags["--pod"] && rest.slice(0, at).some((word) => word.startsWith("--userns"))) { console.error("Error: --userns and --pod cannot be set together"); process.exit(125); }
+`;
+
+/** The network rule of a pod's members. */
+const POD_NETWORK = `// As Podman 4.9: a member of a pod may only take the network of a container of the same pod.
+if (pod && network?.startsWith("container:")) {
+  const other = network.slice("container:".length);
+  const record = existsSync(containers + other) ? read(containers + other) : null;
+  if (!record || record.pod !== pod) { console.error("Error: dependency container " + other + " is not a member of the pod " + pod); process.exit(125); }
+}
+`;
+
 /**
  * A stand-in for podman that runs the command on this machine, with the mounts' paths put in place. As with the real
  * one, a container outlives a client that is killed and goes only with `rm`.
@@ -181,13 +216,13 @@ if (command === "create" && rest.includes("--init") && rest.includes("--rootfs")
   writeFileSync(containers + rest[rest.indexOf("--name") + 1], JSON.stringify({ pid: null, owner: null, network: null, pod: null, mounts: [] }));
   process.exit(0);
 }
-if (command !== "run") process.exit(2);
+${POD_PROBE}if (command !== "run") process.exit(2);
 const flags = {}; let at = 0;
 for (; rest[at].startsWith("-"); at += 1) {
   if (["--rm", "--interactive", "--detach", "--init"].includes(rest[at]) || rest[at].includes("=")) continue;
   (flags[rest[at]] ??= []).push(rest[at + 1]); at += 1;
 }
-if (!flags["--name"]) {
+${POD_USERNS}if (!flags["--name"]) {
   // A command that only looks into the image, which has nothing but what "image-commands" lists.
   const has = existsSync(directory + "/image-commands") ? readFileSync(directory + "/image-commands", "utf8").split("\\n") : [];
   for (const wanted of rest.slice(rest.indexOf("sh", at + 4) + 1)) if (!has.includes(wanted)) console.log(wanted);
@@ -198,7 +233,7 @@ const owner = flags["--label"]?.[0].split("=")[1] ?? null;
 const network = flags["--network"]?.[0] ?? null;
 const pod = flags["--pod"]?.[0] ?? null;
 if (pod && !existsSync(pods + pod)) { console.error("Error: no such pod " + pod); process.exit(125); }
-const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, network, pod, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
+${POD_NETWORK}const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, network, pod, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
 if (name.startsWith("conveyor-net-")) {
   register(null);
   console.log(${JSON.stringify(BRIDGE_READY)});
@@ -260,11 +295,11 @@ export async function fakePodman(directory: string) {
       await writeFile(path.join(directory, "pods", name), JSON.stringify({ owner }));
       for (const member of members) await writeFile(path.join(directory, "containers", member), JSON.stringify({ pid: null, owner, network: null, pod: name }));
     },
-    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, `run --pod` (a container of a pod), `run holder` (the run network's holder), or `pull <image reference>` for one image. */
-    failing: (command: string, failure: { code?: number; message?: string; times?: number } = {}) => {
+    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, `run holder` (the run network's holder), `run --pod` (a container of a pod, the doctor's probe included; with `hangs` it never answers, leaving its container behind), or `pull <image reference>` for one image. */
+    failing: (command: string, failure: { code?: number; message?: string; times?: number; hangs?: boolean } = {}) => {
       const file = path.join(directory, "failing.json");
       const failures = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-      return writeFile(file, JSON.stringify({ ...failures, [command]: { code: failure.code ?? 125, message: failure.message ?? "the engine refused", times: failure.times } }));
+      return writeFile(file, JSON.stringify({ ...failures, [command]: { code: failure.code ?? 125, message: failure.message ?? "the engine refused", times: failure.times, hangs: failure.hangs } }));
     },
     /** From now on the run containers (not the holders and probes) report that their pids controller rejected `count` forks and that their limit is `limit`; a count of zero is a limit never reached. */
     reachesProcessLimit: (reached: { limit: number; count?: number }) => writeFile(path.join(directory, "pids.json"), JSON.stringify({ limit: reached.limit, count: reached.count ?? 1 })),

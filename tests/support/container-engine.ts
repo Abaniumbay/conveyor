@@ -4,8 +4,18 @@ import { hostPlatform } from "../../src/isolation/image-preparation";
 export const TEST_IMAGE = "conveyor-test-busybox:local";
 export const REAL_ENGINES = ["podman", "docker"] as const;
 
-/** Why this engine cannot run the real checks here, or null when it can. */
+/**
+ * Why this engine cannot run the real checks here, or null when it can. Where CONVEYOR_REQUIRE_REAL_ENGINE names the engine
+ * (a comma-separated list; the CI job with a real Podman sets it), an engine that cannot is an error, so its tests never skip silently.
+ */
 export function unusableReason(engine: (typeof REAL_ENGINES)[number]): string | null {
+  const reason = unusableReasonHere(engine);
+  const required = (process.env.CONVEYOR_REQUIRE_REAL_ENGINE ?? "").split(",").map((name) => name.trim());
+  if (reason !== null && required.includes(engine)) throw new Error(`the real ${engine} tests are required here (CONVEYOR_REQUIRE_REAL_ENGINE) but ${reason}`);
+  return reason;
+}
+
+function unusableReasonHere(engine: (typeof REAL_ENGINES)[number]): string | null {
   if (process.getuid?.() === 0) return "the service runs as root";
   if (Bun.which(engine) === null) return `${engine} is not installed`;
   const probe = (args: string[]) => Bun.spawnSync([engine, ...args], { stdout: "pipe", stderr: "ignore" });

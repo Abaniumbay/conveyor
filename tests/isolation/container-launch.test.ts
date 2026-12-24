@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser, CONTAINER_WORKSPACE, dockerIdentityProblem, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, createPod, dockerIdentityProblem, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
 import { ENGINES, fakeEngines, type Engine } from "../support/fake-container-engine";
+import { fakePodman } from "../support/fake-podman";
 import { packageCacheMount, packageCacheVolumeName } from "../../src/isolation/package-cache";
 
 const base = (engine: "docker" | "podman"): ContainerLaunchSpec => ({
@@ -200,5 +202,90 @@ describe("removeContainer", () => {
     const result = await busy.run();
     expect(result.error).toMatch(/could not be removed: device busy/);
     expect(busy.fake.containers()).toEqual(["conveyor-net-aaaa"]);
+  });
+});
+
+describe("the user namespace of a Podman launch", () => {
+  const networks: ContainerLaunchSpec["network"][] = [{ mode: "none" }, { mode: "container", name: "conveyor-net-a" }, { mode: "named", name: "run-net" }, { mode: "pod" }];
+  const variants = (engine: "docker" | "podman", extra: Partial<ContainerLaunchSpec>) => [
+    { ...base(engine), ...extra }, { ...base(engine), ...extra, owner: "w1" }, { ...base(engine), ...extra, ociRuntime: "crun" },
+    ...networks.map((network) => ({ ...base(engine), ...extra, network })),
+  ];
+
+  test("AC-1.1: a container that joins a pod names no user namespace of its own, whatever else the launch has", () => {
+    for (const spec of variants("podman", { pod: "p1" })) {
+      const argv = renderContainerArgv(spec);
+      expect(argv.filter((argument) => argument.startsWith("--userns"))).toEqual([]);
+      expect(argv.join(" ")).toContain("--pod p1");
+    }
+  });
+
+  test("AC-2.1: a container in a pod keeps the service user and the proxy suppression", () => {
+    for (const owner of [undefined, "w1"]) {
+      const argv = renderContainerArgv({ ...base("podman"), pod: "p1", owner });
+      expect(argv[argv.indexOf("--user") + 1]).toBe("1000:1001");
+      expect(argv).toContain("--http-proxy=false");
+      expect(argv[argv.indexOf("--pod") + 1]).toBe("p1");
+    }
+  });
+
+  test("AC-3.1: a Podman container without a pod keeps --userns=keep-id once, with the service user and no proxies", () => {
+    for (const spec of variants("podman", {})) {
+      const argv = renderContainerArgv(spec);
+      expect(argv.filter((argument) => argument === "--userns=keep-id")).toHaveLength(1);
+      expect(argv.filter((argument) => argument.startsWith("--userns"))).toHaveLength(1);
+      expect(argv[argv.indexOf("--user") + 1]).toBe("1000:1001");
+      expect(argv).toContain("--http-proxy=false");
+      expect(argv).not.toContain("--pod");
+    }
+  });
+
+  test("AC-4.1: a Docker launch names no user namespace and keeps its user, with and without a pod and an OCI runtime", () => {
+    const plain = [
+      "run", "--rm", "--interactive", "--init", "--name", "c1", "--user", "1000:1001", "--security-opt", "no-new-privileges",
+      "--platform", "linux/amd64", "--pull", "never", "--entrypoint", "", "--network", "none", "--workdir", "/workspace",
+      "--volume", "/host/ws:/workspace", "--volume", "/host/job.ts:/conveyor/script/job.ts:ro", "--env-file", "/host/env",
+      "example.com/app:1", "bun", "run", "/conveyor/script/job.ts",
+    ];
+    /** The plain list with `added` right after the container's name, where the launch puts them. */
+    const withAfterName = (...added: string[]) => [...plain.slice(0, 6), ...added, ...plain.slice(6)];
+    expect(renderContainerArgv(base("docker"))).toEqual(plain);
+    expect(renderContainerArgv({ ...base("docker"), pod: "p1" })).toEqual(withAfterName("--pod", "p1"));
+    const runtime = renderContainerArgv({ ...base("docker"), ociRuntime: "runc" });
+    expect(runtime).toEqual(withAfterName("--runtime", "runc"));
+    expect(runtime.indexOf("--runtime")).toBeGreaterThan(runtime.indexOf("run"));
+    for (const argv of [plain, withAfterName("--pod", "p1"), runtime]) {
+      expect(argv.some((argument) => argument.startsWith("--userns"))).toBe(false);
+      expect(argv).not.toContain("--http-proxy=false");
+    }
+  });
+});
+
+describe("createPod", () => {
+  const cleanups: Array<() => Promise<unknown> | unknown> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+  const setup = async () => {
+    const path0 = process.env.PATH;
+    const directory = await mkdtemp(path.join(tmpdir(), "pod-"));
+    const podman = await fakePodman(directory);
+    cleanups.push(() => { process.env.PATH = path0; return rm(directory, { recursive: true, force: true }); });
+    return { podman, executable: path.join(directory, "bin", "podman"), env: { PATH: process.env.PATH ?? "" } };
+  };
+
+  test("AC-5.2: the pod is created with --userns=keep-id, shared network or not, so no caller has to", async () => {
+    const { podman, executable, env } = await setup();
+    await createPod(executable, "p1", "w1", env, 5000);
+    await createPod(executable, "p2", undefined, env, 5000, true);
+    const creates = (await podman.calls()).filter((call) => call[1] === "create");
+    expect(creates).toEqual([
+      ["pod", "create", "--name", "p1", "--userns=keep-id", "--infra=true", "--label", "conveyor.owner=w1", "--share", "none"],
+      ["pod", "create", "--name", "p2", "--userns=keep-id", "--infra=true", "--share", "net", "--network", "none"],
+    ]);
+  });
+
+  test("AC-5.2: a refused creation still throws the engine's message", async () => {
+    const { podman, executable, env } = await setup();
+    await podman.failing("pod create", { message: "no way" });
+    await expect(createPod(executable, "p1", "w1", env, 5000)).rejects.toThrow("pod p1 could not be created: Error: no way");
   });
 });

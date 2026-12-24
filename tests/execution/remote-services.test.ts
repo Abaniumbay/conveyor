@@ -89,7 +89,7 @@ describe("services of a script step on a worker", () => {
     expect(await answers(["postgres"], [])).toEqual({ started: [], said: "db= smtp= web=" });
   });
 
-  test("AC-1.3 a pod with services shares one network: the pod's own without a run network, the holder's with one", async () => {
+  test("AC-1.2 AC-6.1 a pod with services shares one network: the pod's own without a run network, the holder's with one", async () => {
     for (const egress of [false, true]) {
       const w = await world({ services: { postgres: service() }, ...(egress ? { deepWorker: true, agentEgress: { httpsHosts: ["registry.example.com"] } } : {}) });
       await w.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
@@ -98,14 +98,28 @@ describe("services of a script step on a worker", () => {
       const [create] = calls.filter((call) => call[0] === "pod" && call[1] === "create");
       const members = [...await runsOf(w, "conveyor-script-"), ...await runsOf(w, "conveyor-service-")];
       expect(members).toHaveLength(2);
+      // Podman 4 refuses a user namespace on a container of a pod: the pod has it, whether it shares its network or not.
+      expect(create!.filter((argument) => argument === "--userns=keep-id")).toHaveLength(1);
+      const pod = create![create!.indexOf("--name") + 1]!;
+      for (const call of members) {
+        expect(call.some((argument) => argument.startsWith("--userns"))).toBe(false);
+        expect(flag(call, "--pod")).toBe(pod);
+      }
       const networks = members.map((call) => (call.includes("--network") ? flag(call, "--network") : undefined));
       if (egress) {
         const holder = (await runsOf(w, "conveyor-net-"))[0]!;
-        expect(create).toContain("none");
+        expect(create!.slice(create!.indexOf("--share"))).toEqual(["--share", "none"]);
+        // The holder is a member of the pod: Podman 4.9 lets a member only join the network of a container of its own pod.
+        expect(flag(holder, "--pod")).toBe(pod);
+        expect(flag(holder, "--network")).toBe("none");
+        expect(holder.some((argument) => argument.startsWith("--userns"))).toBe(false);
+        expect(calls.findIndex((call) => call[0] === "pod" && call[1] === "create")).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.includes(flag(holder, "--name")!)));
         expect(networks).toEqual([`container:${flag(holder, "--name")}`, `container:${flag(holder, "--name")}`]);
       } else {
         expect(create!.slice(create!.indexOf("--share"))).toEqual(["--share", "net", "--network", "none"]);
         expect(networks).toEqual([undefined, undefined]);
+        // The pod's own network carries the service: no holder started for it.
+        expect(await runsOf(w, "conveyor-net-")).toEqual([]);
       }
       for (const call of calls.filter((entry) => entry[0] === "run")) {
         for (const forbidden of ["--publish", "-p", "--privileged"]) expect(call).not.toContain(forbidden);

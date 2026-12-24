@@ -212,7 +212,7 @@ for (const engine of REAL_ENGINES) {
     const CONNECT = (targets: string[]) => `
 url=\${HTTPS_PROXY#http://}; host=\${url%%:*}; port=\${url##*:}
 for target in ${targets.join(" ")}; do
-  answer=$( (printf 'CONNECT %s HTTP/1.1\\r\\nHost: %s\\r\\n\\r\\n' "$target" "$target"; sleep 1; echo ping) | nc -w 4 "$host" "$port" | tr -d '\\r' | tr '\\n' ' ')
+  answer=$( (printf 'CONNECT %s HTTP/1.1\\r\\nHost: %s\\r\\n\\r\\n' "$target" "$target"; sleep 1; echo ping; sleep 1) | nc -w 4 "$host" "$port" | tr -d '\\r' | tr '\\n' ' ')
   echo "$target|$answer"
 done`;
     const answers = (stdout: string) => Object.fromEntries(stdout.split("\n").filter((line) => line.includes("|")).map((line) => [line.slice(0, line.indexOf("|")), line.slice(line.indexOf("|") + 1)]));
@@ -252,7 +252,7 @@ if (podmanReason) console.warn(`SKIPPED real-Podman pod network tests: ${podmanR
   const CONNECT = (targets: string[]) => `
 url=\${HTTPS_PROXY#http://}; host=\${url%%:*}; port=\${url##*:}
 for target in ${targets.join(" ")}; do
-  answer=$( (printf 'CONNECT %s HTTP/1.1\\r\\nHost: %s\\r\\n\\r\\n' "$target" "$target"; sleep 1; echo ping) | nc -w 4 "$host" "$port" | tr -d '\\r' | tr '\\n' ' ')
+  answer=$( (printf 'CONNECT %s HTTP/1.1\\r\\nHost: %s\\r\\n\\r\\n' "$target" "$target"; sleep 1; echo ping; sleep 1) | nc -w 4 "$host" "$port" | tr -d '\\r' | tr '\\n' ' ')
   echo "$target|$answer"
 done`;
   const pods = () => Bun.spawnSync(["podman", "pod", "ps", "--format", "{{.Name}}"], { stdout: "pipe", env }).stdout.toString().split("\n").filter((name) => name.startsWith("conveyor-pod-"));
@@ -277,14 +277,15 @@ done`;
       cache: undefined, resources: undefined, graceMs: 30_000,
     });
     cleanups.push(() => launch.close());
-    const before = pods();
+    // The step's own pod: another Conveyor on this machine has pods too.
+    const pod = launch.argv[launch.argv.indexOf("--pod") + 1]!;
     const child = Bun.spawn(launch.argv, { env: launch.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     await Bun.sleep(1_500);
     const during = pods();
     const [stdout] = await Promise.all([new Response(child.stdout).text(), child.exited]);
     await launch.close();
-    expect(during.length).toBe(before.length + 1);
-    expect(pods()).toEqual(before);
+    expect(during).toContain(pod);
+    expect(pods()).not.toContain(pod);
     const seen = Object.fromEntries(stdout.split("\n").filter((line) => line.includes("|")).map((line) => [line.slice(0, line.indexOf("|")), line.slice(line.indexOf("|") + 1)]));
     expect(seen["registry.example.com:443"]).toMatch(/^HTTP\/1\.1 200 .*pong:ping/);
     for (const refused of ["api.example.com:443", "registry.example.com:8443", "203.0.113.7:443"]) expect(seen[refused]).toMatch(/^HTTP\/1\.1 403/);
