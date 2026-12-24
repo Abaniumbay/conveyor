@@ -194,17 +194,25 @@ export class WorkerCoordinator {
    * for it.
    */
   #place(request: JobRequest): { worker: Candidate; name: string } {
-    let chosen: { worker: Candidate; name: string };
+    let chosen: { worker: Candidate; name: string; ranked: Candidate[]; names: Map<string, string> };
     try {
       chosen = this.#choose(request);
     } catch (error) {
       if (error instanceof NoWorkerError && error.message === "every worker that fits is busy") throw this.#wait(request);
       throw error;
     }
-    const { facts, machine, id: workerId } = chosen.worker;
-    const free = slotsOf({ facts, machine }) - this.#options.workers.activeLeases(workerId).length;
-    if (this.#waitersAhead(request, chosen.worker) >= free) throw this.#wait(request);
-    return chosen;
+    const { ranked } = chosen;
+    // Decide on every worker that fits: each promoted waiter ahead takes the least preferred slot it fits, and the job
+    // takes the best worker that still has a slot left.
+    const free = new Map(ranked.map((worker) => [worker.id, slotsOf({ facts: worker.facts, machine: worker.machine }) - this.#options.workers.activeLeases(worker.id).length]));
+    for (const waiter of this.#waitersAhead(request)) {
+      const needs = this.#needs(waiter);
+      const taken = [...ranked].reverse().find((worker) => (free.get(worker.id) ?? 0) > 0 && "workers" in selectWorkers([worker], needs));
+      if (taken) free.set(taken.id, free.get(taken.id)! - 1);
+    }
+    const left = ranked.find((worker) => (free.get(worker.id) ?? 0) > 0);
+    if (!left) throw this.#wait(request);
+    return { worker: left, name: chosen.names.get(left.id)! };
   }
 
   /** The connected workers as the choice sees them, with their names. */
@@ -225,7 +233,7 @@ export class WorkerCoordinator {
   }
 
   /** The best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
-  #choose(request: JobRequest): { worker: Candidate; name: string } {
+  #choose(request: JobRequest): { worker: Candidate; name: string; ranked: Candidate[]; names: Map<string, string> } {
     const { id, origin } = request;
     const { workers } = this.#options;
     const holder = workers.activeLeases().find((lease) => lease.jobId === id) ?? workers.unconfirmedHolder(id);
@@ -234,7 +242,7 @@ export class WorkerCoordinator {
     const selection = selectWorkers(candidates, this.#needs(request));
     if ("reason" in selection) throw new NoWorkerError(selection.reason);
     const [worker] = selection.workers as [Candidate];
-    return { worker, name: names.get(worker.id)! };
+    return { worker, name: names.get(worker.id)!, ranked: selection.workers as Candidate[], names };
   }
 
   /** Where the job's item stands among the promoted ones; null when it is not promoted. */
@@ -243,22 +251,21 @@ export class WorkerCoordinator {
   }
 
   /**
-   * How many waiting jobs of other items come before this one for a slot of the worker: promoted ones, the one promoted
-   * first before the others, that the worker fits. A job the worker does not fit does not count: it could not use the slot.
+   * The waiting jobs of other items that come before this one: promoted ones, the one promoted first before the others.
+   * Which of them a worker fits is left to the caller: a job a worker does not fit could not use its slot.
    */
-  #waitersAhead(request: JobRequest, worker: Candidate): number {
+  #waitersAhead(request: JobRequest): JobRequest[] {
     const own = this.#promotionOf(request);
     const now = performance.now();
-    let ahead = 0;
+    const ahead: JobRequest[] = [];
     for (const [id, waiter] of this.#waiting) {
       if (now - waiter.asked > WAITER_MS) { this.#waiting.delete(id); continue; }
       if (id === request.id || waiter.request.origin.itemId === request.origin.itemId) continue;
       const theirs = this.#promotionOf(waiter.request);
       if (theirs === null || (own !== null && own <= theirs)) continue;
-      if (!("workers" in selectWorkers([worker], this.#needs(waiter.request)))) continue;
-      ahead += 1;
+      ahead.push(waiter.request);
     }
-    return ahead;
+    return ahead.sort((x, y) => this.#promotionOf(x)! - this.#promotionOf(y)!);
   }
 
   /** Remembers that the job waits for a slot and returns what to throw. */

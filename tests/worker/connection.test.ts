@@ -954,4 +954,26 @@ describe("a promoted job gets a freed slot first", () => {
     expect(await armHolder.ended).toBe("released");
     expect(w.coordinator.take(promotedJob).worker).toBe("arm");
   });
+
+  test("AC-21 AC-44 with two workers free and one promoted waiter ahead, an unpromoted job takes the second slot", async () => {
+    const promoted = new Map<string, number>();
+    const w = await world({ promotion: (item) => promoted.get(item) ?? null });
+    for (const name of ["a", "b"]) {
+      const identity = await joinCoordinator(w.url, w.enroll(name));
+      w.start(identity, { facts: { ...FACTS, slots: 1 } });
+      await until(() => w.presence(identity.workerId) === "connected");
+    }
+    const holders = [w.coordinator.take(request("h1", "repo:8")), w.coordinator.take(request("h2", "repo:9"))];
+    const promotedJob = request("promoted", "repo:1");
+    const plain = request("plain", "repo:2");
+    promoted.set("repo:1", 1);
+    expect(() => w.coordinator.take(promotedJob)).toThrow(BUSY);
+    expect(() => w.coordinator.take(plain)).toThrow(BUSY);
+    for (const holder of holders) {
+      holder.stop();
+      expect(await holder.ended).toBe("released");
+    }
+    expect(w.coordinator.take(plain).worker).toMatch(/^[ab]$/);
+    expect(w.coordinator.take(promotedJob).worker).toMatch(/^[ab]$/);
+  });
 });
