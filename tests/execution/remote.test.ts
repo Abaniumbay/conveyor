@@ -114,7 +114,7 @@ describe("a step on a worker", () => {
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
-  test("without a network policy the container has no network; with one it joins a holder on the worker", async () => {
+  test("AC-3.2 AC-6.2: without a network policy the container has no network; with one it joins a holder of its pod on the worker", async () => {
     const networkOf = async (options: RemoteWorldOptions) => {
       const w = await world(options);
       await w.run(`cat > /dev/null; echo "\${HTTPS_PROXY:-none}" > proxy.txt; ${OK}`);

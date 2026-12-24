@@ -26,7 +26,7 @@ async function start(engine: (typeof ENGINES)[number]) {
 }
 
 describe("startHolder", () => {
-  test("AC-3.2: the holder is outside every pod, so a podman holder keeps --userns=keep-id", async () => {
+  test("AC-3.2: a standalone holder is outside every pod, so a podman holder keeps --userns=keep-id", async () => {
     const { fake } = await start("podman");
     const [run] = (await fake.calls()).filter((call) => call.split(" ")[1] === "run");
     expect(run).toContain("--userns=keep-id");

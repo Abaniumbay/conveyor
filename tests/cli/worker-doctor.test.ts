@@ -105,7 +105,7 @@ describe("conveyor worker doctor", () => {
     ["an identity", (w) => rm(path.join(w.home, "worker.json")), EXIT.failure, [/^fail Connection: this machine has not joined.* → .*conveyor worker enroll .*conveyor worker join/]],
     ["a coordinator that answers", (w) => w.coordinator.cut(), EXIT.failure, [/^fail Connection: ws:.* → check this machine's network/]],
   ];
-  test("without a working Podman it says so and how to add it", async () => {
+  test("AC-12.1: without a working Podman it says so and how to add it", async () => {
     const w = await world();
     await ((w) => rm(path.join(w.podman, "info.json")))(w);
     const found = await w.problems();
@@ -114,7 +114,7 @@ describe("conveyor worker doctor", () => {
     expect(found.code).toBe(EXIT.failure);
     await expectNoPodProbe(w);
   });
-  test("without Podman it says so and how to add it", async () => {
+  test("AC-12.1: without Podman it says so and how to add it", async () => {
     const w = await world();
     await rm(path.join(w.podman, "bin/podman"));
     const found = await w.problems();
@@ -131,7 +131,7 @@ describe("conveyor worker doctor", () => {
     expect(found.problems[0]).toMatch(/^fail Init process: a container cannot be started with an init process: Error: catatonit not found in \$PATH → install an init binary: sudo apt install catatonit .*init_path in containers\.conf$/);
     expect(found.code).toBe(EXIT.failure);
   });
-  test("a Podman that is too old gets only the upgrade failure, not a second one for the init", async () => {
+  test("AC-12.1: a Podman that is too old gets only the upgrade failure, not a second one for the init", async () => {
     const w = await world();
     await writeFile(path.join(w.podman, "version"), "3.4.4");
     await w.podmanControl.failing("create --init", { code: 125, message: "unknown flag: --init" });

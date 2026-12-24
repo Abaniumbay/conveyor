@@ -89,7 +89,7 @@ describe("services of a script step on a worker", () => {
     expect(await answers(["postgres"], [])).toEqual({ started: [], said: "db= smtp= web=" });
   });
 
-  test("AC-1.3 a pod with services shares one network: the pod's own without a run network, the holder's with one", async () => {
+  test("AC-1.2 AC-6.1 a pod with services shares one network: the pod's own without a run network, the holder's with one", async () => {
     for (const egress of [false, true]) {
       const w = await world({ services: { postgres: service() }, ...(egress ? { deepWorker: true, agentEgress: { httpsHosts: ["registry.example.com"] } } : {}) });
       await w.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });

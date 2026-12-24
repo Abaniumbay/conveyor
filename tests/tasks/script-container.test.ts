@@ -331,7 +331,7 @@ describe("working folder, script and user", () => {
     expect(output(ok).passed).toBe(true);
   });
 
-  test("AC-3.2 and AC-4.2: docker maps the service user with --user; podman keeps the id; nothing asks for root", async () => {
+  test("AC-3.2: docker maps the service user with --user; podman keeps the id; nothing asks for root", async () => {
     const mapping = `${process.getuid!()}:${process.getgid!()}`;
     for (const engine of ENGINES) {
       for (const ociRuntime of [undefined, "runsc"]) {

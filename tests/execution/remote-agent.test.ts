@@ -307,7 +307,7 @@ describe("an agent run on a worker", () => {
 describe("the pod of an agent run on a worker", () => {
   const held = (w: Awaited<ReturnType<typeof world>>) => `cat > /dev/null; touch ${w.seen}/ready; ${w.wait("go")}; ${claudeResult()}`;
 
-  test("the harness runs in a pod named after the run, created before it and removed with it", async () => {
+  test("AC-5.1: the harness runs in a pod named after the run, created before it and its holder, and removed with them", async () => {
     const w = await world();
     const running = w.run(held(w));
     await w.noted("ready");
@@ -392,7 +392,7 @@ describe("the pod of an agent run on a worker", () => {
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
-  test("a pod or a holder the engine refuses ends the run as a setup failure and leaves nothing", async () => {
+  test("AC-5.3: a pod or a holder the engine refuses ends the run as a setup failure and leaves nothing", async () => {
     for (const command of ["pod create", "run holder"]) {
       const w = await world();
       await w.podman.failing(command, { code: 125, message: "the engine refused" });
