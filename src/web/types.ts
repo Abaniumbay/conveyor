@@ -153,6 +153,10 @@ export interface IssueCardViewModel {
   paused: boolean;
   /** A running or queued item can be paused by removing its enrollment label. */
   pausable: boolean;
+  /** An operator promoted the item: it goes first wherever items wait for a slot. */
+  promoted: boolean;
+  /** An unfinished enrolled leaf item can be promoted. */
+  promotable: boolean;
   /** A paused item can restore its enrollment label. */
   resumable: boolean;
   /** A stopped parent can clear its stop and keep waiting for independently running children. */

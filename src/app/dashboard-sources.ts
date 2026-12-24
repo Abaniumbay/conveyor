@@ -13,7 +13,7 @@ import type { RepositorySummaries } from "./repository-summary";
 /** The store reads the dashboard makes. */
 export type DashboardStore =
   & Pick<ItemStore,
-    | "getIssue" | "listIssues" | "repositoryPause" | "listDependencies" | "listDependents" | "listChildren"
+    | "getIssue" | "listIssues" | "promotionOf" | "repositoryPause" | "listDependencies" | "listDependents" | "listChildren"
     | "getActiveWorkspace" | "hasMergedPullRequest" | "countFinishedIssues" | "listRecentActivity"
     | "listFinishedIssues" | "listBoardIssues" | "countDoneIssuesByRepository" | "projectedStateOf" | "listIssuesWithSkippedReviews">
   & Pick<JournalStore, "executions" | "getStageState" | "listStageStates" | "currentStopSummary" | "listStageTransitions">

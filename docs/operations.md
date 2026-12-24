@@ -278,10 +278,17 @@ conveyor item history conveyor:90     # stage transitions
 conveyor item logs conveyor:90 --follow   # agent events, tool calls and checks
 conveyor item retry conveyor:90 --note "rotated the key"
 conveyor item pause conveyor:90       # adds conveyor:paused; resume removes it
+conveyor item promote conveyor:90     # it goes first for every free slot; unpromote takes it back
 conveyor questions list
 conveyor questions answer <id> <answer>
 conveyor logs --level warn --since 1h --follow
 ```
+
+### Promoting an item
+
+When one item has to be done as soon as possible while many others wait, promote it instead of pausing the others: on the item's page in the dashboard use **Promote** (a superuser account; **Undo promotion** takes it back), or run `conveyor item promote <item>` and `conveyor item unpromote <item>`. A promoted item goes first wherever items wait for their turn: for a runner, for a slot of its stage or repository, for a free worker slot and for an in-progress slot of its repository (`inFlight`). It stays first through all its stages until it is done or you undo the promotion, and a restart keeps it. When several items are promoted, the one promoted first goes first; promoting an item again changes nothing, and promoting it again after undoing it puts it behind the promoted items.
+
+A promotion changes who gets the next free slot and nothing else. It never stops running work, never exceeds `settings.runners`, a stage's or repository's `concurrency` or `inFlight`, and it does not make an item run before its dependencies are met: the item page and `conveyor item show` say that the promoted item waits for a blocker and name it by number, so that you can promote the blocker too. The board marks a promoted card, the item page shows **Promoted**, and the state is Conveyor's own: no label or issue change is made on GitHub.
 
 Conveyor leaves ordinary completed issues open and marks them `conveyor:closable` for an owner or
 normal pull-request closing reference. The only direct source close is an active roll-up parent

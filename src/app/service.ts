@@ -7,6 +7,7 @@ import { applyRetention, type RetentionPolicy, type RetentionReport } from "./re
 import type { StageOutcome } from "../engine/stage-executor";
 import type { ConveyorConfig } from "../config/load";
 import { isNativeStage } from "../config/schema";
+import { promotableIssue } from "../core/promotion";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { SchedulerCandidate } from "../core/scheduler";
 import { applyClosedItemOffboarding, applyStageTransition } from "../core/transition";
@@ -1021,6 +1022,8 @@ export class ConveyorService {
     commands.handle("item.resumeRollup", (input) => this.resumeRollupParent(input.issueId));
     commands.handle("item.pause", (input, actor) => this.pauseIssue(input.issueId, actor.name));
     commands.handle("item.resume", (input, actor) => this.resumeIssue(input.issueId, actor.name));
+    commands.handle("item.promote", (input) => this.promoteIssue(input.issueId));
+    commands.handle("item.unpromote", (input) => this.unpromoteIssue(input.issueId));
     commands.handle("repository.pause", (input, actor) => this.pauseRepository(input.repositoryId, input.reason, actor.name));
     commands.handle("repository.resume", (input) => this.resumeRepository(input.repositoryId));
     commands.handle("item.postMessage", (input, actor) => this.postIssueMessage(input.issueId, input.message, actor.name));
@@ -2693,6 +2696,24 @@ export class ConveyorService {
   /** Pauses an item by adding the paused label; its labels, stage, worktree and history are kept. */
   pauseIssue(issueId: string, actor: string): Promise<{ stageId: string | null }> {
     return this.#admission.pauseItem(issueId, actor);
+  }
+
+  /** Promotes an item; the order of promotions is kept in the store. Nothing is written to the source and no run is touched. */
+  promoteIssue(issueId: string): { promoted: boolean } {
+    const issue = this.store.getIssue(issueId);
+    if (!issue) throw new Error("issue not found");
+    if (!promotableIssue(issue, this.store.listChildren(issueId).length)) {
+      throw new CommandInputError("only an unfinished enrolled item without children can be promoted");
+    }
+    this.store.promoteIssue(issueId);
+    return { promoted: true };
+  }
+
+  /** Ends an item's promotion. */
+  unpromoteIssue(issueId: string): { promoted: boolean } {
+    if (!this.store.getIssue(issueId)) throw new Error("issue not found");
+    this.store.unpromoteIssue(issueId);
+    return { promoted: false };
   }
 
   /** Resumes a paused item by removing the paused label; reports whether its stage started or queued. */

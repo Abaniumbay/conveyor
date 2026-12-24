@@ -554,6 +554,42 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     return null;
   }
 
+  /** The issue id a route carries, or null when it is not valid. */
+  function decodedIssueId(raw: string): string | null {
+    try {
+      const id = decodeURIComponent(raw);
+      return id && id.length <= 500 ? id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The promote and undo-promotion routes: superuser only, CSRF-checked, and only a command is sent. */
+  async function promotionRoute(request: Request): Promise<Response | null> {
+    let path: string;
+    try { path = new URL(request.url).pathname; } catch { return null; }
+    const match = /^\/api\/issues\/([^/]{1,1000})\/(promote|unpromote)$/.exec(path);
+    if (!match) return null;
+    const command = match[2] === "promote" ? "item.promote" : "item.unpromote";
+    const refused = request.method !== "POST" ? response(null, 405, "text/plain; charset=utf-8", { allow: "POST" }) : requireSuperuser(request);
+    if (refused) return refused;
+    const currentSession = session(request)!;
+    const issueId = decodedIssueId(match[1]!);
+    if (!issueId) return text("Invalid issue id", 400);
+    const form = await readForm(request, maxBodyBytes);
+    if (form instanceof Response) return form;
+    if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+    try {
+      const { result, correlationId } = await dependencies.dispatch(command, { issueId }, actorOf(currentSession));
+      return json({ accepted: true, result: result ?? null, correlationId }, 202);
+    } catch (error) {
+      const handled = commandError(error);
+      if (handled) return handled;
+      const message = error instanceof Error ? error.message : "Unable to change the promotion of item";
+      return text(message, message === "issue not found" ? 404 : 409);
+    }
+  }
+
   const handle = async (request: Request): Promise<Response> => {
     let url: URL;
     try {
@@ -1624,7 +1660,7 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     return text("Not found", 404);
   };
   return async (request: Request): Promise<Response> => {
-    const result = await handle(request);
+    const result = (await promotionRoute(request)) ?? (await handle(request));
     // Loading a page counts as activity: a session past half its lifetime is extended, so only a
     // stretch without visits signs anyone out.
     if (request.method === "GET" && result.status === 200 && !result.headers.has("set-cookie") && result.headers.get("content-type")?.startsWith("text/html")) {

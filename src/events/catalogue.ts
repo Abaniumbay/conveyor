@@ -70,6 +70,8 @@ export const EVENT_CATALOGUE = {
     reason: z.enum(["retry", "message", "resume", "answer"]),
   }).strict()),
   "item.stopSummaryRecorded": define("Items", "The Operator recorded a short advice summary for an item's current stop; `stopId` names the stop. The text is not in the event.", z.object({ stopId: id }).strict()),
+  "item.promoted": define("Items", "An operator promoted an item: it goes first wherever items wait for a slot; order is its place among the promoted items.", z.object({ order: z.number().int().positive() }).strict()),
+  "item.unpromoted": define("Items", "An item's promotion ended: an operator undid it, or the item is done.", z.object({}).strict()),
   "item.queueChanged": define("Items", "An item's backlog position changed; null rank leaves the queue.", z.object({ rank: z.number().nullable() }).strict()),
   "item.relationshipsChanged": define("Items", "An item's stored parent or blockers changed.", z.object({
     parentId: nullableId, dependencies: z.array(id),

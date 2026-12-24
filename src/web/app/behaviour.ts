@@ -543,7 +543,7 @@ function formFields(form: HTMLFormElement, csrfToken: string): URLSearchParams {
 }
 
 /** The forms the application sends itself; any other form posts to the server as it always did. */
-const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-resume-form], [data-pause-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-worker-drain], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
+const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-resume-form], [data-pause-form], [data-promote-form], [data-unpromote-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-worker-drain], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
 
 /** Shows a form's outcome in its status line. */
 function formStatus(form: HTMLFormElement, message: string, error: boolean): void {
@@ -596,34 +596,56 @@ async function startSteering(form: HTMLFormElement, csrfToken: string, redraw: (
   }
 }
 
-async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
-  if (form.matches("[data-repository-sync]")) {
-    const button = form.querySelector("[data-repository-sync-submit]");
-    const status = form.closest("section")?.querySelector("[data-repository-sync-status]");
-    if (!(button instanceof HTMLButtonElement) || button.disabled) return true;
-    button.disabled = true;
-    button.setAttribute("aria-busy", "true");
-    button.textContent = "Syncing…";
-    if (status instanceof HTMLElement) {
-      status.textContent = "Reading the repository from GitHub…";
-      delete status.dataset.error;
-    }
-    try {
-      const { body } = await post(form.action, new URLSearchParams({ csrf: csrfToken }));
-      if (body.failed) throw new Error("GitHub could not be read; the repository status shows why.");
-      if (status) status.textContent = `Synced ${typeof body.issues === "number" ? `${body.issues} issues` : "the repository"} just now.`;
-    } catch (error) {
-      if (status instanceof HTMLElement) {
-        status.textContent = `Sync failed: ${error instanceof Error ? error.message : "unknown error"}`;
-        status.dataset.error = "true";
-      }
-    } finally {
-      button.disabled = false;
-      button.removeAttribute("aria-busy");
-      button.textContent = "Sync now";
-    }
-    return true;
+/** Sends a promote or undo-promotion form; the page learns the result from the live feed. */
+async function submitPromotionForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
+  const undo = form.matches("[data-unpromote-form]");
+  const url = form.getAttribute(undo ? "data-unpromote-url" : "data-promote-url");
+  const button = form.querySelector(undo ? "[data-unpromote-submit]" : "[data-promote-submit]");
+  const status = form.querySelector(undo ? "[data-unpromote-status]" : "[data-promote-status]");
+  if (!url || !(button instanceof HTMLButtonElement)) return true;
+  button.disabled = true;
+  if (status) status.textContent = undo ? "Undoing…" : "Promoting…";
+  try {
+    await post(url, new URLSearchParams({ csrf: csrfToken }));
+    if (status) status.textContent = undo ? "Promotion undone." : "Item promoted.";
+  } catch (error) {
+    if (status) status.textContent = `${undo ? "Undo" : "Promote"} failed${error instanceof Error ? `: ${error.message}` : "."}`;
+    button.disabled = false;
   }
+  return true;
+}
+
+/** Syncs a repository from its dashboard form and reports the outcome in the form's own status line. */
+async function submitRepositorySync(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
+  const button = form.querySelector("[data-repository-sync-submit]");
+  const status = form.closest("section")?.querySelector("[data-repository-sync-status]");
+  if (!(button instanceof HTMLButtonElement) || button.disabled) return true;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  button.textContent = "Syncing…";
+  if (status instanceof HTMLElement) {
+    status.textContent = "Reading the repository from GitHub…";
+    delete status.dataset.error;
+  }
+  try {
+    const { body } = await post(form.action, new URLSearchParams({ csrf: csrfToken }));
+    if (body.failed) throw new Error("GitHub could not be read; the repository status shows why.");
+    if (status) status.textContent = `Synced ${typeof body.issues === "number" ? `${body.issues} issues` : "the repository"} just now.`;
+  } catch (error) {
+    if (status instanceof HTMLElement) {
+      status.textContent = `Sync failed: ${error instanceof Error ? error.message : "unknown error"}`;
+      status.dataset.error = "true";
+    }
+  } finally {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+    button.textContent = "Sync now";
+  }
+  return true;
+}
+
+async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
+  if (form.matches("[data-repository-sync]")) return submitRepositorySync(form, csrfToken);
   if (form.matches("[data-worker-drain]")) {
     const button = form.querySelector("button[type='submit']");
     if (!(button instanceof HTMLButtonElement) || button.disabled) return true;
@@ -707,6 +729,7 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     }
     return true;
   }
+  if (form.matches("[data-promote-form], [data-unpromote-form]")) return submitPromotionForm(form, csrfToken);
   if (form.matches("[data-retry-form], [data-resume-form], [data-pause-form], [data-resume-rollup-form]")) {
     const retry = form.matches("[data-retry-form]");
     const rollup = form.matches("[data-resume-rollup-form]");

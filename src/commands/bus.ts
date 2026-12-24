@@ -14,6 +14,8 @@ export interface CommandResults {
   "item.resumeRollup": { stageId: string };
   "item.pause": { stageId: string | null };
   "item.resume": { status: "started" | "queued"; stageId: string | null };
+  "item.promote": { promoted: boolean };
+  "item.unpromote": { promoted: boolean };
   "item.postMessage": unknown;
   "question.answer": void;
   "gate.approve": void;

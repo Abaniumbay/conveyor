@@ -2,6 +2,7 @@
 // the Operator view and the server status. They are built only from DashboardSources (store reads,
 // the configuration and the service's live state), never from the service or the whole store.
 
+import { promotableIssue } from "../../core/promotion";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 
@@ -455,7 +456,7 @@ export class DashboardViews {
         retryable,
         retryTargetStage: retryable ? this.#sources.retryTargetStage(issue.id) : null,
         paused: projectedState === "paused",
-        pausable: this.#pausableIssue(viewIssue),
+        pausable: this.#pausableIssue(viewIssue), ...this.#promotionFields(viewIssue, childrenFor(issue.id).length),
         resumable,
         resumableRollup,
         stoppedRollup: stopped && children.length > 0,
@@ -1234,7 +1235,7 @@ export class DashboardViews {
       retryable,
       retryTargetStage: retryable ? this.#sources.retryTargetStage(issue.id) : null,
       paused: projectedState === "paused",
-      pausable: this.#pausableIssue(viewIssue),
+      pausable: this.#pausableIssue(viewIssue), ...this.#promotionFields(viewIssue, childrenFor(issue.id).length),
       resumable,
       resumableRollup,
       stoppedRollup: stopped && children.length > 0,
@@ -1404,6 +1405,11 @@ export class DashboardViews {
       const entry = Object.entries(issue.metadata.fields).find(([field]) => field.toLocaleLowerCase() === name.toLocaleLowerCase());
       return entry ? [{ name: entry[0], value: entry[1] }] : [];
     });
+  }
+
+  /** Whether the item is promoted, and whether it can be. */
+  #promotionFields(issue: StoredIssue, childCount: number): { promoted: boolean; promotable: boolean } {
+    return { promoted: this.#store.promotionOf(issue.id) !== null, promotable: promotableIssue(issue, childCount) };
   }
 
   /** Whether an open, enrolled item with a stage can be paused by adding the paused label. */

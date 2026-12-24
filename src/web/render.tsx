@@ -257,6 +257,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
         <div class="details-status">
           <span class={`andon andon--${issueSignal(issue)}`} aria-hidden="true" />
           <strong>{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</strong>
+          {issue.promoted && <span class="issue-promoted-mark" data-promoted>· Promoted</span>}
           {issue.children.length > 0 && <span>· Roll-up</span>}
           {issue.closable && <span>· Closable</span>}
           {issue.noSplit && <span>· No split</span>}
@@ -271,6 +272,14 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
         {canManage && issue.pausable && <form class="retry-form" data-pause-form data-pause-url={`/api/issues/${encodeURIComponent(issue.id)}/pause`}>
           <button type="submit" class="action-button action-button--secondary" data-pause-submit>Pause</button>
           <span role="status" aria-live="polite" data-pause-status />
+        </form>}
+        {canManage && issue.promotable && !issue.promoted && <form class="retry-form" data-promote-form data-promote-url={`/api/issues/${encodeURIComponent(issue.id)}/promote`}>
+          <button type="submit" class="action-button action-button--secondary" data-promote-submit>Promote</button>
+          <span role="status" aria-live="polite" data-promote-status />
+        </form>}
+        {canManage && issue.promoted && <form class="retry-form" data-unpromote-form data-unpromote-url={`/api/issues/${encodeURIComponent(issue.id)}/unpromote`}>
+          <button type="submit" class="action-button action-button--secondary" data-unpromote-submit>Undo promotion</button>
+          <span role="status" aria-live="polite" data-unpromote-status />
         </form>}
         {canManage && issue.resumable && <form class="retry-form" data-resume-form data-resume-url={`/api/issues/${encodeURIComponent(issue.id)}/resume`}>
           <button type="submit" class="action-button action-button--secondary" data-resume-submit>Resume</button>
@@ -580,7 +589,7 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
   const filterState = boardFilterState(issue);
   return (
     <article
-      class={`issue issue--${issue.tone}${issue.working ? " issue--working" : ""}${glowClass}${rollup ? " issue--rollup" : ""}${issue.paused ? " issue--paused" : ""} repo-color-${issue.repositoryColor}`}
+      class={`issue issue--${issue.tone}${issue.working ? " issue--working" : ""}${glowClass}${rollup ? " issue--rollup" : ""}${issue.paused ? " issue--paused" : ""}${issue.promoted ? " issue--promoted" : ""} repo-color-${issue.repositoryColor}`}
       data-issue-id={issue.id}
       data-dialog-open={dialogId}
       data-number={issue.number}
@@ -591,7 +600,7 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
       data-board-repository={issue.repository}
       data-board-state={filterState}
     >
-      <p class="issue-kicker"><RepositoryBadge repository={issue.repository} /><span class="issue-number">#{issue.number}</span>{issue.repositoryPaused && <span class="repository-pause-badge">Repository paused</span>}{issue.paused && <span class="repository-pause-badge issue-paused-badge">Paused</span>}{stageLabel && <span class="issue-stage">{stageLabel}</span>}</p>
+      <p class="issue-kicker"><RepositoryBadge repository={issue.repository} /><span class="issue-number">#{issue.number}</span>{issue.repositoryPaused && <span class="repository-pause-badge">Repository paused</span>}{issue.paused && <span class="repository-pause-badge issue-paused-badge">Paused</span>}{issue.promoted && <span class="repository-pause-badge issue-promoted-badge">Promoted</span>}{stageLabel && <span class="issue-stage">{stageLabel}</span>}</p>
       {thread && <FamilyThread issue={issue} />}
       <h3 class="issue-title"><button type="button" class="card-open" aria-haspopup="dialog">{issue.title}</button></h3>
       <p class="issue-status">

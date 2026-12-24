@@ -3059,6 +3059,41 @@ describe("pause eligibility", () => {
     expect(cards.find((c) => c.id === "paused")).toBeDefined();
     store.close();
   });
+
+  test("AC-1.2 AC-40.1 flags an unfinished enrolled leaf item as promotable and a promoted item as promoted, and no other", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-promotable-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = dashboardResumeConfig(root);
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: root, configHash: config.hash });
+    const add = (id: string, n: number, stage: string | null, state: string) => {
+      store.upsertIssue({ id, repositoryId: "repo", sourceNumber: n, sourceUrl: `https://example.com/issues/${n}`, title: id, body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-10-21T00:00:00Z" });
+      store.setIssueProjection(id, { stage: stage as never, state: state as never, warning: null });
+    };
+    add("leaf", 1, "refinement", "active");
+    add("promoted", 2, "refinement", "active");
+    add("parent", 3, "refinement", "active");
+    add("child", 4, "refinement", "active");
+    add("done", 5, "refinement", "done");
+    add("backlog", 6, null, "queued");
+    store.replaceRelationships("child", { parentId: "parent", siblingOrder: null }, []);
+    store.promoteIssue("promoted");
+    const views = dashboardViews(new ConveyorService(config, store, {} as never));
+    const expected: Record<string, { promotable: boolean; promoted: boolean }> = {
+      leaf: { promotable: true, promoted: false },
+      promoted: { promotable: true, promoted: true },
+      parent: { promotable: false, promoted: false },
+      child: { promotable: true, promoted: false },
+      done: { promotable: false, promoted: false },
+      backlog: { promotable: false, promoted: false },
+    };
+    for (const [id, flags] of Object.entries(expected)) expect(views.issueDetails("csrf", id)).toMatchObject(flags);
+    const dashboard = views.dashboard("csrf");
+    const cards = [...dashboard.backlog, ...dashboard.attention.issues, ...dashboard.stages.flatMap((stage) => [...stage.issues])] as Array<{ id: string; promoted: boolean; promotable: boolean }>;
+    expect(cards.find((card) => card.id === "promoted")).toMatchObject(expected.promoted!);
+    expect(cards.find((card) => card.id === "leaf")).toMatchObject(expected.leaf!);
+    store.close();
+  });
 });
 
 describe("the machine of each run and step in an item's activity", () => {

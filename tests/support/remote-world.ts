@@ -39,7 +39,7 @@ export interface RemoteWorldOptions {
   services?: Record<string, unknown> | ((folders: { seen: string }) => Record<string, unknown>);
   /** The `settings` of the implementation stage. */
   stage?: Record<string, unknown>;
-  connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "visibility">>;
+  connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "visibility" | "promotion">>;
   noWorkspace?: boolean;
   noWorker?: boolean;
   /** Makes the worker's folder as deep as a long home would. */

@@ -916,6 +916,25 @@ describe("steps on workers", () => {
     expect(first.executed).toEqual(["issue"]);
     await first.service.close();
   });
+
+  test("AC-33.2 a promoted item whose step needs a worker that is full waits with the usual worker wait", async () => {
+    const { first } = await setup(false, false, "script");
+    first.store.promoteIssue("issue");
+    const journal = first.store.executions();
+    const epoch = journal.stageEpoch("issue");
+    const later = new Date(Date.now() + 60 * 60_000).toISOString();
+    const { record } = journal.planExecution({ itemId: "issue", stage: "implementation", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "runScript" });
+    journal.markPending(record.id, { wakeAt: later, deadlineAt: null, message: "Waiting for a worker: every worker that fits is busy", waitFor: { topics: ["workers"], kind: "default" } }, epoch);
+    journal.saveCursor({
+      issueId: "issue", stage: "implementation", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions",
+      taskInstanceId: "runScript", state: "pending", feedback: null, pendingSince: later, wakeAt: later, deadlineAt: null,
+    }, epoch);
+    schedule(first.service);
+    expect(first.executed).toEqual([]);
+    expect(first.store.promotionOf("issue")).toBe(1);
+    expect(dashboardViews(first.service).issueJourney("issue")?.now).toMatchObject({ state: "waiting", reason: "Waiting for a worker: every worker that fits is busy" });
+    await first.service.close();
+  });
 });
 
 describe("gate-only executions", () => {

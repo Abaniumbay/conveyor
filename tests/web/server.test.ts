@@ -88,7 +88,7 @@ const detailIssue: IssueCardViewModel = {
   needsAttention: false,
   retryable: false,
   paused: false,
-  pausable: false,
+  pausable: false, promoted: false, promotable: false,
   resumable: false,
   resumableRollup: false,
   stoppedRollup: false,
@@ -110,6 +110,8 @@ interface CallLog {
   retries: unknown[][];
   resumes: unknown[][];
   pauses: unknown[][];
+  promotions: unknown[][];
+  unpromotions: unknown[][];
   dismissals: unknown[][];
   boardApprovals: unknown[][];
   manualApprovals: unknown[][];
@@ -121,7 +123,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes",
     secureCookies: false,
   });
-  const calls: CallLog = { answers: [], reorders: [], moves: [], webhooks: [], mcp: [], steering: [], issueActivity: [], workerPage: [], issueRunEvents: [], issueConversation: [], issueJourney: [], messages: [], retries: [], resumes: [], pauses: [], dismissals: [], boardApprovals: [], manualApprovals: [] };
+  const calls: CallLog = { answers: [], reorders: [], moves: [], webhooks: [], mcp: [], steering: [], issueActivity: [], workerPage: [], issueRunEvents: [], issueConversation: [], issueJourney: [], messages: [], retries: [], resumes: [], pauses: [], promotions: [], unpromotions: [], dismissals: [], boardApprovals: [], manualApprovals: [] };
   const dependencies = {
     auth,
     username: "operator",
@@ -214,6 +216,8 @@ function setup(overrides: Record<string, unknown> = {}) {
     postIssueMessage: async (...args: unknown[]) => { calls.messages.push(args); },
     retryIssue: async (...args: unknown[]) => { calls.retries.push(args); return { status: "queued", stageId: "implementation" }; },
     pauseIssue: async (...args: unknown[]) => { calls.pauses.push(args); return { stageId: "refinement" }; },
+    promoteIssue: (...args: unknown[]) => { calls.promotions.push(args); return { promoted: true }; },
+    unpromoteIssue: (...args: unknown[]) => { calls.unpromotions.push(args); return { promoted: false }; },
     resumeIssue: async (...args: unknown[]) => { calls.resumes.push(args); return { status: "queued", stageId: "refinement" }; },
     resumeRollupParent: async () => ({ stageId: "implementation" }),
     dismissFinding: async (...args: unknown[]) => { calls.dismissals.push(args); },
@@ -1257,6 +1261,34 @@ describe("createWebHandler", () => {
     expect(calls.pauses).toHaveLength(1);
   });
 
+  const csrfProtected = (action: "promote" | "unpromote", command: "promotions" | "unpromotions", calls: string) => async () => {
+    const { handler, auth, calls: log, events } = setup({ maxBodyBytes: 8_192 });
+    const recorded = log[command];
+    const url = `https://example.com/api/issues/github%3Aowner%2Frepo%231/${action}`;
+    expect((await handler(new Request(url, { method: "POST" }))).status).toBe(401);
+    const { cookie } = await login(handler);
+    const headers = { cookie, "content-type": "application/x-www-form-urlencoded" };
+    expect((await handler(new Request(url, { method: "POST", headers, body: "csrf=invalid-token" }))).status).toBe(403);
+    expect((await handler(new Request(url, { method: "POST", headers, body: "" }))).status).toBe(403);
+    expect((await handler(new Request(url, { method: "POST", headers: { ...headers, "x-csrf-token": "wrong" }, body: "" }))).status).toBe(403);
+    expect((await handler(new Request(url, { method: "GET", headers: { cookie } }))).status).toBe(405);
+    expect(recorded).toEqual([]);
+    expect(events.read({ type: "command.accepted" })).toEqual([]);
+    const csrf = auth.getSession(cookie)?.csrfToken ?? "";
+    const accepted = await handler(new Request(url, { method: "POST", headers, body: new URLSearchParams({ csrf }) }));
+    expect(accepted.status).toBe(202);
+    expect(recorded).toEqual([["github:owner/repo#1"]]);
+    expect(events.read({ type: "command.accepted" }).map((event) => event.payload)).toEqual([{ command: calls }]);
+    const member = auth.createSession({ id: "member", username: "member", role: "user", avatar: "🦊", sessionVersion: 1 })!;
+    expect((await handler(new Request(url, {
+      method: "POST", headers: { cookie: member.cookie.split(";", 1)[0]!, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf: member.csrfToken }),
+    }))).status).toBe(403);
+    expect(recorded).toHaveLength(1);
+  };
+  test("AC-8.1 promotes an item only through a superuser's CSRF-protected request", csrfProtected("promote", "promotions", "item.promote"));
+  test("AC-9.1 undoes a promotion only through a superuser's CSRF-protected request", csrfProtected("unpromote", "unpromotions", "item.unpromote"));
+
   test("reports a rejected source retry as a conflict", async () => {
     const { handler, auth } = setup({ retryIssue: async () => { throw new Error("source label update failed"); } });
     const { cookie } = await login(handler);
@@ -1521,6 +1553,8 @@ describe("dashboard commands", () => {
       ["item.retry", () => form(`/api/issues/${ISSUE}/retry`, { note: "" })],
       ["item.pause", () => form(`/api/issues/${ISSUE}/pause`, {})],
       ["item.resume", () => form(`/api/issues/${ISSUE}/resume`, {})],
+      ["item.promote", () => form(`/api/issues/${ISSUE}/promote`, {})],
+      ["item.unpromote", () => form(`/api/issues/${ISSUE}/unpromote`, {})],
       ["item.resumeRollup", () => form(`/api/issues/${ISSUE}/resume-waiting`, {})],
       ["finding.dismiss", () => json(`/api/issues/${ISSUE}/findings/f-1/dismiss`, { reason: "Not applicable" })],
       ["steering.start", () => form("/steering", { prompt: "Check the board" })],

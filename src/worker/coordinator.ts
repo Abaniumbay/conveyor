@@ -36,6 +36,8 @@ export interface WorkerCoordinatorOptions {
   visibility: (repositoryId: string) => WorkerNeeds["repository"]["visibility"];
   /** The release of this process, which every worker follows. */
   version: string;
+  /** Where an operator's promotion put an item among the promoted ones (1 is first); null when it is not promoted. Read each time it matters. */
+  promotion?: (itemId: string) => number | null;
 }
 
 interface Connection {
@@ -48,6 +50,16 @@ interface Connection {
 }
 
 type Socket = ServerWebSocket<Connection>;
+
+/** A job that was refused for want of a free slot and has not been given one since. */
+interface Waiter {
+  request: JobRequest;
+  /** On the monotonic clock. */
+  asked: number;
+}
+
+/** A waiter that has not asked again for this long is gone: its step looks again every minute and when a job ends. */
+const WAITER_MS = 150_000;
 
 export interface JobRequest extends Omit<WorkerNeeds, "repository"> {
   id: string;
@@ -106,6 +118,8 @@ export class WorkerCoordinator {
   /** When each worker was last heard, on a clock that never jumps. One that was not heard yet counts from the start of the service. */
   readonly #heard = new Map<string, number>();
   readonly #started = performance.now();
+  /** The jobs refused for want of a slot, by job: a promoted one among them is served before a job that was not promoted. */
+  readonly #waiting = new Map<string, Waiter>();
   readonly #sweep: ReturnType<typeof setInterval>;
   #unproven = 0;
   #server: Server<Connection> | null = null;
@@ -172,34 +186,101 @@ export class WorkerCoordinator {
 
   /** Throws the `NoWorkerError` that `take` would. */
   check(request: JobRequest): void {
-    this.#choose(request);
+    this.#place(request);
   }
 
-  /** The best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
-  #choose({ id, origin, services, ...own }: JobRequest): { worker: Candidate; name: string } {
-    const needs = { ...own, memory: sum(own.memory, services?.memory), cpus: sum(own.cpus, services?.cpus) };
-    const { workers, visibility } = this.#options;
-    const { repositoryId } = origin;
-    const holder = workers.activeLeases().find((lease) => lease.jobId === id) ?? workers.unconfirmedHolder(id);
-    if (holder) throw new NoWorkerError(`an earlier attempt has not ended yet on worker ${workers.get(holder.workerId)?.name ?? holder.workerId}`, true);
+  /**
+   * The worker the job may take now. A job refused for want of a slot waits, and a slot a promoted job waits for is kept
+   * for it.
+   */
+  #place(request: JobRequest): { worker: Candidate; name: string } {
+    let chosen: { worker: Candidate; name: string; ranked: Candidate[]; names: Map<string, string> };
+    try {
+      chosen = this.#choose(request);
+    } catch (error) {
+      if (error instanceof NoWorkerError && error.message === "every worker that fits is busy") throw this.#wait(request);
+      throw error;
+    }
+    const { ranked } = chosen;
+    // Decide on every worker that fits: each promoted waiter ahead takes the least preferred slot it fits, and the job
+    // takes the best worker that still has a slot left.
+    const free = new Map(ranked.map((worker) => [worker.id, slotsOf({ facts: worker.facts, machine: worker.machine }) - this.#options.workers.activeLeases(worker.id).length]));
+    for (const waiter of this.#waitersAhead(request)) {
+      const needs = this.#needs(waiter);
+      const taken = [...ranked].reverse().find((worker) => (free.get(worker.id) ?? 0) > 0 && "workers" in selectWorkers([worker], needs));
+      if (taken) free.set(taken.id, free.get(taken.id)! - 1);
+    }
+    const left = ranked.find((worker) => (free.get(worker.id) ?? 0) > 0);
+    if (!left) throw this.#wait(request);
+    return { worker: left, name: chosen.names.get(left.id)! };
+  }
+
+  /** The connected workers as the choice sees them, with their names. */
+  #candidates(repositoryId: string): { candidates: Candidate[]; names: Map<string, string> } {
+    const { workers } = this.#options;
     const names = new Map<string, string>();
     const candidates = workers.list().flatMap(({ id: workerId, name, presence, drainedAt, facts }): Candidate[] => {
       if (!facts || !this.#connected.has(workerId)) return [];
       names.set(workerId, name);
       return [{ id: workerId, facts, machine: this.#machine(name), jobs: workers.activeLeases(workerId).length, held: this.#held(workerId), draining: presence === "draining" || drainedAt !== null, knowsRepository: workers.hasRun(workerId, repositoryId), lacks: (image) => this.#lacks.get(workerId)?.get(image), unbuilt: (image) => this.#unbuilt.get(workerId)?.has(image) ?? false }];
     });
-    const selection = selectWorkers(candidates, { ...needs, repository: { id: repositoryId, visibility: visibility(repositoryId) } });
+    return { candidates, names };
+  }
+
+  #needs({ origin, services, id: _id, ...own }: JobRequest): WorkerNeeds {
+    const { repositoryId } = origin;
+    return { ...own, memory: sum(own.memory, services?.memory), cpus: sum(own.cpus, services?.cpus), repository: { id: repositoryId, visibility: this.#options.visibility(repositoryId) } };
+  }
+
+  /** The best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
+  #choose(request: JobRequest): { worker: Candidate; name: string; ranked: Candidate[]; names: Map<string, string> } {
+    const { id, origin } = request;
+    const { workers } = this.#options;
+    const holder = workers.activeLeases().find((lease) => lease.jobId === id) ?? workers.unconfirmedHolder(id);
+    if (holder) throw new NoWorkerError(`an earlier attempt has not ended yet on worker ${workers.get(holder.workerId)?.name ?? holder.workerId}`, true);
+    const { candidates, names } = this.#candidates(origin.repositoryId);
+    const selection = selectWorkers(candidates, this.#needs(request));
     if ("reason" in selection) throw new NoWorkerError(selection.reason);
     const [worker] = selection.workers as [Candidate];
-    return { worker, name: names.get(worker.id)! };
+    return { worker, name: names.get(worker.id)!, ranked: selection.workers as Candidate[], names };
+  }
+
+  /** Where the job's item stands among the promoted ones; null when it is not promoted. */
+  #promotionOf(request: JobRequest): number | null {
+    return this.#options.promotion?.(request.origin.itemId) ?? null;
+  }
+
+  /**
+   * The waiting jobs of other items that come before this one: promoted ones, the one promoted first before the others.
+   * Which of them a worker fits is left to the caller: a job a worker does not fit could not use its slot.
+   */
+  #waitersAhead(request: JobRequest): JobRequest[] {
+    const own = this.#promotionOf(request);
+    const now = performance.now();
+    const ahead: JobRequest[] = [];
+    for (const [id, waiter] of this.#waiting) {
+      if (now - waiter.asked > WAITER_MS) { this.#waiting.delete(id); continue; }
+      if (id === request.id || waiter.request.origin.itemId === request.origin.itemId) continue;
+      const theirs = this.#promotionOf(waiter.request);
+      if (theirs === null || (own !== null && own <= theirs)) continue;
+      ahead.push(waiter.request);
+    }
+    return ahead.sort((x, y) => this.#promotionOf(x)! - this.#promotionOf(y)!);
+  }
+
+  /** Remembers that the job waits for a slot and returns what to throw. */
+  #wait(request: JobRequest): NoWorkerError {
+    this.#waiting.set(request.id, { request, asked: performance.now() });
+    return new NoWorkerError("every worker that fits is busy");
   }
 
   /** Gives a job to the best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
   take(request: JobRequest): WorkerJob {
     const { id, origin, services, ...needs } = request;
-    const { worker: { id: workerId, facts, machine }, name } = this.#choose(request);
+    const { worker: { id: workerId, facts, machine }, name } = this.#place(request);
     const lease = this.grant(workerId, id, origin);
-    if (!lease) throw new NoWorkerError("every worker that fits is busy");
+    if (!lease) throw this.#wait(request);
+    this.#waiting.delete(id);
     // Only what the job asked for is held, its services' included, not the limit it gets by default.
     this.#running.get(lease.id)!.asked = { memory: sum(needs.memory, services?.memory) ?? 0, cpus: sum(needs.cpus, services?.cpus) ?? 0 };
     return this.#job(lease, name, {

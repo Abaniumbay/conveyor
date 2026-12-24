@@ -31,10 +31,12 @@ cli conveyor item dismiss-finding
 cli conveyor item history
 cli conveyor item logs
 cli conveyor item pause
+cli conveyor item promote
 cli conveyor item resume
 cli conveyor item resume-waiting
 cli conveyor item retry
 cli conveyor item show
+cli conveyor item unpromote
 cli conveyor logs
 cli conveyor mcp token create
 cli conveyor mcp token list
@@ -519,12 +521,14 @@ event item.enrolled
 event item.fenced
 event item.metadataChanged
 event item.offboarded
+event item.promoted
 event item.purged
 event item.queueChanged
 event item.relationshipsChanged
 event item.requeued
 event item.stageChanged
 event item.stopSummaryRecorded
+event item.unpromoted
 event item.updated
 event itemSource.itemChanged
 event itemSource.pinged
@@ -638,6 +642,7 @@ event-field item.discovered number
 event-field item.enrolled generation
 event-field item.fenced epoch
 event-field item.offboarded status
+event-field item.promoted order
 event-field item.purged number
 event-field item.queueChanged rank
 event-field item.relationshipsChanged dependencies
