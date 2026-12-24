@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import type { CodeHost } from "../codehost/types";
 import { DEFAULT_FINDING_TYPE, FINDING_PRIORITIES, FINDING_TYPES, type Finding } from "../db/review-findings";
+import { reviewPolicyOf } from "../config/review-policy";
 import { DEFAULT_REVIEW_PRIORITY_POLICY, findingBlocks, type ReviewPriorityPolicy } from "../engine/finding-types";
 import type { ReleaseLookup } from "../db/release-lookups";
 import { threadIsOpen } from "../db/review-threads";
@@ -62,13 +63,7 @@ const findingsOf = (deps: Deps) => deps.store.findings();
 /** The stage whose agent runs must give every finding a priority. */
 const REVIEW_STAGE = "review";
 
-/** Which priorities block, by round: the configured policy, or the default for a snapshot or test config without one. */
-export function policyOf(deps: Pick<Deps, "config">): ReviewPriorityPolicy {
-  const configured = deps.config.settings?.reviewPriorities;
-  return configured
-    ? { earlyRounds: configured.earlyRounds, early: configured.blockEarly, later: configured.blockLater }
-    : DEFAULT_REVIEW_PRIORITY_POLICY;
-}
+export const policyOf = (deps: Pick<Deps, "config">): ReviewPriorityPolicy => reviewPolicyOf(deps.config);
 
 /** The round the findings listed for agents belong to: the last review that reached its decision. */
 const decidedRound = (deps: Deps) => Math.max(1, deps.store.reviewRounds().decided(deps.issueId));

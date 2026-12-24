@@ -17,7 +17,7 @@ export type DashboardStore =
     | "getActiveWorkspace" | "hasMergedPullRequest" | "countFinishedIssues" | "listRecentActivity"
     | "listFinishedIssues" | "listBoardIssues" | "countDoneIssuesByRepository" | "projectedStateOf" | "listIssuesWithSkippedReviews">
   & Pick<JournalStore, "executions" | "getStageState" | "listStageStates" | "currentStopSummary" | "listStageTransitions">
-  & Pick<EvidenceStore, "todos" | "listIndicators" | "findings">
+  & Pick<EvidenceStore, "todos" | "listIndicators" | "findings" | "reviewRounds">
   & Pick<RunLogStore,
     | "listActiveIssueRuns" | "costSummary" | "costSummaryByStage" | "getRun" | "listRunsByKind" | "listRunEvents"
     | "listRunEventsPage" | "listIssueRunsPage" | "listIssueActivityPage" | "stepExecutions" | "listHarnessRunEvents">
