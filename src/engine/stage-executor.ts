@@ -12,7 +12,7 @@
 import type { StageExecutionResult } from "../core/pipeline";
 import type { CompiledPipeline, CompiledStage, CompiledTask } from "../tasks/plan";
 import type { Feedback, TaskContext } from "../tasks/context";
-import { pass, pending, runTask, type Route, type TaskRegistry, type TaskResult } from "../tasks/contract";
+import { pass, pending, runTask, type Route, type TaskDefinition, type TaskRegistry, type TaskResult } from "../tasks/contract";
 import { StaleEpochError, type ExecutionStore, type StageCursor } from "../db/journal";
 import { RepositoryPausedError } from "../core/repository-pause";
 import {
@@ -265,6 +265,17 @@ export class StageExecutor {
     return { kind: "parked", stageId: run.stage.id, reason: "pending", wakeAt: null };
   }
 
+  /** Stores a finished task's outcome; the finding gate's outcome and its review round are stored together, so a decision is never without its round. */
+  #settle(run: Run, list: List, definition: TaskDefinition, recordId: string, result: TaskResult): void {
+    const { journal } = this.#o;
+    const decides = list === "exit-gate" && definition.reviewDecision === true;
+    if (result.status === "pass") journal.completeExecution(recordId, result, run.epoch, decides ? { blockers: [] } : undefined);
+    else if (result.status === "fail") {
+      const blockers = (result.details as { blockers?: unknown } | null | undefined)?.blockers;
+      journal.failExecution(recordId, result, run.epoch, decides ? { blockers: Array.isArray(blockers) ? blockers.map(String) : [] } : undefined);
+    }
+  }
+
   async #runTask(run: Run, task: CompiledTask, list: List): Promise<Step> {
     if (run.input.signal?.aborted) return { kind: "aborted" };
     const { journal, registry, clock } = this.#o;
@@ -314,8 +325,7 @@ export class StageExecutor {
         }
         if (result.status === "pending" && !result.approval && expired(running.deadlineAt)) result = timeoutFail(result.message);
       }
-      if (result.status === "pass") journal.completeExecution(record.id, result, run.epoch);
-      else if (result.status === "fail") journal.failExecution(record.id, result, run.epoch);
+      this.#settle(run, list, definition, record.id, result);
     }
 
     if (result.status === "pass") {

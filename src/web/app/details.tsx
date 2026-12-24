@@ -158,7 +158,11 @@ function FindingRow({ issueId, finding, csrfToken, canReclassify, onDismissed }:
   };
   return (
     <li class="finding" data-finding-id={finding.id}>
-      <header><strong class="finding-type" data-finding-type>{humanize(type)}</strong><span class="journey-kind">{humanize(finding.state)}</span></header>
+      <header>
+        <strong class="finding-type" data-finding-type>{humanize(type)}</strong>
+        {finding.priority && <span class="journey-kind" data-finding-priority>{finding.priority}</span>}
+        <span class="journey-kind" data-finding-status>{finding.advisory ? "Not fixed" : humanize(finding.state)}</span>
+      </header>
       <p class="journey-meta">{finding.author}{finding.location && ` · ${finding.location}`}</p>
       {finding.summary && <p class="journey-reason">{finding.summary}</p>}
       {url && <a href={url} target="_blank" rel="noopener noreferrer">Open on the code host ↗</a>}

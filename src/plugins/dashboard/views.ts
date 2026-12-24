@@ -16,6 +16,8 @@ import { runningMachines } from "../../app/running-machines";
 import { itemTransitions } from "../../app/item-history";
 import type { ConveyorConfig } from "../../config/load";
 import { isNativeStage } from "../../config/schema";
+import { findingBlocks } from "../../engine/finding-types";
+import { reviewPolicyOf } from "../../config/review-policy";
 import { STOPPED_ISSUE_STATES } from "../../core/issue-state";
 import { boardStageOrder } from "../../core/pipeline";
 import { stopHeadline, type FinishedIssueCountQuery, type StoredIssue } from "../../db/store";
@@ -1322,6 +1324,10 @@ export class DashboardViews {
     const now = this.#sources.itemNow(issueId, { workerWait: this.#config.workers !== undefined });
     const transitions = itemTransitions(this.#config, this.#store, issueId);
     if (!now || !transitions) return null;
+    // Judged by the last decided review round: a finding blocks when it blocked that decision or the policy makes it block in that round.
+    const latest = this.#store.reviewRounds().latest(issueId);
+    const policy = reviewPolicyOf(this.#config);
+    const blocks = (finding: { id: string; priority: Parameters<typeof findingBlocks>[0] }) => latest?.blockers.includes(finding.id) === true || findingBlocks(finding.priority, latest?.round ?? 1, policy);
     return {
       issueId,
       now,
@@ -1330,6 +1336,8 @@ export class DashboardViews {
         id: finding.id,
         type: finding.type,
         state: finding.state,
+        ...(finding.priority ? { priority: finding.priority } : {}),
+        ...(finding.state === "open" && !blocks(finding) ? { advisory: true as const } : {}),
         author: finding.author,
         location: finding.path === null ? null : finding.line === null ? finding.path : `${finding.path}:${finding.line}`,
         url: finding.url,

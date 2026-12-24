@@ -71,6 +71,10 @@ function hostFake(state: {
       if (state.projectFails) throw new Error("GitHub is down");
       if ((state.resolveFailures ?? 0) > 0) { state.resolveFailures! -= 1; throw new Error("GitHub incident"); }
     },
+    async projectAdvisoryFinding(input) {
+      calls.push(["projectAdvisory", input]);
+      if (state.projectFails) throw new Error("GitHub is down");
+    },
     async resolveNativeFinding(input) {
       calls.push(["resolveNative", input]);
       if (state.nativeFails) throw new Error("thread is locked");
@@ -123,7 +127,7 @@ async function world(hostState: Parameters<typeof hostFake>[0] = {}, withChange 
     delivery: async () => ({ change: { n: 5 }, pullRequest: null, checks: [] }) as never,
     run: { id: "run1", actor: null },
   };
-  return { store, deps, host: fake, events };
+  return { store, deps, host: fake, events, root };
 }
 
 const repository = (ciMode: "required" | "advisory" | "disabled" = "required"): Partial<TaskContext> => ({
@@ -164,6 +168,7 @@ describe("change.load", () => {
     expect(result.output).toEqual({
       ref: { provider: "github", id: ID, number: 5 }, url: "https://x/pull/5", state: "open", draft: false,
       headSha: "h9", baseBranch: "main", mergeable: "unknown", mergeCommitSha: "mc", criteria: [], projectedCriterionIds: [], projectionError: null, findings: [], closedFindings: { resolved: 0, dismissed: 0, withdrawn: 0 }, reviewThreads: { importedHeadSha: "h9", threads: [], settledThreads: 0 },
+      reviewRound: 1, reviewDecidedRound: 0, reviewPolicy: { earlyRounds: 3, early: ["P1", "P2"], later: ["P1"] },
     });
   });
 
@@ -1387,6 +1392,13 @@ describe("criteria checks", () => {
     expect((await run("change.criteriaChecked", { context: ctx({ item: item as never, change: stale }) })).status).toBe("fail");
   });
 
+  test("AC-47.3: an unapproved manual criterion does not block when the only open finding is advisory", async () => {
+    const advisory = { id: "f1", providerKey: null, author: "reviewer", source: "agent" as const, headSha: "head1", state: "open" as const, path: null, line: null, url: "", type: "style" as const, priority: "P3" as const, criterionIds: [] };
+    const context = ctx({ item: item as never, change: change({ criteria: [crit("a", true), crit("b", true), crit("m", false)], findings: [advisory] }) });
+    expect((await run("change.criteriaChecked", { context })).status).toBe("pass");
+    expect((await run("change.findingsResolved", { context })).status).toBe("pass");
+  });
+
   test("both are pure checks reading item and change", () => {
     for (const name of ["change.criteriaInSync", "change.criteriaChecked"]) {
       const def = registry.require(name);
@@ -1476,9 +1488,17 @@ describe("approvals bound to criterion text", () => {
 
 describe("findings", () => {
   const actor = { id: "reviewer", name: "Reviewer", title: "Reviewer" };
+  // A review finding needs a priority; these tests are about other things, so the helper gives each type the one it may have.
+  const priorityFor = (input: unknown) => {
+    const type = (input as { type?: string }).type;
+    return type === "security" ? "P1" : type === "performance" ? "P3" : "P2";
+  };
   const dispatch = (w: Awaited<ReturnType<typeof world>>, name: string, input: unknown, who: typeof actor | null = actor, live = "head1") =>
     dispatchTool(
-      { name, input, actor: who as never, grant: { runId: "run1", stageId: "review", issueScoped: true, actor: null, tasks: new Set([name]) } },
+      {
+        name, actor: who as never, grant: { runId: "run1", stageId: "review", issueScoped: true, actor: null, tasks: new Set([name]) },
+        input: name === "change.comment" && input && typeof input === "object" && !("priority" in input) ? { ...input, priority: priorityFor(input) } : input,
+      },
       { registry, deps: () => w.deps, liveHeadSha: async () => live, store: w.store },
     );
   const findings = (w: Awaited<ReturnType<typeof world>>) => new ReviewFindings(w.store.sqlite());
@@ -1950,7 +1970,7 @@ describe("review thread gate", () => {
 
   test("resolving a Conveyor finding records a source mutation keyed by the finding that resolves its thread", async () => {
     const w = await world();
-    const { findingId } = await dispatch(w, "change.comment", { body: "Fix this", headSha: "head1", path: "a.ts", line: 3 }) as { findingId: string };
+    const { findingId } = await dispatch(w, "change.comment", { body: "Fix this", headSha: "head1", priority: "P2", path: "a.ts", line: 3 }) as { findingId: string };
     await dispatch(w, "change.resolveFinding", { findingId, verdict: "fixed", comment: "Done" }, kaveh);
     const mutation = w.store.getSourceMutationByKey(`finding-thread-resolve:${findingId}`);
     expect(mutation).toMatchObject({ operation: "finding.resolveThread", status: "succeeded", request: { findingId, projection: "inline:11", changeId: ID } });
@@ -1959,7 +1979,7 @@ describe("review thread gate", () => {
 
   test("a thread resolve that fails during an outage is retried on the next load until it succeeds", async () => {
     const w = await world({ resolveFailures: 2 });
-    const { findingId } = await dispatch(w, "change.comment", { body: "Fix this", headSha: "head1", path: "a.ts", line: 3 }) as { findingId: string };
+    const { findingId } = await dispatch(w, "change.comment", { body: "Fix this", headSha: "head1", priority: "P2", path: "a.ts", line: 3 }) as { findingId: string };
     await dispatch(w, "change.resolveFinding", { findingId, verdict: "fixed", comment: "Done" }, kaveh);
     const key = `finding-thread-resolve:${findingId}`;
     expect(w.store.getSourceMutationByKey(key)).toMatchObject({ status: "failed", error: "GitHub incident" });
@@ -1974,7 +1994,7 @@ describe("review thread gate", () => {
 
   test("dismissing a Conveyor finding resolves its thread through a recorded mutation that is retried after a failure", async () => {
     const w = await world({ resolveFailures: 1 });
-    const { findingId } = await dispatch(w, "change.comment", { body: "Fix this", headSha: "head1", path: "a.ts", line: 3 }) as { findingId: string };
+    const { findingId } = await dispatch(w, "change.comment", { body: "Fix this", headSha: "head1", priority: "P2", path: "a.ts", line: 3 }) as { findingId: string };
     await dispatch(w, "change.dismissFinding", { findingId, reason: "Not applicable here" }, { id: "human:amir", name: "amir", title: "Operator" });
     const key = `finding-thread-resolve:${findingId}`;
     expect(w.store.getSourceMutationByKey(key)).toMatchObject({ status: "failed", request: { findingId, verdict: "invalid" } });
@@ -2167,7 +2187,7 @@ describe("bounded review history in the stage context", () => {
   };
   /** An open agent finding created through the tool a reviewer uses. */
   const commentFinding = async (w: World, line = 3) => {
-    const output = await dispatch(w, "change.comment", { body: `Open agent finding on line ${line}`, headSha: "head1", path: "a.ts", line }) as { findingId: string };
+    const output = await dispatch(w, "change.comment", { body: `Open agent finding on line ${line}`, headSha: "head1", priority: "P2", path: "a.ts", line }) as { findingId: string };
     return store(w).get("i1", output.findingId)!;
   };
   const taskContext = (change: ChangeContext | null): TaskContext => ({
@@ -2390,7 +2410,7 @@ describe("bounded review history in the stage context", () => {
     expect(JSON.stringify(saved)).not.toContain("Untrusted text");
     const list = async (input: unknown) => ((await dispatch(w, "change.listFindings", input)) as { findings: Array<{ id: string; state: string; body: string; providerKey: string | null }> }).findings;
     const all = await list({});
-    const expected = store(w).listVisible("i1").map(({ projection: _projection, ...rest }) => rest);
+    const expected = store(w).listVisible("i1").map(({ projection: _projection, ...rest }) => (rest.state === "open" ? { ...rest, blocking: true } : rest));
     expect(all).toEqual(expected);
     expect(all).toHaveLength(83);
     expect(all.every((f) => f.body !== "Untrusted text")).toBe(true);
@@ -2400,5 +2420,196 @@ describe("bounded review history in the stage context", () => {
     expect(expected.filter((f) => f.state === "resolved")).toHaveLength(27);
     expect(store(w).skippedNative("i1").find((s) => s.providerKey === "thread:X")).toMatchObject({ active: true });
     expect(all.find((f) => f.providerKey === "thread:X")).toBeUndefined();
+  });
+});
+
+describe("finding priorities", () => {
+  type World = Awaited<ReturnType<typeof world>>;
+  const reviewer = { id: "reviewer", name: "Reviewer", title: "Reviewer" };
+  const kaveh = { id: "kaveh", name: "Kaveh", title: "Implementer" };
+  /** A tool call as an agent of `stage` makes it: the stored run and the grant are both on that stage, as in production. */
+  const call = (w: World, name: string, input: unknown, options: { stage?: string; who?: typeof reviewer } = {}) => {
+    const stage = options.stage ?? "review";
+    const runId = `run-${stage}`;
+    if (!w.store.getRun(runId)) w.store.createRun({ id: runId, issueId: "i1", stageId: stage, attempt: 1, kind: "agent", status: "running", configHash: "h", startedAt: "2026-01-01T00:00:00Z" });
+    return dispatchTool(
+      { name, input, actor: (options.who ?? reviewer) as never, grant: { runId, stageId: stage, issueScoped: true, actor: null, tasks: new Set([name]) } },
+      { registry, deps: () => ({ ...w.deps, run: { id: runId, actor: null } }), liveHeadSha: async () => "head1", store: w.store },
+    );
+  };
+  const comment = (w: World, input: Record<string, unknown>, options: { stage?: string; who?: typeof reviewer } = {}) =>
+    call(w, "change.comment", { body: "Fix this", headSha: "head1", ...input }, options) as Promise<{ findingId: string; priority: string | null }>;
+  const stored = (w: World) => new ReviewFindings(w.store.sqlite()).list("i1");
+  const created = (w: World) => w.host.calls.filter(([name]) => name === "createFinding");
+  const nothingRecorded = (w: World) => {
+    expect(stored(w)).toHaveLength(0);
+    expect(created(w)).toHaveLength(0);
+  };
+
+  test("AC-1.1: a review run cannot record a finding without a priority", async () => {
+    const w = await world();
+    await expect(comment(w, { type: "bug" })).rejects.toThrow("priority");
+    nothingRecorded(w);
+  });
+
+  test("AC-1.2: a null or empty priority counts as missing", async () => {
+    const w = await world();
+    await expect(comment(w, { type: "bug", priority: null })).rejects.toThrow("priority");
+    await expect(comment(w, { type: "bug", priority: "" })).rejects.toThrow("priority");
+    nothingRecorded(w);
+  });
+
+  test("AC-2.1: a priority outside P1-P3 is refused before the finding is recorded", async () => {
+    const w = await world();
+    for (const priority of ["P0", "P4", "P10", "urgent", "p1", 1]) {
+      const error = await comment(w, { type: "bug", priority }).catch((caught: Error) => caught);
+      expect(error).toBeInstanceOf(TaskInputError);
+      expect((error as Error).message).toContain("priority");
+      for (const allowed of ["P1", "P2", "P3"]) expect((error as Error).message).toContain(allowed);
+      nothingRecorded(w);
+    }
+  });
+
+  test("AC-2.2: P1, P2 and P3 are stored as given", async () => {
+    const w = await world();
+    for (const priority of ["P1", "P2", "P3"]) {
+      const output = await comment(w, { type: "bug", priority, body: `Finding ${priority}` });
+      expect(output.priority).toBe(priority);
+      expect(new ReviewFindings(w.store.sqlite()).get("i1", output.findingId)).toMatchObject({ state: "open", source: "agent", priority });
+    }
+    expect(created(w)).toHaveLength(3);
+  });
+
+  test("AC-3.1: a security finding cannot be P2", async () => {
+    const w = await world();
+    await expect(comment(w, { type: "security", priority: "P2" })).rejects.toThrow("security finding is always P1");
+    nothingRecorded(w);
+  });
+
+  test("AC-3.2: the security rule also holds outside review", async () => {
+    const w = await world();
+    await expect(comment(w, { type: "security", priority: "P2" }, { stage: "implementation" })).rejects.toThrow("always P1");
+    nothingRecorded(w);
+  });
+
+  test("AC-4.1: a security finding cannot be P3", async () => {
+    const w = await world();
+    await expect(comment(w, { type: "security", priority: "P3" })).rejects.toThrow("always P1");
+    nothingRecorded(w);
+  });
+
+  test("AC-4.2: a security finding as P1 is accepted and projected as P1", async () => {
+    const w = await world();
+    const output = await comment(w, { type: "security", priority: "P1" });
+    expect(new ReviewFindings(w.store.sqlite()).get("i1", output.findingId)).toMatchObject({ state: "open", type: "security", priority: "P1" });
+    expect(created(w)[0]![1]).toMatchObject({ priority: "P1" });
+  });
+
+  test("AC-6.1: a performance finding above P3 needs an escalation", async () => {
+    const w = await world();
+    for (const priority of ["P2", "P1"]) {
+      await expect(comment(w, { type: "performance", priority })).rejects.toThrow("needs an escalation");
+    }
+    nothingRecorded(w);
+  });
+
+  test("AC-6.2: a blank escalation counts as none", async () => {
+    const w = await world();
+    await expect(comment(w, { type: "performance", priority: "P2", escalation: "   " })).rejects.toThrow("needs an escalation");
+    nothingRecorded(w);
+  });
+
+  test("AC-7.1: a P3 performance finding needs no escalation", async () => {
+    const w = await world();
+    const output = await comment(w, { type: "performance", priority: "P3" });
+    expect(new ReviewFindings(w.store.sqlite()).get("i1", output.findingId)).toMatchObject({ state: "open", type: "performance", priority: "P3" });
+    expect(created(w)).toHaveLength(1);
+  });
+
+  test("AC-8.1: a performance finding with an escalation keeps its higher priority and the explanation", async () => {
+    const w = await world();
+    const output = await comment(w, { type: "performance", priority: "P2", escalation: "Runs per request on the hot path, p95 doubles" });
+    expect(new ReviewFindings(w.store.sqlite()).get("i1", output.findingId)).toMatchObject({ priority: "P2", escalation: "Runs per request on the hot path, p95 doubles" });
+    const listed = await call(w, "change.listFindings", {}) as { findings: Array<{ id: string; priority: string; escalation: string }> };
+    expect(listed.findings.find((finding) => finding.id === output.findingId)).toMatchObject({ priority: "P2", escalation: "Runs per request on the hot path, p95 doubles" });
+    expect(created(w)[0]![1]).toMatchObject({ priority: "P2" });
+  });
+
+  test("AC-8.2: the same holds for P1", async () => {
+    const w = await world();
+    const output = await comment(w, { type: "performance", priority: "P1", escalation: "Unbounded loop hangs the service" });
+    expect(new ReviewFindings(w.store.sqlite()).get("i1", output.findingId)).toMatchObject({ priority: "P1" });
+  });
+
+  test("AC-13.1: outside review a finding without a priority is still recorded and listed", async () => {
+    const w = await world();
+    const output = await comment(w, {}, { stage: "implementation" });
+    expect(output.priority).toBeNull();
+    expect(new ReviewFindings(w.store.sqlite()).get("i1", output.findingId)).toMatchObject({ state: "open", source: "agent", priority: null });
+    expect(created(w)).toHaveLength(1);
+    const listed = await call(w, "change.listFindings", {}, { stage: "implementation" }) as { findings: Array<{ id: string; blocking: boolean }> };
+    expect(listed.findings).toEqual([expect.objectContaining({ id: output.findingId, blocking: true })]);
+  });
+
+  test("AC-13.2: the requirement follows the run's stage, not the agent", async () => {
+    const w = await world();
+    const outside = await comment(w, {}, { stage: "implementation" });
+    expect(new ReviewFindings(w.store.sqlite()).get("i1", outside.findingId)).toBeTruthy();
+    await expect(comment(w, { body: "Other" }, { stage: "review", who: kaveh })).rejects.toThrow("priority");
+    expect(stored(w)).toHaveLength(1);
+  });
+
+  test("AC-14.1: the priority survives reopening the database", async () => {
+    const w = await world();
+    await comment(w, { type: "bug", priority: "P2", body: "Two" });
+    await comment(w, { type: "performance", priority: "P3", body: "Three" });
+    w.store.close();
+    const reopened = await ConveyorStore.open(path.join(w.root, "db.sqlite"));
+    const again = { ...w, store: reopened, deps: { ...w.deps, store: reopened } } as World;
+    const listed = await call(again, "change.listFindings", {}) as { findings: Array<{ body: string; priority: string }> };
+    expect(listed.findings.map((finding) => [finding.body, finding.priority])).toEqual([["Two", "P2"], ["Three", "P3"]]);
+    reopened.close();
+  });
+
+  test("AC-38.1: the implementer's change.listFindings exposes every priority", async () => {
+    const w = await world();
+    await comment(w, { priority: "P1", body: "One" });
+    await comment(w, { priority: "P2", body: "Two" });
+    await comment(w, { priority: "P3", body: "Three" });
+    const done = await comment(w, { priority: "P3", body: "Done" });
+    await call(w, "change.resolveFinding", { findingId: done.findingId, verdict: "fixed", comment: "Fixed" }, { stage: "implementation", who: kaveh });
+    const all = await call(w, "change.listFindings", {}, { stage: "implementation", who: kaveh }) as { findings: Array<{ body: string; priority: string }> };
+    expect(all.findings.map((finding) => [finding.body, finding.priority])).toEqual([["One", "P1"], ["Two", "P2"], ["Three", "P3"], ["Done", "P3"]]);
+    const open = await call(w, "change.listFindings", { state: "open" }, { stage: "implementation", who: kaveh }) as { findings: Array<{ priority: string }> };
+    expect(open.findings.map((finding) => finding.priority)).toEqual(["P1", "P2", "P3"]);
+  });
+
+  test("AC-40.1: an implementer can close an advisory finding that stayed open through an advance", async () => {
+    const w = await world();
+    const advisory = await comment(w, { priority: "P3", path: "a.ts", line: 3 });
+    // The review decided in round 1 without it blocking, and the advance showed it as not fixed and settled its thread on the host.
+    w.store.reviewRounds().record("i1", 1, "2026-01-01T00:00:00Z", []);
+    const projected = await runTask(registry.require("change.projectAdvisoryFindings"), {
+      config: {}, deps: w.deps as never, issueId: "i1", context: {}, instance: { id: "advisoryFindings", stage: "review", idempotencyKey: "k", resumed: false },
+    } as never);
+    expect(projected.status).toBe("pass");
+    expect(w.host.calls.filter(([name]) => name === "projectAdvisory").map(([, input]) => (input as { findingId: string }).findingId)).toEqual([advisory.findingId]);
+    expect(new ReviewFindings(w.store.sqlite()).get("i1", advisory.findingId)).toMatchObject({ state: "open" });
+    // Kaveh pushes the fix and closes it.
+    const output = await call(w, "change.resolveFinding", { findingId: advisory.findingId, verdict: "fixed", comment: "Renamed" }, { stage: "implementation", who: kaveh }) as { state: string; verdict: string };
+    expect(output).toMatchObject({ state: "resolved", verdict: "fixed" });
+    const findings = new ReviewFindings(w.store.sqlite());
+    expect(findings.get("i1", advisory.findingId)).toMatchObject({ state: "resolved" });
+    expect(findings.events(advisory.findingId).at(-1)).toMatchObject({ kind: "resolved", actor: "kaveh" });
+    const resolved = w.host.calls.find(([name]) => name === "resolveFinding")![1] as { projection: string; verdict: string; message: string; priority: string; actor: string };
+    expect(resolved).toMatchObject({ projection: "inline:11", verdict: "fixed", priority: "P3", actor: "kaveh" });
+    expect(resolved.message).toContain("Fixed");
+    expect(resolved.message).toContain("Renamed");
+  });
+
+  test("AC-43.2: change.comment hands the priority to the code host", async () => {
+    const w = await world();
+    await comment(w, { priority: "P3", path: "a.ts", line: 3 });
+    expect(created(w)[0]![1]).toMatchObject({ priority: "P3", path: "a.ts", line: 3 });
   });
 });

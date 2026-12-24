@@ -293,6 +293,33 @@ describe("ExecutionStore executions", () => {
     store.close();
   });
 
+  test("a finding gate's outcome and its review round are stored together, with the findings that blocked", async () => {
+    const { store, journal } = await setup();
+    const failed = journal.planExecution(plan).record;
+    journal.failExecution(failed.id, { status: "fail", message: "open" }, 0, { blockers: ["F1", "F2"] });
+    expect(store.reviewRounds().latest("issue-1")).toEqual({ round: 1, blockers: ["F1", "F2"] });
+    const passed = journal.planExecution({ ...plan, stageEpoch: journal.bumpStageEpoch("issue-1") }).record;
+    journal.completeExecution(passed.id, { status: "pass" }, 1, { blockers: [] });
+    expect(store.reviewRounds().latest("issue-1")).toEqual({ round: 2, blockers: [] });
+    // Repeating the outcome of the same review epoch (a replay) is not another round.
+    journal.completeExecution(passed.id, { status: "pass" }, 1, { blockers: [] });
+    expect(store.reviewRounds().decided("issue-1")).toBe(2);
+    store.close();
+  });
+
+  test("a task that is not the finding gate records no round, and a fenced-out outcome records neither the outcome nor a round", async () => {
+    const { store, journal } = await setup();
+    const ordinary = journal.planExecution(plan).record;
+    journal.completeExecution(ordinary.id, {}, 0);
+    expect(store.reviewRounds().decided("issue-1")).toBe(0);
+    const stale = journal.planExecution({ ...plan, taskInstanceId: "t2" }).record;
+    journal.bumpStageEpoch("issue-1");
+    expect(() => journal.completeExecution(stale.id, {}, 0, { blockers: [] })).toThrow(StaleEpochError);
+    expect(store.reviewRounds().decided("issue-1")).toBe(0);
+    expect(journal.getExecution(stale.id)?.state).not.toBe("completed");
+    store.close();
+  });
+
   test("a step has passed at a stage once one of its executions there completed, whatever the epoch now", async () => {
     const { store, journal } = await setup();
     const { record } = journal.planExecution(plan);
@@ -380,7 +407,7 @@ describe("migration", () => {
 
     const store = await ConveyorStore.open(file);
     expect(store.schemaVersion()).toBe(migrations.at(-1)!.version);
-    expect(migrations.at(-1)!.version).toBe(68);
+    expect(migrations.at(-1)!.version).toBe(69);
     seed(store);
     const journal = new ExecutionStore(store.sqlite());
     expect(journal.bumpStageEpoch("issue-1")).toBe(1);

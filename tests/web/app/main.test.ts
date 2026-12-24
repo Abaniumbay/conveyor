@@ -77,8 +77,10 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
   const drains: string[] = [];
   const reclassified: unknown[][] = [];
   const dismissed: unknown[][] = [];
-  const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn"].map((findingState) => ({
-    id: `finding-${findingState}`, type: "general", state: findingState, author: "reviewer", location: null, url: "https://example.com/reviews/1", summary: `A ${findingState} finding`,
+  const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; priority?: string; advisory?: true; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn", "advisory"].map((findingState) => ({
+    id: `finding-${findingState}`, type: "general", state: findingState === "advisory" ? "open" : findingState, author: "reviewer", location: null, url: "https://example.com/reviews/1", summary: `A ${findingState} finding`,
+    ...(findingState === "open" ? { priority: "P1" } : {}),
+    ...(findingState === "advisory" ? { priority: "P3", advisory: true as const } : {}),
     ...(findingState === "dismissed" ? { dismissal: { actor: "human:amir", reason: "Known risk" } } : {}),
   }));
   const passwordHash = hashPassword(password, { salt: "0123456789abcdef" });
@@ -163,7 +165,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     getIssueConversation: (issueId) => options.conversation && issueId === "github:sample/repo#20" ? { ...options.conversation, issueId } : null,
     getIssueJourney: (issueId) => issueId === "github:sample/repo#20"
       ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], ...({ workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: null, lost: false }] } as object), skippedReviews: [], findings: [{
-        id: "finding-1", type: "test-not-discriminating", state: "open", author: "a-reviewer-with-a-rather-long-login", location: "src/web/app/a/very/long/path/to/a/file-with-a-long-name.tsx:120",
+        id: "finding-1", type: "test-not-discriminating", state: "open", priority: "P2", author: "a-reviewer-with-a-rather-long-login", location: "src/web/app/a/very/long/path/to/a/file-with-a-long-name.tsx:120",
         url: "https://example.com/reviews/1", summary: "A_very_long_unbroken_review_summary_that_must_wrap_instead_of_widening_the_page_".repeat(3),
       }, ...findings] }
       : null,
@@ -490,6 +492,28 @@ describe("dashboard application", () => {
       await firstRoute.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(late) });
       await Bun.sleep(300);
       expect(await page.locator(".worker-step").evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-step")))).toEqual(["step-1", "step-2", "step-3"]);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-41.2 and AC-42.2: the Journey shows each finding's priority beside its type and labels an unfixed advisory finding Not fixed at 360 px", async () => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20/journey`);
+      const row = (id: string) => page.locator(`dialog[open] [data-finding-id='${id}']`);
+      await row("finding-1").waitFor();
+      expect(await row("finding-1").locator("[data-finding-priority]").textContent()).toBe("P2");
+      expect(await row("finding-1").locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
+      expect(await row("finding-advisory").locator("[data-finding-priority]").textContent()).toBe("P3");
+      expect(await row("finding-advisory").locator("[data-finding-status]").textContent()).toBe("Not fixed");
+      expect(await row("finding-open").locator("[data-finding-status]").textContent()).toBe("Open");
+      expect(await row("finding-resolved").locator("[data-finding-status]").textContent()).toBe("Resolved");
+      expect(await row("finding-resolved").locator("[data-finding-priority]").count()).toBe(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
     } finally {
       app.stop();
     }

@@ -14,7 +14,7 @@ import { parse, stringify } from "yaml";
 import type { CiChange, CiProvider, CiRun, CiTestReportLocator } from "../../src/app/ci-provider";
 import { ConveyorService } from "../../src/app/service";
 import { CodeHostRegistry } from "../../src/codehost/registry";
-import type { ChangeDelivery, ChangeRequest, CodeHost } from "../../src/codehost/types";
+import type { ChangeDelivery, ChangeRequest, CodeHost, ReviewArtifact, ReviewThreadState } from "../../src/codehost/types";
 import { loadConfig } from "../../src/config/load";
 import { DEFAULT_CI_TYPE } from "../../src/core/plugins";
 import { ConveyorStore, type StoredIssue } from "../../src/db/store";
@@ -70,8 +70,10 @@ export interface DeliveryWorld {
   executed: string[];
   /** Executes the item's current stage once, as the scheduler would. */
   step(): Promise<void>;
-  /** Runs the item until it is done (or the step limit); returns the stages it advanced through. */
-  drive(limit?: number): Promise<void>;
+  /** Runs the item until it is done (or the step limit), or until `until` says so before a step; returns the stages it advanced through. */
+  drive(limit?: number, until?: () => boolean): Promise<void>;
+  /** Closes the service and its store, reopens the database file and starts a new service over it, as a restart does. */
+  restart(): Promise<void>;
   /** GitHub closes the source issue, as a person or a late auto-close would, and delivers the signed `issues.closed` webhook. */
   closeIssueOnGitHub(): Promise<void>;
   /** GitHub delivers the signed `issues` webhook of `action` for the issue as it is now. */
@@ -95,6 +97,27 @@ export interface FakeHost extends CodeHost {
   pushes: number;
   ensures: number;
   checklistUpdates: number;
+  /** The native review the host reports: artifacts (findings from people or bots) and threads that are not Conveyor findings'. */
+  artifacts: ReviewArtifact[];
+  extraThreads: ReviewThreadState[];
+  /** The review threads of Conveyor's own findings, by finding id: the host keeps them as `createFinding` made them. */
+  findingThreads: Map<string, ReviewThreadState>;
+  /** Every finding projection: createFinding inputs, in order. */
+  projected: Array<{ findingId: string; projection: string; priority?: string }>;
+  /** Every finding the host was told to show as not fixed, in order. */
+  advisory: Array<{ findingId: string; projection: string; priority?: string }>;
+  /** The finding ids whose thread the host resolved, in order. */
+  resolvedThreads: string[];
+  /** The next `projectAdvisoryFinding` calls that throw. */
+  advisoryFailures: number;
+  /** How many `projectAdvisoryFinding` calls the host received, failed ones included. */
+  advisoryAttempts: number;
+  /** The next `createFinding` calls that throw, as a code host outage does. */
+  createFailures: number;
+  /** The repository file reads answer "missing", as a head without the linked test does. */
+  filesMissing: boolean;
+  /** Someone comments on the thread of a finding. */
+  commentOnFindingThread(findingId: string, comment: { counted: boolean; own: boolean }): void;
 }
 
 function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: string) => void } = {}): FakeHost {
@@ -111,6 +134,21 @@ function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: s
     pushes: 0,
     ensures: 0,
     checklistUpdates: 0,
+    artifacts: [],
+    extraThreads: [],
+    findingThreads: new Map(),
+    projected: [],
+    advisory: [],
+    resolvedThreads: [],
+    advisoryFailures: 0,
+    advisoryAttempts: 0,
+    createFailures: 0,
+    filesMissing: false,
+    commentOnFindingThread(findingId, comment) {
+      const thread = host.findingThreads.get(findingId);
+      if (!thread) throw new Error(`no thread for finding ${findingId}`);
+      thread.comments.push(comment);
+    },
     async pushBranch(input) {
       host.pushes += 1;
       await git(input.workspace.path, "push", "--set-upstream", "origin", input.workspace.branch);
@@ -119,7 +157,7 @@ function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: s
     },
     async ensureChange() { host.ensures += 1; return change(); },
     async getChange() { return change(); },
-    async readFileAtRevision() { return "feature\n"; },
+    async readFileAtRevision() { return host.filesMissing ? null : "feature\n"; },
     async listChangedPaths(input) {
       // The authoritative head read: an expected head that is no longer the head has moved.
       if (input.expectedHeadSha !== undefined && input.expectedHeadSha !== host.headSha) return { available: false, reason: "head-moved" };
@@ -153,12 +191,39 @@ function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: s
         },
       };
     },
-    async createFinding() { return { url: "https://example.test/finding", projection: "comment:1" }; },
-    async resolveFindingProjection() {},
+    async createFinding(input) {
+      if (host.createFailures > 0) { host.createFailures -= 1; throw new Error("GitHub is down"); }
+      const n = host.projected.length + 1;
+      const projection = input.path !== undefined && input.line !== undefined ? `inline:${n}` : `comment:${n}`;
+      host.projected.push({ findingId: input.findingId, projection, ...(input.priority ? { priority: input.priority } : {}) });
+      if (projection.startsWith("inline:")) {
+        host.findingThreads.set(input.findingId, {
+          providerKey: `thread:T${n}`, author: "conveyor", url: `https://example.test/thread/${n}`, counted: true, resolved: false,
+          findingId: input.findingId, comments: [{ counted: true, own: true }],
+        });
+      }
+      return { url: `https://example.test/finding/${n}`, projection };
+    },
+    async resolveFindingProjection(input) {
+      const thread = host.findingThreads.get(input.findingId);
+      if (thread) { thread.resolved = true; thread.comments.push({ counted: true, own: true }); host.resolvedThreads.push(input.findingId); }
+    },
     async resolveNativeFinding() {},
+    async projectAdvisoryFinding(input) {
+      host.advisoryAttempts += 1;
+      if (host.advisoryFailures > 0) { host.advisoryFailures -= 1; throw new Error("GitHub is down"); }
+      const thread = host.findingThreads.get(input.findingId);
+      // As the GitHub adapter: a counted reply nobody answered is not answered here, and its thread stays open.
+      if (thread) {
+        const lastOwn = thread.comments.reduce((index, comment, at) => comment.own ? at : index, -1);
+        if (thread.comments.slice(lastOwn + 1).some((comment) => comment.counted && !comment.own)) throw new Error("the thread has a reply that is not answered");
+      }
+      host.advisory.push({ findingId: input.findingId, projection: input.projection, ...(input.priority ? { priority: input.priority } : {}) });
+      if (thread && !thread.resolved) { thread.resolved = true; thread.comments.push({ counted: true, own: true }); host.resolvedThreads.push(input.findingId); }
+    },
     async deleteBranch() { return "deleted" as const; },
-    async listReviewArtifacts() { return []; },
-    async listReviewThreadStates() { return []; },
+    async listReviewArtifacts() { return host.artifacts; },
+    async listReviewThreadStates() { return [...host.findingThreads.values(), ...host.extraThreads].map((thread) => ({ ...thread, comments: [...thread.comments] })); },
   };
   const change = (): ChangeRequest => ({
     id, number: 5, url: "https://github.com/owner/conveyor/pull/5", state: host.state, headSha: host.headSha,
@@ -176,6 +241,11 @@ const envelope = (summary: string): RunEnvelope => ({
  * The repository's `settings.baseTests` with a stub command that reports the linked test `feature` as passed on the base
  * unless `feature.txt` (kept at its change-head content in the copy) says `fails-on-base`, in which case it reports it failed.
  */
+/** Whether the review agent approves the criteria: unless the world says otherwise, and when a required description is the one given. */
+function approvesCriteria(options: { reviewApproves?: boolean; requireDescription?: boolean }, description: string | undefined): boolean {
+  return options.reviewApproves !== false && (!options.requireDescription || description === REQUIRED_DESCRIPTION);
+}
+
 async function baseTestsSetting(root: string, settings: Record<string, unknown> | undefined): Promise<Record<string, unknown>> {
   const command = path.join(root, "base-tests.ts");
   await writeFile(command, [
@@ -270,6 +340,8 @@ export async function deliveryWorld(options: {
   pushOnReturn?: boolean | ((run: number) => boolean);
   /** Called as an agent for `stage` starts, `count` being how many times that stage has run its agent. */
   onAgent?: (event: HookEvent) => void | Promise<void>;
+  /** Whether the review agent approves the item's criteria, as the packaged reviewer does. Default true. */
+  reviewApproves?: boolean;
   /** Called as the driver executes `stage`, `count` being how many times it has executed it. */
   onExecute?: (event: HookEvent) => void | Promise<void>;
 } = {}): Promise<DeliveryWorld> {
@@ -309,7 +381,8 @@ export async function deliveryWorld(options: {
   };
   const entrypoint = await writeConfiguration(root, directory, repository, options);
   const config = await loadConfig(entrypoint, undefined, { home: root });
-  const store = await ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
+  const openStore = () => ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });
+  let store = await openStore();
   store.upsertRepository({ id: "conveyor", configName: "conveyor", source: "github", address: "owner/conveyor", folder, configHash: config.hash });
 
   const heads: string[] = [];
@@ -498,7 +571,7 @@ export async function deliveryWorld(options: {
         const issue = store.getIssue("issue")!;
         const body = (await host.getChange({ address: "owner/conveyor", id: "github:owner/conveyor#pr-5" })).body ?? "";
         const description = parseManagedSections(body).sections.description;
-        if (!options.requireDescription || description === REQUIRED_DESCRIPTION) {
+        if (approvesCriteria(options, description)) {
           const approvals = new CriterionApprovals(store.sqlite());
           for (const criterion of criteriaOf(issue.body)) {
             approvals.approve({
@@ -527,17 +600,21 @@ export async function deliveryWorld(options: {
   const plugins = options.publicLifecycle
     ? githubPlugins(config, observed as never)
     : githubPlugins(config, observed as never, undefined, [{ role: "ci", configSchema: anyProvider, type: DEFAULT_CI_TYPE, create: () => provider }]);
-  const service = new ConveyorService(config, store, observed as never, {
-    plugins,
-    harnesses: { codex: harness, "claude-code": { ...harness, profile: claudeCodeProfile } },
-    codeHosts: new CodeHostRegistry().register("github", host),
-    ...(options.waitEvents ? { waitEvents: options.waitEvents } : {}),
-  });
-  if (!options.publicLifecycle) {
-    Object.assign(service as object, {
-      reconcileRepository: async () => {}, updateStatusComment: async () => {}, schedule: () => {},
+  const buildService = (forStore: ConveyorStore) => {
+    const built = new ConveyorService(config, forStore, observed as never, {
+      plugins,
+      harnesses: { codex: harness, "claude-code": { ...harness, profile: claudeCodeProfile } },
+      codeHosts: new CodeHostRegistry().register("github", host),
+      ...(options.waitEvents ? { waitEvents: options.waitEvents } : {}),
     });
-  }
+    if (!options.publicLifecycle) {
+      Object.assign(built as object, {
+        reconcileRepository: async () => {}, updateStatusComment: async () => {}, schedule: () => {},
+      });
+    }
+    return built;
+  };
+  let service = buildService(store);
 
   store.upsertIssue({
     id: "issue", repositoryId: "conveyor", sourceNumber: 1, sourceUrl: "https://github.com/owner/conveyor/issues/1",
@@ -561,9 +638,10 @@ export async function deliveryWorld(options: {
     async step() {
       await (service as unknown as { execute(i: StoredIssue, s: AbortSignal): Promise<void> }).execute(store.getIssue("issue")!, new AbortController().signal);
     },
-    async drive(limit = 40) {
+    async drive(limit = 40, until?: () => boolean) {
       const controller = new AbortController();
       for (let step = 0; step < limit; step++) {
+        if (until?.()) return;
         const state = store.getStageState("issue")!;
         if (state.status === "done") return;
         if (state.status === "awaiting-source") {
@@ -591,6 +669,13 @@ export async function deliveryWorld(options: {
         await (service as unknown as { execute(i: StoredIssue, s: AbortSignal): Promise<void> }).execute(store.getIssue("issue")!, controller.signal);
       }
       throw new Error(`the item did not finish in ${limit} steps; at ${JSON.stringify(store.getStageState("issue"))}`);
+    },
+    async restart() {
+      await service.close();
+      store = await openStore();
+      service = buildService(store);
+      world.store = store;
+      world.service = service;
     },
     async closeIssueOnGitHub() {
       sourceIssue = { ...sourceIssue!, state: "closed", stateReason: "completed", updatedAt: new Date(Date.now() + 5).toISOString() };

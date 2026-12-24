@@ -17,6 +17,7 @@ import { ReportQueries } from "./reports";
 import { ReviewFindings } from "./review-findings";
 import { CriterionApprovals } from "./review-records";
 import { ReviewThreads } from "./review-threads";
+import { ReviewRounds } from "./review-rounds";
 import { ItemTodos } from "./todos";
 import { ReleaseLookups } from "./release-lookups";
 import { StepExecutions, type StepExecution } from "./step-executions";
@@ -459,6 +460,7 @@ export class ConveyorStore {
   readonly #findings: ReviewFindings;
   readonly #criterionApprovals: CriterionApprovals;
   readonly #reviewThreads: ReviewThreads;
+  readonly #reviewRounds: ReviewRounds;
   readonly #manualGates: ManualGateApprovals;
   readonly #todos: ItemTodos;
   readonly #releaseLookups: ReleaseLookups;
@@ -476,6 +478,7 @@ export class ConveyorStore {
     this.#findings = new ReviewFindings(database);
     this.#criterionApprovals = new CriterionApprovals(database);
     this.#reviewThreads = new ReviewThreads(database);
+    this.#reviewRounds = new ReviewRounds(database);
     this.#manualGates = new ManualGateApprovals(database);
     this.#todos = new ItemTodos(database);
     this.#releaseLookups = new ReleaseLookups(database);
@@ -545,6 +548,11 @@ export class ConveyorStore {
   /** The recorded review-thread evidence of each item's change. */
   reviewThreads(): ReviewThreads {
     return this.#reviewThreads;
+  }
+
+  /** The review rounds: the reviews that reached their finding gate's decision. */
+  reviewRounds(): ReviewRounds {
+    return this.#reviewRounds;
   }
 
   /** Manual gate approvals and board approval requirements. */

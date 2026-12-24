@@ -241,6 +241,14 @@ describe("run, conversation and review events", () => {
     expect(changed).toEqual([{ findingId: id, type: "security", change: "reclassified" }]);
     expect(during(() => findings.reclassify(ISSUE, id, "security", "operator"))).toEqual([]);
   });
+  test("AC-5.1: reclassifying a prioritized finding as security records one finding.changed event and makes it P1", async () => {
+    const { store, during } = await world();
+    const findings = new ReviewFindings(store.sqlite());
+    const id = findings.create({ issueId: ISSUE, runId: null, author: "reviewer", headSha: "abc", body: "text", type: "bug", priority: "P3" }).id;
+    const changed = during(() => findings.reclassify(ISSUE, id, "security", "human:amir")).map((event) => event.payload);
+    expect(changed).toEqual([{ findingId: id, type: "security", change: "reclassified" }]);
+    expect(findings.get(ISSUE, id)?.priority).toBe("P1");
+  });
   test("a to-do list change", async () => {
     const { store, types } = await world();
     expect(types(() => new ItemTodos(store.sqlite()).set(ISSUE, [{ id: "a", text: "A", status: "pending" }], null, "2026-10-17T00:00:00Z"))).toEqual(["todo.changed"]);

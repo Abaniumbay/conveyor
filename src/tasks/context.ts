@@ -1,6 +1,6 @@
 // Task context and snapshot types. Appendix B of issue #19 is the source.
 
-import type { FindingType } from "../engine/finding-types";
+import type { FindingPriority, FindingType, ReviewPriorityPolicy } from "../engine/finding-types";
 import type { RunEnvelope } from "../runner/result";
 
 export const CONTEXT_SCHEMA_VERSION = 1;
@@ -197,6 +197,8 @@ export interface ChangeContext {
     line: number | null;
     url: string;
     type: FindingType;
+    /** Absent for a finding recorded outside review, imported or stored before priorities existed: it always blocks. */
+    priority?: FindingPriority;
     criterionIds: string[];
     dismissal?: { actor: string; reason: string; at: string };
     withdrawal?: { actor: string; reason: "provider-artifact-deleted" | "provider-artifact-untrusted"; at: string };
@@ -206,11 +208,16 @@ export interface ChangeContext {
    * stays in the database and `change.listFindings` returns it.
    */
   closedFindings?: { resolved: number; dismissed: number; withdrawn: number };
+  /** The review round the finding gate decides now, and which priorities block in it. Absent in a snapshot saved before priorities: the default policy applies. */
+  reviewRound?: number;
+  /** The round of the last review that reached a decision; 0 before any. */
+  reviewDecidedRound?: number;
+  reviewPolicy?: ReviewPriorityPolicy;
   /** The code host's review threads as last imported; `importedHeadSha` is null before the first import. */
   reviewThreads: {
     importedHeadSha: string | null;
     /** Only the open threads (see `threadIsOpen`); settled ones stay in the thread record. */
-    threads: Array<{ providerKey: string; author: string | null; url: string; counted: boolean; resolved: boolean; newComment: boolean }>;
+    threads: Array<{ providerKey: string; author: string | null; url: string; counted: boolean; resolved: boolean; newComment: boolean; findingId?: string; unanswered?: boolean }>;
     settledThreads?: number;
   };
 }

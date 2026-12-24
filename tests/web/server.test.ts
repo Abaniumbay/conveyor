@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { ConveyorStore } from "../../src/db/store";
 import packageMetadata from "../../package.json";
 import { ToolRequestError } from "../../src/tasks/errors";
 import { BUILD } from "../../src/version";
@@ -1358,6 +1362,36 @@ describe("createWebHandler", () => {
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ ok: true, changed: true, correlationId: expect.any(String) });
     expect(reclassified).toEqual([["github:owner/repo#1", "F-1", "security", "operator"]]);
+  });
+
+  test("AC-5.3: reclassifying a prioritized finding as security through the route makes it P1 in the real store", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-route-"));
+    const store = await ConveyorStore.open(path.join(directory, "db.sqlite"));
+    try {
+      store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: "/f", configHash: "h" });
+      store.upsertIssue({
+        id: "github:owner/repo#1", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "Item", body: "",
+        sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z",
+      });
+      const finding = store.findings().create({ issueId: "github:owner/repo#1", runId: null, author: "reviewer", headSha: "h", body: "Limited impact", type: "bug", priority: "P2" });
+      // The same write the service's reclassification does, through the real store.
+      const { handler, auth, events } = setup({
+        maxBodyBytes: 4096,
+        reclassifyFinding: (issueId: string, findingId: string, type: never, username: string) => ({ changed: store.findings().reclassify(issueId, findingId, type, username) }),
+      });
+      const { cookie } = await login(handler);
+      const csrf = auth.getSession(cookie)?.csrfToken ?? "";
+      const response = await handler(new Request(`http://localhost/api/issues/github%3Aowner%2Frepo%231/findings/${finding.id}/type`, {
+        method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ type: "security" }),
+      }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: true, changed: true, correlationId: expect.any(String) });
+      expect(events.read({ type: "command.accepted" })).toHaveLength(1);
+      expect(store.findings().get("github:owner/repo#1", finding.id)).toMatchObject({ type: "security", priority: "P1" });
+    } finally {
+      store.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   test("a rejected dismissal is a conflict with the reason", async () => {

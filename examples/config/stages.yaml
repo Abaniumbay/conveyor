@@ -109,6 +109,8 @@
       task: change.mergeable
       wait: { timeout: 30m, poll: 1m }
       onFail: { return: implementation }
+    # Last: once review passes, the findings that did not block are shown as not fixed and their threads settled, without waiting for the merge.
+    - { id: advisoryFindings, task: change.advisoryProjected }
 
 - &merge
   id: merge
@@ -116,8 +118,11 @@
   icon: "🔀"
   concurrency: 1
   actions:
-    # Re-checked after manual approval: a thread reopened or answered since the review gate fails here.
-    - { id: reviewThreads, task: change.reviewThreadsResolved, onFail: { return: implementation } }
+    # Repeats the projection when the review's attempt met a code host outage (a recorded one is not made twice).
+    - { id: advisoryFindings, task: change.projectAdvisoryFindings }
+    # Re-checked after manual approval: a thread reopened or answered since the review gate fails here. The findings that were
+    # advisory are those of the review round that decided, not of the next one.
+    - { id: reviewThreads, task: change.reviewThreadsResolved, with: { round: decided }, onFail: { return: implementation } }
     - { id: mergeReviewedHead, task: change.merge, with: { method: squash }, onFail: { return: implementation } }
   exit-gate:
     - { id: merged, task: change.merged, onFail: { return: implementation } }

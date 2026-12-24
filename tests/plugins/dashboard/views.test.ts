@@ -3801,3 +3801,88 @@ describe("items that wait too long for their source in Needs you", () => {
     w.store.close();
   });
 });
+
+describe("finding priorities on the Journey", () => {
+  async function journeyWorld() {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-journey-priority-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces"), runners: 1, labelPrefix: "conveyor" },
+      web: { listen: "127.0.0.1:4300" }, sources: { github: { type: "github" } },
+      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [
+        { id: "review", name: "Review", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] },
+        { id: "merge", name: "Merge", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] },
+      ] } },
+      repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
+      agents: {},
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: root, configHash: config.hash });
+    store.upsertIssue({ id: "item", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://github.com/owner/repo/issues/1", title: "Item", body: "", sourceState: "open", sourceStateReason: null, labels: ["conveyor", "conveyor:review"], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+    store.setQueueRank("item", 1);
+    store.setIssueProjection("item", { stage: "review", state: "active", warning: null });
+    store.setStageState({ issueId: "item", stageId: "review", status: "ready", feedbackCycle: 0, configHash: config.hash });
+    const service = new ConveyorService(config, store, {} as never);
+    return { store, service, journey: () => dashboardViews(service).issueJourney("item")! };
+  }
+  const create = (store: ConveyorStore, body: string, type: "bug" | "style", priority?: "P1" | "P2" | "P3") =>
+    store.findings().create({ issueId: "item", runId: null, author: "reviewer", headSha: "head", body, type, ...(priority ? { priority } : {}) });
+
+  test("AC-41.1: each finding carries its priority, and one without a priority carries none", async () => {
+    const { store, journey } = await journeyWorld();
+    const first = create(store, "Blocking", "bug", "P1");
+    const second = create(store, "Limited impact", "bug", "P2");
+    store.findings().importNative("item", [{
+      providerKey: "thread:T9", author: "owner", trusted: true, body: "Rename this", url: "https://example.com/reviews/2", path: "a.ts", line: 4, resolved: false,
+    }], "head", "2026-09-29T03:01:00Z");
+    const entries = new Map(journey().findings.map((entry) => [entry.summary, entry]));
+    expect(entries.get("Blocking")!.priority).toBe("P1");
+    expect(entries.get("Limited impact")!.priority).toBe("P2");
+    expect(entries.get("Rename this")!.priority).toBeUndefined();
+    expect([first.id, second.id]).toEqual([entries.get("Blocking")!.id, entries.get("Limited impact")!.id]);
+    store.close();
+  });
+
+  test("AC-42.1: after review advanced with advisory findings open, they are listed as advisory and a resolved one as resolved", async () => {
+    const { store, journey } = await journeyWorld();
+    const blocking = create(store, "Blocked round 1", "bug", "P1");
+    const advisory = create(store, "Style", "style", "P3");
+    const unprioritized = store.findings().create({ issueId: "item", runId: null, author: "reviewer", headSha: "head", body: "Stored before priorities" });
+    store.findings().resolve("item", blocking.id, "kaveh");
+    // Round 1 decided with the unprioritized finding as its only blocker and the review then advanced to merge.
+    store.reviewRounds().record("item", 1, "2026-10-01T01:00:00Z", [unprioritized.id]);
+    store.findings().resolve("item", unprioritized.id, "kaveh");
+    store.setStageState({ issueId: "item", stageId: "merge", status: "ready", feedbackCycle: 0, configHash: "config-hash" });
+    const entries = new Map(journey().findings.map((entry) => [entry.summary, entry]));
+    expect(entries.get("Style")).toMatchObject({ id: advisory.id, state: "open", advisory: true, priority: "P3" });
+    expect(entries.get("Blocked round 1")).toMatchObject({ state: "resolved" });
+    expect(entries.get("Blocked round 1")!.advisory).toBeUndefined();
+    store.close();
+  });
+
+  test("AC-42.1: a P2 stops blocking after four decided rounds, and a finding reclassified as security blocks again", async () => {
+    const { store, journey } = await journeyWorld();
+    const p2 = create(store, "Limited", "bug", "P2");
+    const listed = () => journey().findings.find((entry) => entry.id === p2.id)!;
+    expect(listed().advisory).toBeUndefined();
+    for (const round of [1, 2, 3, 4]) store.reviewRounds().record("item", round, "2026-10-01T01:00:00Z", []);
+    expect(listed()).toMatchObject({ state: "open", advisory: true });
+    store.findings().reclassify("item", p2.id, "security", "human:operator");
+    expect(listed()).toMatchObject({ type: "security", priority: "P1" });
+    expect(listed().advisory).toBeUndefined();
+    store.close();
+  });
+
+  test("AC-42.1: a finding that blocked the last decision and is still open is not advisory", async () => {
+    const { store, journey } = await journeyWorld();
+    const blocker = create(store, "Still blocks", "bug", "P1");
+    const p2 = create(store, "Limited", "bug", "P2");
+    store.reviewRounds().record("item", 1, "2026-10-01T01:00:00Z", [blocker.id, p2.id]);
+    const entries = new Map(journey().findings.map((entry) => [entry.summary, entry]));
+    expect(entries.get("Still blocks")!.advisory).toBeUndefined();
+    expect(entries.get("Limited")!.advisory).toBeUndefined();
+    store.close();
+  });
+});

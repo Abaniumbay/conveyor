@@ -113,6 +113,8 @@ export interface TaskDefinition<C = unknown, I = unknown, D = unknown> {
   input?: ZodType<I>;
   defaultWait?: { timeoutMs: number | null; pollMs: number };
   checkpoint?: { name: "ciPassed" | "reviewPassed" | "qualityPassed"; scope: "task" | "gate" };
+  /** Checks only: the review finding gate. Reaching a pass or a fail counts the review as a round; a pending or interrupted run does not. */
+  reviewDecision?: true;
   /** Checks only: a failure here is repaired by the stage's own non-agent actions on the next round, so it is not the agent's to fix. */
   repairedByActions?: boolean;
   /** Checks only: permits an idempotent refresh of a derived external projection after verification. */

@@ -1,4 +1,4 @@
-import type { FindingType } from "../../../engine/finding-types";
+import type { FindingPriority, FindingType } from "../../../engine/finding-types";
 import { InfrastructureError } from "../../../tasks/contract";
 import type {
   BranchPushResult,
@@ -77,10 +77,11 @@ function refusalResult(detail: string): MergeChangeResult | null {
   return refusal ? { merged: false, refusal, reason: detail } : null;
 }
 
-function findingComment(findingId: string, body: string, where: string | null, type?: FindingType, resolution?: string): string {
+function findingComment(findingId: string, body: string, where: string | null, type?: FindingType, resolution?: string, priority?: FindingPriority): string {
   const heading = resolution ?? "**Review finding**";
   const kind = type ? `\nType: \`${type}\`` : "";
-  return `${findingMarker(findingId)}\n${heading}${where ? ` (${where})` : ""}${kind}\n\n${body}`;
+  const rank = priority ? `${type ? " · " : "\n"}Priority: \`${priority}\`` : "";
+  return `${findingMarker(findingId)}\n${heading}${where ? ` (${where})` : ""}${kind}${rank}\n\n${body}`;
 }
 
 const reaction = (verdict: FindingVerdict): "+1" | "-1" => (verdict === "fixed" ? "+1" : "-1");
@@ -300,14 +301,14 @@ export class GitHubCodeHost implements CodeHost {
   }
 
   async createFinding(input: {
-    address: string; id: string; findingId: string; body: string; headSha: string; type?: FindingType; path?: string; line?: number;
+    address: string; id: string; findingId: string; body: string; headSha: string; type?: FindingType; priority?: FindingPriority; path?: string; line?: number;
   }): Promise<{ url: string; projection: string }> {
     const number = reference(input.address, input.id);
     const positioned = input.path !== undefined && input.line !== undefined;
     if (positioned) {
       try {
         const created = await this.github.createReviewComment(input.address, number, {
-          body: findingComment(input.findingId, input.body, null, input.type), commitId: input.headSha, path: input.path!, line: input.line!,
+          body: findingComment(input.findingId, input.body, null, input.type, undefined, input.priority), commitId: input.headSha, path: input.path!, line: input.line!,
         });
         return { url: created.url, projection: `inline:${created.id}` };
       } catch (error) {
@@ -316,12 +317,12 @@ export class GitHubCodeHost implements CodeHost {
       }
     }
     const where = input.path ? `${input.path}${input.line !== undefined ? `:${input.line}` : ""}` : null;
-    const created = await this.github.createComment(input.address, number, findingComment(input.findingId, input.body, where, input.type));
+    const created = await this.github.createComment(input.address, number, findingComment(input.findingId, input.body, where, input.type, undefined, input.priority));
     return { url: created.url, projection: `comment:${created.id}` };
   }
 
   async resolveFindingProjection(input: {
-    address: string; id: string; findingId: string; projection: string; body: string; type?: FindingType; actor: string;
+    address: string; id: string; findingId: string; projection: string; body: string; type?: FindingType; priority?: FindingPriority; actor: string;
     verdict: FindingVerdict; message: string;
   }): Promise<void> {
     const [kind, rawId] = input.projection.split(":");
@@ -339,8 +340,41 @@ export class GitHubCodeHost implements CodeHost {
       }
       if (!thread.isResolved) await this.github.resolveReviewThread(thread.id);
     } else {
-      await this.github.updateComment(input.address, commentId, findingComment(input.findingId, input.body, null, input.type, input.message));
+      await this.github.updateComment(input.address, commentId, findingComment(input.findingId, input.body, null, input.type, input.message, input.priority));
       await bestEffort(() => this.github.reactToIssueComment(input.address, commentId, reaction(input.verdict)));
+    }
+  }
+
+  async projectAdvisoryFinding(input: {
+    address: string; id: string; findingId: string; projection: string; body: string; type?: FindingType; priority?: FindingPriority; message: string;
+    extraTrustedLogins?: readonly string[];
+  }): Promise<void> {
+    const [kind, rawId] = input.projection.split(":");
+    const commentId = Number(rawId);
+    if (!Number.isSafeInteger(commentId)) throw new Error(`unknown finding projection "${input.projection}"`);
+    const number = reference(input.address, input.id);
+    if (kind === "inline") {
+      const thread = (await this.github.listReviewThreads(input.address, number))
+        .find((candidate) => candidate.comments.nodes[0]?.databaseId === commentId);
+      if (!thread) throw new Error(`review thread of comment ${commentId} was not found`);
+      // Settling the thread would answer a counted reply that nobody has read: leave it open for the thread check.
+      const counts = this.#counter(input.address, input.extraTrustedLogins ?? []);
+      let lastOwn = -1;
+      const nodes = thread.comments.nodes;
+      nodes.forEach((comment, at) => { if (comment.body.includes(OWN_MARKER) || comment.body.includes(REPLY_MARKER)) lastOwn = at; });
+      for (const comment of nodes.slice(lastOwn + 1)) {
+        if (await counts(comment.author)) throw new Error(`review thread of comment ${commentId} has a reply that is not answered yet; it is left open`);
+      }
+      if (!nodes.some((comment) => comment.body.includes(input.message))) {
+        await this.github.replyToReviewComment(input.address, number, commentId, withReplyMarker(input.message));
+      }
+      if (!thread.isResolved) await this.github.resolveReviewThread(thread.id);
+    } else {
+      // Observe first: a rewrite that already happened is not repeated, and the location a fallback comment shows is kept.
+      const current = await this.github.getCommentBody(input.address, commentId);
+      if (current.includes(input.message)) return;
+      const where = /^\*\*[^\n(]*\*\*(?: \(([^)\n]+)\))?/m.exec(current.replace(/^<!--[^\n]*-->\n/, ""))?.[1] ?? null;
+      await this.github.updateComment(input.address, commentId, findingComment(input.findingId, input.body, where, input.type, input.message, input.priority));
     }
   }
 
@@ -369,20 +403,25 @@ export class GitHubCodeHost implements CodeHost {
     return (await this.github.deleteBranchRef(input.address, input.branch)) ? "deleted" : "absent";
   }
 
-  async listReviewThreadStates(input: { address: string; id: string; extraTrustedLogins?: readonly string[] }): Promise<ReviewThreadState[]> {
-    const threads = await this.github.listReviewThreads(input.address, reference(input.address, input.id));
-    const extraTrustedLogins = input.extraTrustedLogins ?? [];
+  /** Whether an account's comments count (the owner, a contributor, a bot), remembered per login for one pass. */
+  #counter(address: string, extraTrustedLogins: readonly string[]): (author: { login: string; __typename?: string } | null) => Promise<boolean> | boolean {
     const trustByLogin = new Map<string, Promise<boolean>>();
-    const counts = (author: { login: string; __typename?: string } | null): Promise<boolean> | boolean => {
+    return (author) => {
       if (author === null) return false;
       if (isBot(author)) return true;
       const key = author.login.toLowerCase();
       const existing = trustByLogin.get(key);
       if (existing !== undefined) return existing;
-      const decision = this.trust.isTrusted({ address: input.address, login: author.login, extraTrustedLogins });
+      const decision = this.trust.isTrusted({ address, login: author.login, extraTrustedLogins });
       trustByLogin.set(key, decision);
       return decision;
     };
+  }
+
+  async listReviewThreadStates(input: { address: string; id: string; extraTrustedLogins?: readonly string[] }): Promise<ReviewThreadState[]> {
+    const threads = await this.github.listReviewThreads(input.address, reference(input.address, input.id));
+    const extraTrustedLogins = input.extraTrustedLogins ?? [];
+    const counts = this.#counter(input.address, extraTrustedLogins);
     const states: ReviewThreadState[] = [];
     for (const thread of threads) {
       const first = thread.comments.nodes[0];
@@ -393,7 +432,11 @@ export class GitHubCodeHost implements CodeHost {
       }
       // Conveyor's own finding threads count, whoever's account posted them.
       const counted = first.body.includes(OWN_MARKER) || comments[0]!.counted;
-      states.push({ providerKey: `thread:${thread.id}`, author: first.author?.login ?? null, url: first.url, counted, resolved: thread.isResolved, comments });
+      const findingId = /<!-- conveyor:finding:([^\s>]+) -->/.exec(first.body)?.[1];
+      states.push({
+        providerKey: `thread:${thread.id}`, author: first.author?.login ?? null, url: first.url, counted, resolved: thread.isResolved, comments,
+        ...(findingId ? { findingId } : {}),
+      });
     }
     return states;
   }

@@ -5,6 +5,7 @@ import type { Database } from "bun:sqlite";
 
 import { boundSnapshotLogs } from "../app/ci-gate";
 import { boundReviewHistory } from "./review-threads";
+import { ReviewRounds } from "./review-rounds";
 import { eventLog, type EventLog } from "./event-log";
 import type { WaitFor, WaitKind } from "../events/topics";
 import type { Feedback, TaskContext, TaskExecutionRecord } from "../tasks/context";
@@ -160,6 +161,11 @@ interface CiGateObservationRow {
   evidence_json: string;
   change_url: string;
   created_at: string;
+}
+
+/** The finding gate's decision: the findings that blocked it (none when it passed). */
+export interface ReviewDecision {
+  blockers: readonly string[];
 }
 
 export class ExecutionStore {
@@ -561,19 +567,26 @@ export class ExecutionStore {
     );
   }
 
-  completeExecution(id: string, result: unknown, expectedEpoch: number): TaskExecutionRecord {
+  /** `decision` marks the finding gate's outcome of a review: its round is recorded in the same fenced transaction as the outcome. */
+  completeExecution(id: string, result: unknown, expectedEpoch: number, decision?: ReviewDecision): TaskExecutionRecord {
     return this.#update(id, expectedEpoch, (record) => {
       this.#unsubscribe("execution_id = ?", id);
       this.#events.append("task.passed", { executionId: id, taskInstanceId: record.taskInstanceId }, { issueId: record.itemId });
+      if (decision) this.#decide(record, decision);
     }, "state = 'completed', result_json = ?", JSON.stringify(result ?? null));
   }
 
   /** A failure ends the wait, including a timeout, which fails the task with its last message. */
-  failExecution(id: string, result: unknown, expectedEpoch: number): TaskExecutionRecord {
+  failExecution(id: string, result: unknown, expectedEpoch: number, decision?: ReviewDecision): TaskExecutionRecord {
     return this.#update(id, expectedEpoch, (record) => {
       this.#unsubscribe("execution_id = ?", id);
       this.#events.append("task.failed", { executionId: id, taskInstanceId: record.taskInstanceId }, { issueId: record.itemId });
+      if (decision) this.#decide(record, decision);
     }, "state = 'failed', result_json = ?", JSON.stringify(result ?? null));
+  }
+
+  #decide(record: TaskExecutionRecord, decision: ReviewDecision): void {
+    new ReviewRounds(this.#db).record(record.itemId, record.stageEpoch, this.#timestamp(), decision.blockers);
   }
 
   #unsubscribe(where: "execution_id = ?" | "issue_id = ?", value: string): void {

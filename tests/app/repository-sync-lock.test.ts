@@ -124,7 +124,7 @@ repositories:
         checks: [],
       };
     },
-    createFinding: unexpected, resolveFindingProjection: unexpected, resolveNativeFinding: unexpected,
+    createFinding: unexpected, resolveFindingProjection: unexpected, resolveNativeFinding: unexpected, projectAdvisoryFinding: unexpected,
     deleteBranch: unexpected, listReviewArtifacts: unexpected, listReviewThreadStates: unexpected,
   };
   const conveyor = new ConveyorService(config, store, github as never, {
