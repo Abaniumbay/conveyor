@@ -375,8 +375,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
           const { result } = await sources.commands.dispatch("item.resumeRollup", { issueId }, cliActor(request));
           return json({ item: itemReference(sources, issueId), ...result });
         }
-        const itemCommand = method === "POST" ? ITEM_COMMANDS[action as string] : undefined;
-        if (itemCommand) {
+        const itemCommand = method === "POST" ? ITEM_COMMANDS[action as string] : undefined; if (itemCommand) {
           const { result } = await sources.commands.dispatch(itemCommand, { issueId }, cliActor(request));
           return json({ item: itemReference(sources, issueId), ...result });
         }

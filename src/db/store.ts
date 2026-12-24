@@ -1243,23 +1243,27 @@ export class ConveyorStore {
 
   /** Promotes an item behind those already promoted; false, with no event, when it already is. */
   promoteIssue(issueId: string): boolean {
-    return this.#database.transaction(() => {
-      if (this.promotionOf(issueId) !== null) return false;
-      const next = this.#database.query("SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM item_promotions").get() as { next: number };
-      this.#database.query("INSERT INTO item_promotions (issue_id, seq, promoted_at) VALUES (?, ?, ?)").run(issueId, next.next, now());
-      this.#events.append("item.promoted", { order: next.next }, { issueId });
-      return true;
-    })();
+    return this.#database.transaction(this.#writePromotion.bind(this))(issueId);
+  }
+
+  #writePromotion(issueId: string): boolean {
+    if (this.promotionOf(issueId) !== null) return false;
+    const next = this.#database.query("SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM item_promotions").get() as { next: number };
+    this.#database.query("INSERT INTO item_promotions (issue_id, seq, promoted_at) VALUES (?, ?, ?)").run(issueId, next.next, now());
+    this.#events.append("item.promoted", { order: next.next }, { issueId });
+    return true;
   }
 
   /** Clears an item's promotion; false, with no event, when it was not promoted. */
   unpromoteIssue(issueId: string): boolean {
-    return this.#database.transaction(() => {
-      const cleared = this.#database.query("DELETE FROM item_promotions WHERE issue_id = ?").run(issueId);
-      if (cleared.changes === 0) return false;
-      this.#events.append("item.unpromoted", {}, { issueId });
-      return true;
-    })();
+    return this.#database.transaction(this.#clearPromotion.bind(this))(issueId);
+  }
+
+  #clearPromotion(issueId: string): boolean {
+    const cleared = this.#database.query("DELETE FROM item_promotions WHERE issue_id = ?").run(issueId);
+    if (cleared.changes === 0) return false;
+    this.#events.append("item.unpromoted", {}, { issueId });
+    return true;
   }
 
   /** The place of a promoted item among the promoted ones (1 is first); null when it is not promoted. */
@@ -1271,7 +1275,9 @@ export class ConveyorStore {
   /** Every promoted item, the one promoted first first. */
   listPromotions(): Array<{ issueId: string; seq: number }> {
     const rows = this.#database.query("SELECT issue_id, seq FROM item_promotions ORDER BY seq").all() as Array<{ issue_id: string; seq: number }>;
-    return rows.map((row) => ({ issueId: row.issue_id, seq: Number(row.seq) }));
+    const promotions: Array<{ issueId: string; seq: number }> = [];
+    for (const row of rows) promotions.push({ issueId: row.issue_id, seq: Number(row.seq) });
+    return promotions;
   }
 
   nextQueueRank(): number {

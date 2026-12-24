@@ -554,6 +554,16 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     return null;
   }
 
+  /** The issue id a route carries, or null when it is not valid. */
+  function decodedIssueId(raw: string): string | null {
+    try {
+      const id = decodeURIComponent(raw);
+      return id && id.length <= 500 ? id : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** The promote and undo-promotion routes: superuser only, CSRF-checked, and only a command is sent. */
   async function promotionRoute(request: Request): Promise<Response | null> {
     let path: string;
@@ -561,13 +571,11 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     const match = /^\/api\/issues\/([^/]{1,1000})\/(promote|unpromote)$/.exec(path);
     if (!match) return null;
     const command = match[2] === "promote" ? "item.promote" : "item.unpromote";
-    if (request.method !== "POST") return response(null, 405, "text/plain; charset=utf-8", { allow: "POST" });
-    const currentSession = session(request);
-    if (!currentSession) return json({ error: "unauthorized" }, 401);
-    if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
-    let issueId: string;
-    try { issueId = decodeURIComponent(match[1]!); } catch { return text("Invalid issue id", 400); }
-    if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
+    const refused = request.method !== "POST" ? response(null, 405, "text/plain; charset=utf-8", { allow: "POST" }) : requireSuperuser(request);
+    if (refused) return refused;
+    const currentSession = session(request)!;
+    const issueId = decodedIssueId(match[1]!);
+    if (!issueId) return text("Invalid issue id", 400);
     const form = await readForm(request, maxBodyBytes);
     if (form instanceof Response) return form;
     if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
