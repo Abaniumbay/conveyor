@@ -231,10 +231,12 @@ export const jobPodKey = (job: string): string => createHash("sha256").update(jo
  * container of it still chooses its own network (none, or the run network's holder). With `sharedNetwork` its members
  * share one network namespace that has loopback and nothing else, and none of them names a network. The pod keeps the
  * service user's ids (`--userns=keep-id`) for all of its members: Podman 4 refuses the option on a container that joins a pod.
+ * The pod carries it in an infra container (`--infra=true`): a pod that shares nothing has none unless asked for, and then
+ * its members would get the default user namespace and could not write the working folder.
  */
 export async function createPod(executable: string, name: string, owner: string | undefined, env: Record<string, string>, timeoutMs: number, sharedNetwork = false): Promise<void> {
   const share = sharedNetwork ? ["--share", "net", "--network", "none"] : ["--share", "none"];
-  const created = await runEngine(executable, ["pod", "create", "--name", name, "--userns=keep-id", ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), ...share], env, timeoutMs);
+  const created = await runEngine(executable, ["pod", "create", "--name", name, "--userns=keep-id", "--infra=true", ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), ...share], env, timeoutMs);
   if (created.code !== 0) throw new Error(`pod ${name} could not be created${created.timedOut ? ` within ${timeoutMs}ms` : ""}: ${created.stderr.trim() || `exit ${created.code}`}`);
 }
 

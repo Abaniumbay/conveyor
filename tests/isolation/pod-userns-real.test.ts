@@ -29,7 +29,8 @@ const PORT = 5432;
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
   const failures: unknown[] = [];
-  for (const cleanup of cleanups.splice(0).reverse()) await Promise.resolve(cleanup()).catch((error: unknown) => { failures.push(error); });
+  // Each cleanup runs inside the handler, so one that throws at once does not skip the others.
+  for (const cleanup of cleanups.splice(0).reverse()) await (async () => cleanup())().catch((error: unknown) => { failures.push(error); });
   if (failures.length > 0) throw failures[0];
 });
 
@@ -46,14 +47,28 @@ const listed = (args: string[]) => {
   if (done.exitCode !== 0) throw new Error(`podman ${args.join(" ")} failed (exit ${done.exitCode}): ${done.stderr.toString().trim()}`);
   return done.stdout.toString().split("\n").map((line) => line.trim()).filter(Boolean);
 };
-/** The containers with their pod ("" for none), from the engine's structured listing: no row whose empty field could be trimmed away. */
+/** The containers with the id of their pod ("" for none), from the engine's structured inspection of each container. */
 const inventory = () => {
   const done = podman(["ps", "--all", "--format", "json"]);
   if (done.exitCode !== 0) throw new Error(`podman ps failed (exit ${done.exitCode}): ${done.stderr.toString().trim()}`);
-  return (JSON.parse(done.stdout.toString() || "[]") as { Id: string; Names: string[]; PodName?: string }[]).map((entry) => ({ id: entry.Id, name: entry.Names[0]!, pod: entry.PodName ?? "" }));
+  return (JSON.parse(done.stdout.toString() || "[]") as { Id: string; Names: string[] }[]).flatMap((entry) => {
+    const inspected = podman(["inspect", "--type", "container", entry.Id]);
+    // A container of something else on this machine may end between the listing and its inspection.
+    if (/no such container/i.test(inspected.stderr.toString())) return [];
+    if (inspected.exitCode !== 0) throw new Error(`podman inspect ${entry.Id} failed (exit ${inspected.exitCode}): ${inspected.stderr.toString().trim()}`);
+    const [detail] = JSON.parse(inspected.stdout.toString()) as { Pod?: string; HostConfig: { NetworkMode: string } }[];
+    return [{ id: entry.Id, name: entry.Names[0]!, pod: detail!.Pod ?? "", network: detail!.HostConfig.NetworkMode }];
+  });
+};
+/** The id of a pod, from the engine's own inspection of it. */
+const podId = (pod: string) => {
+  const [id] = listed(["pod", "inspect", "--format", "{{.ID}}", pod]);
+  if (!id) throw new Error(`pod ${pod} has no id`);
+  return id;
 };
 type Inventory = ReturnType<typeof inventory>;
-const leftovers = () => [...listed(["pod", "ps", "--format", "{{.Name}}"]), ...listed(["ps", "--all", "--format", "{{.Names}}"])].filter((name) => name.startsWith("conveyor-"));
+/** The pods and containers of the doctor's probe on this machine. */
+const leftovers = () => [...listed(["pod", "ps", "--format", "{{.Name}}"]), ...listed(["ps", "--all", "--format", "{{.Names}}"])].filter((name) => /^conveyor-(pod-)?doctor-/.test(name));
 
 /** Runs the argv with the engine and collects what it printed. */
 async function launch(argv: string[]) {
@@ -79,13 +94,24 @@ async function spec(base: string, command: string[], extra: Partial<ContainerLau
 async function runPod(base: string) {
   const pod = podName("userns-test", Math.random().toString(16).slice(2, 10));
   await mkdir(path.join(base, "net"), { recursive: true });
-  cleanups.push(() => removePod("podman", pod, env, 30_000));
   await createPod("podman", pod, undefined, env, 30_000);
-  const holder = await startHolder({
-    directory: path.join(base, "net"), forwards: [], pod,
-    engine: { engine: "podman", executable: "podman", env, image: TEST_IMAGE, platform: hostPlatform(), user: USER, timeoutMs: 30_000, readyTimeoutMs: 30_000 },
-  });
+  let holder: Awaited<ReturnType<typeof startHolder>>;
+  try {
+    holder = await startHolder({
+      directory: path.join(base, "net"), forwards: [], pod,
+      engine: { engine: "podman", executable: "podman", env, image: TEST_IMAGE, platform: hostPlatform(), user: USER, timeoutMs: 30_000, readyTimeoutMs: 30_000 },
+    });
+  } catch (error) {
+    await removePod("podman", pod, env, 30_000).catch(() => undefined);
+    throw error;
+  }
+  // Run in reverse: the pod goes first and takes its members with it (the holder included), then the holder is closed, which finds it gone.
   cleanups.push(() => holder.close());
+  cleanups.push(async () => {
+    await removePod("podman", pod, env, 30_000);
+    const remaining = listed(["ps", "--all", "--format", "{{.Names}}"]);
+    if (remaining.includes(holder.name)) throw new Error(`the holder ${holder.name} outlived the removal of its pod ${pod}`);
+  });
   return { pod, holder };
 }
 
@@ -107,13 +133,9 @@ async function runPod(base: string) {
     const { pod, holder } = await runPod(base);
     const container = await spec(base, ["sh", "-c", "echo hi > /workspace/made.txt"], { pod, network: { mode: "container", name: holder.name } });
     cleanups.push(() => removeContainer("podman", "podman", container.name, env, 30_000));
-    const probe = await spec(base, ["sh", "-c", "cat /proc/self/uid_map; ls -ldn /workspace; id; echo hi > /workspace/probe.txt"], { pod, network: { mode: "container", name: holder.name } });
-    cleanups.push(() => removeContainer("podman", "podman", probe.name, env, 30_000));
-    const diag = await launch(renderContainerArgv(probe));
-    const info = podman(["pod", "inspect", pod]).stdout.toString();
     const { stderr, code } = await launch(renderContainerArgv(container));
     expect(stderr).not.toContain("cannot be set together");
-    expect({ code, stderr, diag, info, argv: renderContainerArgv(container).join(" ") }).toMatchObject({ code: 0 });
+    expect({ code, stderr }).toMatchObject({ code: 0 });
     const file = path.join(base, "ws", "made.txt");
     expect(await readFile(file, "utf8")).toBe("hi\n");
     const { uid, gid } = await stat(file);
@@ -156,8 +178,11 @@ async function serviceImage(): Promise<PodService> {
   };
 }
 
+/** What a started step looks like: its launch command, its own pod (the one the script names) and the machine's containers. */
+type Started = { argv: string[]; pod: { id: string; name: string }; containers: Inventory };
+
 /** A script step with the service, started as a worker starts it; the script asks the service on 127.0.0.1 directly, with no proxy. */
-async function serviceStep(egress: EgressInput | undefined, observe?: (started: { argv: string[]; containers: Inventory }) => void) {
+async function serviceStep(egress: EgressInput | undefined, observe?: (started: Started) => void) {
   const web = await serviceImage();
   const base = await directory();
   const [folder, scripts] = [path.join(base, "ws"), path.join(base, "scripts")];
@@ -171,7 +196,8 @@ async function serviceStep(egress: EgressInput | undefined, observe?: (started: 
     cache: undefined, resources: undefined, graceMs: 30_000, services: [web],
   });
   cleanups.push(() => confinement.close());
-  observe?.({ argv: confinement.argv, containers: inventory() });
+  const pod = confinement.argv[confinement.argv.indexOf("--pod") + 1]!;
+  observe?.({ argv: confinement.argv, pod: { id: podId(pod), name: pod }, containers: inventory() });
   const child = Bun.spawn(confinement.argv, { env: confinement.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   await confinement.close();
@@ -188,42 +214,41 @@ async function policy(): Promise<EgressInput> {
 }
 
 (reason ? describe.skip : describe)("the services of a script step in the pod of a real podman", () => {
-  /** The containers of the step by kind. */
-  const kinds = (containers: Inventory) => ({ holders: containers.filter(({ name }) => name.startsWith("conveyor-net-")), services: containers.filter(({ name }) => name.startsWith("conveyor-service-")) });
+  /** The members of the step's own pod by kind: another Conveyor on this machine has containers of the same names. */
+  const members = ({ pod, containers }: Started) => {
+    const own = containers.filter((container) => container.pod === pod.id);
+    return { own, holders: own.filter(({ name }) => name.startsWith("conveyor-net-")), services: own.filter(({ name }) => name.startsWith("conveyor-service-")) };
+  };
+  /** What is left of the step: its pod and the containers seen in it. */
+  const remains = (started: Started) => {
+    const names = new Set([started.pod.name, ...members(started).own.map(({ name }) => name)]);
+    return [...listed(["pod", "ps", "--format", "{{.Name}}"]), ...listed(["ps", "--all", "--format", "{{.Names}}"])].filter((name) => names.has(name));
+  };
 
   test("AC-9.1: without an egress policy the service in the pod's own loopback network is ready and the script reaches it on 127.0.0.1", async () => {
-    const before = leftovers();
-    let seen: { argv: string[]; containers: Inventory } | undefined;
+    let seen: Started | undefined;
     const { stdout, stderr, code } = await serviceStep(undefined, (started) => { seen = started; });
     expect({ code, stdout: stdout.trim() }, stderr).toEqual({ code: 0, stdout: "pong" });
     // The pod has its own network: no holder, and neither the service nor the script names a network.
-    const { holders, services } = kinds(seen!.containers);
+    const { holders, services } = members(seen!);
     expect(holders).toEqual([]);
     expect(services).toHaveLength(1);
-    expect(services[0]!.pod).not.toBe("");
     expect(seen!.argv).not.toContain("--network");
-    expect(leftovers()).toEqual(before);
+    expect(remains(seen!)).toEqual([]);
   });
 
   test("AC-10.1: with an egress policy the holder is a member of the pod, the service and the script join its network, and the script reaches the service on 127.0.0.1", async () => {
-    const before = leftovers();
-    let seen: { argv: string[]; containers: Inventory } | undefined;
-    let mode = "";
-    const { stdout, stderr, code } = await serviceStep(await policy(), (started) => {
-      seen = started;
-      const service = kinds(started.containers).services[0]?.name;
-      mode = service ? listed(["inspect", "--format", "{{.HostConfig.NetworkMode}}", service])[0] ?? "" : "";
-    });
+    let seen: Started | undefined;
+    const { stdout, stderr, code } = await serviceStep(await policy(), (started) => { seen = started; });
     expect({ code, stdout: stdout.trim() }, stderr).toEqual({ code: 0, stdout: "pong" });
-    const { holders, services } = kinds(seen!.containers);
+    const { holders, services } = members(seen!);
     expect(holders).toHaveLength(1);
     expect(services).toHaveLength(1);
-    // Podman 4.9 lets a member of a pod only join the network of a container of the same pod.
-    expect(holders[0]!.pod).not.toBe("");
-    expect(services[0]!.pod).toBe(holders[0]!.pod);
-    expect([`container:${holders[0]!.id}`, `container:${holders[0]!.name}`]).toContain(mode);
+    // Podman 4.9 lets a member of a pod only join the network of a container of the same pod: both are members of this step's pod.
+    // The service joined this very holder's network, and so did the script.
+    expect([`container:${holders[0]!.id}`, `container:${holders[0]!.name}`]).toContain(services[0]!.network);
     expect(seen!.argv[seen!.argv.indexOf("--network") + 1]).toBe(`container:${holders[0]!.name}`);
-    expect(leftovers()).toEqual(before);
+    expect(remains(seen!)).toEqual([]);
   });
 });
 

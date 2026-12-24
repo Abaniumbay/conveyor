@@ -118,6 +118,8 @@ describe("services of a script step on a worker", () => {
       } else {
         expect(create!.slice(create!.indexOf("--share"))).toEqual(["--share", "net", "--network", "none"]);
         expect(networks).toEqual([undefined, undefined]);
+        // The pod's own network carries the service: no holder started for it.
+        expect(await runsOf(w, "conveyor-net-")).toEqual([]);
       }
       for (const call of calls.filter((entry) => entry[0] === "run")) {
         for (const forbidden of ["--publish", "-p", "--privileged"]) expect(call).not.toContain(forbidden);

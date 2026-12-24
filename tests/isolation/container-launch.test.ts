@@ -278,8 +278,8 @@ describe("createPod", () => {
     await createPod(executable, "p2", undefined, env, 5000, true);
     const creates = (await podman.calls()).filter((call) => call[1] === "create");
     expect(creates).toEqual([
-      ["pod", "create", "--name", "p1", "--userns=keep-id", "--label", "conveyor.owner=w1", "--share", "none"],
-      ["pod", "create", "--name", "p2", "--userns=keep-id", "--share", "net", "--network", "none"],
+      ["pod", "create", "--name", "p1", "--userns=keep-id", "--infra=true", "--label", "conveyor.owner=w1", "--share", "none"],
+      ["pod", "create", "--name", "p2", "--userns=keep-id", "--infra=true", "--share", "net", "--network", "none"],
     ]);
   });
 

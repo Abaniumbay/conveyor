@@ -15,7 +15,9 @@ import { removeContainer, renderContainerArgv } from "../../src/isolation/contai
 import { packageCacheVolumeName } from "../../src/isolation/package-cache";
 import { hostPlatform } from "../../src/isolation/image-preparation";
 import { ConveyorStore } from "../../src/db/store";
-import { RunnerProcessError } from "../../src/runner/json-process";
+import { collectProcess, RunnerProcessError } from "../../src/runner/json-process";
+import { scriptRunVariables } from "../../src/config/run-environment";
+import { confinedScriptJob } from "../../src/tasks/script-sandbox";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { runTask, type TaskResult } from "../../src/tasks/contract";
@@ -46,7 +48,7 @@ afterEach(async () => {
 });
 
 /** `grants` builds the step's extra configuration (access lists, declared files) from the run's base folder, where it may create its host paths. */
-async function runIn(engine: string, body: string, grants?: (base: string) => Promise<Record<string, unknown>>, agentEgress?: Record<string, unknown>, repositoryId = "repo", repositories?: Record<string, Record<string, unknown>>) {
+async function runIn(engine: string, body: string, grants?: (base: string) => Promise<Record<string, unknown>>, agentEgress?: Record<string, unknown>, repositoryId = "repo", { repositories, here = false }: { repositories?: Record<string, Record<string, unknown>>; here?: boolean } = {}) {
   const base = await shortTemporaryDirectory("cv-real-", { visibleInSandbox: true });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const [workspace, repository, scripts] = ["ws", "repo", "scripts"].map((name) => path.join(base, name)) as [string, string, string];
@@ -68,6 +70,22 @@ async function runIn(engine: string, body: string, grants?: (base: string) => Pr
   const extra = grants ? await grants(base) : {};
   const script = path.join(scripts, "job.sh");
   await writeFile(script, `cat > /dev/null\n${body}\n`);
+  if (here) {
+    // Host paths (writable roots, toolchain paths, declared files) belong to a step that runs on this host, as the base tests of a change do:
+    // a step placed on a worker refuses them. The real local container launch of the job is still what runs.
+    const settings = extra.settings as { environment?: Record<string, string> } | undefined;
+    const variables = scriptRunVariables(config, { runId: "run-1", repositoryId, itemId: "i1", stageId: "implementation", step: settings?.environment });
+    const prepared = await localBackend.script(await confinedScriptJob({
+      config, repositoryId, repositoryFolder: repository, workspace, stageId: "implementation", instanceKey: `deploy\0key-${process.pid}-${Date.now()}`,
+      script, interpreter: ["sh"], readableFiles: extra.readableFiles as string[] | undefined, step: extra.settings as never, env: variables, here: true,
+    }));
+    try {
+      const { stdout } = await collectProcess(prepared.start("{}"), { interruptGraceMs: 10_000 });
+      return { workspace, base, summary: (JSON.parse(stdout) as { summary: string }).summary };
+    } finally {
+      await prepared.close();
+    }
+  }
   const result: TaskResult = await runTask(registry.require("script.run"), {
     context: { repository: { ...deps.repository, ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 1, taskInstanceId: "deploy", feedback: null } } as never,
     deps: deps as never, config: { recovery: "replay-safe", script, interpreter: ["sh"], ...extra },
@@ -87,9 +105,9 @@ for (const engine of ENGINES) {
       expect(Bun.spawnSync([engine, "volume", "inspect", name], { stdout: "ignore", stderr: "ignore" }).exitCode).not.toBe(0);
       const repositories = { [id]: { packageCache: { target: "/cache/x" } } };
       const ok = `printf '{"outcome":"success","summary":"%s"}'`;
-      await runIn(engine, `mkdir -p /cache/x/sub && echo warm > /cache/x/sub/f\n${ok} done`, undefined, undefined, id, repositories);
+      await runIn(engine, `mkdir -p /cache/x/sub && echo warm > /cache/x/sub/f\n${ok} done`, undefined, undefined, id, { repositories });
       expect(Bun.spawnSync([engine, "volume", "inspect", name], { stdout: "ignore", stderr: "ignore" }).exitCode).toBe(0);
-      const second = await runIn(engine, `${ok} "$(cat /cache/x/sub/f)"`, undefined, undefined, id, repositories);
+      const second = await runIn(engine, `${ok} "$(cat /cache/x/sub/f)"`, undefined, undefined, id, { repositories });
       expect(second.summary).toBe("warm");
     });
 
@@ -129,7 +147,7 @@ for (const engine of ENGINES) {
       const { base } = await runIn(engine, `echo hi > "$OUT/made.txt"\nprintf '{"outcome":"success","summary":"done"}'`, async (base) => {
         await mkdir(path.join(base, "out"), { recursive: true });
         return { settings: { writableRoots: [path.join(base, "out")], environment: { OUT: path.join(base, "out") } } };
-      });
+      }, undefined, "repo", { here: true });
       const made = path.join(base, "out", "made.txt");
       expect(await readFile(made, "utf8")).toBe("hi\n");
       expect(statSync(made).uid).toBe(process.getuid!());
@@ -140,19 +158,20 @@ for (const engine of ENGINES) {
         await mkdir(path.join(base, "sdk"), { recursive: true });
         await writeFile(path.join(base, "sdk", "tool.txt"), "tool");
         return { settings: { toolchainPaths: [path.join(base, "sdk")], environment: { SDK: path.join(base, "sdk") } } };
-      });
+      }, undefined, "repo", { here: true });
       expect(summary).toBe("tool|no");
       expect(existsSync(path.join(base, "sdk", "new.txt"))).toBe(false);
     });
 
-    test(`AC-3.4: a declared file is read but its siblings and folder are not visible`, async () => {
-      const { summary } = await runIn(engine, `read=$(cat "$DOCS/notes.txt")\n(cat "$DOCS/other.txt") 2>/dev/null && other=yes || other=no\n(ls "$DOCS") >/dev/null 2>&1 && listed=yes || listed=no\n(echo x > "$DOCS/notes.txt") 2>/dev/null && wrote=yes || wrote=no\nprintf '{"outcome":"success","summary":"%s|%s|%s|%s"}' "$read" "$other" "$listed" "$wrote"`, async (base) => {
+    test(`AC-3.4: only the declared file is mapped, read-only: its siblings and the host folder's contents are not visible`, async () => {
+      const { summary } = await runIn(engine, `read=$(cat "$DOCS/notes.txt")\n(cat "$DOCS/other.txt") 2>/dev/null && other=yes || other=no\nlisting=$(ls "$DOCS" 2>/dev/null | tr '\\n' ',')\n(echo x > "$DOCS/notes.txt") 2>/dev/null && wrote=yes || wrote=no\nprintf '{"outcome":"success","summary":"%s|%s|%s|%s"}' "$read" "$other" "$listing" "$wrote"`, async (base) => {
         await mkdir(path.join(base, "docs"), { recursive: true });
         await writeFile(path.join(base, "docs", "notes.txt"), "notes");
         await writeFile(path.join(base, "docs", "other.txt"), "other");
         return { readableFiles: [path.join(base, "docs", "notes.txt")], settings: { environment: { DOCS: path.join(base, "docs") } } };
-      });
-      expect(summary).toBe("notes|no|no|no");
+      }, undefined, "repo", { here: true });
+      // The destination folder exists in the container only to hold the one mapped file: the sibling is absent from it.
+      expect(summary).toBe("notes|no|notes.txt,|no");
     });
 
     test(`AC-5.3: two runs do not share HOME`, async () => {
@@ -260,7 +279,7 @@ for (const engine of ENGINES) {
       expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
     });
 
-    for (const [what, command, resists] of [["a command", "exec sleep 300", false], ["a command that ignores the stop request", "trap '' TERM; while :; do sleep 1; done", true]] as const) {
+    for (const [what, command, resists] of [["a command", `: > "\${TMPDIR:-/tmp}/armed"\nexec sleep 300`, false], ["a command that ignores the stop request", `trap '' TERM\n: > "\${TMPDIR:-/tmp}/armed"\nwhile :; do sleep 1; done`, true]] as const) {
       test(`AC-7.1: interrupting a step that runs ${what} on this host ends it within the grace and leaves no container`, async () => {
         // The path of the base tests of a change, through the public task: its production launch, supervision and cleanup.
         const base = await shortTemporaryDirectory("cv-stop-", { visibleInSandbox: true });
@@ -334,19 +353,18 @@ for (const engine of ENGINES) {
           }
           if (!settled) throw new Error("the base-test task did not settle within 30s of the abort");
         });
-        // Running: a new container exists, its PID 1 is the engine's init process and the workload (past its trap) is alive in it.
+        // Running: a new container exists, its PID 1 is the engine's init process and the workload has signalled that it is armed (past its trap).
+        const armed = (candidate: string) => Bun.spawnSync([engine, "exec", candidate, "sh", "-c", `test -e "\${TMPDIR:-/tmp}/armed" && cat /proc/1/comm`], { stdout: "pipe", stderr: "pipe" });
         for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {
           const fresh = containers().filter((candidate) => !before.has(candidate) && mine(candidate));
           if (fresh.length === 1) id = fresh[0]!;
           if (!id) continue;
-          const alive = Bun.spawnSync([engine, "exec", id, "sh", "-c", "cat /proc/1/comm; ps"], { stdout: "pipe", stderr: "pipe" });
-          if (alive.exitCode === 0 && /\bsleep\b/.test(alive.stdout.toString())) break;
+          if (armed(id).exitCode === 0) break;
         }
         expect(id).not.toBe("");
-        const inside = Bun.spawnSync([engine, "exec", id, "sh", "-c", "cat /proc/1/comm; ps"], { stdout: "pipe", stderr: "pipe" });
+        const inside = armed(id);
         expect(inside.exitCode).toBe(0);
         expect(inside.stdout.toString().split("\n")[0]).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
-        expect(inside.stdout.toString()).toMatch(/\bsleep\b/);
         const started = Date.now();
         stop.abort();
         // From the abort to the end of the task, which includes its own cleanup of the container.

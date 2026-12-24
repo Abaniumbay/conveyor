@@ -114,7 +114,7 @@ describe("a step on a worker", () => {
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
-  test("AC-3.2 AC-6.2: without a network policy the container has no network; with one it joins a holder of its pod on the worker", async () => {
+  test("AC-6.2: without a network policy the container has no network; with one it joins a holder of its pod on the worker", async () => {
     const networkOf = async (options: RemoteWorldOptions) => {
       const w = await world(options);
       await w.run(`cat > /dev/null; echo "\${HTTPS_PROXY:-none}" > proxy.txt; ${OK}`);
@@ -122,8 +122,13 @@ describe("a step on a worker", () => {
       const holders = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-")));
       for (const call of [argv!, ...holders]) expect(call).toContain(`conveyor.owner=${w.identity.workerId}`);
       // AC-6.2: the pod keeps the user namespace; the script and, with a policy, the holder are its members and name none themselves.
-      const [create] = (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "create");
+      const creates = (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "create");
+      expect(creates).toHaveLength(1);
+      const [create] = creates;
       expect(create).toContain("--userns=keep-id");
+      expect(argv![argv!.indexOf("--user") + 1]).toBe(`${process.getuid!()}:${process.getgid!()}`);
+      // The script joins exactly the holder this step started, when it has one.
+      if (holders.length > 0) expect(argv![argv!.indexOf("--network") + 1]).toBe(`container:${holders[0]![holders[0]!.indexOf("--name") + 1]}`);
       const pod = create![create!.indexOf("--name") + 1]!;
       for (const call of [argv!, ...holders]) {
         expect(call[call.indexOf("--pod") + 1]).toBe(pod);

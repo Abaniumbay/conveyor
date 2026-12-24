@@ -169,7 +169,7 @@ jobs:
           podman run --rm --pull never conveyor-test-busybox:local sh -c 'httpd --help 2>&1 | head -n 1; echo shell-ok' | grep shell-ok
           podman run --rm --pull never conveyor-test-busybox:local sh -c 'command -v httpd'
       - name: Run the real-Podman tests
-        run: bun test tests/isolation/pod-userns-real.test.ts tests/tasks/script-container-real.test.ts tests/support/container-engine.test.ts
+        run: bun test tests/isolation/pod-userns-real.test.ts tests/isolation/container-network.test.ts tests/tasks/script-container-real.test.ts tests/support/container-engine.test.ts
   package:
     name: Package and smoke test
     runs-on: ubuntu-latest

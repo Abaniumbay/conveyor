@@ -144,16 +144,33 @@ export function containerEnvironment({ folder, environment }: Pick<ContainerScri
   return Object.fromEntries(Object.entries(environment).map(([name, value]) => [name, inContainer(value)]));
 }
 
-/** Creates the run's pod, when the job has one. It exists before the run network's holder, which is a member of it: Podman 4 lets a member of a pod only join the network of a container of the same pod. */
-async function createJobPod(job: ContainerScriptJob, runtime: { engine: ContainerEngine; owner?: string | undefined }, executable: string, env: Record<string, string>, graceMs: number, suffix: string, services: readonly PodService[], named: (pod: string) => void): Promise<string | undefined> {
+interface PodOpening {
+  job: ContainerScriptJob;
+  executable: string;
+  env: Record<string, string>;
+  suffix: string;
+}
+
+/** Creates the run's pod, when the job has one, and calls `named` before that: a pod that fails half-way is still removed. It exists before the run network's holder, which is a member of it: Podman 4 lets a member of a pod only join the network of a container of the same pod. */
+async function createJobPod({ job, executable, env, suffix }: PodOpening, named: (pod: string) => void): Promise<string | undefined> {
+  const { runtime, services = [] } = job;
   if (services.length > 0 && !job.pod) throw new Error("services need a pod");
   if (!job.pod) return undefined;
   if (runtime.engine !== "podman") throw new Error("a pod needs podman");
   const pod = typeof job.pod === "string" ? job.pod : podName(job.key, suffix);
   named(pod);
   // Without a run network the pod itself is the one network of the container and its services: loopback and nothing else.
-  await createPod(executable, pod, runtime.owner, env, graceMs, services.length > 0 && !job.egress);
+  await createPod(executable, pod, runtime.owner, env, job.graceMs, services.length > 0 && !job.egress);
   return pod;
+}
+
+/** Starts the services of the job in its pod; returns once every one is ready. */
+async function startJobServices({ job, executable, env, suffix }: PodOpening, pod: string | undefined, network: ContainerNetwork): Promise<void> {
+  const { runtime, services = [], graceMs, signal } = job;
+  if (!pod || services.length === 0) return;
+  await startPodServices({ services, engine: runtime.engine, executable, env, pod, owner: runtime.owner, network, directory: job.directories.directory, suffix, graceMs, signal });
+  // Nothing that is configured for the run may start before every check has passed; the run's container is only built from here.
+  if (signal?.aborted) throw new Error("the run was interrupted before the container started");
 }
 
 /**
@@ -189,10 +206,11 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
   ];
   const suffix = randomBytes(4).toString("hex");
   const services = job.services ?? [];
+  const opening: PodOpening = { job, executable, env, suffix };
   let pod: string | undefined;
   let runNetwork: Awaited<ReturnType<typeof startContainerNetwork>> | undefined;
   try {
-    pod = await createJobPod(job, runtime, executable, env, graceMs, suffix, services, (name) => { pod = name; });
+    pod = await createJobPod(opening, (name) => { pod = name; });
     // Without a policy the container has no network; with one it joins the run network that routes to the proxy and the declared services.
     runNetwork = await startContainerNetwork({
       directory: job.directories.network,
@@ -203,11 +221,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     });
     if (signal?.aborted) throw new Error("the run was interrupted before the container started");
     const network: ContainerNetwork = services.length > 0 && runNetwork.network.mode === "none" ? { mode: "pod" } : runNetwork.network;
-    if (pod && services.length > 0) {
-      await startPodServices({ services, engine: runtime.engine, executable, env, pod, owner: runtime.owner, network, directory: job.directories.directory, suffix, graceMs, signal });
-      // Nothing that is configured for the run may start before every check has passed; the run's container is only built from here.
-      if (signal?.aborted) throw new Error("the run was interrupted before the container started");
-    }
+    await startJobServices(opening, pod, network);
     const environment = withoutInheritedProxies(runtime.engine, {
       ...containerEnvironment(job),
       ...serviceValues(services),

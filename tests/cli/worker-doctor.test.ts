@@ -323,7 +323,9 @@ describe("the pod check of conveyor worker doctor", () => {
     expect(failed[0]!.fix).toMatch(/pod that keeps the service user's ids/);
     expect(failed[0]!.fix).toMatch(/podman pod rm --force --time 0 conveyor-pod-/);
     expect(failed[0]!.fix).not.toMatch(/--rootfs/);
-    expect((await podCalls(w)).at(-1)!.slice(0, 5)).toEqual(REMOVAL);
+    const calls = await podCalls(w);
+    const pod = calls[0]![calls[0]!.indexOf("--name") + 1]!;
+    expect(calls.at(-1)).toEqual([...REMOVAL, pod]);
     await nothingLeft(w);
   });
 
@@ -337,7 +339,12 @@ describe("the pod check of conveyor worker doctor", () => {
     expect(failed[0]).toMatchObject({ name: "Pod", status: "fail", detail: expect.stringContaining("some engine message") });
     expect(failed[0]!.fix).toMatch(/user namespace mapping/);
     expect(failed[0]!.fix).not.toMatch(/--rootfs/);
-    expect((await podCalls(w)).at(-1)!.slice(0, 5)).toEqual(REMOVAL);
+    // The refused pod is cleaned up by name, and no container was attempted in it.
+    const calls = await podCalls(w);
+    expect(calls.filter((call) => call[0] === "run")).toEqual([]);
+    expect(calls.map((call) => call.slice(0, 2).join(" "))).toEqual(["pod create", "pod rm"]);
+    const pod = calls[0]![calls[0]!.indexOf("--name") + 1]!;
+    expect(calls.at(-1)).toEqual([...REMOVAL, pod]);
     await nothingLeft(w);
   });
 
@@ -347,9 +354,13 @@ describe("the pod check of conveyor worker doctor", () => {
     const { code, checks } = await w.doctor();
     expect(code).toBe(EXIT.failure);
     const check = checks.find(({ name }) => name === "Pod")!;
-    expect(check).toMatchObject({ status: "fail", detail: expect.stringMatching(/^the pod of the probe could not be removed: .*pod is busy/) });
-    const create = (await podCalls(w))[0]!;
+    const calls = await podCalls(w);
+    const create = calls[0]!;
     const pod = create[create.indexOf("--name") + 1]!;
+    expect(calls.at(-1)).toEqual([...REMOVAL, pod]);
+    // The detail names the probe pod and gives the engine's message, not only the fix.
+    expect(check).toMatchObject({ status: "fail", detail: expect.stringContaining(`the pod of the probe could not be removed: pod ${pod} could not be removed: `) });
+    expect(check.detail).toContain("pod is busy");
     expect(check.fix).toContain(`podman pod rm --force --time 0 ${pod}`);
   });
 

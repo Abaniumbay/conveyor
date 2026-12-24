@@ -144,6 +144,34 @@ const SERVICE_PROGRAM = `if (name.startsWith("conveyor-service-")) {
   process.exit(0);
 }`;
 
+/** The doctor's probe of a pod, and what the engine refuses of it. */
+const POD_PROBE = `// The doctor's probe of a pod: a container of a root folder that holds one program, which ends at once, so its \`--rm\` leaves nothing.
+if (command === "run" && rest.includes("--rootfs")) {
+  const pod = rest.includes("--pod") ? rest[rest.indexOf("--pod") + 1] : null;
+  if (pod && rest.slice(0, rest.indexOf("--rootfs")).some((word) => word.startsWith("--userns"))) { console.error("Error: --userns and --pod cannot be set together"); process.exit(125); }
+  if (pod && !existsSync(pods + pod)) { console.error("Error: no such pod " + pod); process.exit(125); }
+  const root = rest[rest.indexOf("--rootfs") + 1];
+  const workdir = rest[rest.indexOf("--workdir") + 1];
+  if (workdir && !existsSync(root + workdir)) { console.error('Error: workdir "' + workdir + '" does not exist'); process.exit(126); }
+  if (!existsSync(root + rest.at(-1))) { console.error("Error: no such program " + rest.at(-1)); process.exit(127); }
+  process.exit(0);
+}
+`;
+
+/** The user namespace rule of a pod's members. */
+const POD_USERNS = `// As Podman 4: the user namespace is the pod's, a container that joins a pod may not name one (in any spelling, among the engine's own arguments).
+if (flags["--pod"] && rest.slice(0, at).some((word) => word.startsWith("--userns"))) { console.error("Error: --userns and --pod cannot be set together"); process.exit(125); }
+`;
+
+/** The network rule of a pod's members. */
+const POD_NETWORK = `// As Podman 4.9: a member of a pod may only take the network of a container of the same pod.
+if (pod && network?.startsWith("container:")) {
+  const other = network.slice("container:".length);
+  const record = existsSync(containers + other) ? read(containers + other) : null;
+  if (!record || record.pod !== pod) { console.error("Error: dependency container " + other + " is not a member of the pod " + pod); process.exit(125); }
+}
+`;
+
 /**
  * A stand-in for podman that runs the command on this machine, with the mounts' paths put in place. As with the real
  * one, a container outlives a client that is killed and goes only with `rm`.
@@ -188,26 +216,13 @@ if (command === "create" && rest.includes("--init") && rest.includes("--rootfs")
   writeFileSync(containers + rest[rest.indexOf("--name") + 1], JSON.stringify({ pid: null, owner: null, network: null, pod: null, mounts: [] }));
   process.exit(0);
 }
-// The doctor's probe of a pod: a container of a root folder that holds one program, which ends at once, so its \`--rm\` leaves nothing.
-if (command === "run" && rest.includes("--rootfs")) {
-  const pod = rest.includes("--pod") ? rest[rest.indexOf("--pod") + 1] : null;
-  if (pod && rest.slice(0, rest.indexOf("--rootfs")).some((word) => word.startsWith("--userns"))) { console.error("Error: --userns and --pod cannot be set together"); process.exit(125); }
-  if (pod && !existsSync(pods + pod)) { console.error("Error: no such pod " + pod); process.exit(125); }
-  const root = rest[rest.indexOf("--rootfs") + 1];
-  const workdir = rest[rest.indexOf("--workdir") + 1];
-  if (workdir && !existsSync(root + workdir)) { console.error('Error: workdir "' + workdir + '" does not exist'); process.exit(126); }
-  if (!existsSync(root + rest.at(-1))) { console.error("Error: no such program " + rest.at(-1)); process.exit(127); }
-  process.exit(0);
-}
-if (command !== "run") process.exit(2);
+${POD_PROBE}if (command !== "run") process.exit(2);
 const flags = {}; let at = 0;
 for (; rest[at].startsWith("-"); at += 1) {
   if (["--rm", "--interactive", "--detach", "--init"].includes(rest[at]) || rest[at].includes("=")) continue;
   (flags[rest[at]] ??= []).push(rest[at + 1]); at += 1;
 }
-// As Podman 4: the user namespace is the pod's, a container that joins a pod may not name one (in any spelling, among the engine's own arguments).
-if (rest.includes("--pod") && rest.slice(0, at).some((word) => word.startsWith("--userns"))) { console.error("Error: --userns and --pod cannot be set together"); process.exit(125); }
-if (!flags["--name"]) {
+${POD_USERNS}if (!flags["--name"]) {
   // A command that only looks into the image, which has nothing but what "image-commands" lists.
   const has = existsSync(directory + "/image-commands") ? readFileSync(directory + "/image-commands", "utf8").split("\\n") : [];
   for (const wanted of rest.slice(rest.indexOf("sh", at + 4) + 1)) if (!has.includes(wanted)) console.log(wanted);
@@ -218,13 +233,7 @@ const owner = flags["--label"]?.[0].split("=")[1] ?? null;
 const network = flags["--network"]?.[0] ?? null;
 const pod = flags["--pod"]?.[0] ?? null;
 if (pod && !existsSync(pods + pod)) { console.error("Error: no such pod " + pod); process.exit(125); }
-// As Podman 4.9: a member of a pod may only take the network of a container of the same pod.
-if (pod && network?.startsWith("container:")) {
-  const other = network.slice("container:".length);
-  const record = existsSync(containers + other) ? read(containers + other) : null;
-  if (record && record.pod !== pod) { console.error("Error: dependency container " + other + " is not a member of the pod " + pod); process.exit(125); }
-}
-const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, network, pod, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
+${POD_NETWORK}const register = (pid) => writeFileSync(containers + name, JSON.stringify({ pid, owner, network, pod, mounts: (flags["--volume"] ?? []).map((value) => value.split(":")) }));
 if (name.startsWith("conveyor-net-")) {
   register(null);
   console.log(${JSON.stringify(BRIDGE_READY)});
@@ -286,7 +295,7 @@ export async function fakePodman(directory: string) {
       await writeFile(path.join(directory, "pods", name), JSON.stringify({ owner }));
       for (const member of members) await writeFile(path.join(directory, "containers", member), JSON.stringify({ pid: null, owner, network: null, pod: name }));
     },
-    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, `run --pod` (a container of a pod), `run holder` (the run network's holder), `run --pod` (a container of a pod, the doctor's probe included; with `hangs` it never answers, leaving its container behind), or `pull <image reference>` for one image. */
+    /** Makes a command fail with `code` and `message`, `times` times from now (every time without it); a command is its first words, such as `pod rm`, `run holder` (the run network's holder), `run --pod` (a container of a pod, the doctor's probe included; with `hangs` it never answers, leaving its container behind), or `pull <image reference>` for one image. */
     failing: (command: string, failure: { code?: number; message?: string; times?: number; hangs?: boolean } = {}) => {
       const file = path.join(directory, "failing.json");
       const failures = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
