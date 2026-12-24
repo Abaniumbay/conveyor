@@ -19,6 +19,8 @@ export interface ContainerNetworkOptions {
   egress: EgressInput | undefined;
   /** Ends the wait for the holder when the run is interrupted. */
   signal?: AbortSignal | undefined;
+  /** The step's pod, already created: the holder is a member of it. */
+  pod?: string | undefined;
   engine: HolderOptions["engine"];
 }
 
@@ -54,6 +56,7 @@ export async function startContainerNetwork(options: ContainerNetworkOptions): P
       directory: options.directory,
       forwards: [{ port: endpoint.port, socket: forwards.dataSocket }],
       signal: options.signal,
+      pod: options.pod,
       engine,
     });
     return {

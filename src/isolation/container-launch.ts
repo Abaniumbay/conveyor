@@ -113,7 +113,8 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   const global = spec.engine === "podman" && spec.ociRuntime ? ["--runtime", spec.ociRuntime] : [];
   const runtime = spec.engine === "docker" && spec.ociRuntime ? ["--runtime", spec.ociRuntime] : [];
   // Rootless Podman maps the service uid to root in the container unless told to keep it; Docker takes the uid as given.
-  const userns = spec.engine === "podman" ? ["--userns=keep-id", "--http-proxy=false"] : [];
+  // Podman 4 accepts the user namespace only on the pod (see `createPod`), so a container that joins one leaves it out.
+  const userns = spec.engine === "podman" ? [...(spec.pod ? [] : ["--userns=keep-id"]), "--http-proxy=false"] : [];
   return [
     ...global,
     "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
@@ -228,11 +229,14 @@ export const jobPodKey = (job: string): string => createHash("sha256").update(jo
 /**
  * Creates the pod a run's containers live in. By default it shares no namespace, so it has no network of its own: each
  * container of it still chooses its own network (none, or the run network's holder). With `sharedNetwork` its members
- * share one network namespace that has loopback and nothing else, and none of them names a network.
+ * share one network namespace that has loopback and nothing else, and none of them names a network. The pod keeps the
+ * service user's ids (`--userns=keep-id`) for all of its members: Podman 4 refuses the option on a container that joins a pod.
+ * The pod carries it in an infra container (`--infra=true`): a pod that shares nothing has none unless asked for, and then
+ * its members would get the default user namespace and could not write the working folder.
  */
 export async function createPod(executable: string, name: string, owner: string | undefined, env: Record<string, string>, timeoutMs: number, sharedNetwork = false): Promise<void> {
   const share = sharedNetwork ? ["--share", "net", "--network", "none"] : ["--share", "none"];
-  const created = await runEngine(executable, ["pod", "create", "--name", name, ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), ...share], env, timeoutMs);
+  const created = await runEngine(executable, ["pod", "create", "--name", name, "--userns=keep-id", "--infra=true", ...(owner ? ["--label", `${OWNER_LABEL}=${owner}`] : []), ...share], env, timeoutMs);
   if (created.code !== 0) throw new Error(`pod ${name} could not be created${created.timedOut ? ` within ${timeoutMs}ms` : ""}: ${created.stderr.trim() || `exit ${created.code}`}`);
 }
 

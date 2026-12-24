@@ -239,6 +239,7 @@ export async function startAgentHolder(options: {
     const holder = await startHolder({
       directory,
       forwards: options.forwards,
+      pod: container.pod,
       extraSockets,
       signal: container.signal,
       engine: {

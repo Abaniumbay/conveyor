@@ -307,7 +307,7 @@ describe("an agent run on a worker", () => {
 describe("the pod of an agent run on a worker", () => {
   const held = (w: Awaited<ReturnType<typeof world>>) => `cat > /dev/null; touch ${w.seen}/ready; ${w.wait("go")}; ${claudeResult()}`;
 
-  test("the harness runs in a pod named after the run, created before it and removed with it", async () => {
+  test("AC-5.1: the harness runs in a pod named after the run, created before it and its holder, and removed with them", async () => {
     const w = await world();
     const running = w.run(held(w));
     await w.noted("ready");
@@ -316,11 +316,24 @@ describe("the pod of an agent run on a worker", () => {
     expect(pod).toStartWith(podName(jobPodKey(remoteJobId("repo", "i1", "implementation", "implement")), ""));
     const calls = await w.podman.calls();
     const creates = calls.filter((call) => call[0] === "pod" && call[1] === "create");
-    expect(creates).toEqual([["pod", "create", "--name", pod!, "--label", expect.stringContaining(w.identity.workerId), "--share", "none"]]);
+    expect(creates).toEqual([["pod", "create", "--name", pod!, "--userns=keep-id", "--infra=true", "--label", `conveyor.owner=${w.identity.workerId}`, "--share", "none"]]);
     const run = await harnessRun(w);
-    expect(calls.findIndex((call) => call[0] === "pod" && call[1] === "create")).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.includes(flag(run, "--name")!)));
+    // The pod exists before any container is made: the holder and the harness.
+    const created = calls.findIndex((call) => call[0] === "pod" && call[1] === "create");
+    expect(created).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-"))));
+    expect(created).toBeLessThan(calls.findIndex((call) => call[0] === "run" && call.includes(flag(run, "--name")!)));
+    expect(created).toBeLessThan(calls.findIndex((call) => call[0] === "run" || call[0] === "create"));
     expect(flag(run, "--pod")).toBe(pod!);
-    expect(await w.podman.members(pod!)).toEqual([flag(run, "--name")!]);
+    const holderName = flag(run, "--network")!.slice("container:".length);
+    expect((await w.podman.members(pod!)).sort()).toEqual([flag(run, "--name")!, holderName].sort());
+    // Both members of the pod (the holder and the harness) name exactly this pod and no user namespace of their own: the pod's keep-id applies.
+    const holderRun = calls.find((call) => call[0] === "run" && call.includes(holderName))!;
+    for (const member of [holderRun, run]) {
+      expect(flag(member, "--pod")).toBe(pod!);
+      expect(member.some((argument) => argument.startsWith("--userns"))).toBe(false);
+    }
+    expect(flag(holderRun, "--network")).toBe("none");
+    expect(flag(run, "--network")).toBe(`container:${holderName}`);
     await w.tell("go");
     expect((await running).status).toBe("pass");
     expect(await podCalls(w, "rm")).toEqual([["pod", "rm", "--force", "--time", "0", pod!]]);
@@ -333,11 +346,23 @@ describe("the pod of an agent run on a worker", () => {
     expect(runs.length).toBeGreaterThan(0);
     for (const run of runs) {
       expect(run.filter((argument) => argument === "--init")).toHaveLength(1);
-      for (const kept of ["--rm", "--interactive", "--userns=keep-id", "--env-file"]) expect(run).toContain(kept);
+      for (const kept of ["--rm", "--interactive", "--http-proxy=false", "--env-file"]) expect(run).toContain(kept);
+      expect(run.some((argument) => argument.startsWith("--userns"))).toBe(false);
+      expect(flag(run, "--user")).toBe(`${process.getuid!()}:${process.getgid!()}`);
       expect(flag(run, "--name")).toStartWith("conveyor-agent-");
       expect(run.indexOf("--init")).toBeLessThan(run.indexOf("--env-file"));
     }
     expect(flag(runs[0]!, "--network")).toStartWith("container:conveyor-net-");
+    // AC-1.2 AC-2.2: the run's holder is a member of the pod too (Podman 4.9 lets a member only join the network of one of its own pod): no user namespace of its own, the service account's user.
+    const [holder] = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-")));
+    expect(holder!.some((argument) => argument.startsWith("--userns"))).toBe(false);
+    expect(flag(holder!, "--pod")).toStartWith("conveyor-pod-");
+    expect(flag(holder!, "--network")).toBe("none");
+    expect(flag(holder!, "--user")).toBe(`${process.getuid!()}:${process.getgid!()}`);
+    expect(holder).toContain("--http-proxy=false");
+    // The holder keeps the other options of every launch too.
+    expect(holder!.filter((argument) => argument === "--init")).toHaveLength(1);
+    for (const kept of ["--rm", "--interactive", "--env-file"]) expect(holder).toContain(kept);
     expect(JSON.stringify(await w.podman.calls())).not.toContain(SECRET);
     // AC-1.3: the environment file is the only way variables reach the container.
     for (const run of runs) expect(variableArguments(run)).toEqual([]);
@@ -377,7 +402,7 @@ describe("the pod of an agent run on a worker", () => {
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
-  test("a pod or a holder the engine refuses ends the run as a setup failure and leaves nothing", async () => {
+  test("AC-5.3: a pod or a holder the engine refuses ends the run as a setup failure and leaves nothing", async () => {
     for (const command of ["pod create", "run holder"]) {
       const w = await world();
       await w.podman.failing(command, { code: 125, message: "the engine refused" });
@@ -385,7 +410,39 @@ describe("the pod of an agent run on a worker", () => {
       expect(error.message).toContain("the engine refused");
       expect(await w.starts()).toBe(0);
       expect(await w.leftovers()).toEqual(NOTHING);
+      const calls = await w.podman.calls();
+      const verbs = (...verb: string[]) => calls.filter((call) => verb.every((word, at) => call[at] === word));
+      const holderRuns = calls.filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-")));
+      if (command === "pod create") {
+        // No container resource is attempted once the pod is refused.
+        expect(holderRuns).toEqual([]);
+        expect(calls.filter((call) => call[0] === "run" || call[0] === "create")).toEqual([]);
+      } else {
+        // The holder was attempted after the pod existed, and only the pod is removed: the holder goes with it, never removed on its own first.
+        const [create] = verbs("pod", "create");
+        const rm = verbs("pod", "rm");
+        expect(rm).toHaveLength(1);
+        expect(calls.indexOf(create!)).toBeLessThan(calls.indexOf(holderRuns[0]!));
+        expect(calls.indexOf(holderRuns[0]!)).toBeLessThan(calls.indexOf(rm[0]!));
+        // The refused start may clear its own (never created) container; nothing else is removed on its own, and the pod goes last.
+        for (const removal of calls.filter((call) => call[0] === "rm")) expect(removal.at(-1)).toBe(flag(holderRuns[0]!, "--name")!);
+        expect(rm[0]!.at(-1)).toBe(flag(create!, "--name")!);
+      }
     }
+  });
+
+  test("AC-5.3: a run that passes removes its pod first and leaves no pod and no container, the holder included", async () => {
+    const w = await world();
+    expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    const calls = await w.podman.calls();
+    const pods = calls.filter((call) => call[0] === "pod" && call[1] === "rm");
+    expect(pods).toHaveLength(1);
+    // The holder is a member of the pod and is not removed on its own before the pod; removing the pod takes it, and closing it afterwards fails nothing.
+    const holderRemoval = calls.findIndex((call) => call[0] === "rm" && call.some((argument) => argument.startsWith("conveyor-net-")));
+    if (holderRemoval !== -1) expect(holderRemoval).toBeGreaterThan(calls.indexOf(pods[0]!));
+    expect(await w.podman.pods()).toEqual([]);
+    expect(await w.podman.containers()).toEqual([]);
+    expect(await w.leftovers()).toEqual(NOTHING);
   });
 
   test("a setup failure whose pod cannot be removed names the pod and the engine's reason", async () => {
@@ -1023,7 +1080,8 @@ describe("services of an agent run on a worker", () => {
     const running = w.run(`cat > /dev/null\n${command(ask(5432))} > ${w.seen}/reach\n${w.wait("go")}\n${claudeResult()}`);
     await w.noted("reach");
     const [pod] = await w.podman.pods();
-    expect(await w.podman.members(pod!)).toHaveLength(2);
+    // The harness, its service and the run network's holder, which is a member of the pod.
+    expect(await w.podman.members(pod!)).toHaveLength(3);
     expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
     await w.tell("go");
     expect((await running).status).toBe("pass");
@@ -1037,7 +1095,7 @@ describe("services of an agent run on a worker", () => {
     const running = w.run(`cat > /dev/null\n${command(ask(5432))} > ${w.seen}/reach 2>/dev/null || true\n${w.wait("go")}\n${claudeResult()}`);
     await w.noted("reach");
     const [pod] = await w.podman.pods();
-    expect(await w.podman.members(pod!)).toHaveLength(1);
+    expect(await w.podman.members(pod!)).toHaveLength(2);
     await w.tell("go");
     expect((await running).status).toBe("pass");
     expect(await w.note("reach")).toBe("");

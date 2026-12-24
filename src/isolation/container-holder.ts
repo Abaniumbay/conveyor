@@ -28,6 +28,8 @@ export interface HolderOptions {
   extraSockets?: readonly string[];
   /** Ends the wait for the holder when the run is interrupted. */
   signal?: AbortSignal | undefined;
+  /** The pod the holder joins: the run's pod must already exist. A member of a pod can only join the network of a container of the same pod. */
+  pod?: string | undefined;
   engine: {
     engine: ContainerEngine;
     ociRuntime?: string | undefined;
@@ -125,6 +127,7 @@ export async function startHolder(options: HolderOptions): Promise<Holder> {
       ociRuntime: engine.ociRuntime,
       owner: engine.owner,
       name,
+      pod: options.pod,
       image: engine.image,
       platform: engine.platform,
       workdir: "/",

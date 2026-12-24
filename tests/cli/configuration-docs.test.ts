@@ -203,3 +203,16 @@ describe("docs/configuration.md children waiting in planning", () => {
     for (const link of body.matchAll(/\]\(#([^)]+)\)/g)) expect(headings.has(link[1]!)).toBe(true);
   });
 });
+
+describe("docs: the user namespace of a Podman container", () => {
+  test("AC-18.1: a container in a pod gets keep-id from its pod, one without a pod gets --userns=keep-id itself", async () => {
+    for (const file of ["configuration.md", "workers.md"]) {
+      const text = await readFile(path.join(import.meta.dir, "../../docs", file), "utf8");
+      expect(text).toContain("podman pod create --userns=keep-id");
+      expect(text).toMatch(/without a pod[^.]*gets `--userns=keep-id` itself/);
+      expect(text).toContain("Podman 4 refuses `--userns` on a container that joins a pod");
+    }
+    expect(await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8")).not.toContain("Rootless Podman gets `--userns=keep-id` and the same `--user`");
+    expect(await readFile(path.join(import.meta.dir, "../../docs/workers.md"), "utf8")).toMatch(/the pod check/);
+  });
+});
