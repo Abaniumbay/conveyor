@@ -1281,6 +1281,11 @@ export class ConveyorStore {
     return Number(row.maximum) + 10;
   }
 
+  /** A finished item is no longer first in anything, and does not get its place back when it returns to work. */
+  #clearPromotionWhenDone(issueId: string, state: string | null): void {
+    if (state === "done") this.unpromoteIssue(issueId);
+  }
+
   /** A change of projected stage or state fences the item; a warning-only change does not. */
   setIssueProjection(
     issueId: string,
@@ -1291,8 +1296,7 @@ export class ConveyorStore {
         .query("SELECT projected_stage, projected_state FROM issues WHERE id = ?")
         .get(issueId) as { projected_stage: string | null; projected_state: string | null } | null;
       this.writeIssueProjection(issueId, projection);
-      // A finished item is no longer first in anything, and does not get its place back when it returns to work.
-      if (projection.state === "done") this.unpromoteIssue(issueId);
+      this.#clearPromotionWhenDone(issueId, projection.state);
       const changed = before !== null &&
         (before.projected_stage !== projection.stage || before.projected_state !== projection.state);
       if (changed) {

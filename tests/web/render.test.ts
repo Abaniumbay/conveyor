@@ -961,61 +961,6 @@ describe("renderDashboard", () => {
     expect(userHtml).not.toContain('data-pause-form');
   });
 
-  describe("promotion", () => {
-    const promotable = { ...backlogIssue, id: "work/1", promotable: true, promoted: false };
-    const promoted = { ...promotable, promoted: true };
-    const page = (issue: IssueCardViewModel, role: "superuser" | "user" = "superuser") =>
-      renderDashboard({ ...dashboard, selectedIssue: issue, account: { id: "who", username: "who", role, avatar: "🦊" }, stages: [{ ...dashboard.stages[0]!, issues: [issue] }] });
-
-    test("AC-1.2 offers Promote to a superuser for a promotable item that is not promoted, and to nobody else", () => {
-      const html = page(promotable);
-      expect(html).toContain("data-promote-form");
-      expect(html).toContain('data-promote-url="/api/issues/work%2F1/promote"');
-      expect(html).toContain(">Promote<");
-      expect(html).not.toContain("data-unpromote-form");
-      expect(page(promotable, "user")).not.toContain("data-promote-form");
-      expect(page({ ...promotable, promotable: false })).not.toContain("data-promote-form");
-    });
-
-    test("AC-2.2 offers Undo promotion, not Promote, on a promoted item, to a superuser only", () => {
-      const html = page(promoted);
-      expect(html).toContain("data-unpromote-form");
-      expect(html).toContain('data-unpromote-url="/api/issues/work%2F1/unpromote"');
-      expect(html).toContain(">Undo promotion<");
-      expect(html).not.toContain("data-promote-form");
-      const user = page(promoted, "user");
-      expect(user).not.toContain("data-unpromote-form");
-      expect(user).not.toContain("data-promote-form");
-    });
-
-    test("AC-40.1 AC-36.2 the item page marks a promoted item and, when it waits for a blocker, names the blocker by number", () => {
-      const waiting = { kind: "waiting" as const, reason: "Waiting for dependencies: #7", since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null };
-      const blocked = { ...promoted, waiting, dependencies: [{ id: "work/7", number: 7, title: "Blocker", repository: "app", repositoryColor: 1, state: "active", url: null, satisfied: false }] } as unknown as IssueCardViewModel;
-      const html = page(blocked);
-      expect(html).toContain('data-promoted="true">· Promoted<');
-      expect(html).toContain("Waiting for dependencies: #7");
-      expect(page({ ...blocked, promoted: false })).not.toContain('data-promoted="true"');
-    });
-
-    test("AC-39.1 only the promoted card on the board carries the badge and its modifier class", () => {
-      const other = { ...promotable, id: "work/2", number: 2, promotable: true };
-      const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [promoted, other] }] });
-      expect(html.match(/issue-promoted-badge">Promoted</g)).toHaveLength(1);
-      expect(html.match(/class=\"[^\"]*issue--promoted/g)).toHaveLength(1);
-      const [firstCard] = html.split('data-issue-id="work/2"');
-      expect(firstCard).toContain("issue-promoted-badge");
-      expect(html.split('data-issue-id="work/2"')[1]!.split("</article>")[0]).not.toContain("Promoted");
-    });
-
-    test("AC-39.3 the promoted styles use theme variables only", () => {
-      const css = (/<style[^>]*>([\s\S]*?)<\/style>/.exec(renderDashboard(dashboard)) ?? [])[1] ?? "";
-      const rules = css.split("}").filter((rule) => rule.includes(".issue-promoted-badge") || rule.includes(".issue--promoted") || rule.includes(".issue-promoted-mark"));
-      expect(rules.length).toBeGreaterThan(0);
-      expect(rules.join("}")).toContain("var(--run)");
-      expect(rules.join("}")).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
-    });
-  });
-
   test("styles the paused card with theme variables only", () => {
     const css = (/<style[^>]*>([\s\S]*?)<\/style>/.exec(renderDashboard(dashboard)) ?? [])[1] ?? "";
     const rules = css.split("}").filter((rule) => rule.includes(".issue--paused") || rule.includes(".issue-paused-badge"));
@@ -2333,5 +2278,60 @@ describe("parent details", () => {
     expect(html).toContain("Not connected since");
     expect(html).not.toContain("<b>x</b>");
     expect(renderDashboard({ ...dashboard, workers: [] })).toContain("No worker has joined.");
+  });
+});
+
+describe("promotion on the dashboard", () => {
+  const promotable = { ...backlogIssue, id: "work/1", promotable: true, promoted: false };
+  const promoted = { ...promotable, promoted: true };
+  const page = (issue: IssueCardViewModel, role: "superuser" | "user" = "superuser") =>
+    renderDashboard({ ...dashboard, selectedIssue: issue, account: { id: "who", username: "who", role, avatar: "🦊" }, stages: [{ ...dashboard.stages[0]!, issues: [issue] }] });
+
+  test("AC-1.2 offers Promote to a superuser for a promotable item that is not promoted, and to nobody else", () => {
+    const html = page(promotable);
+    expect(html).toContain("data-promote-form");
+    expect(html).toContain('data-promote-url="/api/issues/work%2F1/promote"');
+    expect(html).toContain(">Promote<");
+    expect(html).not.toContain("data-unpromote-form");
+    expect(page(promotable, "user")).not.toContain("data-promote-form");
+    expect(page({ ...promotable, promotable: false })).not.toContain("data-promote-form");
+  });
+
+  test("AC-2.2 offers Undo promotion, not Promote, on a promoted item, to a superuser only", () => {
+    const html = page(promoted);
+    expect(html).toContain("data-unpromote-form");
+    expect(html).toContain('data-unpromote-url="/api/issues/work%2F1/unpromote"');
+    expect(html).toContain(">Undo promotion<");
+    expect(html).not.toContain("data-promote-form");
+    const user = page(promoted, "user");
+    expect(user).not.toContain("data-unpromote-form");
+    expect(user).not.toContain("data-promote-form");
+  });
+
+  test("AC-40.1 AC-36.2 the item page marks a promoted item and, when it waits for a blocker, names the blocker by number", () => {
+    const waiting = { kind: "waiting" as const, reason: "Waiting for dependencies: #7", since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null };
+    const blocked = { ...promoted, waiting, dependencies: [{ id: "work/7", number: 7, title: "Blocker", repository: "app", repositoryColor: 1, state: "active", url: null, satisfied: false }] } as unknown as IssueCardViewModel;
+    const html = page(blocked);
+    expect(html).toContain('data-promoted="true">· Promoted<');
+    expect(html).toContain("Waiting for dependencies: #7");
+    expect(page({ ...blocked, promoted: false })).not.toContain('data-promoted="true"');
+  });
+
+  test("AC-39.1 only the promoted card on the board carries the badge and its modifier class", () => {
+    const other = { ...promotable, id: "work/2", number: 2, promotable: true };
+    const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [promoted, other] }] });
+    expect(html.match(/issue-promoted-badge">Promoted</g)).toHaveLength(1);
+    expect(html.match(/class=\"[^\"]*issue--promoted/g)).toHaveLength(1);
+    const [firstCard] = html.split('data-issue-id="work/2"');
+    expect(firstCard).toContain("issue-promoted-badge");
+    expect(html.split('data-issue-id="work/2"')[1]!.split("</article>")[0]).not.toContain("Promoted");
+  });
+
+  test("AC-39.3 the promoted styles use theme variables only", () => {
+    const css = (/<style[^>]*>([\s\S]*?)<\/style>/.exec(renderDashboard(dashboard)) ?? [])[1] ?? "";
+    const rules = css.split("}").filter((rule) => rule.includes(".issue-promoted-badge") || rule.includes(".issue--promoted") || rule.includes(".issue-promoted-mark"));
+    expect(rules.length).toBeGreaterThan(0);
+    expect(rules.join("}")).toContain("var(--run)");
+    expect(rules.join("}")).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
   });
 });

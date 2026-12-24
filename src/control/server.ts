@@ -196,13 +196,13 @@ function board(sources: ControlSources, all: boolean) {
     }));
 }
 
-function item(sources: ControlSources, issueId: string) {
-  const issue = sources.store.getIssue(issueId)!;
-  const now = sources.itemNow(issueId);
-  const question = sources.store.listOpenQuestions().find((candidate) => candidate.issueId === issueId) ?? null;
-  const running = sources.activeWork().items.some((entry) => entry.issueId === issueId);
-  const paused = issue.labels.includes(sources.config.labels.metadata.paused);
-  const stoppedRollup = STOPPED.has(issue.projectedState ?? "") && sources.store.listChildren(issueId).length > 0;
+/** The item routes that send exactly one command with the item as its only input. */
+const ITEM_COMMANDS: Record<string, "item.pause" | "item.promote" | "item.unpromote" | undefined> = {
+  pause: "item.pause", promote: "item.promote", unpromote: "item.unpromote",
+};
+
+/** The commands the operator can run next on an item, as CLI lines. */
+function itemActions(sources: ControlSources, issueId: string, issue: NonNullable<ReturnType<ControlSources["store"]["getIssue"]>>, question: { id: string } | null, paused: boolean): string[] {
   const actions: string[] = [];
   if (question) actions.push(`answer the question: conveyor questions answer ${question.id} <answer>`);
   if (sources.canResumeRollupParent(issueId)) actions.push(`resume waiting for children: conveyor item resume-waiting ${itemReference(sources, issueId)}`);
@@ -215,6 +215,16 @@ function item(sources: ControlSources, issueId: string) {
   if (sources.store.promotionOf(issueId) !== null) actions.push(`undo the promotion: conveyor item unpromote ${itemReference(sources, issueId)}`);
   if (!paused && issue.sourceState === "open") actions.push(`pause it: conveyor item pause ${itemReference(sources, issueId)}`);
   if (paused && issue.sourceState === "open") actions.push(`resume it: conveyor item resume ${itemReference(sources, issueId)}`);
+  return actions;
+}
+
+function item(sources: ControlSources, issueId: string) {
+  const issue = sources.store.getIssue(issueId)!;
+  const now = sources.itemNow(issueId);
+  const question = sources.store.listOpenQuestions().find((candidate) => candidate.issueId === issueId) ?? null;
+  const running = sources.activeWork().items.some((entry) => entry.issueId === issueId);
+  const paused = issue.labels.includes(sources.config.labels.metadata.paused);
+  const stoppedRollup = STOPPED.has(issue.projectedState ?? "") && sources.store.listChildren(issueId).length > 0;
   return {
     item: itemReference(sources, issueId),
     id: issue.id,
@@ -230,7 +240,7 @@ function item(sources: ControlSources, issueId: string) {
     promoted: sources.store.promotionOf(issueId) !== null,
     childrenContinue: stoppedRollup,
     question: question && { id: question.id, prompt: question.prompt, reason: question.reason, options: question.options, allowFreeText: question.allowFreeText },
-    actions,
+    actions: itemActions(sources, issueId, issue, question, paused),
   };
 }
 
@@ -365,12 +375,9 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
           const { result } = await sources.commands.dispatch("item.resumeRollup", { issueId }, cliActor(request));
           return json({ item: itemReference(sources, issueId), ...result });
         }
-        if (method === "POST" && action === "pause") {
-          const { result } = await sources.commands.dispatch("item.pause", { issueId }, cliActor(request));
-          return json({ item: itemReference(sources, issueId), ...result });
-        }
-        if (method === "POST" && (action === "promote" || action === "unpromote")) {
-          const { result } = await sources.commands.dispatch(action === "promote" ? "item.promote" : "item.unpromote", { issueId }, cliActor(request));
+        const itemCommand = method === "POST" ? ITEM_COMMANDS[action as string] : undefined;
+        if (itemCommand) {
+          const { result } = await sources.commands.dispatch(itemCommand, { issueId }, cliActor(request));
           return json({ item: itemReference(sources, issueId), ...result });
         }
         if (method === "POST" && action === "resume") {

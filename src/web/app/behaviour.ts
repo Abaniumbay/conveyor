@@ -596,6 +596,25 @@ async function startSteering(form: HTMLFormElement, csrfToken: string, redraw: (
   }
 }
 
+/** Sends a promote or undo-promotion form; the page learns the result from the live feed. */
+async function submitPromotionForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
+  const undo = form.matches("[data-unpromote-form]");
+  const url = form.getAttribute(undo ? "data-unpromote-url" : "data-promote-url");
+  const button = form.querySelector(undo ? "[data-unpromote-submit]" : "[data-promote-submit]");
+  const status = form.querySelector(undo ? "[data-unpromote-status]" : "[data-promote-status]");
+  if (!url || !(button instanceof HTMLButtonElement)) return true;
+  button.disabled = true;
+  if (status) status.textContent = undo ? "Undoing…" : "Promoting…";
+  try {
+    await post(url, new URLSearchParams({ csrf: csrfToken }));
+    if (status) status.textContent = undo ? "Promotion undone." : "Item promoted.";
+  } catch (error) {
+    if (status) status.textContent = `${undo ? "Undo" : "Promote"} failed${error instanceof Error ? `: ${error.message}` : "."}`;
+    button.disabled = false;
+  }
+  return true;
+}
+
 async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
   if (form.matches("[data-repository-sync]")) {
     const button = form.querySelector("[data-repository-sync-submit]");
@@ -707,23 +726,7 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     }
     return true;
   }
-  if (form.matches("[data-promote-form], [data-unpromote-form]")) {
-    const undo = form.matches("[data-unpromote-form]");
-    const url = form.getAttribute(undo ? "data-unpromote-url" : "data-promote-url");
-    const button = form.querySelector(undo ? "[data-unpromote-submit]" : "[data-promote-submit]");
-    const status = form.querySelector(undo ? "[data-unpromote-status]" : "[data-promote-status]");
-    if (!url || !(button instanceof HTMLButtonElement)) return true;
-    button.disabled = true;
-    if (status) status.textContent = undo ? "Undoing…" : "Promoting…";
-    try {
-      await post(url, new URLSearchParams({ csrf: csrfToken }));
-      if (status) status.textContent = undo ? "Promotion undone." : "Item promoted.";
-    } catch (error) {
-      if (status) status.textContent = `${undo ? "Undo" : "Promote"} failed${error instanceof Error ? `: ${error.message}` : "."}`;
-      button.disabled = false;
-    }
-    return true;
-  }
+  if (form.matches("[data-promote-form], [data-unpromote-form]")) return submitPromotionForm(form, csrfToken);
   if (form.matches("[data-retry-form], [data-resume-form], [data-pause-form], [data-resume-rollup-form]")) {
     const retry = form.matches("[data-retry-form]");
     const rollup = form.matches("[data-resume-rollup-form]");

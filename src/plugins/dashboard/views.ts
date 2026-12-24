@@ -456,9 +456,7 @@ export class DashboardViews {
         retryable,
         retryTargetStage: retryable ? this.#sources.retryTargetStage(issue.id) : null,
         paused: projectedState === "paused",
-        pausable: this.#pausableIssue(viewIssue),
-        promoted: this.#store.promotionOf(issue.id) !== null,
-        promotable: promotableIssue(viewIssue, childrenFor(issue.id).length),
+        pausable: this.#pausableIssue(viewIssue), ...this.#promotionFields(viewIssue, childrenFor(issue.id).length),
         resumable,
         resumableRollup,
         stoppedRollup: stopped && children.length > 0,
@@ -1237,9 +1235,7 @@ export class DashboardViews {
       retryable,
       retryTargetStage: retryable ? this.#sources.retryTargetStage(issue.id) : null,
       paused: projectedState === "paused",
-      pausable: this.#pausableIssue(viewIssue),
-      promoted: this.#store.promotionOf(issue.id) !== null,
-      promotable: promotableIssue(viewIssue, childrenFor(issue.id).length),
+      pausable: this.#pausableIssue(viewIssue), ...this.#promotionFields(viewIssue, childrenFor(issue.id).length),
       resumable,
       resumableRollup,
       stoppedRollup: stopped && children.length > 0,
@@ -1409,6 +1405,11 @@ export class DashboardViews {
       const entry = Object.entries(issue.metadata.fields).find(([field]) => field.toLocaleLowerCase() === name.toLocaleLowerCase());
       return entry ? [{ name: entry[0], value: entry[1] }] : [];
     });
+  }
+
+  /** Whether the item is promoted, and whether it can be. */
+  #promotionFields(issue: StoredIssue, childCount: number): { promoted: boolean; promotable: boolean } {
+    return { promoted: this.#store.promotionOf(issue.id) !== null, promotable: promotableIssue(issue, childCount) };
   }
 
   /** Whether an open, enrolled item with a stage can be paused by adding the paused label. */
