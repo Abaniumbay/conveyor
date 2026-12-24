@@ -5,6 +5,7 @@
 import type { ConveyorConfig } from "../config/load";
 import { isNativeStage } from "../config/schema";
 import { STOPPED_ISSUE_STATES } from "../core/issue-state";
+import { comparePromotion } from "../core/promotion";
 import { inFlightAdmission, inFlightHolders, inFlightInterval, inFlightWaitReason, type InFlightInterval } from "../core/in-flight";
 import { capacityBlockers, selectRunnableIssues, type ConcurrencyLimits, type SchedulerCandidate, type SchedulerOccupant } from "../core/scheduler";
 import type { EventStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
@@ -236,6 +237,7 @@ export class Scheduler {
     const children = lookups?.children ?? ((issueId: string) => store.listChildren(issueId));
     const getIssue = lookups?.issue ?? ((issueId: string) => store.getIssue(issueId));
     const running = this.#deps.running();
+    const promotions = new Map(store.listPromotions().map((promotion) => [promotion.issueId, promotion.seq]));
     return issues.flatMap((issue) => {
       const state = stageState(issue.id);
       if (!state?.stageId || issue.queueRank === null) return [];
@@ -246,6 +248,7 @@ export class Scheduler {
         repositoryId: issue.repositoryId,
         stageId: state.stageId,
         queueRank: issue.queueRank,
+        promotedSeq: promotions.get(issue.id) ?? null,
         siblingOrder: null,
         eligible:
           issue.projectedState === "active" &&
@@ -578,7 +581,11 @@ export class Scheduler {
       let available = configured
         ? configured.interval.limit - this.#inFlightHolders(repositoryId).length
         : Number.POSITIVE_INFINITY;
-      for (const issue of store.listIssuesAtStageStatus({ repositoryId, status: "waiting-in-flight", projectedState: "active" })) {
+      // Promoted waiters first, the one promoted first before the others; the rest keep their queue order (the sort is stable).
+      const waiters = store.listIssuesAtStageStatus({ repositoryId, status: "waiting-in-flight", projectedState: "active" });
+      const order = new Map(store.listPromotions().map((promotion) => [promotion.issueId, promotion.seq]));
+      waiters.sort((left, right) => comparePromotion(order.get(left.id), order.get(right.id)));
+      for (const issue of waiters) {
         const state = store.getStageState(issue.id);
         if (state?.status !== "waiting-in-flight") continue;
         const stageIndex = stages.findIndex((stage) => stage.id === state.stageId);

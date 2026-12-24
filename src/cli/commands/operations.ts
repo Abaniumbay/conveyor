@@ -182,7 +182,7 @@ const itemPath = (context: CommandContext, suffix = "") => `/v1/items/${encodeUR
 
 interface ItemPayload {
   item: string; title: string; url: string; stage: string | null; state: string | null; since: string | null;
-  blocker: string | null; warning: string | null; paused: boolean;
+  blocker: string | null; warning: string | null; paused: boolean; promoted: boolean;
   childrenContinue: boolean;
   question: { id: string; prompt: string; options: unknown[] } | null;
   actions: string[];
@@ -199,6 +199,7 @@ export const itemShow: Command = {
       `${item.item}: ${item.title}`,
       `  ${item.url}`,
       `Stage: ${item.stage ?? "-"}   State: ${item.paused ? "paused" : item.state === "waiting" ? "Waiting" : item.state === "queued" ? "Queued" : item.state ?? "-"}${item.since ? `   Since: ${item.since}` : ""}`,
+      ...(item.promoted ? ["Promoted: it goes first wherever items wait for a slot"] : []),
       ...(item.blocker ? [`Blocker: ${item.blocker}`] : []),
       ...(item.warning && item.warning !== item.blocker ? [`Warning: ${item.warning}`] : []),
       ...(item.childrenContinue ? ["Children can keep running while this parent waits."] : []),
@@ -328,6 +329,28 @@ export const itemResume: Command = {
     const result = await control<{ item: string; status: string; stageId: string | null }>(context, "POST", itemPath(context, "/resume"));
     if (context.json) return printJson(context, result);
     context.out(`${result.item} resumed; ${result.stageId ?? "its stage"} ${result.status}.`);
+  },
+};
+
+export const itemPromote: Command = {
+  name: "item promote",
+  usage: "<item>",
+  summary: "promote an item so that it goes first wherever items wait for a slot (undo with item unpromote)",
+  async run(context) {
+    const result = await control<{ item: string }>(context, "POST", itemPath(context, "/promote"));
+    if (context.json) return printJson(context, result);
+    context.out(`${result.item} promoted.`);
+  },
+};
+
+export const itemUnpromote: Command = {
+  name: "item unpromote",
+  usage: "<item>",
+  summary: "end an item's promotion so that it competes by its place in the queue again",
+  async run(context) {
+    const result = await control<{ item: string }>(context, "POST", itemPath(context, "/unpromote"));
+    if (context.json) return printJson(context, result);
+    context.out(`${result.item} is no longer promoted.`);
   },
 };
 

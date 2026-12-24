@@ -850,6 +850,9 @@ describe("an item after the dependenciesMet stage that did not pass the check wa
   });
 });
 
+const touchedPlans = (store: Parameters<typeof plansOf>[0], statements: Parameters<typeof plansOf>[1]): string =>
+  plansOf(store, statements).flatMap((plan) => plan.details).join("\n");
+
 describe("a scheduling pass over a large finished backlog (#966)", () => {
   const FINISHED = 2000;
   async function backlog(options: Parameters<typeof setup>[0] = {}, count = FINISHED) {
@@ -1090,5 +1093,396 @@ describe("a scheduling pass over a large finished backlog (#966)", () => {
     const touched = (table: string) => plans.some((plan) => plan.details.some((detail) => detail.includes(table)));
     for (const table of ["issues", "stage_states", "stage_cursors", "runs", "dependencies", "issue_relationships"]) expect(touched(table)).toBe(true);
     expect(unindexedScans(plans)).toEqual([]);
+  });
+
+  test("AC-42.2 reading the promotions costs no unindexed scan and no read of finished history", async () => {
+    const { world, scheduler, calls, ready, finished, recorded } = await backlog({ runners: 10 });
+    const plain = ready(1);
+    const promoted = ready(2);
+    world.store.promoteIssue(promoted);
+    const statements = recorded(() => scheduler.schedule());
+    expect(calls.launched).toEqual([promoted, plain]);
+    expect(touchedPlans(world.store, statements)).toContain("item_promotions");
+    expect(unindexedScans(plansOf(world.store, statements))).toEqual([]);
+    expect(finishedIdsRead(statements, finished)).toEqual([]);
+  });
+});
+
+describe("an operator's promotion decides who gets a freed slot", () => {
+  /** Limits of the one pipeline and repository, so a test makes exactly one permit scarce. */
+  async function limited(limits: { runners: number; stage: number; repository: number }, options: Parameters<typeof setup>[0] = {}) {
+    const context = await setup(options);
+    context.world.config.settings.runners = limits.runners;
+    for (const stage of context.world.config.pipelines.default!.stages) stage.concurrency = limits.stage;
+    context.world.config.repositories.repo!.concurrency = limits.repository;
+    /** An enrolled item queued and ready at `stage`. */
+    const readyAt = (number: number, stage: string) => {
+      context.world.items.add(number, ["conveyor", `conveyor:${stage}`]);
+      const id = context.world.seed(number, { stage, state: "active" });
+      context.world.store.setQueueRank(id, context.world.store.nextQueueRank());
+      context.world.store.setStageState({ issueId: id, stageId: stage, status: "ready", feedbackCycle: 0, configHash: context.world.config.hash });
+      return id;
+    };
+    const hold = (stageId = "implementation") => context.running.set("holder", { repositoryId: "repo", stageId, lightweight: false, gateOnly: false });
+    const release = () => context.running.delete("holder");
+    /** An item that is not a candidate: it holds nothing and nothing waits for it to start. */
+    const aside = (number: number) => {
+      context.world.items.add(number, ["conveyor", "conveyor:implementation"]);
+      return context.world.seed(number, { stage: "implementation", state: "active" });
+    };
+    const close = (id: string) => context.world.store.upsertIssue({ ...context.world.store.getIssue(id)!, sourceState: "closed" });
+    return { ...context, readyAt, hold, release, aside, close };
+  }
+
+  test("AC-17.1 a freed runner permit goes to the promoted item, not the one earlier in the queue", async () => {
+    for (const promote of [false, true]) {
+      const { world, scheduler, calls, ready, hold, release } = await limited({ runners: 1, stage: 5, repository: 5 });
+      const earlier = ready(1);
+      const later = ready(2);
+      if (promote) world.store.promoteIssue(later);
+      hold();
+      scheduler.schedule();
+      expect(calls.launched).toEqual([]);
+      release();
+      scheduler.schedule();
+      expect(calls.launched).toEqual([promote ? later : earlier]);
+      scheduler.close();
+      await world.close();
+      opened = null;
+    }
+  });
+
+  test("AC-18.1 a freed stage permit goes to the promoted item and another stage keeps its own limit", async () => {
+    const { world, scheduler, calls, ready, readyAt, hold, release } = await limited({ runners: 5, stage: 5, repository: 5 });
+    world.config.pipelines.default!.stages[0]!.concurrency = 1;
+    const earlier = ready(1);
+    const later = ready(2);
+    const other = readyAt(3, "review");
+    world.store.promoteIssue(later);
+    hold("implementation");
+    scheduler.schedule();
+    expect(calls.launched).toEqual([other]);
+    release();
+    scheduler.schedule();
+    expect(calls.launched).toEqual([other, later]);
+    expect(calls.launched).not.toContain(earlier);
+  });
+
+  test("AC-19.1 a freed repository permit goes to the promoted item", async () => {
+    const { world, scheduler, calls, readyAt, hold, release } = await limited({ runners: 5, stage: 5, repository: 1 });
+    const earlier = readyAt(1, "implementation");
+    const later = readyAt(2, "review");
+    world.store.promoteIssue(later);
+    hold("implementation");
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    release();
+    scheduler.schedule();
+    expect(calls.launched).toEqual([later]);
+    expect(calls.launched).not.toContain(earlier);
+  });
+
+  test("AC-23.1 AC-24.1 AC-25.1 among promoted items the one promoted first gets the permit, whatever the queue says", async () => {
+    for (const limits of [{ runners: 1, stage: 5, repository: 5 }, { runners: 5, stage: 1, repository: 5 }, { runners: 5, stage: 5, repository: 1 }]) {
+      const { world, scheduler, calls, ready, hold, release } = await limited(limits);
+      const x = ready(1);
+      const y = ready(2);
+      // Both promotions happen in the same millisecond: only the order of the calls tells them apart.
+      world.store.promoteIssue(y);
+      world.store.promoteIssue(x);
+      hold();
+      scheduler.schedule();
+      expect(calls.launched).toEqual([]);
+      release();
+      scheduler.schedule();
+      expect(calls.launched).toEqual([y]);
+      scheduler.close();
+      await world.close();
+      opened = null;
+    }
+  });
+
+  test("AC-14.1 promoting an item again keeps its place, and the repeat records no event", async () => {
+    const { world, scheduler, calls, ready } = await limited({ runners: 1, stage: 5, repository: 5 });
+    const b = ready(1);
+    const a = ready(2);
+    expect(world.store.promoteIssue(a)).toBe(true);
+    expect(world.store.promoteIssue(b)).toBe(true);
+    expect(world.store.promoteIssue(a)).toBe(false);
+    expect(world.store.events().read({ type: "item.promoted" })).toHaveLength(2);
+    expect(world.store.listPromotions().map((entry) => entry.issueId)).toEqual([a, b]);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([a]);
+  });
+
+  test("AC-15.1 promoting again after undoing joins behind the promoted items", async () => {
+    const { world, scheduler, calls, ready } = await limited({ runners: 1, stage: 5, repository: 5 });
+    const a = ready(1);
+    const b = ready(2);
+    world.store.promoteIssue(a);
+    world.store.promoteIssue(b);
+    world.store.unpromoteIssue(a);
+    world.store.promoteIssue(a);
+    expect(world.store.listPromotions().map((entry) => entry.issueId)).toEqual([b, a]);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([b]);
+  });
+
+  test("AC-16.1 a cleared promotion competes by the queue position at the next pass", async () => {
+    const { world, scheduler, calls, ready } = await limited({ runners: 1, stage: 5, repository: 5 });
+    const earlier = ready(1);
+    const later = ready(2);
+    world.store.promoteIssue(later);
+    expect(scheduler.candidates().map((candidate) => [candidate.id, candidate.promotedSeq])).toEqual([[earlier, null], [later, 1]]);
+    world.store.unpromoteIssue(later);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([earlier]);
+  });
+
+  test("AC-12.2 a promoted item keeps its precedence in the stage it moves to", async () => {
+    const { world, scheduler, calls, ready, readyAt } = await limited({ runners: 5, stage: 1, repository: 5 });
+    const earlier = readyAt(1, "review");
+    const promoted = ready(2);
+    world.store.promoteIssue(promoted);
+    world.store.setIssueProjection(promoted, { stage: "review", state: "active", warning: null });
+    world.store.setStageState({ issueId: promoted, stageId: "review", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+    expect(world.store.promotionOf(promoted)).toBe(1);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([promoted]);
+    expect(calls.launched).not.toContain(earlier);
+  });
+
+  test("AC-13.2 a finished item that returns to work is not promoted any more", async () => {
+    const { world, scheduler, calls, ready } = await limited({ runners: 1, stage: 5, repository: 5 });
+    const earlier = ready(1);
+    const returning = ready(2);
+    world.store.promoteIssue(returning);
+    world.store.setIssueProjection(returning, { stage: "implementation", state: "done", warning: null });
+    world.store.setIssueProjection(returning, { stage: "implementation", state: "active", warning: null });
+    expect(world.store.promotionOf(returning)).toBeNull();
+    scheduler.schedule();
+    expect(calls.launched).toEqual([earlier]);
+  });
+
+  test("AC-29.1 a promoted item still waits at the runner limit, and is queued with the holder named", async () => {
+    const { world, scheduler, calls, running, ready, release } = await limited({ runners: 1, stage: 5, repository: 5 });
+    const holderItem = ready(9);
+    running.set(holderItem, { repositoryId: "repo", stageId: "implementation", lightweight: false, gateOnly: false });
+    const promoted = ready(1);
+    world.store.promoteIssue(promoted);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    expect(running.size).toBe(1);
+    expect(scheduler.liveIssueStatus(promoted)).toMatchObject({ kind: "queued", reason: expect.stringContaining("global runner slots 1/1 busy: #9") });
+    running.delete(holderItem);
+    release();
+    scheduler.schedule();
+    expect(calls.launched).toEqual([promoted]);
+  });
+
+  test("AC-29.1 with two runners and three waiting items, exactly two launch and the last-ranked promoted one is among them", async () => {
+    const { world, scheduler, calls, ready } = await limited({ runners: 2, stage: 5, repository: 5 });
+    ready(1);
+    ready(2);
+    const promoted = ready(3);
+    world.store.promoteIssue(promoted);
+    scheduler.schedule();
+    expect(calls.launched).toHaveLength(2);
+    expect(calls.launched).toContain(promoted);
+  });
+
+  test("AC-30.1 a promoted item waits at a full stage limit and is queued naming the stage slots", async () => {
+    const { world, scheduler, calls, running, ready } = await limited({ runners: 5, stage: 1, repository: 5 });
+    const holderItem = ready(9);
+    running.set(holderItem, { repositoryId: "repo", stageId: "implementation", lightweight: false, gateOnly: false });
+    const promoted = ready(1);
+    world.store.promoteIssue(promoted);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    expect(scheduler.liveIssueStatus(promoted)).toMatchObject({ kind: "queued", reason: expect.stringContaining("implementation slots 1/1 busy: #9") });
+    running.delete(holderItem);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([promoted]);
+  });
+
+  test("AC-31.1 a promoted item waits at a full repository permit limit and is queued naming the repository slots", async () => {
+    const { world, scheduler, calls, running, ready, readyAt } = await limited({ runners: 5, stage: 5, repository: 1 });
+    const holderItem = ready(9);
+    running.set(holderItem, { repositoryId: "repo", stageId: "implementation", lightweight: false, gateOnly: false });
+    const promoted = readyAt(1, "review");
+    world.store.promoteIssue(promoted);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    expect(scheduler.liveIssueStatus(promoted)).toMatchObject({ kind: "queued", reason: expect.stringContaining("repo slots 1/1 busy: #9") });
+    running.delete(holderItem);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([promoted]);
+  });
+
+  test("AC-35.1 promotion does not make an item with an unmet dependency eligible", async () => {
+    const { world, scheduler, calls, ready, aside, close } = await limited({ runners: 5, stage: 5, repository: 5 });
+    const blocker = aside(10);
+    const promoted = ready(1);
+    const unblocked = ready(2);
+    world.store.replaceRelationships(promoted, null, [blocker]);
+    world.store.promoteIssue(promoted);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([unblocked]);
+    expect(scheduler.liveIssueStatus(promoted)).toMatchObject({ kind: "waiting", reason: "Waiting for dependencies: #10" });
+    close(blocker);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([unblocked, promoted]);
+  });
+
+  test("AC-35.2 an ancestor's unmet dependency holds a promoted child back and the status names it", async () => {
+    const { world, scheduler, calls, ready, aside } = await limited({ runners: 5, stage: 5, repository: 5 });
+    const blocker = aside(10);
+    const parent = ready(1);
+    const child = ready(2);
+    world.store.replaceRelationships(parent, null, [blocker]);
+    world.store.replaceRelationships(child, { parentId: parent, siblingOrder: null }, []);
+    world.store.promoteIssue(child);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    expect(scheduler.liveIssueStatus(child)).toMatchObject({ kind: "waiting", reason: expect.stringContaining("#10") });
+  });
+
+  test("AC-38.1 once its last blocker is done a promoted item goes ahead of an item earlier in the queue", async () => {
+    const { world, scheduler, calls, ready, aside, hold, release, close } = await limited({ runners: 1, stage: 5, repository: 5 });
+    const blocker = aside(10);
+    const earlier = ready(1);
+    const promoted = ready(2);
+    world.store.replaceRelationships(promoted, null, [blocker]);
+    world.store.promoteIssue(promoted);
+    hold();
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    close(blocker);
+    expect(world.store.promotionOf(promoted)).toBe(1);
+    release();
+    scheduler.schedule();
+    expect(calls.launched).toEqual([promoted]);
+    expect(calls.launched).not.toContain(earlier);
+  });
+
+  test("AC-38.2 two promoted items released by the same blocker keep the order of their promotion", async () => {
+    const { world, scheduler, calls, ready, aside, close } = await limited({ runners: 1, stage: 5, repository: 5 });
+    const blocker = aside(10);
+    const x = ready(1);
+    const y = ready(2);
+    world.store.replaceRelationships(x, null, [blocker]);
+    world.store.replaceRelationships(y, null, [blocker]);
+    world.store.promoteIssue(y);
+    world.store.promoteIssue(x);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    close(blocker);
+    scheduler.schedule();
+    expect(calls.launched).toEqual([y]);
+  });
+
+  test("AC-42.1 with nothing promoted items start in queue order, and a roll-up's children by id", async () => {
+    const { world, scheduler, running, calls, ready } = await limited({ runners: 2, stage: 5, repository: 5 });
+    const ids = [ready(1), ready(2), ready(3), ready(4), ready(5)];
+    for (const [id, rank] of [[ids[0]!, 50], [ids[1]!, 10], [ids[2]!, 40], [ids[3]!, 20], [ids[4]!, 30]] as const) world.store.setQueueRank(id, rank);
+    const parent = ready(6);
+    const childB = ready(8);
+    const childA = ready(7);
+    world.store.setQueueRank(parent, 60);
+    world.store.setQueueRank(childA, 60);
+    world.store.setQueueRank(childB, 60);
+    world.store.replaceRelationships(childA, { parentId: parent, siblingOrder: null }, []);
+    world.store.replaceRelationships(childB, { parentId: parent, siblingOrder: null }, []);
+    const launchNext = () => {
+      const before = calls.launched.length;
+      scheduler.schedule();
+      const started = calls.launched.slice(before);
+      for (const id of started) {
+        running.delete(id);
+        world.store.setStageState({ issueId: id, stageId: "implementation", status: "awaiting-source", feedbackCycle: 0, configHash: world.config.hash });
+      }
+      return started;
+    };
+    expect(launchNext()).toEqual([ids[1]!, ids[3]!]);
+    expect(launchNext()).toEqual([ids[4]!, ids[2]!]);
+    expect(launchNext()).toEqual([ids[0]!, childA]);
+    expect(launchNext()).toEqual([childB]);
+    expect(world.store.events().read({ type: "scheduler.decided" }).map((event) => event.payload)).toEqual([
+      { started: 2, waiting: 5, running: 0 }, { started: 2, waiting: 3, running: 0 }, { started: 2, waiting: 1, running: 0 }, { started: 1, waiting: 0, running: 0 },
+    ]);
+  });
+});
+
+describe("an operator's promotion decides who leaves the in-progress waiters", () => {
+  const stages = () => ({
+    pipelines: { default: { successStatuses: ["done"], failureStatuses: ["error"], stages: [
+      { id: "refinement", run: { agent: "worker" }, concurrency: 5 },
+      { id: "implementation", run: { agent: "worker" }, concurrency: 5 },
+      { id: "review", run: { agent: "worker" }, concurrency: 5 },
+      { id: "merge", concurrency: 5, actions: [{ id: "merge", task: "change.merge" }], "exit-gate": [{ task: "item.criteriaDefined" }] },
+    ] } },
+  });
+  /** One in-progress slot held by an item in implementation, and two waiters in refinement. */
+  async function waiters() {
+    const context = await setup({ runners: 10, extra: stages });
+    const { world } = context;
+    world.config.repositories.repo!.inFlight = { limit: 1, from: "implementation" };
+    world.items.add(1, ["conveyor", "conveyor:implementation"]);
+    const holder = world.seed(1, { stage: "implementation", state: "active" });
+    world.store.setQueueRank(holder, world.store.nextQueueRank());
+    world.store.activateEnrollment(holder);
+    world.store.setStageState({ issueId: holder, stageId: "implementation", status: "awaiting-source", feedbackCycle: 0, configHash: world.config.hash });
+    const waiter = (number: number) => {
+      world.items.add(number, ["conveyor", "conveyor:refinement"]);
+      const id = world.seed(number, { stage: "refinement", state: "active" });
+      world.store.setQueueRank(id, world.store.nextQueueRank());
+      world.store.setStageState({ issueId: id, stageId: "refinement", status: "waiting-in-flight", feedbackCycle: 0, configHash: world.config.hash });
+      return id;
+    };
+    const first = waiter(2);
+    const second = waiter(3);
+    const status = (id: string) => world.store.getStageState(id)?.status;
+    const finish = () => world.store.setIssueProjection(holder, { stage: "review", state: "done", warning: null });
+    return { ...context, holder, first, second, status, finish };
+  }
+
+  test("AC-43.1 with nothing promoted the first waiter in queue order gets the slot", async () => {
+    const { scheduler, first, second, status, finish } = await waiters();
+    finish();
+    scheduler.schedule();
+    expect(status(first)).toBe("ready");
+    expect(status(second)).toBe("waiting-in-flight");
+  });
+
+  test("AC-20.1 a freed in-progress slot goes to the promoted waiter, and the other waits for the new holder", async () => {
+    const { world, scheduler, first, second, status, finish } = await waiters();
+    world.store.promoteIssue(second);
+    finish();
+    scheduler.schedule();
+    expect(status(second)).toBe("ready");
+    expect(world.store.getIssue(second)?.warning).toBeNull();
+    expect(status(first)).toBe("waiting-in-flight");
+  });
+
+  test("AC-26.1 of two promoted waiters the one promoted first gets the slot", async () => {
+    const { world, scheduler, first, second, status, finish } = await waiters();
+    world.store.promoteIssue(second);
+    world.store.promoteIssue(first);
+    finish();
+    scheduler.schedule();
+    expect(status(second)).toBe("ready");
+    expect(status(first)).toBe("waiting-in-flight");
+  });
+
+  test("AC-32.1 a promoted waiter does not take a slot while the limit is full", async () => {
+    const { world, scheduler, holder, second, status, finish } = await waiters();
+    world.store.promoteIssue(second);
+    scheduler.schedule();
+    expect(status(second)).toBe("waiting-in-flight");
+    expect(scheduler.inFlightAdmission(world.store.getIssue(second)!, "implementation")).toBe("Waiting for an in-progress slot in repo: #1");
+    expect(world.store.getStageState(holder)?.status).toBe("awaiting-source");
+    finish();
+    scheduler.schedule();
+    expect(status(second)).toBe("ready");
   });
 });

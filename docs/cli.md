@@ -241,6 +241,14 @@ Pause an item (adds the conveyor:paused label; its stage and worktree are kept).
 
 Resume a paused item (removes the conveyor:paused label; the same stage continues).
 
+### `conveyor item promote <item>`
+
+Promote an item so that it goes first wherever items wait for a slot (undo with item unpromote).
+
+### `conveyor item unpromote <item>`
+
+End an item's promotion so that it competes by its place in the queue again.
+
 ### `conveyor questions list`
 
 List the open questions agents asked.

@@ -113,11 +113,11 @@ async function world({ mcpServers, timeoutMs, ...options }: Options = {}) {
       return { configuration: { command: conveyor, args: ["__mcp", "--context", context] }, close: () => undefined };
     } },
   } as unknown as TaskDeps;
-  const run = async (scenario: string, { agents = ["kaveh"], signal, resumed = false, key = "key-1" }: { agents?: string[]; signal?: AbortSignal; resumed?: boolean; key?: string } = {}) => {
+  const run = async (scenario: string, { agents = ["kaveh"], signal, resumed = false, key = "key-1", issueId = "i1" }: { agents?: string[]; signal?: AbortSignal; resumed?: boolean; key?: string; issueId?: string } = {}) => {
     await writeFile(dir("scenario.sh"), `${scenario}\n`);
     return runTask(registry.require("agent.run"), {
       context: { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement", stageEpoch: 1, maxAttempts: 3, enteredAt: "2026-01-01T00:00:00Z" } },
-      deps: { ...deps, ...(signal ? { signal } : {}) }, config: { agents },
+      deps: { ...deps, issueId, ...(signal ? { signal } : {}) }, config: { agents },
       instance: { id: "implement", stage: "implementation", idempotencyKey: key, resumed },
     });
   };
@@ -618,6 +618,30 @@ describe("every agent run goes to a worker", () => {
     const [machine] = buildReport({ store: w.store, config: w.config, period: "7d", repository: null, now: new Date() }).byMachine;
     expect(machine).toMatchObject({ kind: "worker", name: "pi", steps: 2 });
     expect(machine!.avgWaitMs).toBeGreaterThan(0);
+  });
+
+  test("AC-21.3: the item's promotion in the store decides which waiting agent run gets the freed worker slot", async () => {
+    let store: { promotionOf(issueId: string): number | null } | null = null;
+    const w = await world({ connection: { machines: { pi: { publicRepositories: false, slots: 1 } }, promotion: (item) => store?.promotionOf(item) ?? null } });
+    store = w.store;
+    for (const [id, number] of [["i2", 8], ["i3", 9]] as const) {
+      w.store.upsertIssue({ id, repositoryId: "repo", sourceNumber: number, sourceUrl: `https://example.com/${number}`, title: "Fix it", body: "Body", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+      w.store.recordWorkspace({ id: `w-${id}`, enrollmentId: w.store.activateEnrollment(id).id, path: w.workspace, branch: BRANCH, status: "active" });
+    }
+    const first = w.run(`cat > /dev/null; ${w.wait("go")}; ${claudeResult()}`);
+    await w.noted("starts");
+    const body = `cat > /dev/null; ${claudeResult()}`;
+    const waiting = { message: "Waiting for a worker: every worker that fits is busy" };
+    // E asks before P; both find the slot busy.
+    expect(await w.run(body, { issueId: "i2", key: "key-e" })).toMatchObject({ status: "pending", ...waiting });
+    expect(await w.run(body, { issueId: "i3", key: "key-p" })).toMatchObject({ status: "pending", ...waiting });
+    w.store.promoteIssue("i3");
+    await w.tell("go");
+    expect((await first).status).toBe("pass");
+    await until(() => w.store.workers().activeLeases().length === 0);
+    expect(await w.run(body, { issueId: "i2", key: "key-e" })).toMatchObject({ status: "pending", ...waiting });
+    expect((await w.run(body, { issueId: "i3", key: "key-p" })).status).toBe("pass");
+    expect(w.startedHere).toEqual([]);
   });
 
   test("AC-6.4: Codex takes the same route as Claude Code", async () => {

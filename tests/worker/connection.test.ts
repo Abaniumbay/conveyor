@@ -806,3 +806,152 @@ describe("a stop that cannot finish", () => {
     expect(w.coordinator.take(jobRequest("job-1")).worker).toBe("pi");
   });
 });
+
+describe("a promoted job gets a freed slot first", () => {
+  const BUSY = "every worker that fits is busy";
+  const REQUEST_ITEM = (item: string) => ({ repositoryId: "repo", itemId: item, stageId: "verify", stepId: "check" });
+  /** A job of an item; `needs` makes it an agent run (a harness) or a script step (an image). */
+  const request = (id: string, item: string, needs: Parameters<typeof jobRequest>[1] = {}) => jobRequest(id, { origin: REQUEST_ITEM(item), ...needs });
+  const agent = { harness: "claude-code" } as const;
+  const script = { image: "example.com/tools:1" } as const;
+
+  /** One worker with one slot, held by a job of an item that is not in question; `promoted` is where the operator put each item. */
+  async function oneSlot() {
+    const promoted = new Map<string, number>();
+    const w = await world({ promotion: (item) => promoted.get(item) ?? null });
+    const identity = await joinCoordinator(w.url, w.enroll());
+    const worker = w.start(identity, { facts: { ...FACTS, slots: 1 } });
+    await worker.connected();
+    const holder = w.coordinator.take(request("holder", "repo:9", agent));
+    /** The job asks, finds the slot busy and waits. */
+    const wait = (job: ReturnType<typeof request>) => expect(() => w.coordinator.take(job)).toThrow(BUSY);
+    const release = async () => { holder.stop(); expect(await holder.ended).toBe("released"); };
+    return { ...w, identity, worker, promoted, holder, wait, release };
+  }
+
+  test("AC-21.1 AC-21.2 the slot is kept for the promoted agent job, whichever of the two asks first", async () => {
+    for (const promotedFirst of [false, true]) {
+      const w = await oneSlot();
+      const earlier = request("earlier", "repo:1", agent);
+      const later = request("later", "repo:2", agent);
+      w.promoted.set("repo:2", 1);
+      w.wait(earlier);
+      w.wait(later);
+      await w.release();
+      if (promotedFirst) {
+        expect(w.coordinator.take(later).worker).toBe("pi");
+        expect(() => w.coordinator.take(earlier)).toThrow(BUSY);
+      } else {
+        expect(() => w.coordinator.take(earlier)).toThrow(BUSY);
+        expect(w.coordinator.take(later).worker).toBe("pi");
+      }
+      expect(w.store.workers().activeLeases().map((lease) => lease.jobId)).toEqual(["later"]);
+    }
+  });
+
+  test("AC-22.1 the same holds for script steps", async () => {
+    const w = await oneSlot();
+    const earlier = request("earlier", "repo:1", script);
+    const later = request("later", "repo:2", script);
+    w.promoted.set("repo:2", 1);
+    w.wait(earlier);
+    w.wait(later);
+    await w.release();
+    expect(() => w.coordinator.take(earlier)).toThrow(BUSY);
+    expect(w.coordinator.take(later).worker).toBe("pi");
+  });
+
+  test("AC-22.2 an agent job and a script job compete for one pool of slots with the same rule", async () => {
+    for (const [earlierNeeds, laterNeeds] of [[script, agent], [agent, script]] as const) {
+      const w = await oneSlot();
+      const earlier = request("earlier", "repo:1", earlierNeeds);
+      const later = request("later", "repo:2", laterNeeds);
+      w.promoted.set("repo:2", 1);
+      w.wait(earlier);
+      w.wait(later);
+      await w.release();
+      expect(() => w.coordinator.take(earlier)).toThrow(BUSY);
+      expect(w.coordinator.take(later).worker).toBe("pi");
+    }
+  });
+
+  test("AC-27.1 of two promoted jobs the one promoted first gets the slot, though the other was earlier in the queue", async () => {
+    const w = await oneSlot();
+    const earlier = request("earlier", "repo:1", agent);
+    const later = request("later", "repo:2", agent);
+    w.promoted.set("repo:2", 1);
+    w.promoted.set("repo:1", 2);
+    w.wait(earlier);
+    w.wait(later);
+    await w.release();
+    expect(() => w.coordinator.take(earlier)).toThrow(BUSY);
+    expect(w.coordinator.take(later).worker).toBe("pi");
+  });
+
+  test("AC-16.2 a promotion that was cleared no longer outranks the job that waits earlier", async () => {
+    const w = await oneSlot();
+    const earlier = request("earlier", "repo:1", agent);
+    const later = request("later", "repo:2", agent);
+    w.promoted.set("repo:2", 1);
+    w.wait(earlier);
+    w.wait(later);
+    w.promoted.delete("repo:2");
+    await w.release();
+    expect(w.coordinator.take(earlier).worker).toBe("pi");
+    expect(() => w.coordinator.take(later)).toThrow(BUSY);
+  });
+
+  test("AC-44.1 with nothing promoted the job that asks first gets the slot, in both orders, and nothing is reserved", async () => {
+    for (const firstAsks of ["first", "second"] as const) {
+      const w = await oneSlot();
+      const first = request("first", "repo:1", agent);
+      const second = request("second", "repo:2", agent);
+      w.wait(first);
+      w.wait(second);
+      await w.release();
+      const [winner, loser] = firstAsks === "first" ? [first, second] : [second, first];
+      expect(w.coordinator.take(winner).worker).toBe("pi");
+      expect(() => w.coordinator.take(loser)).toThrow(BUSY);
+    }
+  });
+
+  test("AC-33.1 a promoted job waits while every worker is at its limit, and interrupts nothing", async () => {
+    const w = await oneSlot();
+    const promotedJob = request("promoted", "repo:2", agent);
+    w.promoted.set("repo:2", 1);
+    let stopped = false;
+    void w.holder.ended.then(() => { stopped = true; });
+    w.wait(promotedJob);
+    await Bun.sleep(30);
+    expect(w.store.workers().activeLeases().map((lease) => lease.jobId)).toEqual(["holder"]);
+    expect(stopped).toBe(false);
+    await w.release();
+    expect(w.coordinator.take(promotedJob).worker).toBe("pi");
+  });
+
+  test("AC-34.1 AC-34.2 a slot only the unpromoted job fits is not held back, and the promoted one still gets the next that fits", async () => {
+    const promoted = new Map<string, number>();
+    const w = await world({ promotion: (item) => promoted.get(item) ?? null });
+    const connect = async (name: string, facts: Partial<typeof FACTS>) => {
+      const identity = await joinCoordinator(w.url, w.enroll(name));
+      w.start(identity, { facts: { ...FACTS, slots: 1, ...facts } });
+      await until(() => w.presence(identity.workerId) === "connected");
+    };
+    await connect("arm", {});
+    await connect("intel", { architecture: "x64" });
+    const armHolder = w.coordinator.take(request("arm-holder", "repo:8", { architecture: "arm64" }));
+    const intelHolder = w.coordinator.take(request("intel-holder", "repo:9", { architecture: "x64" }));
+    const promotedJob = request("promoted", "repo:1", { architecture: "arm64" });
+    const plain = request("plain", "repo:2");
+    promoted.set("repo:1", 1);
+    expect(() => w.coordinator.take(promotedJob)).toThrow(BUSY);
+    expect(() => w.coordinator.take(plain)).toThrow(BUSY);
+    intelHolder.stop();
+    expect(await intelHolder.ended).toBe("released");
+    expect(() => w.coordinator.take(promotedJob)).toThrow(BUSY);
+    expect(w.coordinator.take(plain).worker).toBe("intel");
+    armHolder.stop();
+    expect(await armHolder.ended).toBe("released");
+    expect(w.coordinator.take(promotedJob).worker).toBe("arm");
+  });
+});

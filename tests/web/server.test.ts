@@ -88,7 +88,7 @@ const detailIssue: IssueCardViewModel = {
   needsAttention: false,
   retryable: false,
   paused: false,
-  pausable: false,
+  pausable: false, promoted: false, promotable: false,
   resumable: false,
   resumableRollup: false,
   stoppedRollup: false,

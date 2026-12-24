@@ -27,6 +27,8 @@ export const COMMANDS = {
   "item.resumeRollup": define("superuser", "Resume a stopped roll-up parent waiting for its children without starting a parent stage run.", z.object({ issueId: id }).strict()),
   "item.pause": define("superuser", "Pause an item by adding the conveyor:paused label; its running agent is stopped.", z.object({ issueId: id }).strict()),
   "item.resume": define("superuser", "Resume a paused item by removing the conveyor:paused label.", z.object({ issueId: id }).strict()),
+  "item.promote": define("superuser", "Promote an unfinished enrolled leaf item so that it goes first wherever items wait for a slot, behind the items promoted before it; promoting a promoted item changes nothing.", z.object({ issueId: id }).strict()),
+  "item.unpromote": define("superuser", "End an item's promotion so that it competes by its place in the queue again; an item that is not promoted stays as it is.", z.object({ issueId: id }).strict()),
   "item.postMessage": define("user", "Post a message to an item's conversation.", z.object({ issueId: id, message: z.string().trim().min(1).max(4_000) }).strict()),
 
   // Questions, gates and review

@@ -1144,6 +1144,8 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
 
     const issuePause = /^\/api\/issues\/([^/]{1,1000})\/pause$/.exec(path);
     const issueResumeRollup = /^\/api\/issues\/([^/]{1,1000})\/resume-waiting$/.exec(path);
+    const issuePromote = /^\/api\/issues\/([^/]{1,1000})\/promote$/.exec(path);
+    const issueUnpromote = /^\/api\/issues\/([^/]{1,1000})\/unpromote$/.exec(path);
     const issueResume = /^\/api\/issues\/([^/]{1,1000})\/resume$/.exec(path);
     if (issueResume) {
       if (request.method !== "POST") return response(null, 405, "text/plain; charset=utf-8", { allow: "POST" });
@@ -1185,6 +1187,50 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
         const handled = commandError(error);
         if (handled) return handled;
         const message = error instanceof Error ? error.message : "Unable to pause item";
+        return text(message, message === "issue not found" ? 404 : 409);
+      }
+    }
+
+    if (issuePromote) {
+      if (request.method !== "POST") return response(null, 405, "text/plain; charset=utf-8", { allow: "POST" });
+      const currentSession = session(request);
+      if (!currentSession) return json({ error: "unauthorized" }, 401);
+      if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
+      let issueId: string;
+      try { issueId = decodeURIComponent(issuePromote[1]!); } catch { return text("Invalid issue id", 400); }
+      if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
+      const form = await readForm(request, maxBodyBytes);
+      if (form instanceof Response) return form;
+      if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+      try {
+        const { result, correlationId } = await dependencies.dispatch("item.promote", { issueId }, actorOf(currentSession));
+        return json({ accepted: true, result: result ?? null, correlationId }, 202);
+      } catch (error) {
+        const handled = commandError(error);
+        if (handled) return handled;
+        const message = error instanceof Error ? error.message : "Unable to promote item";
+        return text(message, message === "issue not found" ? 404 : 409);
+      }
+    }
+
+    if (issueUnpromote) {
+      if (request.method !== "POST") return response(null, 405, "text/plain; charset=utf-8", { allow: "POST" });
+      const currentSession = session(request);
+      if (!currentSession) return json({ error: "unauthorized" }, 401);
+      if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
+      let issueId: string;
+      try { issueId = decodeURIComponent(issueUnpromote[1]!); } catch { return text("Invalid issue id", 400); }
+      if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
+      const form = await readForm(request, maxBodyBytes);
+      if (form instanceof Response) return form;
+      if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+      try {
+        const { result, correlationId } = await dependencies.dispatch("item.unpromote", { issueId }, actorOf(currentSession));
+        return json({ accepted: true, result: result ?? null, correlationId }, 202);
+      } catch (error) {
+        const handled = commandError(error);
+        if (handled) return handled;
+        const message = error instanceof Error ? error.message : "Unable to undo the promotion of item";
         return text(message, message === "issue not found" ? 404 : 409);
       }
     }

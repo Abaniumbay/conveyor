@@ -2,6 +2,7 @@
 // the Operator view and the server status. They are built only from DashboardSources (store reads,
 // the configuration and the service's live state), never from the service or the whole store.
 
+import { promotableIssue } from "../../core/promotion";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 
@@ -456,6 +457,8 @@ export class DashboardViews {
         retryTargetStage: retryable ? this.#sources.retryTargetStage(issue.id) : null,
         paused: projectedState === "paused",
         pausable: this.#pausableIssue(viewIssue),
+        promoted: this.#store.promotionOf(issue.id) !== null,
+        promotable: promotableIssue(viewIssue, this.#store.listChildren(issue.id).length),
         resumable,
         resumableRollup,
         stoppedRollup: stopped && children.length > 0,
@@ -1235,6 +1238,8 @@ export class DashboardViews {
       retryTargetStage: retryable ? this.#sources.retryTargetStage(issue.id) : null,
       paused: projectedState === "paused",
       pausable: this.#pausableIssue(viewIssue),
+      promoted: this.#store.promotionOf(issue.id) !== null,
+      promotable: promotableIssue(viewIssue, this.#store.listChildren(issue.id).length),
       resumable,
       resumableRollup,
       stoppedRollup: stopped && children.length > 0,

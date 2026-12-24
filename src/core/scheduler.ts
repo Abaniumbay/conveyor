@@ -1,8 +1,12 @@
+import { comparePromotion } from "./promotion";
+
 export interface SchedulerCandidate {
   id: string;
   repositoryId: string;
   stageId: string;
   queueRank: number;
+  /** Where an operator's promotion put it among the promoted items (1 is first); null or absent when it is not promoted. */
+  promotedSeq?: number | null;
   siblingOrder: number | null;
   eligible: boolean;
   dependenciesSatisfied: boolean;
@@ -93,6 +97,8 @@ function compareCandidates(
   left: SchedulerCandidate,
   right: SchedulerCandidate,
 ): number {
+  const promotion = comparePromotion(left.promotedSeq, right.promotedSeq);
+  if (promotion !== 0) return promotion;
   if (left.queueRank !== right.queueRank) return left.queueRank - right.queueRank;
   const leftSibling = left.siblingOrder ?? -1;
   const rightSibling = right.siblingOrder ?? -1;

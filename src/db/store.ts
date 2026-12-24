@@ -1241,6 +1241,39 @@ export class ConveyorStore {
     })();
   }
 
+  /** Promotes an item behind those already promoted; false, with no event, when it already is. */
+  promoteIssue(issueId: string): boolean {
+    return this.#database.transaction(() => {
+      if (this.promotionOf(issueId) !== null) return false;
+      const next = this.#database.query("SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM item_promotions").get() as { next: number };
+      this.#database.query("INSERT INTO item_promotions (issue_id, seq, promoted_at) VALUES (?, ?, ?)").run(issueId, next.next, now());
+      this.#events.append("item.promoted", { order: next.next }, { issueId });
+      return true;
+    })();
+  }
+
+  /** Clears an item's promotion; false, with no event, when it was not promoted. */
+  unpromoteIssue(issueId: string): boolean {
+    return this.#database.transaction(() => {
+      const cleared = this.#database.query("DELETE FROM item_promotions WHERE issue_id = ?").run(issueId);
+      if (cleared.changes === 0) return false;
+      this.#events.append("item.unpromoted", {}, { issueId });
+      return true;
+    })();
+  }
+
+  /** The place of a promoted item among the promoted ones (1 is first); null when it is not promoted. */
+  promotionOf(issueId: string): number | null {
+    const row = this.#database.query("SELECT seq FROM item_promotions WHERE issue_id = ?").get(issueId) as { seq: number } | null;
+    return row ? Number(row.seq) : null;
+  }
+
+  /** Every promoted item, the one promoted first first. */
+  listPromotions(): Array<{ issueId: string; seq: number }> {
+    const rows = this.#database.query("SELECT issue_id, seq FROM item_promotions ORDER BY seq").all() as Array<{ issue_id: string; seq: number }>;
+    return rows.map((row) => ({ issueId: row.issue_id, seq: Number(row.seq) }));
+  }
+
   nextQueueRank(): number {
     const row = this.#database
       .query("SELECT COALESCE(MAX(queue_rank), 0) AS maximum FROM issues")
@@ -1258,6 +1291,8 @@ export class ConveyorStore {
         .query("SELECT projected_stage, projected_state FROM issues WHERE id = ?")
         .get(issueId) as { projected_stage: string | null; projected_state: string | null } | null;
       this.writeIssueProjection(issueId, projection);
+      // A finished item is no longer first in anything, and does not get its place back when it returns to work.
+      if (projection.state === "done") this.unpromoteIssue(issueId);
       const changed = before !== null &&
         (before.projected_stage !== projection.stage || before.projected_state !== projection.state);
       if (changed) {
@@ -3203,6 +3238,8 @@ export class ConveyorStore {
         `SELECT 'issues' AS source, COUNT(*) AS count, COALESCE(MAX(updated_at), '') AS updated FROM issues
          UNION ALL
          SELECT 'stages', COUNT(*), COALESCE(MAX(updated_at), '') FROM stage_states
+         UNION ALL
+         SELECT 'promotions', COUNT(*), COALESCE(MAX(seq), '') FROM item_promotions
          UNION ALL
          SELECT 'runs', COUNT(*), COALESCE(MAX(COALESCE(finished_at, started_at)), '') FROM runs
          UNION ALL

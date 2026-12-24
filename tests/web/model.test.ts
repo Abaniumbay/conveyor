@@ -38,7 +38,7 @@ function card(number: number, overrides: Partial<IssueCardViewModel> = {}): Issu
     needsAttention: false,
     retryable: false,
     paused: false,
-    pausable: false,
+    pausable: false, promoted: false, promotable: false,
     resumable: false,
     resumableRollup: false,
     stoppedRollup: false,

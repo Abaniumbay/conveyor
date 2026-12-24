@@ -199,6 +199,7 @@ export const serve: Command = {
       workers = new WorkerCoordinator({
         workers: control.store.workers(), ...endpoint, version: BUILD.version, repositories: () => Object.keys(config.repositories),
         visibility: (repositoryId) => control.store.repositoryTrustStatus(repositoryId)?.visibility ?? "unknown",
+        promotion: (itemId) => control.store.promotionOf(itemId),
       });
       try {
         workers.listen(listenAddress(listen));

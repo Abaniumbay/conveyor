@@ -212,6 +212,7 @@ function item(sources: ControlSources, issueId: string) {
       ? `retry the ${issue.projectedStage} stage: conveyor item retry ${itemReference(sources, issueId)}`
       : `retry to ${retryTarget}: conveyor item retry ${itemReference(sources, issueId)}`);
   }
+  if (sources.store.promotionOf(issueId) !== null) actions.push(`undo the promotion: conveyor item unpromote ${itemReference(sources, issueId)}`);
   if (!paused && issue.sourceState === "open") actions.push(`pause it: conveyor item pause ${itemReference(sources, issueId)}`);
   if (paused && issue.sourceState === "open") actions.push(`resume it: conveyor item resume ${itemReference(sources, issueId)}`);
   return {
@@ -226,6 +227,7 @@ function item(sources: ControlSources, issueId: string) {
     blocker: now?.reason ?? null,
     warning: issue.warning,
     paused,
+    promoted: sources.store.promotionOf(issueId) !== null,
     childrenContinue: stoppedRollup,
     question: question && { id: question.id, prompt: question.prompt, reason: question.reason, options: question.options, allowFreeText: question.allowFreeText },
     actions,
@@ -337,7 +339,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         log.info("Question answered", { item: itemReference(sources, question.issueId), question: question.id, actor: answeringActor.name });
         return json({ answered: question.id, item: itemReference(sources, question.issueId) });
       }
-      const itemRoute = /^(GET|POST) \/v1\/items\/([^/]+)(?:\/(history|logs|retry|resume-waiting|pause|resume))?$/.exec(route);
+      const itemRoute = /^(GET|POST) \/v1\/items\/([^/]+)(?:\/(history|logs|retry|resume-waiting|pause|resume|promote|unpromote))?$/.exec(route);
       if (itemRoute) {
         const [, method, reference, action] = itemRoute;
         const issueId = resolveItem(sources, decodeURIComponent(reference!));
@@ -365,6 +367,10 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         }
         if (method === "POST" && action === "pause") {
           const { result } = await sources.commands.dispatch("item.pause", { issueId }, cliActor(request));
+          return json({ item: itemReference(sources, issueId), ...result });
+        }
+        if (method === "POST" && (action === "promote" || action === "unpromote")) {
+          const { result } = await sources.commands.dispatch(action === "promote" ? "item.promote" : "item.unpromote", { issueId }, cliActor(request));
           return json({ item: itemReference(sources, issueId), ...result });
         }
         if (method === "POST" && action === "resume") {

@@ -1437,4 +1437,16 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX issues_live_idx ON issues(repository_id) WHERE NOT (source_state = 'closed' AND projected_state = 'done');
     `,
   },
+  {
+    version: 68,
+    sql: `
+      -- An operator's promotion of an item. The sequence says who was promoted first: it is a counter, not a timestamp, so two
+      -- promotions in the same millisecond keep their order. Its unique index reads the promoted items in order.
+      CREATE TABLE IF NOT EXISTS item_promotions (
+        issue_id TEXT PRIMARY KEY REFERENCES issues(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL UNIQUE,
+        promoted_at TEXT NOT NULL
+      );
+    `,
+  },
 ];

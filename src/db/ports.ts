@@ -17,6 +17,7 @@ export type ItemStore = Pick<ConveyorStore,
   | "activateEnrollment" | "getActiveEnrollment" | "getEnrollment" | "endActiveEnrollment"
   | "recordWorkspace" | "getActiveWorkspace" | "listActiveWorkspaces" | "markWorkspaceRemoved"
   | "upsertPullRequest" | "getCurrentPullRequest" | "findIssueIdsByPullRequest" | "hasMergedPullRequest"
+  | "promoteIssue" | "unpromoteIssue" | "promotionOf" | "listPromotions"
   | "setQueueRank" | "nextQueueRank" | "moveQueueIssue" | "moveQueueIssueBefore"
   | "beginPurge" | "isPurging" | "listPendingPurges" | "listRunIdsForIssue" | "listUnremovedWorkspaces" | "finishPurge"
 >;
