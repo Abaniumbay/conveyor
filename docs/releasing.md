@@ -2,8 +2,8 @@
 
 A release is a Git tag `vX.Y.Z` on the commit whose `package.json` version is `X.Y.Z` and whose
 `CHANGELOG.md` has a dated `## [X.Y.Z]` section. Pushing the tag runs
-[`.github/workflows/release.yml`](../.github/workflows/release.yml), which tests, builds and publishes
-the GitHub release. Start it from GitHub's Actions tab, or with `bun run release` on your machine;
+[`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds,
+smoke-tests and publishes the GitHub release. Start it from GitHub's Actions tab, or with `bun run release` on your machine;
 nothing else publishes releases.
 
 ## Before the first release
@@ -29,8 +29,9 @@ release pull request.
    release workflow (`release-tag.yml`) tags the release commit and starts the Release workflow on
    that tag. Follow it under Actions → Release.
 
-A pull request opened by a workflow does not start the Check workflow; the Release workflow runs
-every check before it publishes anything. To stop a release, close its pull request without merging
+A pull request opened by a workflow does not start the Check workflow, and `main` requires it: close
+and reopen the pull request to start it. The Release workflow does not run the test suite again, because
+everything on `main` has passed Check. To stop a release, close its pull request without merging
 and delete its `release/vX.Y.Z` branch.
 
 The sections below do the same from a terminal.
@@ -116,8 +117,9 @@ with `conveyor upgrade --version vX.Y.Z`.
 ## What the workflow does
 
 1. **Verify:** `bun run release check <tag>` fails unless the tag, `package.json` and a dated,
-   non-empty changelog section agree. That section becomes the release notes. The job then runs every
-   test and the typecheck.
+   non-empty changelog section agree. That section becomes the release notes. The job also fails
+   when the tagged commit is not on `main`. It does not run the test suite: a commit reaches `main` only
+   through a pull request whose Check workflow passed.
 2. **Build and smoke-test** each target on its own architecture: `linux-x64` on `ubuntu-latest`
    (required) and `linux-arm64` on `ubuntu-24.04-arm`. The arm64 target is published only if its
    job passes. Each archive is installed with `install.sh` outside the checkout, without Bun, and

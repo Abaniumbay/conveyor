@@ -1,7 +1,7 @@
 # Conveyor Release
 
 Cut a release of Conveyor with `bun run release`. A release is published the moment its tag
-`vX.Y.Z` is pushed: the Release workflow tests, builds and publishes it, and published releases
+`vX.Y.Z` is pushed: the Release workflow builds, smoke-tests and publishes it, and published releases
 cannot be changed. Use this skill only when a person explicitly asked for a release and agreed to
 its version, which the changelog fragments decide (`bun run changelog` prints it).
 

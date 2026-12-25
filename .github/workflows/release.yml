@@ -19,33 +19,24 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify the version and run every check
+    name: Verify the version and the commit
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.5.0
-      - name: Configure git for workspace tests
-        run: |
-          git config --global user.name "Conveyor CI"
-          git config --global user.email "ci@conveyor.invalid"
-          git config --global init.defaultBranch main
       - run: bun install --frozen-lockfile
-      - uses: ./.github/actions/setup-bubblewrap
-      # `bun run check` includes the dashboard's browser tests, as in check.yml.
-      - name: Install Playwright Chromium
-        run: bunx playwright install --with-deps chromium
-      # The quality tests measure with the pinned lizard, as in check.yml.
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.15"
-      - name: Install pinned lizard
-        run: pip install -r quality/requirements.txt
       - name: Tag, package.json and CHANGELOG.md agree
         run: bun run scripts/release.ts check "$GITHUB_REF_NAME" --notes release-notes.md
-      - run: bun run check
+      # The suite does not run again here: a commit reaches main only through a pull request whose Check passed.
+      - name: The commit is on main
+        run: |
+          git fetch --quiet origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "::error::$GITHUB_REF_NAME is not on main, so its tests are not known to have passed"; exit 1; }
       - uses: actions/upload-artifact@v7
         with:
           name: release-notes
