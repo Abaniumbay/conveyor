@@ -110,6 +110,8 @@ export class Scheduler {
   schedule(): void {
     const { store } = this.#deps;
     if (this.#deps.shuttingDown() || this.#deps.draining()) return;
+    // An item that comes due while the pass runs was not due when it was looked at: the timer counts from here.
+    const started = new Date();
     const promotedIds = this.#promoteInFlightWaiters();
     const candidates = this.candidates();
     const limits = this.concurrencyLimits();
@@ -171,7 +173,7 @@ export class Scheduler {
         .filter((candidate) => candidate.eligible && candidate.dependenciesSatisfied && !candidate.rollupOnly && !selectedIds.has(candidate.id))
         .map((candidate) => candidate.id),
     ]);
-    this.#armWakeTimer();
+    this.#armWakeTimer(started);
   }
 
   /** Schedules once after the current burst of events instead of once per event. */
@@ -508,12 +510,12 @@ export class Scheduler {
     }
   }
 
-  /** Schedules one pass for the earliest future wake-up; past-due items are picked up by ordinary passes. */
-  #armWakeTimer(): void {
+  /** Schedules one pass for the earliest wake-up after `since`, the start of the pass that just ran; items due before it were picked up by that pass. */
+  #armWakeTimer(since: Date): void {
     if (this.#wakeTimer) clearTimeout(this.#wakeTimer);
     this.#wakeTimer = null;
     if (this.#deps.shuttingDown()) return;
-    const next = this.#deps.store.executions().nextWakeupAfter(new Date());
+    const next = this.#deps.store.executions().nextWakeupAfter(since);
     if (next === null) return;
     this.#wakeTimer = setTimeout(() => {
       this.#wakeTimer = null;

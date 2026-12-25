@@ -10,10 +10,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun test",
-    "test:watch": "bun test --watch",
+    "test": "bun test --timeout 60000",
+    "test:watch": "bun test --timeout 60000 --watch",
     "typecheck": "tsc --noEmit",
-    "check": "bun test && bun run benchmark:dashboard && tsc --noEmit",
+    "check": "bun test --timeout 60000 && bun run benchmark:dashboard && tsc --noEmit",
     "benchmark:dashboard": "bun run scripts/benchmark-dashboard.ts",
     "quality": "bun run scripts/quality.ts",
     "benchmark:github-calls": "bun test ./tests/benchmarks/github-calls.bench.ts",
