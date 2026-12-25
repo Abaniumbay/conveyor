@@ -245,6 +245,7 @@ export interface GitHubCheckRun {
 }
 
 export interface GitHubActionsJob {
+  status?: string | null;
   runner_name?: string | null;
   steps?: Array<{ status?: string | null }> | null;
   run_id?: number;
@@ -1685,6 +1686,8 @@ export class GitHubAdapter implements ItemSourceClient {
     await this.transport.request<unknown>({
       method: "POST",
       path: `repos/${address}/actions/jobs/${jobId}/rerun`,
+      // A retried POST must not rerun twice: a job that is no longer completed was already restarted.
+      recover: async () => ((await this.githubActionsJob(address, jobId)).status === "completed" ? undefined : null),
     });
   }
 

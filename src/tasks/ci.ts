@@ -14,7 +14,7 @@ import { boundLog, boundSnapshotLogs, ciFailureFingerprint, classifyRuns, ciAnno
 import { CiRerunRejectedError, type CiChange, type CiProvider } from "../app/ci-provider";
 import type { CodeHost } from "../codehost/types";
 import { changeTopic, ciTopic } from "../events/topics";
-import type { CiGateObservation } from "../db/journal";
+import { StaleEpochError, type CiGateObservation, type CiMarkKind, type ExecutionStore } from "../db/journal";
 import type { ChangeContext, CiContext } from "./context";
 import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition } from "./contract";
 import type { EvidenceStore, JournalStore } from "../db/ports";
@@ -226,10 +226,24 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
     const ordinaryFailures = failed.filter((run) => run.neverStarted === undefined);
     // A cancelled run is not a failure of the work: with nothing else wrong it never routes back to the agent.
     const cancelledOnly = ordinaryFailures.length > 0 && ordinaryFailures.every((run) => run.state === "cancelled");
-    if (ordinaryFailures.length > 0 && !cancelledOnly) {
+    const marks = deps.store.executions();
+    const requests = readMarks<OriginalFailure>(marks, deps.issueId, snapshot.headSha, "failed-rerun");
+    if (requests.length > 0) {
+      const followed = await followRerun({ deps, context, change, snapshot, requests, failures: ordinaryFailures, running, sha });
+      if (followed) return followed;
+    } else if (ordinaryFailures.length > 0 && !cancelledOnly) {
       const bounded = boundedFailureRuns(ordinaryFailures, config.logLines);
       const report = describeCiFailure(change.url, sha, bounded);
       const fingerprint = ciFailureFingerprint(bounded);
+      // A return to the same head with the very failed runs recorded by an earlier visit reruns them. Such a
+      // visit records no failure observation: that one belongs to the first visit and a rerun is no new failure.
+      const originals = readMarks<OriginalFailure>(marks, deps.issueId, snapshot.headSha, "failed-first");
+      const visit = marks.ciMarks(deps.issueId, snapshot.headSha, "failed-visit")[0] ?? null;
+      const candidates = ordinaryFailures.filter((run) => run.state === "failed");
+      const sameSet = originals.length > 0 && originals.length === candidates.length && candidates.every((run) => originals.some((original) => original.id === run.id));
+      if (sameSet && visit !== null && visit !== instance.idempotencyKey) {
+        return requestReruns({ deps, context, change, snapshot, targets: candidates, requested: [], running, sha });
+      }
       const observation = context.run && issueId && journal ? journal.recordCiGateObservation({
         issueId,
         stage: context.run.stage,
@@ -249,8 +263,14 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
           details: { requiredFixes: report.requiredFixes, evidence: [...observation.previous.evidence, ...observation.observation.evidence] },
         });
       }
-      const rerunResult = await rerunFailedChecks(deps, change, snapshot, ordinaryFailures, running, sha);
-      if (rerunResult) return rerunResult;
+      // The first sight of this failed set, or of a different one: remember it, and which visit saw it, so a later visit may rerun.
+      if (!sameSet) {
+        for (const stale of marks.ciMarks(deps.issueId, snapshot.headSha, "failed-first")) marks.unmarkCi(deps.issueId, snapshot.headSha, "failed-first", stale);
+        for (const stale of marks.ciMarks(deps.issueId, snapshot.headSha, "failed-visit")) marks.unmarkCi(deps.issueId, snapshot.headSha, "failed-visit", stale);
+        const at = now(deps).toISOString();
+        for (const run of candidates) marks.markCi(deps.issueId, snapshot.headSha, "failed-first", JSON.stringify({ id: run.id, name: run.name, url: run.url } satisfies OriginalFailure), at);
+        marks.markCi(deps.issueId, snapshot.headSha, "failed-visit", instance.idempotencyKey, at);
+      }
       // No route of its own: the gate's configured `onFail` (normally a return to implementation) decides.
       return fail(report.reason, { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
     }
@@ -282,8 +302,8 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
       });
     }
     // CI passed after the one rerun of failed checks: the first failure was random. Recorded once per head.
-    const rerunChecks = deps.store.executions().ciMarks(deps.issueId, snapshot.headSha, "failed-rerun");
-    if (rerunChecks.length > 0 && deps.store.executions().recordFlakyCi(deps.issueId, snapshot.headSha, rerunChecks, now(deps).toISOString())) {
+    const rerunChecks = requests.map((request) => request.name);
+    if (rerunChecks.length > 0 && marks.recordFlakyCi(deps.issueId, snapshot.headSha, rerunChecks, now(deps).toISOString())) {
       await deps.notify?.(`Flaky CI at ${sha}: ${[...rerunChecks].sort().join(", ")} failed first and passed on one automatic rerun.`, instance.stage);
     }
     return pass();
@@ -293,65 +313,112 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
 interface OriginalFailure { id: string; name: string; url: string | null }
 type FailedRun = CiContext["runs"][number];
 
+function readMarks<T>(marks: ExecutionStore, issueId: string, head: string, kind: CiMarkKind): T[] {
+  return marks.ciMarks(issueId, head, kind).map((value) => JSON.parse(value) as T);
+}
+
+interface RerunScope {
+  deps: Deps;
+  context: { run?: { stageEpoch: number } | null };
+  change: ChangeContext;
+  snapshot: CiContext;
+  running: FailedRun[];
+  sha: string;
+}
+
+const cannotRerunReason = (runs: FailedRun[], sha: string, why: string) =>
+  `${runs.map((run) => run.name).join(", ")} failed at ${sha} again on the same head and could not be rerun: ${why}. Rerun ${runs.length === 1 ? "it" : "them"} from the pull request's checks page, or push a new head, then retry the item.`;
+
 /**
- * The one automatic rerun of failed required checks per head. The first visit that sees a head's
- * failures only records them (returns null: the gate's configured route decides). A return to the
- * same head with those failures still current reruns each failed check once, and the gate keeps
- * waiting. A failure with a run that is not an original one is the rerun's own and stops the item.
- * Marks are written before the provider call, so a crash loses a rerun rather than repeating it.
+ * Follows the one automatic rerun already requested for a head, check by check against the exact
+ * original run it was requested for. A requested check is tracked until its own result is terminal:
+ * the original failed result (or a check missing from the provider's list) keeps the gate waiting,
+ * a fresh failure stops it, and the head's other failures cannot be rerun a second time. Returns
+ * null when every requested check passed and nothing else failed.
  */
-async function rerunFailedChecks(deps: Deps, change: ChangeContext, snapshot: CiContext, failures: FailedRun[], running: FailedRun[], sha: string) {
+async function followRerun(scope: RerunScope & { requests: OriginalFailure[]; failures: FailedRun[] }) {
+  const { deps, snapshot, requests, failures, running, sha } = scope;
   const marks = deps.store.executions();
   const head = snapshot.headSha;
-  const at = now(deps).toISOString();
-  const originals = marks.ciMarks(deps.issueId, head, "failed-first").map((value) => JSON.parse(value) as OriginalFailure);
-  const record = (runs: FailedRun[]) => {
-    for (const run of runs) marks.markCi(deps.issueId, head, "failed-first", JSON.stringify({ id: run.id, name: run.name, url: run.url }), at);
-  };
-  const isOriginal = (run: FailedRun) => originals.some((original) => original.id === run.id);
-  const requested = new Set(marks.ciMarks(deps.issueId, head, "failed-rerun"));
-  const fresh = failures.filter((run) => !isOriginal(run));
-  if (originals.length === 0 || (requested.size === 0 && fresh.length > 0)) {
-    record(failures);
-    return null;
-  }
-  const rejected = marks.ciMarks(deps.issueId, head, "failed-rejected").map((value) => JSON.parse(value) as { name: string; reason: string });
+  const rejected = readMarks<{ name: string; reason: string }>(marks, deps.issueId, head, "failed-rejected");
   if (rejected.length > 0) return blocked(rejectedRerunReason(rejected, sha));
-  if (requested.size === 0) {
-    const stuck = failures.filter((run) => !run.rerunnable);
-    if (stuck.length > 0) {
-      return blocked(`${stuck.map((run) => run.name).join(", ")} failed at ${sha} again on the same head and could not be rerun: the provider cannot rerun ${stuck.length === 1 ? "it" : "them"}. Rerun ${stuck.length === 1 ? "it" : "them"} from the pull request's checks page, or push a new head, then retry the item.`);
+  const waiting: string[] = [];
+  const again: Array<{ request: OriginalFailure; run: FailedRun }> = [];
+  for (const request of requests) {
+    const current = snapshot.runs.find((run) => run.name === request.name);
+    if (!current || running.includes(current)) waiting.push(current ? current.name : `${request.name} (rerun requested)`);
+    else if (current.state === "failed" || current.state === "cancelled") {
+      if (current.id === request.id) waiting.push(`${request.name} (rerun requested)`);
+      else again.push({ request, run: current });
     }
   }
-  if (fresh.length > 0) {
-    const lines = fresh.map((run) => {
-      const original = originals.find((candidate) => candidate.name === run.name)?.url;
-      const links = [original ? `original run: ${original}` : null, run.url ? `rerun: ${run.url}` : null].filter(Boolean).join("; ");
-      return `- ${run.name}${links ? ` (${links})` : ""}`;
+  if (again.length > 0) {
+    const lines = again.map(({ request, run }) => {
+      const links = [request.url ? `original run: ${request.url}` : null, run.url ? `rerun: ${run.url}` : null].filter(Boolean).join("; ");
+      return `- ${request.name}${links ? ` (${links})` : ""}`;
     });
     return fail(
-      [`Required CI failed again after its one automatic rerun at ${sha}: ${fresh.map((run) => run.name).join(", ")}. It is not a random failure, and another automatic retry will not fix it.`, ...lines].join("\n"),
-      { route: { stop: "needs-intervention" }, details: { requiredFixes: fresh.map((run) => `Fix the failing CI check ${run.name}.`), evidence: lines } },
+      [`Required CI failed again after its one automatic rerun at ${sha}: ${again.map(({ request }) => request.name).join(", ")}. It is not a random failure, and another automatic retry will not fix it.`, ...lines].join("\n"),
+      { route: { stop: "needs-intervention" }, details: { requiredFixes: again.map(({ request }) => `Fix the failing CI check ${request.name}.`), evidence: lines } },
     );
   }
+  const originals = readMarks<OriginalFailure>(marks, deps.issueId, head, "failed-first");
+  const requestedNames = new Set(requests.map((request) => request.name));
+  const unrequested = failures.filter((run) => !requestedNames.has(run.name) && originals.some((original) => original.id === run.id));
+  const fresh = failures.filter((run) => !requestedNames.has(run.name) && !unrequested.includes(run));
+  if (fresh.length > 0) {
+    const stuck = fresh.filter((run) => !run.rerunnable);
+    return blocked(stuck.length > 0
+      ? cannotRerunReason(stuck, sha, `the provider cannot rerun ${stuck.length === 1 ? "it" : "them"}`)
+      : cannotRerunReason(fresh, sha, "this head's one automatic rerun was already used"));
+  }
+  if (unrequested.length > 0) return requestReruns({ ...scope, targets: unrequested, requested: requests });
+  if (waiting.length > 0) {
+    const names = [...waiting, ...running.filter((run) => !requestedNames.has(run.name)).map((run) => run.name)];
+    return pending(`Waiting for CI at ${sha}: ${names.join(", ")}.`, ciWait(deps.repository.address, scope.change, head, names.length, 0));
+  }
+  return null;
+}
+
+/**
+ * Requests the one rerun of each target check, then waits. Each request is reserved durably before the
+ * provider call, so a crash or a lost response never sends it twice: only a repository pause, which
+ * defers the write before it happens, releases the reservation. A target that cannot be rerun stops
+ * the item blocked before any request is sent; a permanent provider rejection does too.
+ */
+async function requestReruns(scope: RerunScope & { targets: FailedRun[]; requested: OriginalFailure[] }) {
+  const { deps, context, change, snapshot, targets, requested, running, sha } = scope;
+  const marks = deps.store.executions();
+  const head = snapshot.headSha;
+  const stuck = targets.filter((run) => !run.rerunnable);
+  if (stuck.length > 0) return blocked(cannotRerunReason(stuck, sha, `the provider cannot rerun ${stuck.length === 1 ? "it" : "them"}`));
   const target: CiChange = { ...ciChange(change), repository: deps.repository.address };
   const provider = providerOf(deps);
-  for (const run of failures.filter((candidate) => !requested.has(candidate.name))) {
-    if (!marks.markCi(deps.issueId, head, "failed-rerun", run.name, at).fresh) continue;
+  const originals = readMarks<OriginalFailure>(marks, deps.issueId, head, "failed-first");
+  for (const run of targets) {
+    // Fence every request against the stage the gate runs in: a pause or stage change in between sends nothing.
+    if (context.run && marks.stageEpoch(deps.issueId) !== context.run.stageEpoch) throw new StaleEpochError(deps.issueId, context.run.stageEpoch, marks.stageEpoch(deps.issueId));
+    const entry = JSON.stringify({ id: run.id, name: run.name, url: originals.find((original) => original.id === run.id)?.url ?? run.url } satisfies OriginalFailure);
+    if (!marks.markCi(deps.issueId, head, "failed-rerun", entry, now(deps).toISOString()).fresh) continue;
     try {
       await provider.rerun(target, run.id);
     } catch (error) {
       if (error instanceof CiRerunRejectedError) {
-        marks.markCi(deps.issueId, head, "failed-rejected", JSON.stringify({ name: run.name, reason: error.message }), at);
+        marks.markCi(deps.issueId, head, "failed-rejected", JSON.stringify({ name: run.name, reason: error.message }), now(deps).toISOString());
         return blocked(rejectedRerunReason([{ name: run.name, reason: error.message }], sha));
       }
-      // The write did not happen (a repository pause) or may be retried: release the mark.
-      marks.unmarkCi(deps.issueId, head, "failed-rerun", run.name);
-      if (error instanceof RepositoryPausedError || error instanceof InfrastructureError) throw error;
+      // A repository pause defers the write before it happens. Any other error may have followed an
+      // accepted request, so the reservation stays: the gate waits for the rerun instead of sending it twice.
+      if (error instanceof RepositoryPausedError) {
+        marks.unmarkCi(deps.issueId, head, "failed-rerun", entry);
+        throw error;
+      }
+      if (error instanceof InfrastructureError) throw error;
       throw new InfrastructureError(`Rerunning ${run.name} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  const waitingOn = [...failures.map((run) => `${run.name} (rerun requested)`), ...running.map((run) => run.name)];
+  const names = [...requested.map((request) => request.name), ...targets.map((run) => run.name)];
+  const waitingOn = [...names.map((name) => `${name} (rerun requested)`), ...running.filter((run) => !names.includes(run.name)).map((run) => run.name)];
   return pending(`Waiting for CI at ${sha}: ${waitingOn.join(", ")}.`, ciWait(deps.repository.address, change, head, waitingOn.length, 0));
 }
 

@@ -3,6 +3,7 @@ import { deflateRawSync } from "node:zlib";
 import { QUALITY_REPORT_MAX_BYTES, readQualityEvidence } from "../../../../src/app/ci-quality-report";
 import { InfrastructureError } from "../../../../src/tasks/contract";
 import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubTransportRequest } from "../../../../src/plugins/github/shared/adapter";
+import { CiRerunRejectedError } from "../../../../src/app/ci-provider";
 import { GitHubActionsCiProvider } from "../../../../src/plugins/github/ci/actions";
 import { ciProviderContract } from "../../../app/ci-provider.contract";
 
@@ -15,6 +16,7 @@ class FakeTransport implements GitHubTransport {
   workflowRuns: unknown[] = [];
   artifacts: Record<number, unknown[]> = {};
   archives: Record<number, Uint8Array> = {};
+  rerunFailure: GitHubTransportError | null = null;
   async request<T>(request: GitHubTransportRequest): Promise<T> {
     this.requests.push(request);
     if (request.path.includes("/actions/runs?") && request.path.includes("head_sha=")) return { workflow_runs: this.workflowRuns } as T;
@@ -37,7 +39,10 @@ class FakeTransport implements GitHubTransport {
       return this.jobs[id] as T;
     }
     if (request.path.includes("/actions/jobs/") && request.path.endsWith("/logs")) return "build log" as T;
-    if (request.path.includes("/actions/jobs/") && request.path.endsWith("/rerun")) return {} as T;
+    if (request.path.includes("/actions/jobs/") && request.path.endsWith("/rerun")) {
+      if (this.rerunFailure) throw this.rerunFailure;
+      return {} as T;
+    }
     if (request.path.includes("/contents/.github/workflows/")) {
       const found = [...this.workflows].some((workflow) => request.path.includes(encodeURIComponent(workflow)));
       if (!found) throw new GitHubTransportError("404 Not Found", 1, "404 Not Found");
@@ -189,6 +194,33 @@ describe("GitHub Actions CiProvider contract", () => {
     await expect(instance.log(change, run!.id)).resolves.toBe("build log");
     expect(transport.requests.some((request) => request.path.endsWith("/rerun"))).toBe(true);
     expect(transport.requests.some((request) => request.path.endsWith("/logs"))).toBe(true);
+  });
+  test("a rerun the provider refuses for good is rejected without the raw provider text; a rate limit or server error stays transient", async () => {
+    const refusal = (status: number, text: string) => new GitHubTransportError(`GitHub API POST repos/owner/repo/actions/jobs/12/rerun failed: ${text} (HTTP ${status})`, 1, `gh: ${text} (HTTP ${status})`);
+    for (const status of [403, 404, 422]) {
+      const transport = new FakeTransport();
+      transport.rerunFailure = refusal(status, "Resource not accessible by integration token ghp_secret");
+      const error = await provider(transport).rerun(change, "12").catch((caught) => caught);
+      expect(error).toBeInstanceOf(CiRerunRejectedError);
+      expect((error as Error).message).toBe(`GitHub refused the rerun (HTTP ${status})`);
+    }
+    for (const failure of [refusal(403, "You have exceeded a secondary rate limit"), refusal(429, "Too Many Requests"), refusal(502, "Bad Gateway")]) {
+      const transport = new FakeTransport();
+      transport.rerunFailure = failure;
+      const error = await provider(transport).rerun(change, "12").catch((caught) => caught);
+      expect(error).toBe(failure);
+    }
+  });
+  test("a retried rerun request first checks whether the job was already restarted", async () => {
+    const transport = new FakeTransport();
+    transport.jobs[12] = { status: "completed" };
+    await provider(transport).rerun(change, "12");
+    const recover = transport.requests.find((request) => request.path.endsWith("/rerun"))!.recover!;
+    // The original result is still reported: the request did not reach GitHub, so it may be sent again.
+    expect(await recover()).toBeUndefined();
+    // The job is queued again: the first attempt was accepted and must not be repeated.
+    transport.jobs[12] = { status: "queued" };
+    expect(await recover()).toBeNull();
   });
   test("records the change as the owner of the check runs and job log it reads, so retention can attribute them", async () => {
     const transport = new FakeTransport(); transport.runs = [check(12, "Cancelled", "completed", "cancelled")];

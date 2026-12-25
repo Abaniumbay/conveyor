@@ -2,7 +2,8 @@ import { parse as parseYaml } from "yaml";
 import { inflateRawSync } from "node:zlib";
 
 import { FOCUSED_LOG_BREAK } from "../../../app/ci-gate";
-import { CiRerunRejectedError, type CiChange, type CiDefinition, CiReportReadOptions, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "../../../app/ci-provider";
+import { classifyUpstreamError } from "../../../tasks/upstream-error";
+import { CiRerunRejectedError, type CiChange, type CiDefinition, type CiReportReadOptions, type CiProvider, type CiRun, type CiTestReport, type CiTestReportLocator } from "../../../app/ci-provider";
 import { GitHubTransportError, type GitHubActionsJob, type GitHubAdapter, type GitHubCheckRun } from "../shared/adapter";
 
 export interface GitHubActionsTrigger {
@@ -245,8 +246,11 @@ export class GitHubActionsCiProvider implements CiProvider {
     try {
       await this.github.rerunJob(change.repository, Number(runId));
     } catch (error) {
-      if (error instanceof GitHubTransportError && (error.accessDenied || /\(HTTP 422\)/.test(`${error.stderr} ${error.message}`))) {
-        throw new CiRerunRejectedError(error.message);
+      // Only a refusal that retrying cannot change is permanent; a rate-limit 403 or a 5xx stays transient.
+      if (error instanceof GitHubTransportError && classifyUpstreamError(error).kind === "permanent"
+        && /\(HTTP (403|404|422)\)/.test(`${error.stderr} ${error.message}`)) {
+        const status = /\(HTTP (\d+)\)/.exec(`${error.stderr} ${error.message}`)![1];
+        throw new CiRerunRejectedError(`GitHub refused the rerun (HTTP ${status})`);
       }
       throw error;
     }

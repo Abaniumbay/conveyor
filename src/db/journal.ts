@@ -40,10 +40,10 @@ export interface StageCursor {
 }
 
 /**
- * `failed-first` (a JSON run), `failed-rerun` (a check name), `failed-rejected` (a JSON check and
+ * `failed-first` (a JSON run), `failed-visit` (the task key of the visit that saw them), `failed-rerun` (the JSON original run), `failed-rejected` (a JSON check and
  * reason) and `flaky` are the facts of the one automatic rerun of failed checks per head.
  */
-export type CiMarkKind = "first-seen" | "announced" | "rerun" | "rerun-id" | "started" | "failed-first" | "failed-rerun" | "failed-rejected" | "flaky";
+export type CiMarkKind = "first-seen" | "announced" | "rerun" | "rerun-id" | "started" | "failed-first" | "failed-visit" | "failed-rerun" | "failed-rejected" | "flaky";
 
 export type CiGateOutcome = "passed" | "failed";
 
@@ -436,9 +436,12 @@ export class ExecutionStore {
    * Returns whether this call recorded it.
    */
   recordFlakyCi(issueId: string, headSha: string, checkNames: string[], at: string): boolean {
-    if (!this.markCi(issueId, headSha, "flaky", "", at).fresh) return false;
-    this.#events.append("ci.flakyFailure", { headSha, checkNames: [...checkNames].sort() }, { issueId });
-    return true;
+    // The mark and the event commit together: a failed append leaves no mark that would suppress the entry.
+    return this.#db.transaction(() => {
+      if (!this.markCi(issueId, headSha, "flaky", "", at).fresh) return false;
+      this.#events.append("ci.flakyFailure", { checkNames: [...checkNames].sort() }, { issueId });
+      return true;
+    })();
   }
 
   /** Starts a new comparison window after an authorized retry of a stopped item. */

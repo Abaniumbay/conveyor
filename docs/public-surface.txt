@@ -608,7 +608,6 @@ event-field change.opened state
 event-field change.stateChanged number
 event-field change.stateChanged state
 event-field ci.flakyFailure checkNames
-event-field ci.flakyFailure headSha
 event-field ci.runUpdated changes
 event-field ci.runUpdated completed
 event-field ci.runUpdated repository
