@@ -8,7 +8,9 @@ import { deliveryWorld, git, type DeliveryWorld, type HookEvent, type ReviewPlan
 const worlds: DeliveryWorld[] = [];
 afterEach(async () => { await Promise.all(worlds.splice(0).map((w) => w.close())); });
 
-const reviewPrompts = (w: DeliveryWorld) => w.prompts.filter((entry) => entry.stage === "review").map((entry) => entry.prompt);
+/** What Conveyor itself tells a review about its scope: the statement in the handover, not the instructions file that follows it. */
+const scopeStatement = (prompt: string): string => JSON.parse(/"statement": ("(?:[^"\\]|\\.)*")/.exec(prompt)![1]!) as string;
+const reviewPrompts = (w: DeliveryWorld) => w.prompts.filter((entry) => entry.stage === "review").map((entry) => scopeStatement(entry.prompt));
 const rangeOf = (prompt: string) => /from commit ([0-9a-f]{40}) to commit ([0-9a-f]{40})/.exec(prompt)?.slice(1, 3) ?? null;
 const SENT_BACK: ReviewPlan = { approve: false };
 

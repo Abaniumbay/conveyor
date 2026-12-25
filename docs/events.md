@@ -87,6 +87,7 @@ Each event has:
 | `gate.boardApproved` | fact | A person approved the board gate for one stage visit. | `stageId`: string<br>`stageEpoch`: integer<br>`attempt`: integer |
 | `gate.requirementChanged` | fact | A manual gate was made required or optional. | `stageId`: string<br>`gateId`: string<br>`required`: boolean |
 | `release.lookedUp` | fact | A release lookup an agent asked for was answered and recorded on the item. | `lookupId`: string<br>`kind`: string<br>`name`: string |
+| `review.baselineRecorded` | fact | A review of an item completed; `headSha` is the head it covered, where the item's next review starts. | `headSha`: string |
 | `todo.changed` | fact | An item's to-do list changed. | - |
 
 ### Changes and CI
