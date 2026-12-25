@@ -268,6 +268,12 @@ describe("run, conversation and review events", () => {
     expect(types(() => approvals.approve({ issueId: ISSUE, criterionId: "c1", reviewer: "r", headSha: "abc", checkedAt: "2026-10-17T00:00:00Z", textHash: "x" }))).toEqual(["criterion.approvalChanged"]);
     expect(types(() => approvals.withdraw(ISSUE, "c1"))).toEqual(["criterion.approvalChanged"]);
   });
+  test("a review baseline, only when the head changes", async () => {
+    const { store, types } = await world();
+    const sha = "a".repeat(40);
+    expect(types(() => store.reviewBaselines().record(ISSUE, sha, null, "2026-12-24T00:00:00Z"))).toEqual(["review.baselineRecorded"]);
+    expect(types(() => store.reviewBaselines().record(ISSUE, sha, null, "2026-12-24T01:00:00Z"))).toEqual([]);
+  });
   test("criterion test evidence", async () => {
     const { store, types } = await world();
     expect(types(() => store.replaceCriterionTestEvidence(ISSUE, [{ criterionId: "c1", manual: true, tests: [], baseSatisfiedReason: null, recordedHead: "abc", sourceLinkHead: "abc", recordedAt: "2026-10-17T00:00:00Z" }]))).toEqual(["criterion.testsRecorded"]);

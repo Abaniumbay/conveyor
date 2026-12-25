@@ -239,3 +239,74 @@ export async function inspectWorktree(workspace: string, baseBranch: string): Pr
     aheadBehind: counts && Number.isFinite(ahead) && Number.isFinite(behind) ? { ahead: ahead!, behind: behind! } : null,
   };
 }
+
+/** The lines of one file, as inclusive 1-based `[from, to]` ranges in the later commit. */
+export interface ChangedFile { path: string; ranges: Array<[number, number]> }
+
+export interface ReviewRange {
+  /** Whether the earlier commit is not an ancestor of the later one (the branch was rebased). */
+  crossesRebase: boolean;
+  /** The item's own changes between the two commits, by the later commit's line numbers. */
+  changed: ChangedFile[];
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/i;
+
+/**
+ * What the item itself changed between two of its heads, read from local git only. The earlier head's
+ * own change (its work since the merge base with `origin/<base>`) is replayed onto the later head's merge base with
+ * `git merge-tree`, and what the later head differs by from that replay is the item's delta: commits and lines that
+ * only came from the base branch in a rebase or a merge are the same on both sides and never appear. Null when git
+ * cannot answer: a commit is missing from the repository or the base branch has no local remote-tracking ref.
+ */
+export async function reviewRange(workspace: string, baseBranch: string, start: string, end: string): Promise<ReviewRange | null> {
+  if (!FULL_SHA.test(start) || !FULL_SHA.test(end)) return null;
+  const resolve = async (ref: string) => {
+    const result = await run(workspace, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).catch(() => null);
+    return result && result.exitCode === 0 && result.stdout ? result.stdout : null;
+  };
+  const [from, to, base] = await Promise.all([resolve(start), resolve(end), resolve(`refs/remotes/origin/${baseBranch}`)]);
+  if (!from || !to || !base) return null;
+  const ancestor = await run(workspace, ["merge-base", "--is-ancestor", from, to]);
+  if (ancestor.exitCode > 1) return null;
+  const crossesRebase = ancestor.exitCode !== 0;
+  if (from === to) return { crossesRebase: false, changed: [] };
+  const [fromBase, toBase] = await Promise.all([run(workspace, ["merge-base", from, base]), run(workspace, ["merge-base", to, base])]);
+  if (fromBase.exitCode !== 0 || toBase.exitCode !== 0) return null;
+  let replay = from;
+  if (fromBase.stdout !== toBase.stdout) {
+    // A conflict (exit 1) still names the tree, with its markers: the later head's resolution then counts as the item's own change.
+    const merged = await run(workspace, ["merge-tree", "--write-tree", `--merge-base=${fromBase.stdout}`, toBase.stdout, from]);
+    if (merged.exitCode > 1) return null;
+    replay = merged.stdout.split("\n")[0]!.trim();
+    if (!FULL_SHA.test(replay)) return null;
+  }
+  const diff = await run(workspace, ["-c", "core.quotePath=false", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-renames", replay, to]);
+  if (diff.exitCode !== 0) return null;
+  return { crossesRebase, changed: parseChangedLines(diff.stdout) };
+}
+
+function parseChangedLines(diff: string): ChangedFile[] {
+  const files = new Map<string, Array<[number, number]>>();
+  let current: Array<[number, number]> | null = null;
+  let header = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) { header = true; current = null; continue; }
+    if (header && line.startsWith("+++ ")) {
+      const target = line.slice(4).replace(/\t.*$/, "");
+      if (target === "/dev/null") { current = null; continue; }
+      const name = target.startsWith("b/") ? target.slice(2) : target;
+      current = files.get(name) ?? [];
+      files.set(name, current);
+      continue;
+    }
+    const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
+    if (!hunk) continue;
+    header = false;
+    if (!current) continue;
+    const first = Number(hunk[1]);
+    const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+    if (count > 0) current.push([first, first + count - 1]);
+  }
+  return [...files].filter(([, ranges]) => ranges.length > 0).map(([path, ranges]) => ({ path, ranges }));
+}

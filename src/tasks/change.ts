@@ -14,6 +14,7 @@ import { defineGroup, fail, pass, pending, type TaskArgs, type TaskDefinition } 
 import { checkCriterion, criterionTestsPassed, criterionTestsVerified, criteriaChecked, criteriaInSync, criteriaView, projectedChecklist, recordCriterionTests, syncChecklist, uncheckCriterion, type ChangeCriteriaDeps } from "./change-criteria";
 import { findingsResolved, findingsView, reviewThreadsResolved, findingTools, advisoryTasks, policyOf, importNativeReview, type ChangeFindingsDeps } from "./change-findings";
 import type { TaskDeps, TaskStore } from "./deps";
+import { reviewScopeOf } from "./review-scope";
 
 /**
  * What the change group uses: its criterion and finding tasks' dependencies, the stored change and
@@ -232,7 +233,7 @@ const merged: TaskDefinition<unknown, unknown, Deps> = {
 const get: TaskDefinition<unknown, unknown, Deps> = {
   name: "change.get",
   kind: "tool",
-  description: "Read the live change request, its pull request projection, CI checks, and authoritative criterion evidence with approval state.",
+  description: "Read the live change request, its pull request projection, CI checks, and authoritative criterion evidence with approval state, and the review scope: `whole-change` (the first review, or a previous review head that is unavailable, with the reason) or the `range` from the last completed review's head (`start`) to the live head (`end`) with the lines the item itself changed in it (`changedLines`; base-only changes of a rebase are excluded).",
   reads: [], writes: [], invalidates: [],
   input: emptyInput,
   async run({ deps }: Args) {
@@ -240,7 +241,8 @@ const get: TaskDefinition<unknown, unknown, Deps> = {
     const delivery = await deps.delivery();
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
     const live = stored ? await codeHostOf(deps).getChangeDelivery({ address: deps.repository.address, id: stored.id }) : null;
-    return pass({ ...delivery, criteria: live ? toContext(live, deps).criteria : [] });
+    const reviewScope = await reviewScopeOf(deps, live?.change.headSha ?? null);
+    return pass({ ...delivery, criteria: live ? toContext(live, deps).criteria : [], reviewScope });
   },
 };
 

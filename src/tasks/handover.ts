@@ -11,6 +11,7 @@ import { agentActor, concise } from "./agent-support";
 import type { CodeHost } from "../codehost/types";
 import type { StoredQuestion } from "../db/store";
 import type { TaskDeps, TaskStore } from "./deps";
+import { REVIEW_STAGE, reviewScopeOf, scopeStatement, type ReviewScope } from "./review-scope";
 
 /** What the handover reads: todos, answered questions, findings (refreshed from the code host), the change, its CI and earlier runs. */
 export type HandoverDeps = ChangeFindingsDeps & Pick<TaskDeps, "config" | "repository" | "issueId"> & {
@@ -200,14 +201,27 @@ function previousRunPart(deps: HandoverDeps, stageId: string, currentRunId: stri
   };
 }
 
-/** The handover for one run: the same shape for every harness and agent. */
+/** The scope as the prompt carries it: the statement, the range and how many files changed in it; `change.get` lists the lines. */
+function reviewScopePart(scope: ReviewScope) {
+  if (scope.kind === "whole-change") return { ...scope, statement: scopeStatement(scope) };
+  const { changedLines, ...range } = scope;
+  return { ...range, changedFiles: changedLines.length, statement: scopeStatement(scope) };
+}
+
+/** The handover for one run: the same shape for every harness and agent. On the review stage it carries the review's scope. */
 export async function buildHandover(
   deps: HandoverDeps,
   input: { runId: string; stageId: string; agentId: string; kind: string; workspace: { path: string; branch: string } },
 ) {
   const issue = deps.store.getIssue(deps.issueId);
   const noSplitLabel = deps.config.labels?.metadata?.noSplit;
+  const change = await changePart(deps);
+  // A review's scope is fixed here, from the live head at the start of the run.
+  const reviewScope = input.stageId === REVIEW_STAGE
+    ? await reviewScopeOf(deps, "headSha" in change ? change.headSha : null, input.workspace.path)
+    : null;
   return {
+    ...(reviewScope ? { reviewScope: reviewScopePart(reviewScope) } : {}),
     note: "Current state of this item, assembled by Conveyor when this run started. Refresh it during the run with todo.get, change.listFindings, change.get and workspace.get; a part marked truncated names the tool that returns the rest.",
     ...(noSplitLabel && issue?.labels.includes(noSplitLabel) ? {
       noSplit: {
@@ -219,7 +233,7 @@ export async function buildHandover(
     testPlan: testPlanPart(deps),
     answeredQuestions: answeredQuestionsPart(deps, input.stageId),
     openFindings: await findingsPart(deps),
-    change: await changePart(deps),
+    change,
     worktree: await worktreePart(deps, input.workspace),
     previousRun: previousRunPart(deps, input.stageId, input.runId, input.agentId, input.kind),
   };

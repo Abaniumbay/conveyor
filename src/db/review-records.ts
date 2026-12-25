@@ -65,3 +65,30 @@ export class CriterionApprovals {
     return rows.map((row) => ({ criterionId: row.criterion_id, reviewer: row.reviewer, headSha: row.head_sha, checkedAt: row.checked_at, textHash: row.text_hash }));
   }
 }
+
+/** The head each item's last completed review covered; the next review of the item starts from it. */
+export class ReviewBaselines {
+  readonly #db: Database;
+
+  constructor(database: Database) {
+    this.#db = database;
+  }
+
+  /** Records the head a completed review covered, replacing the earlier one; nothing changes (and no event) when it is already the baseline. */
+  record(issueId: string, headSha: string, runId: string | null, at: string): void {
+    this.#db.transaction(() => {
+      if (this.get(issueId) === headSha) return;
+      this.#db
+        .query(`INSERT INTO review_baselines(issue_id, head_sha, run_id, recorded_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(issue_id) DO UPDATE SET head_sha = excluded.head_sha, run_id = excluded.run_id, recorded_at = excluded.recorded_at`)
+        .run(issueId, headSha, runId, at);
+      eventLog(this.#db).append("review.baselineRecorded", { headSha }, { issueId });
+    })();
+  }
+
+  /** The head of the item's last completed review; null when none completed. */
+  get(issueId: string): string | null {
+    const row = this.#db.query("SELECT head_sha FROM review_baselines WHERE issue_id = ?").get(issueId) as { head_sha: string } | null;
+    return row?.head_sha ?? null;
+  }
+}

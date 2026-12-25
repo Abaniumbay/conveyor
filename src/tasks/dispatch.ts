@@ -72,6 +72,13 @@ export async function dispatchTool(
     if (live !== null && live !== headSha) throw new ToolRequestError(`${name}: headSha ${headSha} is not the current change head ${live}; read change.get and retry`);
   }
 
+  if (definition.refuse) {
+    const deps = env.deps();
+    deps.run = { id: grant.runId, actor: call.actor };
+    const reason = await definition.refuse({ deps, input });
+    if (reason) throw new Error(reason);
+  }
+
   const mutating = definition.mutating === true && definition.journal !== false;
   // A client retry is a new request, so the key is the call's content, not a transport id.
   const idempotencyKey = mutating

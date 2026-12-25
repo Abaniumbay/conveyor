@@ -322,8 +322,11 @@ async function runAgent(
       toolNameGuidance: harness.profile.toolNameGuidance,
     });
     let result: RunEnvelope;
+    // The head this review was given as its range end: the baseline moves to it when the review completes.
+    let reviewedHead: string | null = null;
     try {
       const handover = await buildHandover(deps, { runId, stageId, agentId, kind: KIND, workspace: { path: workspace.path, branch: workspace.branch } });
+      if (handover.reviewScope) reviewedHead = handover.reviewScope.kind === "range" ? handover.reviewScope.end : handover.reviewScope.head;
       const settings = runSettings(harness.profile, runner, agent, runVariables.env);
       const wanted = correction?.sessionId ?? (harness.capabilities.sessionResume ? answered?.sessionId : null) ?? null;
       const problem = wanted === null ? null : await harness.sessionProblem?.({ sessionId: wanted, env: settings.env }) ?? null;
@@ -414,9 +417,11 @@ async function runAgent(
     record.end({ interrupted });
     warnOnTokenUsage(store, deps.config, issue.id, stageId, runId, agentId, result.usage.inputTokens);
     agentMessage(store, deps.config, issue.id, stageId, runId, agentId, producerConversationMessage(stageId, result));
-    return interrupted
-      ? fail(result.stageResult.summary, { route: { stop: "interrupted" } })
-      : outcomeOf(deps, runIds, agentId, result);
+    if (interrupted) return fail(result.stageResult.summary, { route: { stop: "interrupted" } });
+    const outcome = outcomeOf(deps, runIds, agentId, result);
+    // Only a completed review (done, or changes-requested with an open finding) moves the item's review baseline.
+    if (outcome.status === "pass" && reviewedHead) store.reviewBaselines().record(issue.id, reviewedHead, runId, (deps.clock?.() ?? new Date()).toISOString());
+    return outcome;
   } catch (error) {
     finishRun(
       store,
