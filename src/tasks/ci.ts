@@ -292,8 +292,18 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
       // No route of its own: the gate's configured `onFail` (normally a return to implementation) decides.
       return fail(report.reason, { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
     }
+    // The exact originals of the requested reruns are retired: their reruns are terminal and settled above.
+    // What remains is the head's own current evidence, whichever workflow it came from.
+    const retired = new Set(requests.map((request) => request.id));
+    const current = failed.filter((run) => !retired.has(run.id));
+    const currentFailures = current.filter((run) => run.neverStarted === undefined && run.state === "failed");
+    if (requests.length > 0 && currentFailures.length > 0) {
+      const bounded = boundedFailureRuns(currentFailures, config.logLines);
+      const report = describeCiFailure(change.url, sha, bounded);
+      return fail(report.reason, { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
+    }
     if (cancelledOnly) return blocked(cancelledReason(ordinaryFailures, reran, sha));
-    if (failed.length > 0) throw new InfrastructureError(describeNeverStartedCi(failed));
+    if (current.length > 0) throw new InfrastructureError(describeNeverStartedCi(current));
     // A cancelled run is not a failure of the work: its one rerun per head is requested here, so it
     // costs no feedback cycle and does not restart the agent, and the gate keeps waiting for it.
     if (rerun.length > 0) {

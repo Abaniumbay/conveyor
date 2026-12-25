@@ -1533,6 +1533,45 @@ describe("the one automatic rerun of failed required checks on an unchanged head
     }
   });
 
+  test("through the real GitHub adapter, a skipped rerun passes and a newer failure of another workflow takes the ordinary failed route, never a never-started error", async () => {
+    class Sim implements GitHubTransport {
+      runs: unknown[] = [];
+      async request<T>(request: GitHubTransportRequest): Promise<T> {
+        if (request.method === "POST") return {} as T;
+        if (request.path.includes("/check-runs?")) return [{ check_runs: this.runs }] as T;
+        if (request.path.endsWith("/logs")) return "not ok 1 - Tests broke" as T;
+        if (request.path.includes("/actions/jobs/")) return { runner_name: "runner", steps: [{ status: "completed" }] } as T;
+        throw new Error(`unexpected ${request.path}`);
+      }
+    }
+    const at = (id: number, workflow: number, conclusion: string) => ({
+      id, name: "Tests", status: "completed", conclusion, app: { slug: "github-actions" },
+      details_url: `https://example.com/o/r/actions/runs/${workflow}/job/${id}`, started_at: null, completed_at: null,
+    });
+    for (const scenario of ["skipped", "other-workflow-failure"] as const) {
+      const w = await world();
+      const sim = new Sim();
+      (w.deps as { ci: unknown }).ci = { provider: () => new GitHubActionsCiProvider(new GitHubAdapter(sim, "conveyor")), watchAdvisory: () => {} };
+      const gate = async (key: string) => {
+        const snapshot = (await run("ci.load", { context: { change: change() }, deps: w.deps }) as Pass).output as CiContext;
+        return visit(w, key, snapshot);
+      };
+      sim.runs = [at(11, 900, "failure")];
+      expect((await gate("first")).status).toBe("fail");
+      expect((await gate("second")).status).toBe("pending");
+      w.clock.now += 600_000;
+      if (scenario === "skipped") {
+        sim.runs = [at(11, 900, "failure"), at(12, 900, "skipped")];
+        expect((await gate("third")).status).toBe("pass");
+      } else {
+        sim.runs = [at(11, 900, "failure"), at(12, 900, "success"), at(20, 901, "failure")];
+        const result = await gate("third") as Fail;
+        expect(result.status).toBe("fail");
+        expect(result.route).toBeUndefined();
+      }
+    }
+  });
+
   test("a same-name result of another invocation is not the answer to the rerun; only a run of the original invocation is", async () => {
     const w = await world();
     const original = (over: Partial<CiContext["runs"][number]> = {}) => failedRun("Tests", { group: "900", ...over });
