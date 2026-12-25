@@ -41,6 +41,7 @@ export interface CoordinatorHooks {
 
 export class ReleaseCoordinator {
   #timer: ReturnType<typeof setInterval> | null = null;
+  #looks: Promise<void> = Promise.resolve();
   #performing = false;
 
   constructor(
@@ -150,7 +151,14 @@ export class ReleaseCoordinator {
     this.#timer = null;
   }
 
-  async tick(): Promise<void> {
+  /** One look at a time: two that overlap would both cancel or both perform the same switch. */
+  tick(): Promise<void> {
+    const look = this.#looks.then(() => this.look());
+    this.#looks = look.catch(() => undefined);
+    return look;
+  }
+
+  private async look(): Promise<void> {
     if (this.#performing) return;
     const pending = await this.pending();
     if (!pending) return this.stopWatching();
