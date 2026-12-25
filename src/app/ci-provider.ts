@@ -48,6 +48,11 @@ export interface CiDefinition {
   provable: boolean;
 }
 
+/** The provider refused a rerun for good (missing permission, a run that no longer exists); retrying cannot help. */
+export class CiRerunRejectedError extends Error {
+  override readonly name = "CiRerunRejectedError";
+}
+
 export interface CiProvider {
   start(change: CiChange, commit: string, retryWindowMs: number, now: number): Promise<string[]>;
   list(change: CiChange, commit: string): Promise<CiRun[]>;

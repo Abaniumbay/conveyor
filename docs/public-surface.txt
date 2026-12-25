@@ -506,6 +506,7 @@ event answer.recorded
 event change.headObserved
 event change.opened
 event change.stateChanged
+event ci.flakyFailure
 event ci.runUpdated
 event code.changeUpdated
 event command.accepted
@@ -606,6 +607,8 @@ event-field change.opened number
 event-field change.opened state
 event-field change.stateChanged number
 event-field change.stateChanged state
+event-field ci.flakyFailure checkNames
+event-field ci.flakyFailure headSha
 event-field ci.runUpdated changes
 event-field ci.runUpdated completed
 event-field ci.runUpdated repository

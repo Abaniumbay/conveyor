@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import type { CiChange, CiDefinition, CiProvider, CiRun } from "../../src/app/ci-provider";
+import { CiRerunRejectedError, type CiChange, type CiDefinition, type CiProvider, type CiRun } from "../../src/app/ci-provider";
 import type { ChangeDelivery, ChangeRequest, CodeHost } from "../../src/codehost/types";
 import { configSchema } from "../../src/config/schema";
 import { RepositoryPausedError } from "../../src/core/repository-pause";
@@ -21,8 +21,12 @@ afterEach(async () => {
 });
 
 const registry = createTaskRegistry();
-const run = (name: string, args: Record<string, unknown>) =>
-  runTask(registry.require(name), { config: {}, instance: { id: name, stage: "impl", idempotencyKey: "k", resumed: false }, ...args } as never);
+// ci.passed keeps its gate facts in the store: a call that brings no dependencies gets a fresh world's.
+const run = async (name: string, args: Record<string, unknown>) =>
+  runTask(registry.require(name), {
+    config: {}, instance: { id: name, stage: "impl", idempotencyKey: "k", resumed: false },
+    ...(name === "ci.passed" && !args.deps ? { deps: (await world()).deps } : {}), ...args,
+  } as never);
 type Pass = Extract<TaskResult, { status: "pass" }>;
 type Fail = Extract<TaskResult, { status: "fail" }>;
 type Pending = Extract<TaskResult, { status: "pending" }>;
@@ -38,6 +42,8 @@ class FakeCi implements CiProvider {
   logs: Record<string, string> = {};
   calls: string[] = [];
   onRerun: (run: CiRun) => void = () => {};
+  /** Errors the next rerun calls throw, in order. */
+  rerunErrors: Error[] = [];
   async start(change: CiChange, commit: string, retryWindowMs: number, now: number) {
     this.calls.push(`start ${change.changeId}@${commit} ${retryWindowMs} ${now}`);
     return this.waiting;
@@ -45,6 +51,8 @@ class FakeCi implements CiProvider {
   async list(_change: CiChange, commit: string) { this.calls.push(`list@${commit}`); return this.runs; }
   async rerun(_change: CiChange, runId: string) {
     this.calls.push(`rerun ${runId}`);
+    const failure = this.rerunErrors.shift();
+    if (failure) throw failure;
     const target = this.runs.find((candidate) => candidate.id === runId);
     if (target) this.onRerun(target);
   }
@@ -103,7 +111,15 @@ async function world(options: { ignoreChecks?: string[]; withChange?: boolean } 
     notify: (message, stage) => { notes.push([stage, message]); },
     clock: () => new Date(clock.now),
   };
-  return { store, deps, provider, changeState, notes, watches, clock };
+  return { store, deps, provider, changeState, notes, watches, clock, dbPath: path.join(root, "db.sqlite") };
+}
+
+/** A restart: the same SQLite file reopened with a fresh provider that reports what the test sets. */
+async function restarted(w: Awaited<ReturnType<typeof world>>) {
+  w.store.close();
+  const store = await ConveyorStore.open(w.dbPath);
+  const provider = new FakeCi();
+  return { ...w, store, provider, deps: { ...w.deps, store, ci: { provider: () => provider, watchAdvisory: () => {} } } as TaskDeps };
 }
 
 const change = (over: Partial<ChangeContext> = {}): ChangeContext => ({
@@ -1001,7 +1017,8 @@ describe("the first required-CI failure follows the gate's route through the sta
 
   const runGate = async (onFail?: Record<string, string>) => {
     const w = await world();
-    w.provider.runs = [ciRun("Tests", "failed")];
+    w.provider.runs = [ciRun("Tests", "failed", { canRerun: true })];
+    w.provider.onRerun = (target) => { target.state = "running"; };
     w.provider.logs["id-Tests"] = "not ok 1 - first failure";
     const notes: string[] = [];
     const executor = new StageExecutor({
@@ -1030,13 +1047,391 @@ describe("the first required-CI failure follows the gate's route through the sta
     expect(JSON.stringify(outcome)).toContain("not ok 1 - first failure");
     expect(notes.some((note) => note.includes("retrying"))).toBe(false);
     expect(w.provider.calls.filter((call) => call.startsWith("start"))).toEqual([]);
+    expect(w.provider.calls.filter((call) => call.startsWith("rerun"))).toEqual([]);
   });
 
-  test("without onFail, the first failure takes the default gate-failure path and is not retried in place", async () => {
-    const { outcome, notes } = await runGate();
-    // The default exit-gate path: feedback cycles of the stage, then a blocked stop. The same head seen again is never a repeat.
-    expect(outcome).toMatchObject({ kind: "stopped", stageId: "ci-gate", state: "blocked", feedbackCycles: 2, reason: expect.stringContaining("Tests (failed)") });
-    expect(notes.filter((note) => note.includes("retrying"))).toHaveLength(2);
+  test("without onFail, the first failure takes the default gate-failure path; its in-place retry on the same head reruns the check once (AC-1.1)", async () => {
+    const { outcome, notes, w } = await runGate();
+    // The default exit-gate path retries the stage in place: that is the same head seen again, so the failed check is rerun once.
+    expect(outcome).toMatchObject({ kind: "parked", reason: "pending" });
+    expect(notes.filter((note) => note.includes("retrying"))).toHaveLength(1);
     expect(notes.some((note) => note.includes("repeated"))).toBe(false);
+    expect(w.provider.calls.filter((call) => call.startsWith("rerun"))).toEqual(["rerun id-Tests"]);
+  });
+});
+
+describe("the one automatic rerun of failed required checks on an unchanged head", () => {
+  type W = Awaited<ReturnType<typeof world>>;
+  const visit = (w: W, key: string, snapshot: CiContext) => run("ci.passed", {
+    context: gateCtx(snapshot, {
+      run: {
+        stage: "implementation", stageEpoch: w.store.executions().stageEpoch("i1"), attempt: 1, maxAttempts: 3,
+        taskInstanceId: "ciPassed", enteredAt: new Date(T0).toISOString(), feedback: null,
+      },
+    }),
+    issueId: "i1", journal: w.store.executions(), deps: w.deps,
+    instance: { id: "ciPassed", stage: "implementation", idempotencyKey: key, resumed: false },
+  }) as Promise<Pass | Fail | Pending>;
+  const reruns = (w: W) => w.provider.calls.filter((call) => call.startsWith("rerun"));
+  const failedRun = (name: string, over: Partial<CiContext["runs"][number]> = {}) =>
+    crun(name, "failed", { rerunnable: true, log: `not ok 1 - ${name} broke`, ...over });
+  const both = () => ci({ runs: [failedRun("Tests"), failedRun("Lint")] });
+
+  test("AC-2.1 AC-17.3: the first visit that sees failed checks requests no rerun, follows the configured route and records the failure durably", async () => {
+    const w = await world();
+    const result = await visit(w, "first", both()) as Fail;
+    expect(result.status).toBe("fail");
+    expect(result.route).toBeUndefined();
+    expect(reruns(w)).toEqual([]);
+    expect(w.store.executions().ciMarks("i1", "head1", "failed-first")).toHaveLength(2);
+    const stuck = await world();
+    expect(((await visit(stuck, "first", ci({ runs: [failedRun("Tests", { rerunnable: false })] }))) as Fail).route).toBeUndefined();
+  });
+
+  test("AC-2.2: ci.start requests no rerun for a failed rerunnable check", async () => {
+    const w = await world();
+    await run("ci.start", { context: gateCtx(ci({ runs: [failedRun("Tests")] })), deps: w.deps });
+    expect(reruns(w)).toEqual([]);
+  });
+
+  test("AC-3.1 AC-6.1 AC-7.1 AC-10.2 AC-14.1: a same-head return reruns each failed check once and stays pending until a fresh result", async () => {
+    const w = await world();
+    w.provider.onRerun = (target) => { target.state = "running"; };
+    await visit(w, "first", both());
+    const second = await visit(w, "second", both()) as Pending;
+    expect(second.status).toBe("pending");
+    expect(second.message).toContain("Tests");
+    expect(second.message).toContain("Lint");
+    expect(reruns(w)).toEqual(["rerun id-Tests", "rerun id-Lint"]);
+    // The provider still reports the original failed results: pending, not a failure.
+    expect((await visit(w, "third", both())).status).toBe("pending");
+    // The rerun registered under new ids, queued then running.
+    const queued = ci({ runs: [crun("Tests", "queued", { id: "id-Tests-2" }), crun("Lint", "queued", { id: "id-Lint-2" })] });
+    const running = ci({ runs: [crun("Tests", "running", { id: "id-Tests-2" }), crun("Lint", "running", { id: "id-Lint-2" })] });
+    for (const [key, snapshot] of [["queued", queued], ["running", running]] as const) {
+      const result = await visit(w, key, snapshot) as Pending;
+      expect(result.status).toBe("pending");
+      expect(result.message).toContain("Tests");
+    }
+    expect(reruns(w)).toHaveLength(2);
+  });
+
+  test("AC-3.3 AC-1.2: a failure that is not the recorded one is a first failure, not a rerun trigger", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests")] }));
+    const other = await visit(w, "second", ci({ runs: [crun("Tests", "passed"), failedRun("Lint")] })) as Fail;
+    expect(other.status).toBe("fail");
+    expect(other.route).toBeUndefined();
+    expect(reruns(w)).toEqual([]);
+  });
+
+  test("AC-4.1: a passed or skipped check is never rerun", async () => {
+    const w = await world();
+    const snapshot = () => ci({ runs: [failedRun("Tests"), crun("Lint", "passed", { rerunnable: true }), crun("Build", "skipped", { rerunnable: true })] });
+    await visit(w, "first", snapshot());
+    await visit(w, "second", snapshot());
+    expect(reruns(w)).toEqual(["rerun id-Tests"]);
+  });
+
+  test("AC-8.2 AC-17.2 AC-19.1: a check the provider cannot rerun stops the same-head return blocked, without rerunning the others", async () => {
+    const w = await world();
+    const snapshot = () => ci({ runs: [failedRun("Tests"), failedRun("Lint", { rerunnable: false })] });
+    await visit(w, "first", snapshot());
+    const stopped = await visit(w, "second", snapshot()) as Fail;
+    expect(stopped.status).toBe("fail");
+    expect(stopped.route).toEqual({ stop: "blocked" });
+    expect(stopped.message).toContain("Lint");
+    expect(stopped.message).toContain("provider cannot rerun");
+    expect(stopped.message).toContain("retry the item");
+    expect(stopped.message).not.toContain("Tests failed");
+    expect(reruns(w)).toEqual([]);
+  });
+
+  test("AC-10.3 AC-11.2 AC-12.1 AC-13.1 AC-13.2: a fresh failed rerun stops needs-intervention naming only the checks that failed again, with both links", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests", { url: "https://ci/Tests/orig" }), failedRun("Lint", { url: "https://ci/Lint/orig" })] }));
+    w.provider.onRerun = (target) => { target.state = "running"; };
+    await visit(w, "second", ci({ runs: [failedRun("Tests", { url: "https://ci/Tests/orig" }), failedRun("Lint", { url: "https://ci/Lint/orig" })] }));
+    const after = () => ci({ runs: [
+      crun("Tests", "passed", { id: "id-Tests-2", url: "https://ci/Tests/rerun" }),
+      failedRun("Lint", { id: "id-Lint-2", url: "https://ci/Lint/rerun", log: "not ok 1 - still broken" }),
+    ] });
+    for (const key of ["third", "fourth"]) {
+      const stopped = await visit(w, key, after()) as Fail;
+      expect(stopped.status).toBe("fail");
+      expect(stopped.route).toEqual({ stop: "needs-intervention" });
+      expect(stopped.message).toContain("https://ci/Lint/orig");
+      expect(stopped.message).toContain("https://ci/Lint/rerun");
+      expect(stopped.message).not.toContain("Tests/");
+    }
+    const bothAgain = await visit(w, "fifth", ci({ runs: [failedRun("Tests", { id: "t2", url: "https://ci/Tests/rerun" }), failedRun("Lint", { id: "l2", url: "https://ci/Lint/rerun" })] })) as Fail;
+    for (const link of ["https://ci/Tests/orig", "https://ci/Lint/orig", "https://ci/Tests/rerun", "https://ci/Lint/rerun"]) {
+      expect(bothAgain.message.match(new RegExp(link.replaceAll("/", "\\/"), "g"))).toHaveLength(1);
+    }
+    expect(reruns(w)).toHaveLength(2);
+  });
+
+  test("AC-12.2: an original run without a link is still reported, without a broken link", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests", { url: null })] }));
+    await visit(w, "second", ci({ runs: [failedRun("Tests", { url: null })] }));
+    const stopped = await visit(w, "third", ci({ runs: [failedRun("Tests", { id: "t2", url: null })] })) as Fail;
+    expect(stopped.message).toContain("Tests");
+    expect(stopped.message).not.toMatch(/null|undefined/);
+  });
+
+  test("AC-14.2 AC-20.2: a new head gets its own first failure then its own rerun", async () => {
+    const w = await world();
+    const at = (head: string, log: string) => ci({ headSha: head, runs: [failedRun("Tests", { log })] });
+    await visit(w, "a", at("head1", "not ok 1 - one"));
+    await visit(w, "b", at("head1", "not ok 1 - one"));
+    expect(reruns(w)).toHaveLength(1);
+    const first = await visit(w, "c", at("head2", "not ok 1 - two")) as Fail;
+    expect(first.route).toBeUndefined();
+    expect(reruns(w)).toHaveLength(1);
+    expect((await visit(w, "d", at("head2", "not ok 1 - two"))).status).toBe("pending");
+    expect(reruns(w)).toHaveLength(2);
+  });
+
+  test("AC-14.3: a repository pause releases the rerun mark so the rerun is requested once after it lifts", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests")] }));
+    w.provider.rerunErrors = [new RepositoryPausedError("repo")];
+    await expect(visit(w, "second", ci({ runs: [failedRun("Tests")] }))).rejects.toBeInstanceOf(RepositoryPausedError);
+    expect((await visit(w, "third", ci({ runs: [failedRun("Tests")] }))).status).toBe("pending");
+    await visit(w, "fourth", ci({ runs: [failedRun("Tests")] }));
+    expect(reruns(w)).toHaveLength(2);
+  });
+
+  test("AC-18.1 AC-19.2: a permanently rejected rerun stops blocked with the provider's reason, and stays stopped without another attempt", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests")] }));
+    w.provider.rerunErrors = [new CiRerunRejectedError("Resource not accessible by integration")];
+    for (const key of ["second", "third"]) {
+      const stopped = await visit(w, key, ci({ runs: [failedRun("Tests")] })) as Fail;
+      expect(stopped.route).toEqual({ stop: "blocked" });
+      expect(stopped.message).toContain("Tests");
+      expect(stopped.message).toContain("Resource not accessible by integration");
+    }
+    expect(reruns(w)).toHaveLength(1);
+  });
+
+  test("AC-18.2: a transient rerun error is an infrastructure error and the rerun can be attempted again", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests")] }));
+    w.provider.rerunErrors = [new Error("socket hang up")];
+    await expect(visit(w, "second", ci({ runs: [failedRun("Tests")] }))).rejects.toBeInstanceOf(InfrastructureError);
+    expect((await visit(w, "third", ci({ runs: [failedRun("Tests")] }))).status).toBe("pending");
+    expect(reruns(w)).toHaveLength(2);
+  });
+
+  test("AC-21.2: a new head with the same diagnosed failure stops needs-intervention instead of rerunning", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ headSha: "head1", runs: [failedRun("Tests", { log: "not ok 1 - same" })] }));
+    const stopped = await visit(w, "second", ci({ headSha: "head2", runs: [failedRun("Tests", { log: "not ok 1 - same" })] })) as Fail;
+    expect(stopped.route).toEqual({ stop: "needs-intervention" });
+    expect(stopped.message).toContain("same required CI failure repeated");
+    expect(reruns(w)).toEqual([]);
+  });
+
+  test("AC-22.2: a cancelled check beside a real failure keeps the first-failure route and spends no failed-check rerun", async () => {
+    const w = await world();
+    const result = await visit(w, "first", ci({ runs: [crun("Tests", "cancelled", { rerunnable: true }), failedRun("Lint")] })) as Fail;
+    expect(result.route).toBeUndefined();
+    expect(result.message).toContain("Lint");
+    expect(reruns(w)).toEqual([]);
+  });
+
+  test("AC-12.3 AC-15.1 AC-16.1 AC-16.2: the first failure and the accepted rerun survive a restart", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests", { url: "https://ci/Tests/orig" })] }));
+    // A restart before any rerun still allows the single rerun.
+    const reopened = await restarted(w);
+    reopened.provider.onRerun = (target) => { target.state = "running"; };
+    expect((await visit(reopened, "second", ci({ runs: [failedRun("Tests", { url: "https://ci/Tests/orig" })] }))).status).toBe("pending");
+    expect(reruns(reopened)).toEqual(["rerun id-Tests"]);
+    // A restart after the accepted rerun: the original result is still pending and nothing is rerun again.
+    const again = await restarted(reopened);
+    expect((await visit(again, "third", ci({ runs: [failedRun("Tests", { url: "https://ci/Tests/orig" })] }))).status).toBe("pending");
+    expect((await visit(again, "fourth", ci({ runs: [crun("Tests", "running", { id: "id-Tests-2" })] }))).status).toBe("pending");
+    await run("ci.start", { context: gateCtx(ci({ runs: [failedRun("Tests")] })), deps: again.deps });
+    expect(again.provider.calls.filter((call) => call.startsWith("rerun"))).toEqual([]);
+    // The original link was persisted: the failed rerun's stop still carries it.
+    const final = await restarted(again);
+    const stopped = await visit(final, "fifth", ci({ runs: [failedRun("Tests", { id: "id-Tests-2", url: "https://ci/Tests/rerun" })] })) as Fail;
+    expect(stopped.route).toEqual({ stop: "needs-intervention" });
+    expect(stopped.message).toContain("https://ci/Tests/orig");
+    expect(stopped.message).toContain("https://ci/Tests/rerun");
+    final.store.close();
+  });
+});
+
+describe("the one automatic rerun through the stage executor", () => {
+  const gateConfig = (onFail?: Record<string, string>) => configSchema.parse({
+    settings: { database: "/d", logs: "/l", workspaces: "/w", artifacts: "/a" },
+    labels: { stageTemplate: "c:{stage}", states: { blocked: "c:blocked", done: "c:done" }, metadata: { closable: "c:closable", orderTemplate: "c:order:{number}" } },
+    sources: { github: { type: "github" } },
+    pipelines: {
+      delivery: {
+        stages: [
+          { id: "implementation", concurrency: 1, retries: 0, actions: [], "exit-gate": [{ task: "change.mergeable" }] },
+          {
+            id: "ci-gate", concurrency: 1, retries: 2, actions: [],
+            "exit-gate": [{ task: "ci.passed", with: { settleSeconds: 1 }, ...(onFail ? { onFail } : {}) }],
+          },
+        ],
+      },
+    },
+    repositories: { sample: { source: "github", address: "o/r", folder: "/r", pipeline: "delivery", ci: { mode: "required" } } },
+  });
+
+  async function gate(options: { ignoreChecks?: string[] } = {}) {
+    const w = await world(options);
+    const notes: string[] = [];
+    const executor = new StageExecutor({
+      registry, journal: w.store.executions(), clock: () => new Date(w.clock.now),
+      notify: (message) => { notes.push(message); }, setStatus: () => {}, settings: { maxReturns: 5 },
+    });
+    const baseContext: TaskContext = {
+      schemaVersion: 1, configHash: "h",
+      run: { stage: "", stageEpoch: 0, attempt: 1, maxAttempts: 1, taskInstanceId: "", enteredAt: new Date(T0).toISOString(), feedback: null },
+      repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main", ciMode: "required", systemLabels: [] },
+      item: { id: "i1", number: 7, title: "T", url: "u", labels: [], state: "open", criteria: [], children: [], dependencies: [], systemLabels: [] },
+      checkpoints: { ciPassed: null, reviewPassed: null },
+    };
+    const pipeline = compilePipeline({ config: gateConfig({ return: "implementation" }), repositoryId: "sample", registry });
+    w.provider.onRerun = (target) => { target.state = "running"; };
+    const execute = (deps = w.deps) => executor.execute({ issueId: "i1", pipeline, stageId: "ci-gate", baseContext, deps });
+    const reruns = () => w.provider.calls.filter((call) => call.startsWith("rerun"));
+    return { w, notes, execute, reruns };
+  }
+
+  test("AC-3.2 AC-6.2 AC-8.1 AC-9.1 AC-9.2: a same-head return reruns, waits, and a passing rerun advances with one flaky record", async () => {
+    const { w, notes, execute, reruns } = await gate();
+    w.provider.runs = [ciRun("Tests", "failed", { canRerun: true }), ciRun("Lint", "failed", { canRerun: true }), ciRun("Build", "passed")];
+    w.provider.logs["id-Tests"] = "not ok 1 - a";
+    w.provider.logs["id-Lint"] = "not ok 1 - b";
+    expect(await execute()).toMatchObject({ kind: "correction", targetStageId: "implementation" });
+    expect(await execute()).toMatchObject({ kind: "parked", reason: "pending" });
+    expect(reruns()).toEqual(["rerun id-Tests", "rerun id-Lint"]);
+    // The provider still reports the original failures: no second correction, no retry.
+    w.clock.now += 60_000;
+    expect(await execute()).toMatchObject({ kind: "parked", reason: "pending" });
+    expect(notes.some((note) => note.includes("retrying"))).toBe(false);
+    w.provider.runs = [ciRun("Tests", "passed", { id: "id-Tests-2" }), ciRun("Lint", "passed", { id: "id-Lint-2" }), ciRun("Build", "passed")];
+    w.clock.now += 5 * 60_000;
+    expect(await execute()).toMatchObject({ kind: "advance", stageId: "ci-gate" });
+    expect(w.store.executions().getContext("i1")!.context.checkpoints.ciPassed).toMatchObject({ sha: "head1" });
+    expect(await execute()).toMatchObject({ kind: "advance" });
+    const flaky = w.store.events().read({ issueId: "i1" }).filter((event) => event.type === "ci.flakyFailure");
+    expect(flaky).toHaveLength(1);
+    expect(flaky[0]!.payload).toEqual({ headSha: "head1", checkNames: ["Lint", "Tests"] });
+    expect(w.notes.some(([, note]) => note.includes("Lint, Tests"))).toBe(true);
+    expect(reruns()).toHaveLength(2);
+  });
+
+  test("AC-9.1: CI that passes without a rerun records no flaky failure", async () => {
+    const { w, execute } = await gate();
+    w.provider.runs = [ciRun("Tests", "passed")];
+    await execute();
+    w.clock.now += 5 * 60_000;
+    expect(await execute()).toMatchObject({ kind: "advance" });
+    expect(w.store.events().read({ issueId: "i1" }).filter((event) => event.type === "ci.flakyFailure")).toEqual([]);
+  });
+
+  test("AC-10.1 AC-11.1 AC-12.1 AC-13.1: a failed rerun stops needs-intervention with both links and schedules no implementation", async () => {
+    const { w, notes, execute, reruns } = await gate();
+    w.provider.runs = [ciRun("Tests", "failed", { canRerun: true, url: "https://ci/Tests/orig" })];
+    w.provider.logs["id-Tests"] = "not ok 1 - first";
+    expect(await execute()).toMatchObject({ kind: "correction" });
+    expect(await execute()).toMatchObject({ kind: "parked" });
+    w.provider.runs = [ciRun("Tests", "failed", { id: "id-Tests-2", url: "https://ci/Tests/rerun" })];
+    w.provider.logs["id-Tests-2"] = "not ok 1 - still broken";
+    const outcome = await execute();
+    expect(outcome).toMatchObject({ kind: "stopped", state: "needs-intervention" });
+    const reason = (outcome as { reason: string }).reason;
+    expect(reason).toContain("https://ci/Tests/orig");
+    expect(reason).toContain("https://ci/Tests/rerun");
+    expect(notes.filter((note) => note.includes("retrying"))).toHaveLength(0);
+    expect(reruns()).toHaveLength(1);
+  });
+
+  test("AC-17.1 AC-19.1: a same-head return with a check the provider cannot rerun stops blocked", async () => {
+    const { w, execute, reruns } = await gate();
+    w.provider.runs = [ciRun("Tests", "failed", { canRerun: false })];
+    w.provider.logs["id-Tests"] = "not ok 1 - first";
+    expect(await execute()).toMatchObject({ kind: "correction" });
+    const outcome = await execute();
+    expect(outcome).toMatchObject({ kind: "stopped", state: "blocked", reason: expect.stringContaining("Tests") });
+    expect((outcome as { reason: string }).reason).toContain("provider cannot rerun");
+    expect(reruns()).toEqual([]);
+  });
+
+  test("AC-19.2: a permanent rejection stops blocked with the provider's reason", async () => {
+    const { w, execute } = await gate();
+    w.provider.runs = [ciRun("Tests", "failed", { canRerun: true })];
+    w.provider.logs["id-Tests"] = "not ok 1 - first";
+    await execute();
+    w.provider.rerunErrors = [new CiRerunRejectedError("Resource not accessible by integration")];
+    const outcome = await execute();
+    expect(outcome).toMatchObject({ kind: "stopped", state: "blocked" });
+    expect((outcome as { reason: string }).reason).toContain("Resource not accessible by integration");
+  });
+
+  test("AC-5.1 AC-5.2: an ignored check is never rerun and never named", async () => {
+    const { w, notes, execute, reruns } = await gate({ ignoreChecks: ["Flaky"] });
+    w.provider.runs = [ciRun("Tests", "failed", { canRerun: true }), ciRun("Flaky", "failed", { canRerun: true })];
+    w.provider.logs["id-Tests"] = "not ok 1 - first";
+    const first = await execute();
+    expect(JSON.stringify(first)).not.toContain("Flaky");
+    await execute();
+    expect(reruns()).toEqual(["rerun id-Tests"]);
+    expect(notes.join("\n")).not.toContain("Flaky");
+    const only = await gate({ ignoreChecks: ["Flaky"] });
+    only.w.provider.runs = [ciRun("Tests", "passed"), ciRun("Flaky", "failed", { canRerun: true })];
+    await only.execute();
+    only.w.clock.now += 5 * 60_000;
+    expect(await only.execute()).toMatchObject({ kind: "advance" });
+    expect(await only.execute()).toMatchObject({ kind: "advance" });
+    expect(only.reruns()).toEqual([]);
+  });
+
+  test("AC-20.1: a pass of the old head cannot satisfy the replacement head", async () => {
+    const { w, execute } = await gate();
+    w.provider.runs = [ciRun("Tests", "failed", { canRerun: true })];
+    w.provider.logs["id-Tests"] = "not ok 1 - first";
+    await execute();
+    await execute();
+    w.changeState.change = { ...w.changeState.change, headSha: "head2" };
+    // The provider lists the same runs for any commit in this fake: head2's are running, then there are none.
+    w.provider.runs = [ciRun("Tests", "running", { id: "id-Tests-h2" })];
+    expect(await execute()).toMatchObject({ kind: "parked", reason: "pending" });
+    w.provider.runs = [];
+    expect(await execute()).toMatchObject({ kind: "parked", reason: "pending" });
+    expect(w.store.executions().getContext("i1")!.context.checkpoints.ciPassed).toBeNull();
+    expect(w.store.executions().ciMarks("i1", "head2", "failed-rerun")).toEqual([]);
+  });
+
+  test("AC-23.2: the advisory pipeline never reruns a failed check", async () => {
+    const w = await world();
+    w.provider.runs = [ciRun("Tests", "failed", { canRerun: true })];
+    const pipeline = compilePipeline({ config: baseConfig("advisory"), repositoryId: "sample", registry });
+    const executor = new StageExecutor({
+      registry, journal: w.store.executions(), clock: () => new Date(w.clock.now),
+      notify: () => {}, setStatus: () => {}, settings: { maxReturns: 5 },
+    });
+    const baseContext: TaskContext = {
+      schemaVersion: 1, configHash: "h",
+      run: { stage: "", stageEpoch: 0, attempt: 1, maxAttempts: 1, taskInstanceId: "", enteredAt: new Date(T0).toISOString(), feedback: null },
+      repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main", ciMode: "advisory", systemLabels: [] },
+      item: { id: "i1", number: 7, title: "T", url: "u", labels: [], state: "open", criteria: [], children: [], dependencies: [], systemLabels: [] },
+      checkpoints: { ciPassed: null, reviewPassed: null },
+    };
+    for (let index = 0; index < 2; index += 1) {
+      const outcome = await executor.execute({ issueId: "i1", pipeline, stageId: "implementation", baseContext, deps: w.deps });
+      expect(["advance", "parked"]).toContain(outcome.kind);
+    }
+    expect(w.provider.calls.filter((call) => call.startsWith("rerun"))).toEqual([]);
+    expect(w.store.executions().ciMarks("i1", "head1", "failed-rerun")).toEqual([]);
   });
 });

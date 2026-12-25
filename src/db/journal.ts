@@ -39,7 +39,11 @@ export interface StageCursor {
   deadlineAt: string | null;
 }
 
-export type CiMarkKind = "first-seen" | "announced" | "rerun" | "rerun-id" | "started";
+/**
+ * `failed-first` (a JSON run), `failed-rerun` (a check name), `failed-rejected` (a JSON check and
+ * reason) and `flaky` are the facts of the one automatic rerun of failed checks per head.
+ */
+export type CiMarkKind = "first-seen" | "announced" | "rerun" | "rerun-id" | "started" | "failed-first" | "failed-rerun" | "failed-rejected" | "flaky";
 
 export type CiGateOutcome = "passed" | "failed";
 
@@ -425,6 +429,16 @@ export class ExecutionStore {
       .query("SELECT created_at FROM ci_marks WHERE issue_id = ? AND head_sha = ? AND kind = ? AND name = ?")
       .get(issueId, headSha, kind, name) as { created_at: string } | null;
     return row?.created_at ?? null;
+  }
+
+  /**
+   * Records once per (item, head) that CI passed after a failed-check rerun, in the item's history.
+   * Returns whether this call recorded it.
+   */
+  recordFlakyCi(issueId: string, headSha: string, checkNames: string[], at: string): boolean {
+    if (!this.markCi(issueId, headSha, "flaky", "", at).fresh) return false;
+    this.#events.append("ci.flakyFailure", { headSha, checkNames: [...checkNames].sort() }, { issueId });
+    return true;
   }
 
   /** Starts a new comparison window after an authorized retry of a stopped item. */

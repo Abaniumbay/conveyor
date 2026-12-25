@@ -144,6 +144,9 @@ export const EVENT_CATALOGUE = {
     indicatorId: id, state: z.string(), progress: z.string(), headSha: sha.nullable(),
   }).strict()),
   "indicator.cleared": define("Changes and CI", "A board indicator was removed.", z.object({ indicatorId: id }).strict()),
+  "ci.flakyFailure": define("Changes and CI", "Required CI passed for a head after one automatic rerun of the checks that had failed on it: the first failure was random. `checkNames` are the checks that originally failed.", z.object({
+    headSha: z.string(), checkNames: z.array(z.string()),
+  }).strict()),
   "advisoryCi.watchStarted": define("Changes and CI", "An advisory CI watch started for a head.", z.object({ watchId: id, headSha: sha }).strict()),
   "advisoryCi.finished": define("Changes and CI", "An advisory CI watch posted its result.", z.object({ watchId: id, state: z.string() }).strict()),
 

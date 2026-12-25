@@ -2,8 +2,8 @@ import { parse as parseYaml } from "yaml";
 import { inflateRawSync } from "node:zlib";
 
 import { FOCUSED_LOG_BREAK } from "../../../app/ci-gate";
-import type { CiChange, CiDefinition, CiReportReadOptions, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "../../../app/ci-provider";
-import type { GitHubActionsJob, GitHubAdapter, GitHubCheckRun } from "../shared/adapter";
+import { CiRerunRejectedError, type CiChange, type CiDefinition, CiReportReadOptions, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "../../../app/ci-provider";
+import { GitHubTransportError, type GitHubActionsJob, type GitHubAdapter, type GitHubCheckRun } from "../shared/adapter";
 
 export interface GitHubActionsTrigger {
   label: string;
@@ -242,7 +242,14 @@ export class GitHubActionsCiProvider implements CiProvider {
   }
 
   async rerun(change: CiChange, runId: string): Promise<void> {
-    await this.github.rerunJob(change.repository, Number(runId));
+    try {
+      await this.github.rerunJob(change.repository, Number(runId));
+    } catch (error) {
+      if (error instanceof GitHubTransportError && (error.accessDenied || /\(HTTP 422\)/.test(`${error.stderr} ${error.message}`))) {
+        throw new CiRerunRejectedError(error.message);
+      }
+      throw error;
+    }
   }
 
   async log(change: CiChange, runId: string, lines = 200): Promise<string> {
