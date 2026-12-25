@@ -164,6 +164,10 @@ describe("what does not move the baseline", () => {
     expect(w.store.listRunsForStage("issue", "review", "producer").map((run) => run.status)).toContain("interrupted");
     expect(w.store.reviewBaselines().get("issue")).toBe(starts[0]!);
     await w.restart();
+    // The scheduler runs an interrupted stage again after a restart; this is that.
+    const state = w.store.getStageState("issue")!;
+    expect(state.status).toBe("interrupted");
+    w.store.setStageState({ issueId: "issue", stageId: state.stageId, status: "ready", feedbackCycle: 0, configHash: w.config.hash });
     await w.drive();
     const prompts = reviewPrompts(w);
     expect(rangeOf(prompts.at(-1)!)![0]).toBe(starts[0]!);

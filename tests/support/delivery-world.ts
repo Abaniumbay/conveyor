@@ -532,7 +532,7 @@ export async function deliveryWorld(options: {
       } else if (stage === "implementation") {
         implementationRuns += 1;
         // kaveh: closes the open findings a review sent back.
-        for (const finding of store.findings().listVisible("issue").filter((entry) => entry.state === "open")) {
+        for (const finding of options.review ? store.findings().listVisible("issue").filter((entry) => entry.state === "open") : []) {
           await tool("change.resolveFinding", { findingId: finding.id, verdict: "fixed", comment: "Fixed." }, "implementation", { id: "kaveh", name: "Kaveh", title: "Senior Developer" });
         }
         if (implementationRuns === 1) {
@@ -608,7 +608,7 @@ export async function deliveryWorld(options: {
         const description = parseManagedSections(body).sections.description;
         const plan = options.review?.({ count: agentRuns.filter((entry) => entry === "review").length, headSha: host.headSha });
         if (plan?.finding) {
-          await tool("change.comment", { body: "A problem.", headSha: host.headSha, ...plan.finding }, "review", { id: "shirin", name: "Shirin", title: "Reviewer" });
+          await tool("change.comment", { body: "A problem.", headSha: host.headSha, priority: "P1", ...plan.finding }, "review", { id: "shirin", name: "Shirin", title: "Reviewer" });
         }
         if (plan?.status) return { ...envelope(options.agentSummary ?? `${stage} done`), stageResult: { ...envelope("").stageResult, status: plan.status, summary: `${stage} found a problem` } };
         if (plan?.approve !== false && approvesCriteria(options, description)) {
@@ -709,7 +709,7 @@ export async function deliveryWorld(options: {
         if (signal?.aborted) return;
         await (service as unknown as { execute(i: StoredIssue, s: AbortSignal): Promise<void> }).execute(store.getIssue("issue")!, controller.signal);
         // A failed attempt waits for its retry timer; this is the timer firing.
-        if (store.getStageState("issue")!.status === "error" && store.getIssue("issue")!.warning?.includes("will retry in")) {
+        if (options.failAgent && store.getStageState("issue")!.status === "error" && store.getIssue("issue")!.warning?.includes("will retry in")) {
           store.setStageState({ issueId: "issue", stageId: state.stageId, status: "ready", feedbackCycle: 0, configHash: config.hash });
         }
       }

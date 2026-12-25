@@ -99,7 +99,7 @@ async function world(repo: Scenario) {
       { name, input, actor: actor as never, grant: { runId: "run1", stageId: "review", issueScoped: true, actor: null, tasks: new Set([name]) } },
       { registry, deps: () => deps, liveHeadSha: async () => state.head, store },
     );
-  const comment = (input: Record<string, unknown>) => dispatch("change.comment", { body: "A problem", headSha: state.head, ...input });
+  const comment = (input: Record<string, unknown>) => dispatch("change.comment", { body: "A problem", headSha: state.head, priority: "P1", ...input });
   const eventCount = () => (store.sqlite().query("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n;
   const findings = new ReviewFindings(store.sqlite());
   const scope = async () => ((await dispatch("change.get", {})) as { reviewScope: Record<string, any> }).reviewScope;

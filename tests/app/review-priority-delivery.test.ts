@@ -88,6 +88,12 @@ interface Scenario {
   beforeList?: (event: HookEvent) => void | Promise<void>;
 }
 
+/** A line a re-review may anchor on: the file the latest implementation run pushed (a later review only covers what changed since the last one). */
+const inlinePath = (w: DeliveryWorld): string => {
+  const runs = w.agentRuns.filter((stage) => stage === "implementation").length;
+  return runs >= 2 ? `fix-${runs}.txt` : "feature.txt";
+};
+
 const POLICY = (policy: { earlyRounds?: number; blockEarly?: string[]; blockLater?: string[] }) => ({ maxReturns: 10, reviewPriorities: policy });
 
 async function start(scenario: Scenario): Promise<DeliveryWorld> {
@@ -104,7 +110,7 @@ async function start(scenario: Scenario): Promise<DeliveryWorld> {
         for (const [index, finding] of (scenario.rounds[event.count - 1] ?? []).entries()) {
           recorded.push(await comment(w, {
             body: `Round ${event.count} finding ${index + 1}`, headSha: w.host.headSha, type: finding.type ?? "bug", priority: finding.priority,
-            ...(finding.inline ? { path: "feature.txt", line: 1 } : {}),
+            ...(finding.inline ? { path: inlinePath(w), line: 1 } : {}),
           }, "review"));
         }
         await scenario.onReview?.(event, recorded);
