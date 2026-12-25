@@ -157,6 +157,9 @@ const receivedLine = async (streams: Streamed[]) => {
   return prepare!.text.split("\n")[0]!;
 };
 
+/** A lease short enough to wait for. Three missed heartbeats still take over a second, so a busy machine does not look like a lost worker. */
+const SHORT_LEASE = { heartbeatMs: 400, leaseMs: 3_000 };
+
 const flag = (call: readonly string[], name: string) => call[call.indexOf(name) + 1];
 const podCalls = async (w: Awaited<ReturnType<typeof world>>, action: string) => (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === action);
 const harnessRun = async (w: Awaited<ReturnType<typeof world>>) => (await w.podman.calls()).find((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")))!;
@@ -503,7 +506,7 @@ describe("the pod of an agent run on a worker", () => {
   });
 
   test("a lost worker removes the pod when its lease ends", async () => {
-    const w = await world({ connection: { heartbeatMs: 25, leaseMs: 400 } });
+    const w = await world({ connection: SHORT_LEASE });
     const running = failure(w.run(`cat > /dev/null; touch ${w.seen}/ready; exec sleep 100`));
     await w.noted("ready");
     expect(await w.podman.pods()).toHaveLength(1);
@@ -578,7 +581,7 @@ describe("a worker that is away, lost or missing", () => {
   });
 
   test("a lost worker is an infrastructure failure, and no other agent takes over", async () => {
-    const w = await world({ connection: { heartbeatMs: 25, leaseMs: 400 } });
+    const w = await world({ connection: SHORT_LEASE });
     const running = failure(w.run(`cat > /dev/null; touch ${w.seen}/ready; exec sleep 100`, { agents: ["kaveh", "codex"] }));
     await w.noted("ready");
     w.cut();
@@ -895,7 +898,7 @@ describe("the writable folders of an MCP server on a worker", () => {
   });
 
   test("AC-18.2: a run whose worker connection is cut leaves nothing of the folder on the worker", async () => {
-    const w = await world({ mcpServers: docs(), connection: { heartbeatMs: 25, leaseMs: 400 } });
+    const w = await world({ mcpServers: docs(), connection: SHORT_LEASE });
     await w.podman.imageHas("docs-server");
     const running = failure(w.run(`${write(w)}; touch ${w.seen}/ready; exec sleep 100`));
     await w.noted("ready");

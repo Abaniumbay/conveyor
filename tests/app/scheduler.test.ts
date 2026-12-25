@@ -26,6 +26,7 @@ async function setup(options: { runners?: number; onWorkers?: ReadonlySet<string
   const running = new Map<string, RunningStage>();
   const state = { draining: false, shuttingDown: false, unready: new Set<string>() };
   const calls = { launched: [] as string[], refreshed: [] as string[][], passes: 0, timers: 0 };
+  const hooks: { duringPass?: () => void } = {};
   const scheduler: Scheduler = new Scheduler({
     config: world.config,
     store: world.store,
@@ -43,7 +44,7 @@ async function setup(options: { runners?: number; onWorkers?: ReadonlySet<string
       calls.launched.push(issue.id);
       running.set(issue.id, { repositoryId: issue.repositoryId, stageId: candidate.stageId, lightweight: false, gateOnly: false });
     },
-    refreshStatusComments: (issueIds) => { calls.refreshed.push([...issueIds]); },
+    refreshStatusComments: (issueIds) => { calls.refreshed.push([...issueIds]); hooks.duringPass?.(); },
     timerFired: () => { calls.timers += 1; },
   });
   opened = { world, scheduler };
@@ -64,7 +65,7 @@ async function setup(options: { runners?: number; onWorkers?: ReadonlySet<string
       taskInstanceId: "review", state: "pending", feedback: null, pendingSince: new Date().toISOString(), wakeAt, deadlineAt: null,
     }, epoch);
   };
-  return { world, scheduler, running, state, calls, ready, park };
+  return { world, scheduler, running, state, calls, hooks, ready, park };
 }
 
 describe("a scheduling pass", () => {
@@ -186,6 +187,20 @@ describe("wake-ups", () => {
     while (calls.launched.length === 0 && Date.now() < deadline) await Bun.sleep(10);
     expect(calls.timers).toBe(1);
     expect(calls.launched).toEqual([id]);
+  });
+
+  test("an item that comes due while the pass runs is woken by the timer, not left for a later pass", async () => {
+    const { scheduler, calls, hooks, ready, park } = await setup();
+    const id = ready(1);
+    const due = Date.now() + 300;
+    park(id, new Date(due).toISOString());
+    // The first pass looks at the item before it is due and ends after it is.
+    hooks.duringPass = () => { while (Date.now() <= due) Bun.sleepSync(5); };
+    scheduler.schedule();
+    expect(calls.launched).toEqual([]);
+    const deadline = Date.now() + 5_000;
+    while (calls.launched.length === 0 && Date.now() < deadline) await Bun.sleep(10);
+    expect(calls).toMatchObject({ launched: [id], timers: 1 });
   });
 
   test("closing stops the wake timer", async () => {

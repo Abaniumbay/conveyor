@@ -31,7 +31,7 @@ Run these from the repository root.
 | Install dependencies | `bun install --frozen-lockfile` |
 | Everything CI runs (tests + typecheck) | `bun run check` |
 | Quality report (run before pushing, after a coverage test run) | `bun run quality` |
-| Tests only | `bun test` |
+| Tests only | `bun run test` (a 60-second limit per test; plain `bun test` gives it to the first file only) |
 | One test file | `bun test tests/app/retention.test.ts` |
 | Tests whose name matches | `bun test -t "returns to implementation"` |
 | Typecheck only | `bun run typecheck` |
