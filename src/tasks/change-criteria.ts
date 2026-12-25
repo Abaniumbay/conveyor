@@ -332,6 +332,16 @@ function evidenceRefusal(deps: Deps, entries: NonNullable<RecordEvidenceInput["c
   const tested = entries.flatMap((entry) => "tests" in entry ? [entry] : []);
   const unplanned = tested.flatMap((entry) => entry.tests).find((test) => test.caseId !== undefined && !planned.has(test.caseId));
   if (unplanned) return `Case "${unplanned.caseId}" is not in the test plan`;
+  for (const entry of tested) {
+    const seen = new Map<string, string>();
+    for (const test of entry.tests) {
+      if (test.caseId === undefined) continue;
+      const identity = `${test.file}\u0000${test.name}`;
+      const first = seen.get(test.caseId);
+      if (first !== undefined && first !== identity) return `Case "${test.caseId}" of criterion "${entry.criterionId}" is given more than one test; link one test per case`;
+      seen.set(test.caseId, identity);
+    }
+  }
   return unknownLookups(deps.store, deps.issueId, tested.flatMap((entry) => entry.lookups ?? []));
 }
 
@@ -366,7 +376,15 @@ function mergedEvidence(deps: Deps, input: RecordEvidenceInput, headSha: string 
     const existing = working.get(entry.criterionId);
     const replacedCases = new Set(entry.tests.flatMap((test) => test.caseId === undefined ? [] : [test.caseId]));
     const replacesCaseless = entry.tests.some((test) => test.caseId === undefined);
-    const kept = (existing?.manual ? [] : existing?.tests ?? []).filter((test) => test.caseId === undefined ? !replacesCaseless : !replacedCases.has(test.caseId));
+    // Retained lines were read at the head they were recorded at; at another head they are not trusted until verification refreshes them.
+    const sameHead = existing?.sourceLinkHead === headSha;
+    const kept = (existing?.manual ? [] : existing?.tests ?? [])
+      .filter((test) => test.caseId === undefined ? !replacesCaseless : !replacedCases.has(test.caseId))
+      .map((test) => {
+        if (sameHead || test.line === undefined) return test;
+        const { line: _stale, ...rest } = test;
+        return rest;
+      });
     const added: StoredTest[] = [];
     for (const test of entry.tests) {
       const recorded: StoredTest = { name: test.name, file: test.file };
@@ -402,8 +420,10 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
       const plan = testPlanOf(body);
       const order = (plan?.cases ?? []).map((plannedCase) => plannedCase.id);
       const stored = new Map(deps.store.criterionTestEvidence(deps.issueId).map((entry) => [entry.criterionId, entry]));
-      const linkedCases = new Set([...stored.values()].flatMap((entry) => entry.tests.flatMap((test) => test.caseId === undefined ? [] : [test.caseId])));
-      const manualCriteria = new Set(criteriaOf(body).filter((criterion) => criterion.manual).map((criterion) => criterion.id));
+      const criteria = criteriaOf(body);
+      const manualCriteria = new Set(criteria.filter((criterion) => criterion.manual).map((criterion) => criterion.id));
+      // Like the exit gate, count only links stored under current non-manual criteria.
+      const linkedCases = new Set(criteria.filter((criterion) => !criterion.manual).flatMap((criterion) => (stored.get(criterion.id)?.tests ?? []).flatMap((test) => test.caseId === undefined ? [] : [test.caseId])));
       const missingCases = casesNeedingTests(plan, manualCriteria).filter((id) => !linkedCases.has(id));
       const result: Record<string, unknown> = { headSha };
       if (input!.criteria) {
@@ -431,7 +451,8 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
     const merged = mergedEvidence(deps, input!, live.headSha);
     if (merged.error !== null) return fail(`${merged.error}; no evidence was recorded`);
     deps.store.replaceCriterionTestEvidence(deps.issueId, merged.entries);
-    const synced = await syncChecklist(host, deps, stored.id);
+    // The evidence is stored: a code host failure must not turn into an error that makes a retry of a removal fail.
+    const synced = await syncChecklist(host, deps, stored.id).catch((error: unknown): SyncResult => ({ ok: false, malformed: false, message: error instanceof Error ? error.message : String(error) }));
     const result = answer(live.headSha);
     return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}` });
   },

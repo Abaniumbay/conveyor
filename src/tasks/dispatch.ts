@@ -68,7 +68,7 @@ export async function dispatchTool(
     if (live !== null && live !== headSha) live = await env.liveHeadSha({ refresh: true });
     // Before a change exists, workspace.push validates its lease against origin itself. Every
     // other SHA-bearing tool remains fenced by the authoritative change head.
-    if (live === null && name !== "workspace.push") throw new ToolRequestError(`${name}: the item has no change request to check headSha ${headSha} against`);
+    if (live === null && name !== "workspace.push") throw new ToolRequestError(`${name}: the item has no change request to check headSha ${headSha} against; omit headSha until a change request exists`);
     if (live !== null && live !== headSha) throw new ToolRequestError(`${name}: headSha ${headSha} is not the current change head ${live}; read change.get and retry`);
   }
 
