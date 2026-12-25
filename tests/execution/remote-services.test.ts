@@ -186,6 +186,10 @@ describe("services of a script step on a worker", () => {
   describe("readiness", () => {
     const exec = (call: string[]) => call[0] === "exec";
     const execs = async (w: World) => (await w.podman.calls()).filter(exec);
+    /** Waits for checks to have run, however slow the machine; the limit only guards against a hang. */
+    const untilExecs = async (w: World, enough: (calls: string[][]) => boolean) => {
+      for (const end = Date.now() + 20_000; !enough(await execs(w)); await Bun.sleep(20)) if (Date.now() > end) throw new Error("the checks never ran");
+    };
     const gate = (seen: string, name: string) => ({ command: ["sh", "-c", `test -e ${seen}/${name}`], interval: "100ms", timeout: "20s" });
     const starting = (w: World) => `cat > /dev/null; echo started >> ${w.seen}/starts; ${OK}`;
     const using = { settings: { services: ["postgres"] } };
@@ -193,8 +197,8 @@ describe("services of a script step on a worker", () => {
     test("AC-3.1 the container starts only after the service's check passed, which is retried until then", async () => {
       const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: gate(seen, "ready") }) }) });
       const step = w.run(starting(w), using);
-      await Bun.sleep(1_000);
-      expect((await execs(w)).length).toBeGreaterThanOrEqual(3);
+      // Three checks that did not pass: the script is still held back.
+      await untilExecs(w, (calls) => calls.length >= 3);
       expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
       expect(await w.runs()).toEqual([]);
       expect(existsSync(`${w.seen}/starts`)).toBe(false);
@@ -209,8 +213,8 @@ describe("services of a script step on a worker", () => {
     test("AC-3.2 every service's check must pass: the slowest one gates the start", async () => {
       const w = await world({ services: ({ seen }) => ({ postgres: service(), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025], readiness: gate(seen, "mail-ready") }) }) });
       const step = w.run(starting(w), { settings: { services: ["postgres", "mailpit"] } });
-      await Bun.sleep(1_000);
-      expect((await execs(w)).some((call) => call[1]!.endsWith("-postgres"))).toBe(true);
+      // The fast service passed and the slow one was asked at least twice: the script is still held back.
+      await untilExecs(w, (calls) => calls.some((call) => call[1]!.endsWith("-postgres")) && calls.filter((call) => call[1]!.endsWith("-mailpit")).length >= 2);
       expect(await w.runs()).toEqual([]);
       expect(existsSync(`${w.seen}/starts`)).toBe(false);
       await writeFile(`${w.seen}/mail-ready`, "");
