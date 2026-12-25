@@ -1572,6 +1572,37 @@ describe("the one automatic rerun of failed required checks on an unchanged head
     }
   });
 
+  test("a newer non-rerunnable failure with the name of a passed rerun stops blocked, and a cancelled one beside a skipped rerun stops blocked, never a never-started error", async () => {
+    for (const newer of ["failed", "cancelled"] as const) {
+      const w = await world();
+      const original = failedRun("Tests", { id: "11", group: "900" });
+      await visit(w, "first", ci({ runs: [original] }));
+      expect((await visit(w, "second", ci({ runs: [original] }))).status).toBe("pending");
+      const rerun = crun("Tests", newer === "failed" ? "passed" : "skipped", { id: "12", group: "900", rerunnable: true });
+      const external = crun("Tests", newer, { id: "20", group: "901", rerunnable: false, log: "not ok 1 - external" });
+      const result = await visit(w, "third", ci({ runs: [original, rerun, external] })) as Fail;
+      expect(result.status).toBe("fail");
+      expect(result.route).toEqual({ stop: "blocked" });
+      expect(result.message).toContain("Tests");
+      expect(reruns(w)).toHaveLength(1);
+    }
+  });
+
+  test("the current failure beside a passed rerun is observed, so the same diagnosis on the next head stops for intervention", async () => {
+    const w = await world();
+    const original = failedRun("Tests", { id: "11", group: "900" });
+    await visit(w, "first", ci({ runs: [original] }));
+    await visit(w, "second", ci({ runs: [original] }));
+    const rerun = crun("Tests", "passed", { id: "12", group: "900", rerunnable: true });
+    const lint = failedRun("Tests", { id: "20", group: "901", log: "not ok 1 - lint broke" });
+    const first = await visit(w, "third", ci({ runs: [original, rerun, lint] })) as Fail;
+    expect(first.status).toBe("fail");
+    expect(first.route).toBeUndefined();
+    const next = await visit(w, "fourth", ci({ headSha: "head2", runs: [failedRun("Tests", { id: "30", log: "not ok 1 - lint broke" })] })) as Fail;
+    expect(next.route).toEqual({ stop: "needs-intervention" });
+    expect(next.message).toContain("same required CI failure repeated");
+  });
+
   test("a same-name result of another invocation is not the answer to the rerun; only a run of the original invocation is", async () => {
     const w = await world();
     const original = (over: Partial<CiContext["runs"][number]> = {}) => failedRun("Tests", { group: "900", ...over });

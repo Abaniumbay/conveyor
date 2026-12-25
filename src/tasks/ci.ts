@@ -245,23 +245,10 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
     // A cancelled run is not a failure of the work: with nothing else wrong it never routes back to the agent.
     const cancelledOnly = ordinaryFailures.length > 0 && ordinaryFailures.every((run) => run.state === "cancelled");
     const marks = deps.store.executions();
-    const requests = readMarks<OriginalFailure>(marks, deps.issueId, snapshot.headSha, "failed-rerun");
-    if (requests.length > 0) {
-      const followed = await followRerun({ deps, context, change, snapshot, requests, failures: ordinaryFailures, running, sha });
-      if (followed) return followed;
-    } else if (ordinaryFailures.length > 0 && !cancelledOnly) {
-      const bounded = boundedFailureRuns(ordinaryFailures, config.logLines);
+    // Records the failed set for cross-head comparison; a repeat of the preceding head's diagnosis stops for intervention.
+    const observeFailure = (bounded: ReturnType<typeof boundedFailureRuns>) => {
       const report = describeCiFailure(change.url, sha, bounded);
       const fingerprint = ciFailureFingerprint(bounded);
-      // A return to the same head with the very failed runs recorded by an earlier visit reruns them. Such a
-      // visit records no failure observation: that one belongs to the first visit and a rerun is no new failure.
-      const originals = readMarks<OriginalFailure>(marks, deps.issueId, snapshot.headSha, "failed-first");
-      const visit = marks.ciMarks(deps.issueId, snapshot.headSha, "failed-visit")[0] ?? null;
-      const candidates = ordinaryFailures.filter((run) => run.state === "failed");
-      const sameSet = originals.length > 0 && originals.length === candidates.length && candidates.every((run) => originals.some((original) => original.id === run.id));
-      if (sameSet && visit !== null && visit !== instance.idempotencyKey) {
-        return requestReruns({ deps, context, change, snapshot, targets: candidates, requested: [], running, sha });
-      }
       const observation = context.run && issueId && journal ? journal.recordCiGateObservation({
         issueId,
         stage: context.run.stage,
@@ -281,6 +268,26 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
           details: { requiredFixes: report.requiredFixes, evidence: [...observation.previous.evidence, ...observation.observation.evidence] },
         });
       }
+      return null;
+    };
+    const requests = readMarks<OriginalFailure>(marks, deps.issueId, snapshot.headSha, "failed-rerun");
+    if (requests.length > 0) {
+      const followed = await followRerun({ deps, context, change, snapshot, requests, failures: ordinaryFailures, running, sha });
+      if (followed) return followed;
+    } else if (ordinaryFailures.length > 0 && !cancelledOnly) {
+      const bounded = boundedFailureRuns(ordinaryFailures, config.logLines);
+      const report = describeCiFailure(change.url, sha, bounded);
+      // A return to the same head with the very failed runs recorded by an earlier visit reruns them. Such a
+      // visit records no failure observation: that one belongs to the first visit and a rerun is no new failure.
+      const originals = readMarks<OriginalFailure>(marks, deps.issueId, snapshot.headSha, "failed-first");
+      const visit = marks.ciMarks(deps.issueId, snapshot.headSha, "failed-visit")[0] ?? null;
+      const candidates = ordinaryFailures.filter((run) => run.state === "failed");
+      const sameSet = originals.length > 0 && originals.length === candidates.length && candidates.every((run) => originals.some((original) => original.id === run.id));
+      if (sameSet && visit !== null && visit !== instance.idempotencyKey) {
+        return requestReruns({ deps, context, change, snapshot, targets: candidates, requested: [], running, sha });
+      }
+      const repeated = observeFailure(bounded);
+      if (repeated) return repeated;
       // The first sight of this failed set, or of a different one: remember it, and which visit saw it, so a later visit may rerun.
       if (!sameSet) {
         for (const stale of marks.ciMarks(deps.issueId, snapshot.headSha, "failed-first")) marks.unmarkCi(deps.issueId, snapshot.headSha, "failed-first", stale);
@@ -296,13 +303,19 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
     // What remains is the head's own current evidence, whichever workflow it came from.
     const retired = new Set(requests.map((request) => request.id));
     const current = failed.filter((run) => !retired.has(run.id));
-    const currentFailures = current.filter((run) => run.neverStarted === undefined && run.state === "failed");
+    const currentOrdinary = current.filter((run) => run.neverStarted === undefined);
+    const currentFailures = currentOrdinary.filter((run) => run.state === "failed");
     if (requests.length > 0 && currentFailures.length > 0) {
+      const stuck = currentFailures.filter((run) => !run.rerunnable);
+      if (stuck.length > 0) return blocked(cannotRerunReason(stuck, sha, `the provider cannot rerun ${stuck.length === 1 ? "it" : "them"}`));
       const bounded = boundedFailureRuns(currentFailures, config.logLines);
       const report = describeCiFailure(change.url, sha, bounded);
+      const repeated = observeFailure(bounded);
+      if (repeated) return repeated;
       return fail(report.reason, { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
     }
-    if (cancelledOnly) return blocked(cancelledReason(ordinaryFailures, reran, sha));
+    // Cancellation is judged on the current evidence, after the retired originals are removed.
+    if (currentOrdinary.length > 0 && currentOrdinary.every((run) => run.state === "cancelled")) return blocked(cancelledReason(currentOrdinary, reran, sha));
     if (current.length > 0) throw new InfrastructureError(describeNeverStartedCi(current));
     // A cancelled run is not a failure of the work: its one rerun per head is requested here, so it
     // costs no feedback cycle and does not restart the agent, and the gate keeps waiting for it.
