@@ -278,6 +278,16 @@ function unquotePath(quoted: string): string {
   return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
+/** The earlier head's own change on top of the later head's merge base: the head itself when both share one. */
+async function replayed(workspace: string, from: string, fromBase: string, toBase: string): Promise<{ tree: string } | { message: string }> {
+  if (fromBase === toBase) return { tree: from };
+  // A conflict (exit 1) still names the tree, with its markers: the later head's resolution then counts as the item's own change.
+  const merged = await run(workspace, ["merge-tree", "--write-tree", `--merge-base=${fromBase}`, toBase, from]);
+  if (merged.exitCode > 1) return { message: `git merge-tree failed: ${merged.stderr.trim() || `exit ${merged.exitCode}`}` };
+  const tree = merged.stdout.split("\n")[0]!.trim();
+  return FULL_SHA.test(tree) ? { tree } : { message: "git merge-tree did not name a tree." };
+}
+
 /**
  * What the item itself changed between two of its heads, read from local git only. The earlier head's
  * own change (its work since the merge base with `origin/<base>`) is replayed onto the later head's merge base with
@@ -303,15 +313,9 @@ async function reviewRange(workspace: string, baseBranch: string, start: string,
   if (from === to) return { status: "ok", range: { crossesRebase: false, changed: [] } };
   const [fromBase, toBase] = await Promise.all([run(workspace, ["merge-base", from, base]), run(workspace, ["merge-base", to, base])]);
   if (fromBase.exitCode !== 0 || toBase.exitCode !== 0) return error(`git merge-base failed: ${(fromBase.stderr || toBase.stderr).trim()}`);
-  let replay = from;
-  if (fromBase.stdout !== toBase.stdout) {
-    // A conflict (exit 1) still names the tree, with its markers: the later head's resolution then counts as the item's own change.
-    const merged = await run(workspace, ["merge-tree", "--write-tree", `--merge-base=${fromBase.stdout}`, toBase.stdout, from]);
-    if (merged.exitCode > 1) return error(`git merge-tree failed: ${merged.stderr.trim() || `exit ${merged.exitCode}`}`);
-    replay = merged.stdout.split("\n")[0]!.trim();
-    if (!FULL_SHA.test(replay)) return error("git merge-tree did not name a tree.");
-  }
-  const diff = await run(workspace, ["-c", "core.quotePath=false", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-renames", replay, to]);
+  const replay = await replayed(workspace, from, fromBase.stdout, toBase.stdout);
+  if ("message" in replay) return error(replay.message);
+  const diff = await run(workspace, ["-c", "core.quotePath=false", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-renames", replay.tree, to]);
   if (diff.exitCode !== 0) return error(`git diff failed: ${diff.stderr.trim() || `exit ${diff.exitCode}`}`);
   return { status: "ok", range: { crossesRebase, changed: parseChangedLines(diff.stdout) } };
 }

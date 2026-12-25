@@ -86,7 +86,6 @@ export interface DeliveryWorld {
   close(): Promise<void>;
 }
 
-/** What a test hook is told, and the one thing it may do: push a real new commit, which becomes the head. */
 /** What a review run does in a test: it approves by default; a finding is recorded through the real `change.comment` task. */
 export interface ReviewPlan {
   approve?: boolean;
@@ -94,6 +93,7 @@ export interface ReviewPlan {
   finding?: { path?: string; line?: number; type?: string };
 }
 
+/** What a test hook is told, and the one thing it may do: push a real new commit, which becomes the head. */
 export interface HookEvent { stage: string; count: number; host: FakeHost; pushCommit(name: string): Promise<string> }
 
 export interface FakeHost extends CodeHost {
@@ -302,6 +302,29 @@ async function writeConfiguration(root: string, directory: string, repository: u
   return entrypoint;
 }
 
+/** The fake CI at the start: one finished run, and how often the provider was asked. */
+function firstCi(state: "passed" | "failed") {
+  return {
+    runs: [{ id: "1", name: "Tests", url: "https://ci.test/1", state, canRerun: false, hasLog: true }] as CiRun[],
+    starts: 0,
+    reruns: 0,
+    lists: 0,
+  };
+}
+
+/** Fails the run as the test asked, or as an interrupted one. */
+function failIfAsked(options: Parameters<typeof deliveryWorld>[0], stage: string, agentRuns: string[], signal: AbortSignal | undefined): void {
+  const failure = options?.failAgent?.({ stage, count: agentRuns.filter((entry) => entry === stage).length }) ?? options?.agentFailure;
+  if (failure) throw failure;
+  if (signal?.aborted) throw new Error("the run was interrupted");
+}
+
+/** A failed attempt waits for its retry timer; this is the timer firing. */
+function fireRetryTimer(store: ConveyorStore, stageId: string, configHash: string): void {
+  if (store.getStageState("issue")!.status !== "error" || !store.getIssue("issue")!.warning?.includes("will retry in")) return;
+  store.setStageState({ issueId: "issue", stageId, status: "ready", feedbackCycle: 0, configHash });
+}
+
 export async function deliveryWorld(options: {
   requireDescription?: boolean;
   pauseBeforeChangeEnsure?: boolean;
@@ -409,12 +432,7 @@ export async function deliveryWorld(options: {
       store.pauseRepository("conveyor", "operator", "Pause before CI dispatch");
     },
   });
-  const ci = {
-    runs: [{ id: "1", name: "Tests", url: "https://ci.test/1", state: options.ciFailsFirstHead === undefined ? "passed" : "failed", canRerun: false, hasLog: true }] as CiRun[],
-    starts: 0,
-    reruns: 0,
-    lists: 0,
-  };
+  const ci = firstCi(options.ciFailsFirstHead === undefined ? "passed" : "failed");
   const provider: CiProvider = {
     async start() { ci.starts += 1; return []; },
     async list(change: CiChange, commit: string) { ci.lists += 1; return options.ciList ? options.ciList(change, commit) : options.ciRunsFor?.(commit, heads) ?? ci.runs; },
@@ -496,6 +514,34 @@ export async function deliveryWorld(options: {
       },
     );
   };
+  /** kaveh: closes the open findings a review sent back. */
+  const closeFindings = async () => {
+    for (const finding of options.review ? store.findings().listVisible("issue").filter((entry) => entry.state === "open") : []) {
+      await tool("change.resolveFinding", { findingId: finding.id, verdict: "fixed", comment: "Fixed." }, "implementation", { id: "kaveh", name: "Kaveh", title: "Senior Developer" });
+    }
+  };
+  /** One review run: a result of its own when the plan names one, otherwise the ordinary one follows. */
+  const reviewRun = async (): Promise<RunEnvelope | undefined> => {
+    // shirin approves only after the implementation agent has supplied the requested explanation.
+    const issue = store.getIssue("issue")!;
+    const body = (await host.getChange({ address: "owner/conveyor", id: "github:owner/conveyor#pr-5" })).body ?? "";
+    const description = parseManagedSections(body).sections.description;
+    const plan = options.review?.({ count: agentRuns.filter((entry) => entry === "review").length, headSha: host.headSha });
+    if (plan?.finding) {
+      await tool("change.comment", { body: "A problem.", headSha: host.headSha, priority: "P1", ...plan.finding }, "review", { id: "shirin", name: "Shirin", title: "Reviewer" });
+    }
+    if (plan?.status) return { ...envelope(options.agentSummary ?? `review done`), stageResult: { ...envelope("").stageResult, status: plan.status, summary: `review found a problem` } };
+    if (plan?.approve !== false && approvesCriteria(options, description)) {
+      const approvals = new CriterionApprovals(store.sqlite());
+      for (const criterion of criteriaOf(issue.body)) {
+        approvals.approve({
+          issueId: issue.id, criterionId: criterion.id, reviewer: "shirin", headSha: host.headSha,
+          checkedAt: new Date().toISOString(), textHash: criterionTextHash(criterion.text),
+        });
+      }
+    }
+    return undefined;
+  };
   const harness: Harness = {
     id: "fake",
     capabilities: { sessionResume: false },
@@ -505,9 +551,7 @@ export async function deliveryWorld(options: {
       agentRuns.push(stage);
       prompts.push({ stage, prompt: input.prompt });
       await options.onAgent?.({ stage, count: agentRuns.filter((entry) => entry === stage).length, host, pushCommit });
-      const failure = options.failAgent?.({ stage, count: agentRuns.filter((entry) => entry === stage).length }) ?? options.agentFailure;
-      if (failure) throw failure;
-      if (input.signal?.aborted) throw new Error("the run was interrupted");
+      failIfAsked(options, stage, agentRuns, input.signal);
       if (stage === "refinement") {
         // darya: criteria, a system label, the type, Effort and the Refinement section, as the item.set* tools would write them.
         const issue = store.getIssue("issue")!;
@@ -532,10 +576,7 @@ export async function deliveryWorld(options: {
         store.upsertIssue({ ...issue, body, sourceUpdatedAt: new Date().toISOString() });
       } else if (stage === "implementation") {
         implementationRuns += 1;
-        // kaveh: closes the open findings a review sent back.
-        for (const finding of options.review ? store.findings().listVisible("issue").filter((entry) => entry.state === "open") : []) {
-          await tool("change.resolveFinding", { findingId: finding.id, verdict: "fixed", comment: "Fixed." }, "implementation", { id: "kaveh", name: "Kaveh", title: "Senior Developer" });
-        }
+        await closeFindings();
         if (implementationRuns === 1) {
           // kaveh: writes a failing-test claim before Conveyor creates the change.
           await writeFile(path.join(input.workspace, "feature.txt"), "feature\n");
@@ -603,24 +644,8 @@ export async function deliveryWorld(options: {
           );
         }
       } else if (stage === "review") {
-        // shirin approves only after the implementation agent has supplied the requested explanation.
-        const issue = store.getIssue("issue")!;
-        const body = (await host.getChange({ address: "owner/conveyor", id: "github:owner/conveyor#pr-5" })).body ?? "";
-        const description = parseManagedSections(body).sections.description;
-        const plan = options.review?.({ count: agentRuns.filter((entry) => entry === "review").length, headSha: host.headSha });
-        if (plan?.finding) {
-          await tool("change.comment", { body: "A problem.", headSha: host.headSha, priority: "P1", ...plan.finding }, "review", { id: "shirin", name: "Shirin", title: "Reviewer" });
-        }
-        if (plan?.status) return { ...envelope(options.agentSummary ?? `${stage} done`), stageResult: { ...envelope("").stageResult, status: plan.status, summary: `${stage} found a problem` } };
-        if (plan?.approve !== false && approvesCriteria(options, description)) {
-          const approvals = new CriterionApprovals(store.sqlite());
-          for (const criterion of criteriaOf(issue.body)) {
-            approvals.approve({
-              issueId: issue.id, criterionId: criterion.id, reviewer: "shirin", headSha: host.headSha,
-              checkedAt: new Date().toISOString(), textHash: criterionTextHash(criterion.text),
-            });
-          }
-        }
+        const early = await reviewRun();
+        if (early) return early;
       }
       return envelope(options.agentSummary ?? `${stage} done`);
     },
@@ -709,10 +734,7 @@ export async function deliveryWorld(options: {
         await options.onExecute?.({ stage: state.stageId, count: executed.filter((entry) => entry === state.stageId).length, host, pushCommit });
         if (signal?.aborted) return;
         await (service as unknown as { execute(i: StoredIssue, s: AbortSignal): Promise<void> }).execute(store.getIssue("issue")!, controller.signal);
-        // A failed attempt waits for its retry timer; this is the timer firing.
-        if (options.failAgent && store.getStageState("issue")!.status === "error" && store.getIssue("issue")!.warning?.includes("will retry in")) {
-          store.setStageState({ issueId: "issue", stageId: state.stageId, status: "ready", feedbackCycle: 0, configHash: config.hash });
-        }
+        if (options.failAgent) fireRetryTimer(store, state.stageId, config.hash);
       }
       throw new Error(`the item did not finish in ${limit} steps; at ${JSON.stringify(store.getStageState("issue"))}`);
     },

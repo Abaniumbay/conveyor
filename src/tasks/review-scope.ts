@@ -76,6 +76,12 @@ export function unknownScope(base: string, head: string | null, error: unknown):
   return { kind: "whole-change", base, head, reason: error.message };
 }
 
+/** The head a review with this scope covers: the end of its range, or the head of the whole change; null outside a review. */
+export function scopeHead(scope: { kind: "range"; end: string } | { kind: "whole-change"; head: string | null } | undefined): string | null {
+  if (!scope) return null;
+  return scope.kind === "range" ? scope.end : scope.head;
+}
+
 /** Whether a finding at `path` (and `line`) lies in the re-review's changed lines. A path alone counts when the file has any. */
 export function inScope(scope: Extract<ReviewScope, { kind: "range" }>, path: string, line: number | undefined): boolean {
   const file = scope.changedLines.find((entry) => entry.path === path);

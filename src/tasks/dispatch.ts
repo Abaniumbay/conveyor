@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import type { ConveyorStore } from "../db/store";
 import { canonicalToolName } from "./aliases";
 import type { AgentActor } from "./agent-support";
-import { runTask, TaskInputError, type TaskRegistry } from "./contract";
+import { runTask, TaskInputError, type TaskRegistry, type TaskDefinition } from "./contract";
 import type { TaskDeps } from "./deps";
 import { ToolRequestError } from "./errors";
 import { OPERATOR_STEERING_TOOLS } from "./operator";
@@ -46,6 +46,15 @@ function omitHint(name: string): string {
   return name === "change.recordCriterionTests" ? "; omit headSha until a change request exists" : "";
 }
 
+/** Asks the tool whether it refuses the call, before anything of the call is journaled; a refusal throws its reason. */
+async function refuseBeforeJournal(definition: TaskDefinition, input: unknown, call: { actor: AgentActor | null; grant: ToolGrant }, env: DispatchEnv): Promise<void> {
+  if (!definition.refuse) return;
+  const deps = env.deps();
+  deps.run = { id: call.grant.runId, actor: call.actor };
+  const reason = await definition.refuse({ deps, input, stage: call.grant.stageId });
+  if (reason) throw new Error(reason);
+}
+
 export async function dispatchTool(
   call: { name: string; input: unknown; actor: AgentActor | null; grant: ToolGrant },
   env: DispatchEnv,
@@ -77,12 +86,7 @@ export async function dispatchTool(
     if (live !== null && live !== headSha) throw new ToolRequestError(`${name}: headSha ${headSha} is not the current change head ${live}; read change.get and retry`);
   }
 
-  if (definition.refuse) {
-    const deps = env.deps();
-    deps.run = { id: grant.runId, actor: call.actor };
-    const reason = await definition.refuse({ deps, input, stage: grant.stageId });
-    if (reason) throw new Error(reason);
-  }
+  await refuseBeforeJournal(definition, input, call, env);
 
   const mutating = definition.mutating === true && definition.journal !== false;
   // A client retry is a new request, so the key is the call's content, not a transport id.
