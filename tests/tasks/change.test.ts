@@ -3151,12 +3151,15 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     expect(description).toContain("(missingCases,");
   });
 
-  test("AC-34.1/34.2: with no plan or an unreadable plan the missing list is empty", async () => {
+  test("AC-34.1: with no plan the missing list is empty", async () => {
     const w = await world({ body: PR_BODY }, true, BODY);
     const recorded = out(await rec(w, "a", [t("loose")]));
     expect(recorded.linked).toEqual([{ criterionId: "a", caseIds: [] }]);
     expect(recorded.missingCases).toEqual([]);
     expect(out(await rm(w, { criterionId: "a", name: "loose", file: "tests/a.test.ts" })).missingCases).toEqual([]);
+  });
+
+  test("AC-34.2: an unreadable plan is treated as no plan", async () => {
     const broken = `${BODY}\n<!-- conveyor:test-plan:start -->\n\`\`\`json\n{not json\n\`\`\`\n<!-- conveyor:test-plan:end -->\n`;
     const bad = await world({ body: PR_BODY }, true, broken);
     const result = await rec(bad, "a", [t("loose")]);
