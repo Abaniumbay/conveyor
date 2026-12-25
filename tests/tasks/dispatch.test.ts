@@ -233,6 +233,8 @@ describe("dispatchTool", () => {
     await expect(missing).rejects.toBeInstanceOf(ToolRequestError);
     await expect(missing)
       .rejects.toThrow("has no change request");
+    const error = await missing.catch((caught: Error) => caught);
+    expect((error as Error).message).toBe("item.setThing: the item has no change request to check headSha x against");
   });
 
   test("a stale workspace.push head is an actionable tool request error", async () => {
