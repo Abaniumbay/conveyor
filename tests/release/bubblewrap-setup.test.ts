@@ -70,3 +70,14 @@ test("every workflow job that runs the whole test suite installs the pinned liza
   }
   expect(checked).toBeGreaterThanOrEqual(2);
 });
+
+test("the Release workflow does not repeat the suite, and publishes only a commit of main", async () => {
+  const workflow = parse(await readFile(path.join(workflowsDir, "release.yml"), "utf8")) as { jobs: Record<string, Job & { needs?: string }> };
+  const runs = Object.values(workflow.jobs).flatMap((job) => (job.steps ?? []).map((step) => step.run ?? ""));
+  expect(runs.filter((run) => /\bbun (run (check|test)|test)\b/.test(run))).toEqual([]);
+  const verify = workflow.jobs.verify!;
+  expect((verify.steps ?? []).some((step) => (step.run ?? "").includes("git merge-base --is-ancestor HEAD FETCH_HEAD ||"))).toBe(true);
+  expect(workflow.jobs.build!.needs).toBe("verify");
+  expect(workflow.jobs.publish!.needs).toBe("build");
+  expect(runs.some((run) => run.includes("scripts/smoke-test.ts"))).toBe(true);
+});
