@@ -3093,6 +3093,52 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     expect(checklistEntry(w, "b")).toContain("other");
   });
 
+  test("a removal whose checklist write failed is repaired by the exit gate even though the retry is refused and the gate fails", async () => {
+    const chg = request();
+    const w = Object.assign(await world({ body: PR_BODY, change: chg }, true, planBody()), { chg });
+    await rec(w, "a", [t("does work", "AC-1.1")]);
+    const original = w.deps.codeHost!.setChangeChecklist.bind(w.deps.codeHost);
+    let failing = true;
+    w.deps.codeHost!.setChangeChecklist = async (input) => { if (failing) { failing = false; throw new Error("GitHub incident"); } return original(input); };
+    const first = await rm(w, { criterionId: "a", caseId: "AC-1.1" });
+    expect(JSON.stringify((first as Pass).output)).toContain("GitHub incident");
+    expect(tests(w, "a")).toEqual([]);
+    expect(checklistEntry(w, "a")).toContain("does work");
+    // The retry is refused as a missing link and writes nothing.
+    const writes = checklists(w);
+    expect((await rm(w, { criterionId: "a", caseId: "AC-1.1" })).status).toBe("fail");
+    expect(checklists(w)).toBe(writes);
+    // The gate fails (no tests linked) but still refreshes the checklist from the stored evidence.
+    const verified = await run("change.criterionTestsVerified", { context: ctx({ item: { criteria: [{ id: "a", text: "x", manual: false }] } as never }), deps: w.deps }) as Fail;
+    expect(verified.status).toBe("fail");
+    expect(checklistEntry(w, "a")).not.toContain("does work");
+  });
+
+  test("an older checklist write that finishes after a removal cannot leave the removed test in the pull request", async () => {
+    const chg = request();
+    const w = Object.assign(await world({ body: PR_BODY, change: chg }, true, planBody()), { chg });
+    const original = w.deps.codeHost!.setChangeChecklist.bind(w.deps.codeHost);
+    let release!: () => void;
+    let reached!: () => void;
+    const paused = new Promise<void>((resolve) => { release = resolve; });
+    const atWrite = new Promise<void>((resolve) => { reached = resolve; });
+    let first = true;
+    w.deps.codeHost!.setChangeChecklist = async (input) => {
+      if (first) { first = false; reached(); await paused; }
+      return original(input);
+    };
+    const recording = rec(w, "a", [t("does work", "AC-1.1")]);
+    await atWrite;
+    expect(byCase(w, "a")).toEqual(["AC-1.1:does work:tests/a.test.ts"]);
+    const removal = rm(w, { criterionId: "a", caseId: "AC-1.1" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    expect((await recording).status).toBe("pass");
+    expect((await removal).status).toBe("pass");
+    expect(tests(w, "a")).toEqual([]);
+    expect(checklistEntry(w, "a")).not.toContain("does work");
+  });
+
   test("AC-31.1/32.1/33.1: the description states the merge, removal and answer", () => {
     const description = registry.require("change.recordCriterionTests").description!;
     expect(description).toContain("adds it or replaces only that case's");

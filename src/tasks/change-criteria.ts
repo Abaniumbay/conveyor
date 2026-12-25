@@ -246,7 +246,19 @@ function render(deps: Deps, headSha: string | null, host?: CriteriaHost): { mark
 }
 
 /** Renders the item's criteria into the change body, skipping the write when it already matches. Never throws on a malformed body. */
-export async function syncChecklist(host: CriteriaHost, deps: Deps, changeId: string): Promise<SyncResult> {
+export function syncChecklist(host: CriteriaHost, deps: Deps, changeId: string): Promise<SyncResult> {
+  // One publication at a time per change; each renders from the evidence stored when it starts, so an older write cannot finish after a newer one.
+  const key = `${deps.repository.address}#${changeId}`;
+  const run = (checklistQueues.get(key) ?? Promise.resolve()).then(() => syncChecklistNow(host, deps, changeId));
+  const tail = run.then(() => undefined, () => undefined);
+  checklistQueues.set(key, tail);
+  void tail.then(() => { if (checklistQueues.get(key) === tail) checklistQueues.delete(key); });
+  return run;
+}
+
+const checklistQueues = new Map<string, Promise<void>>();
+
+async function syncChecklistNow(host: CriteriaHost, deps: Deps, changeId: string): Promise<SyncResult> {
   const address = deps.repository.address;
   const live = await host.getChange({ address, id: changeId });
   const body = live.body ?? "";
@@ -518,7 +530,11 @@ export const criterionTestsVerified: TaskDefinition<unknown, unknown, Deps> = {
     const manualCriteria = new Set(context.item!.criteria.filter((criterion) => criterion.manual).map((criterion) => criterion.id));
     const uncovered = casesNeedingTests(plan, manualCriteria).filter((id) => !covered.has(id) && !gaps.some((gap) => gap.includes(`(case ${id})`)));
     if (uncovered.length > 0) gaps.push(`planned cases without a linked test at ${live.headSha}: ${uncovered.join(", ")}`);
-    if (gaps.length > 0) return fail(`Criterion test evidence is incomplete or stale: ${gaps.join("; ")}`);
+    if (gaps.length > 0) {
+      // Stored evidence may have changed since the checklist was last written (e.g. a removal whose write failed); refresh it even though the gate fails.
+      await syncChecklist(host, deps, change.ref.id).catch(() => undefined);
+      return fail(`Criterion test evidence is incomplete or stale: ${gaps.join("; ")}`);
+    }
     deps.store.refreshCriterionTestEvidence(deps.issueId, live.headSha, lines);
     const synced = await syncChecklist(host, deps, change.ref.id);
     return synced.ok ? pass() : fail(`Criterion test evidence was verified, but the PR checklist could not be updated: ${synced.message}`);
