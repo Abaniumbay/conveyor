@@ -1058,6 +1058,16 @@ describe("the first required-CI failure follows the gate's route through the sta
     return { outcome, notes, rerunsAtNote, w };
   };
 
+  test("AC-1.1: the first failure follows the configured route and the default route, with its report and no rerun before the first retry", async () => {
+    const configured = await runGate({ return: "implementation" });
+    expect(configured.outcome).toMatchObject({ kind: "correction", targetStageId: "implementation", reason: expect.stringContaining("Tests (failed)"), requiredFixes: [expect.stringContaining('"Tests"')] });
+    expect(configured.w.provider.calls.filter((call) => call.startsWith("rerun"))).toEqual([]);
+    const fallback = await runGate();
+    const retry = fallback.notes.findIndex((note) => note.includes("retrying"));
+    expect(fallback.notes[retry]).toContain("Tests (failed)");
+    expect(fallback.rerunsAtNote[retry]).toBe(0);
+  });
+
   test("with onFail return implementation, returns to implementation with the failure report and does not re-run ci-gate", async () => {
     const { outcome, notes, w } = await runGate({ return: "implementation" });
     expect(outcome).toMatchObject({
@@ -1640,6 +1650,26 @@ describe("the one automatic rerun through the stage executor", () => {
     expect(await returnToGate()).toMatchObject({ kind: "advance" });
     expect(flaky()).toHaveLength(1);
     expect(reruns()).toHaveLength(2);
+  });
+
+  test("AC-9.1 history: only a pass after a rerun records a flaky failure naming the checks that originally failed", async () => {
+    const plain = await gate();
+    plain.w.provider.runs = [ciRun("Tests", "passed")];
+    await plain.execute();
+    plain.w.clock.now += 5 * 60_000;
+    expect(await plain.execute()).toMatchObject({ kind: "advance" });
+    expect(plain.flaky()).toEqual([]);
+    const flakyRun = await gate();
+    flakyRun.w.provider.runs = [ciRun("Tests", "failed", { canRerun: true }), ciRun("Lint", "failed", { canRerun: true })];
+    flakyRun.w.provider.logs["id-Tests"] = "not ok 1 - a";
+    flakyRun.w.provider.logs["id-Lint"] = "not ok 1 - b";
+    await flakyRun.execute();
+    await flakyRun.returnToGate();
+    flakyRun.w.provider.runs = [ciRun("Tests", "passed", { id: "id-Tests-2" }), ciRun("Lint", "passed", { id: "id-Lint-2" })];
+    flakyRun.w.clock.now += 5 * 60_000;
+    expect(await flakyRun.execute()).toMatchObject({ kind: "advance" });
+    expect(flakyRun.flaky().map((event) => event.payload)).toEqual([{ checkNames: ["Lint", "Tests"] }]);
+    expect(flakyRun.w.notes.some(([, note]) => note.includes("Lint, Tests"))).toBe(true);
   });
 
   test("AC-9.1: CI that passes without a rerun records no flaky failure", async () => {
