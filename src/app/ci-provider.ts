@@ -13,6 +13,8 @@ export interface CiRun {
   /** When the provider started / finished the run; absent or null when it did not say. */
   startedAt?: string | null;
   completedAt?: string | null;
+  /** The invocation this run belongs to; a rerun of a run stays in its group, an unrelated run of the same name does not. */
+  group?: string;
 }
 
 export interface CiChange {
@@ -48,9 +50,24 @@ export interface CiDefinition {
   provable: boolean;
 }
 
+/** The provider refused a rerun for good (missing permission, a run that no longer exists); retrying cannot help. */
+export class CiRerunRejectedError extends Error {
+  override readonly name = "CiRerunRejectedError";
+}
+
+/** The provider refused a rerun request without performing it (a rate limit): sending it again later is safe. */
+export class CiRerunDeferredError extends Error {
+  override readonly name = "CiRerunDeferredError";
+}
+
 export interface CiProvider {
   start(change: CiChange, commit: string, retryWindowMs: number, now: number): Promise<string[]>;
   list(change: CiChange, commit: string): Promise<CiRun[]>;
+  /**
+   * The current result of each named check within the given invocation, which `list` may hide behind a newer
+   * same-name run of another invocation. Optional: a provider without invocations has nothing to add.
+   */
+  invocations?(change: CiChange, commit: string, wanted: ReadonlyArray<{ name: string; group: string }>): Promise<CiRun[]>;
   rerun(change: CiChange, runId: string): Promise<void>;
   definitions(change: CiChange, commit: string): Promise<CiDefinition>;
   log(change: CiChange, runId: string, lines?: number): Promise<string>;

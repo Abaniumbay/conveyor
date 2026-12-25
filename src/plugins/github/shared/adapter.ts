@@ -29,6 +29,8 @@ export interface GitHubTransportRequest {
    * calls it before every retry and returns what it finds instead of creating a duplicate.
    */
   recover?: () => Promise<unknown | undefined>;
+  /** Send once: a failure is never retried, because the write may have been accepted before the response was lost. */
+  once?: boolean;
 }
 
 export interface GitHubTransport {
@@ -245,6 +247,7 @@ export interface GitHubCheckRun {
 }
 
 export interface GitHubActionsJob {
+  status?: string | null;
   runner_name?: string | null;
   steps?: Array<{ status?: string | null }> | null;
   run_id?: number;
@@ -1685,6 +1688,8 @@ export class GitHubAdapter implements ItemSourceClient {
     await this.transport.request<unknown>({
       method: "POST",
       path: `repos/${address}/actions/jobs/${jobId}/rerun`,
+      // An accepted rerun leaves the original job completed, so no probe can tell a lost response from a refusal.
+      once: true,
     });
   }
 

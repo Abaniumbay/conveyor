@@ -22,7 +22,8 @@ class FakeCi implements CiProvider {
   listed = 0;
   async start() { return []; }
   async list(_c: CiChange, _commit: string) { this.listed++; return this.runs; }
-  async rerun() {}
+  reruns: string[] = [];
+  async rerun(_c: CiChange, runId: string) { this.reruns.push(runId); }
   async definitions() { return { defined: true, provable: true, summary: "" }; }
   async log(_c: CiChange, runId: string) { return this.logs[runId] ?? ""; }
 }
@@ -107,6 +108,41 @@ describe("AdvisoryCiWatches", () => {
     expect(final).toContain("build (failed)");
     expect(final).toContain("boom: expected 1 got 2");
     expect(watches.get(ID, "head1")!.state).toBe("failed");
+  });
+
+  test("AC-23.1: a failed rerunnable check is never rerun, on the first poll, later polls or a duplicate watch", async () => {
+    const { watches, provider, store } = await setup();
+    provider.runs = [{ ...run("build", "failed"), canRerun: true }];
+    ensure(watches, "head1");
+    await watches.pollDueWatches(T0 + 3 * MIN);
+    ensure(watches, "head1", T0 + 4 * MIN);
+    await watches.pollDueWatches(T0 + 6 * MIN);
+    await watches.pollDueWatches(T0 + 9 * MIN);
+    expect(provider.reruns).toEqual([]);
+    expect(store.executions().ciMarks(ID, "head1", "failed-rerun")).toEqual([]);
+    expect(store.executions().ciMarks(ID, "head1", "failed-first")).toEqual([]);
+  });
+
+  test("AC-24.1: a failed rerunnable check posts its single failure message with focused logs, also across a restart", async () => {
+    const first = await setup();
+    first.provider.runs = [{ ...run("build", "failed"), canRerun: true }];
+    first.provider.logs["id-build"] = "boom: expected 1 got 2";
+    ensure(first.watches, "head1");
+    await first.watches.pollDueWatches(T0 + 3 * MIN);
+    await first.watches.pollDueWatches(T0 + 6 * MIN);
+    const failures = first.posted.filter((entry) => entry.message.includes("CI failed"));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.message).toContain("build (failed)");
+    expect(failures[0]!.message).toContain("boom: expected 1 got 2");
+    first.store.close();
+
+    const second = await setup(first.dir);
+    second.provider.runs = [{ ...run("build", "failed"), canRerun: true }];
+    second.provider.logs["id-build"] = "boom: expected 1 got 2";
+    await second.watches.pollDueWatches(T0 + 9 * MIN);
+    expect(second.posted).toEqual([]);
+    expect(second.provider.reruns).toEqual([]);
+    second.store.close();
   });
 
   test("a restart with the same database keeps the watch and posts the final message exactly once", async () => {

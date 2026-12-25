@@ -248,6 +248,8 @@ export interface CiContext {
     hasLog: boolean;
     /** GitHub confirmed this failed job never reached a runner or an executable step. */
     neverStarted?: { annotation: string | null };
+    /** The invocation the provider says this run belongs to; a rerun stays in its group. */
+    group?: string;
     /** Focused, bounded log of a failed or cancelled run; null when there is none. */
     log: string | null;
   }>;

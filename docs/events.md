@@ -99,6 +99,7 @@ Each event has:
 | `change.headObserved` | fact | Conveyor observed a new current head for an open pull request. | `headSha`: string |
 | `change.opened` | fact | Conveyor recorded a pull request for an item. | `number`: integer<br>`state`: string |
 | `change.stateChanged` | fact | A recorded pull request's state changed (merged, closed, reopened). | `number`: integer<br>`state`: string |
+| `ci.flakyFailure` | fact | Required CI passed for a head after one automatic rerun of the checks that had failed on it: the first failure was random. `checkNames` are the checks that originally failed. | `checkNames`: string[] |
 | `indicator.changed` | fact | A board indicator (such as CI) changed state, progress or head. | `indicatorId`: string<br>`state`: string<br>`progress`: string<br>`headSha`: string \| null |
 | `indicator.cleared` | fact | A board indicator was removed. | `indicatorId`: string |
 

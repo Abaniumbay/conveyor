@@ -136,6 +136,16 @@ describe("execution events", () => {
     expect(moved[0]).toMatchObject({ issueId: ISSUE });
     expect(types(() => journal.saveCursor({ ...cursor, taskInstanceId: "b", list: "exit-gate" }, epoch))).toEqual([]);
   });
+  test("flaky CI records one ci.flakyFailure with the check names, and an unchanged head none", async () => {
+    const { store, during, types } = await world();
+    const journal = store.executions();
+    const recorded = during(() => { expect(journal.recordFlakyCi(ISSUE, "head1", ["Tests", "Lint"], "2026-10-17T00:00:00Z")).toBe(true); });
+    expect(recorded.map((event) => event.type)).toEqual(["ci.flakyFailure"]);
+    expect(recorded[0]).toMatchObject({ issueId: ISSUE, payload: { checkNames: ["Lint", "Tests"] } });
+    expect(types(() => { expect(journal.recordFlakyCi(ISSUE, "head1", ["Tests"], "2026-10-17T00:01:00Z")).toBe(false); })).toEqual([]);
+    // Another head is its own record.
+    expect(types(() => { journal.recordFlakyCi(ISSUE, "head2", ["Tests"], "2026-10-17T00:02:00Z"); })).toEqual(["ci.flakyFailure"]);
+  });
   test("a failed task", async () => {
     const { store, types } = await world();
     const journal = store.executions();
