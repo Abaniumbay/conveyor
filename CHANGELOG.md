@@ -10,6 +10,23 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.33.0] - 2026-12-25
+
+Merged since v0.32.1:
+
+- Check a pending release switch one look at a time, and fix two racy tests (#1061)
+- Rerun failed required CI once on an unchanged head (#1055)
+- Run the test files in parallel in CI (#1060)
+- The Release workflow no longer repeats the test suite (#1059)
+
+### Changed
+
+- When required CI fails and the item comes back to the `ci.passed` gate on the same head with the same failures still current, Conveyor now reruns each failed check once and waits, instead of returning the item again. A rerun that passes lets the item move on and records a `ci.flakyFailure` event naming the checks that first failed. A check that fails again stops the item for `needs-intervention` with links to the original and the rerun; a check the provider cannot rerun, or whose rerun it rejects, stops the item `blocked`. A new head works as before. The first visit that sees a failure still follows the gate's configured route and requests no rerun.
+
+### Fixed
+
+- While Conveyor waited for running work before an upgrade or rollback, two checks that overlapped could both cancel or both perform the same switch. The checks now run one at a time.
+
 ## [0.32.1] - 2026-12-25
 
 Merged since v0.32.0:
