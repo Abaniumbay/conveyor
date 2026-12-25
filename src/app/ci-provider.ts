@@ -63,6 +63,11 @@ export class CiRerunDeferredError extends Error {
 export interface CiProvider {
   start(change: CiChange, commit: string, retryWindowMs: number, now: number): Promise<string[]>;
   list(change: CiChange, commit: string): Promise<CiRun[]>;
+  /**
+   * The current result of each named check within the given invocation, which `list` may hide behind a newer
+   * same-name run of another invocation. Optional: a provider without invocations has nothing to add.
+   */
+  invocations?(change: CiChange, commit: string, wanted: ReadonlyArray<{ name: string; group: string }>): Promise<CiRun[]>;
   rerun(change: CiChange, runId: string): Promise<void>;
   definitions(change: CiChange, commit: string): Promise<CiDefinition>;
   log(change: CiChange, runId: string, lines?: number): Promise<string>;

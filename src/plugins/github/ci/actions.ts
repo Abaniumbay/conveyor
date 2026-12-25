@@ -2,7 +2,6 @@ import { parse as parseYaml } from "yaml";
 import { inflateRawSync } from "node:zlib";
 
 import { FOCUSED_LOG_BREAK } from "../../../app/ci-gate";
-import { classifyUpstreamError } from "../../../tasks/upstream-error";
 import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiDefinition, type CiReportReadOptions, type CiProvider, type CiRun, type CiTestReport, type CiTestReportLocator } from "../../../app/ci-provider";
 import { GitHubTransportError, type GitHubActionsJob, type GitHubAdapter, type GitHubCheckRun } from "../shared/adapter";
 
@@ -182,6 +181,7 @@ function workflowRun(url: string | null | undefined): { group?: string } {
 }
 
 const REJECTION_REASON = {
+  "401": "the GitHub credentials are invalid or expired; renew the token or app credentials with the Actions write permission",
   "403": "the token cannot rerun checks; grant the Actions write permission to the GitHub token or app",
   "404": "the job no longer exists or the token cannot see it",
   "422": "the job cannot be rerun in its current state, for example it is still running or too old to rerun",
@@ -224,17 +224,7 @@ export class GitHubActionsCiProvider implements CiProvider {
     const runs = await this.github.listCheckRuns(change.repository, commit, Number(change.changeId));
     const latest = new Map<string, { raw: GitHubCheckRun; run: CiRun; skipped: boolean; order: number }>();
     for (const raw of runs) {
-      const run: CiRun = {
-        id: String(raw.id),
-        name: raw.name,
-        url: raw.details_url,
-        state: neutralState(raw.status, raw.conclusion),
-        canRerun: raw.app?.slug === "github-actions" && canRerun(raw.status, raw.conclusion),
-        hasLog: raw.app?.slug === "github-actions",
-        startedAt: raw.started_at ?? null,
-        completedAt: raw.completed_at ?? null,
-        ...workflowRun(raw.details_url),
-      };
+      const run = this.#toRun(raw);
       const order = raw.id;
       const current = latest.get(run.name);
       const isSkipped = skipped(run);
@@ -242,7 +232,39 @@ export class GitHubActionsCiProvider implements CiProvider {
         latest.set(run.name, { raw, run, skipped: isSkipped, order });
       }
     }
-    const selected = await Promise.all([...latest.values()].map(async ({ raw, run }) => {
+    const selected = await this.#markNeverStarted(change, [...latest.values()]);
+    return selected.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** The newest result of each wanted check within its own invocation, whatever its state: a skipped rerun is a result too. */
+  async invocations(change: CiChange, commit: string, wanted: ReadonlyArray<{ name: string; group: string }>): Promise<CiRun[]> {
+    const runs = await this.github.listCheckRuns(change.repository, commit, Number(change.changeId));
+    const found: Array<{ raw: GitHubCheckRun; run: CiRun }> = [];
+    for (const { name, group } of wanted) {
+      const newest = runs
+        .filter((raw) => raw.name === name && workflowRun(raw.details_url).group === group)
+        .sort((a, b) => b.id - a.id)[0];
+      if (newest) found.push({ raw: newest, run: this.#toRun(newest) });
+    }
+    return this.#markNeverStarted(change, found);
+  }
+
+  #toRun(raw: GitHubCheckRun): CiRun {
+    return {
+      id: String(raw.id),
+      name: raw.name,
+      url: raw.details_url,
+      state: neutralState(raw.status, raw.conclusion),
+      canRerun: raw.app?.slug === "github-actions" && canRerun(raw.status, raw.conclusion),
+      hasLog: raw.app?.slug === "github-actions",
+      startedAt: raw.started_at ?? null,
+      completedAt: raw.completed_at ?? null,
+      ...workflowRun(raw.details_url),
+    };
+  }
+
+  async #markNeverStarted(change: CiChange, entries: Array<{ raw: GitHubCheckRun; run: CiRun }>): Promise<CiRun[]> {
+    return Promise.all(entries.map(async ({ raw, run }) => {
       if (run.state !== "failed" || raw.app?.slug !== "github-actions") return run;
       const job = await this.github.githubActionsJob(change.repository, raw.id);
       if (!neverStarted(job)) return run;
@@ -252,24 +274,23 @@ export class GitHubActionsCiProvider implements CiProvider {
         .find((message): message is string => Boolean(message)) ?? null;
       return { ...run, neverStarted: { annotation } };
     }));
-    return selected.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   async rerun(change: CiChange, runId: string): Promise<void> {
     try {
       await this.github.rerunJob(change.repository, Number(runId));
     } catch (error) {
-      // Only a refusal that retrying cannot change is permanent; a rate limit was refused before it did anything, and
-      // any other transient failure may follow an accepted request, so it is rethrown unchanged.
+      // Only a definite refusal is acted on. A rate limit was refused before it did anything; an authentication,
+      // permission or state rejection cannot be fixed by retrying. Any other failure (a 5xx, a lost response)
+      // may follow an accepted request, so it is rethrown unchanged.
       if (error instanceof GitHubTransportError) {
         const text = `${error.stderr} ${error.message}`;
-        const kind = classifyUpstreamError(error).kind;
-        if (kind === "permanent" && /\(HTTP (403|404|422)\)/.test(text)) {
-          const status = /\(HTTP (\d+)\)/.exec(text)![1] as "403" | "404" | "422";
-          throw new CiRerunRejectedError(`GitHub refused the rerun (HTTP ${status}): ${REJECTION_REASON[status]}`);
-        }
-        if (kind === "transient" && /rate limit|too many requests|\(HTTP 429\)/i.test(text)) {
+        const status = /\(HTTP (\d{3})\)/.exec(text)?.[1];
+        if (status === "429" || (status === "403" && /rate limit/i.test(text)) || (status === undefined && /skipped: GitHub rate limit, paused/.test(error.message))) {
           throw new CiRerunDeferredError("GitHub rate-limited the rerun request");
+        }
+        if (status === "401" || status === "403" || status === "404" || status === "422") {
+          throw new CiRerunRejectedError(`GitHub refused the rerun (HTTP ${status}): ${REJECTION_REASON[status]}`);
         }
       }
       throw error;

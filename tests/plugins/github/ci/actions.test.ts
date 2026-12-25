@@ -229,6 +229,35 @@ describe("GitHub Actions CiProvider contract", () => {
     expect((await provider(transport).list(change, "commit-1"))[0]).toMatchObject({ group: "900" });
     expect(transport.requests.some((request) => request.path.includes("/actions/jobs/"))).toBe(false);
   });
+  test("a definite authentication rejection is permanent with an actionable reason; a 5xx that mentions a rate limit stays ambiguous", async () => {
+    const refusal = (status: number, text: string) => new GitHubTransportError(`GitHub API POST repos/owner/repo/actions/jobs/12/rerun failed: ${text} (HTTP ${status})`, 1, `gh: ${text} (HTTP ${status})`);
+    const unauthorized = new FakeTransport();
+    unauthorized.rerunFailure = refusal(401, "Bad credentials ghp_secret");
+    const rejected = await provider(unauthorized).rerun(change, "12").catch((caught) => caught) as Error;
+    expect(rejected).toBeInstanceOf(CiRerunRejectedError);
+    expect(rejected.message).toStartWith("GitHub refused the rerun (HTTP 401): ");
+    expect(rejected.message).toContain("renew the token");
+    expect(rejected.message).not.toContain("ghp_secret");
+    // An ambiguous response to a write is never treated as known-unsent, whatever its body says.
+    const gateway = refusal(502, "upstream rate limit exceeded, too many requests");
+    const transport = new FakeTransport();
+    transport.rerunFailure = gateway;
+    expect(await provider(transport).rerun(change, "12").catch((caught) => caught)).toBe(gateway);
+  });
+  test("overlapping workflow invocations: list keeps one run per name, invocations returns the requested workflow's own newest result, even a skipped one", async () => {
+    const at = (id: number, workflow: number, status: string, conclusion: string | null) =>
+      ({ ...check(id, "Tests", status, conclusion), details_url: `https://github.com/owner/repo/actions/runs/${workflow}/job/${id}` });
+    const transport = new FakeTransport();
+    transport.runs = [at(11, 900, "completed", "failure"), at(12, 900, "completed", "success"), at(20, 901, "completed", "success")];
+    transport.jobs = { 11: { runner_name: "r", steps: [{ status: "completed" }] } };
+    const instance = provider(transport);
+    expect((await instance.list(change, "commit-1")).map((run) => run.id)).toEqual(["20"]);
+    expect(await instance.invocations(change, "commit-1", [{ name: "Tests", group: "900" }])).toMatchObject([{ id: "12", state: "passed", group: "900" }]);
+    transport.runs = [at(11, 900, "completed", "failure"), at(12, 900, "completed", "skipped")];
+    expect((await instance.list(change, "commit-1")).map((run) => run.id)).toEqual(["11"]);
+    expect(await instance.invocations(change, "commit-1", [{ name: "Tests", group: "900" }])).toMatchObject([{ id: "12", state: "skipped" }]);
+    expect(await instance.invocations(change, "commit-1", [{ name: "Tests", group: "999" }])).toEqual([]);
+  });
   test("a rerun whose response is lost is sent once even though the original job still reports completed", async () => {
     // GitHub accepted the POST (the original job stays completed) but the response never arrived.
     const posts: string[] = [];

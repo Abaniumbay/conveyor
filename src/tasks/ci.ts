@@ -85,6 +85,16 @@ const load: TaskDefinition<unknown, unknown, Deps> = {
     catch (error) { observeCiError(deps.store, { ...indicator, error }); throw error; }
     observeCi(deps.store, { ...indicator, runs: all });
     const listed = all.filter((run) => !ignored.has(run.name));
+    // The result of a requested rerun may sit behind a newer same-name run of another invocation: add it to the snapshot.
+    const wanted = readMarks<OriginalFailure>(marks, deps.issueId, head, "failed-rerun")
+      .filter((request) => request.group !== undefined && !ignored.has(request.name)
+        && !all.some((run) => run.name === request.name && run.group === request.group && run.id !== request.id))
+      .map((request) => ({ name: request.name, group: request.group! }));
+    if (wanted.length > 0 && provider.invocations) {
+      for (const run of await provider.invocations(target, head, wanted)) {
+        if (!listed.some((candidate) => candidate.id === run.id)) listed.push(run);
+      }
+    }
     const definition = await provider.definitions(target, head);
     const reruns = marks.ciMarks(deps.issueId, head, "rerun");
     const started = marks.ciMarks(deps.issueId, head, "started");
@@ -140,6 +150,12 @@ async function rerunCancelled(deps: Deps, target: CiChange, head: string, candid
         if (error instanceof RepositoryPausedError) {
           marks.unmarkCi(deps.issueId, head, "rerun", run.name);
           marks.unmarkCi(deps.issueId, head, "rerun-id", run.id);
+        }
+        // A rate limit refused the request before it did anything: release the marks so the next attempt sends it.
+        if (error instanceof CiRerunDeferredError) {
+          marks.unmarkCi(deps.issueId, head, "rerun", run.name);
+          marks.unmarkCi(deps.issueId, head, "rerun-id", run.id);
+          throw new InfrastructureError(`Rerunning ${run.name} was deferred: ${error.message}`);
         }
         throw error;
       }
@@ -305,7 +321,7 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
     }
     // CI passed after the one rerun of failed checks: the first failure was random. Recorded once per head.
     // Only a check whose rerun verifiably passed counts, and none when an operator had to rerun a refused request.
-    const refused = readMarks(marks, deps.issueId, snapshot.headSha, "failed-rejected").length > 0;
+    const refused = readMarks<{ name: string }>(marks, deps.issueId, snapshot.headSha, "failed-rejected").some((entry) => !ignoredChecks(deps).has(entry.name));
     const rerunChecks = refused ? [] : requests.filter((request) => !ignoredChecks(deps).has(request.name) && rerunResult(request, snapshot)?.state === "passed").map((request) => request.name);
     if (rerunChecks.length > 0 && marks.recordFlakyCi(deps.issueId, snapshot.headSha, rerunChecks, now(deps).toISOString())) {
       await deps.notify?.(`Flaky CI at ${sha}: ${[...rerunChecks].sort().join(", ")} failed first and passed on one automatic rerun.`, instance.stage);
@@ -325,10 +341,9 @@ const originalOf = (run: FailedRun, url: string | null): OriginalFailure => ({ i
  * A same-name run of another invocation is unrelated and is not the answer to the request.
  */
 function rerunResult(request: OriginalFailure, snapshot: CiContext): FailedRun | null {
-  const current = snapshot.runs.find((run) => run.name === request.name);
-  if (!current || current.id === request.id) return null;
-  if (request.group !== undefined && current.group !== request.group) return null;
-  return current;
+  const candidates = snapshot.runs.filter((run) => run.name === request.name && run.id !== request.id
+    && (request.group === undefined || run.group === request.group));
+  return candidates.sort((a, b) => (Number(b.id) - Number(a.id)) || 0)[0] ?? null;
 }
 
 function readMarks<T>(marks: ExecutionStore, issueId: string, head: string, kind: CiMarkKind): T[] {
@@ -360,22 +375,28 @@ async function followRerun(scope: RerunScope & { requests: OriginalFailure[]; fa
   const head = snapshot.headSha;
   const ignored = ignoredChecks(deps);
   // A refused request stays refused unless the check has since passed on a run that is not the original: an operator rerun.
-  const rejected = readMarks<{ name: string; reason: string }>(marks, deps.issueId, head, "failed-rejected").filter((entry) => {
+  const rejected = readMarks<{ name: string; reason: string }>(marks, deps.issueId, head, "failed-rejected").filter((entry) => !ignored.has(entry.name)).filter((entry) => {
     const request = requests.find((candidate) => candidate.name === entry.name);
-    const current = snapshot.runs.find((run) => run.name === entry.name);
-    return !(request && current && current.id !== request.id && (current.state === "passed" || current.state === "skipped"));
+    const current = request ? rerunResult(request, snapshot) : null;
+    return !(current && (current.state === "passed" || current.state === "skipped"));
   });
   if (rejected.length > 0) return blocked(rejectedRerunReason(rejected, sha));
   const waiting: string[] = [];
   const again: Array<{ request: OriginalFailure; run: FailedRun }> = [];
+  const cancelled: FailedRun[] = [];
+  const neverStarted: FailedRun[] = [];
   for (const request of requests) {
     if (ignored.has(request.name)) continue;
-    const current = snapshot.runs.find((run) => run.name === request.name);
     const result = rerunResult(request, snapshot);
-    if (!current || !result || running.includes(result)) { waiting.push(`${request.name} (rerun requested)`); continue; }
-    if (result.neverStarted !== undefined) throw new InfrastructureError(describeNeverStartedCi([result]));
-    if (result.state === "cancelled") return blocked(cancelledReason([result], new Set([request.name]), sha));
-    if (result.state === "failed") again.push({ request, run: result });
+    if (!result || running.includes(result)) { waiting.push(`${request.name} (rerun requested)`); continue; }
+    if (result.neverStarted !== undefined) neverStarted.push(result);
+    else if (result.state === "cancelled") cancelled.push(result);
+    else if (result.state === "failed") again.push({ request, run: result });
+  }
+  if (again.length === 0) {
+    // Without an executed rerun failure, a rerun that never started is an infrastructure problem and a cancelled one stops blocked.
+    if (neverStarted.length > 0) throw new InfrastructureError(describeNeverStartedCi(neverStarted));
+    if (cancelled.length > 0) return blocked(cancelledReason(cancelled, new Set(cancelled.map((run) => run.name)), sha));
   }
   if (again.length > 0) {
     const lines = again.map(({ request, run }) => {
