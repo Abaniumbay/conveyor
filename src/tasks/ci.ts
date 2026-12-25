@@ -11,7 +11,7 @@ import { z } from "zod";
 import { RepositoryPausedError } from "../core/repository-pause";
 import { observeCi, observeCiError } from "../app/indicators";
 import { boundLog, boundSnapshotLogs, ciFailureFingerprint, classifyRuns, ciAnnouncement, describeCiFailure, describeNeverStartedCi, readRunLog } from "../app/ci-gate";
-import { CiRerunRejectedError, type CiChange, type CiProvider } from "../app/ci-provider";
+import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiProvider } from "../app/ci-provider";
 import type { CodeHost } from "../codehost/types";
 import { changeTopic, ciTopic } from "../events/topics";
 import { StaleEpochError, type CiGateObservation, type CiMarkKind, type ExecutionStore } from "../db/journal";
@@ -53,6 +53,7 @@ function providerOf(deps: Deps): CiProvider {
   return deps.ci.provider();
 }
 
+const ignoredChecks = (deps: Deps): ReadonlySet<string> => new Set(deps.config.repositories[deps.repository.id]?.ci.ignoreChecks ?? []);
 const now = (deps: Deps): Date => (deps.clock ?? (() => new Date()))();
 const short = (sha: string) => sha.slice(0, 7);
 
@@ -103,6 +104,7 @@ const load: TaskDefinition<unknown, unknown, Deps> = {
         rerunnable: run.canRerun,
         hasLog: run.hasLog,
         ...(run.neverStarted === undefined ? {} : { neverStarted: run.neverStarted }),
+        ...(run.attempt === undefined ? {} : { attempt: run.attempt }),
         log,
       });
     }
@@ -268,7 +270,7 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
         for (const stale of marks.ciMarks(deps.issueId, snapshot.headSha, "failed-first")) marks.unmarkCi(deps.issueId, snapshot.headSha, "failed-first", stale);
         for (const stale of marks.ciMarks(deps.issueId, snapshot.headSha, "failed-visit")) marks.unmarkCi(deps.issueId, snapshot.headSha, "failed-visit", stale);
         const at = now(deps).toISOString();
-        for (const run of candidates) marks.markCi(deps.issueId, snapshot.headSha, "failed-first", JSON.stringify({ id: run.id, name: run.name, url: run.url } satisfies OriginalFailure), at);
+        for (const run of candidates) marks.markCi(deps.issueId, snapshot.headSha, "failed-first", JSON.stringify(originalOf(run, run.url)), at);
         marks.markCi(deps.issueId, snapshot.headSha, "failed-visit", instance.idempotencyKey, at);
       }
       // No route of its own: the gate's configured `onFail` (normally a return to implementation) decides.
@@ -302,7 +304,9 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
       });
     }
     // CI passed after the one rerun of failed checks: the first failure was random. Recorded once per head.
-    const rerunChecks = requests.map((request) => request.name);
+    // Only a check whose rerun verifiably passed counts, and none when an operator had to rerun a refused request.
+    const refused = readMarks(marks, deps.issueId, snapshot.headSha, "failed-rejected").length > 0;
+    const rerunChecks = refused ? [] : requests.filter((request) => !ignoredChecks(deps).has(request.name) && rerunResult(request, snapshot)?.state === "passed").map((request) => request.name);
     if (rerunChecks.length > 0 && marks.recordFlakyCi(deps.issueId, snapshot.headSha, rerunChecks, now(deps).toISOString())) {
       await deps.notify?.(`Flaky CI at ${sha}: ${[...rerunChecks].sort().join(", ")} failed first and passed on one automatic rerun.`, instance.stage);
     }
@@ -310,8 +314,22 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
   },
 };
 
-interface OriginalFailure { id: string; name: string; url: string | null }
+interface OriginalFailure { id: string; name: string; url: string | null; attempt?: { group: string; number: number } }
 type FailedRun = CiContext["runs"][number];
+
+const originalOf = (run: FailedRun, url: string | null): OriginalFailure => ({ id: run.id, name: run.name, url, ...(run.attempt ? { attempt: run.attempt } : {}) });
+
+/**
+ * The result of the rerun requested for a check: the provider's current run of that name when it is a
+ * later attempt of the original run's own invocation (or, where the provider reports none, a different run).
+ * A same-name run of another invocation is unrelated and is not the answer to the request.
+ */
+function rerunResult(request: OriginalFailure, snapshot: CiContext): FailedRun | null {
+  const current = snapshot.runs.find((run) => run.name === request.name);
+  if (!current || current.id === request.id) return null;
+  if (request.attempt && !(current.attempt?.group === request.attempt.group && current.attempt.number > request.attempt.number)) return null;
+  return current;
+}
 
 function readMarks<T>(marks: ExecutionStore, issueId: string, head: string, kind: CiMarkKind): T[] {
   return marks.ciMarks(issueId, head, kind).map((value) => JSON.parse(value) as T);
@@ -340,17 +358,24 @@ async function followRerun(scope: RerunScope & { requests: OriginalFailure[]; fa
   const { deps, snapshot, requests, failures, running, sha } = scope;
   const marks = deps.store.executions();
   const head = snapshot.headSha;
-  const rejected = readMarks<{ name: string; reason: string }>(marks, deps.issueId, head, "failed-rejected");
+  const ignored = ignoredChecks(deps);
+  // A refused request stays refused unless the check has since passed on a run that is not the original: an operator rerun.
+  const rejected = readMarks<{ name: string; reason: string }>(marks, deps.issueId, head, "failed-rejected").filter((entry) => {
+    const request = requests.find((candidate) => candidate.name === entry.name);
+    const current = snapshot.runs.find((run) => run.name === entry.name);
+    return !(request && current && current.id !== request.id && (current.state === "passed" || current.state === "skipped"));
+  });
   if (rejected.length > 0) return blocked(rejectedRerunReason(rejected, sha));
   const waiting: string[] = [];
   const again: Array<{ request: OriginalFailure; run: FailedRun }> = [];
   for (const request of requests) {
+    if (ignored.has(request.name)) continue;
     const current = snapshot.runs.find((run) => run.name === request.name);
-    if (!current || running.includes(current)) waiting.push(current ? current.name : `${request.name} (rerun requested)`);
-    else if (current.state === "failed" || current.state === "cancelled") {
-      if (current.id === request.id) waiting.push(`${request.name} (rerun requested)`);
-      else again.push({ request, run: current });
-    }
+    const result = rerunResult(request, snapshot);
+    if (!current || !result || running.includes(result)) { waiting.push(`${request.name} (rerun requested)`); continue; }
+    if (result.neverStarted !== undefined) throw new InfrastructureError(describeNeverStartedCi([result]));
+    if (result.state === "cancelled") return blocked(cancelledReason([result], new Set([request.name]), sha));
+    if (result.state === "failed") again.push({ request, run: result });
   }
   if (again.length > 0) {
     const lines = again.map(({ request, run }) => {
@@ -398,7 +423,7 @@ async function requestReruns(scope: RerunScope & { targets: FailedRun[]; request
   for (const run of targets) {
     // Fence every request against the stage the gate runs in: a pause or stage change in between sends nothing.
     if (context.run && marks.stageEpoch(deps.issueId) !== context.run.stageEpoch) throw new StaleEpochError(deps.issueId, context.run.stageEpoch, marks.stageEpoch(deps.issueId));
-    const entry = JSON.stringify({ id: run.id, name: run.name, url: originals.find((original) => original.id === run.id)?.url ?? run.url } satisfies OriginalFailure);
+    const entry = JSON.stringify(originalOf(run, originals.find((original) => original.id === run.id)?.url ?? run.url));
     if (!marks.markCi(deps.issueId, head, "failed-rerun", entry, now(deps).toISOString()).fresh) continue;
     try {
       await provider.rerun(target, run.id);
@@ -412,6 +437,11 @@ async function requestReruns(scope: RerunScope & { targets: FailedRun[]; request
       if (error instanceof RepositoryPausedError) {
         marks.unmarkCi(deps.issueId, head, "failed-rerun", entry);
         throw error;
+      }
+      // A refusal that did nothing (a rate limit) leaves the check unrequested: release it so the next attempt sends it.
+      if (error instanceof CiRerunDeferredError) {
+        marks.unmarkCi(deps.issueId, head, "failed-rerun", entry);
+        throw new InfrastructureError(`Rerunning ${run.name} was deferred: ${error.message}`);
       }
       if (error instanceof InfrastructureError) throw error;
       throw new InfrastructureError(`Rerunning ${run.name} failed: ${error instanceof Error ? error.message : String(error)}`);

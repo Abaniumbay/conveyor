@@ -3,7 +3,8 @@ import { deflateRawSync } from "node:zlib";
 import { QUALITY_REPORT_MAX_BYTES, readQualityEvidence } from "../../../../src/app/ci-quality-report";
 import { InfrastructureError } from "../../../../src/tasks/contract";
 import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubTransportRequest } from "../../../../src/plugins/github/shared/adapter";
-import { CiRerunRejectedError } from "../../../../src/app/ci-provider";
+import { RetryingGitHubTransport } from "../../../../src/plugins/github/shared/retry";
+import { CiRerunDeferredError, CiRerunRejectedError } from "../../../../src/app/ci-provider";
 import { GitHubActionsCiProvider } from "../../../../src/plugins/github/ci/actions";
 import { ciProviderContract } from "../../../app/ci-provider.contract";
 
@@ -36,7 +37,7 @@ class FakeTransport implements GitHubTransport {
     if (request.path.includes("/check-runs")) return [{ check_runs: this.runs }] as T;
     if (request.path.includes("/actions/jobs/") && !request.path.endsWith("/logs") && !request.path.endsWith("/rerun")) {
       const id = Number(request.path.split("/").at(-1));
-      return this.jobs[id] as T;
+      return (this.jobs[id] ?? {}) as T;
     }
     if (request.path.includes("/actions/jobs/") && request.path.endsWith("/logs")) return "build log" as T;
     if (request.path.includes("/actions/jobs/") && request.path.endsWith("/rerun")) {
@@ -202,25 +203,45 @@ describe("GitHub Actions CiProvider contract", () => {
       transport.rerunFailure = refusal(status, "Resource not accessible by integration token ghp_secret");
       const error = await provider(transport).rerun(change, "12").catch((caught) => caught);
       expect(error).toBeInstanceOf(CiRerunRejectedError);
-      expect((error as Error).message).toBe(`GitHub refused the rerun (HTTP ${status})`);
+      const message = (error as Error).message;
+      expect(message).toStartWith(`GitHub refused the rerun (HTTP ${status}): `);
+      expect(message).not.toContain("ghp_secret");
+      expect(message).not.toContain("Resource not accessible");
     }
-    for (const failure of [refusal(403, "You have exceeded a secondary rate limit"), refusal(429, "Too Many Requests"), refusal(502, "Bad Gateway")]) {
+    // The operator learns what to change, not only a status code.
+    const forbidden = new FakeTransport();
+    forbidden.rerunFailure = refusal(403, "Resource not accessible by integration");
+    expect(((await provider(forbidden).rerun(change, "12").catch((caught) => caught)) as Error).message).toContain("Actions write permission");
+    // A rate limit was refused without effect, so the write is known not to have happened.
+    for (const failure of [refusal(403, "You have exceeded a secondary rate limit"), refusal(429, "Too Many Requests")]) {
       const transport = new FakeTransport();
       transport.rerunFailure = failure;
-      const error = await provider(transport).rerun(change, "12").catch((caught) => caught);
-      expect(error).toBe(failure);
+      expect(await provider(transport).rerun(change, "12").catch((caught) => caught)).toBeInstanceOf(CiRerunDeferredError);
     }
-  });
-  test("a retried rerun request first checks whether the job was already restarted", async () => {
+    // A server error may follow an accepted request: it is surfaced unchanged and never treated as known-unsent.
+    const bad = refusal(502, "Bad Gateway");
     const transport = new FakeTransport();
-    transport.jobs[12] = { status: "completed" };
-    await provider(transport).rerun(change, "12");
-    const recover = transport.requests.find((request) => request.path.endsWith("/rerun"))!.recover!;
-    // The original result is still reported: the request did not reach GitHub, so it may be sent again.
-    expect(await recover()).toBeUndefined();
-    // The job is queued again: the first attempt was accepted and must not be repeated.
-    transport.jobs[12] = { status: "queued" };
-    expect(await recover()).toBeNull();
+    transport.rerunFailure = bad;
+    expect(await provider(transport).rerun(change, "12").catch((caught) => caught)).toBe(bad);
+  });
+  test("lists the invocation and attempt of a github-actions check so a rerun can be told from an unrelated run", async () => {
+    const transport = new FakeTransport(); transport.runs = [check(12, "Tests", "completed", "success")];
+    transport.jobs[12] = { status: "completed", run_id: 900, run_attempt: 2 };
+    expect((await provider(transport).list(change, "commit-1"))[0]).toMatchObject({ attempt: { group: "900", number: 2 } });
+  });
+  test("a rerun whose response is lost is sent once even though the original job still reports completed", async () => {
+    // GitHub accepted the POST (the original job stays completed) but the response never arrived.
+    const posts: string[] = [];
+    const inner: GitHubTransport = {
+      async request<T>(request: GitHubTransportRequest): Promise<T> {
+        if (request.method === "POST") { posts.push(request.path); throw new GitHubTransportError("GitHub API POST failed: Bad Gateway (HTTP 502)", 1, "gh: Bad Gateway (HTTP 502)"); }
+        return { status: "completed" } as T;
+      },
+    };
+    const retrying = new RetryingGitHubTransport(inner, { backoffMs: [1, 1], sleep: async () => {} });
+    const error = await new GitHubActionsCiProvider(new GitHubAdapter(retrying, "conveyor")).rerun(change, "12").catch((caught) => caught);
+    expect(error).toBeInstanceOf(GitHubTransportError);
+    expect(posts).toHaveLength(1);
   });
   test("records the change as the owner of the check runs and job log it reads, so retention can attribute them", async () => {
     const transport = new FakeTransport(); transport.runs = [check(12, "Cancelled", "completed", "cancelled")];

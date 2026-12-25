@@ -3,7 +3,7 @@ import { inflateRawSync } from "node:zlib";
 
 import { FOCUSED_LOG_BREAK } from "../../../app/ci-gate";
 import { classifyUpstreamError } from "../../../tasks/upstream-error";
-import { CiRerunRejectedError, type CiChange, type CiDefinition, type CiReportReadOptions, type CiProvider, type CiRun, type CiTestReport, type CiTestReportLocator } from "../../../app/ci-provider";
+import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiDefinition, type CiReportReadOptions, type CiProvider, type CiRun, type CiTestReport, type CiTestReportLocator } from "../../../app/ci-provider";
 import { GitHubTransportError, type GitHubActionsJob, type GitHubAdapter, type GitHubCheckRun } from "../shared/adapter";
 
 export interface GitHubActionsTrigger {
@@ -175,6 +175,12 @@ function changeEvents(source: string): string[] {
   return events.filter((event) => CHANGE_EVENTS.includes(event));
 }
 
+const REJECTION_REASON = {
+  "403": "the token cannot rerun checks; grant the Actions write permission to the GitHub token or app",
+  "404": "the job no longer exists or the token cannot see it",
+  "422": "the job cannot be rerun in its current state, for example it is still running or too old to rerun",
+} as const;
+
 /** GitHub Actions adapter. GitHub vocabulary stays at this provider boundary. */
 export class GitHubActionsCiProvider implements CiProvider {
   readonly #started = new Map<string, number>();
@@ -230,14 +236,17 @@ export class GitHubActionsCiProvider implements CiProvider {
       }
     }
     const selected = await Promise.all([...latest.values()].map(async ({ raw, run }) => {
-      if (run.state !== "failed" || raw.app?.slug !== "github-actions") return run;
+      if (raw.app?.slug !== "github-actions") return run;
       const job = await this.github.githubActionsJob(change.repository, raw.id);
-      if (!neverStarted(job)) return run;
+      const withAttempt: CiRun = job.run_id !== undefined && job.run_attempt !== undefined
+        ? { ...run, attempt: { group: String(job.run_id), number: job.run_attempt } }
+        : run;
+      if (run.state !== "failed" || !neverStarted(job)) return withAttempt;
       const annotations = await this.github.checkRunAnnotations(change.repository, raw.id);
       const annotation = annotations
         .map((candidate) => candidate.message?.trim())
         .find((message): message is string => Boolean(message)) ?? null;
-      return { ...run, neverStarted: { annotation } };
+      return { ...withAttempt, neverStarted: { annotation } };
     }));
     return selected.sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -246,11 +255,18 @@ export class GitHubActionsCiProvider implements CiProvider {
     try {
       await this.github.rerunJob(change.repository, Number(runId));
     } catch (error) {
-      // Only a refusal that retrying cannot change is permanent; a rate-limit 403 or a 5xx stays transient.
-      if (error instanceof GitHubTransportError && classifyUpstreamError(error).kind === "permanent"
-        && /\(HTTP (403|404|422)\)/.test(`${error.stderr} ${error.message}`)) {
-        const status = /\(HTTP (\d+)\)/.exec(`${error.stderr} ${error.message}`)![1];
-        throw new CiRerunRejectedError(`GitHub refused the rerun (HTTP ${status})`);
+      // Only a refusal that retrying cannot change is permanent; a rate limit was refused before it did anything, and
+      // any other transient failure may follow an accepted request, so it is rethrown unchanged.
+      if (error instanceof GitHubTransportError) {
+        const text = `${error.stderr} ${error.message}`;
+        const kind = classifyUpstreamError(error).kind;
+        if (kind === "permanent" && /\(HTTP (403|404|422)\)/.test(text)) {
+          const status = /\(HTTP (\d+)\)/.exec(text)![1] as "403" | "404" | "422";
+          throw new CiRerunRejectedError(`GitHub refused the rerun (HTTP ${status}): ${REJECTION_REASON[status]}`);
+        }
+        if (kind === "transient" && /rate limit|too many requests|\(HTTP 429\)/i.test(text)) {
+          throw new CiRerunDeferredError("GitHub rate-limited the rerun request");
+        }
       }
       throw error;
     }

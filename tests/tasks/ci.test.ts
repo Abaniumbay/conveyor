@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { CiRerunRejectedError, type CiChange, type CiDefinition, type CiProvider, type CiRun } from "../../src/app/ci-provider";
+import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiDefinition, type CiProvider, type CiRun } from "../../src/app/ci-provider";
 import type { ChangeDelivery, ChangeRequest, CodeHost } from "../../src/codehost/types";
 import { configSchema } from "../../src/config/schema";
 import { RepositoryPausedError } from "../../src/core/repository-pause";
@@ -1040,9 +1040,11 @@ describe("the first required-CI failure follows the gate's route through the sta
     w.provider.onRerun = (target) => { target.state = "running"; };
     w.provider.logs["id-Tests"] = "not ok 1 - first failure";
     const notes: string[] = [];
+    /** How many reruns the provider had received when each note was posted. */
+    const rerunsAtNote: number[] = [];
     const executor = new StageExecutor({
       registry, journal: w.store.executions(), clock: () => new Date(w.clock.now),
-      notify: (message) => { notes.push(message); }, setStatus: () => {}, settings: { maxReturns: 5 },
+      notify: (message) => { notes.push(message); rerunsAtNote.push(w.provider.calls.filter((call) => call.startsWith("rerun")).length); }, setStatus: () => {}, settings: { maxReturns: 5 },
     });
     const baseContext: TaskContext = {
       schemaVersion: 1, configHash: "h",
@@ -1053,7 +1055,7 @@ describe("the first required-CI failure follows the gate's route through the sta
     };
     const pipeline = compilePipeline({ config: gateConfig(onFail), repositoryId: "sample", registry });
     const outcome = await executor.execute({ issueId: "i1", pipeline, stageId: "ci-gate", baseContext, deps: w.deps });
-    return { outcome, notes, w };
+    return { outcome, notes, rerunsAtNote, w };
   };
 
   test("with onFail return implementation, returns to implementation with the failure report and does not re-run ci-gate", async () => {
@@ -1070,7 +1072,11 @@ describe("the first required-CI failure follows the gate's route through the sta
   });
 
   test("without onFail, the first failure takes the default gate-failure path; its in-place retry on the same head reruns the check once (AC-1.1)", async () => {
-    const { outcome, notes, w } = await runGate();
+    const { outcome, notes, rerunsAtNote, w } = await runGate();
+    // The first failure is retried with its failure report before any rerun was requested.
+    const retry = notes.findIndex((note) => note.includes("retrying"));
+    expect(notes[retry]).toContain("Tests (failed)");
+    expect(rerunsAtNote[retry]).toBe(0);
     // The default exit-gate path retries the stage in place: that is the same head seen again, so the failed check is rerun once.
     expect(outcome).toMatchObject({ kind: "parked", reason: "pending" });
     expect(notes.filter((note) => note.includes("retrying"))).toHaveLength(1);
@@ -1397,6 +1403,91 @@ describe("the one automatic rerun of failed required checks on an unchanged head
     }
   });
 
+  const flakyEvents = (w: W) => w.store.events().read({ issueId: "i1" }).filter((event) => event.type === "ci.flakyFailure");
+
+  test("AC-18.2: a rerun the provider refused without effect is released and sent again on the next visit", async () => {
+    const w = await world();
+    w.provider.runs = [ciRun("Tests", "failed", { canRerun: true })];
+    w.provider.onRerun = (target) => { target.state = "running"; };
+    await visit(w, "first", ci({ runs: [failedRun("Tests")] }));
+    w.provider.rerunErrors = [new CiRerunDeferredError("GitHub rate-limited the rerun request")];
+    await expect(visit(w, "second", ci({ runs: [failedRun("Tests")] }))).rejects.toBeInstanceOf(InfrastructureError);
+    expect(w.store.executions().ciMarks("i1", "head1", "failed-rerun")).toEqual([]);
+    const next = await visit(w, "third", ci({ runs: [failedRun("Tests")] }));
+    expect(next.status).toBe("pending");
+    expect(reruns(w)).toEqual(["rerun id-Tests", "rerun id-Tests"]);
+    expect(w.store.executions().ciMarks("i1", "head1", "failed-rerun")).toHaveLength(1);
+  });
+
+  test("a refused rerun that the operator then ran by hand to green passes without a flaky record, and a red manual rerun stays blocked", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests")] }));
+    w.provider.rerunErrors = [new CiRerunRejectedError("the token cannot rerun checks")];
+    expect(((await visit(w, "second", ci({ runs: [failedRun("Tests")] }))) as Fail).route).toEqual({ stop: "blocked" });
+    expect(((await visit(w, "red", ci({ runs: [failedRun("Tests", { id: "id-Tests-manual" })] }))) as Fail).route).toEqual({ stop: "blocked" });
+    expect(((await visit(w, "still-original", ci({ runs: [failedRun("Tests")] }))) as Fail).route).toEqual({ stop: "blocked" });
+    const green = await visit(w, "green", ci({ runs: [crun("Tests", "passed", { id: "id-Tests-manual" })] }));
+    expect(green.status).toBe("pass");
+    expect(flakyEvents(w)).toEqual([]);
+    expect(reruns(w)).toHaveLength(1);
+  });
+
+  test("a same-name result of another invocation is not the answer to the rerun; only a later attempt of the original invocation is", async () => {
+    const w = await world();
+    const original = (over: Partial<CiContext["runs"][number]> = {}) => failedRun("Tests", { attempt: { group: "900", number: 1 }, ...over });
+    await visit(w, "first", ci({ runs: [original()] }));
+    await visit(w, "second", ci({ runs: [original()] }));
+    // A manual dispatch passes while the real rerun is pending: it must neither pass the gate nor be reported as the rerun.
+    const unrelated = await visit(w, "dispatch", ci({ runs: [crun("Tests", "passed", { id: "id-Tests-manual", attempt: { group: "901", number: 1 } })] })) as Pending;
+    expect(unrelated.status).toBe("pending");
+    expect(flakyEvents(w)).toEqual([]);
+    const unrelatedFail = await visit(w, "dispatch-red", ci({ runs: [failedRun("Tests", { id: "id-Tests-manual", attempt: { group: "901", number: 1 } })] }));
+    expect(unrelatedFail.status).toBe("pending");
+    const rerun = await visit(w, "rerun", ci({ runs: [crun("Tests", "passed", { id: "id-Tests-2", attempt: { group: "900", number: 2 } })] }));
+    expect(rerun.status).toBe("pass");
+    expect(flakyEvents(w).map((event) => event.payload)).toEqual([{ checkNames: ["Tests"] }]);
+  });
+
+  test("a rerun result that never started is an infrastructure error and a cancelled one stops blocked, never a failed rerun", async () => {
+    for (const result of ["never-started", "cancelled"] as const) {
+      const w = await world();
+      await visit(w, "first", ci({ runs: [failedRun("Tests")] }));
+      await visit(w, "second", ci({ runs: [failedRun("Tests")] }));
+      const snapshot = ci({ runs: [result === "cancelled"
+        ? crun("Tests", "cancelled", { id: "id-Tests-2", rerunnable: true })
+        : failedRun("Tests", { id: "id-Tests-2", neverStarted: { annotation: "No runner matched" } })] });
+      if (result === "cancelled") {
+        const stopped = await visit(w, "third", snapshot) as Fail;
+        expect(stopped.route).toEqual({ stop: "blocked" });
+        expect(stopped.message).toContain("cancelled");
+      } else {
+        await expect(visit(w, "third", snapshot)).rejects.toBeInstanceOf(InfrastructureError);
+      }
+      expect(reruns(w)).toHaveLength(1);
+    }
+  });
+
+  test("a check added to ci.ignoreChecks while its rerun is pending no longer holds the gate or appears in the history", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests"), failedRun("Lint")] }));
+    await visit(w, "second", ci({ runs: [failedRun("Tests"), failedRun("Lint")] }));
+    (w.deps.config.repositories as Record<string, { ci: { ignoreChecks: string[] } }>).repo!.ci.ignoreChecks.push("Tests");
+    // ci.load now drops Tests from the snapshot.
+    const passed = await visit(w, "third", ci({ runs: [crun("Lint", "passed", { id: "id-Lint-2" })] }));
+    expect(passed.status).toBe("pass");
+    expect(flakyEvents(w).map((event) => event.payload)).toEqual([{ checkNames: ["Lint"] }]);
+    expect(reruns(w)).toEqual(["rerun id-Tests", "rerun id-Lint"]);
+  });
+
+  test("a rerun that finishes skipped passes the gate as before but is not recorded as a verified flaky pass", async () => {
+    const w = await world();
+    await visit(w, "first", ci({ runs: [failedRun("Tests"), failedRun("Lint")] }));
+    await visit(w, "second", ci({ runs: [failedRun("Tests"), failedRun("Lint")] }));
+    const done = await visit(w, "third", ci({ runs: [crun("Tests", "skipped", { id: "id-Tests-2" }), crun("Lint", "passed", { id: "id-Lint-2" })] }));
+    expect(done.status).toBe("pass");
+    expect(flakyEvents(w).map((event) => event.payload)).toEqual([{ checkNames: ["Lint"] }]);
+  });
+
   test("AC-21.2: a new head with the same diagnosed failure stops needs-intervention instead of rerunning", async () => {
     const w = await world();
     await visit(w, "first", ci({ headSha: "head1", runs: [failedRun("Tests", { log: "not ok 1 - same" })] }));
@@ -1504,10 +1595,20 @@ describe("the one automatic rerun through the stage executor", () => {
     if (options.running !== false) w.provider.onRerun = (target) => { target.state = "running"; };
     const execute = () => executor.execute({ issueId: "i1", pipeline, stageId: "ci-gate", baseContext, deps: w.deps });
     /** The item went back to implementation and returned to the gate on the same head: the real transition bumps the stage epoch. */
-    const returnToGate = () => { w.store.executions().bumpStageEpoch("i1"); return execute(); };
+    const project = (stage: string) => w.store.setIssueProjection("i1", { stage, state: "active", warning: null });
+    project("ci-gate");
+    const transit = (from: string, to: string, kind: string) => {
+      const id = `t-${w.store.listStageTransitions("i1").length}-${to}`;
+      w.store.beginStageTransition({ id, issueId: "i1", fromStage: from, toStage: to, kind, sourceMutationId: null, detail: { reason: null, requiredFixes: [], resultStatus: null } });
+      w.store.completeStageTransition(id);
+      project(to);
+    };
+    /** The item went back to implementation, which changed nothing, and returned to the gate: both moves are recorded. */
+    const returnToGate = () => { transit("ci-gate", "implementation", "correction"); transit("implementation", "ci-gate", "advance"); return execute(); };
+    const implementationReturns = () => w.store.listStageTransitions("i1").filter((transition) => transition.toStage === "implementation").length;
     const reruns = () => w.provider.calls.filter((call) => call.startsWith("rerun"));
     const flaky = () => w.store.events().read({ issueId: "i1" }).filter((event) => event.type === "ci.flakyFailure");
-    return { w, notes, execute, returnToGate, reruns, flaky };
+    return { w, notes, execute, returnToGate, reruns, flaky, implementationReturns };
   }
   const reasonOf = (outcome: unknown) => (outcome as { reason: string }).reason;
 
@@ -1526,6 +1627,13 @@ describe("the one automatic rerun through the stage executor", () => {
     w.clock.now += 5 * 60_000;
     expect(await execute()).toMatchObject({ kind: "advance", stageId: "ci-gate" });
     expect(w.store.executions().getContext("i1")!.context.checkpoints.ciPassed).toMatchObject({ sha: "head1" });
+    // The executor's own evaluation recorded the pass for this head under its task key.
+    const probe = w.store.executions().recordCiGateObservation({
+      issueId: "i1", stage: "ci-gate", expectedEpoch: w.store.executions().stageEpoch("i1"), taskKey: "probe",
+      headSha: "probe", outcome: "passed", fingerprint: null, checkNames: [], evidence: [], changeUrl: PR_URL,
+    });
+    expect(probe.previous).toMatchObject({ outcome: "passed", headSha: "head1", checkNames: ["Build", "Lint", "Tests"] });
+    expect(probe.previous!.taskKey).not.toBe("probe");
     expect(flaky().map((event) => event.payload)).toEqual([{ checkNames: ["Lint", "Tests"] }]);
     expect(w.notes.some(([, note]) => note.includes("Lint, Tests"))).toBe(true);
     // Evaluating the passed head again under a new task key records nothing more.
@@ -1557,7 +1665,7 @@ describe("the one automatic rerun through the stage executor", () => {
   });
 
   test("AC-10.1 AC-11.1 AC-12.1 AC-13.1: a failed rerun stops needs-intervention with every original and rerun link once and schedules no implementation", async () => {
-    const { w, notes, execute, returnToGate, reruns } = await gate();
+    const { w, notes, execute, returnToGate, reruns, implementationReturns } = await gate();
     w.provider.runs = [
       ciRun("Tests", "failed", { canRerun: true, url: "https://ci/Tests/orig" }),
       ciRun("Lint", "failed", { canRerun: true, url: "https://ci/Lint/orig" }),
@@ -1566,6 +1674,8 @@ describe("the one automatic rerun through the stage executor", () => {
     w.provider.logs["id-Lint"] = "not ok 1 - other";
     expect(await execute()).toMatchObject({ kind: "correction" });
     expect(await returnToGate()).toMatchObject({ kind: "parked" });
+    const returnsBefore = implementationReturns();
+    expect(returnsBefore).toBeGreaterThan(0);
     w.provider.runs = [
       ciRun("Tests", "failed", { id: "id-Tests-2", url: "https://ci/Tests/rerun" }),
       ciRun("Lint", "failed", { id: "id-Lint-2", url: "https://ci/Lint/rerun" }),
@@ -1582,6 +1692,8 @@ describe("the one automatic rerun through the stage executor", () => {
     expect(notes.filter((note) => note.includes("retrying"))).toHaveLength(0);
     // No further implementation attempt: the stop is no correction and consumes no feedback cycle.
     expect(outcome).not.toHaveProperty("targetStageId");
+    expect(implementationReturns()).toBe(returnsBefore);
+    expect(w.store.projectedStateOf("i1")).toBe("active");
     expect(reruns()).toEqual(["rerun id-Tests", "rerun id-Lint"]);
   });
 
@@ -1643,11 +1755,16 @@ describe("the one automatic rerun through the stage executor", () => {
       head1: [ciRun("Tests", "passed", { id: "id-Tests-2" })],
       head2: [ciRun("Tests", "running", { id: "id-Tests-h2" })],
     };
+    // Head1's settle window is long over, so only head1's own passing result could pass the gate now.
+    w.clock.now += 10 * 60_000;
     w.changeState.change = { ...w.changeState.change, headSha: "head2" };
+    const callsBefore = w.provider.calls.length;
     expect(await execute()).toMatchObject({ kind: "parked", reason: "pending" });
     w.provider.byCommit.head2 = [];
+    // Head2 is still inside its own settle window and has no runs yet.
     expect(await execute()).toMatchObject({ kind: "parked", reason: "pending" });
-    expect(w.provider.calls).toContain("list@head2");
+    const lists = w.provider.calls.slice(callsBefore).filter((call) => call.startsWith("list@"));
+    expect(lists).toEqual(["list@head2", "list@head2"]);
     expect(w.store.executions().getContext("i1")!.context.checkpoints.ciPassed).toBeNull();
     expect(w.store.executions().ciMarks("i1", "head2", "failed-rerun")).toEqual([]);
   });
@@ -1706,13 +1823,15 @@ describe("the one automatic rerun through the stage executor", () => {
       item: { id: "i1", number: 7, title: "T", url: "u", labels: [], state: "open", criteria: [], children: [], dependencies: [], systemLabels: [] },
       checkpoints: { ciPassed: null, reviewPassed: null },
     };
-    const before = w.store.projectedStateOf("i1");
+    w.store.setIssueProjection("i1", { stage: "implementation", state: "active", warning: null });
+    expect(w.store.projectedStateOf("i1")).toBe("active");
     expect(await executor.execute({ issueId: "i1", pipeline, stageId: "implementation", baseContext, deps })).toMatchObject({ kind: "advance" });
+    expect(w.store.projectedStateOf("i1")).toBe("active");
     await watches.pollDueWatches(T0 + 10 * 60_000);
     expect(posted.filter((message) => message.includes("CI failed"))).toHaveLength(1);
     expect(watches.get("i1", "head1")!.state).toBe("failed");
-    expect(w.store.projectedStateOf("i1")).toBe(before);
-    expect(["blocked", "needs-intervention"]).not.toContain(w.store.projectedStateOf("i1"));
+    expect(w.store.projectedStateOf("i1")).toBe("active");
+    expect(w.store.getIssue("i1")).toMatchObject({ projectedStage: "implementation", projectedState: "active" });
     expect(w.provider.calls.filter((call) => call.startsWith("rerun"))).toEqual([]);
     const probe = w.store.executions().recordCiGateObservation({
       issueId: "i1", stage: "implementation", expectedEpoch: w.store.executions().stageEpoch("i1"), taskKey: "probe",

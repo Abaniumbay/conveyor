@@ -13,6 +13,8 @@ export interface CiRun {
   /** When the provider started / finished the run; absent or null when it did not say. */
   startedAt?: string | null;
   completedAt?: string | null;
+  /** The invocation this run belongs to and which attempt of it this is; a rerun is a later attempt of the same group. */
+  attempt?: { group: string; number: number };
 }
 
 export interface CiChange {
@@ -51,6 +53,11 @@ export interface CiDefinition {
 /** The provider refused a rerun for good (missing permission, a run that no longer exists); retrying cannot help. */
 export class CiRerunRejectedError extends Error {
   override readonly name = "CiRerunRejectedError";
+}
+
+/** The provider refused a rerun request without performing it (a rate limit): sending it again later is safe. */
+export class CiRerunDeferredError extends Error {
+  override readonly name = "CiRerunDeferredError";
 }
 
 export interface CiProvider {
