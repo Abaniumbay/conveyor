@@ -10,6 +10,19 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.32.1] - 2026-12-25
+
+Merged since v0.32.0:
+
+- A quoted Bubblewrap error no longer discards the run (#1057)
+- Fix the causes of the random CI failures (#1056)
+
+### Fixed
+
+- A parked item whose wake-up time passes while a scheduling pass is running is started right away. The wake timer skipped it before, so it waited for the next regular pass, by default up to five minutes.
+
+- A run is no longer thrown away as a sandbox failure because a command it ran printed a Bubblewrap error as text, such as a test suite that logs one. Only a command that never started counts: the error starts a line and the output has at most ten lines.
+
 ## [0.32.0] - 2026-12-25
 
 Merged since v0.31.1:
