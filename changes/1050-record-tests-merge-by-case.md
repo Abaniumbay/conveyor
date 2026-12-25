@@ -1,0 +1,6 @@
+---
+section: Changed
+breaking: true
+---
+
+`change.recordCriterionTests` now merges links by planned case instead of replacing all of a criterion's links. Recording a test for a case (`caseId`) adds it or replaces only that case's link, and tests without a `caseId` replace only the criterion's links that have no `caseId`. Links to the criterion's other cases stay, so linking one missing case no longer makes the `criterionTests` check name another. A tests entry still replaces the criterion's `baseSatisfied` reason and `lookups`. A caller that relied on a recording to drop obsolete links must now remove them explicitly with the new `remove` request, a list of `{ criterionId, caseId }` or `{ criterionId, name, file }` (the latter for a link without a `caseId`); `criteria` is now optional, but a call needs `criteria` or `remove`. A removal naming a link that is not stored fails and changes nothing. Giving two different tests to one case in one entry is refused. The answer gains `linked` (the case ids now linked to each criterion of the call, recordings only) and `missingCases` (the planned cases that still need a linked test, leaving out manual cases), so clients must accept these fields. Before a change request exists, a call that supplies `headSha` is refused with a hint to omit it.
