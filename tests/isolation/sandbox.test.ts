@@ -370,8 +370,10 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
     const marker = signal === "SIGTERM" ? "sleep 41" : "sleep 42";
     const sandboxed = sandboxCommand({ argv: ["sh", "-c", `${marker} & wait`], env: { PATH: process.env.PATH ?? "" }, dataProxySocket: data.socketPath });
     const child = Bun.spawn(sandboxed.argv, { env: sandboxed.env });
-    for (let i = 0; i < 50 && !pgrep(marker); i++) await Bun.sleep(100);
-    expect(pgrep(marker)).toBe(true);
+    // The wrapper's own command line contains the marker too, so wait for the grandchild itself.
+    const started = () => Bun.spawnSync(["pgrep", "-x", "-f", marker]).exitCode === 0;
+    for (let i = 0; i < 50 && !started(); i++) await Bun.sleep(100);
+    expect(started()).toBe(true);
     child.kill(signal);
     await child.exited;
     for (let i = 0; i < 50 && pgrep(marker); i++) await Bun.sleep(100);

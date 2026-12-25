@@ -87,6 +87,9 @@ test("AC-8.1 a woken CI wait re-reads the source and stays pending while it is s
 
   await emitCompletion(w, "success");
   await w.drive(1).catch(() => undefined);
+  // The service itself may be the one that re-reads: wait until it has parked the item again.
+  const deadline = Date.now() + 5_000;
+  while ((reads() <= before || Date.parse(w.store.executions().getCursor("issue")?.wakeAt ?? "") <= Date.now()) && Date.now() < deadline) await Bun.sleep(20);
 
   expect(reads()).toBeGreaterThan(before);
   expect(w.store.executions().getCursor("issue")?.state).toBe("pending");

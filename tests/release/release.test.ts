@@ -271,6 +271,17 @@ describe("switching the running service", () => {
     world.close();
   });
 
+  test("looks that overlap cancel a timed-out switch once", async () => {
+    const world = await coordinator();
+    world.activity.items.push({ issueId: "i", repositoryId: "app", stageId: "implementation" });
+    await world.releases.schedule({ kind: "upgrade", version: "9.9.9", prefix: world.prefix, drainTimeoutMs: 1 });
+    await Bun.sleep(5);
+    await Promise.all([world.releases.tick(), world.releases.tick(), world.releases.tick()]);
+    expect(world.calls).toEqual(["drain:upgrade to 9.9.9", "resume"]);
+    expect((await readReleaseState(world.home)).history).toHaveLength(1);
+    world.close();
+  });
+
   test("a switch that fails keeps the running release and admits work again", async () => {
     const world = await coordinator();
     await world.releases.schedule({ kind: "upgrade", version: "9.9.9", prefix: world.prefix, drainTimeoutMs: 60_000 });

@@ -3,6 +3,7 @@
 //   <home>/state/releases.json      { pending, history }
 //   <home>/backups/<time>-<from>-to-<to>/conveyor.sqlite (+ session-secret)
 
+import { randomUUID } from "node:crypto";
 import { chown, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -71,7 +72,7 @@ export async function readReleaseState(home: string): Promise<ReleaseState> {
 export async function writeReleaseState(home: string, state: ReleaseState): Promise<void> {
   const file = releaseStateFile(home);
   await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
+  const temporary = `${file}.${randomUUID()}.tmp`;
   await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
   await ownLike(temporary, home);
   await rename(temporary, file);
