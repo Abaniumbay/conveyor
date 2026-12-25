@@ -308,11 +308,9 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
     if (requests.length > 0 && currentFailures.length > 0) {
       const stuck = currentFailures.filter((run) => !run.rerunnable);
       if (stuck.length > 0) return blocked(cannotRerunReason(stuck, sha, `the provider cannot rerun ${stuck.length === 1 ? "it" : "them"}`));
-      const bounded = boundedFailureRuns(currentFailures, config.logLines);
-      const report = describeCiFailure(change.url, sha, bounded);
-      const repeated = observeFailure(bounded);
-      if (repeated) return repeated;
-      return fail(report.reason, { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
+      // Observed for cross-head comparison. The head's one automatic rerun is spent, so another trip through implementation would only meet it again.
+      return observeFailure(boundedFailureRuns(currentFailures, config.logLines))
+        ?? blocked(cannotRerunReason(currentFailures, sha, "this head's one automatic rerun was already used"));
     }
     // Cancellation is judged on the current evidence, after the retired originals are removed.
     if (currentOrdinary.length > 0 && currentOrdinary.every((run) => run.state === "cancelled")) return blocked(cancelledReason(currentOrdinary, reran, sha));

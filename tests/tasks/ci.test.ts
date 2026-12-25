@@ -1533,11 +1533,12 @@ describe("the one automatic rerun of failed required checks on an unchanged head
     }
   });
 
-  test("through the real GitHub adapter, a skipped rerun passes and a newer failure of another workflow takes the ordinary failed route, never a never-started error", async () => {
+  test("through the real GitHub adapter, a skipped rerun passes and a newer failure of another workflow stops blocked on every visit, never a never-started error", async () => {
     class Sim implements GitHubTransport {
       runs: unknown[] = [];
+      posts: string[] = [];
       async request<T>(request: GitHubTransportRequest): Promise<T> {
-        if (request.method === "POST") return {} as T;
+        if (request.method === "POST") { this.posts.push(request.path); return {} as T; }
         if (request.path.includes("/check-runs?")) return [{ check_runs: this.runs }] as T;
         if (request.path.endsWith("/logs")) return "not ok 1 - Tests broke" as T;
         if (request.path.includes("/actions/jobs/")) return { runner_name: "runner", steps: [{ status: "completed" }] } as T;
@@ -1565,9 +1566,14 @@ describe("the one automatic rerun of failed required checks on an unchanged head
         expect((await gate("third")).status).toBe("pass");
       } else {
         sim.runs = [at(11, 900, "failure"), at(12, 900, "success"), at(20, 901, "failure")];
-        const result = await gate("third") as Fail;
-        expect(result.status).toBe("fail");
-        expect(result.route).toBeUndefined();
+        // The provider could rerun it, but the head's one rerun is spent: implementation has nothing to change on this head.
+        for (const key of ["third", "fourth"]) {
+          const result = await gate(key) as Fail;
+          expect(result.status).toBe("fail");
+          expect(result.route).toEqual({ stop: "blocked" });
+          expect(result.message).toContain("one automatic rerun was already used");
+        }
+        expect(sim.posts).toHaveLength(1);
       }
     }
   });
@@ -1597,7 +1603,7 @@ describe("the one automatic rerun of failed required checks on an unchanged head
     const lint = failedRun("Tests", { id: "20", group: "901", log: "not ok 1 - lint broke" });
     const first = await visit(w, "third", ci({ runs: [original, rerun, lint] })) as Fail;
     expect(first.status).toBe("fail");
-    expect(first.route).toBeUndefined();
+    expect(first.route).toEqual({ stop: "blocked" });
     const next = await visit(w, "fourth", ci({ headSha: "head2", runs: [failedRun("Tests", { id: "30", log: "not ok 1 - lint broke" })] })) as Fail;
     expect(next.route).toEqual({ stop: "needs-intervention" });
     expect(next.message).toContain("same required CI failure repeated");
