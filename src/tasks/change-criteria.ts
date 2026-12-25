@@ -471,12 +471,16 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
     const live = await host.getChange({ address: deps.repository.address, id: stored.id });
     if (live.headSha !== input!.headSha) return fail(`The change head is ${live.headSha}, not ${input!.headSha}; read change.get and retry`);
     const merged = mergedEvidence(deps, input!, live.headSha);
-    if (merged.error !== null) return fail(`${merged.error}; no evidence was recorded`);
+    if (merged.error !== null) {
+      // Nothing is stored, but an earlier call may have stored evidence whose checklist write failed; the stored evidence is the pending work, so a retry publishes it (a write only when the checklist differs).
+      await syncChecklist(host, deps, stored.id).catch(() => undefined);
+      return fail(`${merged.error}; no evidence was recorded`);
+    }
     deps.store.replaceCriterionTestEvidence(deps.issueId, merged.entries);
     // The stored evidence is the source of truth and is final; the checklist is a projection that the next recording and the exit gate refresh.
     const synced = await syncChecklist(host, deps, stored.id).catch((error: unknown): SyncResult => ({ ok: false, malformed: false, message: error instanceof Error ? error.message : String(error) }));
     const result = recordingAnswer(deps, input!, live.headSha);
-    return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}; the stored evidence is final and the checklist is refreshed by the next recording or the exit gate` });
+    return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}; the stored evidence is final and the checklist is refreshed by the next recording or removal request, including one that is refused` });
   },
 };
 
@@ -531,8 +535,6 @@ export const criterionTestsVerified: TaskDefinition<unknown, unknown, Deps> = {
     const uncovered = casesNeedingTests(plan, manualCriteria).filter((id) => !covered.has(id) && !gaps.some((gap) => gap.includes(`(case ${id})`)));
     if (uncovered.length > 0) gaps.push(`planned cases without a linked test at ${live.headSha}: ${uncovered.join(", ")}`);
     if (gaps.length > 0) {
-      // Stored evidence may have changed since the checklist was last written (e.g. a removal whose write failed); refresh it even though the gate fails.
-      await syncChecklist(host, deps, change.ref.id).catch(() => undefined);
       return fail(`Criterion test evidence is incomplete or stale: ${gaps.join("; ")}`);
     }
     deps.store.refreshCriterionTestEvidence(deps.issueId, live.headSha, lines);
