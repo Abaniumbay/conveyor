@@ -37,7 +37,7 @@ class FakeTransport implements GitHubTransport {
     if (request.path.includes("/check-runs")) return [{ check_runs: this.runs }] as T;
     if (request.path.includes("/actions/jobs/") && !request.path.endsWith("/logs") && !request.path.endsWith("/rerun")) {
       const id = Number(request.path.split("/").at(-1));
-      return (this.jobs[id] ?? {}) as T;
+      return this.jobs[id] as T;
     }
     if (request.path.includes("/actions/jobs/") && request.path.endsWith("/logs")) return "build log" as T;
     if (request.path.includes("/actions/jobs/") && request.path.endsWith("/rerun")) {
@@ -224,10 +224,10 @@ describe("GitHub Actions CiProvider contract", () => {
     transport.rerunFailure = bad;
     expect(await provider(transport).rerun(change, "12").catch((caught) => caught)).toBe(bad);
   });
-  test("lists the invocation and attempt of a github-actions check so a rerun can be told from an unrelated run", async () => {
-    const transport = new FakeTransport(); transport.runs = [check(12, "Tests", "completed", "success")];
-    transport.jobs[12] = { status: "completed", run_id: 900, run_attempt: 2 };
-    expect((await provider(transport).list(change, "commit-1"))[0]).toMatchObject({ attempt: { group: "900", number: 2 } });
+  test("lists the workflow run a check belongs to, so a rerun can be told from an unrelated run, without reading its job", async () => {
+    const transport = new FakeTransport(); transport.runs = [{ ...check(12, "Tests", "completed", "success"), details_url: "https://github.com/owner/repo/actions/runs/900/job/12" }];
+    expect((await provider(transport).list(change, "commit-1"))[0]).toMatchObject({ group: "900" });
+    expect(transport.requests.some((request) => request.path.includes("/actions/jobs/"))).toBe(false);
   });
   test("a rerun whose response is lost is sent once even though the original job still reports completed", async () => {
     // GitHub accepted the POST (the original job stays completed) but the response never arrived.

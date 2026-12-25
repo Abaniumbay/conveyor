@@ -104,7 +104,7 @@ const load: TaskDefinition<unknown, unknown, Deps> = {
         rerunnable: run.canRerun,
         hasLog: run.hasLog,
         ...(run.neverStarted === undefined ? {} : { neverStarted: run.neverStarted }),
-        ...(run.attempt === undefined ? {} : { attempt: run.attempt }),
+        ...(run.group === undefined ? {} : { group: run.group }),
         log,
       });
     }
@@ -314,20 +314,20 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
   },
 };
 
-interface OriginalFailure { id: string; name: string; url: string | null; attempt?: { group: string; number: number } }
+interface OriginalFailure { id: string; name: string; url: string | null; group?: string }
 type FailedRun = CiContext["runs"][number];
 
-const originalOf = (run: FailedRun, url: string | null): OriginalFailure => ({ id: run.id, name: run.name, url, ...(run.attempt ? { attempt: run.attempt } : {}) });
+const originalOf = (run: FailedRun, url: string | null): OriginalFailure => ({ id: run.id, name: run.name, url, ...(run.group === undefined ? {} : { group: run.group }) });
 
 /**
  * The result of the rerun requested for a check: the provider's current run of that name when it is a
- * later attempt of the original run's own invocation (or, where the provider reports none, a different run).
+ * different run of the original run's own invocation (or, where the provider reports none, any different run).
  * A same-name run of another invocation is unrelated and is not the answer to the request.
  */
 function rerunResult(request: OriginalFailure, snapshot: CiContext): FailedRun | null {
   const current = snapshot.runs.find((run) => run.name === request.name);
   if (!current || current.id === request.id) return null;
-  if (request.attempt && !(current.attempt?.group === request.attempt.group && current.attempt.number > request.attempt.number)) return null;
+  if (request.group !== undefined && current.group !== request.group) return null;
   return current;
 }
 

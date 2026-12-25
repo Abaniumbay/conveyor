@@ -13,8 +13,8 @@ export interface CiRun {
   /** When the provider started / finished the run; absent or null when it did not say. */
   startedAt?: string | null;
   completedAt?: string | null;
-  /** The invocation this run belongs to and which attempt of it this is; a rerun is a later attempt of the same group. */
-  attempt?: { group: string; number: number };
+  /** The invocation this run belongs to; a rerun of a run stays in its group, an unrelated run of the same name does not. */
+  group?: string;
 }
 
 export interface CiChange {

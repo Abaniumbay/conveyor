@@ -175,6 +175,12 @@ function changeEvents(source: string): string[] {
   return events.filter((event) => CHANGE_EVENTS.includes(event));
 }
 
+/** The workflow run a check's details link points at (`/actions/runs/<id>/job/<id>`); a job rerun keeps it. */
+function workflowRun(url: string | null | undefined): { group?: string } {
+  const id = /\/actions\/runs\/(\d+)(?:\/|$)/.exec(url ?? "")?.[1];
+  return id === undefined ? {} : { group: id };
+}
+
 const REJECTION_REASON = {
   "403": "the token cannot rerun checks; grant the Actions write permission to the GitHub token or app",
   "404": "the job no longer exists or the token cannot see it",
@@ -227,6 +233,7 @@ export class GitHubActionsCiProvider implements CiProvider {
         hasLog: raw.app?.slug === "github-actions",
         startedAt: raw.started_at ?? null,
         completedAt: raw.completed_at ?? null,
+        ...workflowRun(raw.details_url),
       };
       const order = raw.id;
       const current = latest.get(run.name);
@@ -236,17 +243,14 @@ export class GitHubActionsCiProvider implements CiProvider {
       }
     }
     const selected = await Promise.all([...latest.values()].map(async ({ raw, run }) => {
-      if (raw.app?.slug !== "github-actions") return run;
+      if (run.state !== "failed" || raw.app?.slug !== "github-actions") return run;
       const job = await this.github.githubActionsJob(change.repository, raw.id);
-      const withAttempt: CiRun = job.run_id !== undefined && job.run_attempt !== undefined
-        ? { ...run, attempt: { group: String(job.run_id), number: job.run_attempt } }
-        : run;
-      if (run.state !== "failed" || !neverStarted(job)) return withAttempt;
+      if (!neverStarted(job)) return run;
       const annotations = await this.github.checkRunAnnotations(change.repository, raw.id);
       const annotation = annotations
         .map((candidate) => candidate.message?.trim())
         .find((message): message is string => Boolean(message)) ?? null;
-      return { ...withAttempt, neverStarted: { annotation } };
+      return { ...run, neverStarted: { annotation } };
     }));
     return selected.sort((a, b) => a.name.localeCompare(b.name));
   }

@@ -251,7 +251,6 @@ export interface GitHubActionsJob {
   runner_name?: string | null;
   steps?: Array<{ status?: string | null }> | null;
   run_id?: number;
-  run_attempt?: number;
 }
 
 export interface GitHubActionsWorkflowRun {

@@ -1432,18 +1432,18 @@ describe("the one automatic rerun of failed required checks on an unchanged head
     expect(reruns(w)).toHaveLength(1);
   });
 
-  test("a same-name result of another invocation is not the answer to the rerun; only a later attempt of the original invocation is", async () => {
+  test("a same-name result of another invocation is not the answer to the rerun; only a run of the original invocation is", async () => {
     const w = await world();
-    const original = (over: Partial<CiContext["runs"][number]> = {}) => failedRun("Tests", { attempt: { group: "900", number: 1 }, ...over });
+    const original = (over: Partial<CiContext["runs"][number]> = {}) => failedRun("Tests", { group: "900", ...over });
     await visit(w, "first", ci({ runs: [original()] }));
     await visit(w, "second", ci({ runs: [original()] }));
     // A manual dispatch passes while the real rerun is pending: it must neither pass the gate nor be reported as the rerun.
-    const unrelated = await visit(w, "dispatch", ci({ runs: [crun("Tests", "passed", { id: "id-Tests-manual", attempt: { group: "901", number: 1 } })] })) as Pending;
+    const unrelated = await visit(w, "dispatch", ci({ runs: [crun("Tests", "passed", { id: "id-Tests-manual", group: "901" })] })) as Pending;
     expect(unrelated.status).toBe("pending");
     expect(flakyEvents(w)).toEqual([]);
-    const unrelatedFail = await visit(w, "dispatch-red", ci({ runs: [failedRun("Tests", { id: "id-Tests-manual", attempt: { group: "901", number: 1 } })] }));
+    const unrelatedFail = await visit(w, "dispatch-red", ci({ runs: [failedRun("Tests", { id: "id-Tests-manual", group: "901" })] }));
     expect(unrelatedFail.status).toBe("pending");
-    const rerun = await visit(w, "rerun", ci({ runs: [crun("Tests", "passed", { id: "id-Tests-2", attempt: { group: "900", number: 2 } })] }));
+    const rerun = await visit(w, "rerun", ci({ runs: [crun("Tests", "passed", { id: "id-Tests-2", group: "900" })] }));
     expect(rerun.status).toBe("pass");
     expect(flakyEvents(w).map((event) => event.payload)).toEqual([{ checkNames: ["Tests"] }]);
   });
