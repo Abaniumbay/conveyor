@@ -420,8 +420,8 @@ async function runAgent(
     if (interrupted) return fail(result.stageResult.summary, { route: { stop: "interrupted" } });
     const outcome = outcomeOf(deps, runIds, agentId, result);
     // Only a completed review (done, or changes-requested with an open finding) moves the item's review baseline.
-    if (outcome.status === "pass" && reviewedHead) store.reviewBaselines().record(issue.id, reviewedHead, runId, (deps.clock?.() ?? new Date()).toISOString());
-    return outcome;
+    // The journal records it with the accepted result; a shutdown that aborts the run never completes a review.
+    return outcome.status === "pass" && reviewedHead && !deps.signal?.aborted ? { ...outcome, reviewedHead } : outcome;
   } catch (error) {
     finishRun(
       store,

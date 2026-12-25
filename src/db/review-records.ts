@@ -75,14 +75,14 @@ export class ReviewBaselines {
   }
 
   /** Records the head a completed review covered, replacing the earlier one; nothing changes (and no event) when it is already the baseline. */
-  record(issueId: string, headSha: string, runId: string | null, at: string): void {
+  record(issueId: string, headSha: string): void {
     this.#db.transaction(() => {
       if (this.get(issueId) === headSha) return;
       this.#db
-        .query(`INSERT INTO review_baselines(issue_id, head_sha, run_id, recorded_at) VALUES (?, ?, ?, ?)
-                ON CONFLICT(issue_id) DO UPDATE SET head_sha = excluded.head_sha, run_id = excluded.run_id, recorded_at = excluded.recorded_at`)
-        .run(issueId, headSha, runId, at);
-      eventLog(this.#db).append("review.baselineRecorded", { headSha }, { issueId });
+        .query(`INSERT INTO review_baselines(issue_id, head_sha) VALUES (?, ?)
+                ON CONFLICT(issue_id) DO UPDATE SET head_sha = excluded.head_sha`)
+        .run(issueId, headSha);
+      eventLog(this.#db).append("review.baselineRecorded", {}, { issueId });
     })();
   }
 

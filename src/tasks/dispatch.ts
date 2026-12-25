@@ -75,7 +75,7 @@ export async function dispatchTool(
   if (definition.refuse) {
     const deps = env.deps();
     deps.run = { id: grant.runId, actor: call.actor };
-    const reason = await definition.refuse({ deps, input });
+    const reason = await definition.refuse({ deps, input, stage: grant.stageId });
     if (reason) throw new Error(reason);
   }
 

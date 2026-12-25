@@ -30,6 +30,7 @@ import { renderBreakdownPlan } from "../../src/tasks/breakdown";
 import { dispatchTool } from "../../src/tasks/dispatch";
 import { criteriaOf } from "../../src/tasks/item";
 import type { WaitEventListenerFactory } from "../../src/source/events";
+import { cliGit } from "../../src/workspace/git";
 import { githubPlugins } from "./plugins";
 import { z } from "zod";
 
@@ -488,7 +489,7 @@ export async function deliveryWorld(options: {
         deps: () => ({
           store, config, items: github as never,
           repository: { id: "conveyor", address: "owner/conveyor", folder, baseBranch: "main" },
-          issueId: "issue", sourceGuidance: "", git: {} as never, workspaces: {} as never, codeHost: host,
+          issueId: "issue", sourceGuidance: "", git: cliGit, workspaces: {} as never, codeHost: host,
         }),
         liveHeadSha: async () => host.headSha,
         store,

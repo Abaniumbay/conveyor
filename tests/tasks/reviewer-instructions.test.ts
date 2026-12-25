@@ -26,6 +26,7 @@ test("AC-22.2: the previous head is no longer inferred from the findings; the ra
 test("AC-26.1: every finding the implementer marked resolved is re-checked at the current head whatever the range", async () => {
   const step = stepOf(await reviewer(), 9);
   expect(step).toContain("Call `change.listFindings` and check every finding the implementer (Kaveh, or Jamshid) marked resolved");
+  expect(step).toContain("marked resolved (as fixed or as invalid, with the reply) against the code at the current head");
   expect(step).toContain("even when the fix or the finding lies outside the new range");
   expect(step).toContain("record a new finding");
 });
@@ -36,4 +37,11 @@ test("AC-26.2: it names routes change.comment accepts for a fix that does not ho
   expect(step).toContain("type `security`");
   expect(step).toContain("`change.comment` refuses a new finding anchored to a line outside the range");
   expect(step).toContain("a `security` finding is the only exception");
+});
+
+test("AC-22.1/AC-26.2: step 7 and step 9 agree: a line defect is anchored, except an earlier fix that fails outside the range", async () => {
+  const text = await reviewer();
+  expect(stepOf(text, 7)).toContain("The one exception to the anchor is an earlier fix that does not hold on a line outside the re-review range");
+  expect(stepOf(text, 7)).toContain("report it as step 9 says");
+  expect(stepOf(text, 9)).toContain("how step 7 lets you report an earlier fix that does not hold on a line outside the range");
 });

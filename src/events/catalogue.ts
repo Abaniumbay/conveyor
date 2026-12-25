@@ -133,7 +133,7 @@ export const EVENT_CATALOGUE = {
   "criterion.approvalChanged": define("Gates and review", "A reviewer approved an acceptance criterion at a head, or withdrew the approval.", z.object({
     criterionId: id, approved: z.boolean(), headSha: sha.nullable(),
   }).strict()),
-  "review.baselineRecorded": define("Gates and review", "A review of an item completed; `headSha` is the head it covered, where the item's next review starts.", z.object({ headSha: sha }).strict()),
+  "review.baselineRecorded": define("Gates and review", "A review of an item completed; the head it covered is where the item's next review starts.", z.object({}).strict()),
   "criterion.testsRecorded": define("Gates and review", "Test evidence for acceptance criteria was recorded.", z.object({ criteria: z.array(id) }).strict()),
 
   // Changes and CI

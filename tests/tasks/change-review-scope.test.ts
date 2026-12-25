@@ -12,6 +12,8 @@ import { FINDING_TYPES } from "../../src/engine/finding-types";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { dispatchTool } from "../../src/tasks/dispatch";
 import type { TaskDeps } from "../../src/tasks/deps";
+import type { ReviewScope } from "../../src/tasks/review-scope";
+import { cliGit } from "../../src/workspace/git";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -71,39 +73,58 @@ async function world(repo: Scenario) {
   store.recordWorkspace({ id: "w1", enrollmentId: enrollment.id, path: repo.work, branch: "item", status: "active" });
   store.upsertPullRequest({ issueId: "i1", id: "github:o/r#pr-5", number: 5, url: "https://x/pull/5", state: "open" });
   store.createRun({ id: "run1", issueId: "i1", stageId: "review", attempt: 1, kind: "agent", status: "running", configHash: "h", startedAt: "2026-01-01T00:00:00Z" });
-  const state = { head: await repo.head(), created: [] as unknown[] };
-  const host = {
-    async getChangeDelivery(): Promise<ChangeDelivery> {
-      return {
-        change: { id: "github:o/r#pr-5", number: 5, url: "https://x/pull/5", state: "open", headSha: state.head, draft: false, mergeable: true, body: "" },
-        checks: [],
-        pullRequest: { number: 5, url: "https://x/pull/5", state: "open", merged: false, mergedAt: null, mergeCommitSha: null, draft: false, mergeState: null, headBranch: "item", headSha: state.head, baseBranch: "main" },
-      };
-    },
-    async createFinding(input: { findingId: string; path?: string }) {
+  const state = { head: await repo.head(), created: [] as unknown[], afterDelivery: null as (() => void) | null };
+  const unused = async (): Promise<never> => { throw new Error("not used by these tests"); };
+  const delivery = async (): Promise<ChangeDelivery> => ({
+    change: { id: "github:o/r#pr-5", number: 5, url: "https://x/pull/5", state: "open", headSha: state.head, draft: false, mergeable: true },
+    checks: [],
+    pullRequest: { number: 5, url: "https://x/pull/5", state: "open", merged: false, mergedAt: null, mergeCommitSha: null, draft: false, mergeState: null, headBranch: "item", headSha: state.head, baseBranch: "main" },
+  });
+  const host: CodeHost = {
+    pushBranch: unused, ensureChange: unused, readFileAtRevision: unused, listChangedPaths: unused, mergeChange: unused,
+    setChangeChecklist: unused, setChangeDescription: unused, resolveFindingProjection: unused, projectAdvisoryFinding: unused,
+    resolveNativeFinding: unused, deleteBranch: unused,
+    sourceFileUrl: (input) => `https://x/${input.headSha}/${input.path}`,
+    getChange: async () => (await delivery()).change,
+    getChangeDelivery: delivery,
+    async createFinding(input) {
       state.created.push(input);
       return { url: `https://x/finding/${input.findingId}`, projection: input.path ? "inline:11" : "comment:12" };
     },
-    async listReviewArtifacts() { return []; },
-    async listReviewThreadStates() { return []; },
-    async getChange() { return (await (host as { getChangeDelivery(input?: unknown): Promise<ChangeDelivery> }).getChangeDelivery()).change; },
-  } as unknown as CodeHost;
-  const deps = {
+    listReviewArtifacts: async () => [],
+    listReviewThreadStates: async () => [],
+  };
+  const deps: TaskDeps = {
     store, config: { repositories: { repo: { extraTrustedLogins: [] } } } as never, items: {} as never,
     repository: { id: "repo", address: "o/r", folder: repo.work, baseBranch: "main" },
-    issueId: "i1", sourceGuidance: "", git: {} as never, workspaces: {} as never, codeHost: host,
-    delivery: async () => ({ change: { n: 5 }, pullRequest: null, checks: [] }) as never,
-  } as TaskDeps;
-  const dispatch = (name: string, input: Record<string, unknown>) =>
+    issueId: "i1", sourceGuidance: "", git: cliGit, workspaces: {} as never, codeHost: host,
+    delivery: async () => {
+      // The head as this read saw it; a push can land right after.
+      const read = { ...(await delivery()), pullRequest: null };
+      state.afterDelivery?.();
+      return read;
+    },
+  };
+  const dispatch = (name: string, input: Record<string, unknown>, stageId = "review") =>
     dispatchTool(
-      { name, input, actor: actor as never, grant: { runId: "run1", stageId: "review", issueScoped: true, actor: null, tasks: new Set([name]) } },
+      { name, input, actor: actor as never, grant: { runId: "run1", stageId, issueScoped: true, actor: null, tasks: new Set([name]) } },
       { registry, deps: () => deps, liveHeadSha: async () => state.head, store },
     );
-  const comment = (input: Record<string, unknown>) => dispatch("change.comment", { body: "A problem", headSha: state.head, priority: "P1", ...input });
+  const comment = (input: Record<string, unknown>, stageId = "review") => dispatch("change.comment", { body: "A problem", headSha: state.head, priority: "P1", ...input }, stageId);
   const eventCount = () => (store.sqlite().query("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n;
   const findings = new ReviewFindings(store.sqlite());
-  const scope = async () => ((await dispatch("change.get", {})) as { reviewScope: Record<string, any> }).reviewScope;
-  return { store, state, dispatch, comment, eventCount, findings, scope, baseline: (sha: string) => store.reviewBaselines().record("i1", sha, null, "2026-12-24T00:00:00Z") };
+  const scope = async () => ((await dispatch("change.get", {})) as { reviewScope: ReviewScope }).reviewScope;
+  const rangeScope = async () => {
+    const found = await scope();
+    if (found.kind !== "range") throw new Error(`expected a range scope, got ${found.kind}`);
+    return found;
+  };
+  const wholeScope = async () => {
+    const found = await scope();
+    if (found.kind !== "whole-change") throw new Error(`expected a whole-change scope, got ${found.kind}`);
+    return found;
+  };
+  return { store, state, dispatch, comment, eventCount, findings, scope, rangeScope, wholeScope, baseline: (sha: string) => store.reviewBaselines().record("i1", sha) };
 }
 const outside = (path: string, line: number) => `${path}:${line} is outside the re-review scope`;
 
@@ -146,7 +167,7 @@ describe("a re-review in a straight line of commits", () => {
   test("AC-11.1: change.get names the last reviewed commit as the start and the live head as the end", async () => {
     const { w, a, b } = await plain();
     w.baseline(a);
-    const scope = await w.scope();
+    const scope = await w.rangeScope();
     expect(scope).toMatchObject({ kind: "range", start: a, end: b, crossesRebase: false });
     expect(scope.changedLines).toEqual([{ path: "src/b.ts", ranges: [[1, 4]] }, { path: "src/c.ts", ranges: [[10, 12]] }]);
   });
@@ -158,9 +179,9 @@ describe("a re-review in a straight line of commits", () => {
     await repo.write("src/d.ts", lines("d", 2));
     const c = await repo.commit("third");
     w.state.head = c;
-    const scope = await w.scope();
+    const scope = await w.rangeScope();
     expect(scope).toMatchObject({ kind: "range", start: a, end: c });
-    expect(scope.changedLines.map((file: { path: string }) => file.path)).toEqual(["src/b.ts", "src/c.ts", "src/d.ts"]);
+    expect(scope.changedLines.map((file) => file.path)).toEqual(["src/b.ts", "src/c.ts", "src/d.ts"]);
   });
 
   test("AC-16.1: when the head equals the last reviewed head nothing is in scope, and a comment on an item line is refused", async () => {
@@ -330,7 +351,7 @@ describe("a re-review after a rebase", () => {
 
   test("AC-14.2: change.get lists only the item's own changed line", async () => {
     const { w, a } = await amendedAfterRebase();
-    const scope = await w.scope();
+    const scope = await w.rangeScope();
     expect(scope).toMatchObject({ kind: "range", start: a, crossesRebase: true });
     expect(scope.changedLines).toEqual([{ path: "src/f.txt", ranges: [[7, 7]] }]);
   });
@@ -342,11 +363,11 @@ describe("a previous review head that cannot be resolved", () => {
   test("AC-24.1: change.get reports the whole change with the reason and does not throw", async () => {
     const { w, b } = await plain();
     w.baseline(MISSING);
-    const scope = await w.scope();
+    const scope = await w.wholeScope();
     expect(scope).toMatchObject({ kind: "whole-change", base: "main", head: b });
     expect(scope.reason).toContain(MISSING);
     expect(scope.reason).toContain("unavailable");
-    expect(scope.start).toBeUndefined();
+    expect(scope).not.toHaveProperty("start");
   });
 
   test("AC-25.1: a finding anywhere in the item's change is recorded as on a first review", async () => {
@@ -364,3 +385,67 @@ describe("a previous review head that cannot be resolved", () => {
   });
 });
 
+
+describe("what the scope depends on", () => {
+  test("change.get ends the scope at the head of the change it returns, even when a push lands during the read", async () => {
+    const { repo, w, a, b } = await plain();
+    w.baseline(a);
+    await repo.write("src/d.ts", lines("d", 2));
+    const c = await repo.commit("third");
+    w.state.afterDelivery = () => { w.state.head = c; };
+    const view = (await w.dispatch("change.get", {})) as { change: { headSha: string }; reviewScope: ReviewScope };
+    expect(view.change.headSha).toBe(b);
+    expect(view.reviewScope).toMatchObject({ kind: "range", start: a, end: b });
+  });
+
+  test("a stage other than the review is never held to the re-review scope", async () => {
+    const { w, a } = await plain();
+    w.baseline(a);
+    await expect(w.comment({ path: "src/old.ts", line: 3, type: "bug" })).rejects.toThrow(outside("src/old.ts", 3));
+    await w.comment({ path: "src/old.ts", line: 3, type: "bug" }, "implementation");
+    expect(w.findings.list("i1").map((finding) => finding.path)).toEqual(["src/old.ts"]);
+  });
+
+  test("a path git quotes (a tab in its name) is in scope on its changed line", async () => {
+    const repo = await scenario();
+    await repo.write("src/old.ts", lines("old", 5));
+    const a = await repo.commit("first");
+    await repo.write("src/tab\there.ts", lines("t", 3));
+    await repo.commit("second");
+    const w = await world(repo);
+    w.baseline(a);
+    expect((await w.rangeScope()).changedLines).toEqual([{ path: "src/tab\there.ts", ranges: [[1, 3]] }]);
+    await w.comment({ path: "src/tab\there.ts", line: 2 });
+    expect(w.findings.list("i1").map((finding) => finding.path)).toEqual(["src/tab\there.ts"]);
+  });
+
+  test("a live head this clone has not fetched yet is fetched, and the valid baseline still scopes the review", async () => {
+    const { repo, w, a } = await plain();
+    w.baseline(a);
+    const other = path.join(repo.root, "second");
+    await sh(repo.root, "clone", "-b", "main", path.join(repo.root, "origin.git"), other);
+    await sh(other, "checkout", "-b", "item", "main");
+    await sh(other, "fetch", repo.work, "item");
+    await sh(other, "reset", "--hard", "FETCH_HEAD");
+    await writeFile(path.join(other, "src/pushed.ts"), lines("p", 3));
+    await sh(other, "add", ".");
+    await sh(other, "commit", "-m", "from another clone");
+    await sh(other, "push", "origin", "item");
+    w.state.head = await sh(other, "rev-parse", "HEAD");
+    await expect(repo.git("cat-file", "-e", w.state.head)).rejects.toThrow();
+    expect(await w.rangeScope()).toMatchObject({ start: a, end: w.state.head });
+    await w.comment({ path: "src/pushed.ts", line: 2 });
+    await expect(w.comment({ path: "src/old.ts", line: 3 })).rejects.toThrow(outside("src/old.ts", 3));
+  });
+
+  test("a base branch git cannot find is not a missing review head: nothing is recorded on a guess", async () => {
+    const { repo, w, a } = await plain();
+    w.baseline(a);
+    await repo.git("update-ref", "-d", "refs/remotes/origin/main");
+    await repo.git("remote", "set-url", "origin", path.join(repo.root, "gone.git"));
+    await expect(w.comment({ path: "src/old.ts", line: 3 })).rejects.toThrow("scope could not be determined");
+    await expect(w.dispatch("change.get", {})).rejects.toThrow("scope could not be determined");
+    expect(w.findings.list("i1")).toEqual([]);
+    expect(w.state.created).toEqual([]);
+  });
+});

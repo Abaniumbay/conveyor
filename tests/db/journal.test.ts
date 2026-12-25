@@ -320,6 +320,19 @@ describe("ExecutionStore executions", () => {
     store.close();
   });
 
+  test("a review's baseline is recorded with the accepted result, and a fenced-out result records none", async () => {
+    const { store, journal } = await setup();
+    const head = "a".repeat(40);
+    const stale = journal.planExecution({ ...plan, taskInstanceId: "t2" }).record;
+    const epoch = journal.bumpStageEpoch("issue-1");
+    expect(() => journal.completeExecution(stale.id, { status: "pass" }, 0, undefined, head)).toThrow(StaleEpochError);
+    expect(store.reviewBaselines().get("issue-1")).toBeNull();
+    const current = journal.planExecution({ ...plan, stageEpoch: epoch, taskInstanceId: "t3" }).record;
+    journal.completeExecution(current.id, { status: "pass" }, epoch, undefined, head);
+    expect(store.reviewBaselines().get("issue-1")).toBe(head);
+    store.close();
+  });
+
   test("a step has passed at a stage once one of its executions there completed, whatever the epoch now", async () => {
     const { store, journal } = await setup();
     const { record } = journal.planExecution(plan);

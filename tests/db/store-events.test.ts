@@ -271,8 +271,8 @@ describe("run, conversation and review events", () => {
   test("a review baseline, only when the head changes", async () => {
     const { store, types } = await world();
     const sha = "a".repeat(40);
-    expect(types(() => store.reviewBaselines().record(ISSUE, sha, null, "2026-12-24T00:00:00Z"))).toEqual(["review.baselineRecorded"]);
-    expect(types(() => store.reviewBaselines().record(ISSUE, sha, null, "2026-12-24T01:00:00Z"))).toEqual([]);
+    expect(types(() => store.reviewBaselines().record(ISSUE, sha))).toEqual(["review.baselineRecorded"]);
+    expect(types(() => store.reviewBaselines().record(ISSUE, sha))).toEqual([]);
   });
   test("criterion test evidence", async () => {
     const { store, types } = await world();

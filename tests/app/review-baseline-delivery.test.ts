@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { cliGit, type ReviewRangeResult } from "../../src/workspace/git";
 import { deliveryWorld, git, type DeliveryWorld, type HookEvent, type ReviewPlan } from "../support/delivery-world";
 
 const worlds: DeliveryWorld[] = [];
@@ -44,7 +45,11 @@ describe("the next review", () => {
     await w.drive();
     expect(starts).toHaveLength(2);
     expect(starts[1]).not.toBe(starts[0]);
-    expect(rangeOf(reviewPrompts(w)[1]!)).toEqual([starts[0]!, starts[1]!]);
+    const second = reviewPrompts(w)[1]!;
+    expect(rangeOf(second)).toEqual([starts[0]!, starts[1]!]);
+    // One range statement, with only the two full commit ids in it.
+    expect([...second.matchAll(/from commit/g)]).toHaveLength(1);
+    expect(second.match(/\b[0-9a-f]{40}\b/g)).toEqual([starts[0]!, starts[1]!]);
   });
 
   test("AC-15.2: a plain new commit carries no rebase direction", async () => {
@@ -85,17 +90,27 @@ describe("the next review", () => {
 
   test("AC-9.1: when the head moves during a review that completes, the baseline is the commit it was given, not the later head", async () => {
     const moved: string[] = [];
+    const scopes: ReviewRangeResult[] = [];
     const { w, starts } = await twoReviews({
       pushOnReturn: (run) => run === 2,
       review: ({ count }) => count <= 2 ? SENT_BACK : undefined,
-      onAgent: async (event) => { if (event.stage === "review" && event.count === 2) moved.push(await event.pushCommit("moved")); },
+      onAgent: async (event) => {
+        if (event.stage === "review" && event.count === 2) moved.push(await event.pushCommit("moved"));
+        // The real range read, while the worktree exists: review 3's own scope.
+        if (event.stage === "review" && event.count === 3) scopes.push(await cliGit.reviewRange(w.store.getActiveWorkspace("issue")!.path, "main", starts[1]!, event.host.headSha));
+      },
     });
     await w.drive();
-    const third = reviewPrompts(w)[2]!;
+    const prompts = reviewPrompts(w);
     expect(moved).toHaveLength(1);
-    expect(rangeOf(third)).toEqual([starts[1]!, moved[0]!]);
+    // Review 2 was told B as its end, then the head moved to C while it ran.
+    expect(rangeOf(prompts[1]!)).toEqual([starts[0]!, starts[1]!]);
     expect(starts[1]).not.toBe(moved[0]);
-    expect(rangeOf(third)![0]).not.toBe(starts[0]);
+    // Review 3 starts from B, ends at the live head, and the line the in-flight push added is in its scope.
+    expect(rangeOf(prompts[2]!)).toEqual([starts[1]!, moved[0]!]);
+    const [scope] = scopes;
+    expect(scope).toMatchObject({ status: "ok" });
+    expect(scope?.status === "ok" ? scope.range.changed : []).toContainEqual({ path: "moved.txt", ranges: [[1, 1]] });
   });
 
   test("AC-15.1: a range that crosses a real rebase says to inspect the item's own delta without base-only changes", async () => {
@@ -126,33 +141,46 @@ describe("the next review", () => {
   });
 });
 
+/** The owner sends the stopped item back to implementation on GitHub; the real reconciler reads the label. */
+async function sendBackToImplementation(w: DeliveryWorld) {
+  w.editLabelsOnGitHub((labels) => [...labels.filter((label) => !label.startsWith("conveyor:")), "conveyor:implementation"]);
+  await w.deliverIssueEvent("labeled", `retry-${w.executed.length}`);
+}
+
 describe("what does not move the baseline", () => {
   test("AC-4.2: a changes-requested result without an open finding is rejected and the baseline stays", async () => {
-    const stop = new AbortController();
     const starts: string[] = [];
     const { w } = await twoReviews({
-      review: ({ count }) => count === 1 ? SENT_BACK : { status: "changes-requested" },
-      // The item stopped at the rejected review; the world's reconciler would only replay it.
-      onExecute: (event: HookEvent) => { if (event.stage === "review" && starts.length === 2) stop.abort(); },
+      review: ({ count }) => count === 1 ? SENT_BACK : count === 2 ? { status: "changes-requested" } : undefined,
     }, starts);
-    await w.drive(40, undefined, stop.signal);
-    expect(starts).toHaveLength(2);
+    await w.drive(40, () => starts.length === 2 && w.store.getStageState("issue")!.status === "error");
     expect(w.store.listRunsForStage("issue", "review", "producer")).toHaveLength(2);
     expect(w.labelWrites.at(-1)).toContain("conveyor:error");
     expect(w.store.reviewBaselines().get("issue")).toBe(starts[0]!);
-    expect(w.store.reviewBaselines().get("issue")).not.toBe(starts[1]!);
+    await sendBackToImplementation(w);
+    await w.drive();
+    // The retry re-enters review at a new head A2; the baseline is still the head of the review that completed.
+    const prompts = reviewPrompts(w);
+    expect(starts).toHaveLength(3);
+    expect(starts[2]).not.toBe(starts[1]);
+    expect(rangeOf(prompts[2]!)).toEqual([starts[0]!, starts[2]!]);
   });
 
   test("AC-7.1: a failed review leaves the baseline where it was", async () => {
     const crash = Object.assign(new Error("the runner crashed"), { kind: "protocol" });
-    const { w, starts } = await twoReviews({
+    const starts: string[] = [];
+    const { w } = await twoReviews({
       failAgent: ({ stage, count }) => stage === "review" && count === 2 ? crash : undefined,
-    });
+    }, starts);
+    await w.drive(40, () => w.store.listRunsForStage("issue", "review", "producer").some((run) => run.status === "failed"));
+    expect(w.store.reviewBaselines().get("issue")).toBe(starts[0]!);
+    // The item is retried at a new head C.
+    await sendBackToImplementation(w);
     await w.drive();
     const prompts = reviewPrompts(w);
     expect(prompts).toHaveLength(3);
-    expect(w.store.listRunsForStage("issue", "review", "producer").map((run) => run.status)).toContain("failed");
-    expect(rangeOf(prompts[2]!)).toEqual([starts[0]!, starts[1]!]);
+    expect(starts[2]).not.toBe(starts[1]);
+    expect(rangeOf(prompts[2]!)).toEqual([starts[0]!, starts[2]!]);
   });
 
   test("AC-8.1: an interrupted review leaves the baseline where it was", async () => {
@@ -163,14 +191,15 @@ describe("what does not move the baseline", () => {
     await w.drive(40, undefined, stop.signal);
     expect(w.store.listRunsForStage("issue", "review", "producer").map((run) => run.status)).toContain("interrupted");
     expect(w.store.reviewBaselines().get("issue")).toBe(starts[0]!);
+    // The service restarts; startup recovery queues the interrupted stage again.
     await w.restart();
-    // The scheduler runs an interrupted stage again after a restart; this is that.
-    const state = w.store.getStageState("issue")!;
-    expect(state.status).toBe("interrupted");
-    w.store.setStageState({ issueId: "issue", stageId: state.stageId, status: "ready", feedbackCycle: 0, configHash: w.config.hash });
+    w.store.recoverInterruptedExecutions(w.config.hash);
+    expect(w.store.getStageState("issue")!.status).toBe("ready");
     await w.drive();
     const prompts = reviewPrompts(w);
-    expect(rangeOf(prompts.at(-1)!)![0]).toBe(starts[0]!);
+    expect(prompts).toHaveLength(3);
+    expect(rangeOf(prompts[2]!)![0]).toBe(starts[0]!);
+    expect(w.store.listRunsForStage("issue", "review", "producer").map((run) => run.status)).toContain("interrupted");
   });
 });
 

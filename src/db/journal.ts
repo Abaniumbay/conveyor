@@ -5,6 +5,7 @@ import type { Database } from "bun:sqlite";
 
 import { boundSnapshotLogs } from "../app/ci-gate";
 import { boundReviewHistory } from "./review-threads";
+import { ReviewBaselines } from "./review-records";
 import { ReviewRounds } from "./review-rounds";
 import { eventLog, type EventLog } from "./event-log";
 import type { WaitFor, WaitKind } from "../events/topics";
@@ -568,11 +569,13 @@ export class ExecutionStore {
   }
 
   /** `decision` marks the finding gate's outcome of a review: its round is recorded in the same fenced transaction as the outcome. */
-  completeExecution(id: string, result: unknown, expectedEpoch: number, decision?: ReviewDecision): TaskExecutionRecord {
+  completeExecution(id: string, result: unknown, expectedEpoch: number, decision?: ReviewDecision, reviewedHead?: string): TaskExecutionRecord {
     return this.#update(id, expectedEpoch, (record) => {
       this.#unsubscribe("execution_id = ?", id);
       this.#events.append("task.passed", { executionId: id, taskInstanceId: record.taskInstanceId }, { issueId: record.itemId });
       if (decision) this.#decide(record, decision);
+      // Recorded with the accepted result, in the same fenced transaction: a superseded or crashed review never moves it.
+      if (reviewedHead) new ReviewBaselines(this.#db).record(record.itemId, reviewedHead);
     }, "state = 'completed', result_json = ?", JSON.stringify(result ?? null));
   }
 

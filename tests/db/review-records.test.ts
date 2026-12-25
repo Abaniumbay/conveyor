@@ -71,12 +71,12 @@ describe("ReviewBaselines", () => {
     for (const [id, number] of [["i1", 7], ["i2", 8]] as const) {
       first.upsertIssue({ id, repositoryId: "repo", sourceNumber: number, sourceUrl: "u", title: "t", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
     }
-    first.reviewBaselines().record("i1", "a".repeat(40), "run-1", "2026-12-24T00:00:00Z");
+    first.reviewBaselines().record("i1", "a".repeat(40));
     first.close();
     const reopened = await ConveyorStore.open(file);
     expect(reopened.reviewBaselines().get("i1")).toBe("a".repeat(40));
     expect(reopened.reviewBaselines().get("i2")).toBeNull();
-    reopened.reviewBaselines().record("i1", "b".repeat(40), null, "2026-12-24T01:00:00Z");
+    reopened.reviewBaselines().record("i1", "b".repeat(40));
     expect(reopened.reviewBaselines().get("i1")).toBe("b".repeat(40));
     reopened.close();
   });
@@ -84,7 +84,7 @@ describe("ReviewBaselines", () => {
   test("a baseline is removed with its issue", async () => {
     const { store } = await open();
     const baselines = new ReviewBaselines(store.sqlite());
-    baselines.record("i1", "a".repeat(40), null, "t");
+    baselines.record("i1", "a".repeat(40));
     store.sqlite().query("DELETE FROM issues WHERE id = 'i1'").run();
     expect(baselines.get("i1")).toBeNull();
   });

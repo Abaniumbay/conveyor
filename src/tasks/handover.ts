@@ -11,7 +11,7 @@ import { agentActor, concise } from "./agent-support";
 import type { CodeHost } from "../codehost/types";
 import type { StoredQuestion } from "../db/store";
 import type { TaskDeps, TaskStore } from "./deps";
-import { REVIEW_STAGE, reviewScopeOf, scopeStatement, type ReviewScope } from "./review-scope";
+import { REVIEW_STAGE, ReviewScopeError, reviewScopeOf, scopeStatement, type ReviewScope } from "./review-scope";
 
 /** What the handover reads: todos, answered questions, findings (refreshed from the code host), the change, its CI and earlier runs. */
 export type HandoverDeps = ChangeFindingsDeps & Pick<TaskDeps, "config" | "repository" | "issueId"> & {
@@ -208,6 +208,12 @@ function reviewScopePart(scope: ReviewScope) {
   return { ...range, changedFiles: changedLines.length, statement: scopeStatement(scope) };
 }
 
+/** A review whose range git could not answer is told so and covers the whole change; `change.comment` retries the range and refuses until it is known. */
+function unknownScope(deps: HandoverDeps, head: string | null, error: unknown): ReviewScope {
+  if (!(error instanceof ReviewScopeError)) throw error;
+  return { kind: "whole-change", base: deps.repository.baseBranch, head, reason: error.message };
+}
+
 /** The handover for one run: the same shape for every harness and agent. On the review stage it carries the review's scope. */
 export async function buildHandover(
   deps: HandoverDeps,
@@ -216,9 +222,10 @@ export async function buildHandover(
   const issue = deps.store.getIssue(deps.issueId);
   const noSplitLabel = deps.config.labels?.metadata?.noSplit;
   const change = await changePart(deps);
+  const liveHead = "headSha" in change ? change.headSha : null;
   // A review's scope is fixed here, from the live head at the start of the run.
   const reviewScope = input.stageId === REVIEW_STAGE
-    ? await reviewScopeOf(deps, "headSha" in change ? change.headSha : null, input.workspace.path)
+    ? await reviewScopeOf(deps, liveHead, input.workspace).catch((error: unknown) => unknownScope(deps, liveHead, error))
     : null;
   return {
     ...(reviewScope ? { reviewScope: reviewScopePart(reviewScope) } : {}),

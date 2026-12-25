@@ -14,11 +14,11 @@ import { threadIsOpen } from "../db/review-threads";
 import type { ChangeContext } from "./context";
 import { fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
-import { inScope, outOfScopeMessage, reviewScopeOf } from "./review-scope";
+import { inScope, outOfScopeMessage, REVIEW_STAGE, reviewScopeOf } from "./review-scope";
 import { citedLookups, lookupIds, lookupText, unknownLookups } from "./release-citations";
 
 /** What the finding tasks of the change group use: findings, review threads, their source mutations and the code host's review projection. */
-export interface ChangeFindingsDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "run" | "clock"> {
+export interface ChangeFindingsDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "run" | "clock" | "git"> {
   store: Pick<TaskStore,
     | "findings" | "reviewThreads" | "reviewRounds" | "releaseLookups" | "getCurrentPullRequest" | "reviewBaselines" | "getActiveWorkspace"
     | "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation" | "getSourceMutationByKey">;
@@ -60,9 +60,6 @@ const listInput = z.object({ state: z.enum(["open", "resolved", "dismissed", "wi
 const dismissInput = z.object({ findingId: z.string().min(1), reason: z.string().trim().min(1).max(2000) }).strict();
 
 const findingsOf = (deps: Deps) => deps.store.findings();
-
-/** The stage whose agent runs must give every finding a priority. */
-const REVIEW_STAGE = "review";
 
 /** The priorities that block the review in `round`: P1 whatever the settings, plus the configured set of that round. */
 const blockingPriorities = (round: number, policy: ReviewPriorityPolicy) => FINDING_PRIORITIES.filter((priority) => findingBlocks(priority, round, policy));
@@ -305,8 +302,8 @@ const comment: TaskDefinition<unknown, CommentInput, Deps> = {
   input: commentInput,
   // A re-review holds a new finding on a line to the lines the item changed in its range; only security is exempt.
   // Asked before the call is journaled: a refusal records nothing.
-  async refuse({ deps, input }) {
-    if (!input || input.path === undefined || (input.type ?? DEFAULT_FINDING_TYPE) === "security") return null;
+  async refuse({ deps, input, stage }) {
+    if (stage !== REVIEW_STAGE || !input || input.path === undefined || (input.type ?? DEFAULT_FINDING_TYPE) === "security") return null;
     const scope = await reviewScopeOf(deps, input.headSha);
     return scope.kind === "range" && !inScope(scope, input.path, input.line) ? outOfScopeMessage(scope, input.path, input.line) : null;
   },

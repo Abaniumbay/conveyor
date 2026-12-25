@@ -241,7 +241,9 @@ const get: TaskDefinition<unknown, unknown, Deps> = {
     const delivery = await deps.delivery();
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
     const live = stored ? await codeHostOf(deps).getChangeDelivery({ address: deps.repository.address, id: stored.id }) : null;
-    const reviewScope = await reviewScopeOf(deps, live?.change.headSha ?? null);
+    // One head for the whole answer: the scope ends at the head of the change it returns.
+    const returned = (delivery as { change?: { headSha?: unknown } }).change?.headSha;
+    const reviewScope = await reviewScopeOf(deps, typeof returned === "string" ? returned : live?.change.headSha ?? null);
     return pass({ ...delivery, criteria: live ? toContext(live, deps).criteria : [], reviewScope });
   },
 };

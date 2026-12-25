@@ -3,7 +3,7 @@
 // and the live head (rebased base commits excluded), and `change.comment` holds new findings to it.
 
 import type { TaskStore } from "./deps";
-import { reviewRange, type ChangedFile } from "../workspace/git";
+import type { ChangedFile, GitOps } from "../workspace/git";
 
 /** The stage whose agent runs are reviews: the baseline moves only when one completes. */
 export const REVIEW_STAGE = "review";
@@ -31,24 +31,43 @@ export type ReviewScope =
 
 export interface ReviewScopeDeps {
   store: Pick<TaskStore, "reviewBaselines" | "getActiveWorkspace">;
+  git: Pick<GitOps, "reviewRange" | "fetch">;
   issueId: string;
   repository: { baseBranch: string };
 }
 
-/** The scope of the item's next review at `head`, from the stored baseline and the repository. It never throws on missing git data. */
-export async function reviewScopeOf(deps: ReviewScopeDeps, head: string | null, workspace?: string): Promise<ReviewScope> {
+/** The review range could not be computed for a reason other than a missing recorded commit: the scope is unknown, so nothing may be enforced on a guess. */
+export class ReviewScopeError extends Error {
+  constructor(message: string) {
+    super(`The re-review scope could not be determined: ${message}`);
+    this.name = "ReviewScopeError";
+  }
+}
+
+/**
+ * The scope of the item's next review at `head`, from the stored baseline and the repository. A recorded head that is
+ * not in the repository degrades to the whole change; any other git failure throws a ReviewScopeError. A live head or
+ * base that this clone has not fetched yet is fetched once through the git port.
+ */
+export async function reviewScopeOf(deps: ReviewScopeDeps, head: string | null, workspace?: { path: string; branch: string }): Promise<ReviewScope> {
   const base = deps.repository.baseBranch;
   const baseline = deps.store.reviewBaselines().get(deps.issueId);
   if (baseline === null || head === null) return { kind: "whole-change", base, head };
-  const path = workspace ?? deps.store.getActiveWorkspace(deps.issueId)?.path;
-  const range = path ? await reviewRange(path, base, baseline, head).catch(() => null) : null;
-  if (!range) {
+  const where = workspace ?? deps.store.getActiveWorkspace(deps.issueId);
+  if (!where) throw new ReviewScopeError("the item has no workspace to read the range from.");
+  let result = await deps.git.reviewRange(where.path, base, baseline, head);
+  if (result.status === "missing" && result.missing !== "start") {
+    for (const branch of [base, where.branch]) await deps.git.fetch(where.path, "origin", branch).catch(() => false);
+    result = await deps.git.reviewRange(where.path, base, baseline, head);
+  }
+  if (result.status === "ok") return { kind: "range", start: baseline, end: head, crossesRebase: result.range.crossesRebase, changedLines: result.range.changed };
+  if (result.status === "missing" && result.missing === "start") {
     return {
       kind: "whole-change", base, head,
       reason: `The previous review head ${baseline} is unavailable in the repository, so the review has no range.`,
     };
   }
-  return { kind: "range", start: baseline, end: head, crossesRebase: range.crossesRebase, changedLines: range.changed };
+  throw new ReviewScopeError(result.status === "missing" ? `the ${result.missing === "end" ? "live change head" : `base branch ${base}`} is not in the repository.` : result.message);
 }
 
 /** Whether a finding at `path` (and `line`) lies in the re-review's changed lines. A path alone counts when the file has any. */

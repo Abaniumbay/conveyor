@@ -708,7 +708,6 @@ event-field repository.paused actor
 event-field repository.paused reason
 event-field repository.reconciled issueNumbers
 event-field repository.trustChanged visibility
-event-field review.baselineRecorded headSha
 event-field run.finished runId
 event-field run.finished status
 event-field run.progressed runId

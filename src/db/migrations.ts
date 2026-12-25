@@ -1478,9 +1478,7 @@ export const migrations: readonly Migration[] = [
       -- The head of each item's last completed review, kept per item (not per agent or run): the next review starts from it.
       CREATE TABLE IF NOT EXISTS review_baselines (
         issue_id TEXT PRIMARY KEY REFERENCES issues(id) ON DELETE CASCADE,
-        head_sha TEXT NOT NULL,
-        run_id TEXT,
-        recorded_at TEXT NOT NULL
+        head_sha TEXT NOT NULL
       );
     `,
   },
