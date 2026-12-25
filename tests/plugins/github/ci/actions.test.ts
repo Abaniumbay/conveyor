@@ -21,29 +21,14 @@ class FakeTransport implements GitHubTransport {
   async request<T>(request: GitHubTransportRequest): Promise<T> {
     this.requests.push(request);
     if (request.path.includes("/actions/runs?") && request.path.includes("head_sha=")) return { workflow_runs: this.workflowRuns } as T;
-    if (request.path.includes("/actions/runs/") && request.path.includes("/artifacts")) {
-      const id = Number(request.path.split("/").at(-2));
-      return { artifacts: this.artifacts[id] ?? [] } as T;
-    }
-    if (request.path.includes("/actions/artifacts/") && request.path.endsWith("/zip")) {
-      const id = Number(request.path.split("/").at(-2));
-      return this.archives[id]! as T;
-    }
+    if (request.path.includes("/artifacts")) return this.artifact(request.path) as T;
     if (request.path.includes("/pulls/")) return { head: { sha: "commit-1" } } as T;
     if (request.path.includes("/check-runs/") && request.path.includes("/annotations")) {
       const id = Number(request.path.split("/").at(-2));
       return [this.annotations[id] ?? []] as T;
     }
     if (request.path.includes("/check-runs")) return [{ check_runs: this.runs }] as T;
-    if (request.path.includes("/actions/jobs/") && !request.path.endsWith("/logs") && !request.path.endsWith("/rerun")) {
-      const id = Number(request.path.split("/").at(-1));
-      return this.jobs[id] as T;
-    }
-    if (request.path.includes("/actions/jobs/") && request.path.endsWith("/logs")) return "build log" as T;
-    if (request.path.includes("/actions/jobs/") && request.path.endsWith("/rerun")) {
-      if (this.rerunFailure) throw this.rerunFailure;
-      return {} as T;
-    }
+    if (request.path.includes("/actions/jobs/")) return this.job(request.path) as T;
     if (request.path.includes("/contents/.github/workflows/")) {
       const found = [...this.workflows].some((workflow) => request.path.includes(encodeURIComponent(workflow)));
       if (!found) throw new GitHubTransportError("404 Not Found", 1, "404 Not Found");
@@ -51,6 +36,16 @@ class FakeTransport implements GitHubTransport {
     }
     if (request.path.includes("/labels")) return {} as T;
     throw new Error(`unexpected transport path: ${request.path}`);
+  }
+  private job(path: string): unknown {
+    if (path.endsWith("/logs")) return "build log";
+    if (!path.endsWith("/rerun")) return this.jobs[Number(path.split("/").at(-1))];
+    if (this.rerunFailure) throw this.rerunFailure;
+    return {};
+  }
+  private artifact(path: string): unknown {
+    const id = Number(path.split("/").at(-2));
+    return path.endsWith("/zip") ? this.archives[id]! : { artifacts: this.artifacts[id] ?? [] };
   }
 }
 
