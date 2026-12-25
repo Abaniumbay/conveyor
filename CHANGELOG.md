@@ -10,6 +10,27 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.32.0] - 2026-12-25
+
+Merged since v0.31.1:
+
+- Re-review only item changes since the last completed review (#1052)
+- Recording a test for one planned case keeps the criterion's other links (#1051)
+- Review finding priorities control returns to implementation (#1049)
+- Operators can promote items for scheduling priority (#1044)
+
+### Added
+
+- An operator can promote one item so that it goes first wherever items wait for their turn: for a free worker or runner, for a slot of a stage or a repository, and for an in-progress slot of its repository. Use **Promote** and **Undo promotion** on the item's page in the dashboard (superuser accounts), or `conveyor item promote <item>` and `conveyor item unpromote <item>`. The item stays first through all its stages until it is done or the promotion is undone, and it survives a restart. When several items are promoted, the one promoted first goes first. A promotion never interrupts running work, never exceeds a configured limit and never makes an item with an unmet dependency run: when a promoted item waits for a blocker, the dashboard and `conveyor item show` name the blocker, so that you can promote it too. The board and the item page mark a promoted item. Nothing changes while no item is promoted.
+
+### Changed
+
+- **Breaking:** A re-review now covers only what the item changed since its last completed review. Conveyor remembers the head of each item's last completed review, whichever agent did it, and gives every later review the exact range "from commit A to commit B" in its prompt and in `change.get` (`reviewScope`); commits that came from the base branch in a rebase are not part of it. In a re-review `change.comment` refuses a new finding anchored to a line outside the range and says so; a `security` finding and a change-level finding (no `path`) are still accepted, and the first review is unchanged. The packaged reviewer instructions say so; a repository that copied `reviewer.md` should take the new step 9. Reviewer agents or scripts must anchor a new non-security finding to a line in the returned scope (`changedLines`). Only a change-level finding (omit `path` and `line`, for an issue that belongs to no single line, such as an earlier fix that does not hold) and a `security` finding may leave the scope.
+
+- **Breaking:** Review findings have a priority, and the priority decides whether a finding sends the item back to implementation. A review agent must now give every finding recorded with `change.comment` a `priority` (`P1`, `P2` or `P3`) next to its `type`; a call without one is refused. `P1` (security, data loss, a real bug people will hit, or an unmet criterion) always blocks, `P2` (a real problem with limited impact) blocks in the first three review rounds, and `P3` (an unlikely edge case, performance, style, small test or docs improvements) never blocks. A `security` finding is always `P1`, and a `performance` finding is `P3` unless the reviewer passes an `escalation` explaining why it matters more. `settings.reviewPriorities` (`earlyRounds`, `blockEarly`, `blockLater`) sets the number of rounds and the blocking priorities. Findings that no longer block stay open and are shown as "Not fixed" on the item's Journey tab and on the pull request, their pull request threads are resolved when review advances, and implementers may still close them with `change.resolveFinding`. Findings without a priority (recorded outside review, imported from people or bots, or stored before this change) always block. A custom review stage that calls `change.comment` in a run of a stage named `review` must pass a priority; the packaged review stage gains a final `change.advisoryProjected` exit step and the merge stage a `change.projectAdvisoryFindings` action, and its thread recheck takes `with: { round: decided }`. `change.listFindings` also reports `blockingPriorities` for the round being decided.
+
+- **Breaking:** `change.recordCriterionTests` now merges links by planned case instead of replacing all of a criterion's links. Recording a test for a case (`caseId`) adds it or replaces only that case's link, and tests without a `caseId` replace only the criterion's links that have no `caseId`. Links to the criterion's other cases stay, so linking one missing case no longer makes the `criterionTests` check name another. A tests entry still replaces the criterion's `baseSatisfied` reason and `lookups`. A caller that relied on a recording to drop obsolete links must now remove them explicitly with the new `remove` request, a list of `{ criterionId, caseId }` or `{ criterionId, name, file }` (the latter for a link without a `caseId`); `criteria` is now optional, but a call needs `criteria` or `remove`. A removal naming a link that is not stored fails and changes nothing. Giving two different tests to one case in one entry is refused. The answer gains `linked` (the case ids now linked to each criterion of the call, recordings only) and `missingCases` (the planned cases that still need a linked test, leaving out manual cases), so clients must accept these fields. Before a change request exists, a call that supplies `headSha` is refused with a hint to omit it.
+
 ## [0.31.1] - 2026-12-24
 
 Merged since v0.31.0:
