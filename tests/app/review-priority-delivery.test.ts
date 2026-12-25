@@ -8,6 +8,7 @@ import type { FindingPriority } from "../../src/engine/finding-types";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { runTask } from "../../src/tasks/contract";
 import { dispatchTool } from "../../src/tasks/dispatch";
+import { cliGit } from "../../src/workspace/git";
 import { dashboardViews } from "../support/dashboard";
 import { deliveryWorld, type DeliveryWorld, type HookEvent } from "../support/delivery-world";
 
@@ -33,7 +34,7 @@ interface ListedFinding { id: string; state: string; priority?: string; blocking
 const deps = (w: DeliveryWorld) => ({
   store: w.store, config: w.config, items: {} as never,
   repository: { id: "conveyor", address: "owner/conveyor", folder: `${w.root}/repos/conveyor`, baseBranch: "main" },
-  issueId: "issue", sourceGuidance: "", git: {} as never, workspaces: {} as never, codeHost: w.host,
+  issueId: "issue", sourceGuidance: "", git: cliGit, workspaces: {} as never, codeHost: w.host,
 });
 
 /** A tool call as an agent of `stage` makes it, through the real dispatcher; its output stays unknown until a caller checks the shape it needs. */
