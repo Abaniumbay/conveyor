@@ -23,6 +23,8 @@ export interface GitOps {
    * rewrites (a rebase that resolved a conflict) counts as present.
    */
   missingPatchCommits(path: string, source: string, candidate: string, base?: string): Promise<string[] | null>;
+  /** The item's own changes between two of its heads, by the later head's line numbers, with base-only changes of a rebase excluded. */
+  reviewRange(path: string, baseBranch: string, start: string, end: string): Promise<ReviewRangeResult>;
   push(path: string, branch: string, options: PushOptions): Promise<void>;
 }
 
@@ -130,6 +132,7 @@ export function createCliGit(options: { pushRetryDelaysMs?: readonly number[] } 
     throw new Error(`git fetch failed: ${result.stderr.trim() || `exit ${result.exitCode}`}`);
   },
   remoteBranchHead,
+  reviewRange,
   async missingPatchCommits(path, source, candidate, base) {
     const object = await run(path, ["rev-parse", "--verify", "--quiet", `${source}^{commit}`]);
     if (object.exitCode === 1) return null;
@@ -238,4 +241,108 @@ export async function inspectWorktree(workspace: string, baseBranch: string): Pr
     operation,
     aheadBehind: counts && Number.isFinite(ahead) && Number.isFinite(behind) ? { ahead: ahead!, behind: behind! } : null,
   };
+}
+
+/** The lines of one file, as inclusive 1-based `[from, to]` ranges in the later commit. */
+export interface ChangedFile { path: string; ranges: Array<[number, number]> }
+
+export interface ReviewRange {
+  /** Whether the earlier commit is not an ancestor of the later one (the branch was rebased). */
+  crossesRebase: boolean;
+  /** The item's own changes between the two commits, by the later commit's line numbers. */
+  changed: ChangedFile[];
+}
+
+/** What a review range read found: the range, a commit or the base ref git does not have locally, or a git failure. */
+export type ReviewRangeResult =
+  | { status: "ok"; range: ReviewRange }
+  | { status: "missing"; missing: "start" | "end" | "base" }
+  | { status: "error"; message: string };
+
+const FULL_SHA = /^[0-9a-f]{40}$/i;
+const QUOTE_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+
+/** Git's C-style quoting of a path with a tab, newline, quote or backslash: back to the name. */
+function unquotePath(quoted: string): string {
+  const bytes: number[] = [];
+  const inner = quoted.slice(1, -1);
+  for (let i = 0; i < inner.length; i += 1) {
+    const char = inner[i]!;
+    if (char !== "\\") { bytes.push(...new TextEncoder().encode(char)); continue; }
+    const octal = inner.slice(i + 1, i + 4);
+    if (/^[0-7]{3}$/.test(octal)) { bytes.push(parseInt(octal, 8)); i += 3; continue; }
+    const escaped = QUOTE_ESCAPES[inner[i + 1] ?? ""];
+    if (escaped !== undefined) { bytes.push(escaped); i += 1; continue; }
+    bytes.push(92);
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/** The earlier head's own change on top of the later head's merge base: the head itself when both share one. */
+async function replayed(workspace: string, from: string, fromBase: string, toBase: string): Promise<{ tree: string } | { message: string }> {
+  if (fromBase === toBase) return { tree: from };
+  // A conflict (exit 1) still names the tree, with its markers: the later head's resolution then counts as the item's own change.
+  const merged = await run(workspace, ["merge-tree", "--write-tree", `--merge-base=${fromBase}`, toBase, from]);
+  if (merged.exitCode > 1) return { message: `git merge-tree failed: ${merged.stderr.trim() || `exit ${merged.exitCode}`}` };
+  const tree = merged.stdout.split("\n")[0]!.trim();
+  return FULL_SHA.test(tree) ? { tree } : { message: "git merge-tree did not name a tree." };
+}
+
+/**
+ * What the item itself changed between two of its heads, read from local git only. The earlier head's
+ * own change (its work since the merge base with `origin/<base>`) is replayed onto the later head's merge base with
+ * `git merge-tree`, and what the later head differs by from that replay is the item's delta: commits and lines that
+ * only came from the base branch in a rebase or a merge are the same on both sides and never appear. A commit or the
+ * base ref missing locally is told apart from a git failure.
+ */
+async function reviewRange(workspace: string, baseBranch: string, start: string, end: string): Promise<ReviewRangeResult> {
+  const error = (message: string): ReviewRangeResult => ({ status: "error", message });
+  if (!FULL_SHA.test(start)) return { status: "missing", missing: "start" };
+  if (!FULL_SHA.test(end)) return error(`The review head ${end} is not a commit id.`);
+  const resolve = async (ref: string) => {
+    const result = await run(workspace, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    return result.exitCode === 0 && result.stdout ? result.stdout : null;
+  };
+  const [from, to, base] = await Promise.all([resolve(start), resolve(end), resolve(`refs/remotes/origin/${baseBranch}`)]);
+  if (!from) return { status: "missing", missing: "start" };
+  if (!to) return { status: "missing", missing: "end" };
+  if (!base) return { status: "missing", missing: "base" };
+  const ancestor = await run(workspace, ["merge-base", "--is-ancestor", from, to]);
+  if (ancestor.exitCode > 1) return error(`git merge-base failed: ${ancestor.stderr.trim() || `exit ${ancestor.exitCode}`}`);
+  const crossesRebase = ancestor.exitCode !== 0;
+  if (from === to) return { status: "ok", range: { crossesRebase: false, changed: [] } };
+  const [fromBase, toBase] = await Promise.all([run(workspace, ["merge-base", from, base]), run(workspace, ["merge-base", to, base])]);
+  if (fromBase.exitCode !== 0 || toBase.exitCode !== 0) return error(`git merge-base failed: ${(fromBase.stderr || toBase.stderr).trim()}`);
+  const replay = await replayed(workspace, from, fromBase.stdout, toBase.stdout);
+  if ("message" in replay) return error(replay.message);
+  const diff = await run(workspace, ["-c", "core.quotePath=false", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-renames", replay.tree, to]);
+  if (diff.exitCode !== 0) return error(`git diff failed: ${diff.stderr.trim() || `exit ${diff.exitCode}`}`);
+  return { status: "ok", range: { crossesRebase, changed: parseChangedLines(diff.stdout) } };
+}
+
+function parseChangedLines(diff: string): ChangedFile[] {
+  const files = new Map<string, Array<[number, number]>>();
+  let current: Array<[number, number]> | null = null;
+  let header = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) { header = true; current = null; continue; }
+    if (header && line.startsWith("+++ ")) {
+      // A path with a tab, newline, quote or backslash is quoted; any other trailing tab is git's padding for a name with a space.
+      const raw = line.slice(4);
+      const target = raw.startsWith('"') ? unquotePath(raw.replace(/\t$/, "")) : raw.replace(/\t.*$/, "");
+      if (target === "/dev/null") { current = null; continue; }
+      const name = target.startsWith("b/") ? target.slice(2) : target;
+      current = files.get(name) ?? [];
+      files.set(name, current);
+      continue;
+    }
+    const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
+    if (!hunk) continue;
+    header = false;
+    if (!current) continue;
+    const first = Number(hunk[1]);
+    const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+    if (count > 0) current.push([first, first + count - 1]);
+  }
+  return [...files].filter(([, ranges]) => ranges.length > 0).map(([path, ranges]) => ({ path, ranges }));
 }

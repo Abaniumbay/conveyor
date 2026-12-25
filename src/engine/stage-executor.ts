@@ -269,7 +269,7 @@ export class StageExecutor {
   #settle(run: Run, list: List, definition: TaskDefinition, recordId: string, result: TaskResult): void {
     const { journal } = this.#o;
     const decides = list === "exit-gate" && definition.reviewDecision === true;
-    if (result.status === "pass") journal.completeExecution(recordId, result, run.epoch, decides ? { blockers: [] } : undefined);
+    if (result.status === "pass") journal.completeExecution(recordId, result, run.epoch, decides ? { blockers: [] } : undefined, result.reviewedHead);
     else if (result.status === "fail") {
       const blockers = (result.details as { blockers?: unknown } | null | undefined)?.blockers;
       journal.failExecution(recordId, result, run.epoch, decides ? { blockers: Array.isArray(blockers) ? blockers.map(String) : [] } : undefined);

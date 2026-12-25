@@ -43,6 +43,7 @@ import { linkExistingChange } from "../codehost/actions";
 import type { CodeHost } from "../codehost/types";
 import type { ItemStore } from "../db/ports";
 import { normalizedQuestionOptions, questionConfigurationError } from "../questions";
+import { scopeHead } from "./review-scope";
 
 /**
  * What the agent group uses: the item's workspace, runs, questions and conversation, the handover's
@@ -251,6 +252,14 @@ function errorText(error: unknown): string {
   return message.length > 300 ? `${message.slice(0, 300)}…` : message;
 }
 
+/**
+ * Only a completed review (done, or changes-requested with an open finding) moves the item's review baseline.
+ * The journal records it with the accepted result; a shutdown that aborts the run never completes a review.
+ */
+function withReviewedHead(outcome: TaskResult, reviewedHead: string | null, deps: Deps): TaskResult {
+  return outcome.status === "pass" && reviewedHead && !deps.signal?.aborted ? { ...outcome, reviewedHead } : outcome;
+}
+
 async function runAgent(
   { context, deps, instance }: Pick<TaskArgs<RunConfig, unknown, Deps>, "context" | "deps" | "instance">,
   agentId: string,
@@ -321,9 +330,11 @@ async function runAgent(
       actor: agentActor(deps.config, agentId),
       toolNameGuidance: harness.profile.toolNameGuidance,
     });
-    let result: RunEnvelope;
+    // The head this review was given as its range end: the baseline moves to it when the review completes.
+    let result: RunEnvelope, reviewedHead: string | null = null;
     try {
       const handover = await buildHandover(deps, { runId, stageId, agentId, kind: KIND, workspace: { path: workspace.path, branch: workspace.branch } });
+      reviewedHead = scopeHead(handover.reviewScope);
       const settings = runSettings(harness.profile, runner, agent, runVariables.env);
       const wanted = correction?.sessionId ?? (harness.capabilities.sessionResume ? answered?.sessionId : null) ?? null;
       const problem = wanted === null ? null : await harness.sessionProblem?.({ sessionId: wanted, env: settings.env }) ?? null;
@@ -414,9 +425,7 @@ async function runAgent(
     record.end({ interrupted });
     warnOnTokenUsage(store, deps.config, issue.id, stageId, runId, agentId, result.usage.inputTokens);
     agentMessage(store, deps.config, issue.id, stageId, runId, agentId, producerConversationMessage(stageId, result));
-    return interrupted
-      ? fail(result.stageResult.summary, { route: { stop: "interrupted" } })
-      : outcomeOf(deps, runIds, agentId, result);
+    return interrupted ? fail(result.stageResult.summary, { route: { stop: "interrupted" } }) : withReviewedHead(outcomeOf(deps, runIds, agentId, result), reviewedHead, deps);
   } catch (error) {
     finishRun(
       store,

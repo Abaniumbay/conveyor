@@ -15,7 +15,7 @@ import { ManualGateApprovals } from "./manual-gates";
 import { migrations } from "./migrations";
 import { ReportQueries } from "./reports";
 import { ReviewFindings } from "./review-findings";
-import { CriterionApprovals } from "./review-records";
+import { CriterionApprovals, ReviewBaselines } from "./review-records";
 import { ReviewThreads } from "./review-threads";
 import { ReviewRounds } from "./review-rounds";
 import { ItemTodos } from "./todos";
@@ -459,6 +459,7 @@ export class ConveyorStore {
   readonly #events: EventLog;
   readonly #findings: ReviewFindings;
   readonly #criterionApprovals: CriterionApprovals;
+  readonly #reviewBaselines: ReviewBaselines;
   readonly #reviewThreads: ReviewThreads;
   readonly #reviewRounds: ReviewRounds;
   readonly #manualGates: ManualGateApprovals;
@@ -477,6 +478,7 @@ export class ConveyorStore {
     this.#events = eventLog(database);
     this.#findings = new ReviewFindings(database);
     this.#criterionApprovals = new CriterionApprovals(database);
+    this.#reviewBaselines = new ReviewBaselines(database);
     this.#reviewThreads = new ReviewThreads(database);
     this.#reviewRounds = new ReviewRounds(database);
     this.#manualGates = new ManualGateApprovals(database);
@@ -543,6 +545,11 @@ export class ConveyorStore {
   /** Reviewer approvals of acceptance criteria. */
   criterionApprovals(): CriterionApprovals {
     return this.#criterionApprovals;
+  }
+
+  /** The head of each item's last completed review. */
+  reviewBaselines(): ReviewBaselines {
+    return this.#reviewBaselines;
   }
 
   /** The recorded review-thread evidence of each item's change. */

@@ -504,7 +504,7 @@ describe("change tools", () => {
   test("change.get returns the live delivery payload", async () => {
     const w = await world();
     const result = await run("change.get", { context: {}, deps: w.deps, input: {} }) as Pass;
-    expect(result.output).toEqual({ change: { n: 5 }, pullRequest: null, checks: [], criteria: [] });
+    expect(result.output).toEqual({ change: { n: 5 }, pullRequest: null, checks: [], criteria: [], reviewScope: { kind: "whole-change", base: "main", head: "head1" } });
     expect(registry.require("change.get").kind).toBe("tool");
   });
 

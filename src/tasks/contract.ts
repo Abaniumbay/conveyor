@@ -16,7 +16,7 @@ export type TaskKind = "load" | "check" | "act" | "tool";
 export type Route = { retry: true } | { return: string } | { stop: string };
 
 export type TaskResult =
-  | { status: "pass"; output?: unknown }
+  | { status: "pass"; output?: unknown; /** A completed review: the head it covered, recorded as the item's review baseline when the journal accepts the result. */ reviewedHead?: string }
   | { status: "pending"; message: string; after?: number; waitFor?: WaitFor; approval?: { headSha: string }; unlimited?: true }
   | { status: "fail"; message: string; details?: unknown; route?: Route };
 
@@ -127,6 +127,8 @@ export interface TaskDefinition<C = unknown, I = unknown, D = unknown> {
   mutating?: boolean;
   /** Tools only: false when the tool is state-idempotent (upsert/delete), so the dispatcher runs every call instead of replaying a journaled response. */
   journal?: boolean;
+  /** Tools only: a reason to refuse a call, asked by the dispatcher before the call is journaled, so a refusal records and writes nothing. */
+  refuse?: (args: { deps: D; input: I | undefined; stage: string | undefined }) => string | null | Promise<string | null>;
   /**
    * A property rather than a method, so the dependencies are checked contravariantly: a task that
    * declares narrow dependencies accepts any value that has at least those fields.

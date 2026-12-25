@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { ConveyorStore } from "../../src/db/store";
-import { CriterionApprovals, criterionTextHash, isCriterionApprovedAt } from "../../src/db/review-records";
+import { CriterionApprovals, ReviewBaselines, criterionTextHash, isCriterionApprovedAt } from "../../src/db/review-records";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -58,5 +58,34 @@ describe("CriterionApprovals", () => {
     approvals.approve({ issueId: "i1", criterionId: "a", reviewer: "r1", headSha: "h1", checkedAt: "t1", textHash: "x1" });
     store.sqlite().query("DELETE FROM issues WHERE id = 'i1'").run();
     expect(approvals.list("i1")).toEqual([]);
+  });
+});
+
+describe("ReviewBaselines", () => {
+  test("the head of the last completed review survives reopening the database file", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-baselines-"));
+    directories.push(root);
+    const file = path.join(root, "db.sqlite");
+    const first = await ConveyorStore.open(file);
+    first.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "o/r", folder: "/f", configHash: "h" });
+    for (const [id, number] of [["i1", 7], ["i2", 8]] as const) {
+      first.upsertIssue({ id, repositoryId: "repo", sourceNumber: number, sourceUrl: "u", title: "t", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+    }
+    first.reviewBaselines().record("i1", "a".repeat(40));
+    first.close();
+    const reopened = await ConveyorStore.open(file);
+    expect(reopened.reviewBaselines().get("i1")).toBe("a".repeat(40));
+    expect(reopened.reviewBaselines().get("i2")).toBeNull();
+    reopened.reviewBaselines().record("i1", "b".repeat(40));
+    expect(reopened.reviewBaselines().get("i1")).toBe("b".repeat(40));
+    reopened.close();
+  });
+
+  test("a baseline is removed with its issue", async () => {
+    const { store } = await open();
+    const baselines = new ReviewBaselines(store.sqlite());
+    baselines.record("i1", "a".repeat(40));
+    store.sqlite().query("DELETE FROM issues WHERE id = 'i1'").run();
+    expect(baselines.get("i1")).toBeNull();
   });
 });

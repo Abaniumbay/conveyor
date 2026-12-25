@@ -553,6 +553,7 @@ event repository.reconciled
 event repository.removed
 event repository.resumed
 event repository.trustChanged
+event review.baselineRecorded
 event run.finished
 event run.progressed
 event run.started
