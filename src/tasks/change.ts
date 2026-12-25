@@ -14,7 +14,7 @@ import { defineGroup, fail, pass, pending, type TaskArgs, type TaskDefinition } 
 import { checkCriterion, criterionTestsPassed, criterionTestsVerified, criteriaChecked, criteriaInSync, criteriaView, projectedChecklist, recordCriterionTests, syncChecklist, uncheckCriterion, type ChangeCriteriaDeps } from "./change-criteria";
 import { findingsResolved, findingsView, reviewThreadsResolved, findingTools, advisoryTasks, policyOf, importNativeReview, type ChangeFindingsDeps } from "./change-findings";
 import type { TaskDeps, TaskStore } from "./deps";
-import { reviewScopeOf } from "./review-scope";
+import { reviewScopeOf, unknownScope } from "./review-scope";
 
 /**
  * What the change group uses: its criterion and finding tasks' dependencies, the stored change and
@@ -243,7 +243,9 @@ const get: TaskDefinition<unknown, unknown, Deps> = {
     const live = stored ? await codeHostOf(deps).getChangeDelivery({ address: deps.repository.address, id: stored.id }) : null;
     // One head for the whole answer: the scope ends at the head of the change it returns.
     const returned = (delivery as { change?: { headSha?: unknown } }).change?.headSha;
-    const reviewScope = await reviewScopeOf(deps, typeof returned === "string" ? returned : live?.change.headSha ?? null);
+    const scopeHead = typeof returned === "string" ? returned : live?.change.headSha ?? null;
+    // A scope git cannot answer must not take the head, CI and criteria away: it degrades to the whole change with the reason.
+    const reviewScope = await reviewScopeOf(deps, scopeHead).catch((error: unknown) => unknownScope(deps.repository.baseBranch, scopeHead, error));
     return pass({ ...delivery, criteria: live ? toContext(live, deps).criteria : [], reviewScope });
   },
 };

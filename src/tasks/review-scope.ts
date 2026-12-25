@@ -70,6 +70,12 @@ export async function reviewScopeOf(deps: ReviewScopeDeps, head: string | null, 
   throw new ReviewScopeError(result.status === "missing" ? `the ${result.missing === "end" ? "live change head" : `base branch ${base}`} is not in the repository.` : result.message);
 }
 
+/** A scope git could not answer degrades to the whole change with the reason; other errors propagate. */
+export function unknownScope(base: string, head: string | null, error: unknown): ReviewScope {
+  if (!(error instanceof ReviewScopeError)) throw error;
+  return { kind: "whole-change", base, head, reason: error.message };
+}
+
 /** Whether a finding at `path` (and `line`) lies in the re-review's changed lines. A path alone counts when the file has any. */
 export function inScope(scope: Extract<ReviewScope, { kind: "range" }>, path: string, line: number | undefined): boolean {
   const file = scope.changedLines.find((entry) => entry.path === path);

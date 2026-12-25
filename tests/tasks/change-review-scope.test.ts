@@ -444,7 +444,8 @@ describe("what the scope depends on", () => {
     await repo.git("update-ref", "-d", "refs/remotes/origin/main");
     await repo.git("remote", "set-url", "origin", path.join(repo.root, "gone.git"));
     await expect(w.comment({ path: "src/old.ts", line: 3 })).rejects.toThrow("scope could not be determined");
-    await expect(w.dispatch("change.get", {})).rejects.toThrow("scope could not be determined");
+    // change.get still answers (head, CI, criteria); its scope degrades to the whole change with the reason.
+    expect(await w.dispatch("change.get", {})).toMatchObject({ reviewScope: { kind: "whole-change", reason: expect.stringContaining("scope could not be determined") } });
     expect(w.findings.list("i1")).toEqual([]);
     expect(w.state.created).toEqual([]);
   });
