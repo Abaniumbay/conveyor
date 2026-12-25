@@ -2842,10 +2842,12 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     const w = await fresh();
     await rec(w, "a", [t("does work", "AC-1.1"), t("also works", "AC-1.2")]);
     const snapshot = structuredClone(w.store.criterionTestEvidence("i1"));
+    const count = checklists(w);
     const result = await direct(w, { remove: [{ criterionId: "a", caseId: "AC-1.1" }, { criterionId: "a", caseId: "AC-9.9" }] }) as Fail;
     expect(result.status).toBe("fail");
     expect(result.message).toContain("AC-9.9");
     expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
+    expect(checklists(w)).toBe(count);
   });
 
   test("AC-14.1/14.2: a removal with a stale or missing head fails and removes nothing", async () => {
@@ -2953,11 +2955,13 @@ describe("recordCriterionTests merges links by case and removes named links", ()
       [{ criterionId: "b", tests: [t("x", "AC-2.1")], lookups: ["lookup-missing"] }, "lookup-missing"],
       [{ criterionId: "b", manual: true }, "Criterion \"b\" is not marked [Manual]"],
     ];
+    const count = checklists(w);
     for (const [entry, named] of bad) {
       const result = await direct(w, { criteria: [good, entry] }) as Fail;
       expect(result.status).toBe("fail");
       expect(result.message).toContain(named);
       expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
+      expect(checklists(w)).toBe(count);
     }
   });
 
@@ -3066,24 +3070,27 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     expect(/planned cases without a linked test at head1: ([^;]*)/.exec(verified.message)![1]).toBe(answer.missingCases.join(", "));
   });
 
-  test("a checklist failure during a removal undoes it, so the same request can be retried", async () => {
+  test("a checklist failure during a removal or a mixed request keeps the stored evidence, reports it, and the next call refreshes the checklist", async () => {
     const chg = request();
     const w = Object.assign(await world({ body: PR_BODY, change: chg }, true, planBody()), { chg });
     await rec(w, "a", [t("does work", "AC-1.1"), t("also works", "AC-1.2")]);
-    const snapshot = structuredClone(w.store.criterionTestEvidence("i1"));
-    // Fail the next checklist write only.
     const original = w.deps.codeHost!.setChangeChecklist.bind(w.deps.codeHost);
     let failing = true;
     w.deps.codeHost!.setChangeChecklist = async (input) => { if (failing) { failing = false; throw new Error("GitHub incident"); } return original(input); };
-    const failed = await direct(w, { remove: [{ criterionId: "a", caseId: "AC-1.1" }] }) as Fail;
-    expect(failed.status).toBe("fail");
-    expect(failed.message).toContain("GitHub incident");
-    expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
-    expect(checklistEntry(w, "a")).toContain("does work");
-    const retried = await rm(w, { criterionId: "a", caseId: "AC-1.1" });
-    expect(out(retried).missingCases).toEqual(["AC-1.1", "AC-2.1"]);
+    const recordings = () => w.store.events().read().filter((event) => event.type === "criterion.testsRecorded").length;
+    const before = recordings();
+    // Remove a link of a and record the first link of b in one request.
+    const result = await direct(w, { remove: [{ criterionId: "a", caseId: "AC-1.1" }], criteria: [{ criterionId: "b", tests: [t("other", "AC-2.1")] }] }) as Pass;
+    expect(result.status).toBe("pass");
+    expect(JSON.stringify(result.output)).toContain("GitHub incident");
     expect(byCase(w, "a")).toEqual(["AC-1.2:also works:tests/a.test.ts"]);
+    expect(byCase(w, "b")).toEqual(["AC-2.1:other:tests/a.test.ts"]);
+    expect(checklistEntry(w, "a")).toContain("does work");
+    expect(recordings()).toBe(before + 1);
+    // The next recording rewrites the checklist from the stored evidence.
+    await rec(w, "a", [t("also works", "AC-1.2")]);
     expect(checklistEntry(w, "a")).not.toContain("does work");
+    expect(checklistEntry(w, "b")).toContain("other");
   });
 
   test("AC-31.1/32.1/33.1: the description states the merge, removal and answer", () => {

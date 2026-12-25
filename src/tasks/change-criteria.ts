@@ -353,56 +353,86 @@ function casesNeedingTests(plan: ReturnType<typeof testPlanOf>, manualCriteria: 
   return (plan?.cases ?? []).filter((plannedCase) => plannedCase.kind !== "manual" && !manualCriteria.has(plannedCase.criterionId)).map((plannedCase) => plannedCase.id);
 }
 
+/** Removes the named links from the working copy; a message when one names a link that is not stored. */
+function applyRemovals(working: Map<string, StoredEvidence>, touched: Map<string, StoredEvidence>, removals: NonNullable<RecordEvidenceInput["remove"]>): string | null {
+  for (const request of removals) {
+    const entry = working.get(request.criterionId);
+    const matches = (test: StoredTest) => "caseId" in request ? test.caseId === request.caseId : test.caseId === undefined && test.name === request.name && test.file === request.file;
+    const label = "caseId" in request ? `case "${request.caseId}"` : `test "${request.name}" in ${request.file}`;
+    if (!entry || !entry.tests.some(matches)) return `Criterion "${request.criterionId}" has no linked ${label}`;
+    entry.tests = entry.tests.filter((test) => !matches(test));
+    touched.set(request.criterionId, entry);
+  }
+  return null;
+}
+
+/** One tests entry merged into the criterion's stored links: only the same cases (or the caseless links) are replaced. */
+function mergedTests(existing: StoredEvidence | undefined, tests: ReadonlyArray<{ name: string; file: string; line?: number | undefined; description?: string | undefined; caseId?: string | undefined }>, headSha: string | null): StoredTest[] {
+  const replacedCases = new Set(tests.flatMap((test) => test.caseId === undefined ? [] : [test.caseId]));
+  const replacesCaseless = tests.some((test) => test.caseId === undefined);
+  // Retained lines were read at the head they were recorded at; at another head they are not trusted until verification refreshes them.
+  const sameHead = existing?.sourceLinkHead === headSha;
+  const kept = (existing?.manual ? [] : existing?.tests ?? [])
+    .filter((test) => test.caseId === undefined ? !replacesCaseless : !replacedCases.has(test.caseId))
+    .map((test) => {
+      if (sameHead || test.line === undefined) return test;
+      const { line: _stale, ...rest } = test;
+      return rest;
+    });
+  const added: StoredTest[] = [];
+  for (const test of tests) {
+    const recorded: StoredTest = { name: test.name, file: test.file };
+    if (test.line !== undefined) recorded.line = test.line;
+    if (test.description !== undefined) recorded.description = test.description;
+    if (test.caseId !== undefined) recorded.caseId = test.caseId;
+    if (!added.some((other) => other.name === recorded.name && other.file === recorded.file && other.caseId === recorded.caseId)) added.push(recorded);
+  }
+  return [...kept, ...added];
+}
+
 /** Applies the removals, then merges each entry into the stored evidence of its criterion; a message when a removal names a link that is not stored. */
 function mergedEvidence(deps: Deps, input: RecordEvidenceInput, headSha: string | null): { entries: StoredEvidence[]; error: null } | { error: string } {
   const working = new Map(deps.store.criterionTestEvidence(deps.issueId).map((entry) => [entry.criterionId, { ...entry, tests: [...entry.tests] }]));
   const touched = new Map<string, StoredEvidence>();
-  for (const request of input.remove ?? []) {
-    const entry = working.get(request.criterionId);
-    const matches = (test: StoredTest) => "caseId" in request ? test.caseId === request.caseId : test.caseId === undefined && test.name === request.name && test.file === request.file;
-    const label = "caseId" in request ? `case "${request.caseId}"` : `test "${request.name}" in ${request.file}`;
-    if (!entry || !entry.tests.some(matches)) return { error: `Criterion "${request.criterionId}" has no linked ${label}` };
-    entry.tests = entry.tests.filter((test) => !matches(test));
-    touched.set(request.criterionId, entry);
-  }
+  const problem = applyRemovals(working, touched, input.remove ?? []);
+  if (problem) return { error: problem };
   const now = new Date().toISOString();
+  const stamp = { recordedHead: headSha, sourceLinkHead: headSha, recordedAt: now };
   for (const entry of input.criteria ?? []) {
-    if (!("tests" in entry)) {
-      const manual: StoredEvidence = { criterionId: entry.criterionId, manual: true, tests: [], baseSatisfiedReason: null, recordedHead: headSha, sourceLinkHead: headSha, recordedAt: now };
-      working.set(entry.criterionId, manual);
-      touched.set(entry.criterionId, manual);
-      continue;
-    }
-    const existing = working.get(entry.criterionId);
-    const replacedCases = new Set(entry.tests.flatMap((test) => test.caseId === undefined ? [] : [test.caseId]));
-    const replacesCaseless = entry.tests.some((test) => test.caseId === undefined);
-    // Retained lines were read at the head they were recorded at; at another head they are not trusted until verification refreshes them.
-    const sameHead = existing?.sourceLinkHead === headSha;
-    const kept = (existing?.manual ? [] : existing?.tests ?? [])
-      .filter((test) => test.caseId === undefined ? !replacesCaseless : !replacedCases.has(test.caseId))
-      .map((test) => {
-        if (sameHead || test.line === undefined) return test;
-        const { line: _stale, ...rest } = test;
-        return rest;
-      });
-    const added: StoredTest[] = [];
-    for (const test of entry.tests) {
-      const recorded: StoredTest = { name: test.name, file: test.file };
-      if (test.line !== undefined) recorded.line = test.line;
-      if (test.description !== undefined) recorded.description = test.description;
-      if (test.caseId !== undefined) recorded.caseId = test.caseId;
-      if (!added.some((other) => other.name === recorded.name && other.file === recorded.file && other.caseId === recorded.caseId)) added.push(recorded);
-    }
-    const merged: StoredEvidence = {
-      criterionId: entry.criterionId, manual: false, tests: [...kept, ...added],
-      baseSatisfiedReason: entry.baseSatisfied ?? null,
-      ...(entry.lookups?.length ? { lookups: [...new Set(entry.lookups)] } : {}),
-      recordedHead: headSha, sourceLinkHead: headSha, recordedAt: now,
-    };
+    const merged: StoredEvidence = "tests" in entry
+      ? {
+        criterionId: entry.criterionId, manual: false, tests: mergedTests(working.get(entry.criterionId), entry.tests, headSha),
+        baseSatisfiedReason: entry.baseSatisfied ?? null,
+        ...(entry.lookups?.length ? { lookups: [...new Set(entry.lookups)] } : {}),
+        ...stamp,
+      }
+      : { criterionId: entry.criterionId, manual: true, tests: [], baseSatisfiedReason: null, ...stamp };
     working.set(entry.criterionId, merged);
     touched.set(entry.criterionId, merged);
   }
   return { entries: [...touched.values()], error: null };
+}
+
+/** The answer of a recording or removal: the cases now linked per criterion of the call and the planned cases still without a test. */
+function recordingAnswer(deps: Deps, input: RecordEvidenceInput, headSha: string | null): Record<string, unknown> {
+  const body = deps.store.getIssue(deps.issueId)?.body ?? "";
+  const plan = testPlanOf(body);
+  const order = (plan?.cases ?? []).map((plannedCase) => plannedCase.id);
+  const stored = new Map(deps.store.criterionTestEvidence(deps.issueId).map((entry) => [entry.criterionId, entry]));
+  const criteria = criteriaOf(body);
+  const manualCriteria = new Set(criteria.filter((criterion) => criterion.manual).map((criterion) => criterion.id));
+  const casesOf = (criterionId: string) => (stored.get(criterionId)?.tests ?? []).flatMap((test) => test.caseId === undefined ? [] : [test.caseId]);
+  // Like the exit gate, count only links stored under current non-manual criteria.
+  const linkedCases = new Set(criteria.filter((criterion) => !criterion.manual).flatMap((criterion) => casesOf(criterion.id)));
+  const result: Record<string, unknown> = { headSha };
+  if (input.criteria) {
+    result.linked = input.criteria.map((entry) => ({
+      criterionId: entry.criterionId,
+      caseIds: [...new Set(casesOf(entry.criterionId))].sort((x, y) => order.indexOf(x) - order.indexOf(y)),
+    }));
+  }
+  result.missingCases = casesNeedingTests(plan, manualCriteria).filter((id) => !linkedCases.has(id));
+  return result;
 }
 
 /** Records tests per planned case (merging into the criterion's other links) or removes named links, atomically. */
@@ -415,33 +445,13 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
   async run({ deps, input }: TaskArgs<unknown, RecordEvidenceInput, Deps>) {
     const refusal = evidenceRefusal(deps, input!.criteria ?? [], input!.remove ?? []);
     if (refusal) return fail(`${refusal}; no evidence was recorded`);
-    const answer = (headSha: string | null) => {
-      const body = deps.store.getIssue(deps.issueId)?.body ?? "";
-      const plan = testPlanOf(body);
-      const order = (plan?.cases ?? []).map((plannedCase) => plannedCase.id);
-      const stored = new Map(deps.store.criterionTestEvidence(deps.issueId).map((entry) => [entry.criterionId, entry]));
-      const criteria = criteriaOf(body);
-      const manualCriteria = new Set(criteria.filter((criterion) => criterion.manual).map((criterion) => criterion.id));
-      // Like the exit gate, count only links stored under current non-manual criteria.
-      const linkedCases = new Set(criteria.filter((criterion) => !criterion.manual).flatMap((criterion) => (stored.get(criterion.id)?.tests ?? []).flatMap((test) => test.caseId === undefined ? [] : [test.caseId])));
-      const missingCases = casesNeedingTests(plan, manualCriteria).filter((id) => !linkedCases.has(id));
-      const result: Record<string, unknown> = { headSha };
-      if (input!.criteria) {
-        result.linked = input!.criteria.map((entry) => ({
-          criterionId: entry.criterionId,
-          caseIds: [...new Set((stored.get(entry.criterionId)?.tests ?? []).flatMap((test) => test.caseId === undefined ? [] : [test.caseId]))].sort((x, y) => order.indexOf(x) - order.indexOf(y)),
-        }));
-      }
-      result.missingCases = missingCases;
-      return result;
-    };
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
     if (!stored) {
       if (input!.headSha !== undefined) return fail("No change request exists yet; do not supply headSha until one exists");
       const merged = mergedEvidence(deps, input!, null);
       if (merged.error !== null) return fail(`${merged.error}; no evidence was recorded`);
       deps.store.replaceCriterionTestEvidence(deps.issueId, merged.entries);
-      return pass(answer(null));
+      return pass(recordingAnswer(deps, input!, null));
     }
     if (input!.headSha === undefined) return fail("A headSha is required while a change request exists; read change.get and retry");
     const host = deps.codeHost;
@@ -450,17 +460,11 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
     if (live.headSha !== input!.headSha) return fail(`The change head is ${live.headSha}, not ${input!.headSha}; read change.get and retry`);
     const merged = mergedEvidence(deps, input!, live.headSha);
     if (merged.error !== null) return fail(`${merged.error}; no evidence was recorded`);
-    const before = new Map(deps.store.criterionTestEvidence(deps.issueId).map((entry) => [entry.criterionId, entry]));
     deps.store.replaceCriterionTestEvidence(deps.issueId, merged.entries);
+    // The stored evidence is the source of truth and is final; the checklist is a projection that the next recording and the exit gate refresh.
     const synced = await syncChecklist(host, deps, stored.id).catch((error: unknown): SyncResult => ({ ok: false, malformed: false, message: error instanceof Error ? error.message : String(error) }));
-    if (!synced.ok && (input!.remove?.length ?? 0) > 0) {
-      // A removal cannot be retried once stored, so undo it: the pull request must never keep listing a removed test.
-      const restore = merged.entries.flatMap((entry) => before.get(entry.criterionId) ?? []);
-      if (restore.length > 0) deps.store.replaceCriterionTestEvidence(deps.issueId, restore);
-      return fail(`The PR checklist could not be updated: ${synced.message}; nothing was removed, retry the request`);
-    }
-    const result = answer(live.headSha);
-    return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}` });
+    const result = recordingAnswer(deps, input!, live.headSha);
+    return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}; the stored evidence is final and the checklist is refreshed by the next recording or the exit gate` });
   },
 };
 

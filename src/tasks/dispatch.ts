@@ -41,6 +41,11 @@ const ITEM_FREE_TOOLS: ReadonlySet<string> = new Set([
   ...OPERATOR_STEERING_TOOLS,
 ]);
 
+/** Recording tools can be called before a change request exists, where the head SHA is simply left out. */
+function omitHint(name: string): string {
+  return name === "change.recordCriterionTests" ? "; omit headSha until a change request exists" : "";
+}
+
 export async function dispatchTool(
   call: { name: string; input: unknown; actor: AgentActor | null; grant: ToolGrant },
   env: DispatchEnv,
@@ -68,7 +73,7 @@ export async function dispatchTool(
     if (live !== null && live !== headSha) live = await env.liveHeadSha({ refresh: true });
     // Before a change exists, workspace.push validates its lease against origin itself. Every
     // other SHA-bearing tool remains fenced by the authoritative change head.
-    if (live === null && name !== "workspace.push") throw new ToolRequestError(`${name}: the item has no change request to check headSha ${headSha} against${name === "change.recordCriterionTests" ? "; omit headSha until a change request exists" : ""}`);
+    if (live === null && name !== "workspace.push") throw new ToolRequestError(`${name}: the item has no change request to check headSha ${headSha} against${omitHint(name)}`);
     if (live !== null && live !== headSha) throw new ToolRequestError(`${name}: headSha ${headSha} is not the current change head ${live}; read change.get and retry`);
   }
 
