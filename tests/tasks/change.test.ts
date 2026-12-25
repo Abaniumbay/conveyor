@@ -3093,27 +3093,21 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     expect(checklistEntry(w, "b")).toContain("other");
   });
 
-  test("a removal whose checklist write failed is repaired by retrying the removal, even after a second host failure, without the gate or a new recording", async () => {
+  test("a refused removal writes nothing, also when the checklist is out of date; the next recording refreshes it", async () => {
     const chg = request();
     const w = Object.assign(await world({ body: PR_BODY, change: chg }, true, planBody()), { chg });
     await rec(w, "a", [t("does work", "AC-1.1")]);
     const original = w.deps.codeHost!.setChangeChecklist.bind(w.deps.codeHost);
-    let failures = 2;
+    let failures = 1;
     w.deps.codeHost!.setChangeChecklist = async (input) => { if (failures > 0) { failures -= 1; throw new Error("GitHub incident"); } return original(input); };
-    const first = await rm(w, { criterionId: "a", caseId: "AC-1.1" });
-    expect(JSON.stringify((first as Pass).output)).toContain("GitHub incident");
+    expect(JSON.stringify((await rm(w, { criterionId: "a", caseId: "AC-1.1" }) as Pass).output)).toContain("GitHub incident");
     expect(tests(w, "a")).toEqual([]);
-    expect(checklistEntry(w, "a")).toContain("does work");
-    // The retry is refused as a missing link; its reconciliation hits the second incident, so the checklist stays stale.
-    expect((await rm(w, { criterionId: "a", caseId: "AC-1.1" })).status).toBe("fail");
-    expect(checklistEntry(w, "a")).toContain("does work");
-    // The next retry reconciles from the stored evidence.
-    expect((await rm(w, { criterionId: "a", caseId: "AC-1.1" })).status).toBe("fail");
-    expect(checklistEntry(w, "a")).not.toContain("does work");
-    // Once the checklist matches, a refusal for a genuinely missing link writes nothing.
     const writes = checklists(w);
     expect((await rm(w, { criterionId: "a", caseId: "AC-1.1" })).status).toBe("fail");
     expect(checklists(w)).toBe(writes);
+    expect(checklistEntry(w, "a")).toContain("does work");
+    await rec(w, "b", [t("other", "AC-2.1")]);
+    expect(checklistEntry(w, "a")).not.toContain("does work");
   });
 
   test("the exit gate does not write the checklist when it fails", async () => {

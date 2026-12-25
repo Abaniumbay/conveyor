@@ -471,16 +471,12 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
     const live = await host.getChange({ address: deps.repository.address, id: stored.id });
     if (live.headSha !== input!.headSha) return fail(`The change head is ${live.headSha}, not ${input!.headSha}; read change.get and retry`);
     const merged = mergedEvidence(deps, input!, live.headSha);
-    if (merged.error !== null) {
-      // Nothing is stored, but an earlier call may have stored evidence whose checklist write failed; the stored evidence is the pending work, so a retry publishes it (a write only when the checklist differs).
-      await syncChecklist(host, deps, stored.id).catch(() => undefined);
-      return fail(`${merged.error}; no evidence was recorded`);
-    }
+    if (merged.error !== null) return fail(`${merged.error}; no evidence was recorded`);
     deps.store.replaceCriterionTestEvidence(deps.issueId, merged.entries);
     // The stored evidence is the source of truth and is final; the checklist is a projection that the next recording and the exit gate refresh.
     const synced = await syncChecklist(host, deps, stored.id).catch((error: unknown): SyncResult => ({ ok: false, malformed: false, message: error instanceof Error ? error.message : String(error) }));
     const result = recordingAnswer(deps, input!, live.headSha);
-    return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}; the stored evidence is final and the checklist is refreshed by the next recording or removal request, including one that is refused` });
+    return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}; the stored evidence is final and the checklist is refreshed by the next recording or removal, or when the evidence check passes` });
   },
 };
 
