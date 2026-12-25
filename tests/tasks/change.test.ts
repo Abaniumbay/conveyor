@@ -2627,26 +2627,33 @@ describe("recordCriterionTests merges links by case and removes named links", ()
   type World = Awaited<ReturnType<typeof world>>;
   const grant = { runId: "run1", stageId: "implementation", issueScoped: true, actor: null, tasks: new Set(["change.recordCriterionTests"]) };
   const liveHead = (w: World) => (w.store.getCurrentPullRequest("i1") ? ((w as { chg?: ChangeRequest }).chg?.headSha ?? "head1") : null);
-  // Every recording and removal goes through the real dispatcher: grant, head fence and answer included.
-  const call = async (w: World, input: Record<string, unknown>): Promise<Pass | Fail> => {
-    const head = liveHead(w);
+  type Answer = { headSha: string | null; linked?: Array<{ criterionId: string; caseIds: string[] }>; missingCases: string[] };
+  type Outcome = { status: "pass"; output: Answer } | { status: "fail"; message: string };
+  const withHead = (w: World, input: Record<string, unknown>) => ({ ...(liveHead(w) ? { headSha: liveHead(w) } : {}), ...input });
+  // Successful recordings go through the real dispatcher (grant, head fence, answer); a rejection is reported as a failed outcome.
+  const call = async (w: World, input: Record<string, unknown>): Promise<Outcome> => {
     try {
       const output = await dispatchTool(
-        { name: "change.recordCriterionTests", input: { ...(head ? { headSha: head } : {}), ...input }, actor: { id: "kaveh" } as never, grant },
+        { name: "change.recordCriterionTests", input: withHead(w, input), actor: { id: "kaveh" } as never, grant },
         { registry, deps: () => w.deps, liveHeadSha: async () => liveHead(w), store: w.store },
       );
-      return { status: "pass", output } as unknown as Pass;
+      return { status: "pass", output: output as Answer };
     } catch (error) {
-      return { status: "fail", message: (error as Error).message } as unknown as Fail;
+      return { status: "fail", message: error instanceof Error ? error.message : String(error) };
     }
   };
+  // Refusals are checked on the task itself, so its own head and validation checks are what fail.
+  const direct = (w: World, input: Record<string, unknown>) => run("change.recordCriterionTests", { deps: w.deps, input: withHead(w, input) }) as Promise<Pass | Fail>;
   const rec = (w: World, criterionId: string, tests: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) => call(w, { criteria: [{ criterionId, tests, ...extra }] });
   const rm = (w: World, ...remove: Array<Record<string, unknown>>) => call(w, { remove });
   const t = (name: string, caseId?: string, file = "tests/a.test.ts") => ({ name, file, ...(caseId ? { caseId } : {}) });
   const tests = (w: World, id: string) => w.store.criterionTestEvidence("i1").find((entry) => entry.criterionId === id)?.tests ?? [];
   const byCase = (w: World, id: string) => tests(w, id).map((test) => `${test.caseId ?? "-"}:${test.name}:${test.file}`).sort();
   const checklists = (w: World) => w.host.calls.filter(([name]) => name === "checklist").length;
-  const out = (result: Pass | Fail) => (result as Pass).output as { headSha: string | null; linked?: Array<{ criterionId: string; caseIds: string[] }>; missingCases: string[] };
+  const out = (result: Outcome | Pass | Fail): Answer => {
+    if (result.status !== "pass") throw new Error(`expected a pass, got ${result.status}`);
+    return result.output as Answer;
+  };
   const fresh = async (cases?: Case[], files: Record<string, string> = {}) => {
     const chg = request();
     return Object.assign(await world({ body: PR_BODY, files, change: chg }, true, planBody(cases)), { chg });
@@ -2681,14 +2688,14 @@ describe("recordCriterionTests merges links by case and removes named links", ()
   test("AC-3.1: recording the same test again leaves one link for the case", async () => {
     const w = await fresh();
     await rec(w, "a", [t("does work", "AC-1.1"), t("also works", "AC-1.2")]);
-    await rec(w, "a", [t("does work", "AC-1.1")]);
+    expect((await rec(w, "a", [t("does work", "AC-1.1")])).status).toBe("pass");
     expect(byCase(w, "a")).toEqual(["AC-1.1:does work:tests/a.test.ts", "AC-1.2:also works:tests/a.test.ts"]);
   });
 
   test("AC-3.2: identical input twice leaves one link", async () => {
     const w = await fresh();
-    await rec(w, "a", [t("does work", "AC-1.1")]);
-    await rec(w, "a", [t("does work", "AC-1.1")]);
+    expect((await rec(w, "a", [t("does work", "AC-1.1")])).status).toBe("pass");
+    expect((await rec(w, "a", [t("does work", "AC-1.1")])).status).toBe("pass");
     await rec(w, "b", [t("x", "AC-2.1"), t("x", "AC-2.1")]);
     expect(byCase(w, "a")).toEqual(["AC-1.1:does work:tests/a.test.ts"]);
     expect(byCase(w, "b")).toEqual(["AC-2.1:x:tests/a.test.ts"]);
@@ -2823,7 +2830,7 @@ describe("recordCriterionTests merges links by case and removes named links", ()
       [{ criterionId: "zzz", caseId: "AC-1.1" }, ["zzz"]],
     ];
     for (const [request, named] of attempts) {
-      const result = await rm(w, request) as Fail;
+      const result = await direct(w, { remove: [request] }) as Fail;
       expect(result.status).toBe("fail");
       for (const part of named) expect(result.message).toContain(part);
       expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
@@ -2835,7 +2842,7 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     const w = await fresh();
     await rec(w, "a", [t("does work", "AC-1.1"), t("also works", "AC-1.2")]);
     const snapshot = structuredClone(w.store.criterionTestEvidence("i1"));
-    const result = await rm(w, { criterionId: "a", caseId: "AC-1.1" }, { criterionId: "a", caseId: "AC-9.9" }) as Fail;
+    const result = await direct(w, { remove: [{ criterionId: "a", caseId: "AC-1.1" }, { criterionId: "a", caseId: "AC-9.9" }] }) as Fail;
     expect(result.status).toBe("fail");
     expect(result.message).toContain("AC-9.9");
     expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
@@ -2847,11 +2854,11 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     const snapshot = structuredClone(w.store.criterionTestEvidence("i1"));
     expect(tests(w, "a")).toHaveLength(2);
     const count = checklists(w);
-    const stale = await call(w, { headSha: "stale", remove: [{ criterionId: "a", caseId: "AC-1.1" }] }) as Fail;
+    const stale = await direct(w, { headSha: "stale", remove: [{ criterionId: "a", caseId: "AC-1.1" }] }) as Fail;
     expect(stale.status).toBe("fail");
     expect(stale.message).toContain("head1");
     expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
-    const missing = await call(w, { headSha: undefined, remove: [{ criterionId: "a", caseId: "AC-1.1" }] }) as Fail;
+    const missing = await direct(w, { headSha: undefined, remove: [{ criterionId: "a", caseId: "AC-1.1" }] }) as Fail;
     expect(missing.status).toBe("fail");
     expect(missing.message).toContain("headSha is required");
     expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
@@ -2909,7 +2916,7 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     expect(out(await rec(w, "b", [t("other", "AC-2.1")])).missingCases).toEqual(["AC-1.2"]);
     expect(out(await rec(w, "a", [t("second", "AC-1.2")])).missingCases).toEqual([]);
     const plain = await fresh([["AC-3.1", "a"], ["AC-1.1", "a"], ["AC-2.1", "b"]]);
-    expect(out(await rec(plain, "a", [t("x", "AC-2.1")])).missingCases).toEqual(["AC-3.1", "AC-1.1"]);
+    expect(out(await rec(plain, "a", [t("x", "AC-1.1")])).missingCases).toEqual(["AC-3.1", "AC-2.1"]);
   });
 
   test("AC-19.1: manual cases and cases of a [Manual] criterion are left out, as in criterionTestsVerified", async () => {
@@ -2947,7 +2954,7 @@ describe("recordCriterionTests merges links by case and removes named links", ()
       [{ criterionId: "b", manual: true }, "Criterion \"b\" is not marked [Manual]"],
     ];
     for (const [entry, named] of bad) {
-      const result = await call(w, { criteria: [good, entry] }) as Fail;
+      const result = await direct(w, { criteria: [good, entry] }) as Fail;
       expect(result.status).toBe("fail");
       expect(result.message).toContain(named);
       expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
@@ -3000,11 +3007,12 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     const pre = await world({}, false, planBody());
     expect(out(await rec(pre, "a", [t("does work", "AC-1.1")])).headSha).toBeNull();
     expect(evidence(pre, "a").recordedHead).toBeNull();
+    expect(byCase(pre, "a")).toEqual(["AC-1.1:does work:tests/a.test.ts"]);
     expect(pre.host.calls.filter(([name]) => name === "get")).toEqual([]);
     const snapshot = structuredClone(pre.store.criterionTestEvidence("i1"));
-    const supplied = await call(pre, { headSha: "head1", criteria: [{ criterionId: "a", tests: [t("x", "AC-1.2")] }] }) as Fail;
+    const supplied = await call(pre, { headSha: "head1", criteria: [{ criterionId: "a", tests: [t("x", "AC-1.2")] }] });
     expect(supplied.status).toBe("fail");
-    expect(supplied.message).toContain("omit headSha");
+    expect(supplied).toMatchObject({ status: "fail", message: expect.stringContaining("omit headSha") });
     expect(pre.store.criterionTestEvidence("i1")).toEqual(snapshot);
   });
 
@@ -3016,7 +3024,7 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     const count = checklists(w);
     const input = { criteria: [{ criterionId: "a", tests: [t("replacement", "AC-1.1")] }] };
     for (const headSha of ["stale", undefined]) {
-      expect(((await call(w, { ...input, headSha })) as Fail).status).toBe("fail");
+      expect(((await direct(w, { ...input, headSha })) as Fail).status).toBe("fail");
       expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
     }
     expect(checklists(w)).toBe(count);
@@ -3038,7 +3046,7 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     const w = await fresh();
     await rec(w, "a", [t("does work", "AC-1.1")]);
     const snapshot = structuredClone(w.store.criterionTestEvidence("i1"));
-    const result = await rec(w, "a", [t("first", "AC-1.2"), t("second", "AC-1.2")]) as Fail;
+    const result = await direct(w, { criteria: [{ criterionId: "a", tests: [t("first", "AC-1.2"), t("second", "AC-1.2")] }] }) as Fail;
     expect(result.status).toBe("fail");
     expect(result.message).toContain("AC-1.2");
     expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
@@ -3050,27 +3058,31 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     // A link for a criterion the item no longer has, and one stored under a [Manual] criterion.
     w.store.replaceCriterionTestEvidence("i1", [
       { criterionId: "gone", manual: false, tests: [{ name: "other", file: "tests/a.test.ts", caseId: "AC-2.1" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-01-01T00:00:00Z" },
+      { criterionId: "m", manual: false, tests: [{ name: "other", file: "tests/a.test.ts", caseId: "AC-2.1" }], baseSatisfiedReason: null, recordedHead: "head1", sourceLinkHead: "head1", recordedAt: "2026-01-01T00:00:00Z" },
     ]);
     const answer = out(await rec(w, "a", [t("does work", "AC-1.1")]));
     expect(answer.missingCases).toEqual(["AC-2.1"]);
-    const verified = await run("change.criterionTestsVerified", { context: ctx({ item: { criteria: [{ id: "a", text: "x", manual: false }, { id: "b", text: "y", manual: false }] } as never }), deps: w.deps }) as Fail;
+    const verified = await run("change.criterionTestsVerified", { context: ctx({ item: { criteria: [{ id: "a", text: "x", manual: false }, { id: "b", text: "y", manual: false }, { id: "m", text: "z", manual: true }] } as never }), deps: w.deps }) as Fail;
     expect(/planned cases without a linked test at head1: ([^;]*)/.exec(verified.message)![1]).toBe(answer.missingCases.join(", "));
   });
 
-  test("a checklist failure after a removal still answers, and the checklist is repaired by the next recording", async () => {
+  test("a checklist failure during a removal undoes it, so the same request can be retried", async () => {
     const chg = request();
     const w = Object.assign(await world({ body: PR_BODY, change: chg }, true, planBody()), { chg });
     await rec(w, "a", [t("does work", "AC-1.1"), t("also works", "AC-1.2")]);
+    const snapshot = structuredClone(w.store.criterionTestEvidence("i1"));
     // Fail the next checklist write only.
     const original = w.deps.codeHost!.setChangeChecklist.bind(w.deps.codeHost);
-    let fail = true;
-    w.deps.codeHost!.setChangeChecklist = async (input) => { if (fail) { fail = false; throw new Error("GitHub incident"); } return original(input); };
-    const removed = await rm(w, { criterionId: "a", caseId: "AC-1.1" });
-    expect(removed.status).toBe("pass");
-    expect((removed as Pass).output).toMatchObject({ missingCases: ["AC-1.1", "AC-2.1"], checklist: expect.stringContaining("GitHub incident") });
-    expect(byCase(w, "a")).toEqual(["AC-1.2:also works:tests/a.test.ts"]);
+    let failing = true;
+    w.deps.codeHost!.setChangeChecklist = async (input) => { if (failing) { failing = false; throw new Error("GitHub incident"); } return original(input); };
+    const failed = await direct(w, { remove: [{ criterionId: "a", caseId: "AC-1.1" }] }) as Fail;
+    expect(failed.status).toBe("fail");
+    expect(failed.message).toContain("GitHub incident");
+    expect(w.store.criterionTestEvidence("i1")).toEqual(snapshot);
     expect(checklistEntry(w, "a")).toContain("does work");
-    await rec(w, "a", [t("also works", "AC-1.2")]);
+    const retried = await rm(w, { criterionId: "a", caseId: "AC-1.1" });
+    expect(out(retried).missingCases).toEqual(["AC-1.1", "AC-2.1"]);
+    expect(byCase(w, "a")).toEqual(["AC-1.2:also works:tests/a.test.ts"]);
     expect(checklistEntry(w, "a")).not.toContain("does work");
   });
 

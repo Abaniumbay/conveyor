@@ -450,9 +450,15 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
     if (live.headSha !== input!.headSha) return fail(`The change head is ${live.headSha}, not ${input!.headSha}; read change.get and retry`);
     const merged = mergedEvidence(deps, input!, live.headSha);
     if (merged.error !== null) return fail(`${merged.error}; no evidence was recorded`);
+    const before = new Map(deps.store.criterionTestEvidence(deps.issueId).map((entry) => [entry.criterionId, entry]));
     deps.store.replaceCriterionTestEvidence(deps.issueId, merged.entries);
-    // The evidence is stored: a code host failure must not turn into an error that makes a retry of a removal fail.
     const synced = await syncChecklist(host, deps, stored.id).catch((error: unknown): SyncResult => ({ ok: false, malformed: false, message: error instanceof Error ? error.message : String(error) }));
+    if (!synced.ok && (input!.remove?.length ?? 0) > 0) {
+      // A removal cannot be retried once stored, so undo it: the pull request must never keep listing a removed test.
+      const restore = merged.entries.flatMap((entry) => before.get(entry.criterionId) ?? []);
+      if (restore.length > 0) deps.store.replaceCriterionTestEvidence(deps.issueId, restore);
+      return fail(`The PR checklist could not be updated: ${synced.message}; nothing was removed, retry the request`);
+    }
     const result = answer(live.headSha);
     return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}` });
   },
