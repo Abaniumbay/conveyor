@@ -1196,7 +1196,7 @@ describe("the one automatic rerun of failed required checks on an unchanged head
   test("AC-14.3: a repository pause releases the rerun mark so the rerun is requested once after it lifts", async () => {
     const w = await world();
     await visit(w, "first", ci({ runs: [failedRun("Tests")] }));
-    w.provider.rerunErrors = [new RepositoryPausedError("repo")];
+    w.provider.rerunErrors = [new RepositoryPausedError()];
     await expect(visit(w, "second", ci({ runs: [failedRun("Tests")] }))).rejects.toBeInstanceOf(RepositoryPausedError);
     expect((await visit(w, "third", ci({ runs: [failedRun("Tests")] }))).status).toBe("pending");
     await visit(w, "fourth", ci({ runs: [failedRun("Tests")] }));
