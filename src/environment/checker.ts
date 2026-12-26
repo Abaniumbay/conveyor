@@ -86,7 +86,7 @@ export class EnvironmentChecker {
     const startedAt = new Date().toISOString();
     const abort = new AbortController();
     const limit = this.#options.timeLimitMs ?? CHECK_TIME_LIMIT_MS;
-    const timer = setTimeout(() => abort.abort(), limit + 2_000);
+    const timer = setTimeout(() => abort.abort(), limit + Math.min(2_000, limit));
     let result: CheckResult;
     let prerequisites: PrerequisiteOutcome[] = [];
     let imageId = "";
