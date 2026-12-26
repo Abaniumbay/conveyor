@@ -198,13 +198,13 @@ export class StepExecutions {
     };
   }
 
-  /** Records that a step took the result of `original` instead of running: an execution that ended at once, and its event. Returns its id. */
+  /** Records that a step took the result of `original` instead of running: an execution that ended at once on no machine, and its event. Returns its id. */
   reuse(step: { itemId: string; stageId: string; stepId: string }, original: string): string {
     const id = randomUUID();
     this.#db.transaction(() => {
       const at = now();
-      this.#db.query(`INSERT INTO step_executions (id, item_id, stage_id, step_id, kind, machine, started_at, finished_at, outcome, reused_from)
-        VALUES (?, ?, ?, ?, 'script', 'coordinator', ?, ?, 'done', ?)`).run(id, step.itemId, step.stageId, step.stepId, at, at, original);
+      this.#db.query(`INSERT INTO step_executions (id, item_id, stage_id, step_id, kind, started_at, finished_at, outcome, reused_from)
+        VALUES (?, ?, ?, ?, 'script', ?, ?, 'done', ?)`).run(id, step.itemId, step.stageId, step.stepId, at, at, original);
       eventLog(this.#db).append("step.reused", { executionId: original, stage: step.stageId }, { issueId: step.itemId });
     })();
     return id;

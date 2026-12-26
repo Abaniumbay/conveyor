@@ -139,13 +139,13 @@ describe("the Done window and count queries", () => {
     // A database from before the migration: no such index, the previous schema version, its rows in place.
     const path = w.store.filename();
     const before = w.store.listIssues().length;
-    w.store.sqlite().exec(`${names.map((name) => `DROP INDEX ${name};`).join(" ")} DROP INDEX runs_running_idx; DROP INDEX stage_states_running_idx; DROP INDEX runs_kind_started_idx; DROP INDEX issues_live_idx; DROP INDEX issue_relationships_child_idx; DROP INDEX issues_source_updated_idx; DROP INDEX enrollments_active_idx; DROP INDEX stage_transitions_pending_idx; DROP INDEX stage_states_status_idx; ALTER TABLE findings DROP COLUMN priority; ALTER TABLE findings DROP COLUMN escalation; DROP TABLE review_gate_decisions; ALTER TABLE review_thread_evidence DROP COLUMN finding_id; ALTER TABLE review_thread_evidence DROP COLUMN unanswered; DELETE FROM schema_migrations WHERE version >= 66;`);
+    w.store.sqlite().exec(`${names.map((name) => `DROP INDEX ${name};`).join(" ")} DROP INDEX runs_running_idx; DROP INDEX stage_states_running_idx; DROP INDEX runs_kind_started_idx; DROP INDEX issues_live_idx; DROP INDEX issue_relationships_child_idx; DROP INDEX issues_source_updated_idx; DROP INDEX enrollments_active_idx; DROP INDEX stage_transitions_pending_idx; DROP INDEX stage_states_status_idx; ALTER TABLE step_executions DROP COLUMN reused_from; ALTER TABLE findings DROP COLUMN priority; ALTER TABLE findings DROP COLUMN escalation; DROP TABLE review_gate_decisions; ALTER TABLE review_thread_evidence DROP COLUMN finding_id; ALTER TABLE review_thread_evidence DROP COLUMN unanswered; DELETE FROM schema_migrations WHERE version >= 66;`);
     expect(indexes(w.store)).not.toContain("issues_done_window_idx");
     w.store.close();
     const { ConveyorStore } = await import("../../src/db/store");
     const upgraded = await ConveyorStore.open(path);
     try {
-      expect(upgraded.schemaVersion()).toBe(70);
+      expect(upgraded.schemaVersion()).toBe(71);
       for (const name of names) expect(indexes(upgraded)).toContain(name);
       expect(upgraded.listIssues()).toHaveLength(before);
       const sql = "SELECT * FROM issues INDEXED BY issues_done_window_idx WHERE issues.source_state = 'closed' ORDER BY issues.source_updated_at DESC, issues.repository_id, issues.source_number DESC LIMIT 50";
