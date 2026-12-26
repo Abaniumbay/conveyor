@@ -254,6 +254,37 @@ CLIs are not in `~/.local/bin`, `~/.bun/bin` or the system directories, pass `--
 | `conveyor service status` | The unit's state and the running service. |
 | `sudo conveyor service uninstall` | Removes the unit. The home and installed releases are kept; delete them yourself only if you no longer need them. |
 
+## Environment checks
+
+A repository can say what its working environment needs, and Conveyor checks it before items use it. A missing part shows up once, as one problem of the repository, instead of stopping item after item.
+
+```yaml
+repositories:
+  app:
+    requires:
+      commands:
+        dart: ">=3.4"          # a version range, or `any`
+        npm: any
+      hosts:
+        - registry.example.com  # must be reachable under the run's own network rules
+      services:
+        - postgres              # a repository `services` entry that must become ready
+      memory: 8GiB              # the least memory the worker must have
+    services:
+      postgres:
+        image: { reference: "docker.io/library/postgres:18" }
+        ports: [5432]
+        readiness: { command: ["pg_isready", "-h", "127.0.0.1"], timeout: 60s }
+```
+
+Ranges are space-separated comparators that must all hold: `>=1.0.0 <2.0.0`, `^1.2`, `~1.2.3`, `=1.2`, `>1.2.3`. A range that does not parse, or a required service the repository does not declare, fails `conveyor config check`.
+
+What the pipeline needs anyway is always checked, with no declaration: the image, the sandbox, Git and, for an agent, its harness and login.
+
+A check runs where the work runs, on the worker selected for the job, in the same image, sandbox and network rules. It runs at startup, when the repository's run configuration changes, when a worker resolves the image to a different digest, when an eligible worker connects, 24 hours after its last completed check, and every 5 minutes while a problem is open. A check that is not done after 2 minutes ends inconclusive: it never fails a job and never resolves an open problem.
+
+A confirmed failure is one problem of the repository. Items that need the failed part wait, with the reason in their status; waiting is not a stop and counts in no stop report. Work that does not need it goes on. The owner gets one report when a problem is confirmed, and none when another item starts waiting, when a repeat check confirms it, or after a restart. When a recheck passes the last failed part an item needs, the item resumes by itself, unless a person paused it.
+
 ## Closed items and recovery
 
 When GitHub closes an enrolled or paused item, Conveyor resolves it from the closure delivery. If its current Conveyor change is confirmed merged, including a merge performed by a person, Conveyor records that merge and continues at the configured post-merge stage. If no current merged change exists, Conveyor removes only its own enrollment and control labels, preserves unrelated labels, records `closed without a merged change` in the item's Journey, and removes the item from the Board.
