@@ -168,8 +168,14 @@ function buildRegistry(world: World): TaskRegistry {
   ]));
   reg.register({
     ...changeGroup,
-    definitions: changeGroup.definitions.filter((definition) => definition.name === "change.merged"),
+    definitions: [
+      ...changeGroup.definitions.filter((definition) => definition.name === "change.merged"),
+      d({ name: "change.criteriaChecked", kind: "check", run: ({ instance }) => (world.checkResult[instance.id] ?? (() => pass()))() }),
+    ],
   });
+  reg.register(defineGroup("item", [
+    d({ name: "item.dependenciesMet", kind: "check", run: ({ instance }) => (world.checkResult[instance.id] ?? (() => pass()))() }),
+  ]));
   return reg;
 }
 
@@ -624,7 +630,7 @@ describe("routing", () => {
     const outcome = await h.run(simple(h), "implementation");
     expect(outcome).toEqual({
       kind: "stopped", stageId: "implementation", state: "blocked", reason: "boom",
-      requiredFixes: [], feedbackCycles: 0, result: null,
+      requiredFixes: [], feedbackCycles: 0, result: null, cause: "Other",
     });
     expect(h.notes).toHaveLength(1);
     expect(h.notes[0]).toContain("boom");
@@ -653,7 +659,7 @@ describe("routing", () => {
     const outcome = await h.run(simple(h), "implementation");
     expect(outcome).toEqual({
       kind: "correction", stageId: "implementation", targetStageId: "planning", reason: "A planned case cannot be reached",
-      requiredFixes: [], evidence: [], result: null,
+      requiredFixes: [], evidence: [], result: null, gate: "test.act",
     });
     expect(h.journal.getContext("issue-1")!.context.engine?.returns).toBe(1);
   });
@@ -666,7 +672,7 @@ describe("routing", () => {
     const outcome = await h.run(plan, "planning");
     expect(outcome).toEqual({
       kind: "correction", stageId: "planning", targetStageId: "refinement", reason: "AC-3 needs a [Manual] marker",
-      requiredFixes: [], evidence: [], result: null,
+      requiredFixes: [], evidence: [], result: null, gate: "test.act",
     });
     expect(h.journal.getContext("issue-1")!.context.engine?.returns).toBe(1);
   });
@@ -679,7 +685,7 @@ describe("routing", () => {
     const outcome = await h.run(plan, "implementation");
     expect(outcome).toEqual({
       kind: "correction", stageId: "implementation", targetStageId: "refinement", reason: "boom",
-      requiredFixes: [], evidence: [], result: null,
+      requiredFixes: [], evidence: [], result: null, gate: "test.act",
     });
     expect(h.journal.getContext("issue-1")!.context.engine?.returns).toBe(1);
     expect(h.notes).toHaveLength(1);
@@ -798,7 +804,7 @@ describe("routing", () => {
 
     expect(await h.run(plan, "ci-gate")).toEqual({
       kind: "stopped", stageId: "ci-gate", state: "needs-intervention", reason: "required CI is still failing",
-      requiredFixes: ["Fix the failing check."], feedbackCycles: 0, result: null,
+      requiredFixes: ["Fix the failing check."], feedbackCycles: 0, result: null, cause: "Other",
       retryTargetStage: "implementation",
       retryFeedback: {
         from: { stage: "ci-gate", taskInstanceId: "ci-gate" },
@@ -834,7 +840,7 @@ describe("routing", () => {
       seen.push(h.journal.getContext("issue-1")!.context.engine!.returns);
       if (i < 2) expect(outcome.kind).toBe("correction");
       else {
-        expect(outcome).toMatchObject({ kind: "stopped", state: "blocked" });
+        expect(outcome).toMatchObject({ kind: "stopped", state: "blocked", cause: "Return limit" });
         expect((outcome as { reason: string }).reason).toContain("loop guard");
       }
       // the next stage started by the service carries the counter in its cursor
@@ -845,6 +851,34 @@ describe("routing", () => {
       h.world.actResult = () => pass();
     }
     expect(seen).toEqual([1, 2, 0]);
+  });
+
+  test("AC-39.1 AC-40.1 AC-41.1 AC-42.1 AC-43.1 a stop is recorded with the cause its failure establishes, and Other when it establishes none", async () => {
+    const stopOf = async (plan: (h: Awaited<ReturnType<typeof harness>>) => ReturnType<typeof pipeline>, options: { maxReturns?: number } = {}) => {
+      const h = await harness(options);
+      h.activate();
+      const outcome = await h.run(plan(h), plan(h).stages[0]!.id);
+      expect(outcome.kind).toBe("stopped");
+      return (outcome as { cause?: string }).cause;
+    };
+    const stopping = { onFail: { stop: "blocked" } } as const;
+    const failing = (h: Awaited<ReturnType<typeof harness>>, task = "test.check") => { h.world.checkResult.gate = () => fail("not good"); return ct(h.registry, "gate", task, stopping); };
+    // The deploy stage's stop is Deploy; the same failure in implementation is Other.
+    expect(await stopOf((h) => pipeline(stage("deploy", [ct(h.registry, "act", "test.act")], [failing(h)])))).toBe("Deploy");
+    expect(await stopOf((h) => pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [failing(h)])))).toBe("Other");
+    // Missing criterion evidence and an unmet dependency have their own causes. The dependency case uses a stand-in task that fails; the real
+    // item.dependenciesMet only parks the item, so this proves the executor's mapping from that task, not an end-to-end dependency stop.
+    expect(await stopOf((h) => pipeline(stage("review", [ct(h.registry, "act", "test.act")], [failing(h, "change.criteriaChecked")])))).toBe("Missing evidence");
+    expect(await stopOf((h) => pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [failing(h, "item.dependenciesMet")])))).toBe("Dependency");
+    // A gate that names its cause is recorded with it; a plain failure with retries used up is Other.
+    const h = await harness();
+    h.activate();
+    h.world.checkResult.gate = () => ({ status: "fail", message: "red", cause: "Flaky test" });
+    expect(await h.run(pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [ct(h.registry, "gate", "ci.passed", stopping)])), "implementation")).toMatchObject({ kind: "stopped", cause: "Flaky test" });
+    const retried = await harness();
+    retried.activate();
+    retried.world.actResult = () => fail("boom");
+    expect(await retried.run(simple(retried, [], { retries: 0 }), "implementation")).toMatchObject({ kind: "stopped", state: "blocked", cause: "Other" });
   });
 
   test("the return counter resets when the item leaves the pipeline", async () => {
@@ -1154,7 +1188,7 @@ describe("legacy envelope and fail details", () => {
       fail("changes", { route: { return: "refinement" }, details: { requiredFixes: ["a"], evidence: ["b"], legacy: ENVELOPE } });
     expect(await h.run(legacyPlan(h), "implementation")).toEqual({
       kind: "correction", stageId: "implementation", targetStageId: "refinement", reason: "changes",
-      requiredFixes: ["a"], evidence: ["b"], result: ENVELOPE,
+      requiredFixes: ["a"], evidence: ["b"], result: ENVELOPE, gate: "test.legacyAct",
     });
   });
 

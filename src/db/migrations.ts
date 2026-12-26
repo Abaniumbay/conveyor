@@ -1504,4 +1504,31 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 72,
+    sql: `
+      -- Why an item stopped, one cause per stop, set when the stop is recorded and open to correction. A stop recorded before this
+      -- version has none and is reported as "Not recorded".
+      ALTER TABLE stage_transitions ADD COLUMN cause TEXT
+        CHECK (cause IS NULL OR cause IN ('Environment', 'Usage limit or login', 'CI failure', 'Flaky test', 'Deploy', 'Return limit', 'Missing evidence', 'Dependency', 'Needs a decision', 'Other'));
+      -- The gate or step that sent an item back, for a return (a correction transition).
+      ALTER TABLE stage_transitions ADD COLUMN gate TEXT;
+      CREATE INDEX IF NOT EXISTS stage_transitions_kind_idx ON stage_transitions(kind, created_at) WHERE status = 'completed';
+      -- Conveyor's own label writes of an item, newest first: the reconciler tells a person's label edit from the echo of one.
+      CREATE INDEX IF NOT EXISTS source_mutations_label_writes_idx ON source_mutations(json_extract(request_json, '$.issueId'), created_at) WHERE substr(operation, 1, 13) = 'issue.labels.';
+      -- A digest of the code a script step ran on, so a repeat without a code change can be told from a run on new code.
+      ALTER TABLE step_executions ADD COLUMN code_ref TEXT;
+      -- Every finished CI check run the gate observed, once per run: the head it ran on and when it started and finished.
+      CREATE TABLE IF NOT EXISTS check_executions (
+        item_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        head_sha TEXT NOT NULL,
+        started_at TEXT,
+        completed_at TEXT,
+        PRIMARY KEY (item_id, run_id)
+      );
+      CREATE INDEX IF NOT EXISTS check_executions_completed ON check_executions(completed_at);
+    `,
+  },
 ];

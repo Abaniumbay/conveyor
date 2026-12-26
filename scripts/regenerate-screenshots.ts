@@ -981,7 +981,7 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
       if (name === "reports")
         await expectLastChildReachable(
           page,
-          ".report-table-wrap",
+          "[aria-labelledby=report-repositories].report-table-wrap",
           ".report-table thead th:last-child",
           "Report's last column",
           true,
@@ -1164,7 +1164,7 @@ async function main(): Promise<void> {
       "Reports",
       "16.2K",
       "Runs",
-      "Review findings",
+      "Merged without a stop",
     ]);
     await capture(page, baseUrl, "item", "/issues/demo/1", [
       "Ship a reliable dashboard overview",

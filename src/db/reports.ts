@@ -12,6 +12,13 @@ export interface ReportFindingRow { id: string; issue_id: string; run_id: string
 export interface ReportRoundRow { id: string; issue_id: string; started_at: string; finished_at: string | null }
 export interface ReportDeliveryRow { issue_id: string; repository_id: string; source_number: number; title: string; delivered_at: string }
 
+/** One recorded merge of an item's pull request; `rollup_parent` is 1 for an item that has children. */
+export interface ReportMergeRow { issue_id: string; repository_id: string; source_number: number; title: string; merged_at: string; rollup_parent: number }
+export interface ReportJourneyRow { id: string; issue_id: string; kind: string; from_stage: string | null; to_stage: string | null; created_at: string; cause: string | null; gate: string | null }
+export interface ReportActorEventRow { issue_id: string; type: string; occurred_at: string; actor_kind: string }
+export interface ReportCiCheckRow { item_id: string; run_id: string; name: string; head_sha: string; started_at: string | null; completed_at: string | null }
+export interface ReportScriptCheckRow { id: string; item_id: string; stage_id: string; step_id: string; started_at: string; finished_at: string | null; code_ref: string | null }
+
 export interface ReportMachineStepRow {
   machine: "coordinator" | "worker"; worker_id: string | null; worker_name: string | null; repository_id: string;
   started_at: string; finished_at: string | null; outcome: string | null; waiting_since: string | null;
@@ -102,5 +109,52 @@ export class ReportQueries {
           AND (?1 IS NULL OR i.repository_id = ?1) AND (?2 IS NULL OR s.started_at >= ?2)
         ORDER BY s.started_at, s.id`,
     ).all(repositoryId, since) as ReportMachineStepRow[];
+  }
+
+  /** Every recorded merge of an item's pull request, optionally of one repository. */
+  merges(repositoryId: string | null): ReportMergeRow[] {
+    return this.#db.query(
+      `SELECT i.id AS issue_id, i.repository_id, i.source_number, i.title, p.merged_at,
+              EXISTS (SELECT 1 FROM issue_relationships r WHERE r.parent_id = i.id) AS rollup_parent
+         FROM pull_requests p JOIN enrollments e ON e.id = p.enrollment_id JOIN issues i ON i.id = e.issue_id
+        WHERE p.merged_at IS NOT NULL AND (?1 IS NULL OR i.repository_id = ?1)`,
+    ).all(repositoryId) as ReportMergeRow[];
+  }
+
+  /** Every completed transition of every item: stops with their cause, returns with their gate. */
+  journey(): ReportJourneyRow[] {
+    return this.#db.query(
+      "SELECT id, issue_id, kind, from_stage, to_stage, created_at, cause, gate FROM stage_transitions WHERE status = 'completed' ORDER BY created_at, rowid",
+    ).all() as ReportJourneyRow[];
+  }
+
+  /** The events that show who moved an item on: requeues, answers and edits of the workflow labels. */
+  actorEvents(): ReportActorEventRow[] {
+    return this.#db.query(
+      "SELECT issue_id, type, occurred_at, actor_kind FROM events WHERE type IN ('item.requeued', 'answer.recorded', 'item.workflowLabelsEdited') AND issue_id IS NOT NULL ORDER BY seq",
+    ).all() as ReportActorEventRow[];
+  }
+
+  /** When the event log's earliest retained event of each item was recorded; an item with none is absent. */
+  firstEventAt(issueIds: readonly string[]): Map<string, string> {
+    const first = this.#db.query("SELECT occurred_at FROM events WHERE seq = (SELECT MIN(seq) FROM events WHERE issue_id = ?)");
+    const found = new Map<string, string>();
+    for (const id of issueIds) {
+      const row = first.get(id) as { occurred_at: string } | null;
+      if (row) found.set(id, row.occurred_at);
+    }
+    return found;
+  }
+
+  /** The finished CI check runs the gate observed, with the head each ran on. */
+  ciChecks(): ReportCiCheckRow[] {
+    return this.#db.query("SELECT item_id, run_id, name, head_sha, started_at, completed_at FROM check_executions ORDER BY completed_at").all() as ReportCiCheckRow[];
+  }
+
+  /** The script steps that really ran (a reused result is no run), with the digest of the code they ran on. */
+  scriptChecks(): ReportScriptCheckRow[] {
+    return this.#db.query(
+      "SELECT id, item_id, stage_id, step_id, started_at, finished_at, code_ref FROM step_executions WHERE kind = 'script' AND step_id IS NOT NULL AND reused_from IS NULL",
+    ).all() as ReportScriptCheckRow[];
   }
 }

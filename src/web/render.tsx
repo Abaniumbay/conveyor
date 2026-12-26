@@ -1892,7 +1892,7 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
   else if (model.view === "attention") content = <Attention model={model} />;
   else if (model.view === "agent") content = <AgentPanel model={model} />;
   else if (model.view === "team") content = <Team agents={model.team ?? []} />;
-  else if (model.view === "reports" && model.report) content = <Reports report={model.report} />;
+  else if (model.view === "reports" && model.report) content = <Reports report={model.report} csrfToken={model.csrfToken} canCorrect={canManageDashboard(model)} />;
   else if (model.view === "repositories") content = <Repositories model={model} />;
   else if (model.view === "repository") content = <RepositoryDetail model={model} />;
   else if (model.view === "worker" && model.workerPage) content = <WorkerPage page={model.workerPage} clock={model.now} />;

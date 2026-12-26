@@ -194,6 +194,12 @@ async function viaChain(definition: PipelineDefinition, stageId: string, fake: F
   }
 }
 
+function withoutCauses<T>(result: T): T {
+  if (!result || typeof result !== "object") return result;
+  const { cause: _cause, gate: _gate, ...rest } = result as Record<string, unknown>;
+  return rest as T;
+}
+
 /** Runs one scenario through both engines on identical fakes and requires identical behaviour. */
 async function same(definition: PipelineDefinition, stageId: string, script: Script) {
   const a = fakeDependencies(script);
@@ -205,7 +211,8 @@ async function same(definition: PipelineDefinition, stageId: string, script: Scr
     expect((executed as { error: Error }).error.constructor).toBe(engine.error.constructor);
     expect((executed as { error: Error }).error.message).toBe(engine.error.message);
   } else {
-    expect("result" in executed && executed.result).toEqual(engine.result);
+    // Stop causes and correction gates are not part of what the two engines are compared on.
+    expect(withoutCauses("result" in executed && executed.result)).toEqual(withoutCauses(engine.result));
   }
   expect(b.calls).toEqual(a.calls);
   expect(b.producerContexts).toEqual(a.producerContexts);

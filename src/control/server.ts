@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { longSourceWait } from "../app/awaiting-source";
+import { buildDelivery, parseReportDate, type DeliveryScope } from "../app/delivery-report";
 import { buildFindingReport, parseSince } from "../app/finding-report";
+import type { ReportPeriod } from "../web/types";
 import { workerSteps, workerView } from "../app/worker-page";
 import { workerProblems } from "../app/worker-problems";
 import { itemTransitions } from "../app/item-history";
@@ -311,7 +313,7 @@ function registerControlCommands(sources: ControlSources, info: ControlInfo, hoo
 
 export function createControlHandler(sources: ControlSources, info: ControlInfo, hooks: ControlHooks = {}) {
   registerControlCommands(sources, info, hooks);
-  return async (request: Request): Promise<Response> => {
+  return withDelivery(sources, async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname}`;
     try {
@@ -472,7 +474,46 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
       // Service preconditions (already running, state changed, not paused, ...) are refusals, not crashes.
       return json({ error: error instanceof Error ? error.message : String(error) }, 409);
     }
+  });
+}
+
+/** Serves the delivery report ahead of the other control routes. */
+function withDelivery(sources: ControlSources, next: (request: Request) => Promise<Response>): (request: Request) => Promise<Response> {
+  return function deliveryFirst(request) {
+    return Promise.resolve(deliveryReply(sources, request) ?? next(request));
   };
+}
+
+const REPORT_PERIODS = ["7d", "30d", "90d", "12m", "all"] as const;
+
+/** The scope of a delivery report request: a repository, then dates or a period. */
+function deliveryScope(sources: ControlSources, url: URL): { repository: string | null; scope: DeliveryScope } {
+  const repository = url.searchParams.get("repository");
+  if (repository !== null && !Object.hasOwn(sources.config.repositories, repository)) throw new ControlError(`no configured repository ${repository}`, 400);
+  const from = url.searchParams.get("from");
+  const to = url.searchParams.get("to");
+  if ((from === null) !== (to === null)) throw new ControlError("from and to go together", 400);
+  if (from !== null && to !== null) {
+    const start = parseReportDate(from);
+    const end = parseReportDate(to);
+    if (start === null || end === null || end < start) throw new ControlError("from and to must be dates as YYYY-MM-DD, from not after to", 400);
+    return { repository, scope: { kind: "dates", from, to } };
+  }
+  const period = url.searchParams.get("period") ?? "30d";
+  if (!(REPORT_PERIODS as readonly string[]).includes(period)) throw new ControlError(`period must be 7d, 30d, 90d, 12m or all, not ${period}`, 400);
+  return { repository, scope: { kind: "period", period: period as ReportPeriod } };
+}
+
+/** Answers GET /v1/reports/delivery, or null for any other request. */
+function deliveryReply(sources: ControlSources, request: Request): Response | null {
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.pathname !== "/v1/reports/delivery") return null;
+  try {
+    const { repository, scope } = deliveryScope(sources, url);
+    return json(buildDelivery({ store: sources.store, config: sources.config, repository, now: new Date(), scope }));
+  } catch (error) {
+    return json({ error: error instanceof Error ? error.message : String(error) }, error instanceof ControlError ? error.status : 409);
+  }
 }
 
 /** Serves the control API on `socket`; refuses to start when another live process holds it. */

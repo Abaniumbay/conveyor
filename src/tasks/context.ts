@@ -250,6 +250,9 @@ export interface CiContext {
     neverStarted?: { annotation: string | null };
     /** The invocation the provider says this run belongs to; a rerun stays in its group. */
     group?: string;
+    /** When the provider says the run started and finished. */
+    startedAt?: string | null;
+    completedAt?: string | null;
     /** Focused, bounded log of a failed or cancelled run; null when there is none. */
     log: string | null;
   }>;

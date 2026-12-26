@@ -2,6 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { buildDelivery } from "../src/app/delivery-report";
+import { buildReport } from "../src/app/reports";
 import { ConveyorService } from "../src/app/service";
 import type { ConveyorConfig } from "../src/config/load";
 import { ConveyorStore } from "../src/db/store";
@@ -88,10 +90,47 @@ try {
   if (patches[0]!.length === 0 || patches.some((received) => received.length !== patches[0]!.length || received.some((patch, index) => patch !== patches[0]![index]))) {
     throw new Error("a change was not built once and sent to every open dashboard");
   }
+
+  // The Reports delivery figures over a long history: 633,000 retained events and the 350 merged items among them.
+  const EVENTS = 633_000;
+  const history = store.sqlite();
+  const now = new Date();
+  history.transaction(() => {
+    for (let number = 1; number <= 350; number += 1) {
+      const id = `benchmark-${number}`;
+      const merged = new Date(now.getTime() - ((number % 25) + 1) * 86_400_000).toISOString();
+      const enrolled = new Date(now.getTime() - ((number % 25) + 3) * 86_400_000).toISOString();
+      history.query("INSERT INTO enrollments(id, issue_id, generation, status, started_at) VALUES (?, ?, 1, 'active', ?)").run(`benchmark-enrollment-${number}`, id, enrolled);
+      history.query("INSERT INTO pull_requests(id, enrollment_id, source_number, url, state, merged_at, updated_at) VALUES (?, ?, ?, 'https://example.test/pr', 'merged', ?, ?)").run(`benchmark-pr-${number}`, `benchmark-enrollment-${number}`, number, merged, merged);
+      if (number % 10 === 0) {
+        const stoppedAt = new Date(now.getTime() - ((number % 25) + 2) * 86_400_000).toISOString();
+        history.query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind, cause) VALUES (?, ?, 'implementation', 'implementation', 'completed', ?, ?, 'stopped', 'Environment')").run(`benchmark-stop-${number}`, id, stoppedAt, stoppedAt);
+      }
+    }
+    const existing = (history.query("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n;
+    history.query(`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+      INSERT INTO events(type, occurred_at, repository_id, issue_id, actor_kind, actor_id, payload_json)
+      SELECT CASE i % 50 WHEN 0 THEN 'item.requeued' WHEN 1 THEN 'answer.recorded' ELSE 'run.progressed' END,
+             strftime('%Y-%m-%dT%H:%M:%fZ', ?2, '-' || (i % 3000000) || ' seconds'), 'benchmark', 'benchmark-' || (1 + i % 410),
+             CASE i % 3 WHEN 0 THEN 'user' ELSE 'system' END, NULL, '{}'
+        FROM n`).run(EVENTS - existing, now.toISOString());
+  })();
+  const eventCount = (history.query("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n;
+  if (eventCount !== EVENTS) throw new Error(`the history was not seeded: expected ${EVENTS} events, found ${eventCount}`);
+  const deliveryStarted = performance.now();
+  const delivery = buildDelivery({ store, config, repository: null, now, scope: { kind: "period", period: "30d" } });
+  const deliveryMs = performance.now() - deliveryStarted;
+  const reportStarted = performance.now();
+  const report = buildReport({ store, config, period: "30d", repository: null, range: null, now });
+  const reportMs = performance.now() - reportStarted;
+  if (delivery.stopFree.of === 0 || report.delivery.stopFree.of !== delivery.stopFree.of) {
+    throw new Error(`the delivery figures are empty or differ: ${delivery.stopFree.of} merged items in the figures, ${report.delivery.stopFree.of} in the Reports view`);
+  }
   if (bytes >= 200_000 || (assertTiming && (buildMs >= 100 || changeMs >= 100))) {
     throw new Error(`benchmark target missed: ${buildMs.toFixed(1)} ms model build, ${changeMs.toFixed(1)} ms per change, ${bytes} byte snapshot`);
   }
-  console.log(JSON.stringify({ items: 410, done: model.system.doneTotal, modelItems: items.length, modelBuildMs: Number(buildMs.toFixed(1)), snapshotBytes: bytes, openDashboards: dashboards.length, patchesPerChange: patches[0]!.length, changeMs: Number(changeMs.toFixed(1)), timingTargetAsserted: assertTiming }));
+  console.log(JSON.stringify({ events: eventCount, delivery: { cohort: delivery.stopFree.of, stopFree: delivery.stopFree.count, deliveryMs: Number(deliveryMs.toFixed(1)), reportMs: Number(reportMs.toFixed(1)) }, items: 410, done: model.system.doneTotal, modelItems: items.length, modelBuildMs: Number(buildMs.toFixed(1)), snapshotBytes: bytes, openDashboards: dashboards.length, patchesPerChange: patches[0]!.length, changeMs: Number(changeMs.toFixed(1)), timingTargetAsserted: assertTiming }));
   await service.close();
   store.close();
 } finally {

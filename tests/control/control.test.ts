@@ -291,6 +291,75 @@ describe("finding report", () => {
   });
 });
 
+describe("delivery report", () => {
+  async function seeded() {
+    const world = await running();
+    const db = world.store.sqlite();
+    for (const [id, merged] of [["issue-1", "2026-10-10T12:00:00.000Z"], ["issue-2", "2026-10-11T12:00:00.000Z"]] as const) {
+      db.query("INSERT INTO enrollments(id, issue_id, generation, status, started_at) VALUES (?, ?, 1, 'active', '2026-10-01T00:00:00.000Z')").run(`e-${id}`, id);
+      db.query("INSERT INTO pull_requests(id, enrollment_id, source_number, url, state, merged_at, updated_at) VALUES (?, ?, 50, 'https://x/pr', 'merged', ?, ?)").run(`pr-${id}`, `e-${id}`, merged, merged);
+    }
+    db.query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind, cause) VALUES ('s1', 'issue-2', 'implementation', 'implementation', 'completed', '2026-10-10T00:00:00.000Z', '2026-10-10T00:00:00.000Z', 'stopped', 'Deploy')").run();
+    return world;
+  }
+
+  test("AC-70.1 AC-71.1 prints the stop-free share, the target and the causes as text for a date range", async () => {
+    const { cli } = await seeded();
+    const result = await cli("report", "delivery", "--from", "2026-10-01", "--to", "2026-10-31");
+    expect(result.code).toBe(EXIT.ok);
+    expect(result.out).toContain("Merged without a stop: 50% (1 of 2)");
+    expect(result.out).toContain("Target: 90%");
+    expect(result.out).toMatch(/Deploy\s+1\s+1/);
+  });
+
+  test("AC-72.1 --json equals the delivery figures the dashboard shows for the same range", async () => {
+    const { cli, store, service } = await seeded();
+    const { buildDelivery } = await import("../../src/app/delivery-report");
+    const result = await cli("report", "delivery", "--from", "2026-10-01", "--to", "2026-10-31", "--json");
+    expect(result.code).toBe(EXIT.ok);
+    const expected = buildDelivery({ store, config: service.controlSources().config, repository: null, now: new Date(), scope: { kind: "dates", from: "2026-10-01", to: "2026-10-31" } });
+    expect(JSON.parse(result.out)).toEqual(JSON.parse(JSON.stringify(expected)));
+    expect(JSON.parse(result.out)).toMatchObject({ stopFree: { count: 1, of: 2 } });
+  });
+
+  test("--repository limits the result and an unknown one is a usage error naming it", async () => {
+    const { cli } = await seeded();
+    expect(JSON.parse((await cli("report", "delivery", "--repository", "app", "--period", "all", "--json")).out)).toMatchObject({ stopFree: { of: 2 } });
+    const unknown = await cli("report", "delivery", "--repository", "nope");
+    expect(unknown.code).toBe(EXIT.usage);
+    expect(unknown.err).toContain("no configured repository nope");
+    const inherited = await cli("report", "delivery", "--repository", "constructor");
+    expect(inherited.code).not.toBe(0);
+    expect(inherited.err).toContain("no configured repository constructor");
+  });
+
+  test("AC-70.2 bad dates, a lone bound, a reversed range and a bad period are usage errors that name the option", async () => {
+    const { cli, service } = await seeded();
+    const cases: Array<[string[], string]> = [
+      [["--from", "yesterday", "--to", "2026-10-31"], "--from"],
+      [["--from", "2026-10-01", "--to", "2026-02-30"], "--to"],
+      [["--from", "2026-10-01"], "--to"],
+      [["--from", "2026-10-31", "--to", "2026-10-01"], "--to"],
+      [["--period", "fortnight"], "--period"],
+    ];
+    for (const [args, option] of cases) {
+      const result = await cli("report", "delivery", ...args);
+      expect(result.code).toBe(EXIT.usage);
+      expect(result.err).toContain(option);
+    }
+    const handler = createControlHandler(service.controlSources(), { supervised: false } as never);
+    expect((await handler(new Request("http://x/v1/reports/delivery?from=2026-10-01"))).status).toBe(400);
+  });
+
+  test("AC-73.1 report findings is unchanged by the new command", async () => {
+    const { cli, store } = await seeded();
+    const { buildFindingReport } = await import("../../src/app/finding-report");
+    const result = await cli("report", "findings", "--json");
+    expect(JSON.parse(result.out)).toEqual(JSON.parse(JSON.stringify(buildFindingReport(store))));
+    expect(Object.keys(JSON.parse(result.out))).not.toContain("stopFree");
+  });
+});
+
 describe("restart route", () => {
   test("a supervised service refuses to restart over running work unless forced", async () => {
     let restarts = 0;

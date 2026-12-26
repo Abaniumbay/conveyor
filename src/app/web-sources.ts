@@ -11,6 +11,7 @@ import { withEventContext } from "../events/context";
 import { deliverPushEvents, type PushConfiguration } from "../web/push";
 import type { DashboardReads, WebAuthApi, WebHandlerDependencies } from "../web/server";
 import { buildAgentProfiles } from "./agent-profiles";
+import { buildDrilldown } from "./delivery-report";
 import { buildReport } from "./reports";
 
 /** The store reads and writes the web routes make: accounts and push, item routes, session events and reports. */
@@ -68,9 +69,15 @@ export function webDependencies(
       return { id: issue.id, repository: issue.repositoryId, number: issue.sourceNumber };
     },
     getAgentProfiles: () => buildAgentProfiles(config),
-    getReport: ({ period, repository }) => (repository !== null && !config.repositories[repository]
+    getReport: ({ period, repository, range }) => (repository !== null && !Object.hasOwn(config.repositories, repository)
       ? null
-      : buildReport({ store, config, period, repository })),
+      : buildReport({ store, config, period, repository, range })),
+    getReportDrilldown: ({ period, repository, range, figure, value }) => (repository !== null && !Object.hasOwn(config.repositories, repository)
+      ? null
+      : buildDrilldown({
+        store, config, repository, now: new Date(),
+        scope: range ? { kind: "dates", from: range.from, to: range.to } : { kind: "period", period },
+      }, figure, value)),
     getAgentProfile: async (agentId) =>
       (await buildAgentProfiles(config)).find((profile) => profile.id === agentId) ?? null,
   };

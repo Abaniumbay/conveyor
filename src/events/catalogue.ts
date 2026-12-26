@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 
+import { STOP_CAUSES } from "../core/stop-cause";
 import { FINDING_TYPES } from "../engine/finding-types";
 import { WAIT_KINDS } from "./topics";
 
@@ -80,9 +81,11 @@ export const EVENT_CATALOGUE = {
   "stage.stateChanged": define("Items", "An item's stage record (stage, status or feedback cycle) changed.", z.object({
     stageId: id, status: z.string(), feedbackCycle: z.number().int().nonnegative(),
   }).strict()),
-  "journey.recorded": define("Items", "A journey entry (a stage transition, resume or restart) completed or failed.", z.object({
-    transitionId: id, kind: z.string(), fromStage: stage, toStage: stage, status: z.enum(["completed", "failed"]),
+  "journey.recorded": define("Items", "A journey entry (a stage transition, resume or restart) completed or failed; a stop also names its `cause`.", z.object({
+    transitionId: id, kind: z.string(), fromStage: stage, toStage: stage, status: z.enum(["completed", "failed"]), cause: z.enum(STOP_CAUSES).optional(),
   }).strict()),
+  "stop.causeCorrected": define("Items", "A person or the Operator corrected the cause of a stop; `stopId` names the stop and `cause` is its new cause.", z.object({ stopId: id, cause: z.enum(STOP_CAUSES) }).strict()),
+  "item.workflowLabelsEdited": define("Items", "A person changed an item's stage or state labels on the source; Conveyor's own label writes are not recorded this way.", z.object({ number }).strict()),
 
   // Execution
   "task.planned": define("Execution", "The executor recorded that it will run a task.", z.object({

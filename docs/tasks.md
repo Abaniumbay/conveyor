@@ -197,6 +197,7 @@ Gate open: advance. Gate `fail`: run the stage's actions again with `run.feedbac
 | Task | Kind | Reads | Writes / invalidates | Description |
 | --- | --- | --- | --- | --- |
 | `operator.answerItemQuestion` | tool | - | - | Answer an open question for a scheduled-check target only when the answer follows unambiguously from the quoted current source or recorded conversation evidence. |
+| `operator.correctStopCause` | tool | - | - | Correct the recorded cause of the item's current stop to one of: Environment, Usage limit or login, CI failure, Flaky test, Deploy, Return limit, Missing evidence, Dependency, Needs a decision, Other. Only for the item and stop this run was started for. It never changes the item's stage, state, labels or stop reason. |
 | `operator.findItem` | tool | - | - | Find visible board items by #123, 123, repository 123, repository#123, owner/repository#123, or repository-id:123. Returns every visible match and says explicitly when none is on this configured board. |
 | `operator.getBoard` | tool | - | - | Read the reconciled board, configured repository health, and item state without changing anything. |
 | `operator.getItemHistory` | tool | - | - | Read a bounded, pageable diagnostic history for one visible configured board item. Its itemId accepts the same supported reference forms as operator.findItem. |

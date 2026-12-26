@@ -26,7 +26,7 @@ import type { ScopedMcpLease } from "./runtime";
 import { isHarnessRunner, type HarnessRunnerConfig } from "../config/schema";
 
 /** The read-only Operator tools plus the recorder; a stop-summary run is granted exactly these. */
-const STOP_SUMMARY_TOOLS = ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.recordStopSummary"] as const;
+const STOP_SUMMARY_TOOLS = ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.recordStopSummary", "operator.correctStopCause"] as const;
 /** How long a stop-summary run may take by default. */
 export const STOP_SUMMARY_TIMEOUT_MS = 10 * 60_000;
 

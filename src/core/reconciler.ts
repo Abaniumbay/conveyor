@@ -198,6 +198,24 @@ function releaseAwaitingSource(input: ReconcileRepositoryInput, seen: ReadonlySe
   }
 }
 
+/** Tells the caller what is about to be applied and records a person's edit of the workflow labels. */
+function applySnapshot(input: ReconcileRepositoryInput, issueId: string, current: StoredIssue | undefined, sourceIssue: SourceIssue): void {
+  input.onApply?.(current, sourceIssue);
+  recordWorkflowLabelEdit(input, issueId, current, sourceIssue);
+}
+
+/** A change of the stage or state labels that is not the echo of Conveyor's own label write is a person's edit. */
+function recordWorkflowLabelEdit(input: ReconcileRepositoryInput, issueId: string, current: StoredIssue | undefined, sourceIssue: SourceIssue): void {
+  if (!current || current.projectedState === "unlisted") return;
+  const workflow = new Set([...input.stages.map((stage) => input.labels.stageTemplate.replace("{stage}", stage)), ...Object.values(input.labels.states)]);
+  const workflowOf = (labels: readonly string[]) => labels.filter((label) => workflow.has(label)).sort().join("\0");
+  const after = workflowOf(sourceIssue.labels);
+  const written = input.store.lastConveyorLabelWrite(issueId);
+  if (after !== workflowOf(current.labels) && (written === null || workflowOf(written) !== after)) {
+    input.store.recordWorkflowLabelsEdited({ issueId, repositoryId: input.repository.id, number: sourceIssue.number });
+  }
+}
+
 /**
  * Refresh the local read model from one complete source snapshot, or from the issues changed
  * `since` a time (which cannot tell a deleted issue from an unchanged one).
@@ -305,7 +323,7 @@ export async function reconcileRepository(
     // a stale read must never put a purged item back.
     if (input.store.isPurging(issueId) || (prior && !current)) continue;
 
-    input.onApply?.(current, sourceIssue);
+    applySnapshot(input, issueId, current, sourceIssue);
     input.store.upsertIssue({
       id: issueId,
       repositoryId: input.repository.id,
