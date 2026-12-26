@@ -208,7 +208,7 @@ export class ConveyorService {
   /** Retries of stopped items. */
   readonly #retries: ItemRetries;
   /** The options an owner chooses for a stopped item, and the retries chosen for later. */
-  readonly #stopChoices: StopChoices;
+  #stopChoices!: StopChoices;
   #stopRetryTimer: ReturnType<typeof setTimeout> | null = null;
   /** Relationships, roll-up stages and completion. */
   readonly #rollups: Rollups;
@@ -265,8 +265,7 @@ export class ConveyorService {
       refreshChangeHead: (issue) => this.refreshLiveChangeHead(issue),
       criteria: (issue) => this.criterionApprovalStates(issue),
       status: (issue) => this.#scheduler.status(issue),
-      stopReason: (issueId) => latestStopReason(this.store, issueId),
-      stopExplanation: (issueId) => explainStop(this.store, issueId),
+      stopReason: (issueId) => latestStopReason(this.store, issueId), stopExplanation: (issueId) => explainStop(this.store, issueId),
     });
     this.#answers = new QuestionAnswers({
       config,
@@ -314,13 +313,6 @@ export class ConveyorService {
       reconcile: (repositoryId, sourceNumber) => this.reconcileRepository(repositoryId, { only: [sourceNumber] }),
       eventsSettled: () => this.eventsSettled(),
       scheduledCheck: (runId) => this.#steering.scheduledCheck(runId),
-    });
-    this.#stopChoices = new StopChoices({
-      config: { labels: config.labels },
-      store,
-      retry: (issueId, note, actor, options) => this.#retries.retry(issueId, note, actor, false, options.returnStage, { stopAction: true, ...(options.sameStage ? { sameStage: true } : {}), expectedStopId: options.expectedStopId, ...(options.choice ? { choice: options.choice } : {}) }),
-      pause: (issueId, actor, expectedStopId) => this.#admission.pauseItem(issueId, actor, expectedStopId),
-      scheduled: () => this.#armStopRetryTimer(),
     });
     this.#rollups = new Rollups({
       config: { labels: config.labels, repositories: config.repositories, pipelines: config.pipelines, hash: config.hash, labelPrefix: config.settings.labelPrefix },
@@ -404,8 +396,7 @@ export class ConveyorService {
       shuttingDown: () => this.#shuttingDown,
       draining: () => this.#admission.current !== null,
       repositoryReady: (repositoryId) => this.#sync.repositoryReady(repositoryId),
-      isLightweightStage: (repositoryId, stageId) => this.isLightweightStage(repositoryId, stageId),
-      isSkippedStage: (repositoryId, stageId) => this.isSkippedStage(repositoryId, stageId),
+      isLightweightStage: (repositoryId, stageId) => this.isLightweightStage(repositoryId, stageId), isSkippedStage: (repositoryId, stageId) => this.isSkippedStage(repositoryId, stageId),
       isGateOnlyExecution: (issueId, repositoryId, stageId) => this.isGateOnlyExecution(issueId, repositoryId, stageId),
       isRemoteExecution: (issueId, repositoryId, stageId) => this.isRemoteExecution(issueId, repositoryId, stageId),
       itemsOnWorkers: () => new Set(store.workers().activeLeases().flatMap(({ origin }) => (origin ? [origin.itemId] : []))),
@@ -416,9 +407,7 @@ export class ConveyorService {
       refreshStatusComments: (issueIds) => this.refreshStatusComments(issueIds),
       timerFired: () => this.#timerFired("wake"),
     });
-    // With a steering agent every stop gets an explanation run, and its notification waits for the run; a run does not outlive a restart.
-    store.stopExplanations().expectSummaries(Boolean(config.web?.steering));
-    store.stopExplanations().releaseAllPush();
+    this.#setUpStopChoices(config, store);
     this.#steering = new Steering({
       config,
       store,
@@ -2677,6 +2666,19 @@ export class ConveyorService {
   /** Retries a stopped item: clears its stop label on the source, reconciles it and requeues it. */
   retryIssue(issueId: string, note: string, username: string, automated = false): Promise<{ status: "started" | "queued"; stageId: string }> {
     return this.#retries.retry(issueId, note, username, automated);
+  }
+
+  /** The owner's choices among a stop's options. With a steering agent every stop gets an explanation run and its notification waits for the run; a run does not outlive a restart. */
+  #setUpStopChoices(config: ConveyorConfig, store: ConveyorStore): void {
+    this.#stopChoices = new StopChoices({
+      config: { labels: config.labels },
+      store,
+      retry: (issueId, note, actor, options) => this.#retries.retry(issueId, note, actor, false, options.returnStage, { stopAction: true, ...(options.sameStage ? { sameStage: true } : {}), expectedStopId: options.expectedStopId, ...(options.choice ? { choice: options.choice } : {}) }),
+      pause: (issueId, actor, expectedStopId) => this.#admission.pauseItem(issueId, actor, expectedStopId),
+      scheduled: () => this.#armStopRetryTimer(),
+    });
+    store.stopExplanations().expectSummaries(Boolean(config.web?.steering));
+    store.stopExplanations().releaseAllPush();
   }
 
   /** Carries out the retries chosen for later whose time has come, then arms the timer for the next one. */
