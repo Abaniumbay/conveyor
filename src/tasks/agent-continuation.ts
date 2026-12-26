@@ -44,6 +44,8 @@ export interface ContinuationInput {
   /** The current stage's task entries (actions then exit gate) and the pipeline's stage ids. */
   tasks: Array<{ task: string; onFail?: unknown }>;
   stages: string[];
+  /** Every stage's task entries, by stage id. */
+  stageTasks?: Record<string, Array<{ task: string; onFail?: unknown }>>;
   context: Partial<TaskContext>;
   findings: { listVisible(issueId: string): Finding[] };
   issueId: string;
@@ -54,10 +56,17 @@ const trimmed = (text: string, limit = 300) => (text.length > limit ? `${text.sl
 
 /** The stage a kind's work is corrected in: the `return` of its exit gate, else the current stage; null when it has no way back. */
 function targetOf(kind: Kind, input: ContinuationInput): string | null {
-  const gate = input.tasks.find((entry) => entry.task === GATE[kind]);
+  let holder = input.stage;
+  let gate = input.tasks.find((entry) => entry.task === GATE[kind]);
+  if (!gate) {
+    for (const [id, tasks] of Object.entries(input.stageTasks ?? {})) {
+      gate = tasks.find((entry) => entry.task === GATE[kind]);
+      if (gate) { holder = id; break; }
+    }
+  }
   if (!gate) return input.stage;
   const route = gate.onFail as { return?: unknown } | null | undefined;
-  return typeof route?.return === "string" && input.stages.includes(route.return) ? route.return : null;
+  return typeof route?.return === "string" && input.stages.includes(route.return) ? route.return : holder === input.stage || !input.stages.includes(holder) ? null : holder;
 }
 
 export function continuationOf(input: ContinuationInput): Continuation | null {

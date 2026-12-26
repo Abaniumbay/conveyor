@@ -146,6 +146,7 @@ function outcomeOf(deps: Deps, runIds: string[], agentId: string, result: RunEnv
       stage: stageId,
       tasks: [...(native?.actions ?? []), ...(native?.exitGate ?? [])],
       stages: stages.map((entry) => entry.id),
+      stageTasks: Object.fromEntries(stages.map((entry) => [entry.id, "actions" in entry ? [...(entry.actions ?? []), ...(entry.exitGate ?? [])] : []])),
       context,
       findings: deps.store.findings(),
       issueId: deps.issueId,

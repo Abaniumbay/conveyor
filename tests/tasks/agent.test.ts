@@ -1478,6 +1478,20 @@ describe("agent.run continues blocked work the pipeline can address", () => {
     expect(result).toMatchObject({ status: "fail", message: reason, route: { return: "implementation" } });
   });
 
+  test("failing tests blocked from a stage without the ci gate return to the stage that holds it", async () => {
+    const { w } = await ready({ stage: "review", failedCi: true });
+    Object.assign(w.config.pipelines.repo!.stages[0]!, { exitGate: [{ id: "ci", task: "ci.passed", onFail: { stop: "blocked" } }] });
+    w.setBehaviour(() => blocked("The unit tests fail."));
+    expect(await run(w, "review")).toMatchObject({ status: "fail", route: { return: "implementation" } });
+  });
+
+  test("a gate whose return names a missing stage keeps the blocked stop", async () => {
+    const { w, id } = await ready({ stage: "review", finding: true, review: false });
+    Object.assign(w.config.pipelines.repo!.stages[1]!, { exitGate: [{ id: "findings", task: "change.findingsResolved", onFail: { return: "nowhere" } }] });
+    w.setBehaviour(() => blocked(OPEN.replace("FID", id)));
+    expect(await run(w, "review")).toMatchObject(STOP);
+  });
+
   test("an unsatisfied acceptance criterion returns to the current stage", async () => {
     const { w } = await ready({ approved: ["AC-1"] });
     w.setBehaviour(() => blocked("Acceptance criterion AC-2 is not satisfied: the error path is still untested and unimplemented."));
