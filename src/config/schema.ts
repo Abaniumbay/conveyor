@@ -17,6 +17,7 @@ import { imageSettingsSchema } from "./image-settings";
 import { removedPlacementSchema } from "./removed-placement";
 import { cpusSchema, memorySchema, resourcesSchema } from "./resources";
 import { baseTestsSettingsSchema } from "./base-tests-settings";
+import { requirementsSchema } from "./requirements";
 import { serviceListSchema, servicesSchema } from "./service-settings";
 import { packageCacheSettingsSchema } from "./package-cache-settings";
 import { parseDuration } from "./duration";
@@ -922,6 +923,8 @@ const repositorySchema = z
       .optional(),
     /** The services the repository's steps may list in `settings.services`; each run starts its own. */
     services: servicesSchema.optional(),
+    /** What the repository's working environment needs; checked before items use it. */
+    requires: requirementsSchema.optional(),
     agentEgress: agentEgressSchema.optional(),
     agentToolchainPaths: agentToolchainPathsSchema.optional(),
     /** Settings for the repository's runs: `environment`, added to the root's. */
@@ -1032,6 +1035,12 @@ export const configSchema = baseConfigSchema.transform((config, context) => {
     if (pipeline === undefined) {
       context.addIssue({ code: "custom", path: ["repositories", id, "pipeline"], message: "is required when no top-level stages list is defined" });
       return z.NEVER;
+    }
+    for (const [index, name] of (repository.requires?.services ?? []).entries()) {
+      if (!Object.hasOwn(repository.services ?? {}, name)) {
+        context.addIssue({ code: "custom", path: ["repositories", id, "requires", "services", index], message: `repository ${id} requires the service ${name}, which it does not declare in services` });
+        return z.NEVER;
+      }
     }
     repositories[id] = { ...repository, pipeline };
   }
