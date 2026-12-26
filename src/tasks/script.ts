@@ -249,7 +249,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       });
       const backend = record.backend;
       execution = { id: record.id, worker: null };
-      const runStep = async () => {
+      const prepare = async (): Promise<PreparedExecution> => {
       let prepared: PreparedExecution;
       if (config.sandbox === false) {
         prepared = await backend.script({
@@ -265,6 +265,10 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
           throw new InfrastructureError(`script.run ${phase}: cannot start ${config.script} in the sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         }
       }
+      return prepared;
+      };
+      const runStep = async () => {
+      const prepared = await prepare();
       const { container } = prepared;
       if (prepared.worker) execution.worker = prepared.worker.id;
       let failed = false;
