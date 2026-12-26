@@ -33,10 +33,14 @@ export interface WebSources {
 }
 
 /** Where a push notification for the item opens and, for a stop, what it says: the item's title and what happened. */
-export function pushTarget(store: WebStore, issueId: string): PushTarget | null {
+export function pushTarget(store: WebStore, issueId: string, stopId: string | null = null): PushTarget | null {
   const target = store.getIssue(issueId);
   if (!target || target.projectedState === "unlisted") return null;
-  const whatHappened = explainStop(store, issueId)?.whatHappened ?? (isStoppedState(target.projectedState) ? fallbackSentence(target.projectedState) : "");
+  // A stop's notification says what was recorded for that stop; a later stop's explanation is not its text.
+  const whatHappened = stopId === null
+    ? explainStop(store, issueId)?.whatHappened ?? (isStoppedState(target.projectedState) ? fallbackSentence(target.projectedState) : "")
+    : store.stopExplanations().get(issueId, stopId)?.whatHappened
+      ?? (store.currentStopId(issueId) === stopId && isStoppedState(target.projectedState) ? fallbackSentence(target.projectedState) : "");
   return { url: `/issues/${encodeURIComponent(target.repositoryId)}/${target.sourceNumber}`, title: target.title, body: whatHappened };
 }
 
@@ -55,7 +59,7 @@ export function webDependencies(
     getAccount: (id) => store.dashboardAccountById(id),
     getPushPreferences: (id) => store.getPushPreferences(id),
     pushPublicKey: push?.publicKey ?? null,
-    dispatchPushEvents: () => deliverPushEvents(store, (issueId) => pushTarget(store, issueId), push),
+    dispatchPushEvents: () => deliverPushEvents(store, (issueId, stopId) => pushTarget(store, issueId, stopId), push),
     dispatch: (name, input, actor) => sources.commands.dispatch(name, input, actor),
     recordSession: (change, accountId) => withEventContext({ actor: { kind: "user", id: accountId } }, () =>
       store.events().append(change === "signedIn" ? "session.signedIn" : "session.signedOut", { accountId })),

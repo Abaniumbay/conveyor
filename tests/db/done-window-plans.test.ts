@@ -145,7 +145,7 @@ describe("the Done window and count queries", () => {
     const { ConveyorStore } = await import("../../src/db/store");
     const upgraded = await ConveyorStore.open(path);
     try {
-      expect(upgraded.schemaVersion()).toBe(72);
+      expect(upgraded.schemaVersion()).toBe(73);
       for (const name of names) expect(indexes(upgraded)).toContain(name);
       expect(upgraded.listIssues()).toHaveLength(before);
       const sql = "SELECT * FROM issues INDEXED BY issues_done_window_idx WHERE issues.source_state = 'closed' ORDER BY issues.source_updated_at DESC, issues.repository_id, issues.source_number DESC LIMIT 50";

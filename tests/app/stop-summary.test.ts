@@ -220,11 +220,15 @@ function pushWorld(f: Fixture) {
   f.store.putPushSubscription(account.id, "https://push.example/endpoint", { p256dh: "key", auth: "secret" });
   f.store.setPushPreferences(account.id, { questions: false, stopped: true, done: false });
   const sent: Array<Record<string, string>> = [];
-  const deliver = () => deliverPushEvents(f.store, (issueId) => pushTarget(f.service.webSources().store, issueId),
+  const deliver = () => deliverPushEvents(f.store, (issueId, stopId) => pushTarget(f.service.webSources().store, issueId, stopId),
     { publicKey: "public", privateKey: "private", subject: "mailto:ops@example.test" }, async (_subscription, payload) => { sent.push(JSON.parse(payload)); });
-  /** A stop and its notification, as the store records both when an item stops. */
-  const stop = (id: string) => { f.stop(id); f.store.recordPushEvent({ id: `push-${id}`, category: "stopped", target: "item" }); };
-  return { sent, deliver, stop };
+  const projection = (state: "active" | "blocked") => f.store.setIssueProjection("item", { stage: "implementation", state, warning: state === "blocked" ? "CI failed" : null });
+  /** An item that resumes and stops again as the real projection and journey record it; the notification is queued by the projection. */
+  const stop = (id: string, order: "journey-first" | "projection-first" = "journey-first") => {
+    projection("active");
+    if (order === "journey-first") { f.stop(id); projection("blocked"); } else { projection("blocked"); f.stop(id); }
+  };
+  return { sent, deliver, stop, projection };
 }
 
 async function record(input: HarnessRunInput, f: Fixture): Promise<void> {
@@ -261,6 +265,54 @@ describe("the stop notification", () => {
     expect(push.sent[0]!.body).toBe(EXPLANATION.whatHappened as string);
     await push.deliver();
     expect(push.sent).toHaveLength(1);
+    await f.service.close();
+  });
+
+  test("AC-10.2: a stop journaled after its projection is held for its run as well", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const f = await fixture({ async run(input, get) { await gate; await record(input, get()); return ENVELOPE; } });
+    const push = pushWorld(f);
+    push.stop("stop-1", "projection-first");
+    await f.store.events().settled();
+    for (let attempt = 0; attempt < 100 && f.calls.length === 0; attempt++) await Bun.sleep(10);
+    await push.deliver();
+    expect(push.sent).toEqual([]);
+    release();
+    await finish(f);
+    await push.deliver();
+    expect(push.sent.map((payload) => payload.body)).toEqual([EXPLANATION.whatHappened as string]);
+    await f.service.close();
+  });
+
+  test("a queued notification keeps the sentence of its own stop after the item stopped again", async () => {
+    let call = 0;
+    const f = await fixture({ async run(input, get) { call += 1; if (call === 2) await record(input, get()); return ENVELOPE; } });
+    const push = pushWorld(f);
+    push.stop("stop-1");
+    await finish(f);
+    // The first stop's run recorded nothing and has ended; the item resumes and stops again, and the second run records.
+    push.stop("stop-2");
+    await finish(f);
+        await push.deliver();
+    expect(push.sent.map((payload) => payload.body)).toEqual([fallbackSentence("blocked"), EXPLANATION.whatHappened as string]);
+    await f.service.close();
+  });
+
+  test("a hold does not outlive a restart", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const f = await fixture({ async run() { await gate; return ENVELOPE; } });
+    const push = pushWorld(f);
+    push.stop("stop-1");
+    await f.store.events().settled();
+    await push.deliver();
+    expect(push.sent).toEqual([]);
+    f.store.stopExplanations().releaseAllPush();
+    await push.deliver();
+    expect(push.sent).toHaveLength(1);
+    release();
+    await finish(f);
     await f.service.close();
   });
 

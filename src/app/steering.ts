@@ -385,6 +385,8 @@ export class Steering {
       try { store.stopExplanations().clear(issueId, stopId); } catch (error) { log.warn("Could not clear the stop explanation of a failed run", { ...this.#deps.itemFields(issueId) }, error); }
       store.appendRunEvent(runId, "operator.stopSummaryFailed", { issueId, stopId, kind: failure.kind, reason: failure.reason });
     }
+    // The stop's notification goes now, with the explanation or with the fallback sentence.
+    try { store.stopExplanations().releasePush(issueId, stopId); } catch (error) { log.warn("Could not release the notification of a stop", { ...this.#deps.itemFields(issueId) }, error); }
     store.finishRun(runId, {
       status: failure ? "failed" : "succeeded",
       exitCode: failure ? 1 : 0,

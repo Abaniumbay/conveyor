@@ -32,13 +32,13 @@ export interface PushTarget { url: string; title: string; body: string }
 
 export async function deliverPushEvents(
   store: AccountStore,
-  resolveTarget: (issueId: string) => Promise<PushTarget | string | null> | PushTarget | string | null,
+  resolveTarget: (issueId: string, stopId: string | null) => Promise<PushTarget | string | null> | PushTarget | string | null,
   configuration: PushConfiguration | null,
   send: PushSender = (subscription, payload) => webpush.sendNotification(subscription, payload),
 ): Promise<void> {
   if (!configuration) return;
   for (const event of store.pendingPushEvents()) {
-    const resolved = await resolveTarget(event.target);
+    const resolved = await resolveTarget(event.target, event.stopId ?? null);
     if (!resolved) continue;
     const target = typeof resolved === "string" ? resolved : resolved.url;
     // Only a stop carries text; every other notification says only that there is an update.

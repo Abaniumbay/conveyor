@@ -357,6 +357,25 @@ describe("the store's explanation events", () => {
     expect(explainStop(w.store, issueId)!.options[0]!.action).toContain("implementation");
   });
 
+  test("a different head observed on the change, with no indicator at all, is not a repeated stop", async () => {
+    const { w, issueId, transition } = await world();
+    w.store.events().append("change.headObserved", { headSha: "a".repeat(40) }, { issueId });
+    transition("stopped");
+    w.store.stopExplanations().markRetried(issueId);
+    w.store.events().append("change.headObserved", { headSha: "b".repeat(40) }, { issueId });
+    const second = transition("stopped");
+    expect(w.store.stopExplanations().repeated(issueId, second)).toBe(false);
+  });
+
+  test("the same head observed on the change at both stops, with no indicator, is a repeated stop", async () => {
+    const { w, issueId, transition } = await world();
+    w.store.events().append("change.headObserved", { headSha: "a".repeat(40) }, { issueId });
+    transition("stopped");
+    w.store.stopExplanations().markRetried(issueId);
+    const second = transition("stopped");
+    expect(w.store.stopExplanations().repeated(issueId, second)).toBe(true);
+  });
+
   test("a stop whose change head was not observed is not a repeated stop", async () => {
     const { w, issueId, transition } = await world();
     const first = transition("stopped");

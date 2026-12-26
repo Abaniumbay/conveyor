@@ -171,6 +171,8 @@ export interface PushEvent {
   id: string;
   category: "questions" | "stopped" | "done";
   target: string;
+  /** For a stop: the stop it announces; null when it is not bound to one. */
+  stopId?: string | null;
 }
 
 export interface SourceMutation {
@@ -756,16 +758,20 @@ export class ConveyorStore {
       this.#database.query(`INSERT INTO push_event_subscriptions(event_id, subscription_id)
         SELECT ?, s.id FROM push_subscriptions s JOIN push_preferences p ON p.account_id = s.account_id WHERE p.${event.category} = 1`)
         .run(event.id);
+      if (event.category === "stopped") this.#stopExplanations.bindPushToCurrentStop(event.id, event.target);
     })();
   }
 
   pendingPushEvents(): PushEvent[] {
-    return this.#database.query(`SELECT e.id, e.category, e.target FROM push_events e
+    // A stop is announced once its own explanation is written or the run that writes it has ended; a hold that
+    // outlives the run's time limit (a crash) lapses so the stop is still announced.
+    const lapsed = new Date(Date.now() - 15 * 60_000).toISOString();
+    return (this.#database.query(`SELECT e.id, e.category, e.target, e.stop_id AS stopId FROM push_events e
       WHERE EXISTS (SELECT 1 FROM push_event_subscriptions es WHERE es.event_id = e.id
         AND NOT EXISTS (SELECT 1 FROM push_deliveries d WHERE d.event_id = es.event_id AND d.subscription_id = es.subscription_id))
-        -- A stop is announced once its explanation is written or the run that writes it has ended.
-        AND NOT (e.category = 'stopped' AND EXISTS (SELECT 1 FROM runs r WHERE r.issue_id = e.target AND r.kind = 'steering' AND r.status = 'running'))
-      ORDER BY e.created_at, e.id`).all() as PushEvent[];
+        AND NOT (e.category = 'stopped' AND e.held = 1 AND e.created_at > ?)
+      ORDER BY e.created_at, e.id`).all(lapsed) as Array<PushEvent & { stopId: string | null }>)
+      .map(({ stopId, ...event }) => stopId === null ? event : { ...event, stopId });
   }
 
   pushEventSubscriptions(eventId: string): PushSubscription[] {
@@ -2391,7 +2397,10 @@ export class ConveyorStore {
       .query("SELECT issue_id, kind, from_stage, to_stage FROM stage_transitions WHERE id = ?")
       .get(id) as { issue_id: string; kind: string; from_stage: string | null; to_stage: string | null } | null;
     if (!row) return;
-    if (status === "completed" && row.kind === "stopped") this.#stopExplanations.recordStop(row.issue_id, id, row.to_stage ?? row.from_stage);
+    if (status === "completed" && row.kind === "stopped") {
+      this.#stopExplanations.recordStop(row.issue_id, id, row.to_stage ?? row.from_stage);
+      this.#stopExplanations.bindPushToStop(row.issue_id, id);
+    }
     this.#events.append("journey.recorded", { transitionId: id, kind: row.kind, fromStage: row.from_stage, toStage: row.to_stage, status }, { issueId: row.issue_id });
   }
 

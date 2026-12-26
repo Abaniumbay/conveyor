@@ -416,6 +416,9 @@ export class ConveyorService {
       refreshStatusComments: (issueIds) => this.refreshStatusComments(issueIds),
       timerFired: () => this.#timerFired("wake"),
     });
+    // With a steering agent every stop gets an explanation run, and its notification waits for the run; a run does not outlive a restart.
+    store.stopExplanations().expectSummaries(Boolean(config.web?.steering));
+    store.stopExplanations().releaseAllPush();
     this.#steering = new Steering({
       config,
       store,

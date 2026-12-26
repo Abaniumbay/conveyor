@@ -1544,4 +1544,13 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS item_scheduled_retries_run_at ON item_scheduled_retries(run_at, id);
     `,
   },
+  {
+    version: 73,
+    sql: `
+      -- A stop's notification is bound to the stop it announces. It is held while that stop's explanation is still
+      -- being written, and it says what was recorded for that stop, not for a later one.
+      ALTER TABLE push_events ADD COLUMN stop_id TEXT;
+      ALTER TABLE push_events ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];

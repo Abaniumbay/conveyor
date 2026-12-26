@@ -173,6 +173,15 @@ describe("status comments", () => {
     expect(upserts[0]!.markdown).toContain("Nothing waits for it.");
   });
 
+  test("AC-31.1: the comment says nothing waits when the only item that depends on the stopped item is closed", async () => {
+    const { comments, upserts, store } = await stopped("reason", true);
+    store.replaceRelationships("dep2", null, []);
+    store.upsertIssue({ id: "dep", repositoryId: "app", sourceNumber: 2, sourceUrl: "https://example.com/2", title: "Build search UI", body: "", sourceState: "closed", labels: ["conveyor"], sourceUpdatedAt: "2026-01-02T00:00:00Z" });
+    await comments.update("issue");
+    expect(upserts[0]!.markdown).toContain("Nothing waits for it.");
+    expect(upserts[0]!.markdown).not.toContain("Build search UI");
+  });
+
   test("writes for one item run one after another, and a failed write is recorded and retried", async () => {
     let release: () => void = () => {};
     const first = new Promise<void>((resolve) => { release = resolve; });

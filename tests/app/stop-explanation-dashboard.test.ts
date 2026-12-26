@@ -9,6 +9,7 @@ import { fallbackSentence, type RecordedExplanation } from "../../src/core/stop-
 import { ConveyorStore } from "../../src/db/store";
 import { dashboardViews } from "../support/dashboard";
 import { renderDashboard } from "../support/render-dashboard";
+import { UNDO_STOP_EXPLANATIONS } from "../support/schema-rollback";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -31,7 +32,7 @@ const V: RecordedExplanation = {
   ],
 };
 
-async function world(options: { root?: string } = {}) {
+async function world(options: { root?: string; seed?: boolean } = {}) {
   const root = options.root ?? await mkdtemp(path.join(tmpdir(), "conveyor-stop-explanation-dashboard-"));
   if (!options.root) directories.push(root);
   const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
@@ -72,7 +73,7 @@ async function world(options: { root?: string } = {}) {
     return html.slice(html.indexOf("data-selected-issue"));
   };
   const needsYou = (html: string) => { const start = html.indexOf('<section class="needs-you"'); return html.slice(start, html.indexOf("</section>", start)); };
-  add("item", "Stopped item", "needs-intervention");
+  if (options.seed !== false) add("item", "Stopped item", "needs-intervention");
   return { service, store, add, transition, views, page, needsYou, root };
 }
 
@@ -203,15 +204,21 @@ describe("a stop's explanation on the dashboard", () => {
   });
 
   test("AC-29.2: certain, likely and unknown are shown differently", async () => {
-    const { store, views, transition } = await world();
+    const { store, views, transition, page } = await world();
     const stopId = transition("item", "stopped", REASON);
     const whys = new Set<string>();
+    const pages = new Set<string>();
     for (const certainty of ["certain", "likely", "unknown"] as const) {
       store.stopExplanations().record("item", stopId, { ...V, certainty });
       expect(store.stopExplanations().get("item", stopId)?.certainty).toBe(certainty);
-      whys.add(views.issueDetails("csrf", "item")!.stopExplanation!.why);
+      const why = views.issueDetails("csrf", "item")!.stopExplanation!.why;
+      whys.add(why);
+      // The words of the why part are on the rendered page, and each certainty reads differently.
+      expect(page("item")).toContain(why);
+      pages.add(why);
     }
     expect(whys.size).toBe(3);
+    expect(pages.size).toBe(3);
     store.close();
   });
 
@@ -287,10 +294,12 @@ describe("a stop's explanation on the dashboard", () => {
     const old = first.store.sqlite();
     old.exec("INSERT INTO item_stop_summaries(issue_id, stop_id, summary, recorded_at) VALUES ('item', 't0001', 'The old one-sentence summary.', '2026-11-01T00:00:00Z')");
     // Return the database to the shape of the previous schema version, so reopening runs the migration.
-    old.exec("DROP TABLE item_stop_explanations; DROP TABLE item_stop_context; DROP TABLE item_scheduled_retries; DELETE FROM schema_migrations WHERE version >= 72;");
+    old.exec(UNDO_STOP_EXPLANATIONS);
     first.store.close();
-    const second = await world({ root: first.root });
-    expect(second.store.schemaVersion()).toBe(72);
+    // Reopened without seeding anything: the stopped item is the one the previous version stored.
+    const second = await world({ root: first.root, seed: false });
+    expect(second.store.schemaVersion()).toBe(73);
+    expect(second.store.getIssue("item")).toMatchObject({ projectedState: "needs-intervention" });
     const view = second.views.issueDetails("csrf", "item")!.stopExplanation!;
     expect(view.source).toBe("fallback");
     expect(view.whatHappened).toBe(fallbackSentence("needs-intervention"));

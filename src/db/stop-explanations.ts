@@ -21,10 +21,44 @@ export class StopExplanations {
   /** The item's current stop: its latest completed transition, when that one is a stop. */
   readonly #currentStop: (issueId: string) => string | null;
 
+  /** Whether a stop's notification waits for its explanation (a steering agent writes one). */
+  #expectSummaries = false;
+
   constructor(db: Database, currentStop: (issueId: string) => string | null) {
     this.#db = db;
     this.#events = eventLog(db);
     this.#currentStop = currentStop;
+  }
+
+  /** Set once by the service: with a steering agent, a stop's notification waits for its explanation run. */
+  expectSummaries(on: boolean): void { this.#expectSummaries = on; }
+
+  /** Binds a stop's push event to the item's current stop, when no other event announces that stop; holds it while a summary is expected. */
+  bindPushToCurrentStop(eventId: string, issueId: string): void {
+    const stopId = this.#currentStop(issueId);
+    // A stop that came from the source's labels has no run to wait for; its notification stays unbound.
+    if (stopId === null || stopId.startsWith("source:")) return;
+    if (this.#db.query("SELECT 1 FROM push_events WHERE stop_id = ? AND id <> ?").get(stopId, eventId)) return;
+    this.#db.query("UPDATE push_events SET stop_id = ?, held = ? WHERE id = ?").run(stopId, this.#expectSummaries ? 1 : 0, eventId);
+  }
+
+  /** A stop was journaled after its projection already queued the notification: the newest unbound one announces it. */
+  bindPushToStop(issueId: string, stopId: string): void {
+    const row = this.#db.query(`SELECT id FROM push_events WHERE target = ? AND category = 'stopped' AND stop_id IS NULL
+        AND created_at >= (SELECT COALESCE(projection_changed_at, '') FROM issues WHERE id = ?) ORDER BY created_at DESC, id DESC LIMIT 1`)
+      .get(issueId, issueId) as { id: string } | null;
+    if (!row) return;
+    this.#db.query("UPDATE push_events SET stop_id = ?, held = ? WHERE id = ?").run(stopId, this.#expectSummaries ? 1 : 0, row.id);
+  }
+
+  /** The stop's explanation run ended (recorded, failed or timed out): its notification may go. */
+  releasePush(issueId: string, stopId: string): void {
+    this.#db.query("UPDATE push_events SET held = 0 WHERE target = ? AND stop_id = ?").run(issueId, stopId);
+  }
+
+  /** A restart ends every run: no notification waits for one. */
+  releaseAllPush(): void {
+    this.#db.query("UPDATE push_events SET held = 0 WHERE held = 1").run();
   }
 
   /** Stores the explanation of the item's current stop, replacing an earlier one. Refused for any other stop. */
@@ -42,6 +76,7 @@ export class StopExplanations {
       ).run(issueId, stopId, explanation.whatHappened, explanation.cause, explanation.certainty, explanation.holdsUp, explanation.whoActs,
         JSON.stringify(explanation.options), new Date().toISOString());
       this.#events.append("item.stopExplanationRecorded", { stopId }, { issueId });
+      this.releasePush(issueId, stopId);
     })();
   }
 
@@ -63,12 +98,21 @@ export class StopExplanations {
     };
   }
 
-  /** Remembers a completed stop's stage and the item's change head (the newest indicator's head). */
+  /**
+   * Remembers a completed stop's stage and the change head Conveyor last observed for the item: the newest of the
+   * head it saw on the change and the head of its newest indicator. A head that was never observed stays null, which
+   * is no evidence that the change stayed the same.
+   */
   recordStop(issueId: string, stopId: string, stage: string | null): void {
-    const head = this.#db.query("SELECT head_sha FROM item_indicators WHERE issue_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 1")
-      .get(issueId) as { head_sha: string } | null;
+    const indicator = this.#db.query("SELECT head_sha, observed_at FROM item_indicators WHERE issue_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 1")
+      .get(issueId) as { head_sha: string; observed_at: string } | null;
+    const observed = this.#db.query("SELECT payload_json, occurred_at FROM events WHERE issue_id = ? AND type = 'change.headObserved' ORDER BY seq DESC LIMIT 1")
+      .get(issueId) as { payload_json: string; occurred_at: string } | null;
+    const head = observed && (!indicator || observed.occurred_at >= indicator.observed_at)
+      ? (JSON.parse(observed.payload_json) as { headSha: string }).headSha
+      : indicator?.head_sha ?? null;
     this.#db.query("INSERT OR IGNORE INTO item_stop_context(stop_id, issue_id, stage, head_sha) VALUES (?, ?, ?, ?)")
-      .run(stopId, issueId, stage, head?.head_sha ?? null);
+      .run(stopId, issueId, stage, head);
   }
 
   /** Notes that the item was retried after its current stop. */

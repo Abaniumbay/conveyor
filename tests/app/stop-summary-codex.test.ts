@@ -194,17 +194,18 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     expect(f.store.listStageTransitions("item").at(-1)!.reason).toBe(MULTI_LINE_REASON);
 
     const model = dashboardViews(f.service).dashboard("csrf", { view: "board", repositoryId: null, column: null, page: 1, doneLimit: 20, runId: null, issueId: "item", repositoryIds: [], q: "", state: null, recentTypes: [], recentCursor: null });
-    expect(model.selectedIssue).toMatchObject({ stopSummary: null, stopHeadline: "CI failed: test `runs the string` fails" });
+    const fallback = model.selectedIssue!.stopExplanation!;
+    expect(fallback.whatHappened).toBe("The item is blocked and cannot go on until something it needs is put right.");
+    expect(fallback.options.map((option) => option.kind)).toEqual(["retry-now", "pause"]);
     const html = renderDashboard(model);
     const start = html.indexOf('<section class="blocked-summary"');
     const box = html.slice(start, html.indexOf("</section>", start));
-    expect(box).toContain('<p class="blocked-summary-text">CI failed: test `runs the string` fails</p>');
-    expect(box).not.toContain("Summary by the Operator");
+    expect(box).toContain(fallback.whatHappened);
     expect(box).not.toContain("unavailable for this account");
     expect(box).not.toContain("second line of the log");
 
     const card = dashboardViews(f.service).dashboard("csrf").needsYou.find((candidate) => candidate.id === "item")!;
-    expect(card).toMatchObject({ stopSummary: null, reason: MULTI_LINE_REASON, stopHeadline: "CI failed: test `runs the string` fails" });
+    expect(card).toMatchObject({ reason: MULTI_LINE_REASON, stopExplanation: { whatHappened: fallback.whatHappened } });
     await f.service.close();
   });
 });
