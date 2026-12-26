@@ -92,6 +92,19 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(warnings(w)).toHaveLength(2);
   });
 
+  test("AC-26.1: a tracked oom file of the repository, with no kill, is no diagnosis for an ordinary failure or a success", async () => {
+    const w = await world();
+    await writeFile(path.join(w.workspace, "oom"), "tracked original\n");
+    git(w.workspace, "add", "oom");
+    git(w.workspace, "commit", "-qm", "oom");
+    const failed = await failure(w.run("cat > /dev/null; echo broken >&2; exit 3", { key: "failed" }));
+    expect(failed.message).toContain("process exited with code 3");
+    expect(failed.message).not.toMatch(/memory/i);
+    expect(await w.run(`cat > /dev/null; ${OK}`, { key: "ok" })).toMatchObject({ status: "pass", output: { passed: true } });
+    expect(warnings(w)).toEqual([]);
+    expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("tracked original\n");
+  });
+
   test("AC-20.1, AC-22.1, AC-26.1: a SIGKILL without a memory kill, a step after a killed one, and an oom file of the repository are no diagnosis", async () => {
     const w = await world();
     await writeFile(path.join(w.workspace, "oom"), "precious contents\n");
@@ -139,6 +152,17 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(warnings(w)).toHaveLength(1);
     expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(Bun.spawnSync(["find", w.base, "-name", "oom", "-type", "f"]).stdout.toString()).toBe("");
+  });
+
+  test("AC-26.1: an oom file of the repository, with no kill, is no diagnosis for a successful or a crashed run", async () => {
+    const w = await world();
+    await writeFile(path.join(w.workspace, "oom"), "precious contents\n");
+    await harness(w, CLAUDE_RESULT);
+    expect((await w.run("", { key: "key-1" }) as { status: string }).status).toBe("pass");
+    await harness(w, "exit 133");
+    expect((await failure(w.run("", { key: "key-2" }))).message).not.toMatch(/memory/i);
+    expect(warnings(w)).toEqual([]);
+    expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("precious contents\n");
   });
 
   test("AC-16.1, AC-17.1, AC-25.1: a tracked and an untracked oom file keep their place and content", async () => {
