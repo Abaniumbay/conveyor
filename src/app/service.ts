@@ -240,7 +240,7 @@ export class ConveyorService {
   readonly #manualGateApprovals: ManualGateApprovals;
   /** Onboarding, the startup pass, reconciles, syncs, created and delivered items. */
   readonly #sync: RepositorySync;
-  readonly #flakyIssues: FlakyIssueFiler;
+  #flakyFiler: FlakyIssueFiler | undefined;
   /** Admission of items to stage runs, their wake-ups and their live status. */
   readonly #scheduler: Scheduler;
   /** The agents' run-scoped MCP grants and their tool calls. */
@@ -396,7 +396,6 @@ export class ConveyorService {
       shuttingDown: () => this.#shuttingDown,
       itemFields: (issueId) => this.itemFields(issueId),
     });
-    this.#flakyIssues = new FlakyIssueFiler({ config, store, sync: this.#sync, source: (repositoryId) => this.executionSource(repositoryId) });
     this.#scheduler = new Scheduler({
       config,
       store,
@@ -1016,6 +1015,11 @@ export class ConveyorService {
   }
 
   /** Polls due advisory CI watches (no permits, no stage state) and re-arms the timer for the next one. */
+  /** The one filer of flaky-test repair issues: its per-test ordering holds only while every gate shares it. */
+  #flakyIssues(): FlakyIssueFiler {
+    return this.#flakyFiler ??= new FlakyIssueFiler({ config: this.config, store: this.store, sync: this.#sync, source: (repositoryId) => this.executionSource(repositoryId) });
+  }
+
   private async pollAdvisoryCi(): Promise<void> {
     if (this.#shuttingDown || this.#advisoryPolling) return;
     this.#advisoryPolling = true;
@@ -1241,7 +1245,7 @@ export class ConveyorService {
           void this.pollAdvisoryCi().catch(() => {});
         },
       },
-      flakyIssues: this.#flakyIssues,
+      flakyIssues: this.#flakyIssues(),
       flakyTests: this.store.flakyTests(),
       notify: (message, stageId) => {
         this.store.appendConversationMessage({
