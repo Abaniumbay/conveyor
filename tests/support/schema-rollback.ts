@@ -11,4 +11,4 @@ export const UNDO_HEAD_APPROVALS = "DROP TABLE step_worker_waits; DROP TABLE ste
 
 /** Undoes migrations 72 and 73 (stop explanations, the stop context, scheduled retries, and the stop a notification announces). */
 export const UNDO_STOP_EXPLANATIONS =
-  "DROP TABLE item_stop_explanations; DROP TABLE item_stop_context; DROP TABLE item_scheduled_retries; ALTER TABLE push_events DROP COLUMN stop_id; ALTER TABLE push_events DROP COLUMN held; DELETE FROM schema_migrations WHERE version >= 72;";
+  "DROP TABLE item_stop_explanations; DROP TABLE item_stop_context; DROP TABLE item_scheduled_retries; DROP TABLE push_event_stops; DELETE FROM schema_migrations WHERE version >= 72;";

@@ -38,27 +38,28 @@ export class StopExplanations {
     const stopId = this.#currentStop(issueId);
     // A stop that came from the source's labels has no run to wait for; its notification stays unbound.
     if (stopId === null || stopId.startsWith("source:")) return;
-    if (this.#db.query("SELECT 1 FROM push_events WHERE stop_id = ? AND id <> ?").get(stopId, eventId)) return;
-    this.#db.query("UPDATE push_events SET stop_id = ?, held = ? WHERE id = ?").run(stopId, this.#expectSummaries ? 1 : 0, eventId);
+    if (this.#db.query("SELECT 1 FROM push_event_stops WHERE stop_id = ? AND event_id <> ?").get(stopId, eventId)) return;
+    this.#db.query("INSERT OR REPLACE INTO push_event_stops(event_id, stop_id, held) VALUES (?, ?, ?)").run(eventId, stopId, this.#expectSummaries ? 1 : 0);
   }
 
   /** A stop was journaled after its projection already queued the notification: the newest unbound one announces it. */
   bindPushToStop(issueId: string, stopId: string): void {
-    const row = this.#db.query(`SELECT id FROM push_events WHERE target = ? AND category = 'stopped' AND stop_id IS NULL
-        AND created_at >= (SELECT COALESCE(projection_changed_at, '') FROM issues WHERE id = ?) ORDER BY created_at DESC, id DESC LIMIT 1`)
+    const row = this.#db.query(`SELECT e.id FROM push_events e WHERE e.target = ? AND e.category = 'stopped'
+        AND NOT EXISTS (SELECT 1 FROM push_event_stops s WHERE s.event_id = e.id)
+        AND e.created_at >= (SELECT COALESCE(projection_changed_at, '') FROM issues WHERE id = ?) ORDER BY e.created_at DESC, e.id DESC LIMIT 1`)
       .get(issueId, issueId) as { id: string } | null;
     if (!row) return;
-    this.#db.query("UPDATE push_events SET stop_id = ?, held = ? WHERE id = ?").run(stopId, this.#expectSummaries ? 1 : 0, row.id);
+    this.#db.query("INSERT INTO push_event_stops(event_id, stop_id, held) VALUES (?, ?, ?)").run(row.id, stopId, this.#expectSummaries ? 1 : 0);
   }
 
   /** The stop's explanation run ended (recorded, failed or timed out): its notification may go. */
   releasePush(issueId: string, stopId: string): void {
-    this.#db.query("UPDATE push_events SET held = 0 WHERE target = ? AND stop_id = ?").run(issueId, stopId);
+    this.#db.query("UPDATE push_event_stops SET held = 0 WHERE stop_id = ? AND event_id IN (SELECT id FROM push_events WHERE target = ?)").run(stopId, issueId);
   }
 
   /** A restart ends every run: no notification waits for one. */
   releaseAllPush(): void {
-    this.#db.query("UPDATE push_events SET held = 0 WHERE held = 1").run();
+    this.#db.query("UPDATE push_event_stops SET held = 0 WHERE held = 1").run();
   }
 
   /** Stores the explanation of the item's current stop, replacing an earlier one. Refused for any other stop. */

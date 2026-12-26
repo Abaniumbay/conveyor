@@ -1549,8 +1549,12 @@ export const migrations: readonly Migration[] = [
     sql: `
       -- A stop's notification is bound to the stop it announces. It is held while that stop's explanation is still
       -- being written, and it says what was recorded for that stop, not for a later one.
-      ALTER TABLE push_events ADD COLUMN stop_id TEXT;
-      ALTER TABLE push_events ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE IF NOT EXISTS push_event_stops (
+        event_id TEXT PRIMARY KEY REFERENCES push_events(id) ON DELETE CASCADE,
+        stop_id TEXT NOT NULL,
+        held INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS push_event_stops_stop ON push_event_stops(stop_id);
     `,
   },
 ];

@@ -766,10 +766,11 @@ export class ConveyorStore {
     // A stop is announced once its own explanation is written or the run that writes it has ended; a hold that
     // outlives the run's time limit (a crash) lapses so the stop is still announced.
     const lapsed = new Date(Date.now() - 15 * 60_000).toISOString();
-    return (this.#database.query(`SELECT e.id, e.category, e.target, e.stop_id AS stopId FROM push_events e
+    return (this.#database.query(`SELECT e.id, e.category, e.target, s.stop_id AS stopId FROM push_events e
+      LEFT JOIN push_event_stops s ON s.event_id = e.id
       WHERE EXISTS (SELECT 1 FROM push_event_subscriptions es WHERE es.event_id = e.id
         AND NOT EXISTS (SELECT 1 FROM push_deliveries d WHERE d.event_id = es.event_id AND d.subscription_id = es.subscription_id))
-        AND NOT (e.category = 'stopped' AND e.held = 1 AND e.created_at > ?)
+        AND NOT (e.category = 'stopped' AND s.held = 1 AND e.created_at > ?)
       ORDER BY e.created_at, e.id`).all(lapsed) as Array<PushEvent & { stopId: string | null }>)
       .map(({ stopId, ...event }) => stopId === null ? event : { ...event, stopId });
   }
