@@ -34,7 +34,9 @@ import { agentContainer, workerMcpCommand, workerMcpServers } from "./agent-plac
 import type { AgentContext } from "./context";
 import { buildHandover, type HandoverDeps } from "./handover";
 import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
-import type { TaskDeps } from "./deps";
+import type { TaskDeps, TaskStore } from "./deps";
+import { MEMORY_KILL_NOTE } from "../execution/memory-kill";
+import { log } from "../log/logger";
 import { waitForWorker } from "./worker-wait";
 import { ensureGitExcludes } from "../workspace/git";
 import { ensureWorkspace } from "../workspace/lifecycle";
@@ -399,7 +401,7 @@ async function runAgent(
               repository: deps.repository,
               stageId,
               attempt: context.run?.attempt,
-              feedback: context.run?.feedback ?? null,
+              feedback: withMemoryNote(store, issue.id, runId, context.run?.feedback ?? null),
               handover,
               ...(answered ? { answeredQuestion: { question: answered.question, answer: answered.answer } } : {}),
               conversation: conversationForPrompt(store, issue.id),
@@ -421,6 +423,8 @@ async function runAgent(
     }
     // The harness names files by the paths it saw; a container's working folder is /workspace there.
     result = { ...result, artifacts: result.artifacts.map((artifact) => ({ ...artifact, path: hostWorkspacePath(artifact.path, workspace.path) })) };
+    // A process of the run's container killed for memory is a warning in the item's history; the run itself went on.
+    record.killedForMemory();
     finishRun(store, runId, interrupted ? "interrupted" : "succeeded", result);
     record.end({ interrupted });
     warnOnTokenUsage(store, deps.config, issue.id, stageId, runId, agentId, result.usage.inputTokens);
@@ -435,8 +439,22 @@ async function runAgent(
     );
     // A run that no worker could take did not run: it is tried again, and has no record.
     if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
-    else record.end({ error, signal: deps.signal });
+    else {
+      record.killedForMemory();
+      record.end({ error, signal: deps.signal });
+    }
     throw error;
+  }
+}
+
+/** The feedback, told that a command of the item's previous run was killed for memory when it was; a failure to look it up changes nothing. */
+function withMemoryNote<F extends { message: string }>(store: Pick<TaskStore, "stepExecutions">, itemId: string, runId: string, feedback: F | null): F | null {
+  if (!feedback) return null;
+  try {
+    return store.stepExecutions().previousRunKilledForMemory(itemId, runId) ? { ...feedback, message: `${feedback.message}\n\n${MEMORY_KILL_NOTE}` } : feedback;
+  } catch (error) {
+    log.warn("The memory kill of an earlier run could not be looked up", { item: itemId }, error);
+    return feedback;
   }
 }
 

@@ -7,7 +7,8 @@ import { z } from "zod";
 
 import { localBackend } from "../execution/local";
 import { ExecutionLostError, NoWorkerError, type PreparedExecution } from "../execution/types";
-import { collectProcess, resolveProcessInput, RunnerProcessError } from "../runner/json-process";
+import { collectProcess, resolveProcessInput, RunnerProcessError, type ProcessOutput } from "../runner/json-process";
+import { memoryStopReason } from "../execution/memory-kill";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { accessSettingsShape } from "../config/access-settings";
 import { serviceListSchema } from "../config/service-settings";
@@ -267,7 +268,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       }
       return prepared;
       };
-      const runStep = async () => {
+      const runStep = async (): Promise<ProcessOutput & { stopped?: true }> => {
       const prepared = await prepare();
       const { container } = prepared;
       if (prepared.worker) execution.worker = prepared.worker.id;
@@ -279,6 +280,10 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         });
       } catch (error) {
         failed = true;
+        // A script that failed after the container killed one of its processes for memory is stopped for intervention, whatever its exit code says.
+        if (error instanceof RunnerProcessError && error.exitCode !== null && error.exitCode !== 0 && error.message.startsWith("process exited with code") && record.killedForMemory()) {
+          return { stdout: "", stderr: error.stderr, exitCode: error.exitCode, durationMs: 0, stopped: true };
+        }
         if (error instanceof RunnerProcessError && error.exitCode === EX_TEMPFAIL) {
           throw new TransientScriptError(`script.run ${phase}: ${config.script} exited ${EX_TEMPFAIL} (temporary failure)${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
         }
@@ -304,8 +309,9 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       };
       try {
         const output = await runStep();
+        const killed = record.killedForMemory();
         record.end({});
-        return output;
+        return { ...output, killed };
       } catch (error) {
         // A step that no worker could take did not run: it is tried again, and has no record.
         if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
@@ -334,10 +340,26 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         log.warn("The result of a script step could not be kept for reuse", { item: step.itemId, stage: step.stageId }, error);
       }
     };
+    const stopForMemory = (killed: { memory: number | null } | null) => fail(memoryStopReason(instance.id, killed?.memory), { route: { stop: "needs-intervention" } });
     const apply = async () => {
-      const { stdout } = await call("apply");
-      throwIfTransient(config.script, stdout);
-      const result = toResult(config.recovery, parseOutput("script.run", "apply", applyOutput, stdout), null, tail(stdout));
+      const { stdout, killed, stopped } = await call("apply");
+      if (stopped) return stopForMemory(killed);
+      const interpret = () => {
+        throwIfTransient(config.script, stdout);
+        return toResult(config.recovery, parseOutput("script.run", "apply", applyOutput, stdout), null, tail(stdout));
+      };
+      let result: ScriptResult;
+      if (killed) {
+        // A kill that left no usable result, or a reported failure, is the memory limit's doing: the script is not sent back to its agent.
+        try {
+          result = interpret();
+        } catch {
+          return stopForMemory(killed);
+        }
+        if (!result.passed) return stopForMemory(killed);
+      } else {
+        result = interpret();
+      }
       // Kept only for the execution that ended done with a script that reported success.
       if (reuse && result.passed && execution.id) await keep(reuse, execution.id, execution.worker, result);
       return pass(result);
@@ -346,7 +368,8 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
     const go = async () => {
       if (config.recovery === "replay-safe" || !instance.resumed) return apply();
 
-      const { stdout } = await call("observe");
+      const { stdout, killed, stopped } = await call("observe");
+      if (stopped) return stopForMemory(killed);
       const observation = parseOutput("script.run", "observe", observeOutput, stdout);
       if (observation.state === "not-applied") return apply();
       if (observation.state === "indeterminate") {

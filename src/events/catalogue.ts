@@ -107,6 +107,7 @@ export const EVENT_CATALOGUE = {
   "step.waiting": define("Runs", "A step found no worker to take it and waits for one; recorded once, when the wait begins.", z.object({ stage: stage }).strict()),
   "step.placed": define("Runs", "A started agent run or script step was placed on a machine; `machine` is coordinator or worker.", z.object({ executionId: id, machine: z.string() }).strict()),
   "step.reused": define("Runs", "A script step that opted in to reuse took the result of an earlier successful execution instead of running again; `executionId` is that original execution.", z.object({ executionId: id, stage: stage }).strict()),
+  "step.memoryKilled": define("Runs", "A process of a step's container was killed for exceeding the container's memory limit; recorded once per step execution, whether the step then succeeded or not. `memory` is the limit in bytes, absent when it is not known.", z.object({ executionId: id, kind: z.enum(["agent", "script"]), stage: stage, runId: id.nullable(), memory: z.number().int().positive().nullable() }).strict()),
   "step.discarded": define("Runs", "A started step was withdrawn because it never ran (no worker could take it); it is tried again.", z.object({ executionId: id }).strict()),
   "step.finished": define("Runs", "An agent run or a script step ended; `outcome` is done, failed, interrupted or lost.", z.object({ executionId: id, outcome: z.string() }).strict()),
 

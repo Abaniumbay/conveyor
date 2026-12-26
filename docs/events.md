@@ -63,6 +63,7 @@ Each event has:
 | `run.started` | fact | An agent, script or steering run started. | `runId`: string<br>`kind`: string<br>`stage`: string \| null |
 | `step.discarded` | fact | A started step was withdrawn because it never ran (no worker could take it); it is tried again. | `executionId`: string |
 | `step.finished` | fact | An agent run or a script step ended; `outcome` is done, failed, interrupted or lost. | `executionId`: string<br>`outcome`: string |
+| `step.memoryKilled` | fact | A process of a step's container was killed for exceeding the container's memory limit; recorded once per step execution, whether the step then succeeded or not. `memory` is the limit in bytes, absent when it is not known. | `executionId`: string<br>`kind`: `"agent"` \| `"script"`<br>`stage`: string \| null<br>`runId`: string \| null<br>`memory`: integer \| null |
 | `step.placed` | fact | A started agent run or script step was placed on a machine; `machine` is coordinator or worker. | `executionId`: string<br>`machine`: string |
 | `step.reused` | fact | A script step that opted in to reuse took the result of an earlier successful execution instead of running again; `executionId` is that original execution. | `executionId`: string<br>`stage`: string \| null |
 | `step.started` | fact | An agent run or a script step started; `kind` says which. | `executionId`: string<br>`kind`: string<br>`stage`: string \| null |

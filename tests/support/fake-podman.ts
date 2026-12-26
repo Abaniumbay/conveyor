@@ -100,16 +100,24 @@ const CGROUPS = `if (command === "inspect") {
 
 const CGROUP_SETUP = `// A run container of a test that made it reach its process limit: its cgroup holds the kernel's count of rejected forks.
 const cgroup = directory + "/cgroups/" + name;
-const pids = (name.startsWith("conveyor-agent-") || name.startsWith("conveyor-script-")) && existsSync(directory + "/pids.json") ? read(directory + "/pids.json") : null;
+const isRun = name.startsWith("conveyor-agent-") || name.startsWith("conveyor-script-");
+const pids = isRun && existsSync(directory + "/pids.json") ? read(directory + "/pids.json") : null;
+// A run container of a test that made the kernel kill processes of it for memory (every one, or those whose name, arguments or environment contain each of \`only\`): its cgroup counts the kills, and the engine's monitor writes an empty \`oom\` file into its own working directory.
+const memory = isRun && existsSync(directory + "/memory.json") && read(directory + "/memory.json").only.every((part) => [name, ...argv, variables].join("\\n").includes(part)) ? read(directory + "/memory.json") : null;
+const watched = pids || memory;
+if (watched) mkdirSync(cgroup, { recursive: true });
 if (pids) {
-  mkdirSync(cgroup, { recursive: true });
   writeFileSync(cgroup + "/pids.events", "max " + pids.count + "\\n");
   writeFileSync(cgroup + "/pids.max", pids.limit + "\\n");
+}
+if (memory) {
+  writeFileSync(cgroup + "/memory.events", "low 0\\nhigh 0\\nmax 0\\noom 0\\noom_kill " + memory.count + "\\n");
+  writeFileSync("oom", "");
 }
 `;
 
 const CGROUP_TEARDOWN = `const code = await child.exited;
-if (pids) {
+if (watched) {
   // The engine's watcher is given the time it needs to look; the cgroup then goes with the container, as with --rm.
   for (let waited = 0; !existsSync(cgroup + "/inspected") && waited < 5000; waited += 20) await Bun.sleep(20);
   await Bun.sleep(300);
@@ -315,6 +323,10 @@ export async function fakePodman(directory: string) {
     },
     /** From now on the run containers (not the holders and probes) report that their pids controller rejected `count` forks and that their limit is `limit`; a count of zero is a limit never reached. */
     reachesProcessLimit: (reached: { limit: number; count?: number }) => writeFile(path.join(directory, "pids.json"), JSON.stringify({ limit: reached.limit, count: reached.count ?? 1 })),
+    /** From now on the kernel kills \`count\` processes of the run containers (only those whose name, arguments or environment contain each of \`only\`) for memory, and the engine's monitor writes an empty \`oom\` file into the working directory of its client. */
+    killsForMemory: (killed: { count?: number; only?: string[] } = {}) => writeFile(path.join(directory, "memory.json"), JSON.stringify({ count: killed.count ?? 1, only: killed.only ?? [] })),
+    /** The run containers are not killed for memory again. */
+    staysWithinMemory: () => rm(path.join(directory, "memory.json"), { force: true }),
     /** The run containers report nothing about a process limit again. */
     staysUnderProcessLimit: () => rm(path.join(directory, "pids.json"), { force: true }),
     /** The engine healthy again. */

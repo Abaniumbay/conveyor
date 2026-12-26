@@ -4,7 +4,7 @@
 import type { StepExecutionStart, ExecutionOutcome } from "../db/step-executions";
 import type { ConveyorStore } from "../db/store";
 import { placementReported } from "../execution/recorded";
-import { ExecutionLostError, type ExecutionBackend } from "../execution/types";
+import { ExecutionLostError, type ExecutionBackend, type ExecutionProcess } from "../execution/types";
 import { log } from "../log/logger";
 
 export type StepRecordStore = Pick<ConveyorStore, "stepExecutions">;
@@ -18,6 +18,11 @@ export interface StepRecord {
   waitForWorker(): void;
   /** The backend to run the step with: it tells the record where the job was placed. */
   readonly backend: ExecutionBackend;
+  /**
+   * Whether a process of the step's container was killed for exceeding its memory limit (asked once the processes ended). The
+   * first time it is true the warning is recorded in the item's history; asking again records nothing more.
+   */
+  killedForMemory(): { memory: number | null } | null;
   /** Ends the record, once. `error` says how a failed step failed; a step without one is done. */
   end(how: { error?: unknown; signal?: AbortSignal | undefined; interrupted?: boolean }): void;
 }
@@ -51,9 +56,17 @@ export function recordStep(store: StepRecordStore, backend: ExecutionBackend | u
   } catch (error) {
     log.warn("The start of a step could not be recorded", { item: start.itemId, stage: start.stageId }, error);
   }
+  const processes: { process: ExecutionProcess; memory: number | undefined }[] = [];
   return {
     id,
-    backend: placementReported(backend, (machine) => guarded("machine", (execution) => store.stepExecutions().setMachine(execution, machine))),
+    backend: placementReported(backend, (machine) => guarded("machine", (execution) => store.stepExecutions().setMachine(execution, machine)), (process, memory) => { processes.push({ process, memory }); }),
+    killedForMemory: () => {
+      const killed = processes.find(({ process }) => process.memoryKilled === true);
+      if (!killed) return null;
+      const memory = killed.memory ?? null;
+      guarded("memory warning", (execution) => store.stepExecutions().memoryKilled(execution, memory));
+      return { memory };
+    },
     discard: () => guarded("removal", (execution) => { store.stepExecutions().discard(execution); }),
     waitForWorker: () => {
       if (start.stepId === null || !start.attemptKey) return;

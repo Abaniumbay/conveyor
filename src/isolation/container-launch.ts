@@ -3,6 +3,7 @@
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
 import { createHash } from "node:crypto";
+import { watch, type FSWatcher } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -276,30 +277,48 @@ const WATCH_MS = 100;
 const INSPECT_MS = 5_000;
 
 /**
- * Watches a Podman container's own pids accounting. The kernel counts the forks its pids controller rejected in the
- * cgroup's `pids.events` (`max N`) and the limit is its `pids.max`. `--rm` removes the container and its cgroup the moment
- * the command ends, so they are sampled while it runs, and once more when the watch is finished. A rejection that happens and ends the container between two samples is not seen. A watch never fails the run.
+ * Watches a Podman container's own kernel accounting: the forks its pids controller rejected (`pids.events`, `max N`, against
+ * the limit in `pids.max`) and the processes its memory controller killed (`memory.events`, `oom_kill N`). `--rm` removes the
+ * container and its cgroup the moment the command ends, so they are sampled while it runs, on every change the kernel reports
+ * of the memory events, and once more when the watch is finished. A rejection that happens and ends the container between two
+ * samples is not seen. A watch never fails the run.
  */
 export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>): ProcessLimitWatch {
   const stopped = new AbortController();
   let folder: string | null = null;
   let limit: number | null = null;
   let rejected = false;
+  let killed = false;
+  let watcher: FSWatcher | null = null;
   const sample = async (): Promise<void> => {
     if (folder === null) return;
-    const [events, max] = await Promise.all([readFile(path.join(folder, "pids.events"), "utf8").catch(() => null), readFile(path.join(folder, "pids.max"), "utf8").catch(() => null)]);
+    const [events, max, memory] = await Promise.all([
+      readFile(path.join(folder, "pids.events"), "utf8").catch(() => null),
+      readFile(path.join(folder, "pids.max"), "utf8").catch(() => null),
+      readFile(path.join(folder, "memory.events"), "utf8").catch(() => null),
+    ]);
     // The limit is kept from the last time it could be read.
     const value = max === null ? NaN : Number(max.trim());
     if (Number.isInteger(value) && value > 0) limit = value;
     const count = events === null ? 0 : Number(/^max (\d+)$/m.exec(events)?.[1] ?? 0);
     if (count > 0) rejected = true;
+    if (memory !== null && Number(/^oom_kill (\d+)$/m.exec(memory)?.[1] ?? 0) > 0) killed = true;
   };
   const watching = engine !== "podman" ? Promise.resolve() : (async () => {
     while (!stopped.signal.aborted) {
       if (folder === null) {
         const found = await runEngine(executable, ["inspect", "--type", "container", "--format", "{{.State.CgroupPath}}", name], env, INSPECT_MS, stopped.signal);
         const cgroup = found.code === 0 ? found.stdout.trim() : "";
-        if (cgroup) folder = path.join(CGROUP_ROOT, cgroup);
+        if (cgroup) {
+          folder = path.join(CGROUP_ROOT, cgroup);
+          // The kernel reports a change of the memory events at once, so a kill right before the container ends is still read.
+          try {
+            watcher = watch(path.join(folder, "memory.events"), () => void sample().catch(() => undefined));
+            watcher.on("error", () => undefined);
+          } catch {
+            watcher = null;
+          }
+        }
       }
       await sample();
       await Bun.sleep(WATCH_MS);
@@ -309,8 +328,12 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
     async finish() {
       stopped.abort();
       await watching;
+      watcher?.close();
       await sample().catch(() => undefined);
       return rejected ? limit : null;
+    },
+    get killedForMemory() {
+      return killed;
     },
   };
 }

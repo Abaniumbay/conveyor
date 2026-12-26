@@ -174,7 +174,7 @@ export async function prepareRemoteAgent(job: AgentJob, container: RemoteContain
   };
   return {
     worker: { id: worker.workerId, name: worker.worker },
-    container: { engine: ready.engine },
+    container: { engine: ready.engine, ...(worker.limits.memory === undefined ? {} : { memory: worker.limits.memory }) },
     start(input) {
       copies.set(folder, copy);
       return (process = new RemoteProcess(worker, remote.job, new TextEncoder().encode(input), MAX_AGENT_OUTPUT_BYTES, bringBack));
