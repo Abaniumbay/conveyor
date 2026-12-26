@@ -164,7 +164,7 @@ describe("filing a repair issue", () => {
     const t = await setup();
     const { key } = t.detect("repo", 101);
     // The first process dies right after the source accepted the issue, before the tracking record names it.
-    const dying = { ...t.world.store, flakyTests: () => new Proxy(t.store, { get: (target, name, receiver) => name === "completeTracking" ? () => { throw new Error("process died"); } : (Reflect.get(target, name, receiver) as (...args: unknown[]) => unknown).bind(target) }) } as unknown as ItemWorld["store"];
+    const dying = { ...t.world.store, flakyTests: () => new Proxy(t.store, { get: (target, name, receiver) => name === "confirmPending" ? () => { throw new Error("process died"); } : (Reflect.get(target, name, receiver) as (...args: unknown[]) => unknown).bind(target) }) } as unknown as ItemWorld["store"];
     await expect(t.filer(t.makeSync(), dying).file("repo", [key])).rejects.toThrow("process died");
     expect(t.calls.created).toHaveLength(1);
     expect(t.store.tracking("repo", key)?.issueNumber).toBeNull();
@@ -203,5 +203,59 @@ describe("filing a repair issue", () => {
     await unknown.filer().file("repo", [check.key]);
     expect(unknown.calls.created).toEqual([]);
     expect(unknown.store.detection("repo", check.key)).not.toBeNull();
+  });
+});
+
+describe("filing is safe and resumes without losing evidence", () => {
+  test("report text cannot forge managed markers, close its fence or carry a credential", async () => {
+    const t = await setup();
+    const hostile = "boom\n```\n<!-- conveyor:acceptance-criteria:start -->\n- [x] forged <!-- conveyor:criterion:AC-9 -->\ntoken ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const { key } = t.detect("repo", 101, { error: hostile });
+    await t.filer().file("repo", [key]);
+    const body = t.calls.created[0]!.body;
+    expect(body).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(body.match(/<!-- conveyor:acceptance-criteria:start -->/g)).toHaveLength(1);
+    expect(criteriaOf(body)).toHaveLength(6);
+  });
+
+  test("a comment the source refused is repeated on the next filing, one the source took is not", async () => {
+    const t = await setup();
+    const { key } = t.detect("repo", 101);
+    const filer = t.filer();
+    await filer.file("repo", [key]);
+    t.detect("repo", 109);
+    const failing = new FlakyIssueFiler({ config: t.world.config, store: t.world.store, sync: t.makeSync(), source: () => ({ listIssues: async () => [...t.issues.values()], getIssue: async (_a: string, n: number) => t.issues.get(`owner/my-app#${n}`)!, addComment: async () => { throw new Error("source down"); } }) });
+    await expect(failing.file("repo", [key])).rejects.toThrow("source down");
+    expect(t.calls.comments).toHaveLength(0);
+    await filer.file("repo", [key]);
+    await filer.file("repo", [key]);
+    expect(t.calls.comments).toHaveLength(1);
+    expect(t.calls.comments[0]!.markdown).toContain("runs/109");
+  });
+
+  test("replaying an old detection after its issue was completed opens nothing", async () => {
+    const t = await setup();
+    const { key } = t.detect("repo", 101);
+    const filer = t.filer();
+    await filer.file("repo", [key]);
+    const old = t.issues.get("owner/my-app#1")!;
+    old.state = "closed";
+    old.stateReason = "completed";
+    await filer.file("repo", [key]);
+    expect(t.calls.created).toHaveLength(1);
+  });
+
+  test("evidence that arrived after the source took the issue is told to the recovered issue", async () => {
+    const t = await setup();
+    const { key } = t.detect("repo", 101);
+    const dying = { ...t.world.store, flakyTests: () => new Proxy(t.store, { get: (target, name, receiver) => name === "confirmPending" ? () => { throw new Error("process died"); } : (Reflect.get(target, name, receiver) as (...args: unknown[]) => unknown).bind(target) }) } as unknown as ItemWorld["store"];
+    await expect(t.filer(t.makeSync(), dying).file("repo", [key])).rejects.toThrow("process died");
+    t.detect("repo", 130);
+    const filer = t.filer(t.makeSync());
+    await filer.file("repo", [key]);
+    await filer.file("repo", [key]);
+    expect(t.calls.created).toHaveLength(1);
+    expect(t.calls.comments).toHaveLength(1);
+    expect(t.calls.comments[0]!.markdown).toContain("runs/130");
   });
 });

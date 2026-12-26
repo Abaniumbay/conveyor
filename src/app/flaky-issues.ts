@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
 import { displayFlakyTest, type FlakyDetection, type FlakyEvidence, type FlakyTests, type FlakyTracking } from "../db/flaky";
-import { log } from "../log/logger";
+import { log, Redactor } from "../log/logger";
 import { parseManagedSections, renderAcceptanceCriteriaSection, upsertManagedSection } from "../source/managed-sections";
 import type { ItemComments, ItemReader, IssueSourceAdapter } from "../source/types";
 import type { FlakyIssueFiling } from "../tasks/deps";
@@ -39,10 +39,26 @@ export interface FlakyIssueDeps {
 const digest = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 16);
 const marker = (key: string, trackingId: number) => `<!-- conveyor:flaky-test:${digest(key)}:${trackingId} -->`;
 
+const LIST_ITEMS = 10;
+const BODY_CHARS = 60_000;
+const redactor = new Redactor();
+
+/** Report text published as literal text: credentials removed, comment delimiters broken so it cannot forge managed markers, inside a fence it cannot close. */
+function literalBlock(text: string): string[] {
+  const safe = redactor.text(text).replace(/<!--/g, "<!\u200b--").replace(/-->/g, "-\u200b->").replace(/conveyor:/gi, "conveyor\u200b:");
+  const fence = "`".repeat(Math.max(3, ...[...safe.matchAll(/`+/g)].map((run) => run[0].length + 1)));
+  return [fence, safe, fence];
+}
+
+/** A name or reference inside a line of Markdown: one line, no backticks, no markup that starts a comment. */
+const inline = (text: string) => redactor.text(text).replace(/[\r\n`]+/g, " ").replace(/<!--/g, "<!\u200b--").replace(/conveyor:/gi, "conveyor\u200b:").slice(0, 300);
+
 function boundedError(error: string | null): string {
   if (!error?.trim()) return "(the report gave no error text)";
   return error.length > ERROR_CHARS ? `${error.slice(0, ERROR_CHARS)}\n[Error text truncated by Conveyor.]` : error;
 }
+
+const failingKeys = (detection: FlakyDetection) => [...new Set(detection.evidence.filter((item) => item.role === "failing" || item.role === "base").map((item) => item.executionKey))];
 
 const unique = (values: Array<string | null>) => [...new Set(values.filter((value): value is string => value !== null && value !== ""))];
 
@@ -51,27 +67,29 @@ function evidenceSection(detection: FlakyDetection): string {
   const latest = [...failing].reverse().find((item) => item.error) ?? failing.at(-1);
   const commits = (role: FlakyEvidence["role"]) => unique(detection.evidence.filter((item) => item.role === role).map((item) => item.commit));
   const runs = (roles: FlakyEvidence["role"][]) => unique(detection.evidence.filter((item) => roles.includes(item.role)).map((item) => item.runRef));
-  const list = (values: string[]) => values.length > 0 ? values.map((value) => `  - ${value}`).join("\n") : "  - none";
+  const list = (values: string[]) => values.length > 0
+    ? [...values.slice(-LIST_ITEMS).map((value) => `  - ${inline(value)}`), ...(values.length > LIST_ITEMS ? [`  - and ${values.length - LIST_ITEMS} earlier ones`] : [])].join("\n")
+    : "  - none";
   return [
     `Distinct failing executions recorded: ${detection.failureCount}`,
     "",
     "Commits where it failed:", list(commits("failing")),
-    "Commits where it passed or did not fail:", list(commits("passing")),
+    "Commits where it passed or did not fail:", list(unique([...commits("passing"), ...commits("absent")])),
     ...(commits("base").length > 0 ? ["Base-branch commits where it failed too:", list(commits("base"))] : []),
     "",
     "Executions that failed:", list(runs(["failing", "base"])),
-    "Executions where it passed or did not fail:", list(runs(["passing"])),
+    "Executions where it passed or did not fail:", list(runs(["passing", "absent"])),
     "",
     "Observed error:",
-    "```", boundedError(latest?.error ?? null), "```",
+    ...literalBlock(boundedError(latest?.error ?? null)),
   ].join("\n");
 }
 
 function issueBody(detection: FlakyDetection, tracking: FlakyTracking, previous: string | null): string {
   const test = detection.test!;
   const lines = [
-    `Conveyor found that the test \`${displayFlakyTest(test)}\` is flaky: it fails and passes without a change in the code it tests. It was seen in the \`${detection.check}\` check.`,
-    ...(test.file ? [`File: \`${test.file}\``] : []),
+    `Conveyor found that the test \`${inline(displayFlakyTest(test))}\` is flaky: it fails and passes without a change in the code it tests. It was seen in the \`${inline(detection.check)}\` check.`,
+    ...(test.file ? [`File: \`${inline(test.file)}\``] : []),
     ...(previous ? ["", `This test was reported before and its repair issue was completed (${/(\d+)$/.exec(previous) ? `#${/(\d+)$/.exec(previous)![1]} ` : ""}${previous}); it came back, so this is a new issue that links the earlier one.`] : []),
     "",
     "## Evidence",
@@ -81,12 +99,13 @@ function issueBody(detection: FlakyDetection, tracking: FlakyTracking, previous:
     marker(detection.key, tracking.id),
     "",
   ].join("\n");
-  const body = lines;
+  const body = lines.length > BODY_CHARS ? `${lines.slice(0, BODY_CHARS)}\n[Evidence truncated by Conveyor.]\n${marker(detection.key, tracking.id)}\n` : lines;
   return upsertManagedSection(body, "acceptance-criteria", renderAcceptanceCriteriaSection(FLAKY_CRITERIA), parseManagedSections(body).revision);
 }
 
 function evidenceComment(detection: FlakyDetection): string {
-  return [`New evidence for \`${displayFlakyTest(detection.test!)}\` (\`${detection.check}\`):`, "", evidenceSection(detection)].join("\n");
+  const text = [`New evidence for \`${inline(displayFlakyTest(detection.test!))}\` (\`${inline(detection.check)}\`):`, "", evidenceSection(detection)].join("\n");
+  return text.length > BODY_CHARS ? `${text.slice(0, BODY_CHARS)}\n[Evidence truncated by Conveyor.]` : text;
 }
 
 export class FlakyIssueFiler implements FlakyIssueFiling {
@@ -121,36 +140,42 @@ export class FlakyIssueFiler implements FlakyIssueFiling {
     const source = this.#deps.source(repositoryId);
     const at = (this.#deps.clock ?? (() => new Date()))().toISOString();
     let tracking = store.tracking(repositoryId, key);
+    const failing = failingKeys(detection);
     let previous: string | null = null;
     if (tracking && tracking.issueNumber !== null) {
+      const unreported = failing.filter((entry) => !tracking!.reportedKeys.includes(entry));
+      // Nothing new and nothing half done: the source is not asked.
+      if (unreported.length === 0 && tracking.pendingKeys === null) return;
       const issue = await source.getIssue(repository.address, tracking.issueNumber);
       if (issue.state === "open") {
-        if (detection.failureCount > tracking.reportedCount) {
-          store.setReportedCount(tracking.id, detection.failureCount);
-          await source.addComment(repository.address, tracking.issueNumber, evidenceComment(detection));
-        }
+        // An earlier attempt that did not complete is repeated with the evidence it set out to tell.
+        store.beginReport(tracking.id, tracking.pendingKeys ?? unreported);
+        await source.addComment(repository.address, tracking.issueNumber, evidenceComment(detection));
+        store.confirmPending(tracking.id);
         return;
       }
-      // Closed as declined: the owner decided; only a completed repair that did not hold opens a new issue.
-      if (issue.stateReason !== "completed") return;
+      // Closed as declined: the owner decided; only a completed repair that did not hold, shown by a failing execution
+      // it was never told about, opens a new issue. The old snapshot replayed changes nothing.
+      if (issue.stateReason !== "completed" || unreported.length === 0) return;
       previous = tracking.issueUrl;
       tracking = null;
     }
-    if (tracking === null) tracking = store.beginTracking(repositoryId, key, previous, at);
+    if (tracking === null) tracking = store.beginTracking(repositoryId, key, previous, failing, at);
     else previous = tracking.previousUrl;
     // The source may have accepted an earlier attempt that Conveyor did not get to note: look before creating.
     const existing = (await source.listIssues(repository.address)).find((issue) => issue.state === "open" && issue.body.includes(marker(key, tracking!.id)));
     if (existing) {
-      store.completeTracking(tracking.id, { number: existing.number, url: existing.url }, detection.failureCount);
+      // What that attempt carried is what was submitted with its intent; later evidence is told to the issue on a later pass.
+      store.confirmPending(tracking.id, { number: existing.number, url: existing.url });
       return;
     }
     const created = await this.#deps.sync.createIssue({
       repository: repositoryId,
-      title: `Flaky test: ${displayFlakyTest(detection.test)}`,
+      title: `Flaky test: ${inline(displayFlakyTest(detection.test))}`,
       body: issueBody(detection, tracking, previous ?? tracking.previousUrl),
       idempotencyKey: `flaky:${digest(key)}:${tracking.id}`,
     });
-    store.completeTracking(tracking.id, { number: created.number, url: created.url }, detection.failureCount);
+    store.confirmPending(tracking.id, { number: created.number, url: created.url });
     log.info("Filed a flaky-test issue", { repository: repositoryId, number: created.number, test: displayFlakyTest(detection.test) });
   }
 }

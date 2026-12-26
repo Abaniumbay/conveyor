@@ -414,6 +414,25 @@ function completed(transport: FakeTransport, runId = 1) {
   transport.workflowRuns = [{ id: runId, head_sha: "commit-1", status: "completed" }];
 }
 
+describe("GitHub Actions report attempt provenance", () => {
+  const junit = { artifact: "junit", path: "r.xml" };
+  const rerunRun = (startedAt: string) => ({ id: "101", name: "Check", state: "failed" as const, url: null, canRerun: true, hasLog: true, startedAt });
+
+  test("an artifact left by an earlier attempt is marked stale; one made after the rerun's jobs started is not", async () => {
+    const transport = new FakeTransport();
+    transport.jobs[101] = { run_id: 1 };
+    transport.workflowRuns = [{ id: 1, head_sha: "commit-1", status: "completed", run_attempt: 2 }];
+    transport.artifacts[1] = [
+      { id: 11, name: "junit", expired: false, created_at: "2026-01-01T10:00:00Z" },
+      { id: 12, name: "junit", expired: false, created_at: "2026-01-01T12:05:00Z" },
+    ];
+    transport.archives[11] = storedZip("r.xml", "<testsuite><testcase name=\"old\"/></testsuite>");
+    transport.archives[12] = storedZip("r.xml", "<testsuite><testcase name=\"new\"/></testsuite>");
+    const reports = await provider(transport).reports(change, "commit-1", [rerunRun("2026-01-01T12:00:00Z")], junit);
+    expect(reports.map((report) => [report.artifactId, report.attempt, report.stale ?? false])).toEqual([["11", "2", true], ["12", "2", false]]);
+  });
+});
+
 describe("GitHub Actions quality report evidence", () => {
   test("returns only the locator-matching entry, stored or deflated, and never downloads other artifacts", async () => {
     for (const zip of [storedZip, (path: string, content: string) => deflatedZip(path, encoder.encode(content))]) {

@@ -26,7 +26,8 @@ import type { ScriptConfinement } from "../isolation/script-launch";
 import { confinedScriptJob } from "./script-sandbox";
 import { recordStep } from "./step-record";
 import { reuseInputs, REUSE_UNCHANGED_INPUTS } from "./script-reuse";
-import { compareExecutions, failuresFromLog } from "../app/flaky";
+import { compareExecutions, failuresFromLog, testKeyOf } from "../app/flaky";
+import { displayFlakyTest, type FlakyTest } from "../db/flaky";
 import { transferGit } from "../workspace/transfer";
 import { ciFlakyPolicy } from "../config/schema";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
@@ -35,7 +36,7 @@ import type { TaskDeps, TaskStore } from "./deps";
 import { waitForWorker } from "./worker-wait";
 
 /** What the script group uses: the stored item and workspace, the repository folder and the interrupt signal. */
-export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution" | "flakyIssues" | "flakyTests"> {
+export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution" | "flakyIssues" | "flakyTests" | "notify"> {
   store: Pick<TaskStore, "getIssue" | "getActiveWorkspace" | "stepExecutions">;
 }
 
@@ -204,7 +205,11 @@ interface ScriptFlaky {
   issueId: string;
   stageId: string;
   config: RunConfig;
+  /** The digest of what a launch would run on now (inputs and resolved launch), or null when that cannot be established. */
+  fingerprint: () => Promise<string | null>;
 }
+
+const fingerprintOf = (input: ScriptFlaky) => input.fingerprint();
 
 async function headOf(folder: string): Promise<string> {
   try {
@@ -216,40 +221,49 @@ async function headOf(folder: string): Promise<string> {
 
 /**
  * Records one launch of a replay-safe script as an execution of its check, comparable with the others that ran on the same code
- * inputs, and records the tests that failed in one and not in another as flaky. Returns what the failure names (null when it
- * names no test unambiguously, or the inputs cannot be established, so nothing is compared); null for a launch that passed.
+ * inputs, and records what the executions show: the tests that failed in one and not in another (or, when the failure names no test,
+ * the check itself). A launch is comparable only when the inputs it started with are those it ended with. A failure of a test
+ * already known to be flaky is one more failing execution of it. Returns what the failure names: `named` is false when it names
+ * no test unambiguously (nothing is repeated for it); `allKnown` when every named test is already known flaky.
  */
-async function observeScriptExecution(input: ScriptFlaky, result: ScriptResult, key: string): Promise<{ allKnown: boolean } | null> {
+async function observeScriptExecution(input: ScriptFlaky, result: ScriptResult, key: string, before: string | null, stage: string): Promise<{ named: boolean; allKnown: boolean }> {
   const { deps, check } = input;
   const repositoryId = deps.repository.id;
   const store = deps.flakyTests!;
   const failures = result.passed ? null : failuresFromLog([result.reason, result.summary].filter(Boolean).join("\n"));
-  if (!result.passed && failures === null) return null;
-  // A passing launch matters only to a check that failed before.
-  if (result.passed && !store.hasFailedScriptExecution(repositoryId, check)) return { allKnown: true };
-  const fingerprint = await reuseInputs({ deps, stageId: input.stageId, itemId: input.issueId, folder: input.folder, job: null, config: input.config });
-  if (fingerprint === null) return null;
+  const outcome = { named: failures !== null, allKnown: failures === null || failures.every((test) => store.isKnown(repositoryId, test)) };
+  if (before === null) return outcome;
+  // What the launch ran on is what it started on: files it changed while running make its result no evidence about the inputs it began with.
+  if (await fingerprintOf(input) !== before) return outcome;
   const at = new Date().toISOString();
   const commit = await headOf(input.folder);
-  store.recordExecution({ repositoryId, key, group: fingerprint, commit, check, outcome: result.passed ? "passed" : "failed", tests: failures, runRef: key, at });
-  const keys: string[] = [];
-  for (const flake of compareExecutions(store.executions(repositoryId, fingerprint, check))) {
-    if (flake.test === null) continue;
-    const error = flake.failing.tests?.find((test) => test.name === flake.test!.name && test.suite === flake.test!.suite)?.error ?? null;
+  store.recordExecution({ repositoryId, key, group: before, commit, check, outcome: result.passed ? "passed" : "failed", tests: failures, runRef: key, at });
+  const fresh: Array<{ test: FlakyTest | null }> = [];
+  const keys = new Set<string>();
+  for (const test of failures ?? []) {
+    if (!store.isKnown(repositoryId, test)) continue;
+    keys.add(store.detect({ repositoryId, check, test, commit, at, issueId: input.issueId, evidence: [{ executionKey: key, role: "failing", commit, runRef: key, error: test.error }] }).key);
+  }
+  for (const flake of compareExecutions(store.executions(repositoryId, before, check))) {
+    const error = flake.test === null ? null : flake.failing.tests?.find((test) => testKeyOf(test) === testKeyOf(flake.test!))?.error ?? null;
     const found = store.detect({
       repositoryId, check, test: flake.test, commit, at, issueId: input.issueId,
       evidence: [
         { executionKey: flake.failing.key, role: "failing", commit: flake.failing.commit, runRef: flake.failing.runRef, error },
-        { executionKey: flake.other.key, role: "passing", commit: flake.other.commit, runRef: flake.other.runRef, error: null },
+        { executionKey: flake.other.key, role: flake.other.outcome === "passed" ? "passing" : "absent", commit: flake.other.commit, runRef: flake.other.runRef, error: null },
       ],
     });
-    if (found.fresh) keys.push(found.key);
+    if (found.fresh) fresh.push({ test: flake.test });
+    if (flake.test !== null) keys.add(found.key);
   }
-  if (keys.length > 0 && deps.flakyIssues && ciFlakyPolicy(deps.config.repositories?.[repositoryId]?.ci).fileIssues) {
-    try { await deps.flakyIssues.file(repositoryId, keys); }
+  const named = fresh.filter((entry) => entry.test !== null).map((entry) => displayFlakyTest(entry.test!));
+  if (named.length > 0) await deps.notify?.(`Flaky ${named.length === 1 ? "test" : "tests"} in ${check}: ${named.sort().join(", ")} failed in one execution and not in another on the same code inputs.`, stage);
+  if (fresh.some((entry) => entry.test === null)) await deps.notify?.(`Flaky check ${check}: it failed and passed on the same code inputs; the failing test is not known.`, stage);
+  if (keys.size > 0 && deps.flakyIssues && ciFlakyPolicy(deps.config.repositories?.[repositoryId]?.ci).fileIssues) {
+    try { await deps.flakyIssues.file(repositoryId, [...keys]); }
     catch (error) { log.warn("Filing a flaky-test issue failed; the step goes on", { item: input.issueId, check }, error); }
   }
-  return { allKnown: failures === null || failures.every((test) => store.isKnown(repositoryId, test)) };
+  return outcome;
 }
 
 const run: TaskDefinition<RunConfig, unknown, Deps> = {
@@ -415,7 +429,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       }
     };
     const stopForMemory = (killed: { memory: number | null } | null) => fail(memoryStopReason(instance.id, killed?.memory), { route: { stop: "needs-intervention" } });
-    const launch = async (): Promise<{ stop: TaskResult } | { result: ScriptResult }> => {
+    const launch = async (keepResult = true): Promise<{ stop: TaskResult } | { result: ScriptResult }> => {
       const { stdout, killed, stopped } = await call("apply");
       if (stopped) return { stop: stopForMemory(killed) };
       const interpret = () => {
@@ -426,26 +440,39 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       const result = afterKill(killed, interpret);
       if (!result || (killed && !result.passed)) return { stop: stopForMemory(killed) };
       // Kept only for the execution that ended done with a script that reported success.
-      if (reuse && result.passed && execution.id) await keep(reuse, execution.id, execution.worker, result);
+      if (keepResult && reuse && result.passed && execution.id) await keep(reuse, execution.id, execution.worker, result);
       return { result };
     };
     // A replay-safe step that fails in named tests is applied again before its failure is routed, within the repository's rerun budget,
     // and what its executions show about those tests is recorded. A step that cannot be repeated safely is never run by this policy.
     const apply = async () => {
+      const flaky: ScriptFlaky = {
+        deps, check: instance.id, folder, issueId: step.itemId, stageId: instance.stage, config,
+        fingerprint: async () => {
+          let job: Awaited<ReturnType<typeof confined>> | null = null;
+          if (config.sandbox !== false) {
+            try { job = await confined(); } catch { return null; }
+          }
+          return reuseInputs({ deps, stageId: instance.stage, itemId: step.itemId, folder, job, config });
+        },
+      };
+      const track = config.recovery === "replay-safe" && !!deps.flakyTests;
+      let before = track ? await flaky.fingerprint() : null;
       const first = await launch();
       if ("stop" in first) return first.stop;
       let result = first.result;
-      if (config.recovery !== "replay-safe" || !deps.flakyTests) return pass(result);
-      const flaky = { deps, check: instance.id, folder, issueId: step.itemId, stageId: instance.stage, config };
+      if (!track) return pass(result);
       const limit = ciFlakyPolicy(deps.config.repositories?.[deps.repository.id]?.ci).maxReruns;
       let reruns = 0;
       for (;;) {
-        const observation = await observeScriptExecution(flaky, result, `script:${execution.id ?? `${instance.idempotencyKey}:${reruns}`}`);
-        if (result.passed || observation === null || reruns >= limit || deps.signal?.aborted) break;
+        const observation = await observeScriptExecution(flaky, result, `script:${execution.id ?? `${instance.idempotencyKey}:${reruns}`}`, before, instance.stage);
+        if (result.passed || !observation.named || reruns >= limit || deps.signal?.aborted) break;
         // The first named failure is looked at once more; a failure that is only known flaky tests is repeated while the budget lasts.
         if (reruns > 0 && !observation.allKnown) break;
         reruns += 1;
-        const again = await launch();
+        before = await flaky.fingerprint();
+        // The retry's result is not kept for reuse: it was not started from the state the step's reuse check compared.
+        const again = await launch(false);
         if ("stop" in again) return again.stop;
         result = again.result;
       }

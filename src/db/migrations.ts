@@ -1523,6 +1523,7 @@ export const migrations: readonly Migration[] = [
         PRIMARY KEY (repository_id, execution_key)
       );
       CREATE INDEX IF NOT EXISTS flaky_executions_group_idx ON flaky_executions(repository_id, group_key, check_name);
+      CREATE INDEX IF NOT EXISTS flaky_executions_check_idx ON flaky_executions(repository_id, check_name, outcome);
       CREATE TABLE IF NOT EXISTS flaky_tests (
         repository_id TEXT NOT NULL,
         test_key TEXT NOT NULL,
@@ -1553,7 +1554,10 @@ export const migrations: readonly Migration[] = [
         issue_number INTEGER,
         issue_url TEXT,
         previous_url TEXT,
-        reported_count INTEGER NOT NULL DEFAULT 0,
+        -- The failing executions already told to the issue (JSON array of execution keys), and those being told: the intent is
+        -- written before the source is, so an attempt that did not complete is repeated and one that did is not.
+        reported_keys TEXT NOT NULL DEFAULT '[]',
+        pending_keys TEXT,
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS flaky_tracking_test_idx ON flaky_tracking(repository_id, test_key, id);

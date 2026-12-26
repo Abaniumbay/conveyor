@@ -208,7 +208,10 @@ describe("detecting flaky tests at the gate", () => {
     w.provider.runs = [ciRun("Tests", "failed", { id: "id-20", group: "g20", attempt: "1" })];
     w.provider.reportsByCommit.head9 = [report("g20", [cart("totals")], { attempt: "1" })];
     w.provider.onRerun = () => { w.provider.runs = [ciRun("Tests", "passed", { id: "id-21", group: "g20", attempt: "2" })]; };
-    await visit(w); await visit(w);
+    await visit(w);
+    // The failure of a test known to be flaky is evidence the moment it is seen, with no passing comparison needed.
+    expect(flakyOf(w)[0]!.failureCount).toBe(2);
+    await visit(w);
     expect(flakyOf(w)[0]!.failureCount).toBe(2);
   });
 
@@ -386,8 +389,8 @@ describe("the rerun budget", () => {
     for (const name of ["totals", "login"]) w.store.flakyTests().detect({ repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
     const fail = [cart("totals"), cart("login")];
     check(w, "Tests", [fail, fail, fail]);
-    const tracking = w.store.flakyTests().beginTracking("repo", key("Cart", "totals"), null, "2026-01-01T00:00:00Z");
-    w.store.flakyTests().completeTracking(tracking.id, { number: 41, url: "https://github.com/owner/my-app/issues/41" }, 1);
+    const tracking = w.store.flakyTests().beginTracking("repo", key("Cart", "totals"), null, [], "2026-01-01T00:00:00Z");
+    w.store.flakyTests().confirmPending(tracking.id, { number: 41, url: "https://github.com/owner/my-app/issues/41" });
     let last = await visit(w);
     for (let i = 0; i < 9; i += 1) last = await visit(w);
     expect(w.provider.reruns()).toHaveLength(2);
@@ -405,6 +408,8 @@ describe("the rerun budget", () => {
     check(a, "Tests", [[cart("totals")]]);
     const routed = await visit(a) as Fail;
     expect(routed.route).toBeUndefined();
+    // Later visits to the same red head still request nothing.
+    for (let i = 0; i < 3; i += 1) expect(((await visit(a)) as Fail).status).toBe("fail");
     expect(a.provider.reruns()).toEqual([]);
     const b = await ciWorld({ ci: { ...JUNIT, flaky: { maxReruns: 0, fileIssues: false } } });
     b.store.flakyTests().detect({ repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name: "totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
@@ -413,6 +418,7 @@ describe("the rerun budget", () => {
     expect(stopped.route).toEqual({ stop: "needs-intervention" });
     expect(messageOf(stopped)).toContain("Cart#totals");
     expect(messageOf(stopped)).toContain("untracked");
+    for (let i = 0; i < 3; i += 1) expect((await visit(b) as Fail).route).toEqual({ stop: "needs-intervention" });
     expect(b.provider.reruns()).toEqual([]);
   });
 
@@ -478,5 +484,50 @@ describe("filing from the gate", () => {
     await visit(unknown); await visit(unknown); await visit(unknown);
     expect(namesOf(unknown)).toEqual(["check:Tests"]);
     expect(filed.flat()).toEqual([key("Cart", "totals")]);
+  });
+});
+
+describe("routing each failing check on its own evidence", () => {
+  test("a named failure beside an unnamed one still gets its diagnostic rerun, and the unnamed one fails the gate", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals")], "pass"]);
+    check(w, "Lint", ["unnamed"]);
+    const first = await visit(w) as Fail;
+    expect(first.status).toBe("fail");
+    expect(messageOf(first)).toContain("Lint");
+    expect(w.provider.reruns()).toEqual(["rerun id-1"]);
+  });
+
+  test("a rerun that is still running keeps the gate pending although another requested rerun failed again", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", ["unnamed", "unnamed"]);
+    check(w, "Web", ["unnamed", "unnamed"]);
+    await visit(w); // the first visit fails through the legacy route and remembers the failed set
+    await visit(w); // the second visit reruns both
+    expect(w.provider.reruns().length).toBe(2);
+    // Tests' rerun is still running; Web's rerun failed again.
+    w.provider.runs = w.provider.runs.map((run) => run.name === "Tests" ? { ...run, state: "running" as const } : run);
+    const result = await visit(w);
+    expect(result.status).toBe("pending");
+  });
+
+  test("with the rerun limit zero an unnamed failure is never rerun on a later visit", async () => {
+    const w = await ciWorld({ ci: { ...JUNIT, flaky: { maxReruns: 0 } } });
+    check(w, "Tests", ["unnamed", "unnamed"]);
+    expect((await visit(w)).status).toBe("fail");
+    expect((await visit(w)).status).toBe("fail");
+    expect(w.provider.reruns()).toEqual([]);
+  });
+});
+
+describe("a repository's flaky knowledge follows its lifecycle", () => {
+  test("a repository removed from the configuration takes its detections with it", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals")], "pass"]);
+    await visit(w); await visit(w);
+    expect(namesOf(w)).toEqual(["Cart#totals"]);
+    w.store.removeRepositoriesExcept([]);
+    expect(w.store.flakyTests().detections("repo")).toEqual([]);
+    expect(w.store.flakyTests().executions("repo", "head1", "Tests")).toEqual([]);
   });
 });

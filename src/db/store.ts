@@ -1043,6 +1043,8 @@ export class ConveyorStore {
     const remove = this.#database.transaction((repositoryIds: readonly string[]) => {
       const statement = this.#database.query("DELETE FROM repositories WHERE id = ?");
       for (const repositoryId of repositoryIds) {
+        // What was learned about a repository's tests belongs to that repository: a different one under the same id starts clean.
+        for (const table of ["flaky_executions", "flaky_tests", "flaky_evidence", "flaky_tracking"]) this.#database.query(`DELETE FROM ${table} WHERE repository_id = ?`).run(repositoryId);
         statement.run(repositoryId);
         this.#events.append("repository.removed", {}, { repositoryId });
       }

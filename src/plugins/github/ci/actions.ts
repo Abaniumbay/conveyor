@@ -308,17 +308,27 @@ export class GitHubActionsCiProvider implements CiProvider {
   async reports(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options: CiReportReadOptions = {}): Promise<CiTestReport[]> {
     const reports: CiTestReport[] = [];
     const workflowIds = new Set<number>();
+    // When each workflow's jobs of the attempt being read started: an artifact made before that belongs to an earlier attempt.
+    const attemptStart = new Map<number, number>();
     for (const run of runs.filter((candidate) => candidate.hasLog)) {
       const job = await this.github.githubActionsJob(change.repository, Number(run.id));
-      if (job.run_id !== undefined) workflowIds.add(job.run_id);
+      if (job.run_id !== undefined) {
+        workflowIds.add(job.run_id);
+        const started = run.startedAt ? Date.parse(run.startedAt) : Number.NaN;
+        if (!Number.isNaN(started)) attemptStart.set(job.run_id, Math.min(attemptStart.get(job.run_id) ?? Infinity, started));
+      }
     }
     const workflowRuns = await this.github.listWorkflowRuns(change.repository, commit);
     for (const run of workflowRuns.filter((candidate) => workflowIds.has(candidate.id) && candidate.status === "completed" && candidate.head_sha === commit)) {
       const artifacts = await this.github.listWorkflowArtifacts(change.repository, run.id);
       for (const artifact of artifacts.filter((candidate) => candidate.name === locator.artifact && !candidate.expired)) {
         const archive = await this.github.downloadWorkflowArtifact(change.repository, artifact.id);
+        // A rerun leaves the artifact of the attempt before it in place: one made before this attempt's jobs started is not theirs.
+        const made = artifact.created_at ? Date.parse(artifact.created_at) : Number.NaN;
+        const started = attemptStart.get(run.id);
+        const earlier = (run.run_attempt ?? 1) > 1 && (Number.isNaN(made) || started === undefined || made < started);
         try {
-          for (const report of zipEntries(archive, locator.path, options.maxBytes, reports.length === 0)) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...(run.run_attempt === undefined ? {} : { attempt: String(run.run_attempt) }), ...report });
+          for (const report of zipEntries(archive, locator.path, options.maxBytes, reports.length === 0)) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...(run.run_attempt === undefined ? {} : { attempt: String(run.run_attempt) }), ...(earlier ? { stale: true } : {}), ...report });
         } catch (error) {
           reports.push({
             runId: String(run.id),
