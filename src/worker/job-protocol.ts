@@ -17,6 +17,8 @@ export const RUN_JOB = "job.run";
 export const RETURN_FILES = "job.files";
 /** Asks a worker, outside any job, which image its engine selects under a reference; a worker that predates it resets the stream. */
 export const IMAGE_ID = "image.id";
+/** Asks a worker, outside any job, to check an environment: a probe container of the job's image, sandbox and network policy. A worker that predates it resets the stream. */
+export const PREFLIGHT = "env.preflight";
 
 /** Output a script may write, both streams together. */
 export const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -170,3 +172,40 @@ export const outputSchema = z.union([
   /** `processLimit`: its container reached this process limit during the run; sent only for a run that ended non-zero. `memoryKilled`: its container killed a process of it for exceeding the container's memory limit, whatever the exit code; sent only then. */
   z.object({ exit: z.number().int(), processLimit: z.number().int().positive().optional(), memoryKilled: z.literal(true).optional() }).strict(),
 ]);
+
+const commandName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/);
+/**
+ * What a preflight probes in a container started like a job's own (its image, resources, network policy and services), over an empty
+ * working folder. `timeoutMs` bounds all of it on the worker: what is left is removed when it passes.
+ */
+export const preflightRequestSchema = z.object({
+  key: z.string().regex(/^[a-z0-9]{1,64}$/),
+  image,
+  httpsHosts: hosts.nullable(),
+  resources,
+  commands: z.array(commandName).max(200),
+  hosts: z.array(z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?$/)).max(100),
+  /** The harness an agent environment starts, by type; null for a script. */
+  harness: z.string().min(1).max(40).nullable(),
+  services,
+  timeoutMs: z.number().int().positive().max(10 * 60_000),
+  graceMs,
+}).strict();
+export type PreflightRequest = z.output<typeof preflightRequestSchema>;
+export type PreflightRequestInput = z.input<typeof preflightRequestSchema>;
+
+/** What the probe saw. `image` and `sandbox` say where it stopped: the later ones are absent when an earlier one failed. */
+export const preflightAnswerSchema = z.object({
+  /** The id of the image the engine selected, when it could tell. */
+  imageId: z.string().max(200).nullable(),
+  image: z.union([z.object({ ok: z.literal(true) }).strict(), z.object({ ok: z.literal(false), message: z.string().max(2_000), unbuilt: z.boolean() }).strict()]),
+  sandbox: z.union([z.object({ ok: z.literal(true) }).strict(), z.object({ ok: z.literal(false), message: z.string().max(2_000) }).strict()]),
+  /** The services that did not become ready; the ones not listed here did. */
+  servicesFailed: z.array(z.string().max(100)).max(20),
+  git: z.boolean(),
+  commands: z.record(z.string(), z.union([z.object({ found: z.literal(false) }).strict(), z.object({ found: z.literal(true), version: z.string().max(500) }).strict()])),
+  /** Whether each host accepted a connection; absent for all when the image has no program to try one. */
+  hosts: z.record(z.string(), z.boolean()).nullable(),
+  harness: z.object({ startable: z.boolean() }).strict().nullable(),
+}).strict();
+export type PreflightAnswer = z.output<typeof preflightAnswerSchema>;

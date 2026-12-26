@@ -24,3 +24,6 @@ export function checkDue(standing: Standing, now: number): boolean {
   if (standing.result === "inconclusive") return since >= RETRY_PROBLEM_MS;
   return since >= RECHECK_HEALTHY_MS;
 }
+
+/** The service looks for environments that are due this often; the intervals above decide which are. */
+export const ENVIRONMENT_PASS_MS = 60_000;

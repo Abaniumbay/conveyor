@@ -2,6 +2,7 @@
 // what it may see, by role (working folder, private home, scratch, grants); the backend decides how that becomes
 // a confined process and controls it. Callers never know which backend runs the job.
 
+import type { PreflightAnswer, PreflightRequestInput } from "../worker/job-protocol";
 import type { AgentContainer } from "../isolation/agent-container";
 import type { AgentNetworkPolicy, RunRelay } from "../isolation/run-network";
 import type { AgentFilesystemOptions } from "../isolation/sandbox";
@@ -113,6 +114,21 @@ export interface WorkingCopy {
   publish(): Promise<void>;
 }
 
+/** An environment to check: what the job's container is like, and the harness an agent run needs of its worker. */
+export interface EnvironmentProbe {
+  repositoryId: string;
+  environment: "agent" | "script";
+  harness: string | null;
+  spec: PreflightRequestInput;
+}
+
+/** A worker that could run jobs of an environment, and what it offers of memory. */
+export interface ProbeWorker {
+  id: string;
+  name: string;
+  memory: { total: number; limit?: number | undefined } | undefined;
+}
+
 export interface ExecutionBackend {
   /** Sets up an agent run. Throws when it cannot be confined; nothing is then left running. */
   agent(job: AgentJob): Promise<PreparedExecution>;
@@ -126,6 +142,12 @@ export interface ExecutionBackend {
    * job does not run on a worker. `onWorker` asks that worker instead of the one the job would be placed on. Asking grants no lease and starts nothing.
    */
   imageOf?(job: ScriptJob, onWorker?: string): Promise<{ worker: string; image: string | null; limits: { memory?: number | undefined; cpus?: number | undefined } } | null>;
+  /** The workers that could take the environment's jobs now; none without workers. Asking starts nothing. */
+  probeWorkers?(probe: EnvironmentProbe): ProbeWorker[];
+  /** Checks the environment on that worker, outside any job. Rejects when the worker cannot answer in time; never runs it here. */
+  probe?(probe: EnvironmentProbe, workerId: string, signal?: AbortSignal): Promise<PreflightAnswer>;
+  /** Remembers that the worker has no build of the image for its architecture, so a job is not placed there. */
+  markUnbuilt?(workerId: string, image: string): void;
   /** The run that works on a copy of this folder on another machine; undefined when there is none. */
   copyOf?(folder: string): WorkingCopy | undefined;
   /** Releases what the backend itself holds, once no job runs any more. */
