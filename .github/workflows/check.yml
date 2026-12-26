@@ -170,6 +170,10 @@ jobs:
           podman run --rm --pull never conveyor-test-busybox:local sh -c 'command -v httpd'
       - name: Run the real-Podman tests
         run: bun test --timeout 60000 tests/isolation/pod-userns-real.test.ts tests/isolation/container-network.test.ts tests/tasks/script-container-real.test.ts tests/worker/out-of-memory-real.test.ts tests/worker/preflight-real.test.ts tests/worker/preflight-network-real.test.ts tests/support/container-engine.test.ts
+      - name: Repeat the out-of-memory tests under load
+        # The kill of a process for memory is read from the container's cgroup, which goes with the container: 50 fresh runs of the whole
+        # file, each while one busy loop per processor runs on this machine, stop at the first failure (the script is `set -euo pipefail`).
+        run: scripts/repeat-test.sh 50 bun test --timeout 60000 tests/worker/out-of-memory-real.test.ts
   package:
     name: Package and smoke test
     runs-on: ubuntu-latest

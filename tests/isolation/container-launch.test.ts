@@ -43,6 +43,12 @@ describe("killedForOwnLimit", () => {
 });
 
 describe("renderContainerArgv", () => {
+  test("a Podman container writes its init's process id to the file asked for, a Docker container is not given the option", () => {
+    expect(renderContainerArgv({ ...base("podman"), pidfile: "/host/c1.pid" }).join(" ")).toContain("--name c1 --pidfile /host/c1.pid");
+    expect(renderContainerArgv({ ...base("docker"), pidfile: "/host/c1.pid" })).not.toContain("--pidfile");
+    expect(renderContainerArgv(base("podman"))).not.toContain("--pidfile");
+  });
+
   test("a Podman container writes its id to the file asked for, a Docker container is not given the option", () => {
     expect(renderContainerArgv({ ...base("podman"), cidfile: "/host/c1.cid" }).join(" ")).toContain("--name c1 --cidfile /host/c1.cid");
     expect(renderContainerArgv({ ...base("docker"), cidfile: "/host/c1.cid" })).not.toContain("--cidfile");

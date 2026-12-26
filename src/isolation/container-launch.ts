@@ -3,7 +3,7 @@
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
 import { createHash } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
+import { readFileSync, watch, type FSWatcher } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -46,6 +46,8 @@ export interface ContainerLaunchSpec {
   pod?: string | undefined;
   /** Podman writes the container's id to this file when it creates the container: the memory watch finds the container's cgroup by it, long before the engine could be asked. */
   cidfile?: string | undefined;
+  /** Podman writes the process id of the container's init to this file when it creates the container, before the command runs: the memory watch reads the container's cgroup from it at once, with no search. */
+  pidfile?: string | undefined;
   /** Who started it: a worker finds the containers its last process left behind by this. */
   owner?: string | undefined;
   image: string;
@@ -120,7 +122,7 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   const userns = spec.engine === "podman" ? [...(spec.pod ? [] : ["--userns=keep-id"]), "--http-proxy=false"] : [];
   return [
     ...global,
-    "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.engine === "podman" && spec.cidfile ? ["--cidfile", spec.cidfile] : []), ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
+    "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.engine === "podman" && spec.cidfile ? ["--cidfile", spec.cidfile] : []), ...(spec.engine === "podman" && spec.pidfile ? ["--pidfile", spec.pidfile] : []), ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
     ...runtime,
     ...userns, "--user", `${spec.user.uid}:${spec.user.gid}`,
     "--security-opt", "no-new-privileges",
@@ -313,6 +315,23 @@ async function findContainerCgroup(id: string): Promise<string | null> {
   return null;
 }
 
+/**
+ * The cgroup folder of a Podman container from the process id Podman wrote to its pidfile (`--pidfile`), or null while there is
+ * none: the engine writes it when it creates the container, before the command runs, so the cgroup is known before any kill and
+ * needs no search of the cgroup tree. The folder is the nearest one, from the init's own cgroup up, that is named for the id.
+ */
+async function cgroupOfPid(pidfile: string, id: string): Promise<string | null> {
+  const pid = (await readFile(pidfile, "utf8").catch(() => "")).trim();
+  if (!/^[1-9][0-9]*$/.test(pid)) return null;
+  const line = ((await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => "")).split("\n").find((entry) => entry.startsWith("0::")) ?? "").slice(3);
+  const names = new Set([`libpod-${id}.scope`, `libpod-${id}`]);
+  const parts = line.split("/").filter(Boolean);
+  for (let length = parts.length; length > 0; length--) {
+    if (names.has(parts[length - 1]!)) return path.join(CGROUP_ROOT, ...parts.slice(0, length));
+  }
+  return null;
+}
+
 /** Whether a cgroup's `memory.events` says the cgroup itself reached its limit (`oom`) and the kernel then killed a process of it (`oom_kill`); a kill by an OOM of the host or an ancestor does not count. */
 export const killedForOwnLimit = (events: string): boolean => Number(/^oom (\d+)$/m.exec(events)?.[1] ?? 0) > 0 && Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0;
 
@@ -321,10 +340,10 @@ export const killedForOwnLimit = (events: string): boolean => Number(/^oom (\d+)
  * the limit in `pids.max`) and the processes its memory controller killed because the container reached its own limit
  * (`memory.events`, `oom` and `oom_kill`). `--rm` removes the container and its cgroup the moment the command ends, so they are
  * sampled while it runs, on every change the kernel reports of the memory events, and once more when the watch is finished. The
- * container's cgroup is found by its id from `cidfile` (a file system search, so it is there almost at once) and by asking the
- * engine; a container that ends before either found it is not seen. A watch never fails the run.
+ * container's cgroup is found from `pidfile` (the init's own cgroup, written when the engine creates the container, so before the command
+ * runs), else by its id from `cidfile` (a file system search) and by asking the engine; a container that ends before either found it is not seen. A watch never fails the run.
  */
-export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, cidfile?: string): ProcessLimitWatch {
+export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, cidfile?: string, pidfile?: string): ProcessLimitWatch {
   const stopped = new AbortController();
   let folder: string | null = null;
   let scope: string | null = null;
@@ -346,10 +365,21 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
     if (count > 0) rejected = true;
     if (memory.some((text) => text !== null && killedForOwnLimit(text))) killed = true;
   };
+  const readMemoryNow = (): void => {
+    for (const entry of new Set([folder, scope])) {
+      if (entry === null) continue;
+      try {
+        if (killedForOwnLimit(readFileSync(path.join(entry, "memory.events"), "utf8"))) killed = true;
+      } catch {
+        // The cgroup is gone or not readable: the samples of the loop decide.
+      }
+    }
+  };
   // The kernel reports a change of the memory events at once, so a kill right before the container ends is still read.
   const follow = (cgroup: string): void => {
     try {
-      const watcher = watch(path.join(cgroup, "memory.events"), () => void sample().catch(() => undefined));
+      // Read in the callback itself, without a hop to another thread: the cgroup may be gone a moment later.
+      const watcher = watch(path.join(cgroup, "memory.events"), () => { readMemoryNow(); void sample().catch(() => undefined); });
       watcher.on("error", () => undefined);
       watchers.push(watcher);
     } catch {
@@ -375,8 +405,12 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
   const find = async (): Promise<void> => {
     const id = cidfile === undefined ? "" : (await readFile(cidfile, "utf8").catch(() => "")).trim();
     if (!/^[0-9a-f]{12,}$/.test(id)) return;
-    scope = await findContainerCgroup(id);
-    if (scope !== null) follow(scope);
+    // The pidfile names the cgroup at once; the search of the tree is for an engine that wrote none.
+    scope = (pidfile === undefined ? null : await cgroupOfPid(pidfile, id)) ?? (await findContainerCgroup(id));
+    if (scope !== null) {
+      follow(scope);
+      readMemoryNow();
+    }
   };
   const watching = engine !== "podman" ? Promise.resolve() : (async () => {
     while (!stopped.signal.aborted) {

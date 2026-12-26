@@ -438,6 +438,7 @@ export function agentContainerLaunch(options: {
       resources: container.resources,
       name,
       cidfile: path.join(path.resolve(options.directory), `${name}.cid`),
+      pidfile: path.join(path.resolve(options.directory), `${name}.pid`),
       pod: container.pod,
       image: container.image.reference,
       platform: prepared.platform,
@@ -463,7 +464,7 @@ export function agentContainerLaunch(options: {
     },
     watchProcessLimit() {
       if (!name) throw new Error("the harness's container has not started");
-      return watchProcessLimit(container.engine, prepared.executable, name, prepared.env, path.join(path.resolve(options.directory), `${name}.cid`));
+      return watchProcessLimit(container.engine, prepared.executable, name, prepared.env, path.join(path.resolve(options.directory), `${name}.cid`), path.join(path.resolve(options.directory), `${name}.pid`));
     },
     async execute(command) {
       if (!name) throw new Error("the harness's container has not started");

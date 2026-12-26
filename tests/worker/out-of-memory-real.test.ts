@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, readFile, rm, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 
 import type { TaskResult } from "../../src/tasks/contract";
@@ -37,6 +38,15 @@ const KEEPS = (content: string) => `[ "$(cat oom)" = "${content}" ] || exit 5`;
 
 const STOPPED = { status: "fail", route: { stop: "needs-intervention" } };
 const failure = async (promise: Promise<unknown>) => promise.then(() => { throw new Error("it did not fail"); }, (error: Error) => error);
+
+/** A real separate workload on this host (a busy loop per processor, at least four), killed after the test: a watcher that only works on a quiet machine fails under it. */
+const load = (): void => {
+  for (let index = 0; index < Math.max(4, availableParallelism()); index += 1) {
+    const child = Bun.spawn(["sh", "-c", "while :; do :; done"], { stdout: "ignore", stderr: "ignore" });
+    cleanups.push(() => child.kill("SIGKILL"));
+  }
+};
+const FAILURE_READING = `printf '{"outcome":"failure","summary":"nothing done"}'`;
 
 const reason = unusableReason(REAL_ENGINES[0]);
 (reason ? describe.skip : describe)("a script step in a real podman container that has a process killed for memory", () => {
@@ -145,6 +155,153 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(warnings(w)).toHaveLength(1);
     expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("precious contents\n");
   });
+
+  // The container ends the instant the kill is seen (`--rm` removes its cgroup with it): none of the repeated cases below may lose a kill, and none may retry.
+  test("AC-1.1: a step that reports success right after the kill leaves exactly one warning each time, over 20 steps", async () => {
+    const w = await world();
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      expect(await w.run(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; ${NO_OOM}; ${OK}`, { key: `step-${attempt}` })).toMatchObject({ status: "pass", output: { passed: true } });
+      expect(warnings(w)).toHaveLength(attempt);
+      expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
+      expect(stray(w)).toEqual([]);
+    }
+  });
+
+  test("AC-1.2: the warning is recorded once per step while another workload keeps the machine busy", async () => {
+    const w = await world();
+    load();
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      expect(await w.run(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; ${NO_OOM}; ${OK}`, { key: `step-${attempt}` })).toMatchObject({ status: "pass", output: { passed: true } });
+      expect(warnings(w)).toHaveLength(attempt);
+    }
+  });
+
+  test("AC-1.3: in a real stage a step that succeeds after the kill passes, with exactly one warning of the script kind", async () => {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const { service, store, execute } = await serviceWorld(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; ${OK}`, true, "alone", { cleanups, directories, world: WORLD, image: TEST_IMAGE });
+      try {
+        await execute();
+        expect(store.getIssue("issue")?.projectedState).not.toBe("needs-intervention");
+        const events = store.events().read({ issueId: "issue" }).filter((event) => event.type === "step.memoryKilled");
+        expect(events.map(({ payload }) => payload)).toMatchObject([{ kind: "script", memory: 64 * 1024 ** 2 }]);
+      } finally {
+        await service.close();
+      }
+    }
+  });
+
+  test("AC-2.1: a nonzero exit right after the kill stops for intervention and names the kill, over 20 steps, half of them under load", async () => {
+    const w = await world();
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      if (attempt === 11) load();
+      const outcome = await w.run(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; ${NO_OOM}; exit 3`, { key: `step-${attempt}` }) as { message: string };
+      expect(outcome).toMatchObject(STOPPED);
+      expect(outcome.message).toMatch(/out of memory/i);
+      expect(outcome.message).toContain("64MiB");
+      expect(outcome.message).toContain("settings.resources.memory");
+      expect(warnings(w)).toHaveLength(attempt);
+    }
+  });
+
+  test("AC-2.1: in a real stage the reason names the kill on each of three attempts", async () => {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const { service, store, delays, execute, started } = await serviceWorld(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; ${NO_OOM}; exit 3`, true, "alone", { cleanups, directories, world: WORLD, image: TEST_IMAGE });
+      try {
+        await execute();
+        expect(store.getIssue("issue")).toMatchObject({ projectedState: "needs-intervention", projectedStage: "implementation" });
+        const reason = store.listConversationMessages("issue").map((message) => message.message).join("\n");
+        expect(reason).toMatch(/out of memory/i);
+        expect(reason).toContain("settings.resources.memory");
+        expect(delays).toEqual([]);
+        expect(await started()).toBe(1);
+      } finally {
+        await service.close();
+      }
+    }
+  });
+
+  test("AC-2.2: the exit 137 of the killed process itself is identified as the memory kill, ten times", async () => {
+    const w = await world();
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      const outcome = await w.run(`cat > /dev/null; ${ALLOCATE}`, { key: `step-${attempt}` }) as { message: string };
+      expect(outcome).toMatchObject(STOPPED);
+      expect(outcome.message).toMatch(/out of memory/i);
+      expect(warnings(w)).toHaveLength(attempt);
+    }
+  });
+
+  test("AC-3.1: a failure reading with a zero exit right after the kill stops for intervention and names the kill, ten times", async () => {
+    const w = await world();
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      const outcome = await w.run(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; ${NO_OOM}; ${FAILURE_READING}`, { key: `step-${attempt}` }) as { message: string };
+      expect(outcome).toMatchObject(STOPPED);
+      expect(outcome.message).toMatch(/out of memory/i);
+      expect(outcome.message).toContain("settings.resources.memory");
+      expect(warnings(w)).toHaveLength(attempt);
+    }
+  });
+
+  test("AC-3.1: in a real stage the recorded reason of a failure reading after the kill names it", async () => {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const { service, store, execute } = await serviceWorld(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; ${FAILURE_READING}`, true, "alone", { cleanups, directories, world: WORLD, image: TEST_IMAGE });
+      try {
+        await execute();
+        expect(store.getIssue("issue")?.projectedState).toBe("needs-intervention");
+        expect(store.listConversationMessages("issue").map((message) => message.message).join("\n")).toMatch(/out of memory/i);
+      } finally {
+        await service.close();
+      }
+    }
+  });
+
+  test("AC-3.2: a failure reading with a zero exit and no kill is given no memory reason, also after a killed step", async () => {
+    const w = await world();
+    const reading = `cat > /dev/null; ${FAILURE_READING}`;
+    const first = await w.run(reading, { key: "plain-1" }) as { message?: string };
+    expect(first.message ?? "").not.toMatch(/memory/i);
+    expect(warnings(w)).toEqual([]);
+    expect(await w.run(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; exit 3`, { key: "killed" })).toMatchObject(STOPPED);
+    const second = await w.run(reading, { key: "plain-2" }) as { message?: string };
+    expect(second.message ?? "").not.toMatch(/memory/i);
+    expect(warnings(w)).toHaveLength(1);
+  });
+
+  test("AC-6.1: a SIGKILL unrelated to the memory limit is never reported, over 20 steps, half of them under load", async () => {
+    const w = await world();
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      if (attempt === 11) load();
+      const killed = await failure(w.run("cat > /dev/null; kill -9 $$", { key: `sigkill-${attempt}` }));
+      expect(killed.message).toContain("process exited with code 137");
+      expect(killed.message).not.toMatch(/memory/i);
+    }
+    expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-6.2: a SIGKILL step after a memory kill leaves only the earlier warning, five times in turn", async () => {
+    const w = await world();
+    for (let round = 1; round <= 5; round += 1) {
+      expect(await w.run(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; exit 3`, { key: `memory-${round}` })).toMatchObject(STOPPED);
+      expect(warnings(w)).toHaveLength(round);
+      const killed = await failure(w.run("cat > /dev/null; kill -9 $$", { key: `sigkill-${round}` }));
+      expect(killed.message).toContain("process exited with code 137");
+      expect(killed.message).not.toMatch(/memory/i);
+      expect(warnings(w)).toHaveLength(round);
+    }
+  });
+
+  test("AC-6.3: a container killed from outside by the engine is not reported as a memory kill", async () => {
+    const w = await world();
+    const running = failure(w.run("cat > /dev/null; sleep 30", { key: "outside" }));
+    let name = "";
+    for (let waited = 0; !name && waited < 60_000; waited += 100) {
+      name = Bun.spawnSync(["podman", "ps", "--filter", "name=conveyor-script-", "--format", "{{.Names}}"]).stdout.toString().split("\n").find(Boolean) ?? "";
+      if (!name) await Bun.sleep(100);
+    }
+    expect(name).not.toBe("");
+    expect(Bun.spawnSync(["podman", "kill", name]).exitCode).toBe(0);
+    expect((await running).message).not.toMatch(/memory/i);
+    expect(warnings(w)).toEqual([]);
+  });
 });
 
 (reason ? describe.skip : describe)("an agent run in a real podman container that has a process killed for memory", () => {
@@ -221,5 +378,47 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("precious contents\n");
     expect(git(w.workspace, "status", "--porcelain")).toBe("");
     expect(git(w.workspace, "rev-parse", "--abbrev-ref", "HEAD")).toBe(BRANCH);
+  });
+
+  const warned = (w: Awaited<ReturnType<typeof world>>) => warnings(w).map(({ payload }) => payload as { kind: string; runId: string; memory: number });
+
+  test("AC-4.1: a run that survives the kill of a child passes with exactly one warning of its own run, over 15 runs, 8 of them under load", async () => {
+    const w = await world();
+    await harness(w, survives);
+    for (let attempt = 1; attempt <= 15; attempt += 1) {
+      if (attempt === 8) load();
+      expect(((await w.run("", { key: `key-${attempt}` })) as { status: string }).status).toBe("pass");
+      const run = w.runsOf().at(-1)!;
+      expect(run.status).toBe("succeeded");
+      expect(warned(w)).toHaveLength(attempt);
+      expect(warned(w).at(-1)).toMatchObject({ kind: "agent", runId: run.id, memory: 64 * 1024 ** 2 });
+      expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
+      expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
+    }
+  });
+
+  test("AC-4.2: a run that prints its result right after the kill is not missed, ten times", async () => {
+    const w = await world();
+    await harness(w, `(${ALLOCATE}) || true; ${CLAUDE_RESULT}`);
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      expect(((await w.run("", { key: `key-${attempt}` })) as { status: string }).status).toBe("pass");
+      expect(warned(w)).toHaveLength(attempt);
+      expect(warned(w).at(-1)?.runId).toBe(w.runsOf().at(-1)!.id);
+    }
+  });
+
+  test("AC-5.1: a failed run whose container ends right after the kill names it and leaves one warning, over 15 runs, 8 of them under load", async () => {
+    const w = await world();
+    await harness(w, `(${ALLOCATE}; true); exit 133`);
+    for (let attempt = 1; attempt <= 15; attempt += 1) {
+      if (attempt === 8) load();
+      const error = await failure(w.run("", { key: `key-${attempt}` }));
+      expect(error.message).toContain("exited with code 133");
+      expect(error.message).toMatch(/out of memory/i);
+      expect(warned(w)).toHaveLength(attempt);
+      expect(warned(w).at(-1)?.kind).toBe("agent");
+      expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
+      expect(Bun.spawnSync(["find", w.base, "-name", "oom", "-type", "f"]).stdout.toString()).toBe("");
+    }
   });
 });
