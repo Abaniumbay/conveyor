@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { ConveyorStore } from "../../src/db/store";
 import { deliverPushEvents } from "../../src/web/push";
-import { externalCauseKey } from "../../src/app/recovery";
+import { causeKey, externalCauseKey } from "../../src/app/recovery";
 import { codexProfile } from "../../src/plugins/codex/profile";
 import { keepScriptLog } from "../../src/tasks/script-log";
 import { ciRun, recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
@@ -974,5 +974,366 @@ describe("external cause tracking", () => {
     await w.settle();
     expect(w.created).toHaveLength(2);
     expect(w.store.recoveryCause(interrupted)).toMatchObject({ issueNumber: 555 });
+  });
+});
+
+
+/** Puts the item back into a stopped state on the source and records a new stop with the same stage and reason. */
+function restop(w: RecoveryWorld, id: string, reason = "CI failed: build", issueId = "item", number = 1) {
+  const labels = ["conveyor", "conveyor:implementation", "conveyor:blocked"];
+  w.sourceIssues.get(number)!.labels = labels;
+  w.store.upsertIssue({ id: issueId, repositoryId: "repo", sourceNumber: number, sourceUrl: "https://example.com/1", title: issueId, body: "", sourceState: "open", labels, sourceUpdatedAt: new Date().toISOString() });
+  w.store.setIssueProjection(issueId, { stage: "implementation", state: "active", warning: null });
+  w.store.setIssueProjection(issueId, { stage: "implementation", state: "blocked", warning: "stopped" });
+  w.store.setStageState({ issueId, stageId: "implementation", status: "blocked", feedbackCycle: 0, configHash: w.config.hash });
+  w.stop(id, issueId, reason);
+}
+const X = causeKey("implementation", "CI failed: build");
+const spend = (w: RecoveryWorld, cause: string, times: number, stopId = "old") => {
+  for (let index = 0; index < times; index += 1) w.store.recordRecoveryAttempt({ issueId: "item", cause, stopId, action: "retry", evidence: `earlier attempt ${index + 1}`, limit: 2 });
+};
+
+describe("attempts and handover", () => {
+  test("AC-40.1 a third attempt against the same unresolved cause is refused", async () => {
+    const results: Attempted[] = [];
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("a", "failed"), ciRun("b", "failed"), ciRun("c", "failed")];
+    w.setBody(async ({ attempt }) => {
+      for (const checkName of ["a", "b", "c"]) results.push(await attempt("operator.requestCiRerun", { itemId: "item", checkName, headSha: "head-0001" }));
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([true, true, false]);
+    expect(errorOf(results[2])).toContain("attempt limit");
+    expect(w.ci.reruns).toEqual(["id-a", "id-b"]);
+    expect(w.store.recoveryAttemptCount("item", X)).toBe(2);
+  });
+
+  test("AC-40.2 refused, stale and transiently failed runs spend no attempt; two real attempts then succeed", async () => {
+    const results: Attempted[] = [];
+    const w = await make({ backoff: 5 });
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("a", "failed"), ciRun("b", "failed")];
+    w.setBody(async ({ attempt, index }) => {
+      if (index === 0) {
+        results.push(await attempt("operator.retryStoppedItem", retryWith("The dependency has been merged and the limit is gone")));
+        expect(w.store.recoveryAttemptCount("item", X)).toBe(0);
+        throw new Error("the Operator is temporarily unavailable");
+      }
+      for (const checkName of ["a", "b"]) results.push(await attempt("operator.requestCiRerun", { itemId: "item", checkName, headSha: "head-0001" }));
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, true, true]);
+    expect(w.store.recoveryAttemptCount("item", X)).toBe(2);
+  });
+
+  test("AC-41.1 the two-attempt limit survives a restart", async () => {
+    const w = await make({ periodic: true });
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("a", "failed"), ciRun("b", "failed")];
+    w.setBody(async ({ attempt }) => { for (const checkName of ["a", "b"]) await attempt("operator.requestCiRerun", { itemId: "item", checkName, headSha: "head-0001" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.store.recoveryAttemptCount("item", X)).toBe(2);
+    const { store, service } = await w.restart();
+    expect(store.recordRecoveryAttempt({ issueId: "item", cause: X, stopId: "stop-2", action: "retry", evidence: "third", limit: 2 })).toBeNull();
+    w.setBody(async () => { throw new Error("must not run"); });
+    restop(w, "stop-2");
+    w.stopQuietly("stop-3", "item");
+    await service.reconcileAll();
+    await service.runScheduledOperatorCheck();
+    await w.settle();
+    expect(w.runs).toHaveLength(1);
+    expect(store.recoveryStop("stop-3")?.status).toBe("handed-over");
+  });
+
+  test("AC-42.1 a new stop with a different verified cause starts a fresh attempt count", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.seed("dep", 7);
+    w.store.replaceRelationships("item", null, ["dep"]);
+    w.store.upsertPullRequest({ issueId: "dep", id: "pr-7", number: 7, url: "https://example.com/owner/my-app/pull/7", state: "merged", mergedAt: "2026-01-02T00:00:00Z" });
+    spend(w, X, 2);
+    const Y = causeKey("implementation", "Blocked by an unmerged dependency");
+    w.setBody(async ({ call }) => { await call("operator.retryStoppedItem", retryWith("The dependency was merged", { kind: "dependency-merged", reference: "dep" })); });
+    w.stop("stop-1", "item", "Blocked by an unmerged dependency");
+    await w.settle();
+    expect(w.labelWrites).toHaveLength(1);
+    expect(w.store.recoveryAttemptCount("item", Y)).toBe(1);
+    expect(w.store.recoveryAttemptCount("item", X)).toBe(2);
+  });
+
+  test("AC-43.1 two failed attempts hand the current stop to the owner, who is notified once", async () => {
+    const w = await make();
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    spend(w, X, 2);
+    w.setBody(async () => { throw new Error("must not run"); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.runs).toHaveLength(0);
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+    expect(messages(w).some((message) => message.startsWith("Operator handover") && message.includes("2 recovery attempts"))).toBe(true);
+    await owner.deliver();
+    expect(owner.sent).toHaveLength(2);
+  });
+
+  test("AC-44.1 a stop whose only remaining action needs a person is handed over at once, spending no attempt", async () => {
+    const w = await make();
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    w.setBody(async ({ call }) => { await call("operator.handOver", { itemId: "item", reason: "Only a person can grant the repository permission" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+    expect(w.store.recoveryAttemptCount("item", X)).toBe(0);
+    await owner.deliver();
+    expect(owner.sent).toHaveLength(2);
+  });
+
+  test("AC-45.1 a handover after attempted recovery records what the Operator tried, in order", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("a", "failed"), ciRun("b", "failed")];
+    w.setBody(async ({ call }) => {
+      await call("operator.requestCiRerun", { itemId: "item", checkName: "a", headSha: "head-0001" });
+      await call("operator.requestCiRerun", { itemId: "item", checkName: "b", headSha: "head-0001" });
+      await call("operator.handOver", { itemId: "item", reason: "Both reruns failed" });
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    const handover = messages(w).find((message) => message.startsWith("Operator handover"))!;
+    expect(handover.indexOf("1. ")).toBeGreaterThan(-1);
+    expect(handover.indexOf("a@head-0001")).toBeLessThan(handover.indexOf("b@head-0001"));
+    expect(handover).toContain("ci-rerun");
+  });
+
+  test("AC-46.1 a handover that needs a decision states the owner's choices as plain text", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.store.openQuestion({ issueId: "item", runId: null, prompt: "Which release track?", reason: "r", options: ["stable", "beta"] });
+    w.setBody(async ({ call }) => { await call("operator.handOver", { itemId: "item", reason: "The product choice is open" }); });
+    w.stop("stop-1", "item", "Waiting for an answer");
+    await w.settle();
+    const handover = messages(w).find((message) => message.startsWith("Operator handover"))!;
+    expect(handover).toContain("Choices: answer the open question; retry the item");
+    expect(handover).toContain("move the item to another stage");
+  });
+
+  test("AC-47.1 the stop's recorded reason is available on handover and unchanged", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.setBody(async ({ call }) => { await call("operator.handOver", { itemId: "item", reason: "Needs the owner" }); });
+    w.stop("stop-1", "item", "CI failed: build");
+    await w.settle();
+    expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Stop reason: CI failed: build");
+    const { latestStopReason } = await import("../../src/app/item-history");
+    expect(latestStopReason(w.store, "item")).toBe("CI failed: build");
+    expect(w.store.getIssue("item")).toMatchObject({ projectedState: "blocked", warning: "stopped" });
+  });
+});
+
+describe("the Operator's availability", () => {
+  const usageLimit = () => Object.assign(new Error("usage limit reached"), { kind: "usage-limit" });
+
+  test("AC-48.1/AC-50.1 on a usage limit or a transient failure with a usable fallback agent, recovery runs on the fallback", async () => {
+    for (const failure of [usageLimit(), new Error("the harness exited 1")]) {
+      const w = await make({ recovery: { fallbackAgent: "standby" } });
+      w.seed("item", 1);
+      w.setBody(async ({ agent, call }) => {
+        if (agent === "primary") throw failure;
+        await call("operator.handOver", { itemId: "item", reason: "Needs the owner" });
+      });
+      w.stop("stop-1", "item");
+      await w.settle();
+      expect(w.runs.map((run) => run.agent)).toEqual(["primary", "fallback"]);
+      expect(w.runs.every((run) => run.prompt.includes("stop stop-1"))).toBe(true);
+      expect(w.store.listRecoveryAttempts("item")).toEqual([]);
+      expect(w.store.listIssueRuns("item").filter((run) => w.store.listRunEvents(run.id).some((event) => event.type === "operator.recovery"))).toHaveLength(2);
+    }
+  });
+
+  test("AC-49.1 without a usable fallback a usage-limited run runs again after a delay, spending no attempt", async () => {
+    const w = await make({ backoff: 40 });
+    w.seed("item", 1);
+    const started: number[] = [];
+    w.setBody(async ({ index, call }) => {
+      started.push(Date.now());
+      if (index === 0) throw usageLimit();
+      await call("operator.handOver", { itemId: "item", reason: "Needs the owner" });
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(started).toHaveLength(2);
+    expect(started[1]! - started[0]!).toBeGreaterThanOrEqual(35);
+    expect(w.store.listRecoveryAttempts("item")).toEqual([]);
+    expect(w.store.recoveryStop("stop-1")).toMatchObject({ status: "handed-over", runs: 2 });
+  });
+
+  test("AC-51.1 repeated transient failures wait longer each time, within the window", async () => {
+    const w = await make({ backoff: 30, recovery: { windowMs: 5_000 } });
+    w.seed("item", 1);
+    const started: number[] = [];
+    w.setBody(async ({ index, call }) => {
+      started.push(Date.now());
+      if (index < 3) throw new Error("the harness exited 1");
+      await call("operator.handOver", { itemId: "item", reason: "Needs the owner" });
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(started).toHaveLength(4);
+    const gaps = started.slice(1).map((time, index) => time - started[index]!);
+    expect(gaps[0]).toBeGreaterThanOrEqual(25);
+    expect(gaps[1]).toBeGreaterThanOrEqual(gaps[0]! + 20);
+  });
+
+  test("AC-52.1 a configured harness other than Codex performs the recovery", async () => {
+    const w = await make({ primary: "standby" });
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed")];
+    let result: Attempted | undefined;
+    w.setBody(async ({ attempt }) => { result = await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.runs[0]!.agent).toBe("primary");
+    expect(w.runs[0]!.prompt).toContain("requestCiRerun");
+    expect(result).toMatchObject({ ok: true, value: { status: "requested" } });
+  });
+
+  test("AC-53.1 temporary failures that outlast the window hand the stop to the owner, naming the last error", async () => {
+    const w = await make({ backoff: 20, recovery: { windowMs: 150 } });
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    w.setBody(async () => { throw new Error("harness exited 1"); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+    expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Operator unavailable: harness exited 1");
+    const count = w.runs.length;
+    expect(count).toBeGreaterThan(1);
+    expect(w.store.listRecoveryAttempts("item")).toEqual([]);
+    await owner.deliver();
+    expect(owner.sent).toHaveLength(2);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(w.runs).toHaveLength(count);
+  });
+});
+
+describe("what a recovery run may never do", () => {
+  const forbidden: Array<[string, string, Record<string, unknown>]> = [
+    ["AC-54.1 merge", "change.merge", { headSha: "head-0001" }],
+    ["AC-55.1 deploy", "release.deploy", {}],
+    ["AC-56.1 change configuration", "config.update", { key: "value" }],
+    ["AC-57.1 close an item", "item.close", { itemId: "item" }],
+    ["AC-58.1 pause an item", "item.pause", { itemId: "item" }],
+    ["AC-59.1 approve a criterion", "change.checkCriterion", { criterionId: "AC-1" }],
+    ["AC-60.1 dismiss a finding", "change.dismissFinding", { findingId: "f" }],
+  ];
+  for (const [name, tool, input] of forbidden) {
+    test(`${name} is refused and changes nothing`, async () => {
+      const w = await make();
+      w.seed("item", 1);
+      let result: Attempted | undefined;
+      let tools: string[] = [];
+      w.setBody(async ({ attempt, allowedTools }) => { tools = allowedTools; result = await attempt(tool, input); });
+      w.stop("stop-1", "item");
+      await w.settle();
+      expect(result?.ok).toBe(false);
+      expect([...tools].sort()).toEqual([
+        "operator.answerItemQuestion", "operator.getFailureLog", "operator.getItemHistory", "operator.handOver", "operator.reportStoppedItemOutcome",
+        "operator.requestCiRerun", "operator.retryStoppedItem", "operator.returnToStage", "operator.trackExternalCause",
+      ]);
+      expect(w.labelWrites).toEqual([]);
+      expect(w.sourceIssues.get(1)!.state).toBe("open");
+    });
+  }
+});
+
+describe("audit and notifications", () => {
+  test("AC-61.1/AC-62.1 every recovery action is recorded in the item's history and shared conversation with its evidence", async () => {
+    const w = await make();
+    w.seed("item", 1, { body: "The accepted release is stable." });
+    w.withChange("item");
+    w.ci.runs = [neverStarted, ciRun("build", "failed")];
+    const question = w.store.openQuestion({ issueId: "item", runId: null, prompt: "Which release track?", reason: "r", options: ["stable", "beta"] });
+    w.setBody(async ({ call }) => {
+      await call("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" });
+      await call("operator.answerItemQuestion", { questionId: question.id, answer: "stable", evidence: "The accepted release is stable." });
+      await call("operator.trackExternalCause", outage());
+    });
+    w.stop("stop-1", "item", "Check build never started");
+    await w.settle();
+    const events = mutationEvents(w).map((event) => event.payload as { action: string; evidence: string; result: string; stopId: string });
+    expect(events.map((event) => event.action)).toEqual(["ci-rerun", "answer", "track-external-cause"]);
+    expect(events.every((event) => event.stopId === "stop-1" && event.evidence.length > 0 && event.result.length > 0)).toBe(true);
+    const recorded = w.store.listConversationMessages("item").filter((message) => message.message.startsWith("Recovery action"));
+    expect(recorded).toHaveLength(3);
+    expect(recorded.every((message) => message.actorType === "conveyor" && message.actorId === "recovery-operator")).toBe(true);
+    expect(recorded[1]!.message).toContain("The accepted release is stable.");
+  });
+
+  test("AC-63.1 while a stop is under recovery the owner's stopped notification is withheld, not dropped", async () => {
+    const w = await make();
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    const held = w.holdRuns();
+    w.setBody(async () => { await held.gate; });
+    w.stop("stop-1", "item");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await owner.deliver();
+    expect(owner.sent).toEqual([]);
+    held.open();
+    await w.settle();
+    await owner.deliver();
+    expect(owner.sent).toHaveLength(2);
+  });
+
+  test("AC-64.1 a stop cleared by recovery sends no stopped notification, now or later; other categories still deliver", async () => {
+    const w = await make();
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "passed")];
+    w.stop("stop-1", "item");
+    await w.settle();
+    w.store.recordPushEvent({ id: "done-1", category: "done", target: "item" });
+    await owner.deliver();
+    await owner.deliver();
+    expect(owner.sent.map((entry) => JSON.parse(entry.payload).category)).toEqual(["done", "done"]);
+  });
+
+  test("AC-65.1 a handed-over stop sends exactly one stopped notification through each subscription, once", async () => {
+    const w = await make({ periodic: true });
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    w.setBody(async ({ call }) => { await call("operator.handOver", { itemId: "item", reason: "Needs the owner" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    await owner.deliver();
+    expect(owner.sent.map((entry) => JSON.parse(entry.payload))).toEqual([{ category: "stopped", url: "/issues/item" }, { category: "stopped", url: "/issues/item" }]);
+    await w.service.reconcileAll();
+    await w.service.runScheduledOperatorCheck();
+    w.store.events().append("journey.recorded", { transitionId: "stop-1", kind: "stopped", fromStage: "implementation", toStage: "implementation", status: "completed" }, { issueId: "item" });
+    await w.settle();
+    await owner.deliver();
+    expect(owner.sent).toHaveLength(2);
+  });
+
+  test("AC-65.2 an account that turned stopped notifications off receives nothing", async () => {
+    const w = await make();
+    const owner = subscriber(w.store, { questions: true, stopped: false, done: true });
+    w.seed("item", 1);
+    w.setBody(async ({ call }) => { await call("operator.handOver", { itemId: "item", reason: "Needs the owner" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    await owner.deliver();
+    expect(owner.sent).toEqual([]);
   });
 });

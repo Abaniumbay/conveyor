@@ -814,9 +814,18 @@ export class ConveyorStore {
     return rows.map((row) => ({ id: row.id, accountId: row.account_id, endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } }));
   }
 
-  /** Releases an item's withheld stopped notifications for delivery (the stop was handed to the owner). */
+  /** Releases an item's newest withheld stopped notification for delivery (the stop was handed to the owner); older ones belong to stops that no longer matter. */
   releaseWithheldStoppedNotifications(issueId: string): void {
-    this.#database.query("DELETE FROM push_withheld WHERE event_id IN (SELECT id FROM push_events WHERE target = ? AND category = 'stopped')").run(issueId);
+    this.#database.transaction(() => {
+      const ids = this.#database.query("SELECT e.id FROM push_events e JOIN push_withheld w ON w.event_id = e.id WHERE e.target = ? AND e.category = 'stopped' ORDER BY e.created_at DESC, e.rowid DESC").all(issueId) as Array<{ id: string }>;
+      const [newest, ...older] = ids;
+      if (newest) this.#database.query("DELETE FROM push_withheld WHERE event_id = ?").run(newest.id);
+      for (const { id } of older) {
+        this.#database.query("DELETE FROM push_withheld WHERE event_id = ?").run(id);
+        this.#database.query("DELETE FROM push_event_subscriptions WHERE event_id = ?").run(id);
+        this.#database.query("DELETE FROM push_events WHERE id = ?").run(id);
+      }
+    })();
   }
 
   /** Drops an item's withheld stopped notifications (recovery cleared the stop). */

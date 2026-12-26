@@ -53,6 +53,7 @@ export interface RunContext {
   /** Which agent's runner this run is on. */
   agent: "primary" | "fallback";
   index: number;
+  allowedTools: string[];
   call(tool: string, input: Record<string, unknown>): Promise<unknown>;
   attempt(tool: string, input: Record<string, unknown>): Promise<{ ok: true; value: unknown } | { ok: false; error: string }>;
 }
@@ -60,6 +61,8 @@ export interface RunContext {
 export type RunBody = (context: RunContext) => Promise<void> | void;
 
 export interface RecoveryOptions {
+  /** The agent that is the Operator; the default runs on Codex, `standby` on Claude Code. */
+  primary?: "operator" | "standby";
   /** No steering agent at all. */
   steering?: false;
   recovery?: boolean | { fallbackAgent?: string; trackingRepository?: string; windowMs?: number };
@@ -86,7 +89,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     web: {
       listen: "127.0.0.1:4300",
       ...(options.steering === false ? {} : { steering: {
-        agent: "operator", workspace: root,
+        agent: options.primary ?? "operator", workspace: root,
         ...(options.periodic ? { periodic: { intervalMs: 60_000 } } : {}),
         ...(options.recovery === undefined || options.recovery ? { recovery: { enabled: true, windowMs: 1_500, ...recovery } } : {}),
       } }),
@@ -179,7 +182,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
       steering: async (input) => {
         const contextFile = input.mcp!.args[input.mcp!.args.indexOf("--context") + 1]!;
         const context = JSON.parse(await readFile(contextFile, "utf8")) as { control: { token: string }; allowedTools: string[] };
-        const agent = input.command === "claude" ? "fallback" : "primary";
+        const agent = input.command === (options.primary === "standby" ? "codex" : "claude") ? "fallback" : "primary";
         const runId = path.basename(input.artifactsDirectory);
         runs.push({ agent, prompt: input.prompt, runId });
         const call = (tool: string, toolInput: Record<string, unknown>) => current().handleMcp({ tool, input: toolInput }, context.control.token);
@@ -188,8 +191,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
           catch (error) { return { ok: false as const, error: error instanceof Error ? error.message : String(error) }; }
         };
         if (!input.prompt.includes("autonomous stop recovery")) return SUMMARY;
-        await body({ input, agent, index: runs.length - 1, call, attempt });
-        void context.allowedTools;
+        await body({ input, agent, index: runs.length - 1, allowedTools: context.allowedTools, call, attempt });
         return SUMMARY;
       },
     });

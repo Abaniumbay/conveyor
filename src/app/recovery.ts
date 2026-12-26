@@ -238,9 +238,14 @@ export class Recovery {
       if (!issue || store.currentStopId(issueId) !== stopId || store.recoveryStop(stopId)?.status !== "owned") return;
       if (await this.#resumeWhenGreen(issue, stopId)) return;
       const transition = store.listStageTransitions(issueId).find((candidate) => candidate.id === stopId);
+      const cause = causeKey(transition?.fromStage ?? issue.projectedStage, transition?.reason ?? null);
+      if (store.recoveryAttemptCount(issueId, cause) >= RECOVERY_ATTEMPT_LIMIT && !this.#rerunPending({ itemId: issueId, stopId })) {
+        this.handOver(issueId, stopId, `${RECOVERY_ATTEMPT_LIMIT} recovery attempts have already failed to resolve this cause.`, null);
+        return;
+      }
       const scope: Scope = {
         runId, itemId: issueId, stopId, epoch: store.executions().stageEpoch(issueId),
-        cause: causeKey(transition?.fromStage ?? issue.projectedStage, transition?.reason ?? null),
+        cause,
         baseSha: await this.#deps.observations.baseSha?.(issue).catch(() => null) ?? null,
         disposition: null, logs: [], unavailable: [], rerunRefusal: null,
       };
@@ -335,7 +340,7 @@ export class Recovery {
     if (store.closeRecoveryStop(stopId, "cleared")) store.dropWithheldStoppedNotifications(issueId);
   }
 
-  #rerunPending(scope: Scope): boolean {
+  #rerunPending(scope: { itemId: string; stopId: string }): boolean {
     return this.#deps.store.listRecoveryAttempts(scope.itemId, scope.stopId).some((attempt) => attempt.action === "ci-rerun" && attempt.outcome === "pending");
   }
 
