@@ -26,7 +26,7 @@ import type { ScopedMcpLease } from "./runtime";
 import { isHarnessRunner, type HarnessRunnerConfig } from "../config/schema";
 
 /** The read-only Operator tools plus the recorder; a stop-summary run is granted exactly these. */
-const STOP_SUMMARY_TOOLS = ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.recordStopSummary"] as const;
+const STOP_SUMMARY_TOOLS = ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.recordStopExplanation"] as const;
 /** How long a stop-summary run may take by default. */
 export const STOP_SUMMARY_TIMEOUT_MS = 10 * 60_000;
 
@@ -45,7 +45,7 @@ type ItemReference = { id: string; repositoryId: string; number: number; url: st
 export interface SteeringDeps {
   config: ConveyorConfig;
   store: Pick<ItemStore, "getIssue" | "listIssues" | "listDependencies" | "repositoryPause">
-    & Pick<JournalStore, "executions" | "getStageState" | "listStageTransitions" | "currentStopId" | "currentStopSummary" | "clearStopSummary">
+    & Pick<JournalStore, "executions" | "getStageState" | "listStageTransitions" | "currentStopId" | "stopExplanations">
     & Pick<RunLogStore, "createRun" | "appendRunEvent" | "finishRun" | "getRun" | "listActiveIssueRuns" | "listIssueRuns" | "listIssueRunsPage" | "listRunEventsPage">
     & Pick<ConversationStore, "getQuestion" | "listConversationMessages">;
   source: Pick<ItemReader, "getIssue">;
@@ -118,11 +118,11 @@ export class Steering {
   }
 
   /** The Operator tools a steering grant's run may use; a scheduled check's are limited to its targets. */
-  operatorTools(runId: string, stopSummary: { itemId: string; stopId: string } | undefined): NonNullable<TaskDeps["operator"]> {
+  operatorTools(runId: string, stopExplanation: { itemId: string; stopId: string } | undefined): NonNullable<TaskDeps["operator"]> {
     const scheduled = this.#scheduledChecks.has(runId);
     return {
       scheduled,
-      ...(stopSummary ? { stopSummary } : {}),
+      ...(stopExplanation ? { stopExplanation } : {}),
       board: () => this.#board(),
       findItem: (reference) => this.#findItem(reference),
       itemHistory: async (input) => {
@@ -328,7 +328,7 @@ export class Steering {
       const scratch = path.join(config.settings.artifacts, runId, "scratch");
       await mkdir(scratch, { recursive: true });
       lease = await this.#deps.lease(runId, scratch, STOP_SUMMARY_TOOLS, {
-        stopSummary: { itemId: issueId, stopId },
+        stopExplanation: { itemId: issueId, stopId },
         toolNameGuidance: harness.profile.toolNameGuidance,
       });
       timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
@@ -342,9 +342,15 @@ export class Steering {
           instructions.trim(),
           conveyorToolGuidance([...STOP_SUMMARY_TOOLS], harness.profile.toolNameGuidance),
           "",
-          "You are the Conveyor Operator writing a stop summary. This is a read-only run: you cannot retry, answer, reorder or change anything.",
-          `Read the history of item ${issueId} with operator.getItemHistory, then record the summary of stop ${stopId} with operator.recordStopSummary (itemId ${issueId}, stopId ${stopId}).`,
-          "The summary is one or two short plain sentences naming the exact failing test, command, check or step and, when clear, what unblocks it. No log excerpts, stack traces, links or speculation.",
+          "You are the Conveyor Operator explaining a stop to the item's owner, a product owner who does not read code. This is a read-only run: you cannot retry, answer, reorder or change anything.",
+          `Read the history of item ${issueId} with operator.getItemHistory, then record the explanation of stop ${stopId} with operator.recordStopExplanation (itemId ${issueId}, stopId ${stopId}).`,
+          "The explanation has five parts, in plain words:",
+          "1. whatHappened: one sentence the owner understands.",
+          "2. cause and certainty: the cause, and whether it is certain, likely or unknown. Say unknown when you do not know the cause; never guess.",
+          "3. holdsUp: whether finished work is at risk and what else is held up. Conveyor lists the waiting items itself.",
+          "4. whoActs: who has to act, the owner or nobody because it will continue by itself.",
+          "5. options: two to four concrete choices, exactly one recommended (with recommendedReason), each with a cost or risk. An option's kind is retry-now, retry-later (with delayMinutes), return (with the earlier stage to go back to) or pause. Pause is also how to stop an item without losing its work. Conveyor writes what each option does, so do not describe it.",
+          "Never write review finding ids, criterion numbers, commit hashes or tool or task names. A call that does is refused and nothing is stored. Do not recommend retry-now when the same stop came back after a retry with nothing changed.",
           "Finish with a one-line result.",
         ].join("\n"),
         ...(agent.model ? { model: agent.model } : {}),
@@ -362,8 +368,8 @@ export class Steering {
       usage = result.usage;
       if (result.stageResult.outcome === "failure") {
         failure = { kind: "failed", reason: result.stageResult.reason ?? result.stageResult.summary };
-      } else if (store.currentStopId(issueId) === stopId && store.currentStopSummary(issueId) === null) {
-        failure = { kind: "failed", reason: "The run finished without recording a summary for the stop." };
+      } else if (store.currentStopId(issueId) === stopId && store.stopExplanations().get(issueId, stopId) === null) {
+        failure = { kind: "failed", reason: "The run finished without recording an explanation for the stop." };
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -376,13 +382,13 @@ export class Steering {
     }
     if (failure) {
       // The recording tool may have stored a summary before the run failed; a failed run leaves none.
-      try { store.clearStopSummary({ issueId, stopId }); } catch (error) { log.warn("Could not clear the stop summary of a failed run", { ...this.#deps.itemFields(issueId) }, error); }
+      try { store.stopExplanations().clear(issueId, stopId); } catch (error) { log.warn("Could not clear the stop explanation of a failed run", { ...this.#deps.itemFields(issueId) }, error); }
       store.appendRunEvent(runId, "operator.stopSummaryFailed", { issueId, stopId, kind: failure.kind, reason: failure.reason });
     }
     store.finishRun(runId, {
       status: failure ? "failed" : "succeeded",
       exitCode: failure ? 1 : 0,
-      result: failure ? { reason: failure.reason } : { summary: "Stop summary recorded." },
+      result: failure ? { reason: failure.reason } : { summary: "Stop explanation recorded." },
       sessionId,
       usage: { ...usage, amount: 0, currency: "USD", source: "unavailable", durationMs: Math.max(0, Math.round(performance.now() - started)) },
     });

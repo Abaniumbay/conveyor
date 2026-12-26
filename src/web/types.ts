@@ -1,3 +1,5 @@
+import type { StopExplanationView } from "../core/stop-explanation";
+
 export type IssueTone = "active" | "success" | "warning" | "danger" | "muted";
 
 export interface IssueRelationViewModel {
@@ -163,11 +165,12 @@ export interface IssueCardViewModel {
   resumableRollup: boolean;
   /** A stopped roll-up parent explains that its children continue independently. */
   stoppedRollup: boolean;
-  /** The Operator's summary of the item's current stop; null when none was recorded for this stop. */
-  stopSummary?: string | null;
-  /** The first line of the recorded stop reason, cut to the summary limit; shown when there is no summary. */
+  /** The explanation of the item's current stop (the Operator's, or Conveyor's fallback); null when the item has no current stop. */
+  stopExplanation?: StopExplanationView | null;
+  /** The first line of the recorded stop reason, cut to 300 characters; shown when the item has no explanation. */
   stopHeadline?: string | null;
 }
+
 
 export interface ActiveRunViewModel {
   id: string;

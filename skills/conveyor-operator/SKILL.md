@@ -36,18 +36,19 @@ any action, and record why ambiguous questions or unresolved blockers remain for
 
 A failed Conveyor tool call reports `kind` (`transient` or `permanent`), `upstream`, `status` and `detail`. When `kind` is `"transient"` the upstream service (GitHub) is having an outage: do not diagnose it, do not invent causes, and let Conveyor retry. If the same tool still fails, stop and report "GitHub unavailable", naming the tool. When `kind` is `"permanent"`, investigate as usual.
 
-## Stop summary runs
+## Stop explanation runs
 
-When an item stops, Conveyor starts one read-only run for that stop. Its grant is `operator.getBoard`, `operator.findItem`, `operator.getItemHistory` and `operator.recordStopSummary`; it cannot retry, answer, move or create anything. Read the item's history, then record the summary with `operator.recordStopSummary` for the item and stop you were given.
+When an item stops, Conveyor starts one read-only run for that stop. Its grant is `operator.getBoard`, `operator.findItem`, `operator.getItemHistory` and `operator.recordStopExplanation`; it cannot retry, answer, move or create anything. Read the item's history, then record the explanation with `operator.recordStopExplanation` for the item and stop you were given.
 
-Write one or two short sentences in plain language. Name the exact test, command, check or step that failed and, when it is clear, what unblocks it. Never write a generic statement such as "CI failed" or "something went wrong". Do not include log excerpts, stack traces or links, and do not speculate about causes the evidence does not show. Do not retry, answer or change anything.
+An explanation has five parts, in plain language, for someone who does not know the pipeline:
 
-Examples:
+1. `whatHappened`: one or two short sentences naming what stopped and where. Never a generic statement such as "CI failed" or "something went wrong".
+2. `cause` and `certainty`: say whether the cause is certain, likely or unknown. Say unknown when the evidence does not show it; never speculate.
+3. `holdsUp`: what the stop delays or puts at risk, besides the items waiting for it, which Conveyor lists itself.
+4. `whoActs`: who has to do something next, and what.
+5. `options`: two to four concrete choices, exactly one recommended (with `recommendedReason`), each with a cost or risk. An option's kind is `retry-now`, `retry-later` (with `delayMinutes`), `return` (with an earlier stage to go back to) or `pause`. Conveyor writes what each option does, so do not describe it.
 
-- "CI is failing: test `runs the string with $SHELL -c` in `tests/runner/claude-egress.test.ts` expects `ok` and gets nothing."
-- "The agent's commands cannot run: `git status` exits with 127 (command not found)."
-- "The implementation agent stopped without pushing a commit."
-- "The agent is waiting for an answer: which database should the import use?"
+Cite the evidence you used: finding ids, criterion numbers (`AC-3`), commit hashes and task names must exist, or the call is refused. Do not include log excerpts, stack traces or links. A stop that repeats the previous one (same stage, same change, already retried) must not recommend a plain retry. Do not retry, answer or change anything.
 
 ## Expected result
 

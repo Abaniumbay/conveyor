@@ -27,6 +27,8 @@ cli conveyor diagnostics export
 cli conveyor doctor
 cli conveyor events
 cli conveyor init
+cli conveyor item answer
+cli conveyor item choose
 cli conveyor item dismiss-finding
 cli conveyor item history
 cli conveyor item logs
@@ -93,6 +95,7 @@ cli-option conveyor events --since
 cli-option conveyor events --type
 cli-option conveyor init --admin-password-file
 cli-option conveyor init --admin-username
+cli-option conveyor item choose --note
 cli-option conveyor item dismiss-finding --reason
 cli-option conveyor item logs --follow
 cli-option conveyor item retry --note
@@ -527,13 +530,16 @@ event item.enrolled
 event item.fenced
 event item.metadataChanged
 event item.offboarded
+event item.optionChosen
 event item.promoted
 event item.purged
 event item.queueChanged
 event item.relationshipsChanged
 event item.requeued
+event item.retryScheduleEnded
+event item.retryScheduled
 event item.stageChanged
-event item.stopSummaryRecorded
+event item.stopExplanationRecorded
 event item.unpromoted
 event item.updated
 event itemSource.itemChanged
@@ -652,17 +658,23 @@ event-field item.discovered number
 event-field item.enrolled generation
 event-field item.fenced epoch
 event-field item.offboarded status
+event-field item.optionChosen kind
+event-field item.optionChosen stopId
 event-field item.promoted order
 event-field item.purged number
 event-field item.queueChanged rank
 event-field item.relationshipsChanged dependencies
 event-field item.relationshipsChanged parentId
 event-field item.requeued reason
+event-field item.retryScheduleEnded outcome
+event-field item.retryScheduleEnded stopId
+event-field item.retryScheduled runAt
+event-field item.retryScheduled stopId
 event-field item.stageChanged fromStage
 event-field item.stageChanged fromState
 event-field item.stageChanged toStage
 event-field item.stageChanged toState
-event-field item.stopSummaryRecorded stopId
+event-field item.stopExplanationRecorded stopId
 event-field item.updated changed
 event-field item.updated number
 event-field itemSource.itemChanged action
@@ -887,7 +899,7 @@ task operator.findItem
 task operator.getBoard
 task operator.getItemHistory
 task operator.moveBacklogItem
-task operator.recordStopSummary
+task operator.recordStopExplanation
 task operator.reportStoppedItemOutcome
 task operator.retryItem
 task operator.retryStoppedItem
@@ -1073,9 +1085,21 @@ task-input operator.getItemHistory runLimit
 task-input operator.moveBacklogItem beforeItemId
 task-input operator.moveBacklogItem itemId
 task-input operator.moveBacklogItem position
-task-input operator.recordStopSummary itemId
-task-input operator.recordStopSummary stopId
-task-input operator.recordStopSummary summary
+task-input operator.recordStopExplanation cause
+task-input operator.recordStopExplanation certainty
+task-input operator.recordStopExplanation holdsUp
+task-input operator.recordStopExplanation itemId
+task-input operator.recordStopExplanation options
+task-input operator.recordStopExplanation options[].cost
+task-input operator.recordStopExplanation options[].delayMinutes
+task-input operator.recordStopExplanation options[].kind
+task-input operator.recordStopExplanation options[].label
+task-input operator.recordStopExplanation options[].recommended
+task-input operator.recordStopExplanation options[].recommendedReason
+task-input operator.recordStopExplanation options[].stage
+task-input operator.recordStopExplanation stopId
+task-input operator.recordStopExplanation whatHappened
+task-input operator.recordStopExplanation whoActs
 task-input operator.reportStoppedItemOutcome itemId
 task-input operator.reportStoppedItemOutcome reason
 task-input operator.retryItem itemId

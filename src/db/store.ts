@@ -19,29 +19,15 @@ import { CriterionApprovals, ReviewBaselines } from "./review-records";
 import { ReviewThreads } from "./review-threads";
 import { ReviewRounds } from "./review-rounds";
 import { ItemTodos } from "./todos";
+import { StopExplanations } from "./stop-explanations";
 import { ReleaseLookups } from "./release-lookups";
 import { StepExecutions, type StepExecution } from "./step-executions";
 import { Workers } from "./workers";
 
-/** The longest stop summary the Operator may record, in characters. */
-export const STOP_SUMMARY_MAX_LENGTH = 300;
-
-/**
- * Why a stop summary is not acceptable, or null. A summary is one or two plain sentences: no line break,
- * no fenced or multi-line code (backticks spanning lines cannot occur without a line break) and no URL.
- * Inline code for a test, command or file name is allowed.
- */
-export function stopSummaryFormatError(summary: string): string | null {
-  if (/[\r\n\u2028\u2029]/.test(summary)) return "A stop summary cannot contain a line break";
-  if (summary.includes("```")) return "A stop summary cannot contain a code block";
-  if (/[a-z][a-z0-9+.-]*:\/\/|\bwww\./i.test(summary)) return "A stop summary cannot contain a URL";
-  return null;
-}
-
-/** The deterministic stand-in for a stop summary: the first line of the recorded reason, cut to the summary length limit. */
+/** The deterministic one-line stand-in for a stop with no explanation: the first line of the recorded reason, cut to 300 characters. */
 export function stopHeadline(reason: string): string {
   const firstLine = reason.trim().split(/\r\n|[\r\n\u2028\u2029]/)[0]!.replace(/\s+/g, " ").trim();
-  return firstLine.slice(0, STOP_SUMMARY_MAX_LENGTH).trimEnd();
+  return firstLine.slice(0, 300).trimEnd();
 }
 
 export interface RepositoryRecord {
@@ -464,6 +450,7 @@ export class ConveyorStore {
   readonly #reviewRounds: ReviewRounds;
   readonly #manualGates: ManualGateApprovals;
   readonly #todos: ItemTodos;
+  readonly #stopExplanations: StopExplanations;
   readonly #releaseLookups: ReleaseLookups;
   readonly #workers: Workers;
   readonly #stepExecutions: StepExecutions;
@@ -483,6 +470,7 @@ export class ConveyorStore {
     this.#reviewRounds = new ReviewRounds(database);
     this.#manualGates = new ManualGateApprovals(database);
     this.#todos = new ItemTodos(database);
+    this.#stopExplanations = new StopExplanations(database, (issueId) => this.currentStopId(issueId));
     this.#releaseLookups = new ReleaseLookups(database);
     this.#workers = new Workers(database);
     this.#stepExecutions = new StepExecutions(database);
@@ -565,6 +553,11 @@ export class ConveyorStore {
   /** Manual gate approvals and board approval requirements. */
   manualGates(): ManualGateApprovals {
     return this.#manualGates;
+  }
+
+  /** The explanations of items' stops, what Conveyor remembers about stops, and the retries chosen for later. */
+  stopExplanations(): StopExplanations {
+    return this.#stopExplanations;
   }
 
   /** Each item's agent todo list. */
@@ -770,6 +763,8 @@ export class ConveyorStore {
     return this.#database.query(`SELECT e.id, e.category, e.target FROM push_events e
       WHERE EXISTS (SELECT 1 FROM push_event_subscriptions es WHERE es.event_id = e.id
         AND NOT EXISTS (SELECT 1 FROM push_deliveries d WHERE d.event_id = es.event_id AND d.subscription_id = es.subscription_id))
+        -- A stop is announced once its explanation is written or the run that writes it has ended.
+        AND NOT (e.category = 'stopped' AND EXISTS (SELECT 1 FROM runs r WHERE r.issue_id = e.target AND r.kind = 'steering' AND r.status = 'running'))
       ORDER BY e.created_at, e.id`).all() as PushEvent[];
   }
 
@@ -2396,6 +2391,7 @@ export class ConveyorStore {
       .query("SELECT issue_id, kind, from_stage, to_stage FROM stage_transitions WHERE id = ?")
       .get(id) as { issue_id: string; kind: string; from_stage: string | null; to_stage: string | null } | null;
     if (!row) return;
+    if (status === "completed" && row.kind === "stopped") this.#stopExplanations.recordStop(row.issue_id, id, row.to_stage ?? row.from_stage);
     this.#events.append("journey.recorded", { transitionId: id, kind: row.kind, fromStage: row.from_stage, toStage: row.to_stage, status }, { issueId: row.issue_id });
   }
 
@@ -2405,43 +2401,6 @@ export class ConveyorStore {
       .query("SELECT id, kind FROM stage_transitions WHERE issue_id = ? AND status = 'completed' ORDER BY created_at DESC, rowid DESC LIMIT 1")
       .get(issueId) as { id: string; kind: string } | null;
     return row?.kind === "stopped" ? row.id : null;
-  }
-
-  /**
-   * Records the Operator's summary of one stop of an item, replacing an earlier one. Advice only: it
-   * changes nothing else about the item. Refused when `stopId` is not the item's current stop.
-   */
-  recordStopSummary(input: { issueId: string; stopId: string; summary: string }): void {
-    const summary = input.summary.trim();
-    if (summary.length === 0) throw new Error("A stop summary cannot be empty");
-    if (summary.length > STOP_SUMMARY_MAX_LENGTH) throw new Error(`A stop summary is at most ${STOP_SUMMARY_MAX_LENGTH} characters`);
-    const formatError = stopSummaryFormatError(summary);
-    if (formatError) throw new Error(formatError);
-    this.#database.transaction(() => {
-      if (this.currentStopId(input.issueId) !== input.stopId) throw new Error(`Stop ${input.stopId} is not the current stop of ${input.issueId}`);
-      this.#database
-        .query(
-          `INSERT INTO item_stop_summaries(issue_id, stop_id, summary, recorded_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT(issue_id) DO UPDATE SET stop_id = excluded.stop_id, summary = excluded.summary, recorded_at = excluded.recorded_at`,
-        )
-        .run(input.issueId, input.stopId, summary, now());
-      this.#events.append("item.stopSummaryRecorded", { stopId: input.stopId }, { issueId: input.issueId });
-    })();
-  }
-
-  /** Removes the summary recorded for one stop of an item (a failed summary run leaves none). */
-  clearStopSummary(input: { issueId: string; stopId: string }): void {
-    this.#database.query("DELETE FROM item_stop_summaries WHERE issue_id = ? AND stop_id = ?").run(input.issueId, input.stopId);
-  }
-
-  /** The summary recorded for the item's current stop; null when none was, or the item has moved on. */
-  currentStopSummary(issueId: string): string | null {
-    const stopId = this.currentStopId(issueId);
-    if (stopId === null) return null;
-    const row = this.#database
-      .query("SELECT summary FROM item_stop_summaries WHERE issue_id = ? AND stop_id = ?")
-      .get(issueId, stopId) as { summary: string } | null;
-    return row?.summary ?? null;
   }
 
   listStageTransitions(issueId: string): StoredStageTransition[] {

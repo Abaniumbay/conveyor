@@ -7,6 +7,7 @@ import { Reports } from "./report-page";
 import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
+import type { StopExplanationView } from "../core/stop-explanation";
 import { formatDuration, reasonSummary } from "./format";
 import { CoordinatorRow, LatestLoad, Problems, WorkerLoadSections } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
@@ -290,13 +291,13 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
           <span role="status" aria-live="polite" data-resume-rollup-status />
         </form>}
         {issue.waiting && <WaitingLine issue={issue} className="waiting-detail" />}
-        {issue.blocked && (
+        {(issue.blocked || issue.stopExplanation) && (
           <section class="blocked-summary" aria-label="Blocking reason">
             <h3>Blocking reason</h3>
+            {issue.stopExplanation && <StopExplanation issue={issue} explanation={issue.stopExplanation} canManage={canManage} />}
             {issue.reason
               ? <Fragment>
-                <p class="blocked-summary-text">{issue.stopSummary ?? issue.stopHeadline ?? reasonSummary(issue.reason)}</p>
-                {issue.stopSummary && <p class="blocked-summary-by">Summary by the Operator</p>}
+                {!issue.stopExplanation && <p class="blocked-summary-text">{issue.stopHeadline ?? reasonSummary(issue.reason)}</p>}
                 <button type="button" class="action-button action-button--secondary" data-full-result-open={`${id}-full-result`} aria-haspopup="dialog">View full result</button>
               </Fragment>
               : <p class="blocked-summary-text">Conveyor received a stopped state, but no reason was recorded. Add the concrete blocker and required action in Conversation before resuming this item.</p>}
@@ -305,7 +306,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
         )}
         <dl class="details-facts">
           {issue.activity && <Fragment><dt>Current step</dt><dd>{issue.activity}</dd></Fragment>}
-          {!issue.blocked && issue.reason && <Fragment><dt>Source note</dt><dd>{issue.reason}</dd></Fragment>}
+          {!(issue.blocked || issue.stopExplanation) && issue.reason && <Fragment><dt>Source note</dt><dd>{issue.reason}</dd></Fragment>}
           {issue.cost && <Fragment><dt>Usage</dt><dd>{issue.cost}</dd></Fragment>}
           {issue.duration && <Fragment><dt>Duration</dt><dd>{issue.duration}</dd></Fragment>}
         </dl>
@@ -436,7 +437,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
       >
         {live?.activity}
       </section>
-      {issue.blocked && issue.reason && (
+      {(issue.blocked || issue.stopExplanation) && issue.reason && (
         <dialog class="full-result" id={`${id}-full-result`} aria-labelledby={`${id}-full-result-title`}>
           <header>
             <h3 id={`${id}-full-result-title`}>Full result · #{issue.number}</h3>
@@ -1280,9 +1281,54 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
   );
 }
 
+const certaintyLabel = { certain: "Certain", likely: "Likely", unknown: "Not known" } as const;
+
+/** What a stopped item's owner reads and can choose: the five parts, then one form per option and a box for their own words. All text is rendered as text. */
+function StopExplanation({ issue, explanation, canManage }: { issue: IssueCardViewModel; explanation: StopExplanationView; canManage: boolean }) {
+  const route = encodeURIComponent(issue.id);
+  return (
+    <div class="stop-explanation" data-stop-explanation data-stop-source={explanation.source}>
+      <dl class="stop-explanation-parts">
+        <dt>What happened</dt><dd data-stop-part="what-happened">{explanation.whatHappened}</dd>
+        <dt>Why <span class="stop-certainty">({certaintyLabel[explanation.certainty]})</span></dt><dd data-stop-part="why">{explanation.why}</dd>
+        <dt>What it holds up</dt><dd data-stop-part="holds-up">
+          {explanation.holdsUp.waiting.length > 0 && <ul>{explanation.holdsUp.waiting.map((title) => <li key={title}>{title}</li>)}</ul>}
+          <span>{explanation.holdsUp.summary}</span>
+        </dd>
+        <dt>Who has to act</dt><dd data-stop-part="who-acts">{explanation.whoActs}</dd>
+      </dl>
+      <h4>Options</h4>
+      <ol class="stop-options">
+        {explanation.options.map((option) => (
+          <li key={option.id} class={option.recommended ? "stop-option stop-option--recommended" : "stop-option"} data-stop-option={option.id}>
+            <strong>{option.label}</strong>
+            {option.recommended && <span class="stop-recommended" data-stop-recommended> Recommended: {option.recommendedReason}</span>}
+            <p>{option.action}</p>
+            <p>Cost or risk: {option.cost}</p>
+            {canManage && <form class="retry-form" data-choose-form data-choose-url={`/api/issues/${route}/choose`}>
+              <input type="hidden" name="optionId" value={option.id} />
+              <button type="submit" class="action-button action-button--secondary">{option.label}</button>
+            </form>}
+          </li>
+        ))}
+      </ol>
+      {canManage && <Fragment>
+        <label for={`${issue.id}-stop-note`}>Optional note for the agent</label>
+        <textarea id={`${issue.id}-stop-note`} name="note" rows={2} maxLength={4000} placeholder="Add a note with your choice…" />
+        <form class="retry-form" data-stop-answer-form data-stop-answer-url={`/api/issues/${route}/answer`}>
+          <label for={`${issue.id}-stop-answer`}>Or answer in your own words</label>
+          <textarea id={`${issue.id}-stop-answer`} name="text" rows={2} maxLength={4000} />
+          <button type="submit" class="action-button action-button--secondary">Send answer</button>
+        </form>
+        <span role="status" aria-live="polite" data-stop-status />
+      </Fragment>}
+    </div>
+  );
+}
+
 /** Why a listed item needs a person; null when its wait for the source, shown on its own line, is all there is to say. */
 function needsYouReason(issue: IssueCardViewModel): string | null {
-  const reason = issue.stopSummary ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : null);
+  const reason = issue.stopExplanation?.whatHappened ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : null);
   if (reason !== null || issue.awaitingSource) return reason;
   return issue.activity ?? `${issue.state.replaceAll("-", " ")} needs intervention`;
 }

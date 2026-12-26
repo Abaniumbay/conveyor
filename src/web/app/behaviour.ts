@@ -543,7 +543,7 @@ function formFields(form: HTMLFormElement, csrfToken: string): URLSearchParams {
 }
 
 /** The forms the application sends itself; any other form posts to the server as it always did. */
-const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-resume-form], [data-pause-form], [data-promote-form], [data-unpromote-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-worker-drain], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
+const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-choose-form], [data-stop-answer-form], [data-resume-form], [data-pause-form], [data-promote-form], [data-unpromote-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-worker-drain], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
 
 /** Shows a form's outcome in its status line. */
 function formStatus(form: HTMLFormElement, message: string, error: boolean): void {
@@ -730,6 +730,31 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     return true;
   }
   if (form.matches("[data-promote-form], [data-unpromote-form]")) return submitPromotionForm(form, csrfToken);
+  if (form.matches("[data-choose-form], [data-stop-answer-form]")) {
+    const answer = form.matches("[data-stop-answer-form]");
+    const url = form.getAttribute(answer ? "data-stop-answer-url" : "data-choose-url");
+    const button = form.querySelector("button[type='submit']");
+    const status = form.closest("[data-stop-explanation]")?.querySelector("[data-stop-status]");
+    const note = form.closest("[data-stop-explanation]")?.querySelector("textarea[name='note']");
+    const text = form.querySelector("textarea[name='text']");
+    if (!url || !(button instanceof HTMLButtonElement)) return true;
+    const fields = new URLSearchParams({ csrf: csrfToken });
+    if (answer) fields.set("text", text instanceof HTMLTextAreaElement ? text.value : "");
+    else {
+      fields.set("optionId", form.querySelector("input[name='optionId']")?.getAttribute("value") ?? "");
+      fields.set("note", note instanceof HTMLTextAreaElement ? note.value : "");
+    }
+    button.disabled = true;
+    if (status) status.textContent = "Sending…";
+    try {
+      await post(url, fields);
+      if (status) status.textContent = "Done. Conveyor is carrying it out.";
+    } catch (error) {
+      if (status) status.textContent = `It failed${error instanceof Error ? `: ${error.message}` : "."}`;
+      button.disabled = false;
+    }
+    return true;
+  }
   if (form.matches("[data-retry-form], [data-resume-form], [data-pause-form], [data-resume-rollup-form]")) {
     const retry = form.matches("[data-retry-form]");
     const rollup = form.matches("[data-resume-rollup-form]");

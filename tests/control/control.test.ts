@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { chmod, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -11,6 +11,7 @@ import { runCli } from "../../src/cli/main";
 import type { ConveyorConfig } from "../../src/config/load";
 import { createControlHandler, serveControlSocket } from "../../src/control/server";
 import { ConveyorStore } from "../../src/db/store";
+import { fallbackSentence, type RecordedExplanation } from "../../src/core/stop-explanation";
 import { ReviewFindings } from "../../src/db/review-findings";
 import { ConsoleSink, log, type LogRecord } from "../../src/log/logger";
 import { createWebAuth, hashPassword } from "../../src/web/auth";
@@ -149,7 +150,7 @@ async function running(options: {
     const code = await runCli([...argv, "--home", home], { out: (text) => out.push(text), err: (text) => err.push(text), environment: {}, interactive: false });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
-  return { home, socket, store, config, service, issues, cli, calls };
+  return { home, socket, store, config, service, issues, cli, calls, github };
 }
 
 describe("control socket", () => {
@@ -1400,3 +1401,294 @@ describe("promoting an item", () => {
     expect(reopened.events().read({ type: "item.promoted" }).filter((event) => event.issueId === "issue-1")).toHaveLength(1);
   });
 });
+
+describe("choosing among a stopped item's options", () => {
+  const LONG = `Required check failed: ${"x".repeat(480)}ENDMARK`;
+  const EXPLANATION: RecordedExplanation = {
+    whatHappened: "The builder stopped before finishing the search page.",
+    cause: "The build ran out of memory.", certainty: "likely",
+    holdsUp: "Nothing finished is at risk.", whoActs: "You: pick an option below.",
+    options: [
+      { label: "Run it again", kind: "retry-now", recommended: true, recommendedReason: "The limit was hit once.", cost: "Uses another agent run." },
+      { label: "Try again later", kind: "retry-later", delayMinutes: 30, recommended: false, cost: "The item waits half an hour." },
+      { label: "Pause the item", kind: "pause", recommended: false, cost: "Nothing moves until you resume it." },
+    ],
+  };
+
+  /** Records a stop with its explanation for an item; returns the ids of its options. */
+  function stop(store: ConveyorStore, issueId: string, explanation: RecordedExplanation | null = EXPLANATION, reason = LONG) {
+    const id = `stop-${issueId}-${store.events().latestSeq()}-${Math.random().toString(36).slice(2, 8)}`;
+    const issue = store.getIssue(issueId)!;
+    store.beginStageTransition({ id, issueId, fromStage: issue.projectedStage, toStage: issue.projectedStage, kind: "stopped", sourceMutationId: null, detail: { reason, requiredFixes: [], resultStatus: null } });
+    store.completeStageTransition(id);
+    if (explanation) store.stopExplanations().record(issueId, id, explanation);
+    return id;
+  }
+  const shownJson = async (cli: Awaited<ReturnType<typeof running>>["cli"], ref = "app:1") =>
+    JSON.parse((await cli("item", "show", ref, "--json")).out) as { explanation: null | { stopId: string; whatHappened: string; options: Array<{ id: string; label: string; kind: string; recommended: boolean }> }; blocker: string | null };
+  const optionId = async (cli: Awaited<ReturnType<typeof running>>["cli"], label: string, ref = "app:1") =>
+    (await shownJson(cli, ref)).explanation!.options.find((option) => option.label === label)!.id;
+
+  function web(context: Awaited<ReturnType<typeof running>>, role: "superuser" | "user" = "superuser") {
+    const account = { id: role, username: role, role, avatar: "🦊", sessionVersion: 1, passwordHash: "unused" };
+    const auth = createWebAuth({ passwordHash: undefined, sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes", accountById: () => account, accountByUsername: () => account });
+    const session = auth.createSession({ id: role, username: role, role, avatar: "🦊", sessionVersion: 1 })!;
+    const handler = createWebHandler(webDependenciesOf(context.service, auth, role));
+    const post = (issue: string, action: "choose" | "answer" | "retry", fields: Record<string, string>, options: { csrf?: string | null; cookie?: string | null } = {}) => {
+      const csrf = options.csrf === undefined ? session.csrfToken : options.csrf;
+      const form = new URLSearchParams(csrf === null ? fields : { csrf, ...fields });
+      return handler(new Request(`http://localhost/api/issues/${issue}/${action}`, {
+        method: "POST",
+        headers: { ...(options.cookie === null ? {} : { cookie: options.cookie ?? session.cookie }), "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        body: form.toString(),
+      }));
+    };
+    return { post, session };
+  }
+  const messages = (store: ConveyorStore, issueId = "issue-1") => store.listConversationMessages(issueId).map((message) => `${message.actorName}: ${message.message}`).join("\n");
+
+  test("AC-5.1 AC-5.2 AC-6.1 item show prints the five parts, the whole reason and a command for every option", async () => {
+    const { store, cli } = await running();
+    stop(store, "issue-1");
+    const shown = (await cli("item", "show", "app:1")).out;
+    for (const text of ["What happened", EXPLANATION.whatHappened, "Why", "Likely cause: The build ran out of memory.", "What it holds up", "Who has to act", "Options", "Run it again", "Try again later", "Pause the item", "Uses another agent run.", "The item waits half an hour.", "recommended", "The limit was hit once."]) {
+      expect(shown).toContain(text);
+    }
+    const ids = [...shown.matchAll(/conveyor item choose app:1 (\S+)/g)].map((match) => match[1]);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(3);
+    expect(shown).toContain("conveyor item answer app:1 <text>");
+    expect(shown).toContain("ENDMARK");
+    expect(shown).toContain(LONG);
+  });
+
+  test("AC-7.1 AC-7.2 item show --json carries the explanation of a stopped item and null for an active one", async () => {
+    const { store, cli, config } = await running();
+    stop(store, "issue-1");
+    const json = await shownJson(cli);
+    expect(json.explanation).toMatchObject({ whatHappened: EXPLANATION.whatHappened });
+    expect(json.explanation!.options.map((option) => [option.label, option.kind, option.recommended])).toEqual([["Run it again", "retry-now", true], ["Try again later", "retry-later", false], ["Pause the item", "pause", false]]);
+    store.setIssueProjection("issue-2", { stage: "implementation", state: "active", warning: null });
+    store.setStageState({ issueId: "issue-2", stageId: "implementation", status: "active", feedbackCycle: 0, configHash: config.hash });
+    expect((await shownJson(cli, "app:2")).explanation).toBeNull();
+  });
+
+  test("AC-8.1 AC-8.2 status shows the whole what-happened sentence, or the fallback sentence", async () => {
+    const { store, cli } = await running();
+    const long = `${"The builder stopped ".repeat(14)}ENDMARK.`;
+    stop(store, "issue-1", { ...EXPLANATION, whatHappened: long });
+    stop(store, "issue-2", null);
+    const status = (await cli("status")).out;
+    expect(status).toContain(long);
+    expect(status).toContain(fallbackSentenceFor("blocked"));
+  });
+
+  test("AC-27.1 AC-33.1 a stop without a recorded explanation shows the fallback with a retry-now and a pause option", async () => {
+    const { store, cli } = await running();
+    stop(store, "issue-1", null);
+    const json = await shownJson(cli);
+    expect(json.explanation!.whatHappened).toBe(fallbackSentenceFor("blocked"));
+    expect(json.explanation!.options.map((option) => option.kind)).toEqual(["retry-now", "pause"]);
+    expect(json.explanation!.options.filter((option) => option.recommended)).toHaveLength(1);
+    const shown = (await cli("item", "show", "app:1")).out;
+    expect(shown).toContain("Technical reason");
+    expect(shown).toContain("ENDMARK");
+  });
+
+  test("AC-39.1 AC-39.2 AC-40.1 choosing retry-now is the same retry an item retry makes, and the agent gets the option and the note", async () => {
+    const twin = await running();
+    stop(twin.store, "issue-1", EXPLANATION);
+    const retried = await twin.cli("item", "retry", "app:1", "--note", "Look at it again");
+    expect(retried.code).toBe(0);
+    const expected = { labels: [...twin.issues[0]!.labels], projection: twin.store.getIssue("issue-1")!.projectedState };
+
+    const { store, cli, issues } = await running();
+    stop(store, "issue-1");
+    const id = await optionId(cli, "Run it again");
+    const chosen = await cli("item", "choose", "app:1", id, "--note", "Use the smaller build");
+    expect(chosen.code).toBe(0);
+    expect(issues[0]!.labels).toEqual(expected.labels);
+    expect(store.getIssue("issue-1")!.projectedState).toBe(expected.projection);
+    const conversation = messages(store);
+    expect(conversation).toContain("Run it again");
+    expect(conversation).toContain("Use the smaller build");
+    expect(conversation).toContain("(CLI)");
+  });
+
+  test("AC-39.3 AC-50.1 the dashboard chooses for a superuser only, needs a session and the token, and refuses a note over 4,000 characters", async () => {
+    const context = await running();
+    const { store, cli } = context;
+    stop(store, "issue-1");
+    const id = await optionId(cli, "Run it again");
+    const superuser = web(context);
+    const reader = web(context, "user");
+    expect((await reader.post("issue-1", "choose", { optionId: id })).status).toBe(403);
+    expect((await superuser.post("issue-1", "choose", { optionId: id }, { cookie: null })).status).toBe(401);
+    expect((await superuser.post("issue-1", "choose", { optionId: id }, { csrf: "wrong" })).status).toBe(403);
+    expect((await superuser.post("issue-1", "choose", { optionId: id, note: "x".repeat(4_001) })).status).toBe(400);
+    expect((await superuser.post("issue-1", "choose", { note: "no option" })).status).toBe(400);
+    expect(messages(store)).not.toContain("Run it again");
+    const accepted = await superuser.post("issue-1", "choose", { optionId: id, note: "From the page" });
+    expect(accepted.status).toBe(202);
+    expect(messages(store)).toContain("From the page");
+    expect(messages(store)).toContain("superuser");
+  });
+
+  test("AC-40.2 AC-49.1 an option id that is not the current stop's, or a stop that was left, is refused and changes nothing", async () => {
+    const context = await running();
+    const { store, cli, issues } = context;
+    stop(store, "issue-1");
+    const stale = await optionId(cli, "Run it again");
+    const before = { labels: [...issues[0]!.labels], state: store.getIssue("issue-1")!.projectedState };
+    const unknown = await cli("item", "choose", "app:1", "no-such-option");
+    expect(unknown.code).not.toBe(0);
+    // The item stops again: the earlier stop's option ids no longer apply.
+    stop(store, "issue-1");
+    const moved = await cli("item", "choose", "app:1", stale);
+    expect(moved.code).not.toBe(0);
+    expect(moved.err).toContain("moved on");
+    const response = await web(context).post("issue-1", "choose", { optionId: stale });
+    expect(response.status).toBe(409);
+    expect(issues[0]!.labels).toEqual(before.labels);
+    expect(store.getIssue("issue-1")!.projectedState).toBe(before.state);
+    expect(messages(store)).toBe("");
+  });
+
+  test("AC-41.1 AC-42.1 AC-44.1 a retry chosen for later is stored, waits, and runs once the delay has passed", async () => {
+    const { store, cli, service, issues } = await running();
+    stop(store, "issue-1");
+    const id = await optionId(cli, "Try again later");
+    const now = Date.now();
+    setSystemTime(new Date(now));
+    try {
+      expect((await cli("item", "choose", "app:1", id, "--note", "After the nightly build")).code).toBe(0);
+      expect(store.getIssue("issue-1")!.projectedState).toBe("blocked");
+      expect((await shownJson(cli)).explanation).toMatchObject({ retryAt: new Date(now + 30 * 60_000).toISOString() });
+      expect(messages(store)).not.toContain("After the nightly build");
+      setSystemTime(new Date(now + 29 * 60_000));
+      await service.runDueRetries();
+      expect(store.getIssue("issue-1")!.projectedState).toBe("blocked");
+      setSystemTime(new Date(now + 31 * 60_000));
+      await service.runDueRetries();
+      expect(issues[0]!.labels).not.toContain("conveyor:blocked");
+      expect(store.getIssue("issue-1")!.projectedState).not.toBe("blocked");
+      expect(messages(store)).toContain("After the nightly build");
+      await service.runDueRetries();
+      expect(store.events().read({ type: "item.retryScheduleEnded" })).toHaveLength(1);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("AC-32.1 AC-32.2 while a retry waits, who-acts says nobody needs to; before and after it does not", async () => {
+    const { store, cli } = await running();
+    stop(store, "issue-1");
+    expect((await shownJson(cli)).explanation).toMatchObject({ whoActs: "You: pick an option below." });
+    await cli("item", "choose", "app:1", await optionId(cli, "Try again later"));
+    expect(((await shownJson(cli)).explanation as unknown as { whoActs: string }).whoActs).toContain("Nobody needs to act");
+    expect((await cli("item", "show", "app:1")).out).toContain("Nobody needs to act");
+  });
+
+  test("AC-43.1 AC-42.2 a retry chosen for later survives a restart and does nothing when the item was retried by hand before", async () => {
+    const first = await running();
+    stop(first.store, "issue-1");
+    await first.cli("item", "choose", "app:1", await optionId(first.cli, "Try again later"));
+    const pending = first.store.sqlite().query("SELECT issue_id FROM item_scheduled_retries").all();
+    expect(pending).toHaveLength(1);
+    // A second service over the same database: the stored row is what carries the retry.
+    const { service: second } = await (async () => {
+      const service = new ConveyorService(first.config, first.store, first.github as never, { githubCalls: new CallMeter() });
+      service.drain("tests");
+      cleanups.push(() => service.close());
+      return { service };
+    })();
+    setSystemTime(new Date(Date.now() + 31 * 60_000));
+    try {
+      await second.runDueRetries();
+    } finally {
+      setSystemTime();
+    }
+    expect(first.store.getIssue("issue-1")!.projectedState).not.toBe("blocked");
+
+    const other = await running();
+    stop(other.store, "issue-1");
+    await other.cli("item", "choose", "app:1", await optionId(other.cli, "Try again later"));
+    await other.cli("item", "retry", "app:1");
+    const before = other.store.events().read({ type: "item.requeued" }).length;
+    setSystemTime(new Date(Date.now() + 31 * 60_000));
+    try {
+      await other.service.runDueRetries();
+    } finally {
+      setSystemTime();
+    }
+    expect(other.store.events().read({ type: "item.requeued" }).length).toBe(before);
+    expect(other.store.sqlite().query("SELECT issue_id FROM item_scheduled_retries").all()).toHaveLength(0);
+  });
+
+  test("AC-46.1 choosing pause pauses the item as item pause does", async () => {
+    const twin = await running();
+    stop(twin.store, "issue-1");
+    await twin.cli("item", "pause", "app:1");
+    const expected = [...twin.issues[0]!.labels];
+    const { store, cli, issues } = await running();
+    stop(store, "issue-1");
+    expect((await cli("item", "choose", "app:1", await optionId(cli, "Pause the item"), "--note", "Waiting for the key")).code).toBe(0);
+    expect(issues[0]!.labels).toEqual(expected);
+    expect(messages(store)).toContain("Waiting for the key");
+  });
+
+  test("AC-45.1 AC-45.2 a return option sends the item to the earlier stage, and a stage that is not earlier is never offered", async () => {
+    const { store, cli, issues } = await running({ ciRetryRoute: true });
+    const explanation: RecordedExplanation = { ...EXPLANATION, options: [
+      { label: "Go back to implementation", kind: "return", stage: "implementation", recommended: true, recommendedReason: "The change needs a fix.", cost: "Repeats the implementation." },
+      { label: "Run it again", kind: "retry-now", recommended: false, cost: "Repeats the same failure." },
+    ] };
+    stop(store, "issue-1", explanation);
+    const json = await shownJson(cli);
+    expect(json.explanation!.options.map((option) => option.label)).toEqual(["Go back to implementation", "Run it again"]);
+    expect((await cli("item", "choose", "app:1", json.explanation!.options[0]!.id, "--note", "Fix the lint errors")).code).toBe(0);
+    expect(issues[0]!.labels).toContain("conveyor:implementation");
+    expect(store.getIssue("issue-1")).toMatchObject({ projectedStage: "implementation" });
+    expect(messages(store)).toContain("Fix the lint errors");
+  });
+
+  test("AC-47.1 AC-47.2 AC-48.1 AC-48.2 AC-51.1 AC-51.2 an answer in the owner's words retries the stage with those words, and an empty one is a usage error", async () => {
+    const context = await running();
+    const { store, cli, issues } = context;
+    stop(store, "issue-1");
+    expect((await cli("item", "answer", "app:1")).code).toBe(EXIT.usage);
+    expect((await cli("item", "answer", "app:1", "   ")).code).not.toBe(0);
+    expect(messages(store)).toBe("");
+    const answered = await cli("item", "answer", "app:1", "Use", "the", "smaller", "build");
+    expect(answered.code).toBe(0);
+    expect(messages(store)).toContain("Use the smaller build");
+    expect(messages(store)).toContain("(CLI): Use the smaller build");
+    expect(issues[0]!.labels).not.toContain("conveyor:blocked");
+
+    stop(store, "issue-2", EXPLANATION);
+    expect((await web(context).post("issue-2", "answer", { text: "Answer from the page" })).status).toBe(202);
+    expect(messages(store, "issue-2")).toContain("Answer from the page");
+    expect(messages(store, "issue-2")).toContain("superuser");
+    expect((await web(context).post("issue-2", "answer", { text: "" })).status).toBe(400);
+  });
+
+  test("AC-44.2 AC-44.3 a retry waiting for its time is dropped when the item is paused", async () => {
+    const { store, cli, service } = await running();
+    stop(store, "issue-1");
+    await cli("item", "choose", "app:1", await optionId(cli, "Try again later"));
+    await cli("item", "pause", "app:1");
+    const before = store.events().read({ type: "item.requeued" }).length;
+    setSystemTime(new Date(Date.now() + 31 * 60_000));
+    try {
+      await service.runDueRetries();
+    } finally {
+      setSystemTime();
+    }
+    expect(store.events().read({ type: "item.requeued" }).length).toBe(before);
+    expect(store.sqlite().query("SELECT issue_id FROM item_scheduled_retries").all()).toHaveLength(0);
+  });
+});
+
+function fallbackSentenceFor(state: Parameters<typeof fallbackSentence>[0]): string {
+  return fallbackSentence(state);
+}

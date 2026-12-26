@@ -46,6 +46,15 @@ export interface StatusTimestamps {
   runFinishedAt?: string;
 }
 
+/** A stopped item's explanation as the comment shows it. */
+export interface StatusExplanation {
+  whatHappened: string;
+  why: string;
+  holdsUp: string;
+  whoActs: string;
+  options: ReadonlyArray<{ label: string; action: string; cost: string; recommended: boolean; recommendedReason: string | null }>;
+}
+
 export interface StatusCommentInput {
   issue: StatusIssue;
   stage: string;
@@ -54,6 +63,8 @@ export interface StatusCommentInput {
   activity?: string;
   rationale?: string;
   blocker?: string;
+  /** The five parts of the stop's explanation; with it, the blocker (the full technical reason) is collapsed below it. */
+  explanation?: StatusExplanation;
   acceptanceCriteria?: readonly StatusAcceptanceCriterion[];
   parent?: StatusIssueReference;
   children?: readonly StatusIssueReference[];
@@ -74,6 +85,11 @@ function text(value: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/([\\`*_{}\[\]()|])/g, "\\$1");
+}
+
+/** The text with its lines kept, safe inside an HTML block. */
+function rawText(value: string): string {
+  return value.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 function optionalLine(label: string, value: string | undefined): string | undefined {
@@ -147,8 +163,26 @@ export function renderStatusComment(input: StatusCommentInput): string {
     optionalLine("Status", input.status),
     optionalLine("Activity", input.activity),
     optionalLine("Rationale", input.rationale),
-    optionalLine("Blocker", input.blocker),
+    input.explanation ? undefined : optionalLine("Blocker", input.blocker),
   ].filter((line): line is string => line !== undefined);
+
+  if (input.explanation) {
+    const explanation = input.explanation;
+    lines.push("", ...section("Why it stopped", [
+      `- What happened: ${text(explanation.whatHappened)}`,
+      `- Why: ${text(explanation.why)}`,
+      `- What it holds up: ${text(explanation.holdsUp)}`,
+      `- Who has to act: ${text(explanation.whoActs)}`,
+      "- Options:",
+      ...explanation.options.map((option, index) => {
+        const marker = option.recommended ? ` (recommended${option.recommendedReason ? ` — ${text(option.recommendedReason)}` : ""})` : "";
+        return `  ${index + 1}. **${text(option.label)}**${marker} — ${text(option.action)} Cost or risk: ${text(option.cost)}`;
+      }),
+    ]));
+    if (input.blocker !== undefined && input.blocker.trim().length > 0) {
+      lines.push("", "<details>", "<summary>Technical reason</summary>", "", "<pre>", rawText(input.blocker), "</pre>", "", "</details>");
+    }
+  }
 
   const criteria = (input.acceptanceCriteria ?? []).map((criterion) => {
     const evidence = criterion.evidence?.trim() ? ` — Evidence: ${text(criterion.evidence)}` : "";

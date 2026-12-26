@@ -5,6 +5,7 @@ import path from "node:path";
 
 import type { LiveIssueStatus } from "../../src/app/dashboard-sources";
 import { StatusCommentWriter } from "../../src/app/status-comments";
+import { explainStop, fallbackSentence } from "../../src/core/stop-explanation";
 import { ConveyorStore } from "../../src/db/store";
 
 const directories: string[] = [];
@@ -44,6 +45,7 @@ async function writer(options: { labels?: string[]; upsert?: (call: Upsert) => P
     criteria: () => [{ text: "Search finds issues by title", approved: true }],
     status: () => options.status ?? null,
     stopReason: () => options.stopReason ?? null,
+    stopExplanation: (issueId) => explainStop(store, issueId),
   });
   return { comments, store, upserts, refreshed, retitle: issue };
 }
@@ -101,6 +103,74 @@ describe("status comments", () => {
     store.setIssueProjection("issue", { stage: "build", state: "blocked", warning: null });
     await comments.update("issue");
     expect(upserts[0]!.markdown).toContain("The review found a blocking problem.");
+  });
+
+  /** The writer with a blocked item whose current stop was recorded with `reason`. */
+  async function stopped(reason: string, record: boolean) {
+    const w = await writer({ stopReason: reason });
+    w.store.setIssueProjection("issue", { stage: "build", state: "blocked", warning: null });
+    w.store.beginStageTransition({ id: "stop-1", issueId: "issue", fromStage: "build", toStage: "build", kind: "stopped", sourceMutationId: null, detail: { reason, requiredFixes: [], resultStatus: "blocked" } });
+    w.store.completeStageTransition("stop-1");
+    if (record) {
+      w.store.upsertIssue({ id: "dep", repositoryId: "app", sourceNumber: 2, sourceUrl: "https://example.com/2", title: "Build search UI", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+      w.store.upsertIssue({ id: "dep2", repositoryId: "app", sourceNumber: 3, sourceUrl: "https://example.com/3", title: "Add export", body: "", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+      w.store.replaceRelationships("dep", null, ["issue"]);
+      w.store.replaceRelationships("dep2", null, ["issue"]);
+      w.store.stopExplanations().record("issue", "stop-1", {
+        whatHappened: "The builder stopped before finishing.", cause: "The build ran out of memory.", certainty: "likely", holdsUp: "Nothing finished is at risk.",
+        whoActs: "You: pick an option below.",
+        options: [
+          { label: "Run it again", kind: "retry-now", recommended: true, recommendedReason: "The limit was hit only once.", cost: "Uses another run; <b>risk</b>." },
+          { label: "Pause the item", kind: "pause", recommended: false, cost: "Nothing moves until you resume it." },
+        ],
+      });
+    }
+    return w;
+  }
+
+  test("AC-3.1: a stopped item's comment shows the five parts and each option, escaped", async () => {
+    const { comments, upserts } = await stopped("The review found a blocking problem.", true);
+    await comments.update("issue");
+    const markdown = upserts[0]!.markdown;
+    for (const text of ["The builder stopped before finishing.", "Likely cause: The build ran out of memory.", "Nothing finished is at risk.", "Build search UI", "Add export",
+      "You: pick an option below.", "Run it again", "Pause the item", "recommended", "The limit was hit only once.", "Runs the build stage again", "Pauses the item", "Nothing moves until you resume it."]) {
+      expect(markdown).toContain(text.replace("build stage", "build stage"));
+    }
+    expect(markdown).toContain("&lt;b&gt;risk&lt;/b&gt;");
+    expect(markdown).not.toContain("<b>risk</b>");
+  });
+
+  test("AC-4.1: the full technical reason is collapsed below the explanation, every line whole", async () => {
+    const reason = `${"x".repeat(400)}\nsecond line of the log\nA \`backtick\` line`;
+    const { comments, upserts } = await stopped(reason, true);
+    await comments.update("issue");
+    const markdown = upserts[0]!.markdown;
+    const open = markdown.indexOf("<details>");
+    expect(open).toBeGreaterThan(markdown.lastIndexOf("Pause the item"));
+    expect(markdown.slice(open)).toContain("<summary>Technical reason</summary>");
+    expect(markdown.slice(open)).not.toContain("<details open");
+    for (const line of reason.split("\n")) expect(markdown.slice(open)).toContain(line);
+    expect(markdown.slice(0, open)).not.toContain("second line of the log");
+    expect(markdown.slice(0, open)).toContain("The builder stopped before finishing.");
+  });
+
+  test("AC-4.2: without a recorded explanation the reason is collapsed below the fallback sentence", async () => {
+    const { comments, upserts } = await stopped("The review found a blocking problem.", false);
+    await comments.update("issue");
+    const markdown = upserts[0]!.markdown;
+    const open = markdown.indexOf("<details>");
+    expect(open).toBeGreaterThan(0);
+    expect(markdown.slice(open)).toContain("The review found a blocking problem.");
+    expect(markdown.slice(0, open)).not.toContain("The review found a blocking problem.");
+    expect(markdown.slice(0, open)).toContain(fallbackSentence("blocked"));
+  });
+
+  test("AC-31.1: the comment says nothing waits when no open item depends on the stopped item", async () => {
+    const { comments, upserts, store } = await stopped("reason", true);
+    store.replaceRelationships("dep", null, []);
+    store.replaceRelationships("dep2", null, []);
+    await comments.update("issue");
+    expect(upserts[0]!.markdown).toContain("Nothing waits for it.");
   });
 
   test("writes for one item run one after another, and a failed write is recorded and retried", async () => {

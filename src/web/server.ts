@@ -1178,6 +1178,38 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       }
     }
 
+    const stopChoice = /^\/api\/issues\/([^/]{1,1000})\/(choose|answer)$/.exec(path);
+    if (stopChoice) {
+      if (request.method !== "POST") return response(null, 405, "text/plain; charset=utf-8", { allow: "POST" });
+      const currentSession = session(request);
+      if (!currentSession) return json({ error: "unauthorized" }, 401);
+      if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
+      let issueId: string;
+      try { issueId = decodeURIComponent(stopChoice[1]!); } catch { return text("Invalid issue id", 400); }
+      if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
+      const form = await readForm(request, maxBodyBytes);
+      if (form instanceof Response) return form;
+      if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+      const answering = stopChoice[2] === "answer";
+      const noteValues = form.getAll(answering ? "text" : "note");
+      const optionValues = form.getAll("optionId");
+      if (noteValues.length > 1 || (noteValues[0]?.length ?? 0) > 4_000) return text(answering ? "Invalid answer" : "Invalid note", 400);
+      if (answering ? (noteValues[0] ?? "").trim() === "" : optionValues.length !== 1 || (optionValues[0] ?? "") === "") {
+        return text(answering ? "Write your answer first" : "Choose an option", 400);
+      }
+      try {
+        const { result, correlationId } = answering
+          ? await dependencies.dispatch("item.answer", { issueId, text: (noteValues[0] ?? "").trim() }, actorOf(currentSession))
+          : await dependencies.dispatch("item.choose", { issueId, optionId: optionValues[0]!, note: (noteValues[0] ?? "").trim() }, actorOf(currentSession));
+        return json({ accepted: true, result: result ?? null, correlationId }, 202);
+      } catch (error) {
+        const handled = commandError(error);
+        if (handled) return handled;
+        const message = error instanceof Error ? error.message : "Unable to carry out the choice";
+        return text(message, message === "issue not found" ? 404 : 409);
+      }
+    }
+
     const issuePause = /^\/api\/issues\/([^/]{1,1000})\/pause$/.exec(path);
     const issueResumeRollup = /^\/api\/issues\/([^/]{1,1000})\/resume-waiting$/.exec(path);
     const issueResume = /^\/api\/issues\/([^/]{1,1000})\/resume$/.exec(path);

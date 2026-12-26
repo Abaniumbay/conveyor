@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import type { ConveyorConfig } from "../config/load";
 import { STOPPED_ISSUE_STATES } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
+import type { StopExplanationView } from "../core/stop-explanation";
 import type { ConversationStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
 import type { StatusComments } from "../source/client";
@@ -32,6 +33,8 @@ export interface StatusCommentDeps {
   status: (issue: StoredIssue) => LiveIssueStatus | null;
   /** The recorded reason of the item's latest stop. */
   stopReason: (issueId: string) => string | null;
+  /** The explanation of the item's current stop, or null when it has none. */
+  stopExplanation: (issueId: string) => StopExplanationView | null;
 }
 
 /**
@@ -116,12 +119,17 @@ export class StatusCommentWriter {
     const status = this.#deps.status(issue);
     // A stopped item says why on its issue: the recorded stop reason, so the owner knows what to do.
     const blocker = status || !STOPPED_ISSUE_STATES.has(issue.projectedState ?? "") ? null : this.#deps.stopReason(issue.id);
+    const explanation = status || !STOPPED_ISSUE_STATES.has(issue.projectedState ?? "") ? null : this.#deps.stopExplanation(issue.id);
     const markdown = renderStatusComment({
       issue: { number: issue.sourceNumber, title: issue.title, state: issue.sourceState },
       stage: issue.projectedStage ?? "unassigned",
       state: issue.projectedState ?? "unknown",
       ...(status ? { status: statusCommentText(status) } : {}),
       ...(blocker ? { blocker } : {}),
+      ...(explanation ? { explanation: {
+        whatHappened: explanation.whatHappened, why: explanation.why, holdsUp: explanation.holdsUp.summary, whoActs: explanation.whoActs,
+        options: explanation.options,
+      } } : {}),
       ...(stageState
         ? { activity: `${stageState.stageId} · ${stageState.status}` }
         : {}),

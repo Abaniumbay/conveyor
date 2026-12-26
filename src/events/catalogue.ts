@@ -69,7 +69,14 @@ export const EVENT_CATALOGUE = {
   "item.requeued": define("Items", "A person asked for an item's stage to run again: a retry, a message, a resume or an answer.", z.object({
     reason: z.enum(["retry", "message", "resume", "answer"]),
   }).strict()),
-  "item.stopSummaryRecorded": define("Items", "The Operator recorded a short advice summary for an item's current stop; `stopId` names the stop. The text is not in the event.", z.object({ stopId: id }).strict()),
+  "item.stopExplanationRecorded": define("Items", "The Operator recorded an explanation for an item's current stop; `stopId` names the stop. The text is not in the event.", z.object({ stopId: id }).strict()),
+  "item.optionChosen": define("Items", "A person chose one of the options of an item's stop, or answered the stop in their own words (`kind` is `answer`). The text is not in the event.", z.object({
+    stopId: id, kind: z.enum(["retry-now", "retry-later", "return", "pause", "answer"]),
+  }).strict()),
+  "item.retryScheduled": define("Items", "A person chose to retry an item's stopped stage later; `runAt` is when. A later choice replaces it.", z.object({ stopId: id, runAt: z.string() }).strict()),
+  "item.retryScheduleEnded": define("Items", "A chosen retry-later ended: it `ran`, or the item had `moved-on` (retried, paused or stopped anew) and nothing was done.", z.object({
+    stopId: id, outcome: z.enum(["ran", "moved-on"]),
+  }).strict()),
   "item.promoted": define("Items", "An operator promoted an item: it goes first wherever items wait for a slot; order is its place among the promoted items.", z.object({ order: z.number().int().positive() }).strict()),
   "item.unpromoted": define("Items", "An item's promotion ended: an operator undid it, or the item is done.", z.object({}).strict()),
   "item.queueChanged": define("Items", "An item's backlog position changed; null rank leaves the queue.", z.object({ rank: z.number().nullable() }).strict()),

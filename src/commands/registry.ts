@@ -24,6 +24,8 @@ const preferences = z.object({ questions: z.boolean(), stopped: z.boolean(), don
 export const COMMANDS = {
   // Items
   "item.retry": define("superuser", "Retry an item's stopped stage, with an optional note for the agent.", z.object({ issueId: id, note: text(4_000) }).strict()),
+  "item.choose": define("superuser", "Choose one of the options of an item's current stop (retry now, retry later, return to an earlier stage or pause), with an optional note for the agent.", z.object({ issueId: id, optionId: id, note: text(4_000) }).strict()),
+  "item.answer": define("superuser", "Answer an item's stop in your own words: its stopped stage is retried with the text as the agent's note.", z.object({ issueId: id, text: z.string().trim().min(1).max(4_000) }).strict()),
   "item.resumeRollup": define("superuser", "Resume a stopped roll-up parent waiting for its children without starting a parent stage run.", z.object({ issueId: id }).strict()),
   "item.pause": define("superuser", "Pause an item by adding the conveyor:paused label; its running agent is stopped.", z.object({ issueId: id }).strict()),
   "item.resume": define("superuser", "Resume a paused item by removing the conveyor:paused label.", z.object({ issueId: id }).strict()),

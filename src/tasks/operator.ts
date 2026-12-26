@@ -4,7 +4,7 @@
 
 import { z } from "zod";
 
-import { STOP_SUMMARY_MAX_LENGTH, stopSummaryFormatError } from "../db/store";
+import { CERTAINTIES, OPTION_KINDS, earlierStages, explanationError, type RecordedExplanation } from "../core/stop-explanation";
 import { defineGroup, pass, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 
@@ -38,14 +38,24 @@ const scheduledOutcomeInput = z.object({
   itemId: z.string().min(1),
   reason: z.string().min(1).max(4_000),
 }).strict();
-const stopSummaryInput = z.object({
+const shown = (max: number) => z.string().trim().min(1).max(max);
+const stopExplanationInput = z.object({
   itemId: z.string().min(1),
   stopId: z.string().min(1),
-  summary: z.string().trim().min(1).max(STOP_SUMMARY_MAX_LENGTH)
-    .superRefine((value, context) => {
-      const error = stopSummaryFormatError(value);
-      if (error) context.addIssue({ code: "custom", message: error });
-    }),
+  whatHappened: shown(400),
+  cause: shown(600),
+  certainty: z.enum(CERTAINTIES),
+  holdsUp: shown(600),
+  whoActs: shown(400),
+  options: z.array(z.object({
+    label: shown(80),
+    kind: z.enum(OPTION_KINDS),
+    recommended: z.boolean(),
+    recommendedReason: shown(400).optional(),
+    cost: shown(400),
+    delayMinutes: z.number().optional(),
+    stage: z.string().min(1).optional(),
+  }).strict()).max(20),
 }).strict();
 const moveInput = z.object({
   itemId: z.string().min(1),
@@ -64,8 +74,8 @@ const moveInput = z.object({
 });
 
 /** What the operator group uses: the steering facade, the steering run and its audit events and stop summaries. */
-export interface OperatorTaskDeps extends Pick<TaskDeps, "operator" | "run"> {
-  store: Pick<TaskStore, "appendRunEvent" | "recordStopSummary">;
+export interface OperatorTaskDeps extends Pick<TaskDeps, "operator" | "run" | "config"> {
+  store: Pick<TaskStore, "appendRunEvent" | "stopExplanations" | "findings" | "getIssue" | "listStageTransitions">;
 }
 
 type Deps = OperatorTaskDeps;
@@ -201,18 +211,37 @@ const reportStoppedItemOutcome: TaskDefinition<unknown, z.infer<typeof scheduled
   },
 };
 
-const recordStopSummary: TaskDefinition<unknown, z.infer<typeof stopSummaryInput>, Deps> = {
-  name: "operator.recordStopSummary",
+const recordStopExplanation: TaskDefinition<unknown, z.infer<typeof stopExplanationInput>, Deps> = {
+  name: "operator.recordStopExplanation",
   kind: "tool",
-  description: `Record a short advice summary (one or two plain sentences, at most ${STOP_SUMMARY_MAX_LENGTH} characters, no line break, code block or URL) of the item's current stop. Only for the item and stop this run was started for. It never changes the item's stage, state, labels or stop reason.`,
-  reads: [], writes: [], invalidates: [], input: stopSummaryInput, mutating: true,
-  run({ deps, input }) {
-    const scope = operator(deps).stopSummary;
-    if (!scope) throw new Error("operator.recordStopSummary requires a stop-summary Operator run");
-    if (input!.itemId !== scope.itemId) throw new Error("operator.recordStopSummary: this run was started for another item");
-    if (input!.stopId !== scope.stopId) throw new Error("operator.recordStopSummary: this run was started for another stop");
-    deps.store.recordStopSummary({ issueId: scope.itemId, stopId: scope.stopId, summary: input!.summary });
-    return pass({ itemId: scope.itemId, stopId: scope.stopId, action: "record-stop-summary", status: "recorded" });
+  description: "Record the explanation of the item's current stop for its owner, in plain words: what happened (one sentence), the cause and how sure you are (certain, likely or unknown; say unknown when it is), what it holds up and whether finished work is at risk, who has to act, and two to four options with exactly one recommended. Each option has a label, a kind (retry-now, retry-later with delayMinutes, return with an earlier stage, or pause), its cost or risk, and for the recommended one the reason. Conveyor writes what each option does. Never write finding ids, criterion numbers, commit hashes or tool names. Only for the item and stop this run was started for; it never changes the item.",
+  reads: [], writes: [], invalidates: [], input: stopExplanationInput, mutating: true,
+  async run({ deps, input }) {
+    const scope = operator(deps).stopExplanation;
+    if (!scope) throw new Error("operator.recordStopExplanation requires a stop-explanation Operator run");
+    if (input!.itemId !== scope.itemId) throw new Error("operator.recordStopExplanation: this run was started for another item");
+    if (input!.stopId !== scope.stopId) throw new Error("operator.recordStopExplanation: this run was started for another stop");
+    const issue = deps.store.getIssue(scope.itemId);
+    if (!issue) throw new Error("operator.recordStopExplanation: the item is not on this board");
+    const stops = deps.store.stopExplanations();
+    const stage = deps.store.listStageTransitions(scope.itemId).find((transition) => transition.id === scope.stopId)?.toStage ?? issue.projectedStage;
+    const { createTaskRegistry } = await import("./catalogue");
+    const explanation: RecordedExplanation = {
+      whatHappened: input!.whatHappened, cause: input!.cause, certainty: input!.certainty, holdsUp: input!.holdsUp, whoActs: input!.whoActs,
+      options: input!.options.map(({ recommendedReason, delayMinutes, stage: returnStage, ...option }) => ({
+        ...option, ...(recommendedReason === undefined ? {} : { recommendedReason }),
+        ...(delayMinutes === undefined ? {} : { delayMinutes }), ...(returnStage === undefined ? {} : { stage: returnStage }),
+      })),
+    };
+    const error = explanationError(explanation, {
+      findingIds: deps.store.findings().list(scope.itemId).map((finding) => finding.id),
+      taskNames: createTaskRegistry().list().map((task) => task.name),
+      earlierStages: earlierStages(deps.config, issue.repositoryId, stage),
+      repeated: stops.repeated(scope.itemId, scope.stopId),
+    });
+    if (error) throw new Error(`operator.recordStopExplanation: ${error}`);
+    stops.record(scope.itemId, scope.stopId, explanation);
+    return pass({ itemId: scope.itemId, stopId: scope.stopId, action: "record-stop-explanation", status: "recorded" });
   },
 };
 
@@ -225,7 +254,7 @@ export const OPERATOR_STEERING_TOOLS = new Set([
   "operator.retryStoppedItem",
   "operator.answerItemQuestion",
   "operator.reportStoppedItemOutcome",
-  "operator.recordStopSummary",
+  "operator.recordStopExplanation",
 ]);
 
 export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
@@ -237,5 +266,5 @@ export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
   scheduledRetry,
   answerQuestion,
   reportStoppedItemOutcome,
-  recordStopSummary,
+  recordStopExplanation,
 ]);

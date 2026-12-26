@@ -50,19 +50,33 @@ A tool module under `src/operator-mcp/tools/` exports `{ name, description, inpu
 handler receives `{ input, facade }`: read service state through `facade` and make every change with
 `facade.dispatch`, which goes through the command bus. A handler never sees an HTTP request.
 
-## Stop summary
+## Stop explanation
 
-A stop-summary Operator run records a short summary of one item's current stop with the task
-`operator.recordStopSummary` (`itemId`, `stopId`, `summary`). The tool is granted only to a run started for
-exactly that item and stop: a call naming another item or another stop is refused. A summary is 1 to 300
-characters; a longer one is refused. It must be one or two plain sentences: a line break, a code block (a fenced block or backticks spanning lines) or a URL is refused; inline code for a test, command or file name is allowed. The record is advice only. It never changes the item's stage, state,
-labels or recorded stop reason, and gates and routing never read it. It is kept one per item, and
-`currentStopSummary(itemId)` returns it only while its stop is the item's current one: after the item
-resumes and stops again the read returns nothing until a new summary is recorded. Recording appends the
-event `item.stopSummaryRecorded`, which carries the stop id and never the summary text.
+A stop-explanation Operator run records a structured explanation of one item's current stop with the task
+`operator.recordStopExplanation`. The tool is granted only to a run started for exactly that item and stop: a call
+naming another item or another stop is refused. An explanation has five parts: what happened, the cause with its
+certainty (`certain`, `likely` or `unknown`), what the stop holds up, who has to act, and two to four options with
+exactly one recommended (with its reason) and a cost or risk on each. An option is `retry-now`, `retry-later`
+(`delayMinutes` 1 to 1440), `return` (an earlier stage than the stopped one) or `pause`. Conveyor writes what each option
+does; the Operator cannot add an effect. Finding ids, criterion numbers, commit hashes and task names it cites must
+exist, and a stop that repeats the previous one (same stage, same change, already retried) may not recommend a plain
+retry. The record is advice only: it never changes the item's stage, state, labels or recorded stop reason. It is kept per
+stop and shown only while that stop is the item's current one. Recording appends `item.stopExplanationRecorded`, which
+carries the stop id and never the text. When no explanation was recorded, the dashboard, the status comment, the
+terminal and the push notification show a fixed fallback: Conveyor's own sentence for the state, with the options Retry
+now and Pause.
 
-### Every stop starts a summary run
+### Choosing an option
 
-When an item stops and a steering agent is configured, Conveyor starts one Operator run for that stop; with no steering agent nothing starts. The run goes through the harness port of the agent's runner, so it works with Codex and Claude Code alike (the Codex-only check of the scheduled Operator does not apply). Its grant is exactly the read-only tools `operator.getBoard`, `operator.findItem` and `operator.getItemHistory` plus `operator.recordStopSummary`; the control tools are never granted. It reads the item's history and records one or two plain sentences naming what failed and, when clear, what unblocks it. It never retries or answers anything and never changes the item's stage, state, labels or stop reason.
+The owner picks an option on the dashboard, with `conveyor item choose <item> <option>`, or answers in their own words
+with `conveyor item answer <item> <text>`. Both go through the retry and pause paths that already exist (`item.choose`
+and `item.answer` are commands for a superuser). The option ids belong to the stop, so a choice made after the item moved
+on is refused. A `retry-later` choice is stored in SQLite with its stop and its time, survives a restart, and does nothing
+when the item was retried, paused or moved on before its time. The agent that runs again receives the option's text and the
+owner's note as a message in the item's conversation, attributed to the person who chose.
 
-A run that fails, times out (ten minutes by default), cannot start for lack of a usable runner, or ends without recording a summary leaves no summary. The reason is appended to the run as an `operator.stopSummaryFailed` event (`issueId`, `stopId`, `kind` of `failed` or `timeout`, `reason`); the run is not retried.
+### Every stop starts an explanation run
+
+When an item stops and a steering agent is configured, Conveyor starts one Operator run for that stop; with no steering agent nothing starts. The run goes through the harness port of the agent's runner, so it works with Codex and Claude Code alike (the Codex-only check of the scheduled Operator does not apply). Its grant is exactly the read-only tools `operator.getBoard`, `operator.findItem` and `operator.getItemHistory` plus `operator.recordStopExplanation`; the control tools are never granted. It never retries or answers anything and never changes the item's stage, state, labels or stop reason.
+
+A run that fails, times out (ten minutes by default), cannot start for lack of a usable runner, or ends without recording an explanation leaves no explanation. The reason is appended to the run as an `operator.stopSummaryFailed` event (`issueId`, `stopId`, `kind` of `failed` or `timeout`, `reason`); the run is not retried.

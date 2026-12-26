@@ -62,7 +62,7 @@ async function fixture(fakeSource: string, reason = "CI failed") {
     web: { listen: "127.0.0.1:4300", steering: { agent: "operator", workspace: root } },
     runners: { codex: { type: "codex", command: executable, sandbox: "workspace-write", automaticApprovals: true } },
     labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" }, metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" } },
-    agents: { operator: { runner: "codex", model: "model", effort: "high", instructions, workspaceAccess: "read-only", tasks: ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.retryItem", "operator.moveBacklogItem", "operator.retryStoppedItem", "operator.answerItemQuestion", "operator.reportStoppedItemOutcome", "operator.recordStopSummary"] } },
+    agents: { operator: { runner: "codex", model: "model", effort: "high", instructions, workspaceAccess: "read-only", tasks: ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.retryItem", "operator.moveBacklogItem", "operator.retryStoppedItem", "operator.answerItemQuestion", "operator.reportStoppedItemOutcome", "operator.recordStopExplanation"] } },
     pipelines: { default: { stages: [{ id: "implementation", actions: [], exitGate: [], concurrency: 1 }] } },
     repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
     sources: { github: { type: "github" } }, checks: {}, ci: {},
@@ -119,7 +119,7 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     expect(await Bun.file(path.join(calls[0]!.cwd, ".git")).exists()).toBe(false);
     const events = f.failures();
     expect(events.every((event) => !String((event.payload as { reason: string }).reason).includes("Not inside a trusted directory"))).toBe(true);
-    expect(events.map((event) => (event.payload as { reason: string }).reason)).toEqual(["The run finished without recording a summary for the stop."]);
+    expect(events.map((event) => (event.payload as { reason: string }).reason)).toEqual(["The run finished without recording an explanation for the stop."]);
     await f.service.close();
   });
 
@@ -130,7 +130,7 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     const events = f.failures();
     expect(events).toHaveLength(1);
     expect(events[0]!.payload).toMatchObject({ issueId: "item", stopId: "stop-1", kind: "failed", reason: expect.stringContaining("the model is unavailable for this account.") });
-    expect(f.store.currentStopSummary("item")).toBeNull();
+    expect(f.store.stopExplanations().get("item", f.store.currentStopId("item") ?? "")).toBeNull();
     const runs = f.store.listRunsByKind("steering", 100);
     expect(runs).toHaveLength(1);
     expect(f.store.getRun(runs[0]!.id)!.result).toMatchObject({ reason: expect.stringContaining("the model is unavailable for this account.") });

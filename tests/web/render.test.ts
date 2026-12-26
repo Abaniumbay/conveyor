@@ -1,3 +1,4 @@
+import type { StopExplanationView } from "../../src/core/stop-explanation";
 import { describe, expect, test } from "bun:test";
 import { renderDashboard } from "../support/render-dashboard";
 import { viewTitle } from "../../src/web/render";
@@ -779,12 +780,22 @@ describe("renderDashboard", () => {
   const blockedBox = (html: string) => html.slice(html.indexOf('<section class="blocked-summary"'), html.indexOf("</section>", html.indexOf('<section class="blocked-summary"')));
   const needsYouList = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
 
-  test("with a stop summary the Blocking reason box shows only the summary, attributed to the Operator", () => {
-    const issue = { ...backlogIssue, blocked: true, reason: FULL_REASON, stopSummary: "CI failed twice; fix the flaky refresh test.", stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
+  const explanation = (whatHappened: string): StopExplanationView => ({
+    stopId: "stop-1", source: "operator", whatHappened, why: "It is likely that the check is flaky.", certainty: "likely",
+    holdsUp: { waiting: ["Build search UI"], summary: "Waiting for it: Build search UI. Nothing finished is at risk." }, whoActs: "You: pick an option.", retryAt: null,
+    options: [
+      { id: "abc-1", label: "Run it again", kind: "retry-now", action: "Runs the review stage again now.", cost: "Uses another run.", recommended: true, recommendedReason: "It failed once.", delayMinutes: null, stage: null },
+      { id: "abc-2", label: "Pause the item", kind: "pause", action: "Pauses the item and keeps its work.", cost: "Nothing moves.", recommended: false, recommendedReason: null, delayMinutes: null, stage: null },
+    ],
+  });
+
+  test("with an explanation the Blocking reason box shows the sentence and the options, and View full result stays", () => {
+    const issue = { ...backlogIssue, blocked: true, reason: FULL_REASON, stopExplanation: explanation("CI failed twice; fix the flaky refresh test."), stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
     const html = renderDashboard({ ...dashboard, selectedIssue: issue });
     const box = blockedBox(html);
     expect(box).toContain("CI failed twice; fix the flaky refresh test.");
-    expect(box).toContain("Summary by the Operator");
+    expect(box).toContain("Run it again");
+    expect(box).toContain("Nothing finished is at risk.");
     expect(box).toContain("View full result");
     expect(box).not.toContain("The same required CI failure");
     expect(box).not.toContain("First failure");
@@ -792,26 +803,25 @@ describe("renderDashboard", () => {
     expect(box).not.toContain("<dialog");
   });
 
-  test("without a stop summary the box shows the headline, and View full result opens the full reason outside the box", () => {
+  test("without an explanation the box shows the headline, and View full result opens the full reason outside the box", () => {
     const headline = "The same required CI failure repeated. Another automatic retry will not fix it.";
-    const issue = { ...backlogIssue, blocked: true, reason: FULL_REASON, stopSummary: null, stopHeadline: headline };
+    const issue = { ...backlogIssue, blocked: true, reason: FULL_REASON, stopExplanation: null, stopHeadline: headline };
     const html = renderDashboard({ ...dashboard, selectedIssue: issue });
     const box = blockedBox(html);
     expect(box).toContain(`<p class="blocked-summary-text">${headline}</p>`);
-    expect(box).not.toContain("Summary by the Operator");
-    expect(box).not.toContain("First failure");
+        expect(box).not.toContain("First failure");
     expect(box).toContain("data-full-result-open=");
     const dialog = html.slice(html.indexOf('<dialog class="full-result"'));
     expect(dialog).toContain("First failure: https://example.com/pull/1 at abc1234.");
     expect(dialog).toContain("(fail) dashboard live refresh position > keeps Recent usable");
   });
 
-  test("Needs you shows the summary, or the headline when none exists, instead of the raw reason", () => {
-    const withSummary = { ...parent, reason: FULL_REASON, stopSummary: "Fix the flaky refresh test.", stopHeadline: "headline text" };
+  test("Needs you shows the what-happened sentence, or the headline when none exists, instead of the raw reason", () => {
+    const withSummary = { ...parent, reason: FULL_REASON, stopExplanation: explanation("Fix the flaky refresh test."), stopHeadline: "headline text" };
     const html = renderDashboard({ ...dashboard, needsYou: [withSummary] });
     expect(needsYouList(html)).toContain("<p>Fix the flaky refresh test.</p>");
     expect(needsYouList(html)).not.toContain("The same required CI failure");
-    const headlineOnly = { ...parent, reason: FULL_REASON, stopSummary: null, stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
+    const headlineOnly = { ...parent, reason: FULL_REASON, stopExplanation: null, stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
     const second = needsYouList(renderDashboard({ ...dashboard, needsYou: [headlineOnly] }));
     expect(second).toContain("<p>The same required CI failure repeated. Another automatic retry will not fix it.</p>");
     expect(second).not.toContain("keeps Recent usable");

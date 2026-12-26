@@ -27,7 +27,7 @@ export interface RetryDeps {
     | "getIssue" | "listIssues" | "listLiveIssues" | "repositoryPause" | "hasMergedPullRequest" | "listChildren" | "setQueueRank" | "nextQueueRank"
   >
     & Pick<JournalStore,
-      | "executions" | "getStageState" | "setStageState" | "listStageTransitions"
+      | "executions" | "getStageState" | "setStageState" | "listStageTransitions" | "stopExplanations"
       | "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation" | "getLatestSourceMutationByKeyPrefix"
     >
     & Pick<RunLogStore, "listIssueRuns">
@@ -202,7 +202,7 @@ export class ItemRetries {
   }
 
   /** Retries a stopped item: clears its stop label on the source, reconciles it and requeues it. */
-  async retry(issueId: string, note: string, username: string, automated = false): Promise<{ status: "started" | "queued"; stageId: string }> {
+  async retry(issueId: string, note: string, username: string, automated = false, returnStage?: string): Promise<{ status: "started" | "queued"; stageId: string }> {
     const { config, store } = this.#deps;
     if (this.#retrying.has(issueId)) throw new Error("retry already in progress");
     this.#retrying.add(issueId);
@@ -239,7 +239,12 @@ export class ItemRetries {
         throw new Error("issue state changed or is inconsistent; refresh before retrying");
       }
 
-      const route = this.#route(issue, pipeline.stages.map((stage) => stage.id));
+      const stageIds = pipeline.stages.map((stage) => stage.id);
+      // Returning to an earlier stage is a retry whose destination the owner chose; it carries no CI handoff.
+      if (returnStage !== undefined && !(stageIds.indexOf(returnStage) >= 0 && stageIds.indexOf(returnStage) < stageIds.indexOf(evaluated.stage))) {
+        throw new Error(`${returnStage} is not a stage before ${evaluated.stage}`);
+      }
+      const route = returnStage !== undefined ? { stageId: returnStage, feedback: null } : this.#route(issue, stageIds);
       if (!route) throw new Error("issue state changed or is inconsistent; refresh before retrying");
       const stageId = route.stageId;
       const sourceStageLabel = config.labels.stageTemplate.replace("{stage}", evaluated.stage);
@@ -286,6 +291,8 @@ export class ItemRetries {
 
       // A retry is a deliberate fresh attempt, so only failures observed after it may form a repeat.
       store.executions().resetCiFailureWindow(issueId);
+      // Before the reconcile records the item as resumed, so the stop being left is still the current one.
+      store.stopExplanations().markRetried(issueId);
 
       if (note.trim()) {
         store.appendConversationMessage({

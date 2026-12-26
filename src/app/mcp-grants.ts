@@ -23,7 +23,7 @@ import type { RuntimeIssueContext, ScopedMcpFactory, ScopedMcpLease } from "./ru
 /** What a steering or Operator grant is scoped to beyond its tools. */
 export interface SteeringLeaseOptions {
   /** Set only for a stop-summary run: the one item and stop it may record a summary for. */
-  stopSummary?: { itemId: string; stopId: string } | undefined;
+  stopExplanation?: { itemId: string; stopId: string } | undefined;
   /** The run's harness's own lines for the tool guidance. */
   toolNameGuidance?: ToolNameGuidance | undefined;
 }
@@ -37,7 +37,7 @@ interface McpGrant {
   /** Responses, including in-flight ones, keyed by the client's transport-retry token. */
   calls: Map<string, Promise<unknown>>;
   /** Set only for a stop-summary Operator run: the one item and stop it may record a summary for. */
-  stopSummary?: { itemId: string; stopId: string };
+  stopExplanation?: { itemId: string; stopId: string };
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -75,7 +75,7 @@ export interface McpGrantsDeps {
   /** What an item-scoped grant's tools receive. */
   issueTaskDeps: (issueId: string, repository: TaskDeps["repository"]) => TaskDeps;
   /** The Operator tools a system-scoped (steering) grant's run may use. */
-  operatorTools: (runId: string, stopSummary: { itemId: string; stopId: string } | undefined) => NonNullable<TaskDeps["operator"]>;
+  operatorTools: (runId: string, stopExplanation: { itemId: string; stopId: string } | undefined) => NonNullable<TaskDeps["operator"]>;
   /** Drops the cached reads of the item's change request. */
   forgetChange: (issueId: string, address: string) => void;
   /** The item's delivery state: its change request and checks. */
@@ -136,7 +136,7 @@ export class McpGrants {
     runId: string,
     workspace: string,
     allowedTools: readonly string[],
-    { stopSummary, toolNameGuidance }: SteeringLeaseOptions = {},
+    { stopExplanation, toolNameGuidance }: SteeringLeaseOptions = {},
   ): Promise<ScopedMcpLease> {
     const token = randomBytes(32).toString("base64url");
     this.#grants.set(token, {
@@ -146,7 +146,7 @@ export class McpGrants {
       allowedTools: new Set(allowedTools.map(canonicalToolName)),
       actor: null,
       calls: new Map(),
-      ...(stopSummary ? { stopSummary } : {}),
+      ...(stopExplanation ? { stopExplanation } : {}),
     });
     const { web } = this.#deps.config;
     return this.#lease(token, runId, {
@@ -221,7 +221,7 @@ export class McpGrants {
     const { config, store } = this.#deps;
     const context = grant.context;
     // A system-scoped (steering) grant has no item: only explicitly allowed steering-safe tools are available.
-    const operator = context ? null : this.#deps.operatorTools(grant.runId, grant.stopSummary);
+    const operator = context ? null : this.#deps.operatorTools(grant.runId, grant.stopExplanation);
     let tool = "unknown";
     try {
       const request = object(payload);
