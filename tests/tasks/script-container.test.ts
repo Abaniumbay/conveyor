@@ -15,6 +15,7 @@ import { InfrastructureError, runTask, TransientScriptError, type TaskResult } f
 import { load } from "../config/run-access-fixture";
 import { variableArguments } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { NO_ENVIRONMENT } from "../support/environment-checks";
 
 setDefaultTimeout(30_000);
 const registry = createTaskRegistry();
@@ -152,7 +153,7 @@ async function world(options: Options = {}) {
     },
   });
   const deps = {
-    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: "conveyor/7" }) },
+    store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: "conveyor/7" }) },
     // Every step goes to a worker, which launches the job it is sent with the local backend; the job's launch is what these tests are about.
     execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend,
     config,
@@ -312,7 +313,7 @@ describe("working folder, script and user", () => {
     for (const exact of [w.config.settings.artifacts, w.config.settings.logs]) {
       await mkdir(exact, { recursive: true });
       const error = await rejection(runTask(registry.require("script.run"), {
-        context: {} as never, deps: { store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: exact, branch: "conveyor/7" }) }, execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend, config: w.config, repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" }, issueId: "i1" } as never,
+        context: {} as never, deps: { store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: exact, branch: "conveyor/7" }) }, execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend, config: w.config, repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" }, issueId: "i1" } as never,
         config: { recovery: "replay-safe", script: w.script },
         instance: { id: "deploy", stage: "implementation", idempotencyKey: "key-1", resumed: false },
       }));
@@ -324,7 +325,7 @@ describe("working folder, script and user", () => {
     const nested = path.join(w.config.settings.workspaces, "item-1");
     await mkdir(nested, { recursive: true });
     const ok = await runTask(registry.require("script.run"), {
-      context: {} as never, deps: { store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: nested, branch: "conveyor/7" }) }, execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend, config: w.config, repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" }, issueId: "i1" } as never,
+      context: {} as never, deps: { store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: nested, branch: "conveyor/7" }) }, execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend, config: w.config, repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" }, issueId: "i1" } as never,
       config: { recovery: "replay-safe", script: w.script },
       instance: { id: "deploy", stage: "implementation", idempotencyKey: "key-2", resumed: false },
     });

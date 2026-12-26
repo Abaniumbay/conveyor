@@ -10,6 +10,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 import { fakeBackend, type FakeBackend } from "../support/fake-backend";
+import { NO_ENVIRONMENT } from "../support/environment-checks";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -28,7 +29,7 @@ describe("a script step on another backend", () => {
   async function step(execution: FakeBackend, signal?: AbortSignal) {
     const folder = await temporary();
     const deps = {
-      store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null },
+      store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null },
       config: { settings: { interruptGraceMs: 10 } },
       repository: { id: "repo", address: "owner/my-app", folder, baseBranch: "main" },
       issueId: "i1", execution, ...(signal ? { signal } : {}),
