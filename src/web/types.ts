@@ -849,6 +849,7 @@ export interface DeliveryEntry {
   /** Items only: which of the compared periods the merge belongs to. */
   period?: "selected" | "preceding";
   /** Stops only. */
+  issueId?: string;
   stopId?: string;
   cause?: string;
   open?: boolean;

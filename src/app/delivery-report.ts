@@ -232,7 +232,7 @@ const itemEntry = (item: CohortItem, period?: "selected" | "preceding"): Deliver
 });
 const stopEntry = (stop: Stop): DeliveryEntry => ({
   repository: stop.issue.repository, number: stop.issue.number, title: stop.issue.title, at: new Date(stop.at).toISOString(),
-  stopId: stop.id, cause: stop.cause, open: stop.clearedAt === null,
+  issueId: stop.issue.id, stopId: stop.id, cause: stop.cause, open: stop.clearedAt === null,
   clearedAt: stop.clearedAt === null ? null : new Date(stop.clearedAt).toISOString(), clearedBy: stop.clearedBy,
 });
 

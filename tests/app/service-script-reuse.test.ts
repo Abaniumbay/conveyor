@@ -7,10 +7,12 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { buildReport } from "../../src/app/reports";
 import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
+import { workingState } from "../../src/workspace/state";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 const directories: string[] = [];
@@ -192,6 +194,39 @@ describe("a stage that an unrelated exit gate sends back", () => {
       expect(w.launches("reuse.log")).toBe(1);
     } finally {
       await restarted.service.close();
+    }
+  }, 60_000);
+
+  test("real script steps record the code they ran on: a repeat without a code change adds its run time to the Reports' unchanged-code check time, a reused result adds none, and a new commit changes the code reference [AC-62.1][AC-64.1]", async () => {
+    const w = await setup(["fail"]);
+    try {
+      await w.service.tick();
+      await w.finished(w.store);
+      const rows = w.store.stepExecutions().ofItem("issue").filter((row) => row.kind === "script");
+      const flaky = rows.filter((row) => row.stepId === "flakyStep" && row.reusedFrom === null).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+      const reuse = rows.filter((row) => row.stepId === "reuseStep");
+      expect(flaky).toHaveLength(2);
+      // Both real executions recorded the working state they started on, and with no code change it is the same.
+      const codeRef = (id: string) => (w.store.sqlite().query("SELECT code_ref FROM step_executions WHERE id = ?").get(id) as { code_ref: string | null }).code_ref;
+      expect(codeRef(flaky[0]!.id)).toMatch(/\S/);
+      expect(codeRef(flaky[1]!.id)).toBe(codeRef(flaky[0]!.id));
+      // The reused attempt of the opted-in step ran nothing.
+      expect(reuse.some((row) => row.reusedFrom !== null)).toBe(true);
+      const second = flaky[1]!;
+      expect(second.finishedAt).not.toBeNull();
+      const expectedMs = Date.parse(second.finishedAt!) - Date.parse(second.startedAt);
+      const now = new Date(Date.now() + 60_000);
+      const built = buildReport({ store: w.store, config: w.config, period: "all", repository: null, range: null, now });
+      // Only the repeat of the step that ran again on unchanged code counts; the reused result adds nothing.
+      expect(built.delivery.unchangedCodeCheckMs).toBe(expectedMs);
+      // A new commit changes the reference a later execution would record.
+      const folder = path.join(w.root, "repo");
+      writeFileSync(path.join(folder, "new.txt"), "changed");
+      git(folder, "add", "-A");
+      git(folder, "commit", "-q", "-m", "second");
+      expect(await workingState(folder, "main")).not.toBe(codeRef(flaky[0]!.id)!);
+    } finally {
+      await w.service.close();
     }
   }, 60_000);
 });

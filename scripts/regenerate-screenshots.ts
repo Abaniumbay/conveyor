@@ -1164,7 +1164,7 @@ async function main(): Promise<void> {
       "Reports",
       "16.2K",
       "Runs",
-      "Review findings",
+      "Merged without a stop",
     ]);
     await capture(page, baseUrl, "item", "/issues/demo/1", [
       "Ship a reliable dashboard overview",

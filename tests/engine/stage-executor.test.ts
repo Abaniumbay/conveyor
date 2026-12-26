@@ -866,11 +866,11 @@ describe("routing", () => {
     // The deploy stage's stop is Deploy; the same failure in implementation is Other.
     expect(await stopOf((h) => pipeline(stage("deploy", [ct(h.registry, "act", "test.act")], [failing(h)])))).toBe("Deploy");
     expect(await stopOf((h) => pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [failing(h)])))).toBe("Other");
-    // Missing criterion evidence and an unmet dependency have their own causes.
+    // Missing criterion evidence and an unmet dependency have their own causes. The dependency case uses a stand-in task that fails; the real
+    // item.dependenciesMet only parks the item, so this proves the executor's mapping from that task, not an end-to-end dependency stop.
     expect(await stopOf((h) => pipeline(stage("review", [ct(h.registry, "act", "test.act")], [failing(h, "change.criteriaChecked")])))).toBe("Missing evidence");
     expect(await stopOf((h) => pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [failing(h, "item.dependenciesMet")])))).toBe("Dependency");
     // A gate that names its cause is recorded with it; a plain failure with retries used up is Other.
-    expect(await stopOf((h) => pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [ct(h.registry, "gate", "ci.passed", stopping)])), {}).catch(() => "unreached")).toBeDefined();
     const h = await harness();
     h.activate();
     h.world.checkResult.gate = () => ({ status: "fail", message: "red", cause: "Flaky test" });

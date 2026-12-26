@@ -1133,6 +1133,23 @@ describe("renderDashboard", () => {
     expect(html.match(/; Open/g)).toHaveLength(1);
   });
 
+  test("AC-44 a superuser gets a cause correction form on each stop in the drill-down; a plain user does not", () => {
+    const drilldown = {
+      figure: "cause-stops", title: "Other stops",
+      entries: [{ repository: "alpha", number: 7, title: "Seven", at: "2026-12-20T10:00:00.000Z", issueId: "github:o/alpha#7", stopId: "s1", cause: "Other", open: true, clearedAt: null, clearedBy: null }],
+    };
+    const report = findingsReport({ delivery: delivery(), drilldown });
+    const superuser = renderDashboard({ ...dashboard, view: "reports", report, account: { id: "admin", username: "admin", role: "superuser", avatar: "🦊" } });
+    expect(superuser).toContain('data-stop-cause-url="/api/issues/github%3Ao%2Falpha%237/stops/s1/cause"');
+    expect(superuser).toContain('<input type="hidden" name="csrf" value="csrf-token"/>');
+    expect(superuser).toContain('<option value="Needs a decision">Needs a decision</option>');
+    expect(superuser).toContain('<option value="Other" selected>Other</option>');
+    expect(superuser).not.toContain("Not recorded</option>");
+    const reader = renderDashboard({ ...dashboard, view: "reports", report, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" } });
+    expect(reader).toContain("Other; Open");
+    expect(reader).not.toContain("data-stop-cause-form");
+  });
+
   test("renders the finding section: count and share of rounds per type, and counts by repository, author and UTC ISO week", () => {
     const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
     expect(html).toContain("Review findings");

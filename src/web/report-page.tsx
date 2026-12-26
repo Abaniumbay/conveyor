@@ -2,6 +2,7 @@
 // HTML bars (one series, one hue each) with a focusable tooltip; every chart sits beside a table of
 // the same numbers.
 
+import { STOP_CAUSES } from "../core/stop-cause";
 import type { DeliveryDrilldown, DeliveryEntry, DeliveryShare, ReportFindingCountRow, ReportItemRow, ReportPeriod, ReportTotals, ReportViewModel } from "./types";
 
 export const REPORT_PERIOD_VALUES: readonly ReportPeriod[] = ["7d", "30d", "90d", "12m", "all"];
@@ -382,7 +383,7 @@ function Findings({ report }: { report: ReportViewModel }) {
 const UNAVAILABLE = "Unavailable";
 const sharePercent = (value: DeliveryShare) => (value.share === null ? UNAVAILABLE : percent(value.share));
 
-function Delivery({ report }: { report: ReportViewModel }) {
+function Delivery({ report, csrfToken, canCorrect }: { report: ReportViewModel; csrfToken: string; canCorrect: boolean }) {
   const delivery = report.delivery;
   const change = delivery.changePoints;
   const href = (figure: string, value?: string) => drilldownHref(report, figure, value);
@@ -449,12 +450,12 @@ function Delivery({ report }: { report: ReportViewModel }) {
         </table>
       </div>
       <p class="report-notes">Time on checks that ran again on unchanged code: {formatSpan(delivery.unchangedCodeCheckMs)}.</p>
-      {report.drilldown && <Drilldown drilldown={report.drilldown} />}
+      {report.drilldown && <Drilldown drilldown={report.drilldown} csrfToken={canCorrect ? csrfToken : null} />}
     </section>
   );
 }
 
-function Drilldown({ drilldown }: { drilldown: DeliveryDrilldown }) {
+function Drilldown({ drilldown, csrfToken }: { drilldown: DeliveryDrilldown; csrfToken: string | null }) {
   return (
     <div class="report-drilldown" role="group" aria-labelledby="report-drilldown-title" tabIndex={0}>
       <table class="report-table">
@@ -465,11 +466,22 @@ function Drilldown({ drilldown }: { drilldown: DeliveryDrilldown }) {
           {drilldown.entries.map((entry, index) => <tr key={`${entry.stopId ?? entry.number}/${index}`}>
             <th scope="row"><a href={issueHref(entry.repository, entry.number)}>#{entry.number}</a> <span class="report-item-title">{entry.title}</span></th>
             <td>{entry.at.slice(0, 16).replace("T", " ")}</td>
-            <td>{entryDetails(entry)}</td>
+            <td>{entryDetails(entry)}{csrfToken !== null && entry.issueId !== undefined && entry.stopId !== undefined && <CauseForm entry={entry} csrfToken={csrfToken} />}</td>
           </tr>)}
         </tbody>
       </table>
     </div>
+  );
+}
+
+function CauseForm({ entry, csrfToken }: { entry: DeliveryEntry; csrfToken: string }) {
+  return (
+    <form class="report-cause-form" data-stop-cause-form data-stop-cause-url={`/api/issues/${encodeURIComponent(entry.issueId ?? "")}/stops/${encodeURIComponent(entry.stopId ?? "")}/cause`}>
+      <input type="hidden" name="csrf" value={csrfToken} />
+      <label>Cause <select name="cause">{STOP_CAUSES.map((cause) => <option key={cause} value={cause} selected={cause === entry.cause}>{cause}</option>)}</select></label>
+      <button type="submit" class="action-button action-button--secondary" data-stop-cause-submit>Correct</button>
+      <span role="status" aria-live="polite" data-stop-cause-status />
+    </form>
   );
 }
 
@@ -479,7 +491,7 @@ function entryDetails(entry: DeliveryEntry): string {
   return entry.open ? `${entry.cause}; Open` : `${entry.cause}; cleared by ${entry.clearedBy ?? "Not recorded"}`;
 }
 
-export function Reports({ report }: { report: ReportViewModel }) {
+export function Reports({ report, csrfToken = "", canCorrect = false }: { report: ReportViewModel; csrfToken?: string; canCorrect?: boolean }) {
   return (
     <section class="report" aria-labelledby="report-heading">
       <header class="section-heading report-heading">
@@ -489,7 +501,7 @@ export function Reports({ report }: { report: ReportViewModel }) {
         </div>
       </header>
       <Filters report={report} />
-      <Delivery report={report} />
+      <Delivery report={report} csrfToken={csrfToken} canCorrect={canCorrect} />
       <Kpis totals={report.totals} />
       {report.repository === null && <RepositoryTable report={report} />}
       {report.repository !== null && <Items report={report} />}
