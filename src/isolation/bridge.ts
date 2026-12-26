@@ -26,7 +26,8 @@ function forward(port: number, socketPath: string): Promise<net.Server> {
   });
 }
 
-async function bridge(argument: string | undefined): Promise<number> {
+/** Runs one bridge in this process and returns the status to exit with. */
+export async function bridge(argument: string | undefined): Promise<number> {
   const spec = JSON.parse(argument ?? "") as Spec;
   await Promise.all(spec.forwards.map((entry) => forward(entry.port, entry.socket)));
   if (spec.command.length === 0) {
