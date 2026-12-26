@@ -7,6 +7,7 @@ import type { Indicator, StoredIndicator } from "../app/indicators";
 import type { Observation } from "../events/catalogue";
 import { EventThrottle } from "../events/throttle";
 import type { SourceMirrorStorage } from "../source/client";
+import { FlakyTests } from "./flaky";
 import { AdvisoryCiWatchStore } from "./advisory-ci";
 import { vacuumInto } from "./backup";
 import { eventLog, type EventLog } from "./event-log";
@@ -469,6 +470,7 @@ export class ConveyorStore {
   readonly #stepExecutions: StepExecutions;
   readonly #reports: ReportQueries;
   readonly #advisoryWatchStore: AdvisoryCiWatchStore;
+  readonly #flakyTests: FlakyTests;
   /** Transcript lines are many: they are recorded as at most one `run.progressed` per run and second. */
   readonly #runProgress: EventThrottle;
 
@@ -488,6 +490,7 @@ export class ConveyorStore {
     this.#stepExecutions = new StepExecutions(database);
     this.#reports = new ReportQueries(database);
     this.#advisoryWatchStore = new AdvisoryCiWatchStore(database, this.#executions);
+    this.#flakyTests = new FlakyTests(database);
     this.#runProgress = new EventThrottle(1_000, (runId) => {
       const owner = this.#database.query("SELECT issue_id FROM runs WHERE id = ?").get(runId) as { issue_id: string | null } | null;
       this.#events.append("run.progressed", { runId }, { issueId: owner?.issue_id ?? null });
@@ -597,6 +600,11 @@ export class ConveyorStore {
    * the service keeps one, since the poller remembers whether a poll is under way.
    */
   /** The stored advisory CI watches; their polling is AdvisoryCiWatches in src/app/advisory-ci.ts. */
+  /** The flaky tests of each repository, with their evidence and repair issues. */
+  flakyTests(): FlakyTests {
+    return this.#flakyTests;
+  }
+
   advisoryWatchStore(): AdvisoryCiWatchStore {
     return this.#advisoryWatchStore;
   }
@@ -1035,6 +1043,8 @@ export class ConveyorStore {
     const remove = this.#database.transaction((repositoryIds: readonly string[]) => {
       const statement = this.#database.query("DELETE FROM repositories WHERE id = ?");
       for (const repositoryId of repositoryIds) {
+        // What was learned about a repository's tests belongs to that repository: a different one under the same id starts clean.
+        for (const table of ["flaky_executions", "flaky_tests", "flaky_evidence", "flaky_tracking"]) this.#database.query(`DELETE FROM ${table} WHERE repository_id = ?`).run(repositoryId);
         statement.run(repositoryId);
         this.#events.append("repository.removed", {}, { repositoryId });
       }

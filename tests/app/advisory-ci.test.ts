@@ -123,6 +123,24 @@ describe("AdvisoryCiWatches", () => {
     expect(store.executions().ciMarks(ID, "head1", "failed-first")).toEqual([]);
   });
 
+  test("AC-28.1: a failing test observed by an advisory watch is only reported: nothing is rerun and no item is stopped", async () => {
+    const { watches, provider, posted, store } = await setup();
+    // Another check is still running, so the watch is alive for every poll below and observes both executions of Tests.
+    provider.runs = [{ ...run("Tests", "failed"), canRerun: true }, run("slow", "running")];
+    provider.logs["id-Tests"] = "(fail) Cart > totals [3ms]";
+    ensure(watches, "head1");
+    await watches.pollDueWatches(T0 + 3 * MIN);
+    expect(watches.get(ID, "head1")!.state).not.toBe("failed");
+    provider.runs = [{ ...run("Tests", "passed"), canRerun: true }, run("slow", "running")];
+    await watches.pollDueWatches(T0 + 6 * MIN);
+    provider.runs = [{ ...run("Tests", "passed"), canRerun: true }, run("slow", "passed")];
+    await watches.pollDueWatches(T0 + 10 * MIN);
+    expect(provider.reruns).toEqual([]);
+    expect(posted.map((entry) => entry.message).filter((message) => message.includes("CI failed")).length).toBeLessThanOrEqual(1);
+    expect(store.executions().ciMarks(ID, "head1", "failed-first")).toEqual([]);
+    expect(store.executions().ciMarks(ID, "head1", "failed-rerun")).toEqual([]);
+  });
+
   test("AC-24.1: a failed rerunnable check posts its single failure message with focused logs, also across a restart", async () => {
     const first = await setup();
     first.provider.runs = [{ ...run("build", "failed"), canRerun: true }];

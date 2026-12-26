@@ -61,6 +61,7 @@ import { Admission } from "./admission";
 import { latestStopReason } from "./item-history";
 import { ItemPurges } from "./purge";
 import { McpGrants, type SteeringLeaseOptions } from "./mcp-grants";
+import { FlakyIssueFiler } from "./flaky-issues";
 import { RepositorySync } from "./repository-sync";
 import { ItemRetries } from "./retry";
 import { Rollups } from "./rollups";
@@ -228,6 +229,7 @@ export class ConveyorService {
   readonly #manualGateApprovals: ManualGateApprovals;
   /** Onboarding, the startup pass, reconciles, syncs, created and delivered items. */
   readonly #sync: RepositorySync;
+  readonly #flakyIssues: FlakyIssueFiler;
   /** Admission of items to stage runs, their wake-ups and their live status. */
   readonly #scheduler: Scheduler;
   /** The agents' run-scoped MCP grants and their tool calls. */
@@ -384,6 +386,7 @@ export class ConveyorService {
       shuttingDown: () => this.#shuttingDown,
       itemFields: (issueId) => this.itemFields(issueId),
     });
+    this.#flakyIssues = new FlakyIssueFiler({ config, store, sync: this.#sync, source: (repositoryId) => this.executionSource(repositoryId) });
     this.#scheduler = new Scheduler({
       config,
       store,
@@ -1208,6 +1211,8 @@ export class ConveyorService {
           void this.pollAdvisoryCi().catch(() => {});
         },
       },
+      flakyIssues: this.#flakyIssues,
+      flakyTests: this.store.flakyTests(),
       notify: (message, stageId) => {
         this.store.appendConversationMessage({
           issueId, runId: null, stageId, actorType: "conveyor", actorId: "conveyor",

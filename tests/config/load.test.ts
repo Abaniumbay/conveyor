@@ -627,7 +627,7 @@ ci:
 `);
     const config = await loadConfig(directory, undefined, { plugins: PLUGINS });
     expect(config.ci.actions).toMatchObject({ triggers: [{ label: "go", workflow: "build.yml", check: "Build", replaces: [] }] });
-    expect(config.repositories.sample?.ci).toEqual({ provider: null, mode: "required", ignoreChecks: [] });
+    expect(config.repositories.sample?.ci).toEqual({ provider: null, mode: "required", ignoreChecks: [], flaky: { maxReruns: 1, fileIssues: true } });
   });
 
   test("reports unknown CI provider references with the repository path", async () => {
@@ -702,7 +702,7 @@ repositories:
   sample: { source: github, address: owner/sample, folder: /tmp/sample, pipeline: default }
 `);
     const config = await loadConfig(directory);
-    expect(config.repositories.sample?.ci).toEqual({ provider: null, mode: "required", ignoreChecks: [] });
+    expect(config.repositories.sample?.ci).toEqual({ provider: null, mode: "required", ignoreChecks: [], flaky: { maxReruns: 1, fileIssues: true } });
   });
 
   test("validates a repository in-flight interval against its merge stage", async () => {

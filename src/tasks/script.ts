@@ -26,13 +26,17 @@ import type { ScriptConfinement } from "../isolation/script-launch";
 import { confinedScriptJob } from "./script-sandbox";
 import { recordStep } from "./step-record";
 import { reuseInputs, REUSE_UNCHANGED_INPUTS } from "./script-reuse";
+import { compareExecutions, failuresFromLog, testKeyOf } from "../app/flaky";
+import { displayFlakyTest, type FlakyTest } from "../db/flaky";
+import { transferGit } from "../workspace/transfer";
+import { ciFlakyPolicy } from "../config/schema";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
-import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
+import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskResult, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 import { waitForWorker } from "./worker-wait";
 
 /** What the script group uses: the stored item and workspace, the repository folder and the interrupt signal. */
-export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution"> {
+export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution" | "flakyIssues" | "flakyTests" | "notify"> {
   store: Pick<TaskStore, "getIssue" | "getActiveWorkspace" | "stepExecutions">;
 }
 
@@ -194,11 +198,79 @@ function reusableResult(deps: Deps, step: { itemId: string; stageId: string; ste
   }
 }
 
+interface ScriptFlaky {
+  deps: Deps;
+  check: string;
+  folder: string;
+  issueId: string;
+  stageId: string;
+  config: RunConfig;
+  /** The digest of what a launch would run on now (inputs and resolved launch), or null when that cannot be established. */
+  fingerprint: () => Promise<string | null>;
+}
+
+const fingerprintOf = (input: ScriptFlaky) => input.fingerprint();
+
+async function headOf(folder: string): Promise<string> {
+  try {
+    return await (await transferGit(resolveFilesystemPath(folder)))(["rev-parse", "--verify", "HEAD^{commit}"]);
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * Records one launch of a replay-safe script as an execution of its check, comparable with the others that ran on the same code
+ * inputs, and records what the executions show: the tests that failed in one and not in another (or, when the failure names no test,
+ * the check itself). A launch is comparable only when the inputs it started with are those it ended with. A failure of a test
+ * already known to be flaky is one more failing execution of it. Returns what the failure names: `named` is false when it names
+ * no test unambiguously (nothing is repeated for it); `allKnown` when every named test is already known flaky.
+ */
+async function observeScriptExecution(input: ScriptFlaky, result: ScriptResult, key: string, before: string | null, stage: string): Promise<{ named: boolean; allKnown: boolean }> {
+  const { deps, check } = input;
+  const repositoryId = deps.repository.id;
+  const store = deps.flakyTests!;
+  const failures = result.passed ? null : failuresFromLog([result.reason, result.summary].filter(Boolean).join("\n"));
+  const outcome = { named: failures !== null, allKnown: failures === null || failures.every((test) => store.isKnown(repositoryId, test)) };
+  if (before === null) return outcome;
+  // What the launch ran on is what it started on: files it changed while running make its result no evidence about the inputs it began with.
+  if (await fingerprintOf(input) !== before) return outcome;
+  const at = new Date().toISOString();
+  const commit = await headOf(input.folder);
+  store.recordExecution({ repositoryId, key, group: before, commit, check, outcome: result.passed ? "passed" : "failed", tests: failures, runRef: key, at });
+  const fresh: Array<{ test: FlakyTest | null }> = [];
+  const keys = new Set<string>();
+  for (const test of failures ?? []) {
+    if (!store.isKnown(repositoryId, test)) continue;
+    keys.add(store.detect({ repositoryId, check, test, commit, at, issueId: input.issueId, evidence: [{ executionKey: key, role: "failing", commit, runRef: key, error: test.error }] }).key);
+  }
+  for (const flake of compareExecutions(store.executions(repositoryId, before, check))) {
+    const error = flake.test === null ? null : flake.failing.tests?.find((test) => testKeyOf(test) === testKeyOf(flake.test!))?.error ?? null;
+    const found = store.detect({
+      repositoryId, check, test: flake.test, commit, at, issueId: input.issueId,
+      evidence: [
+        { executionKey: flake.failing.key, role: "failing", commit: flake.failing.commit, runRef: flake.failing.runRef, error },
+        { executionKey: flake.other.key, role: flake.other.outcome === "passed" ? "passing" : "absent", commit: flake.other.commit, runRef: flake.other.runRef, error: null },
+      ],
+    });
+    if (found.fresh) fresh.push({ test: flake.test });
+    if (flake.test !== null) keys.add(found.key);
+  }
+  const named = fresh.filter((entry) => entry.test !== null).map((entry) => displayFlakyTest(entry.test!));
+  if (named.length > 0) await deps.notify?.(`Flaky ${named.length === 1 ? "test" : "tests"} in ${check}: ${named.sort().join(", ")} failed in one execution and not in another on the same code inputs.`, stage);
+  if (fresh.some((entry) => entry.test === null)) await deps.notify?.(`Flaky check ${check}: it failed and passed on the same code inputs; the failing test is not known.`, stage);
+  if (keys.size > 0 && deps.flakyIssues && ciFlakyPolicy(deps.config.repositories?.[repositoryId]?.ci).fileIssues) {
+    try { await deps.flakyIssues.file(repositoryId, [...keys]); }
+    catch (error) { log.warn("Filing a flaky-test issue failed; the step goes on", { item: input.issueId, check }, error); }
+  }
+  return outcome;
+}
+
 const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "script.run",
   kind: "act",
   description:
-    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes passes this task unless the memory kill described at the end of this text applies; the bounded result is captured per instance in `script`. A sandboxed step goes to a connected worker, which runs it in a rootless Podman container over its own copy of the working folder (the working folder is mounted read-write at `/workspace`, the working directory, the script is mounted read-only, and the container uses the repository's `agentEgress` network policy); it waits while no worker fits and never starts on the coordinator. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names its container image, set at the root, a repository, a native stage or the step, the most specific level winning; a sandboxed step without an effective image is a configuration error. `sandbox: false` runs the script directly on the service host and needs no image. `reuse: unchanged-inputs` opts the step in to reusing its last successful result: a script eligible for reuse depends only on the code inputs and its effective configuration, and the step does not start again while none of them changed. The code inputs are the commit HEAD names, the index, every working file that is tracked or not ignored (content, additions and removals), the merge base with the repository's base branch and the content of the script file; the effective configuration is the recovery mode, interpreter, the step's settings, the resolved image, resources, access lists, services, package cache, network policy and environment, and, for a step on a worker, the image that worker's engine selects. Only a successful result of the same item and step is reused (never a failure, an interrupted or a lost run), and a reuse is recorded in the item's history with the original execution. Reuse is opt-in: without `reuse` the step runs every time. A step on a worker is reused only when the worker it would be placed on selects the image its success ran from (`pull: always` pulls first, as a run would; another policy fetches nothing, and an image that worker does not hold yet is not reused); a worker that cannot say runs it. A `reconcile` step that resumes observes first and never takes a stored result. Inputs that cannot be established (not a Git worktree, an unresolved base branch, an unreadable script, Git fails) run the step again. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the coordinator in a container or Bubblewrap. When the kernel kills a process of the step's container because it ran out of memory and the step then fails (a non-zero exit or a reported failure), the item stops for intervention with a reason that names the step and the memory limit and tells you to raise `settings.resources.memory`; the failure is neither retried nor routed, and the agent is not sent back. A step that succeeds in spite of such a kill passes, with a warning in the item's history.",
+    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes passes this task unless the memory kill described at the end of this text applies; the bounded result is captured per instance in `script`. A sandboxed step goes to a connected worker, which runs it in a rootless Podman container over its own copy of the working folder (the working folder is mounted read-write at `/workspace`, the working directory, the script is mounted read-only, and the container uses the repository's `agentEgress` network policy); it waits while no worker fits and never starts on the coordinator. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names its container image, set at the root, a repository, a native stage or the step, the most specific level winning; a sandboxed step without an effective image is a configuration error. `sandbox: false` runs the script directly on the service host and needs no image. `reuse: unchanged-inputs` opts the step in to reusing its last successful result: a script eligible for reuse depends only on the code inputs and its effective configuration, and the step does not start again while none of them changed. The code inputs are the commit HEAD names, the index, every working file that is tracked or not ignored (content, additions and removals), the merge base with the repository's base branch and the content of the script file; the effective configuration is the recovery mode, interpreter, the step's settings, the resolved image, resources, access lists, services, package cache, network policy and environment, and, for a step on a worker, the image that worker's engine selects. Only a successful result of the same item and step is reused (never a failure, an interrupted or a lost run), and a reuse is recorded in the item's history with the original execution. Reuse is opt-in: without `reuse` the step runs every time. A step on a worker is reused only when the worker it would be placed on selects the image its success ran from (`pull: always` pulls first, as a run would; another policy fetches nothing, and an image that worker does not hold yet is not reused); a worker that cannot say runs it. A `reconcile` step that resumes observes first and never takes a stored result. A `replay-safe` step whose failure names a failed test (a runner line such as `(fail) Suite > test`) is applied again before the failure is returned, once for an unknown test and up to `ci.flaky.maxReruns` for known flaky ones; the tests that failed in one execution and not in another on the same code inputs are recorded as flaky. A `reconcile` step is never applied again by this policy. Inputs that cannot be established (not a Git worktree, an unresolved base branch, an unreadable script, Git fails) run the step again. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the coordinator in a container or Bubblewrap. When the kernel kills a process of the step's container because it ran out of memory and the step then fails (a non-zero exit or a reported failure), the item stops for intervention with a reason that names the step and the memory limit and tells you to raise `settings.resources.memory`; the failure is neither retried nor routed, and the agent is not sent back. A step that succeeds in spite of such a kill passes, with a warning in the item's history.",
   reads: ["repository", "run"],
   writes: ["script"],
   invalidates: [],
@@ -357,18 +429,53 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       }
     };
     const stopForMemory = (killed: { memory: number | null } | null) => fail(memoryStopReason(instance.id, killed?.memory), { route: { stop: "needs-intervention" } });
-    const apply = async () => {
+    const launch = async (keepResult = true): Promise<{ stop: TaskResult } | { result: ScriptResult }> => {
       const { stdout, killed, stopped } = await call("apply");
-      if (stopped) return stopForMemory(killed);
+      if (stopped) return { stop: stopForMemory(killed) };
       const interpret = () => {
         throwIfTransient(config.script, stdout);
         return toResult(config.recovery, parseOutput("script.run", "apply", applyOutput, stdout), null, tail(stdout));
       };
       // A kill that left no usable result, or a reported failure, is the memory limit's doing: the script is not sent back to its agent.
       const result = afterKill(killed, interpret);
-      if (!result || (killed && !result.passed)) return stopForMemory(killed);
+      if (!result || (killed && !result.passed)) return { stop: stopForMemory(killed) };
       // Kept only for the execution that ended done with a script that reported success.
-      if (reuse && result.passed && execution.id) await keep(reuse, execution.id, execution.worker, result);
+      if (keepResult && reuse && result.passed && execution.id) await keep(reuse, execution.id, execution.worker, result);
+      return { result };
+    };
+    // A replay-safe step that fails in named tests is applied again before its failure is routed, within the repository's rerun budget,
+    // and what its executions show about those tests is recorded. A step that cannot be repeated safely is never run by this policy.
+    const apply = async () => {
+      const flaky: ScriptFlaky = {
+        deps, check: instance.id, folder, issueId: step.itemId, stageId: instance.stage, config,
+        fingerprint: async () => {
+          let job: Awaited<ReturnType<typeof confined>> | null = null;
+          if (config.sandbox !== false) {
+            try { job = await confined(); } catch { return null; }
+          }
+          return reuseInputs({ deps, stageId: instance.stage, itemId: step.itemId, folder, job, config });
+        },
+      };
+      const track = config.recovery === "replay-safe" && !!deps.flakyTests;
+      let before = track ? await flaky.fingerprint() : null;
+      const first = await launch();
+      if ("stop" in first) return first.stop;
+      let result = first.result;
+      if (!track) return pass(result);
+      const limit = ciFlakyPolicy(deps.config.repositories?.[deps.repository.id]?.ci).maxReruns;
+      let reruns = 0;
+      for (;;) {
+        const observation = await observeScriptExecution(flaky, result, `script:${execution.id ?? `${instance.idempotencyKey}:${reruns}`}`, before, instance.stage);
+        if (result.passed || !observation.named || reruns >= limit || deps.signal?.aborted) break;
+        // The first named failure is looked at once more; a failure that is only known flaky tests is repeated while the budget lasts.
+        if (reruns > 0 && !observation.allKnown) break;
+        reruns += 1;
+        before = await flaky.fingerprint();
+        // The retry's result is not kept for reuse: it was not started from the state the step's reuse check compared.
+        const again = await launch(false);
+        if ("stop" in again) return again.stop;
+        result = again.result;
+      }
       return pass(result);
     };
 

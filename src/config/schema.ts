@@ -840,8 +840,21 @@ const ciReportLocatorSchema = z.object({
   ),
 }).strict();
 
-/** A legacy provider name, or an object; normalised to { provider, mode, ignoreChecks, junit, quality }. */
-const repositoryCiSchema = z
+/**
+ * What Conveyor does about flaky tests: `maxReruns` caps the automatic reruns of one failed check per change head (diagnostic
+ * reruns count; 0 issues none) and `fileIssues` says whether a named flaky test gets a repair issue.
+ */
+const ciFlakySchema = z.object({
+  maxReruns: z.number().min(0, "maxReruns must not be negative").refine(Number.isInteger, "maxReruns must be a whole number").default(1),
+  fileIssues: z.boolean().default(true),
+}).strict();
+const DEFAULT_CI_FLAKY = { maxReruns: 1, fileIssues: true };
+/** The flaky policy a repository's `ci` setting names; `flaky` is always set by loading and optional only for hand-built values. */
+export type CiFlakyPolicy = z.output<typeof ciFlakySchema>;
+export const ciFlakyPolicy = (ci: { flaky?: CiFlakyPolicy | undefined } | undefined): CiFlakyPolicy => ci?.flaky ?? DEFAULT_CI_FLAKY;
+
+/** A legacy provider name, or an object; normalised to { provider, mode, ignoreChecks, flaky, junit, quality }. */
+export const repositoryCiSchema = z
   .union([
     identifierSchema,
     z
@@ -849,20 +862,21 @@ const repositoryCiSchema = z
         provider: identifierSchema.optional(),
         mode: ciModeSchema,
         ignoreChecks: z.array(identifierSchema).default([]),
+        flaky: ciFlakySchema.default(DEFAULT_CI_FLAKY),
         junit: ciReportLocatorSchema.optional(),
         quality: ciReportLocatorSchema.optional(),
       })
       .strict(),
   ])
   .optional()
-  .transform((value) => {
+  .transform((value): { provider: string | null; mode: z.infer<typeof ciModeSchema>; ignoreChecks: string[]; flaky?: CiFlakyPolicy; junit?: z.output<typeof ciReportLocatorSchema>; quality?: z.output<typeof ciReportLocatorSchema> } => {
     if (value === undefined) {
-      return { provider: null as string | null, mode: "required" as z.infer<typeof ciModeSchema>, ignoreChecks: [] as string[] };
+      return { provider: null as string | null, mode: "required" as z.infer<typeof ciModeSchema>, ignoreChecks: [] as string[], flaky: DEFAULT_CI_FLAKY };
     }
     if (typeof value === "string") {
-      return { provider: value as string | null, mode: "required" as z.infer<typeof ciModeSchema>, ignoreChecks: [] as string[] };
+      return { provider: value as string | null, mode: "required" as z.infer<typeof ciModeSchema>, ignoreChecks: [] as string[], flaky: DEFAULT_CI_FLAKY };
     }
-    return { provider: (value.provider ?? null) as string | null, mode: value.mode, ignoreChecks: value.ignoreChecks, ...(value.junit === undefined ? {} : { junit: value.junit }), ...(value.quality === undefined ? {} : { quality: value.quality }) };
+    return { provider: (value.provider ?? null) as string | null, mode: value.mode, ignoreChecks: value.ignoreChecks, flaky: value.flaky, ...(value.junit === undefined ? {} : { junit: value.junit }), ...(value.quality === undefined ? {} : { quality: value.quality }) };
   });
 
 /** What refinement may write on the issue page and what it must fill before leaving the stage. */

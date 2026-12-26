@@ -3,6 +3,7 @@
 // tasks use (`ItemTaskDeps`, `ChangeTaskDeps`, …), and src/tasks/catalogue.ts makes the compiler
 // prove this value satisfies every group.
 
+import type { FlakyTests } from "../db/flaky";
 import type { CodeHost } from "../codehost/types";
 import type { ConveyorConfig } from "../config/load";
 import type { ConversationStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
@@ -21,6 +22,12 @@ import type { Harness } from "../harness/types";
 import type { CiProvider } from "../app/ci-provider";
 import type { ImageRegistry, PackageRegistry } from "../registry/types";
 import type { AgentActor } from "./agent-support";
+
+/** What the gates tell when tests are found flaky: the filing of repair issues (and of new evidence on them) for these tests. */
+export interface FlakyIssueFiling {
+  /** Files or updates the repair issues of the flaky tests with these keys in the repository. Idempotent: the same call twice changes nothing more. */
+  file(repositoryId: string, testKeys: readonly string[]): Promise<void>;
+}
 
 export interface TaskDeps {
   store: TaskStore;
@@ -48,6 +55,10 @@ export interface TaskDeps {
   };
   /** Posts a conversation message for a stage (the CI start announcement). */
   notify?: (message: string, stageId: string) => void | Promise<void>;
+  /** The flaky tests the script group compares and records into; absent: script steps are not watched for flaky tests. */
+  flakyTests?: FlakyTests;
+  /** Files repair issues for flaky tests (the ci and script groups); absent: nothing is filed. */
+  flakyIssues?: FlakyIssueFiling;
   /** The wall clock; tests inject a fake. */
   clock?: () => Date;
   /** Interrupts a running script (the script group passes it to the process). */
