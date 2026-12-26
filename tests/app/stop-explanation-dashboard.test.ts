@@ -229,13 +229,14 @@ describe("a stop's explanation on the dashboard", () => {
     add("d", "Old work", "done", "implementation", "closed");
     for (const id of ["b", "c", "d"]) store.replaceRelationships(id, null, ["item"]);
     const stopId = transition("item", "stopped", REASON);
-    store.stopExplanations().record("item", stopId, { ...V, holdsUp: "Imaginary item waits for this." });
+    store.stopExplanations().record("item", stopId, V);
     const holds = views.issueDetails("csrf", "item")!.stopExplanation!.holdsUp;
     expect(holds.waiting).toEqual(["Build search UI", "Add export"]);
     const html = page("item");
     expect(html).toContain("Build search UI");
     expect(html).toContain("Add export");
     expect(html).not.toContain("Old work");
+    expect(html).not.toContain("Imaginary");
     store.close();
   });
 

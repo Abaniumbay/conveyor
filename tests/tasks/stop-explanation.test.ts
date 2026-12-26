@@ -120,6 +120,9 @@ describe("operator.recordStopExplanation", () => {
     for (const name of names) await refuses(stopId, { ...V, cause: `The step ${name} failed.` });
     await refuses(stopId, withOption(1, { label: "Use operator.getItemHistory" }));
     await refuses(stopId, { ...V, holdsUp: "operator.getItemHistory shows it." });
+    // AC-30: the Operator may not claim that an item waits; Conveyor lists those from its dependencies.
+    await refuses(stopId, { ...V, holdsUp: "Imaginary item waits for this." });
+    await refuses(stopId, { ...V, holdsUp: "The export work is blocked by it." });
   });
 
   test("AC-15.2: the bare words of a name are accepted", async () => {

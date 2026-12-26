@@ -36,7 +36,7 @@ function stopExplanationPrompt(instructions: string, toolGuidance: string, issue
         "The explanation has five parts, in plain words:",
         "1. whatHappened: one sentence the owner understands.",
         "2. cause and certainty: the cause, and whether it is certain, likely or unknown. Say unknown when you do not know the cause; never guess.",
-        "3. holdsUp: whether finished work is at risk and what else is held up. Conveyor lists the waiting items itself.",
+        "3. holdsUp: only whether finished work is at risk. Do not say what waits or is blocked; Conveyor lists the waiting items itself and refuses such a claim.",
         "4. whoActs: who has to act, the owner or nobody because it will continue by itself.",
         "5. options: two to four concrete choices, exactly one recommended (with recommendedReason), each with a cost or risk. An option's kind is retry-now, retry-later (with delayMinutes), return (with the earlier stage to go back to) or pause. Pause is also how to stop an item without losing its work. Conveyor writes what each option does, so do not describe it.",
         "Never write review finding ids, criterion numbers, commit hashes or tool or task names. A call that does is refused and nothing is stored. Do not recommend retry-now when the same stop came back after a retry with nothing changed.",
