@@ -181,7 +181,8 @@ const reason = unusableReason(REAL_ENGINES[0]);
       const { service, store, execute } = await serviceWorld(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; ${OK}`, true, "alone", { cleanups, directories, world: WORLD, image: TEST_IMAGE });
       try {
         await execute();
-        expect(store.getIssue("issue")?.projectedState).not.toBe("needs-intervention");
+        // The stage's gate passed on the step: the item is done, not stopped, in error or still active.
+        expect(store.getIssue("issue")).toMatchObject({ projectedState: "done", projectedStage: "implementation" });
         const events = store.events().read({ issueId: "issue" }).filter((event) => event.type === "step.memoryKilled");
         expect(events.map(({ payload }) => payload)).toMatchObject([{ kind: "script", memory: 64 * 1024 ** 2 }]);
       } finally {
@@ -258,10 +259,12 @@ const reason = unusableReason(REAL_ENGINES[0]);
     const w = await world();
     const reading = `cat > /dev/null; ${FAILURE_READING}`;
     const first = await w.run(reading, { key: "plain-1" }) as { message?: string };
+    expect(first).toMatchObject({ status: "pass", output: { passed: false, summary: "nothing done" } });
     expect(first.message ?? "").not.toMatch(/memory/i);
     expect(warnings(w)).toEqual([]);
     expect(await w.run(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; exit 3`, { key: "killed" })).toMatchObject(STOPPED);
     const second = await w.run(reading, { key: "plain-2" }) as { message?: string };
+    expect(second).toMatchObject({ status: "pass", output: { passed: false, summary: "nothing done" } });
     expect(second.message ?? "").not.toMatch(/memory/i);
     expect(warnings(w)).toHaveLength(1);
   });
@@ -289,17 +292,23 @@ const reason = unusableReason(REAL_ENGINES[0]);
     }
   });
 
-  test("AC-6.3: a container killed from outside by the engine is not reported as a memory kill", async () => {
+  test("AC-6.3: a step interrupted through the world's stop signal is not reported as a memory kill", async () => {
     const w = await world();
-    const running = failure(w.run("cat > /dev/null; sleep 30", { key: "outside" }));
-    let name = "";
-    for (let waited = 0; !name && waited < 60_000; waited += 100) {
-      name = Bun.spawnSync(["podman", "ps", "--filter", "name=conveyor-script-", "--format", "{{.Names}}"]).stdout.toString().split("\n").find(Boolean) ?? "";
-      if (!name) await Bun.sleep(100);
+    const stop = new AbortController();
+    const containers = () => new Set(Bun.spawnSync(["podman", "ps", "--format", "{{.Names}}"]).stdout.toString().split("\n").filter(Boolean));
+    const before = containers();
+    const running = w.run("cat > /dev/null; sleep 30", { key: "outside", signal: stop.signal }).then((value) => value as { message?: string }, (error: Error) => error);
+    // Stopped only once this step's own container runs: the one that is new on this host.
+    let name: string | undefined;
+    for (let waited = 0; name === undefined && waited < 60_000; waited += 100) {
+      name = [...containers()].find((entry) => !before.has(entry) && entry.startsWith("conveyor-script-"));
+      if (name === undefined) await Bun.sleep(100);
     }
-    expect(name).not.toBe("");
-    expect(Bun.spawnSync(["podman", "kill", name]).exitCode).toBe(0);
-    expect((await running).message).not.toMatch(/memory/i);
+    expect(name).toBeDefined();
+    stop.abort();
+    const outcome = await running;
+    expect(outcome.message ?? "").toMatch(/interrupt/i);
+    expect(outcome.message ?? "").not.toMatch(/memory/i);
     expect(warnings(w)).toEqual([]);
   });
 });
@@ -382,16 +391,25 @@ const reason = unusableReason(REAL_ENGINES[0]);
 
   const warned = (w: Awaited<ReturnType<typeof world>>) => warnings(w).map(({ payload }) => payload as { kind: string; runId: string; memory: number });
 
-  test("AC-4.1: a run that survives the kill of a child passes with exactly one warning of its own run, over 15 runs, 8 of them under load", async () => {
+  /** Runs once and returns the one run of the store that this attempt created, found by its id and not by its place in a list. */
+  const attempt = async (w: Awaited<ReturnType<typeof world>>, key: string) => {
+    const before = new Set(w.runsOf().map(({ id }) => id));
+    const outcome = (await w.run("", { key })) as { status: string };
+    const created = w.runsOf().filter(({ id }) => !before.has(id));
+    expect(created).toHaveLength(1);
+    return { outcome, run: created[0]! };
+  };
+
+  test("AC-4.1: a run that survives the kill of a child passes with exactly one warning of its own run, over 15 runs, then 8 more under load", async () => {
     const w = await world();
     await harness(w, survives);
-    for (let attempt = 1; attempt <= 15; attempt += 1) {
-      if (attempt === 8) load();
-      expect(((await w.run("", { key: `key-${attempt}` })) as { status: string }).status).toBe("pass");
-      const run = w.runsOf().at(-1)!;
+    for (let count = 1; count <= 23; count += 1) {
+      if (count === 16) load();
+      const { outcome, run } = await attempt(w, `key-${count}`);
+      expect(outcome.status).toBe("pass");
       expect(run.status).toBe("succeeded");
-      expect(warned(w)).toHaveLength(attempt);
-      expect(warned(w).at(-1)).toMatchObject({ kind: "agent", runId: run.id, memory: 64 * 1024 ** 2 });
+      expect(warned(w)).toHaveLength(count);
+      expect(warned(w).filter((payload) => payload.runId === run.id)).toMatchObject([{ kind: "agent", runId: run.id, memory: 64 * 1024 ** 2 }]);
       expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
       expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
     }
@@ -400,10 +418,11 @@ const reason = unusableReason(REAL_ENGINES[0]);
   test("AC-4.2: a run that prints its result right after the kill is not missed, ten times", async () => {
     const w = await world();
     await harness(w, `(${ALLOCATE}) || true; ${CLAUDE_RESULT}`);
-    for (let attempt = 1; attempt <= 10; attempt += 1) {
-      expect(((await w.run("", { key: `key-${attempt}` })) as { status: string }).status).toBe("pass");
-      expect(warned(w)).toHaveLength(attempt);
-      expect(warned(w).at(-1)?.runId).toBe(w.runsOf().at(-1)!.id);
+    for (let count = 1; count <= 10; count += 1) {
+      const { outcome, run } = await attempt(w, `key-${count}`);
+      expect(outcome.status).toBe("pass");
+      expect(warned(w)).toHaveLength(count);
+      expect(warned(w).filter((payload) => payload.runId === run.id)).toHaveLength(1);
     }
   });
 

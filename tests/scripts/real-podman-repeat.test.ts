@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
 
@@ -76,5 +76,28 @@ test("AC-11.1: the first failing run ends the loop with its exit code and its ou
     expect(stdout).toContain("the first failure");
     expect(stdout).toContain(`run ${failOn} of 50`);
     expect(stdout).not.toContain(`run ${failOn + 1} of 50`);
+  }
+}, 60_000);
+
+test("AC-7.1: without a replacement the workload is a busy loop per processor, running before the first run and gone after the last", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "repeat-"));
+  try {
+    const standIn = path.join(directory, "stand-in.sh");
+    // The busy loops are children of the script, like the stand-in itself: it records their process ids.
+    await writeFile(standIn, `#!/bin/sh\nps -o pid= --ppid "$PPID" | tr -d ' ' | tr '\\n' ' ' >> "${directory}/children"\necho >> "${directory}/children"\n`);
+    await chmod(standIn, 0o755);
+    const env = { ...process.env };
+    delete env.REPEAT_WORKLOAD_START;
+    delete env.REPEAT_WORKLOAD_STOP;
+    const child = Bun.spawn(["bash", SCRIPT, "2", standIn], { env, stdout: "pipe", stderr: "pipe" });
+    expect(await child.exited).toBe(0);
+    const lines = (await readFile(path.join(directory, "children"), "utf8")).split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/));
+    expect(lines).toHaveLength(2);
+    // The stand-in and its own process-listing helpers are among them: at least one busy loop per processor besides.
+    expect(lines[0]!.length).toBeGreaterThanOrEqual(availableParallelism() + 1);
+    const alive = (pid: string) => { try { process.kill(Number(pid), 0); return true; } catch { return false; } };
+    expect(lines[0]!.filter(alive)).toEqual([]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 }, 60_000);

@@ -126,7 +126,9 @@ jobs:
     # Ubuntu 24.04 ships Podman 4.9, the oldest Podman 4 that workers run on, which refuses a user namespace on a container
     # that joins a pod. The tests of the real engine must run here: a skipped one fails the job.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The suite once, then 50 sequential runs of the out-of-memory file under load: a run of that file takes about two minutes on
+    # this runner (its loops and its load are most of it), so the 50 take about two hours; the rest is headroom.
+    timeout-minutes: 240
     env:
       CONVEYOR_REQUIRE_REAL_ENGINE: podman
     steps:

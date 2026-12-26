@@ -319,11 +319,19 @@ async function findContainerCgroup(id: string): Promise<string | null> {
  * The cgroup folder of a Podman container from the process id Podman wrote to its pidfile (`--pidfile`), or null while there is
  * none: the engine writes it when it creates the container, before the command runs, so the cgroup is known before any kill and
  * needs no search of the cgroup tree. The folder is the nearest one, from the init's own cgroup up, that is named for the id.
+ * Synchronous: it runs in a file system notification, where a hop to another thread could come after the container is gone.
  */
-async function cgroupOfPid(pidfile: string, id: string): Promise<string | null> {
-  const pid = (await readFile(pidfile, "utf8").catch(() => "")).trim();
+function cgroupOfPid(pidfile: string, id: string): string | null {
+  const read = (file: string): string => {
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const pid = read(pidfile).trim();
   if (!/^[1-9][0-9]*$/.test(pid)) return null;
-  const line = ((await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => "")).split("\n").find((entry) => entry.startsWith("0::")) ?? "").slice(3);
+  const line = (read(`/proc/${pid}/cgroup`).split("\n").find((entry) => entry.startsWith("0::")) ?? "").slice(3);
   const names = new Set([`libpod-${id}.scope`, `libpod-${id}`]);
   const parts = line.split("/").filter(Boolean);
   for (let length = parts.length; length > 0; length--) {
@@ -402,16 +410,46 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
       asking = false;
     }
   };
+  /** The container's cgroup from its id file and its pidfile, with no wait: false while either is not written yet. */
+  const discover = (): boolean => {
+    if (scope !== null) return true;
+    if (cidfile === undefined || pidfile === undefined) return false;
+    let id = "";
+    try {
+      id = readFileSync(cidfile, "utf8").trim();
+    } catch {
+      return false;
+    }
+    if (!/^[0-9a-f]{12,}$/.test(id)) return false;
+    scope = cgroupOfPid(pidfile, id);
+    if (scope === null) return false;
+    follow(scope);
+    readMemoryNow();
+    return true;
+  };
   const find = async (): Promise<void> => {
+    if (discover()) return;
     const id = cidfile === undefined ? "" : (await readFile(cidfile, "utf8").catch(() => "")).trim();
     if (!/^[0-9a-f]{12,}$/.test(id)) return;
     // The pidfile names the cgroup at once; the search of the tree is for an engine that wrote none.
-    scope = (pidfile === undefined ? null : await cgroupOfPid(pidfile, id)) ?? (await findContainerCgroup(id));
+    scope = await findContainerCgroup(id);
     if (scope !== null) {
       follow(scope);
       readMemoryNow();
     }
   };
+  // The engine writes the id and the pid files a moment before the command runs, which can end within milliseconds: the folder that
+  // holds them is watched, so the cgroup is found and followed in the notification of the file itself, not at the next turn of a loop.
+  if (engine === "podman" && (pidfile ?? cidfile) !== undefined) {
+    try {
+      const folder = watch(path.dirname((pidfile ?? cidfile)!), () => { if (scope === null) discover(); });
+      folder.on("error", () => undefined);
+      watchers.push(folder);
+    } catch {
+      // The loop finds the cgroup without it.
+    }
+    discover();
+  }
   const watching = engine !== "podman" ? Promise.resolve() : (async () => {
     while (!stopped.signal.aborted) {
       if (scope === null && cidfile !== undefined) await find();
