@@ -436,6 +436,24 @@ describe("stops by cause, clearance and rework", () => {
     expect(delivery.causes.every((row) => row.medianMs === null)).toBe(true);
   });
 
+  test("AC-53.1 AC-56.1 a label edit that left the item stopped does not take the Operator's clearance; one that ends in done is a person's clearance", async () => {
+    const w = await world();
+    w.item("op", "alpha", D1, []);
+    w.item("done", "alpha", D1, []);
+    const start = "2026-12-15T00:00:00.000Z";
+    w.stop("op", start, "Environment");
+    w.event("op", "item.workflowLabelsEdited", at(start, H), "webhook", { number: 1 });
+    w.transition("op", "resumed", at(start, 5 * H));
+    w.requeued("op", at(start, 5 * H), "agent");
+    w.stop("done", start, "Environment");
+    w.event("done", "item.workflowLabelsEdited", at(start, 2 * H), "webhook", { number: 2 });
+    w.transition("done", "resumed", at(start, 2 * H));
+    const delivery = report(w).delivery;
+    expect(delivery.clearedBy.filter((row) => row.stops > 0)).toEqual([{ actor: "Operator", stops: 1 }, { actor: "Person", stops: 1 }]);
+    const cleared = entries(w, "cause-stops", "Environment");
+    expect(cleared.find((entry) => entry.title === "Item 1")).toMatchObject({ open: false, clearedBy: "Operator" });
+  });
+
   test("AC-59.1 AC-60.1 rework is counted per stage and gate; an unrecorded gate is Not recorded", async () => {
     const w = await world();
     w.item("a", "alpha", D1, []);

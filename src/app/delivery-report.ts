@@ -94,8 +94,11 @@ function clearanceOf(rows: Journey[], index: number, events: ActorEvent[]): { cl
   // A pause leaves the item stopped, so it is not the end of the stop.
   const moved = rows.slice(index + 1).find((later) => later.kind !== "stopped" && later.kind !== "paused" && at(later.created_at) < limit);
   const movedAt = moved ? at(moved.created_at) : null;
-  // A label edit clears a stop only when the item then moved on; one that leaves it stopped does not.
-  const clearing = events.find((event) => event.at >= start && event.at < limit && (event.type !== "item.workflowLabelsEdited" || moved !== undefined || next !== undefined) && (movedAt === null || event.at <= movedAt + CLEARING_SLACK_MS));
+  // A label edit clears a stop only when the item moved on right after it (the reconcile that saw the edit records the move);
+  // an earlier edit that left the item stopped is not the end of the stop, whatever ended it later.
+  const clearing = events.find((event) => event.at >= start && event.at < limit && (event.type === "item.workflowLabelsEdited"
+    ? movedAt !== null && event.at >= movedAt - CLEARING_SLACK_MS && event.at <= movedAt + CLEARING_SLACK_MS
+    : movedAt === null || event.at <= movedAt + CLEARING_SLACK_MS));
   if (clearing) return { clearedAt: clearing.at, clearedBy: actorOf(clearing.type, clearing.kind) };
   if (moved) return { clearedAt: movedAt, clearedBy: "Not recorded" };
   if (next) return { clearedAt: limit, clearedBy: "Not recorded" };

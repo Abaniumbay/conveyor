@@ -731,6 +731,25 @@ describe("reconcileRepository", () => {
     store.close();
   });
 
+  test("records a journey entry when a stopped item is marked done, so the stop is closed", async () => {
+    const store = await openStore();
+    const common = {
+      store,
+      configHash: "hash-1",
+      repository: { id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: "repository" },
+      stages: ["refinement", "implementation"],
+      labels,
+    };
+    const withLabels = (issueLabels: string[]) => ({ ...common, source: { async listIssues() { return [issue(1, issueLabels)]; } } });
+    await reconcileRepository(withLabels(["conveyor", "conveyor:implementation", "conveyor:blocked"]));
+    await reconcileRepository(withLabels(["conveyor", "conveyor:implementation", labels.states.done]));
+    expect(store.getIssue("github:owner/repo#1")?.projectedState).toBe("done");
+    const finished = store.listStageTransitions("github:owner/repo#1").filter((transition) => transition.kind === "resumed");
+    expect(finished).toHaveLength(1);
+    expect(finished[0]!.reason).toBe("Finished from blocked: the item is done.");
+    store.close();
+  });
+
   test("ignores stale listed snapshots but accepts equal-timestamp label changes once", async () => {
     const store = await openStore();
     const common = {

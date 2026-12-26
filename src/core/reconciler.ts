@@ -376,6 +376,11 @@ export async function reconcileRepository(
       });
     }
     const resumed = projectedState === "active" && priorState !== null && STOPPED_STATES.has(priorState);
+    // A stop that ends in done (a person marked it so) is as much a clearance as one that ends in active.
+    const finished = projectedState === "done" && priorState !== null && STOPPED_STATES.has(priorState);
+    if (finished) {
+      input.store.recordJourneyEvent({ issueId, stage: projected.stage, kind: "resumed", reason: `Finished from ${priorState}: the item is done.` });
+    }
     if (resumed) {
       input.store.recordJourneyEvent({
         issueId,
