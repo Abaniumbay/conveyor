@@ -1,22 +1,28 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 
-describe("stop-summary instructions and documentation", () => {
-  test("operator instructions state the summary rule and include the four examples", async () => {
-    const text = await readFile("examples/config/instructions/omid.md", "utf8");
-    expect(text).toContain("one or two short sentences in plain language");
-    expect(text).toContain("log excerpts, stack traces or links");
-    expect(text).toContain("speculate");
-    expect(text).toContain("runs the string with $SHELL -c");
-    expect(text).toContain("exits with 127");
-    expect(text).toContain("stopped without pushing a commit");
-    expect(text).toContain("which database should the import use?");
+describe("stop-explanation instructions and documentation", () => {
+  test("operator instructions state the five parts and the option rules", async () => {
+    for (const file of ["examples/config/instructions/omid.md", "skills/conveyor-operator/SKILL.md"]) {
+      const text = await readFile(file, "utf8");
+      for (const needle of ["operator.recordStopExplanation", "whatHappened", "certain, likely or unknown", "Say unknown", "holdsUp", "whoActs", "two to four", "exactly one recommended", "recommendedReason", "Conveyor writes what each option does", "Do not include log excerpts"]) {
+        expect(text).toContain(needle);
+      }
+      expect(text).not.toContain("recordStopSummary");
+    }
   });
 
-  test("SPEC.md and the Operator documentation describe the stop-summary run", async () => {
+  test("SPEC.md and the Operator documentation describe the stop explanation run and the choices", async () => {
     const spec = await readFile("SPEC.md", "utf8");
-    expect(spec).toContain("**Stop-summary run.**");
+    expect(spec).toContain("**Stop-explanation run.**");
+    expect(spec).toContain("**Choosing an option.**");
+    expect(spec).toContain("View full result");
+    expect(spec).toContain("fallback");
     const docs = await readFile("docs/operator-mcp.md", "utf8");
-    expect(docs).toContain("## Stop summary");
+    expect(docs).toContain("## Stop explanation");
+    expect(docs).toContain("### Choosing an option");
+    const dashboard = await readFile("docs/dashboard.md", "utf8");
+    for (const needle of ["View full result", "explanation", "fallback"]) expect(dashboard).toContain(needle);
+    expect(`${spec}${docs}${dashboard}`).toContain("Operator");
   });
 });

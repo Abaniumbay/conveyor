@@ -8,6 +8,7 @@ import { BUILD, versionLine } from "../../version";
 import { reasonSummary } from "../../web/format";
 import { CliError, EXIT } from "../args";
 import { positional, printJson, stringOption, type Command, type CommandContext } from "../command";
+import type { StopExplanationView } from "../../core/stop-explanation";
 import { githubOutageLine } from "../../app/github-outage";
 import { control, ServiceUnavailable } from "../control-client";
 import { autoUpgradeSummary } from "./service";
@@ -39,7 +40,7 @@ interface StatusPayload {
   runners: { limit: number; busy: number };
   active: Array<{ item: string; stage: string; machine?: Machine | null }>;
   steering: number;
-  stopped: Array<{ item: string; title: string; stage: string | null; state: string | null; reason: string | null }>;
+  stopped: Array<{ item: string; title: string; stage: string | null; state: string | null; reason: string | null; whatHappened?: string | null }>;
   /** Absent from a service older than this command. */
   awaitingSource?: Array<{ item: string; title: string; stage: string; since: string }>;
   openQuestions: number;
@@ -146,7 +147,7 @@ export const status: Command = {
         ...service.active.map((entry) => `  running ${entry.item} ${entry.stage}${machineName(entry.machine) ? ` on ${machineName(entry.machine)}` : ""}`),
         `Stopped items: ${service.stopped.length}`,
         // The full reason can hold whole CI log excerpts; `conveyor item show` prints it.
-        ...service.stopped.map((entry) => `  ${entry.item} ${entry.stage ?? "-"} ${entry.state}: ${entry.reason ? reasonSummary(entry.reason, 200) : entry.title}`),
+        ...service.stopped.map((entry) => `  ${entry.item} ${entry.stage ?? "-"} ${entry.state}: ${entry.whatHappened ?? (entry.reason ? reasonSummary(entry.reason, 200) : entry.title)}`),
         ...awaitingSourceLines(service.awaitingSource),
         `Open questions: ${service.openQuestions}${service.openQuestions ? " (conveyor questions list)" : ""}`,
       );
@@ -183,9 +184,36 @@ const itemPath = (context: CommandContext, suffix = "") => `/v1/items/${encodeUR
 interface ItemPayload {
   item: string; title: string; url: string; stage: string | null; state: string | null; since: string | null;
   blocker: string | null; warning: string | null; paused: boolean; promoted: boolean;
+  explanation: StopExplanationView | null;
   childrenContinue: boolean;
   question: { id: string; prompt: string; options: unknown[] } | null;
   actions: string[];
+}
+
+/** The five parts of a stop's explanation and the commands that choose its options. */
+function explanationLines(reference: string, explanation: StopExplanationView): string[] {
+  return [
+    `What happened: ${explanation.whatHappened}`,
+    `Why: ${explanation.why}`,
+    `What it holds up: ${explanation.holdsUp.summary}${explanation.holdsUp.waiting.length > 0 ? ` (${explanation.holdsUp.waiting.join("; ")})` : ""}`,
+    `Who has to act: ${explanation.whoActs}`,
+    "Options:",
+    ...explanation.options.flatMap((option) => [
+      `  - ${option.label}${option.recommended ? ` (recommended: ${option.recommendedReason})` : ""}`,
+      `    ${option.action}`,
+      `    Cost or risk: ${option.cost}`,
+      `    Choose it: conveyor item choose ${reference} ${option.id}`,
+    ]),
+    `  Or answer in your own words: conveyor item answer ${reference} <text>`,
+  ];
+}
+
+/** The explanation of a stop, then its technical reason in full. */
+function stopLines(item: ItemPayload): string[] {
+  return [
+    ...(item.explanation ? explanationLines(item.item, item.explanation) : []),
+    ...(item.blocker ? [item.explanation ? `Technical reason:\n${item.blocker}` : `Blocker: ${item.blocker}`] : []),
+  ];
 }
 
 export const itemShow: Command = {
@@ -200,7 +228,7 @@ export const itemShow: Command = {
       `  ${item.url}`,
       `Stage: ${item.stage ?? "-"}   State: ${item.paused ? "paused" : item.state === "waiting" ? "Waiting" : item.state === "queued" ? "Queued" : item.state ?? "-"}${item.since ? `   Since: ${item.since}` : ""}`,
       ...(item.promoted ? ["Promoted: it goes first wherever items wait for a slot"] : []),
-      ...(item.blocker ? [`Blocker: ${item.blocker}`] : []),
+      ...stopLines(item),
       ...(item.warning && item.warning !== item.blocker ? [`Warning: ${item.warning}`] : []),
       ...(item.childrenContinue ? ["Children can keep running while this parent waits."] : []),
       ...(item.question ? [`Question ${item.question.id}: ${item.question.prompt}`] : []),
@@ -281,6 +309,38 @@ export const itemRetry: Command = {
     if (context.json) return printJson(context, result);
     context.out(`${result.item}: ${result.stageId} ${result.status === "started" ? "started" : "queued (it starts when capacity and dependencies allow)"}.`);
   },
+};
+
+async function chooseOption(context: CommandContext): Promise<void> {
+  const option = positional(context, 1, "option");
+  const result = await control<{ item: string; status: string; stageId?: string | null; runAt?: string }>(context, "POST", itemPath(context, "/choose"), { option, note: stringOption(context, "note") ?? "" });
+  if (context.json) return printJson(context, result);
+  context.out(result.status === "scheduled" ? `${result.item}: Conveyor will retry at ${result.runAt}.`
+    : result.status === "paused" ? `${result.item} paused${result.stageId ? ` at ${result.stageId}` : ""}.`
+    : `${result.item}: ${result.stageId} ${result.status === "started" ? "started" : "queued (it starts when capacity and dependencies allow)"}.`);
+}
+
+async function answerInOwnWords(context: CommandContext): Promise<void> {
+  const text = context.positionals.slice(1).join(" ").trim();
+  if (!text) throw new CliError("missing the answer", EXIT.usage);
+  const result = await control<{ item: string; status: string; stageId: string }>(context, "POST", itemPath(context, "/answer"), { text });
+  if (context.json) return printJson(context, result);
+  context.out(`${result.item}: ${result.stageId} ${result.status === "started" ? "started" : "queued (it starts when capacity and dependencies allow)"}.`);
+}
+
+export const itemChoose: Command = {
+  name: "item choose",
+  usage: "<item> <option>",
+  summary: "choose one of the options `item show` lists for a stopped item; Conveyor carries it out",
+  options: { note: { type: "string", value: "<text>", description: "a note for the agent that gets the retry" } },
+  run: chooseOption,
+};
+
+export const itemAnswer: Command = {
+  name: "item answer",
+  usage: "<item> <text...>",
+  summary: "answer a stopped item in your own words: its stopped stage is retried with your text as the agent's note",
+  run: answerInOwnWords,
 };
 
 export const itemDismissFinding: Command = {

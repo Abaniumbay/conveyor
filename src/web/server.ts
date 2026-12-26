@@ -522,6 +522,17 @@ function dashboardPatchStream(
   });
 }
 
+/** The note or answer and the chosen option of a stop form, or the message that refuses it. */
+function stopChoiceFields(form: URLSearchParams, answering: boolean): string | { optionId: string; note: string } {
+  const noteValues = form.getAll(answering ? "text" : "note");
+  const optionValues = form.getAll("optionId");
+  if (noteValues.length > 1 || (noteValues[0]?.length ?? 0) > 4_000) return answering ? "Invalid answer" : "Invalid note";
+  const note = (noteValues[0] ?? "").trim();
+  if (answering && note === "") return "Write your answer first";
+  if (!answering && (optionValues.length !== 1 || (optionValues[0] ?? "") === "")) return "Choose an option";
+  return { optionId: optionValues[0] ?? "", note };
+}
+
 export function createWebHandler(dependencies: WebHandlerDependencies): (request: Request) => Promise<Response> {
   if (!dependencies.webhookPath.startsWith("/") || dependencies.webhookPath.startsWith("//")) {
     throw new Error("webhookPath must be an absolute URL path");
@@ -586,6 +597,36 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       const handled = commandError(error);
       if (handled) return handled;
       const message = error instanceof Error ? error.message : "Unable to change the promotion of item";
+      return text(message, message === "issue not found" ? 404 : 409);
+    }
+  }
+
+  /** Choosing an option of a stop's explanation and answering it in the owner's words: superuser only, CSRF-checked, and only a command is sent. */
+  async function stopChoiceRoute(request: Request): Promise<Response | null> {
+    let path: string;
+    try { path = new URL(request.url).pathname; } catch { return null; }
+    const stopChoice = /^\/api\/issues\/([^/]{1,1000})\/(choose|answer)$/.exec(path);
+    if (!stopChoice) return null;
+    const refused = request.method !== "POST" ? response(null, 405, "text/plain; charset=utf-8", { allow: "POST" }) : requireSuperuser(request);
+    if (refused) return refused;
+    const currentSession = session(request)!;
+    const issueId = decodedIssueId(stopChoice[1]!);
+    if (!issueId) return text("Invalid issue id", 400);
+    const form = await readForm(request, maxBodyBytes);
+    if (form instanceof Response) return form;
+    if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+    const answering = stopChoice[2] === "answer";
+    const parsed = stopChoiceFields(form, answering);
+    if (typeof parsed === "string") return text(parsed, 400);
+    try {
+      const { result, correlationId } = answering
+        ? await dependencies.dispatch("item.answer", { issueId, text: parsed.note }, actorOf(currentSession))
+        : await dependencies.dispatch("item.choose", { issueId, optionId: parsed.optionId, note: parsed.note }, actorOf(currentSession));
+      return json({ accepted: true, result: result ?? null, correlationId }, 202);
+    } catch (error) {
+      const handled = commandError(error);
+      if (handled) return handled;
+      const message = error instanceof Error ? error.message : "Unable to carry out the choice";
       return text(message, message === "issue not found" ? 404 : 409);
     }
   }
@@ -1660,7 +1701,7 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     return text("Not found", 404);
   };
   return async (request: Request): Promise<Response> => {
-    const result = (await promotionRoute(request)) ?? (await handle(request));
+    const result = (await promotionRoute(request)) ?? (await stopChoiceRoute(request)) ?? (await handle(request));
     // Loading a page counts as activity: a session past half its lifetime is extended, so only a
     // stretch without visits signs anyone out.
     if (request.method === "GET" && result.status === 200 && !result.headers.has("set-cookie") && result.headers.get("content-type")?.startsWith("text/html")) {

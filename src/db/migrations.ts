@@ -1504,4 +1504,57 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 72,
+    sql: `
+      -- The Operator's explanation of an item's current stop: one row per item, for the stop named by stop_id. It is
+      -- read only while that stop is still the item's latest completed transition. The rows of item_stop_summaries
+      -- (the earlier one-sentence summaries) stay but are no longer shown.
+      CREATE TABLE IF NOT EXISTS item_stop_explanations (
+        issue_id TEXT PRIMARY KEY REFERENCES issues(id) ON DELETE CASCADE,
+        stop_id TEXT NOT NULL,
+        what_happened TEXT NOT NULL,
+        cause TEXT NOT NULL,
+        certainty TEXT NOT NULL,
+        holds_up TEXT NOT NULL,
+        who_acts TEXT NOT NULL,
+        options_json TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+      );
+      -- What was true when each stop completed: its stage and the item's change head, and whether the item was
+      -- retried after it. A stop that came back in the same stage with the same head after a retry is repeated.
+      CREATE TABLE IF NOT EXISTS item_stop_context (
+        stop_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        stage TEXT,
+        head_sha TEXT,
+        retried INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS item_stop_context_issue ON item_stop_context(issue_id);
+      -- A retry the owner chose for later: one per item, fenced by the stop it belongs to.
+      CREATE TABLE IF NOT EXISTS item_scheduled_retries (
+        id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL UNIQUE REFERENCES issues(id) ON DELETE CASCADE,
+        stop_id TEXT NOT NULL,
+        note TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        run_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS item_scheduled_retries_run_at ON item_scheduled_retries(run_at, id);
+    `,
+  },
+  {
+    version: 73,
+    sql: `
+      -- A stop's notification is bound to the stop it announces. It is held while that stop's explanation is still
+      -- being written, and it says what was recorded for that stop, not for a later one.
+      CREATE TABLE IF NOT EXISTS push_event_stops (
+        event_id TEXT PRIMARY KEY REFERENCES push_events(id) ON DELETE CASCADE,
+        stop_id TEXT NOT NULL,
+        held INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS push_event_stops_stop ON push_event_stops(stop_id);
+    `,
+  },
 ];

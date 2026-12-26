@@ -27,22 +27,31 @@ export function pushConfiguration(
   }
 }
 
+/** Where a notification opens and, for a stop, the item's title and what happened. */
+export interface PushTarget { url: string; title: string; body: string }
+
 export async function deliverPushEvents(
   store: AccountStore,
-  resolveTarget: (issueId: string) => Promise<string | null> | string | null,
+  resolveTarget: (issueId: string, stopId: string | null) => Promise<PushTarget | string | null> | PushTarget | string | null,
   configuration: PushConfiguration | null,
   send: PushSender = (subscription, payload) => webpush.sendNotification(subscription, payload),
 ): Promise<void> {
   if (!configuration) return;
   for (const event of store.pendingPushEvents()) {
-    const target = await resolveTarget(event.target);
-    if (!target) continue;
+    const resolved = await resolveTarget(event.target, event.stopId ?? null);
+    if (!resolved) continue;
+    const target = typeof resolved === "string" ? resolved : resolved.url;
+    // Only a stop carries text; every other notification says only that there is an update.
+    const text = event.category === "stopped" && typeof resolved !== "string" && resolved.body !== ""
+      ? { title: resolved.title, body: resolved.body }
+      : {};
     for (const subscription of store.pushEventSubscriptions(event.id)) {
       if (!store.claimPushDelivery(event.id, subscription.id)) continue;
       try {
         await send(toWebPushSubscription(subscription), JSON.stringify({
           category: event.category,
           url: target,
+          ...text,
         }));
       } catch (error) {
         const statusCode = (error as { statusCode?: number }).statusCode;
