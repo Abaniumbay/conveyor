@@ -80,4 +80,19 @@ const reason = unusableReason(REAL_ENGINES[0]);
     const { problems } = await check({ requires: { hosts: ["example.com"] } });
     expect(problems.map((problem) => problem.prerequisite)).toEqual(["host:example.com"]);
   });
+  test("AC-12.1 the script preflight container carries the restrictions of the script step's own container", async () => {
+    const world = await remoteWorld(cleanups, { realEngine: true, root: { image: { reference: TEST_IMAGE } }, extra: { settings: { resources: { memory: "256MiB", cpus: 1 } } } });
+    await new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution }).pass();
+    const result = await world.run(`cat > /dev/null; printf '{"outcome":"success","summary":"ok"}'`);
+    expect(result).toMatchObject({ status: "pass" });
+    // The flags that restrict a container: who it is, what it may do, what it may write, how much it may use.
+    const restricting = /^--(user|cap-drop|cap-add|security-opt|read-only|memory|memory-swap|cpus|pids-limit|privileged|userns|network|ipc|pid)(=|$)/;
+    const restrictions = (call: string[]) => call.flatMap((argument, at) => (restricting.test(argument) ? [argument.includes("=") ? argument : `${argument} ${call[at + 1] ?? ""}`] : [])).filter((entry) => !/^--(network|pid|ipc)/.test(entry));
+    const probe = (await world.probes()).find((call) => call.some((argument) => argument.startsWith("conveyor-script-scriptcheck-")))!;
+    const [step] = await world.runs();
+    expect(restrictions(probe).length).toBeGreaterThan(0);
+    expect(restrictions(probe).sort()).toEqual(restrictions(step!).sort());
+    // The probe adds nothing the step lacks.
+    expect(probe.some((argument) => argument === "--privileged" || argument.startsWith("--cap-add"))).toBe(false);
+  });
 });
