@@ -18,7 +18,8 @@ describe("the preflight on the selected worker", () => {
     expect(check?.completedAt).toBeTruthy();
     expect(check?.prerequisites.map((one) => one.id)).toContain("command:sh");
     expect(world.startedHere).toEqual([]);
-    expect((await world.runs()).length).toBe(2);
+    expect((await world.probes()).length).toBe(2);
+    expect(await world.runs()).toEqual([]);
     expect(await world.leftovers()).toEqual({ containers: [], pods: [], folders: [], leases: 0 });
   });
 

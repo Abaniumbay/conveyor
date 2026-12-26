@@ -26,4 +26,4 @@ export function checkDue(standing: Standing, now: number): boolean {
 }
 
 /** The service looks for environments that are due this often; the intervals above decide which are. */
-export const ENVIRONMENT_PASS_MS = 60_000;
+export const ENVIRONMENT_PASS_MS = 30_000;

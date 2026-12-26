@@ -21,6 +21,7 @@ import { WORKER_FACTS, workerWorld } from "./worker-world";
 const registry = createTaskRegistry();
 
 export const BRANCH = "conveyor/1-r1-change";
+const PROBE = /^conveyor-script-(?:script|agent)check-/;
 export const OK = `printf '{"outcome":"success","summary":"ok"}'`;
 
 export function git(cwd: string, ...args: string[]): string {
@@ -182,7 +183,10 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
     onWorkers: () => connection.store.stepExecutions().ofItem("i1").filter(({ machine }) => machine?.kind === "worker"),
     /** The repositories whose commits the worker keeps. */
     cached: () => listing(path.join(folder, "repositories")),
-    runs: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-"))),
+    /** The containers of the jobs: an environment check's probe is not one. */
+    runs: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-") && !PROBE.test(argument))),
+    /** The containers of environment checks. */
+    probes: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => PROBE.test(argument))),
   };
 }
 

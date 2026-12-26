@@ -81,7 +81,7 @@ describe("environment checks at the service's start", () => {
     expect(changed.store.events().read({ type: "environment.problemReported" })).toHaveLength(2);
   });
 
-  test("AC-1.2 AC-29.1 without a worker or without an image nothing is checked and no problem opens", async () => {
+  test("AC-1.2 without a worker or without an image nothing is checked and no problem opens", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-env-"));
     directories.push(root);
     const none = backend([]);
