@@ -403,6 +403,29 @@ describe("issue type and fields", () => {
   });
 });
 
+const noFindings = { total: 0, reviewRounds: 0, byType: [], byRepository: [], byAuthor: [], byWeek: [] };
+const findingsReport = (overrides: Partial<ReportViewModel> = {}): ReportViewModel => ({
+  period: "30d", range: null, delivery: EMPTY_DELIVERY, since: "2026-09-03T00:00:00.000Z", repository: null, repositories: ["alpha", "beta"],
+  totals: {
+    delivered: 0, inProgress: 0, runs: 0, failedRuns: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, agentMs: 0,
+    avgTokensPerItem: null, avgRunsPerItem: null, avgLeadMs: null, avgAgentMs: null, avgChecksWaitMs: null, avgWaitingForYouMs: null, avgQueuedMs: null,
+    avgReturnsPerItem: null, avgStopsPerItem: null, firstPassRate: null,
+  },
+  byRepository: [], byMonth: [], byWeek: [], byStage: [], byMachine: [], items: [], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
+  findings: {
+    total: 4, reviewRounds: 8,
+    byType: [
+      { type: "bug", findings: 3, rounds: 2, share: 0.25 },
+      { type: "docs", findings: 1, rounds: 1, share: 0.125 },
+      { type: "style", findings: 0, rounds: 0, share: 0 },
+    ],
+    byRepository: [{ key: "alpha", count: 3 }, { key: "beta", count: 1 }],
+    byAuthor: [{ key: "reviewer", count: 3 }, { key: "<b>mallory</b>", count: 1 }],
+    byWeek: [{ key: "2026-W43", count: 3 }, { key: "2026-W42", count: 1 }],
+  },
+  ...overrides,
+});
+
 const delivery = (over: Partial<ReportViewModel["delivery"]> = {}): ReportViewModel["delivery"] => ({
   ...EMPTY_DELIVERY,
   stopFree: { count: 3, of: 4, share: 0.75 }, previous: { count: 1, of: 4, share: 0.5 }, changePoints: 25,
@@ -1054,102 +1077,6 @@ describe("renderDashboard", () => {
       expect(html).not.toContain('class="todo-progress"');
       expect(html.match(/aria-label="Todos"/g)).toHaveLength(1);
     }
-  });
-
-  const noFindings = { total: 0, reviewRounds: 0, byType: [], byRepository: [], byAuthor: [], byWeek: [] };
-  const findingsReport = (overrides: Partial<ReportViewModel> = {}): ReportViewModel => ({
-    period: "30d", range: null, delivery: EMPTY_DELIVERY, since: "2026-09-03T00:00:00.000Z", repository: null, repositories: ["alpha", "beta"],
-    totals: {
-      delivered: 0, inProgress: 0, runs: 0, failedRuns: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, agentMs: 0,
-      avgTokensPerItem: null, avgRunsPerItem: null, avgLeadMs: null, avgAgentMs: null, avgChecksWaitMs: null, avgWaitingForYouMs: null, avgQueuedMs: null,
-      avgReturnsPerItem: null, avgStopsPerItem: null, firstPassRate: null,
-    },
-    byRepository: [], byMonth: [], byWeek: [], byStage: [], byMachine: [], items: [], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
-    findings: {
-      total: 4, reviewRounds: 8,
-      byType: [
-        { type: "bug", findings: 3, rounds: 2, share: 0.25 },
-        { type: "docs", findings: 1, rounds: 1, share: 0.125 },
-        { type: "style", findings: 0, rounds: 0, share: 0 },
-      ],
-      byRepository: [{ key: "alpha", count: 3 }, { key: "beta", count: 1 }],
-      byAuthor: [{ key: "reviewer", count: 3 }, { key: "<b>mallory</b>", count: 1 }],
-      byWeek: [{ key: "2026-W43", count: 3 }, { key: "2026-W42", count: 1 }],
-    },
-    ...overrides,
-  });
-
-  describe("the delivery section of the Reports view", () => {
-    test("AC-9.1 AC-17.1 AC-20.1 AC-58.1 the delivery section shows the stop-free share with its counts, the target, the change in points and who cleared the stops", () => {
-      const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery() }) });
-      const section = html.slice(html.indexOf('id="report-delivery"'), html.indexOf('id="report-weeks"') > 0 ? html.indexOf("Review findings") : undefined);
-      expect(section).toContain("75%");
-      expect(section).toContain(">3</a> of <a");
-      expect(section).toContain(">4</a> merged items");
-      expect(section).toContain("90%");
-      expect(section).toContain("+25 pp");
-      expect(section).not.toContain("Unavailable");
-      expect(section).toContain('<th scope="row">Operator</th><td><a href="/reports?period=30d&amp;figure=actor-stops&amp;value=Operator">2</a></td>');
-      expect(section).toContain('<th scope="row">Not recorded</th><td><a href="/reports?period=30d&amp;figure=actor-stops&amp;value=Not%20recorded">0</a></td>');
-      expect(section).toContain('<th scope="row">Not recorded</th><td><a');
-      expect(section).toContain("<td>review</td>".replace("<td>review</td>", "<th scope=\"row\">review</th><td>ci.passed</td><td>2</td>"));
-    });
-
-    test("AC-16.1 with no eligible merge the share reads Unavailable, never 0%, and the target stays", () => {
-      const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
-      const section = html.slice(html.indexOf('id="report-delivery"'), html.indexOf("Review findings"));
-      expect(section).toContain('<span class="report-tile-value">Unavailable</span>');
-      expect(section).not.toContain('report-tile-value">0%');
-      expect(section).toContain("90%");
-      expect(section).toContain("No stops began in this period");
-    });
-
-    test("AC-3.2 AC-31.1 chosen dates fill the two date inputs, leave every preset unmarked, and the without-a-person figure says it rests on available records", () => {
-      const report = findingsReport({ range: { from: "2026-12-12", to: "2026-12-26" }, delivery: delivery({ withoutPersonPartial: true }) });
-      const html = renderDashboard({ ...dashboard, view: "reports", report });
-      expect(html).toContain('<input type="date" name="from" value="2026-12-12" required/>');
-      expect(html).toContain('<input type="date" name="to" value="2026-12-26" required/>');
-      expect(html).not.toContain('class="report-chip report-chip--active" aria-current="page">30 days');
-      expect(html).toContain("Based on available records");
-      expect(html).toContain('href="/reports?from=2026-12-12&amp;to=2026-12-26&amp;figure=cohort"');
-      const complete = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery() }) });
-      expect(complete).not.toContain("Based on available records");
-    });
-
-    test("AC-53.1 AC-67.1 a drill-down lists its entries, marks an open stop Open and links each item", () => {
-      const drilldown = {
-        figure: "cause-stops", title: "Deploy stops",
-        entries: [
-          { repository: "alpha", number: 7, title: "<b>Seven</b>", at: "2026-12-20T10:00:00.000Z", stopId: "s1", cause: "Deploy", open: true, clearedAt: null, clearedBy: null },
-          { repository: "alpha", number: 8, title: "Eight", at: "2026-12-19T10:00:00.000Z", stopId: "s2", cause: "Deploy", open: false, clearedAt: "2026-12-19T12:00:00.000Z", clearedBy: "Person" as const },
-        ],
-      };
-      const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery(), drilldown }) });
-      expect(html).toContain("Deploy stops (2)");
-      expect(html).toContain('<a href="/issues/alpha/7">#7</a>');
-      expect(html).toContain("&lt;b>Seven");
-      expect(html).not.toContain("<b>Seven");
-      expect(html).toContain("Deploy; Open");
-      expect(html).toContain("Deploy; cleared by Person");
-      expect(html.match(/; Open/g)).toHaveLength(1);
-    });
-
-    test("AC-44 a superuser gets a cause correction form on each stop in the drill-down; a plain user does not", () => {
-      const drilldown = {
-        figure: "cause-stops", title: "Other stops",
-        entries: [{ repository: "alpha", number: 7, title: "Seven", at: "2026-12-20T10:00:00.000Z", issueId: "github:o/alpha#7", stopId: "s1", cause: "Other", open: true, clearedAt: null, clearedBy: null }],
-      };
-      const report = findingsReport({ delivery: delivery(), drilldown });
-      const superuser = renderDashboard({ ...dashboard, view: "reports", report, account: { id: "admin", username: "admin", role: "superuser", avatar: "🦊" } });
-      expect(superuser).toContain('data-stop-cause-url="/api/issues/github%3Ao%2Falpha%237/stops/s1/cause"');
-      expect(superuser).toContain('<input type="hidden" name="csrf" value="csrf-token"/>');
-      expect(superuser).toContain('<option value="Needs a decision">Needs a decision</option>');
-      expect(superuser).toContain('<option value="Other" selected>Other</option>');
-      expect(superuser).not.toContain("Not recorded</option>");
-      const reader = renderDashboard({ ...dashboard, view: "reports", report, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" } });
-      expect(reader).toContain("Other; Open");
-      expect(reader).not.toContain("data-stop-cause-form");
-    });
   });
 
   test("renders the finding section: count and share of rounds per type, and counts by repository, author and UTC ISO week", () => {
@@ -2417,5 +2344,78 @@ describe("promotion on the dashboard", () => {
     expect(rules.length).toBeGreaterThan(0);
     expect(rules.join("}")).toContain("var(--run)");
     expect(rules.join("}")).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
+  });
+});
+
+describe("the delivery section of the Reports view", () => {
+  test("AC-9.1 AC-17.1 AC-20.1 AC-58.1 the delivery section shows the stop-free share with its counts, the target, the change in points and who cleared the stops", () => {
+    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery() }) });
+    const section = html.slice(html.indexOf('id="report-delivery"'), html.indexOf('id="report-weeks"') > 0 ? html.indexOf("Review findings") : undefined);
+    expect(section).toContain("75%");
+    expect(section).toContain(">3</a> of <a");
+    expect(section).toContain(">4</a> merged items");
+    expect(section).toContain("90%");
+    expect(section).toContain("+25 pp");
+    expect(section).not.toContain("Unavailable");
+    expect(section).toContain('<th scope="row">Operator</th><td><a href="/reports?period=30d&amp;figure=actor-stops&amp;value=Operator">2</a></td>');
+    expect(section).toContain('<th scope="row">Not recorded</th><td><a href="/reports?period=30d&amp;figure=actor-stops&amp;value=Not%20recorded">0</a></td>');
+    expect(section).toContain('<th scope="row">Not recorded</th><td><a');
+    expect(section).toContain("<td>review</td>".replace("<td>review</td>", "<th scope=\"row\">review</th><td>ci.passed</td><td>2</td>"));
+  });
+
+  test("AC-16.1 with no eligible merge the share reads Unavailable, never 0%, and the target stays", () => {
+    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
+    const section = html.slice(html.indexOf('id="report-delivery"'), html.indexOf("Review findings"));
+    expect(section).toContain('<span class="report-tile-value">Unavailable</span>');
+    expect(section).not.toContain('report-tile-value">0%');
+    expect(section).toContain("90%");
+    expect(section).toContain("No stops began in this period");
+  });
+
+  test("AC-3.2 AC-31.1 chosen dates fill the two date inputs, leave every preset unmarked, and the without-a-person figure says it rests on available records", () => {
+    const report = findingsReport({ range: { from: "2026-12-12", to: "2026-12-26" }, delivery: delivery({ withoutPersonPartial: true }) });
+    const html = renderDashboard({ ...dashboard, view: "reports", report });
+    expect(html).toContain('<input type="date" name="from" value="2026-12-12" required/>');
+    expect(html).toContain('<input type="date" name="to" value="2026-12-26" required/>');
+    expect(html).not.toContain('class="report-chip report-chip--active" aria-current="page">30 days');
+    expect(html).toContain("Based on available records");
+    expect(html).toContain('href="/reports?from=2026-12-12&amp;to=2026-12-26&amp;figure=cohort"');
+    const complete = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery() }) });
+    expect(complete).not.toContain("Based on available records");
+  });
+
+  test("AC-53.1 AC-67.1 a drill-down lists its entries, marks an open stop Open and links each item", () => {
+    const drilldown = {
+      figure: "cause-stops", title: "Deploy stops",
+      entries: [
+        { repository: "alpha", number: 7, title: "<b>Seven</b>", at: "2026-12-20T10:00:00.000Z", stopId: "s1", cause: "Deploy", open: true, clearedAt: null, clearedBy: null },
+        { repository: "alpha", number: 8, title: "Eight", at: "2026-12-19T10:00:00.000Z", stopId: "s2", cause: "Deploy", open: false, clearedAt: "2026-12-19T12:00:00.000Z", clearedBy: "Person" as const },
+      ],
+    };
+    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery(), drilldown }) });
+    expect(html).toContain("Deploy stops (2)");
+    expect(html).toContain('<a href="/issues/alpha/7">#7</a>');
+    expect(html).toContain("&lt;b>Seven");
+    expect(html).not.toContain("<b>Seven");
+    expect(html).toContain("Deploy; Open");
+    expect(html).toContain("Deploy; cleared by Person");
+    expect(html.match(/; Open/g)).toHaveLength(1);
+  });
+
+  test("AC-44 a superuser gets a cause correction form on each stop in the drill-down; a plain user does not", () => {
+    const drilldown = {
+      figure: "cause-stops", title: "Other stops",
+      entries: [{ repository: "alpha", number: 7, title: "Seven", at: "2026-12-20T10:00:00.000Z", issueId: "github:o/alpha#7", stopId: "s1", cause: "Other", open: true, clearedAt: null, clearedBy: null }],
+    };
+    const report = findingsReport({ delivery: delivery(), drilldown });
+    const superuser = renderDashboard({ ...dashboard, view: "reports", report, account: { id: "admin", username: "admin", role: "superuser", avatar: "🦊" } });
+    expect(superuser).toContain('data-stop-cause-url="/api/issues/github%3Ao%2Falpha%237/stops/s1/cause"');
+    expect(superuser).toContain('<input type="hidden" name="csrf" value="csrf-token"/>');
+    expect(superuser).toContain('<option value="Needs a decision">Needs a decision</option>');
+    expect(superuser).toContain('<option value="Other" selected>Other</option>');
+    expect(superuser).not.toContain("Not recorded</option>");
+    const reader = renderDashboard({ ...dashboard, view: "reports", report, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" } });
+    expect(reader).toContain("Other; Open");
+    expect(reader).not.toContain("data-stop-cause-form");
   });
 });

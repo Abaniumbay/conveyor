@@ -479,7 +479,9 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
 
 /** Serves the delivery report ahead of the other control routes. */
 function withDelivery(sources: ControlSources, next: (request: Request) => Promise<Response>): (request: Request) => Promise<Response> {
-  return async (request) => deliveryReply(sources, request) ?? next(request);
+  return function deliveryFirst(request) {
+    return Promise.resolve(deliveryReply(sources, request) ?? next(request));
+  };
 }
 
 const REPORT_PERIODS = ["7d", "30d", "90d", "12m", "all"] as const;
