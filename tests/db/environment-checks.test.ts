@@ -1,0 +1,139 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import type { CheckInput } from "../../src/db/environment-checks";
+import { ConveyorStore } from "../../src/db/store";
+
+const directories: string[] = [];
+afterEach(async () => {
+  await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+const file = async () => path.join(await mkdtemp(path.join(tmpdir(), "conveyor-environment-")).then((directory) => (directories.push(directory), directory)), "db.sqlite");
+const KEY = { repositoryId: "app", environment: "agent" as const, workerId: "w1" };
+const STATE = { ...KEY, fingerprint: "f1", imageId: "sha256:aaa" };
+const check = (...failed: string[]): CheckInput => ({
+  ...STATE,
+  startedAt: new Date().toISOString(),
+  result: failed.length > 0 ? "failed" : "healthy",
+  prerequisites: [{ id: "git", status: "passed", detail: "git 2.40" }, ...failed.map((id) => ({ id, status: "failed" as const, detail: `${id} is missing` }))],
+});
+const reports = (store: ConveyorStore) => store.events().read({ type: "environment.problemReported" });
+
+describe("environment problems", () => {
+  test("AC-42/AC-43: a confirmed problem is reported once and items waiting on it share one record", async () => {
+    const store = await ConveyorStore.open(await file());
+    const { opened } = store.environmentChecks().record(check("command:dart"));
+    expect(opened).toHaveLength(1);
+    const [problem] = store.environmentChecks().openProblems("app");
+    for (const issue of ["app:1", "app:2", "app:3"]) store.environmentChecks().wait(issue, problem!.id);
+    store.environmentChecks().wait("app:1", problem!.id);
+    expect(store.environmentChecks().openProblems("app")).toHaveLength(1);
+    expect(store.environmentChecks().waiters(problem!.id)).toEqual(["app:1", "app:2", "app:3"]);
+    expect(reports(store)).toHaveLength(1);
+    expect(reports(store)[0]!.payload).toMatchObject({ prerequisite: "command:dart", detail: "command:dart is missing" });
+    store.close();
+  });
+
+  test("AC-44/AC-45: another waiter and a repeat check send no further report; the confirmation time advances", async () => {
+    const store = await ConveyorStore.open(await file());
+    store.environmentChecks().record(check("command:dart"));
+    const [first] = store.environmentChecks().openProblems("app");
+    await Bun.sleep(5);
+    store.environmentChecks().wait("app:9", first!.id);
+    store.environmentChecks().record(check("command:dart"));
+    const [again] = store.environmentChecks().openProblems("app");
+    expect(again!.id).toBe(first!.id);
+    expect(again!.attempts).toBe(2);
+    expect(again!.lastConfirmedAt > first!.lastConfirmedAt).toBe(true);
+    expect(reports(store)).toHaveLength(1);
+    store.close();
+  });
+
+  test("AC-46: a restart with the problem still open reports nothing again", async () => {
+    const name = await file();
+    const first = await ConveyorStore.open(name);
+    first.environmentChecks().record(check("command:dart"));
+    first.close();
+    const second = await ConveyorStore.open(name);
+    second.environmentChecks().record(check("command:dart"));
+    expect(reports(second)).toHaveLength(1);
+    expect(second.environmentChecks().openProblems("app")).toHaveLength(1);
+    second.close();
+  });
+
+  test("AC-47: checks of the agent and script environments confirming the same prerequisite together make one problem and one report", async () => {
+    const store = await ConveyorStore.open(await file());
+    const script = { ...check("command:dart"), environment: "script" as const };
+    await Promise.all([Promise.resolve().then(() => store.environmentChecks().record(check("command:dart"))), Promise.resolve().then(() => store.environmentChecks().record(script))]);
+    expect(store.environmentChecks().openProblems("app")).toHaveLength(1);
+    expect(reports(store)).toHaveLength(1);
+    store.close();
+  });
+
+  test("AC-48: the same prerequisite failing again after it was resolved is reported anew and the history keeps both", async () => {
+    const store = await ConveyorStore.open(await file());
+    store.environmentChecks().record(check("command:dart"));
+    const { resolved } = store.environmentChecks().record(check());
+    expect(resolved).toHaveLength(0);
+    store.environmentChecks().record({ ...check(), prerequisites: [{ id: "command:dart", status: "passed", detail: "dart 3.5" }] });
+    expect(store.environmentChecks().openProblems("app")).toHaveLength(0);
+    store.environmentChecks().record(check("command:dart"));
+    expect(reports(store)).toHaveLength(2);
+    expect(store.environmentChecks().occurrences("app", "command:dart").map((problem) => problem.resolvedAt !== null)).toEqual([true, false]);
+    store.close();
+  });
+
+  test("AC-33: an inconclusive check neither resolves nor reports an open problem", async () => {
+    const store = await ConveyorStore.open(await file());
+    store.environmentChecks().record(check("command:dart"));
+    const [problem] = store.environmentChecks().openProblems("app");
+    store.environmentChecks().wait("app:1", problem!.id);
+    store.environmentChecks().record({ ...check(), result: "inconclusive", prerequisites: [{ id: "command:dart", status: "passed", detail: "passed" }] });
+    expect(store.environmentChecks().openProblems("app")).toHaveLength(1);
+    expect(store.environmentChecks().waitsOf("app:1")).toHaveLength(1);
+    expect(store.events().read({ type: "environment.problemResolved" })).toHaveLength(0);
+    expect(reports(store)).toHaveLength(1);
+    expect(store.environmentChecks().latest(KEY)!.result).toBe("inconclusive");
+    store.close();
+  });
+
+  test("AC-39: a later conclusive pass resolves the problem and the item no longer waits", async () => {
+    const store = await ConveyorStore.open(await file());
+    store.environmentChecks().record(check("command:dart", "command:npm"));
+    for (const problem of store.environmentChecks().openProblems("app")) store.environmentChecks().wait("app:1", problem.id);
+    store.environmentChecks().record({ ...check(), prerequisites: [{ id: "command:dart", status: "passed", detail: "ok" }, { id: "command:npm", status: "failed", detail: "command:npm is missing" }], result: "failed" });
+    expect(store.environmentChecks().waitsOf("app:1").map((problem) => problem.prerequisite)).toEqual(["command:npm"]);
+    store.environmentChecks().record({ ...check(), prerequisites: [{ id: "command:npm", status: "passed", detail: "ok" }] });
+    expect(store.environmentChecks().waitsOf("app:1")).toEqual([]);
+    store.close();
+  });
+
+  test("AC-41: a result for a replaced environment changes nothing for the replacement", async () => {
+    const store = await ConveyorStore.open(await file());
+    store.environmentChecks().setCurrent(STATE);
+    expect(store.environmentChecks().setCurrent(STATE)).toBe(false);
+    const replacement = { ...STATE, fingerprint: "f2", imageId: "sha256:bbb" };
+    expect(store.environmentChecks().setCurrent(replacement)).toBe(true);
+    store.environmentChecks().record({ ...check(), ...replacement });
+    // The late failing result of the old environment.
+    expect(store.environmentChecks().record(check("command:dart")).recorded).toBe(false);
+    expect(store.environmentChecks().openProblems("app")).toHaveLength(0);
+    expect(store.environmentChecks().latest(KEY)!.fingerprint).toBe("f2");
+    // A failure of the replacement is not cleared by a late pass of the old one.
+    store.environmentChecks().record({ ...check("command:dart"), ...replacement });
+    expect(store.environmentChecks().record({ ...check(), prerequisites: [{ id: "command:dart", status: "passed", detail: "ok" }] }).recorded).toBe(false);
+    expect(store.environmentChecks().openProblems("app")).toHaveLength(1);
+    store.close();
+  });
+
+  test("AC-3: the record of an earlier digest stays as history", async () => {
+    const store = await ConveyorStore.open(await file());
+    store.environmentChecks().record(check());
+    store.environmentChecks().record({ ...check(), imageId: "sha256:bbb" });
+    expect(store.environmentChecks().history("app").map((record) => record.imageId).sort()).toEqual(["sha256:aaa", "sha256:bbb"]);
+    store.close();
+  });
+});

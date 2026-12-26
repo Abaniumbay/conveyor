@@ -21,6 +21,7 @@ import { ReviewRounds } from "./review-rounds";
 import { ItemTodos } from "./todos";
 import { ReleaseLookups } from "./release-lookups";
 import { StepExecutions, type StepExecution } from "./step-executions";
+import { EnvironmentChecks } from "./environment-checks";
 import { Workers } from "./workers";
 
 /** The longest stop summary the Operator may record, in characters. */
@@ -466,6 +467,7 @@ export class ConveyorStore {
   readonly #todos: ItemTodos;
   readonly #releaseLookups: ReleaseLookups;
   readonly #workers: Workers;
+  readonly #environmentChecks: EnvironmentChecks;
   readonly #stepExecutions: StepExecutions;
   readonly #reports: ReportQueries;
   readonly #advisoryWatchStore: AdvisoryCiWatchStore;
@@ -485,6 +487,7 @@ export class ConveyorStore {
     this.#todos = new ItemTodos(database);
     this.#releaseLookups = new ReleaseLookups(database);
     this.#workers = new Workers(database);
+    this.#environmentChecks = new EnvironmentChecks(database);
     this.#stepExecutions = new StepExecutions(database);
     this.#reports = new ReportQueries(database);
     this.#advisoryWatchStore = new AdvisoryCiWatchStore(database, this.#executions);
@@ -575,6 +578,11 @@ export class ConveyorStore {
   /** The release lookups recorded on each item. */
   releaseLookups(): ReleaseLookups {
     return this.#releaseLookups;
+  }
+
+  /** Checks of repositories' working environments and the problems they confirm. */
+  environmentChecks(): EnvironmentChecks {
+    return this.#environmentChecks;
   }
 
   /** The workers of this installation: enrollment, identity, presence and leases. */
@@ -1236,6 +1244,7 @@ export class ConveyorStore {
         this.#database.query("DELETE FROM runs WHERE issue_id = ?").run(issueId);
         this.#database.query("DELETE FROM push_events WHERE target = ?").run(issueId);
         this.#workers.forgetItem(issueId);
+        this.#environmentChecks.release(issueId);
         this.#stepExecutions.forgetItem(issueId);
         // A later item of the same number must not inherit this one's recorded writes.
         this.#database.query("DELETE FROM source_mutations WHERE json_extract(request_json, '$.issueId') = ?").run(issueId);

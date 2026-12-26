@@ -1504,4 +1504,54 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 72,
+    sql: `
+      -- The checks of a repository's working environment. A check is one attempt for an environment (agent or script) on a
+      -- worker, at an image and a configuration; \`result\` is healthy, failed or inconclusive. Kept as history.
+      CREATE TABLE IF NOT EXISTS environment_checks (
+        id TEXT PRIMARY KEY,
+        repository_id TEXT NOT NULL,
+        environment TEXT NOT NULL CHECK (environment IN ('agent', 'script')),
+        worker_id TEXT NOT NULL DEFAULT '',
+        image_id TEXT NOT NULL DEFAULT '',
+        fingerprint TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        completed_at TEXT NOT NULL,
+        result TEXT NOT NULL CHECK (result IN ('healthy', 'failed', 'inconclusive')),
+        -- A JSON array of { id, status, detail }: every prerequisite the check looked at.
+        prerequisites TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE INDEX IF NOT EXISTS environment_checks_lookup_idx ON environment_checks(repository_id, environment, worker_id, completed_at);
+      -- The configuration and image each environment is at now. A result for any other is stale and changes nothing.
+      CREATE TABLE IF NOT EXISTS environment_current (
+        repository_id TEXT NOT NULL,
+        environment TEXT NOT NULL,
+        worker_id TEXT NOT NULL DEFAULT '',
+        fingerprint TEXT NOT NULL,
+        image_id TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (repository_id, environment, worker_id)
+      );
+      -- A repository's problem: one open row per prerequisite (and worker), however many items wait and however often it is confirmed.
+      CREATE TABLE IF NOT EXISTS environment_problems (
+        id TEXT PRIMARY KEY,
+        repository_id TEXT NOT NULL,
+        prerequisite TEXT NOT NULL,
+        worker_id TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL,
+        opened_at TEXT NOT NULL,
+        last_confirmed_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1,
+        resolved_at TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS environment_problems_open_idx ON environment_problems(repository_id, prerequisite, worker_id) WHERE resolved_at IS NULL;
+      -- The items that wait on a problem.
+      CREATE TABLE IF NOT EXISTS environment_waits (
+        problem_id TEXT NOT NULL REFERENCES environment_problems(id) ON DELETE CASCADE,
+        issue_id TEXT NOT NULL,
+        since TEXT NOT NULL,
+        PRIMARY KEY (problem_id, issue_id)
+      );
+    `,
+  },
 ];

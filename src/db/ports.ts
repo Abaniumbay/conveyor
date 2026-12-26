@@ -82,6 +82,9 @@ export type AccountStore = Pick<ConveyorStore,
 /** The workers of this installation and the jobs they hold. */
 export type WorkerStore = Pick<ConveyorStore, "workers">;
 
+/** Checks of repositories' working environments and their problems. */
+export type EnvironmentStore = Pick<ConveyorStore, "environmentChecks">;
+
 /** The read-only report queries. */
 export type ReportStore = Pick<ConveyorStore, "reports">;
 

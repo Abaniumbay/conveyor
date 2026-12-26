@@ -138,6 +138,9 @@ Each event has:
 | `admission.paused` | fact | Conveyor stopped admitting new work (a drain); running work continues. | - |
 | `admission.resumed` | fact | Conveyor admits new work again. | - |
 | `config.recorded` | fact | A new configuration snapshot was recorded. | `hash`: string |
+| `environment.checked` | fact | A check of a repository's working environment completed; `result` is healthy, failed or inconclusive. | `environment`: `"agent"` \| `"script"`<br>`workerId`: string<br>`result`: `"healthy"` \| `"failed"` \| `"inconclusive"`<br>`failed`: string[] |
+| `environment.problemReported` | fact | A repository's working environment is missing a prerequisite; the owner is told once per occurrence. `detail` is the exact result, without secrets. | `problemId`: string<br>`prerequisite`: string<br>`workerId`: string<br>`detail`: string |
+| `environment.problemResolved` | fact | A check passed a prerequisite that had an open problem; the items that waited on it continue. | `problemId`: string<br>`prerequisite`: string<br>`workerId`: string |
 | `notifications.settingsChanged` | fact | An account's push notification preferences changed. | `accountId`: string |
 | `notifications.subscribed` | fact | A browser subscribed to push notifications. | `accountId`: string |
 | `notifications.unsubscribed` | fact | A browser's push subscription was removed. | `accountId`: string \| null |

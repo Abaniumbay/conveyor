@@ -1,0 +1,178 @@
+// Checks of a repository's working environment and the problems they confirm. A problem is one open row per
+// repository, prerequisite and worker: the unique index makes that, and the report to the owner, durable across
+// restarts and concurrent confirmations.
+
+import { randomUUID } from "node:crypto";
+import type { Database } from "bun:sqlite";
+
+import { eventLog } from "./event-log";
+
+export type EnvironmentKind = "agent" | "script";
+export type CheckResult = "healthy" | "failed" | "inconclusive";
+
+/** One prerequisite a check looked at: `command:dart`, `host:registry.example.com`, `service:postgres`, `memory`, `git`, `image`, `sandbox`, `harness:codex`, `login:codex`. */
+export interface PrerequisiteOutcome {
+  id: string;
+  status: "passed" | "failed";
+  /** What was observed, for a person: never a secret. */
+  detail: string;
+}
+
+/** Where a check was made: the same key identifies the environment a later result must still belong to. */
+export interface EnvironmentKey {
+  repositoryId: string;
+  environment: EnvironmentKind;
+  /** The worker that ran it; empty for the coordinator's host. */
+  workerId: string;
+}
+
+export interface EnvironmentState extends EnvironmentKey {
+  /** What the repository's run configuration for this environment hashes to. */
+  fingerprint: string;
+  /** The id of the image the engine selected; empty when unknown. */
+  imageId: string;
+}
+
+export interface CheckInput extends EnvironmentState {
+  startedAt: string;
+  result: CheckResult;
+  prerequisites: PrerequisiteOutcome[];
+}
+
+export interface EnvironmentCheckRecord extends EnvironmentState {
+  id: string;
+  startedAt: string;
+  completedAt: string;
+  result: CheckResult;
+  prerequisites: PrerequisiteOutcome[];
+}
+
+export interface EnvironmentProblem {
+  id: string;
+  repositoryId: string;
+  prerequisite: string;
+  workerId: string;
+  detail: string;
+  openedAt: string;
+  lastConfirmedAt: string;
+  attempts: number;
+  resolvedAt: string | null;
+}
+
+interface CheckRow { id: string; repository_id: string; environment: EnvironmentKind; worker_id: string; image_id: string; fingerprint: string; started_at: string; completed_at: string; result: CheckResult; prerequisites: string }
+interface ProblemRow { id: string; repository_id: string; prerequisite: string; worker_id: string; detail: string; opened_at: string; last_confirmed_at: string; attempts: number; resolved_at: string | null }
+
+const toCheck = (row: CheckRow): EnvironmentCheckRecord => ({
+  id: row.id, repositoryId: row.repository_id, environment: row.environment, workerId: row.worker_id, imageId: row.image_id, fingerprint: row.fingerprint,
+  startedAt: row.started_at, completedAt: row.completed_at, result: row.result, prerequisites: JSON.parse(row.prerequisites) as PrerequisiteOutcome[],
+});
+const toProblem = (row: ProblemRow): EnvironmentProblem => ({
+  id: row.id, repositoryId: row.repository_id, prerequisite: row.prerequisite, workerId: row.worker_id, detail: row.detail,
+  openedAt: row.opened_at, lastConfirmedAt: row.last_confirmed_at, attempts: row.attempts, resolvedAt: row.resolved_at,
+});
+
+export class EnvironmentChecks {
+  constructor(private readonly database: Database) {}
+
+  /** Says which configuration and image an environment is at now; results for any other are stale. Returns whether it changed. */
+  setCurrent(state: EnvironmentState): boolean {
+    const row = this.database.query("SELECT fingerprint, image_id FROM environment_current WHERE repository_id = ? AND environment = ? AND worker_id = ?")
+      .get(state.repositoryId, state.environment, state.workerId) as { fingerprint: string; image_id: string } | null;
+    if (row && row.fingerprint === state.fingerprint && row.image_id === state.imageId) return false;
+    this.database.query(`INSERT INTO environment_current(repository_id, environment, worker_id, fingerprint, image_id) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(repository_id, environment, worker_id) DO UPDATE SET fingerprint = excluded.fingerprint, image_id = excluded.image_id`)
+      .run(state.repositoryId, state.environment, state.workerId, state.fingerprint, state.imageId);
+    return true;
+  }
+
+  /**
+   * Records a completed check and applies it to the problems: a failed prerequisite opens (and reports, once) or confirms its
+   * problem, a passed one resolves its problem, and an inconclusive check changes none. Returns false for a stale result.
+   */
+  record(input: CheckInput): { recorded: boolean; opened: EnvironmentProblem[]; resolved: EnvironmentProblem[] } {
+    return this.database.transaction(() => {
+      const current = this.database.query("SELECT fingerprint, image_id FROM environment_current WHERE repository_id = ? AND environment = ? AND worker_id = ?")
+        .get(input.repositoryId, input.environment, input.workerId) as { fingerprint: string; image_id: string } | null;
+      // A result for an environment that was replaced meanwhile never touches the replacement's eligibility.
+      if (current && (current.fingerprint !== input.fingerprint || (current.image_id !== input.imageId && current.image_id !== "" && input.imageId !== ""))) return { recorded: false, opened: [], resolved: [] };
+      const completedAt = new Date().toISOString();
+      const id = randomUUID();
+      this.database.query(`INSERT INTO environment_checks(id, repository_id, environment, worker_id, image_id, fingerprint, started_at, completed_at, result, prerequisites)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, input.repositoryId, input.environment, input.workerId, input.imageId, input.fingerprint, input.startedAt, completedAt, input.result, JSON.stringify(input.prerequisites));
+      const opened: EnvironmentProblem[] = [];
+      const resolved: EnvironmentProblem[] = [];
+      const scope = { repositoryId: input.repositoryId };
+      const failed = input.prerequisites.filter((prerequisite) => prerequisite.status === "failed");
+      eventLog(this.database).append("environment.checked", { environment: input.environment, workerId: input.workerId, result: input.result, failed: failed.map((prerequisite) => prerequisite.id) }, scope);
+      if (input.result === "inconclusive") return { recorded: true, opened, resolved };
+      for (const prerequisite of input.prerequisites) {
+        const open = this.database.query("SELECT * FROM environment_problems WHERE repository_id = ? AND prerequisite = ? AND worker_id = ? AND resolved_at IS NULL")
+          .get(input.repositoryId, prerequisite.id, input.workerId) as ProblemRow | null;
+        if (prerequisite.status === "failed") {
+          if (open) {
+            this.database.query("UPDATE environment_problems SET last_confirmed_at = ?, attempts = attempts + 1, detail = ? WHERE id = ?").run(completedAt, prerequisite.detail, open.id);
+            continue;
+          }
+          const problemId = randomUUID();
+          this.database.query("INSERT INTO environment_problems(id, repository_id, prerequisite, worker_id, detail, opened_at, last_confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .run(problemId, input.repositoryId, prerequisite.id, input.workerId, prerequisite.detail, completedAt, completedAt);
+          // Reported once per occurrence, in the same transaction that opened it.
+          eventLog(this.database).append("environment.problemReported", { problemId, prerequisite: prerequisite.id, workerId: input.workerId, detail: prerequisite.detail }, scope);
+          opened.push(toProblem(this.database.query("SELECT * FROM environment_problems WHERE id = ?").get(problemId) as ProblemRow));
+        } else if (open) {
+          this.database.query("UPDATE environment_problems SET resolved_at = ?, last_confirmed_at = ? WHERE id = ?").run(completedAt, completedAt, open.id);
+          this.database.query("DELETE FROM environment_waits WHERE problem_id = ?").run(open.id);
+          eventLog(this.database).append("environment.problemResolved", { problemId: open.id, prerequisite: open.prerequisite, workerId: open.worker_id }, scope);
+          resolved.push(toProblem({ ...open, resolved_at: completedAt }));
+        }
+      }
+      return { recorded: true, opened, resolved };
+    })();
+  }
+
+  /** The latest completed check of an environment, conclusive or not. */
+  latest(key: EnvironmentKey): EnvironmentCheckRecord | null {
+    const row = this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? AND environment = ? AND worker_id = ? ORDER BY completed_at DESC, rowid DESC LIMIT 1")
+      .get(key.repositoryId, key.environment, key.workerId) as CheckRow | null;
+    return row ? toCheck(row) : null;
+  }
+
+  /** Every check of a repository, newest first. */
+  history(repositoryId: string): EnvironmentCheckRecord[] {
+    return (this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? ORDER BY completed_at DESC, rowid DESC").all(repositoryId) as CheckRow[]).map(toCheck);
+  }
+
+  /** The open problems of a repository, or of every repository. */
+  openProblems(repositoryId?: string): EnvironmentProblem[] {
+    const rows = repositoryId === undefined
+      ? this.database.query("SELECT * FROM environment_problems WHERE resolved_at IS NULL ORDER BY opened_at, id").all()
+      : this.database.query("SELECT * FROM environment_problems WHERE resolved_at IS NULL AND repository_id = ? ORDER BY opened_at, id").all(repositoryId);
+    return (rows as ProblemRow[]).map(toProblem);
+  }
+
+  /** Every occurrence of a problem, resolved or not, oldest first. */
+  occurrences(repositoryId: string, prerequisite: string): EnvironmentProblem[] {
+    return (this.database.query("SELECT * FROM environment_problems WHERE repository_id = ? AND prerequisite = ? ORDER BY opened_at, rowid").all(repositoryId, prerequisite) as ProblemRow[]).map(toProblem);
+  }
+
+  /** Notes that an item waits on an open problem; the same item twice is one wait. A report is never sent for it. */
+  wait(issueId: string, problemId: string): void {
+    this.database.query("INSERT INTO environment_waits(problem_id, issue_id, since) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(problemId, issueId, new Date().toISOString());
+  }
+
+  /** The open problems an item waits on. */
+  waitsOf(issueId: string): EnvironmentProblem[] {
+    return (this.database.query(`SELECT p.* FROM environment_problems p JOIN environment_waits w ON w.problem_id = p.id WHERE w.issue_id = ? AND p.resolved_at IS NULL ORDER BY p.opened_at, p.id`).all(issueId) as ProblemRow[]).map(toProblem);
+  }
+
+  /** The items that wait on a problem. */
+  waiters(problemId: string): string[] {
+    return (this.database.query("SELECT issue_id FROM environment_waits WHERE problem_id = ? ORDER BY issue_id").all(problemId) as { issue_id: string }[]).map((row) => row.issue_id);
+  }
+
+  /** The item stops waiting, for instance when it left the pipeline. */
+  release(issueId: string): void {
+    this.database.query("DELETE FROM environment_waits WHERE issue_id = ?").run(issueId);
+  }
+}
