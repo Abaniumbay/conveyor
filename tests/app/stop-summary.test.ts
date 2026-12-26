@@ -285,7 +285,7 @@ describe("the stop notification", () => {
     await f.service.close();
   });
 
-  test("a queued notification keeps the sentence of its own stop after the item stopped again", async () => {
+  test("a queued notification never takes the sentence of a later stop", async () => {
     let call = 0;
     const f = await fixture({ async run(input, get) { call += 1; if (call === 2) await record(input, get()); return ENVELOPE; } });
     const push = pushWorld(f);
@@ -295,7 +295,8 @@ describe("the stop notification", () => {
     push.stop("stop-2");
     await finish(f);
         await push.deliver();
-    expect(push.sent.map((payload) => payload.body)).toEqual([fallbackSentence("blocked"), EXPLANATION.whatHappened as string]);
+    // The first stop was left without an explanation before the second one: it says nothing of the second stop's text.
+    expect(push.sent.map((payload) => payload.body)).toEqual([undefined, EXPLANATION.whatHappened as string]);
     await f.service.close();
   });
 

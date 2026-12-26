@@ -770,7 +770,7 @@ export class ConveyorStore {
       LEFT JOIN push_event_stops s ON s.event_id = e.id
       WHERE EXISTS (SELECT 1 FROM push_event_subscriptions es WHERE es.event_id = e.id
         AND NOT EXISTS (SELECT 1 FROM push_deliveries d WHERE d.event_id = es.event_id AND d.subscription_id = es.subscription_id))
-        AND NOT (e.category = 'stopped' AND s.held = 1 AND e.created_at > ?)
+        AND NOT (e.category = 'stopped' AND COALESCE(s.held, 0) = 1 AND e.created_at > ?)
       ORDER BY e.created_at, e.id`).all(lapsed) as Array<PushEvent & { stopId: string | null }>)
       .map(({ stopId, ...event }) => stopId === null ? event : { ...event, stopId });
   }
