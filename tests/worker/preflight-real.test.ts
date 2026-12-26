@@ -7,6 +7,7 @@ import path from "node:path";
 
 import { EnvironmentChecker } from "../../src/environment/checker";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
+import { agentWorld } from "../support/remote-agent-world";
 import { remoteWorld } from "../support/remote-world";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
@@ -94,5 +95,37 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(restrictions(probe).sort()).toEqual(restrictions(step!).sort());
     // The probe adds nothing the step lacks.
     expect(probe.some((argument) => argument === "--privileged" || argument.startsWith("--cap-add"))).toBe(false);
+  });
+
+  /** The flags that restrict a container: who it is, what it may do, what it may write, how much it may use (not where its network is). */
+  const restricting = /^--(user|cap-drop|cap-add|security-opt|read-only|memory|memory-swap|cpus|pids-limit|privileged|userns|ipc)(=|$)/;
+  const restrictions = (call: string[]) => call.flatMap((argument, at) => (restricting.test(argument) ? [argument.includes("=") ? argument : `${argument} ${call[at + 1] ?? ""}`] : []));
+  const claudeResult = `printf '%s\\n' '${JSON.stringify({ type: "result", session_id: "s1", structured_output: { version: 1, outcome: "success", status: "done", summary: "done", reason: null, metrics: {}, artifacts: [] }, usage: {} })}'`;
+
+  test("AC-11.1 the agent preflight container carries the restrictions of the agent run's own container, started through the agent's launch", async () => {
+    const w = await agentWorld(cleanups, { realEngine: true, root: { image: { reference: TEST_IMAGE } }, extra: { settings: { resources: { memory: "256MiB", cpus: 1 } } } });
+    await writeFile(path.join(w.dir("harness-bin"), "claude"), `#!/bin/sh\ncat > /dev/null\n${claudeResult}\n`, { mode: 0o755 });
+    await new EnvironmentChecker({ config: () => w.config, checks: () => w.store.environmentChecks(), execution: w.execution }).pass();
+    expect(await w.run("", { key: "key-1" })).toMatchObject({ status: "pass" });
+    const calls = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+    const inPod = (call: string[], pattern: RegExp) => pattern.test(call[call.indexOf("--pod") + 1] ?? "");
+    const probe = calls.find((call) => inPod(call, /^conveyor-pod-agentcheck-/))!;
+    const agent = calls.find((call) => !inPod(call, /^conveyor-pod-agentcheck-/))!;
+    expect(restrictions(probe).length).toBeGreaterThan(0);
+    expect(restrictions(probe).sort()).toEqual(restrictions(agent).sort());
+    // Not the script step's launch: its container is named for a script, and the probe adds nothing the agent lacks.
+    expect(probe.some((argument) => argument.startsWith("conveyor-script-agentcheck-"))).toBe(false);
+    expect(probe.some((argument) => argument === "--privileged" || argument.startsWith("--cap-add"))).toBe(false);
+    // Every writable mount of the probe (a mount without `:ro`) is a writable mount of the agent run too.
+    const writable = (call: string[]) => call.flatMap((argument, at) => (call[at - 1] === "--volume" && !argument.endsWith(":ro") ? [argument.split(":")[1]!] : []));
+    for (const target of writable(probe)) expect(writable(agent)).toContain(target);
+  });
+
+  test("AC-11.2 the agent preflight meets the read-only root the agent run would meet, and does not work around it", async () => {
+    // The probe prints version 2.0.0 when its write outside the scratch area is refused and 1.0.0 when it succeeds.
+    await derived(IMAGE_B, { writer: 'if touch /usr/local/bin/written 2>/dev/null; then echo "writer 1.0.0"; else echo "writer 2.0.0"; fi' });
+    const { world } = await check({ image: IMAGE_B, requires: { commands: { writer: ">=2.0.0" } } });
+    const latest = (environment: "script" | "agent") => world.store.environmentChecks().latest({ repositoryId: "repo", environment, workerId: world.identity.workerId });
+    expect(latest("agent")?.prerequisites.find((one) => one.id === "command:writer")).toMatchObject({ status: "passed", detail: "writer 2.0.0 satisfies >=2.0.0" });
   });
 });

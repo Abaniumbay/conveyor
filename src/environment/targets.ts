@@ -58,7 +58,7 @@ export function environmentTargets(config: ConveyorConfig, timeoutMs = CHECK_TIM
       const spec = {
         key: environment === "agent" ? "agentcheck" : "scriptcheck", image, httpsHosts: egress ? [...egress.httpsHosts] : null,
         resources: { ...(resources.memory === undefined ? {} : { memory: resources.memory }), ...(resources.cpus === undefined ? {} : { cpus: resources.cpus }) },
-        commands: Object.keys(requires.commands), hosts: [...requires.hosts], harness, services, timeoutMs, graceMs: GRACE_MS,
+        commands: Object.keys(requires.commands), hosts: [...requires.hosts], harness, ...(environment === "agent" ? { launch: "agent" as const } : {}), services, timeoutMs, graceMs: GRACE_MS,
       };
       const fingerprint = createHash("sha256").update(JSON.stringify({ environment, requires, spec: { ...spec, timeoutMs: 0 } })).digest("hex");
       return { repositoryId, environment, requires, fingerprint, harness, probe: { repositoryId, environment, harness, spec }, secrets };

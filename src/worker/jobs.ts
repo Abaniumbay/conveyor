@@ -15,7 +15,7 @@ import { log } from "../log/logger";
 import type { WorkerClient } from "./client";
 import { serveCode } from "./code-exchange";
 import { prepareAgentRun } from "./agent-launch";
-import { agentSpecSchema, MAX_AGENT_OUTPUT_BYTES, MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_AGENT, PREPARE_JOB, IMAGE_ID, imageRequestSchema, PREFLIGHT, preflightRequestSchema, type PreflightAnswer, type PreflightRequest, RETURN_FILES, returnFilesSchema, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec, type SentFile } from "./job-protocol";
+import { agentSpecSchema, MAX_AGENT_OUTPUT_BYTES, MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_AGENT, PREPARE_JOB, IMAGE_ID, imageRequestSchema, PREFLIGHT, preflightRequestSchema, type PreflightAnswer, type AgentSpec, type PreflightRequest, RETURN_FILES, returnFilesSchema, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec, type SentFile } from "./job-protocol";
 import { answer, say, type Incoming } from "./messages";
 import type { MultiplexedStream } from "./multiplexer";
 import { receivePrivateFiles, sendPrivateFiles, type PrivateRoots } from "./private-files";
@@ -126,9 +126,13 @@ export function probeScript(spec: Pick<PreflightRequest, "commands" | "hosts">):
     lines.push(`if command -v ${quote(name)} >/dev/null 2>&1; then v=$( (${quote(name)} --version </dev/null 2>&1 || true) | head -n 1 ); echo "command ${name} found $v"; else echo "command ${name} missing"; fi`);
   }
   if (spec.hosts.length > 0) {
+    // A host is reachable when the network policy lets a tunnel to it through (the proxy's 200) and something answers there: what a
+    // server of that port sends to bytes it does not understand. A host the policy refuses, one that is down and one that accepts and
+    // never answers are all unreachable, within the time limit of nc.
     lines.push(
-      'if command -v curl >/dev/null 2>&1; then try() { curl -sS -m 5 -o /dev/null "https://$1/" >/dev/null 2>&1; }',
-      'elif command -v wget >/dev/null 2>&1; then try() { wget -q -T 5 -O /dev/null "https://$1/" >/dev/null 2>&1; r=$?; [ "$r" = 0 ] || [ "$r" = 8 ]; }',
+      'if command -v nc >/dev/null 2>&1; then',
+      '  proxy="${HTTPS_PROXY:-${https_proxy:-}}"; proxy="${proxy#*://}"; proxy="${proxy%%/*}"',
+      '  try() { [ -n "$proxy" ] || return 1; r=$( (printf "CONNECT %s:443 HTTP/1.1\\r\\nHost: %s:443\\r\\n\\r\\n" "$1" "$1"; sleep 1; printf "HEAD / HTTP/1.0\\r\\n\\r\\n"; sleep 1) | nc -w 3 "${proxy%:*}" "${proxy##*:}" 2>/dev/null | tr -d "\\r" ); case "$r" in "HTTP/1.1 200"*) [ -n "$(printf "%s\\n" "$r" | sed -n "3,\\$p")" ];; *) return 1;; esac; }',
       'else try() { return 2; }; echo "tool none"; fi',
       ...spec.hosts.map((host) => `if try ${quote(host)}; then echo "host ${host} ok"; else echo "host ${host} fail"; fi`),
     );
@@ -296,7 +300,11 @@ export class WorkerJobs {
     };
     let run: PreparedExecution;
     try {
-      run = await this.#options.backend.script(job);
+      if (spec.launch === "agent") {
+        const prepared = await this.#prepareAgentProbe(spec, directory, real, signal);
+        if ("missing" in prepared) return { ...answer, sandbox: { ok: false, message: `the probe could not be started: ${prepared.missing.join(", ")}` } };
+        run = prepared;
+      } else run = await this.#options.backend.script(job);
       keep(run);
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
@@ -311,6 +319,37 @@ export class WorkerJobs {
     // What `podman run` exits with when the container could not be created or its command invoked: the sandbox did not start.
     if ([125, 126, 127].includes(code) && !out.includes("git ")) return { ...answer, sandbox: { ok: false, message: (err.trim() || `the engine exited with ${code}`).slice(0, 2_000) } };
     return { ...answer, ...readProbe(out, spec) };
+  }
+
+  /** The probe of an agent environment: started through the launch of an agent run (its mounts, sandbox, resources, network policy and services), running `probe.sh` where the harness would start. */
+  async #prepareAgentProbe(spec: PreflightRequest, directory: string, workspace: string, signal: AbortSignal): Promise<PreparedExecution | { missing: string[] }> {
+    const { harnesses, owner, backend, leases } = this.#options;
+    const searchPath = { PATH: process.env.PATH ?? "" };
+    const named = spec.harness !== null && Object.hasOwn(harnesses, spec.harness) ? Bun.which(harnesses[spec.harness]!, searchPath) : null;
+    const run = await realpath(directory);
+    const home = path.join(run, "agent-home");
+    await mkdir(home, { mode: 0o700 });
+    const agent = path.join(run, "agent");
+    await mkdir(agent, { mode: 0o700 });
+    const scratch = path.join(agent, "scratch");
+    // A harness that is not installed here is checked on its own; the probe still needs something to mount where the harness would be.
+    let executable = named ?? undefined;
+    if (!executable) {
+      executable = path.join(agent, "harness");
+      await Bun.write(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    const agentSpec: AgentSpec = {
+      job: spec.key, image: spec.image, harness: spec.harness ?? "sh", releaseManifest: null, arguments: [], environment: {}, writable: false,
+      home, scratch, result: null, emptyFolders: [], writableFolders: [], files: [], programs: {}, httpsHosts: spec.httpsHosts ?? [], controlPlaneHosts: [],
+      mcpPort: null, relay: null, resources: spec.resources, services: spec.services, graceMs: spec.graceMs,
+    };
+    return prepareAgentRun({
+      spec: agentSpec, backend, owner, signal, harness: executable,
+      argv: ["/bin/sh", path.posix.join(CONTAINER_WORKSPACE, "probe.sh")],
+      pod: podName(spec.key, randomBytes(4).toString("hex")),
+      open: (stopped) => leases.open(ROUTE_REQUEST, stopped),
+      folders: { directory: agent, workspace, objects: workspace, roots: { home }, files: [] },
+    });
   }
 
   async #prepareAgent(stream: MultiplexedStream, incoming: Incoming, claim: (id: string) => Job): Promise<void> {

@@ -22,6 +22,8 @@ const registry = createTaskRegistry();
 
 export const BRANCH = "conveyor/1-r1-change";
 const PROBE = /^conveyor-script-(?:script|agent)check-/;
+/** An agent environment's check runs through an agent run's launch: its container is the agent's, in a pod named for the check. */
+const AGENT_PROBE_POD = /^conveyor-pod-agentcheck-/;
 export const OK = `printf '{"outcome":"success","summary":"ok"}'`;
 
 export function git(cwd: string, ...args: string[]): string {
@@ -186,7 +188,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
     /** The containers of the jobs: an environment check's probe is not one. */
     runs: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-") && !PROBE.test(argument))),
     /** The containers of environment checks. */
-    probes: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => PROBE.test(argument))),
+    probes: async () => (await podman.calls()).filter((call) => call[0] === "run" && (call.some((argument) => PROBE.test(argument)) || (call.some((argument) => argument.startsWith("conveyor-agent-")) && call.some((argument) => AGENT_PROBE_POD.test(argument))))),
   };
 }
 

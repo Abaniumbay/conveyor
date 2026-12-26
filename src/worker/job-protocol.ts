@@ -187,6 +187,8 @@ export const preflightRequestSchema = z.object({
   hosts: z.array(z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?$/)).max(100),
   /** The harness an agent environment starts, by type; null for a script. */
   harness: z.string().min(1).max(40).nullable(),
+  /** The launch the probe runs through: an agent environment's own, or (absent) a script step's. A worker that predates it resets the stream. */
+  launch: z.literal("agent").optional(),
   services,
   timeoutMs: z.number().int().positive().max(10 * 60_000),
   graceMs,
