@@ -4,14 +4,14 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { ConveyorStore } from "../../src/db/store";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
-import { runTask, TaskConfigError, type TaskResult } from "../../src/tasks/contract";
+import { InfrastructureError, runTask, TaskConfigError, type TaskResult } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 
 export const REUSE = "unchanged-inputs";
@@ -42,7 +42,7 @@ console.log(JSON.stringify({ outcome: "success", summary: "checked" }));
 
 type Config = Record<string, unknown>;
 
-async function world(options: { reuse?: boolean; settings?: Config; levels?: Config; issues?: string[]; origin?: boolean } = {}) {
+async function world(options: { reuse?: boolean; settings?: Config; levels?: Config; issues?: string[]; origin?: boolean; baseBranch?: string } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-reuse-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const outside = path.join(root, "outside");
@@ -55,42 +55,45 @@ async function world(options: { reuse?: boolean; settings?: Config; levels?: Con
   cleanups.push(() => store.close());
   store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "o/r", folder: path.join(root, "repo-folder"), configHash: "h" });
 
-  const worktree = async (name: string, issue: string) => {
+  const worktree = async (name: string, issue: string, from?: string) => {
     const folder = path.join(root, name);
-    await mkdir(folder);
-    git(folder, "init", "-q", "-b", "main");
-    await writeFile(path.join(folder, "README.md"), "aaaa");
-    await writeFile(path.join(folder, "tools.txt"), "tools");
-    await writeFile(path.join(folder, ".gitignore"), "cache/\n");
-    git(folder, "add", "-A");
-    git(folder, "commit", "-q", "-m", "first");
+    if (from) cpSync(from, folder, { recursive: true });
+    else {
+      await mkdir(folder);
+      git(folder, "init", "-q", "-b", "main");
+      await writeFile(path.join(folder, "README.md"), "aaaa");
+      await writeFile(path.join(folder, "tools.txt"), "tools");
+      await writeFile(path.join(folder, ".gitignore"), "cache/\n");
+      git(folder, "add", "-A");
+      git(folder, "commit", "-q", "-m", "first");
+    }
     store.upsertIssue({ id: issue, repositoryId: "repo", sourceNumber: Number(issue.slice(1)), sourceUrl: `https://x/${issue}`, title: "t", body: "b", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
     const enrollment = store.activateEnrollment(issue);
     store.recordWorkspace({ id: `w-${issue}`, enrollmentId: enrollment.id, path: folder, branch: `conveyor/${issue}`, status: "active" });
     return folder;
   };
   const repo = await worktree("worktree", "i1");
-  const other = options.issues?.includes("i2") ? await worktree("worktree-2", "i2") : null;
+  const other = options.issues?.includes("i2") ? await worktree("worktree-2", "i2", repo) : null;
   let attempts = 0;
   let current = { script, settings: options.settings, levels: options.levels };
   const deps = (issueId: string, signal?: AbortSignal) => ({
     store,
     config: { settings: { interruptGraceMs: 100 }, ...current.levels },
-    repository: { id: "repo", address: "o/r", folder: path.join(root, "repo-folder"), baseBranch: "main" },
+    repository: { id: "repo", address: "o/r", folder: path.join(root, "repo-folder"), baseBranch: options.baseBranch ?? "main" },
     issueId, ...(signal ? { signal } : {}),
   }) as unknown as TaskDeps;
-  const run = (extra: { id?: string; issue?: string; signal?: AbortSignal; config?: Config; key?: string } = {}) => {
+  const run = (extra: { id?: string; issue?: string; signal?: AbortSignal; config?: Config; key?: string; resumed?: boolean } = {}) => {
     attempts += 1;
     const id = extra.id ?? "check";
     return runTask(registry.require("script.run"), {
       context: { run: { stage: "implementation", attempt: attempts, taskInstanceId: id, feedback: null } } as never,
       deps: deps(extra.issue ?? "i1", extra.signal),
       config: { script: current.script, recovery: "replay-safe", sandbox: false, ...(options.reuse === false ? {} : { reuse: REUSE }), ...(current.settings ? { settings: current.settings } : {}), ...extra.config },
-      instance: { id, stage: "implementation", idempotencyKey: extra.key ?? `key-${attempts}`, resumed: false },
+      instance: { id, stage: "implementation", idempotencyKey: extra.key ?? `key-${attempts}`, resumed: extra.resumed ?? false },
     });
   };
   return {
-    run, repo, other, root, store, outside, flag, script, git: (...args: string[]) => git(repo, ...args),
+    run, repo, other, root, database: path.join(root, "db.sqlite"), store, outside, flag, script, git: (...args: string[]) => git(repo, ...args),
     launches: () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0),
     write: (name: string, text: string) => writeFileSync(path.join(repo, name), text),
     events: (type: string, issueId = "i1") => store.events().read({ issueId, limit: 1_000 }).filter((event) => event.type === type),
@@ -368,7 +371,7 @@ describe("script.run reuse: what is never reused", () => {
   test("a nonzero exit is not reused [AC-18.1]", async () => {
     const w = await world();
     writeFileSync(w.flag, "exit");
-    await expect(w.run()).rejects.toThrow();
+    await expect(w.run()).rejects.toBeInstanceOf(InfrastructureError);
     rmSync(w.flag);
     expect((await w.run()).status).toBe("pass");
     expect(w.launches()).toBe(2);
@@ -388,13 +391,21 @@ describe("script.run reuse: what is never reused", () => {
     expect(w.launches()).toBe(2);
   });
 
-  test("a step left unfinished by a restart is not a success to reuse [AC-19.2]", async () => {
+  test("an opted-in step left unfinished by a restart is not a success to reuse [AC-19.2]", async () => {
     const w = await world();
-    const unfinished = w.store.stepExecutions().start({ itemId: "i1", stageId: "implementation", stepId: "check", kind: "script" });
-    expect(w.store.stepExecutions().interruptUnfinished()).toBe(1);
-    expect(w.store.stepExecutions().get(unfinished)?.outcome).toBe("interrupted");
-    await w.run();
-    expect(w.launches()).toBe(1);
+    writeFileSync(w.flag, "sleep");
+    const stop = new AbortController();
+    const running = w.run({ signal: stop.signal });
+    while (w.launches() === 0) await Bun.sleep(20);
+    // The service restarts while the step runs: a fresh store on the same file marks what was left running as interrupted.
+    const reopened = await ConveyorStore.open(w.database);
+    expect(reopened.stepExecutions().interruptUnfinished()).toBe(1);
+    reopened.close();
+    stop.abort();
+    await running.catch(() => undefined);
+    rmSync(w.flag);
+    expect(output(await w.run()).passed).toBe(true);
+    expect(w.launches()).toBe(2);
     expect(w.events("step.reused")).toEqual([]);
   });
 
@@ -414,6 +425,98 @@ describe("script.run reuse: what is never reused", () => {
     expect(w.launches()).toBe(2);
     await w.run({ id: "verify" });
     expect(w.launches()).toBe(2);
+  });
+});
+
+describe("script.run reuse: what the check can read and what it was run by", () => {
+  const attributes = async (w: Awaited<ReturnType<typeof world>>) => {
+    w.write(".gitattributes", "*.txt text\n");
+    w.write("lines.txt", "a\nb\n");
+    w.git("add", "-A");
+    w.git("commit", "-q", "-m", "attributes");
+  };
+
+  test("changing only the line endings of a tracked file runs the step again", async () => {
+    const w = await world();
+    await attributes(w);
+    await w.run();
+    w.write("lines.txt", "a\r\nb\r\n");
+    await w.run();
+    expect(w.launches()).toBe(2);
+  });
+
+  test("changing only the line endings of an untracked file runs the step again", async () => {
+    const w = await world();
+    await attributes(w);
+    w.write("scratch.txt", "a\nb\n");
+    await w.run();
+    w.write("scratch.txt", "a\r\nb\r\n");
+    await w.run();
+    expect(w.launches()).toBe(2);
+  });
+
+  test("fingerprinting writes nothing into the repository's object database", async () => {
+    const w = await world();
+    w.write("secret.env", "TOKEN=hunter2-not-for-the-database\n");
+    const objects = () => w.git("cat-file", "--batch-all-objects", "--batch-check");
+    const before = objects();
+    await w.run();
+    await w.run();
+    expect(w.launches()).toBe(1);
+    expect(w.events("step.reused")).toHaveLength(1);
+    expect(objects()).toBe(before);
+  });
+
+  test("a base branch that does not resolve is an unknown comparison: the step runs every time", async () => {
+    const w = await world({ baseBranch: "no-such-branch" });
+    await w.run();
+    await w.run();
+    expect(w.launches()).toBe(2);
+    expect(w.events("step.reused")).toEqual([]);
+  });
+
+  test("a changed permission of the script runs the step again", async () => {
+    const w = await world();
+    chmodSync(w.script, 0o644);
+    await w.run();
+    chmodSync(w.script, 0o755);
+    await w.run();
+    expect(w.launches()).toBe(2);
+  });
+
+  test("a step changed from replay-safe to reconcile does not take the replay-safe success", async () => {
+    const w = await world();
+    await w.run();
+    await w.run({ config: { recovery: "reconcile" } });
+    expect(w.launches()).toBe(2);
+  });
+
+  test("a reconcile step that resumes observes first and does not take its success", async () => {
+    const w = await world();
+    await w.run({ config: { recovery: "reconcile" } });
+    // The counting script does not answer the observe phase with an observation: it was asked, and nothing was reused.
+    await expect(w.run({ config: { recovery: "reconcile" }, resumed: true })).rejects.toBeInstanceOf(InfrastructureError);
+    expect(w.launches()).toBe(2);
+    expect(w.events("step.reused")).toEqual([]);
+  });
+
+  test("a replay of the same attempt records its reuse once", async () => {
+    const w = await world();
+    await w.run({ key: "first" });
+    await w.run({ key: "again" });
+    await w.run({ key: "again" });
+    expect(w.launches()).toBe(1);
+    expect(w.events("step.reused")).toHaveLength(1);
+    expect(w.store.stepExecutions().ofItem("i1").filter((execution) => execution.reusedFrom !== null)).toHaveLength(1);
+  });
+
+  test("an interrupted attempt records no reuse", async () => {
+    const w = await world();
+    await w.run();
+    const stop = new AbortController();
+    stop.abort();
+    await w.run({ signal: stop.signal }).catch(() => undefined);
+    expect(w.events("step.reused")).toEqual([]);
   });
 });
 

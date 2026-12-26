@@ -3172,7 +3172,7 @@ describe("the machine of each run and step in an item's activity", () => {
     const w = await world({ workers: true });
     const original = w.step("2026-12-20T10:00:00Z", { kind: "coordinator" });
     w.run("run-1", "2026-12-20T10:30:00Z", { kind: "coordinator" });
-    const reused = w.store.stepExecutions().reuse({ itemId: ITEM, stageId: "verify", stepId: "check" }, original);
+    const reused = w.store.stepExecutions().reuse({ itemId: ITEM, stageId: "verify", stepId: "check", attemptKey: "key-2" }, original);
     w.startAt(reused, "2026-12-20T11:00:00Z");
     const runs: ReturnType<typeof w.activity>["runs"][number][] = [];
     for (let page = w.activity(); ; page = w.activity(page.nextRunBefore!)) {

@@ -97,7 +97,7 @@ export async function dropTransferRefs(git: TransferGit, id: string): Promise<vo
 }
 
 /** The tree of the working files: tracked changes, deletions and untracked files, never ignored ones. */
-export async function workingTree(git: TransferGit, index: string): Promise<string> {
+async function workingTree(git: TransferGit, index: string): Promise<string> {
   await git(["add", "--all", "."], { index });
   return git(["write-tree"], { index });
 }
@@ -128,7 +128,7 @@ async function known(git: TransferGit, commits: readonly string[]): Promise<stri
 const snapshotOf = async (git: TransferGit, head: string, tree: string) =>
   tree === (await git(["rev-parse", `${head}^{tree}`])) ? null : git(["commit-tree", tree, "-p", head, "-m", "Uncommitted work"]);
 
-export async function indexCopy(git: TransferGit, scratch: string): Promise<{ real: string; copy: string }> {
+async function indexCopy(git: TransferGit, scratch: string): Promise<{ real: string; copy: string }> {
   const real = await git(["rev-parse", "--path-format=absolute", "--git-path", "index"]);
   const copy = path.join(scratch, "index");
   // The copy keeps the file times, so only changed files are read again.

@@ -208,10 +208,14 @@ describe("run, conversation and review events", () => {
     steps.finish(original, "done");
     expect(during(() => steps.keepResult(step, { executionId: original, fingerprint: "f", worker: null, result: { passed: true } }))).toEqual([]);
     let reused = "";
-    expect(during(() => { reused = steps.reuse(step, original); }).map(({ type, payload }) => ({ type, payload }))).toEqual([
+    expect(during(() => { reused = steps.reuse({ ...step, attemptKey: "key-2" }, original); }).map(({ type, payload }) => ({ type, payload }))).toEqual([
       { type: "step.reused", payload: { executionId: original, stage: "review" } },
     ]);
     expect(steps.get(reused)).toMatchObject({ reusedFrom: original, outcome: "done", stepId: "check", kind: "script" });
+    // The same attempt replayed (a crash after this write, before the task settled) records neither a second row nor a second event.
+    expect(during(() => { expect(steps.reuse({ ...step, attemptKey: "key-2" }, original)).toBe(reused); })).toEqual([]);
+    expect(steps.ofItem(ISSUE).filter((execution) => execution.reusedFrom !== null)).toHaveLength(1);
+    expect(during(() => { steps.reuse({ ...step, attemptKey: "key-3" }, original); }).map(({ type }) => type)).toEqual(["step.reused"]);
     expect(steps.keptResult(step)).toMatchObject({ executionId: original, fingerprint: "f", result: { passed: true } });
   });
   test("a question is asked and answered", async () => {

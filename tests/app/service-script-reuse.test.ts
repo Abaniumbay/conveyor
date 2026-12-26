@@ -1,6 +1,6 @@
 // A real stage whose exit gate sends the item back for an unrelated reason: the step that opted in to reuse is not launched
-// again, the step that did not is, and the gate on the reused step passes. Real service, store, configuration, Git
-// repository and script processes.
+// again, the step that did not is, and the gate on the reused step passes. Real service driven through its public tick, store,
+// configuration, Git repository and script processes; only the source provider is a fake.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import path from "node:path";
 
 import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
-import { ConveyorStore, type StoredIssue } from "../../src/db/store";
+import { ConveyorStore } from "../../src/db/store";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
@@ -25,29 +25,44 @@ function git(cwd: string, ...args: string[]): void {
   if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
 }
 
-async function open(root: string, configFile: string) {
+/** A service over the configuration and the database; the source provider is a fake that serves the stored item. */
+async function open(configFile: string) {
   const config = await loadConfig(configFile, createTaskRegistry());
   const store = await ConveyorStore.open(config.settings.database);
-  const service = new ConveyorService(config, store, {
-    async replaceConveyorLabels() {}, async upsertStatusComment() { return 1; }, async addComment() { return 1; },
-    async getIssue(_address: string, number: number) {
-      return { id: `source-${number}`, number, url: "https://example.test/1", title: "Feature", body: CRITERIA, state: "open" as const, labels: ["conveyor", "conveyor:implementation"], updatedAt: "2026-01-01T00:00:00Z" };
-    },
+  const toIssue = () => {
+    const issue = store.getIssue("issue")!;
+    return { id: issue.id, number: issue.sourceNumber, url: issue.sourceUrl, title: issue.title, body: issue.body, state: issue.sourceState, stateReason: issue.sourceStateReason, labels: issue.labels, updatedAt: issue.sourceUpdatedAt };
+  };
+  const github = {
+    async listIssues() { return [toIssue()]; },
+    async getIssue() { return toIssue(); },
+    async getIssueProvenance() { return { enrollment: { login: "maintainer" }, title: { login: "maintainer" }, body: { login: "maintainer" } }; },
+    async collaboratorPermission() { return "write" as const; },
     async listSubIssues() { return []; },
     async listDependencies() { return []; },
-    async getIssueProvenance() { return { enrollment: { login: "maintainer" }, title: { login: "maintainer" }, body: { login: "maintainer" } }; },
-  } as never);
-  const internals = service as unknown as Record<string, unknown>;
-  internals.updateStatusComment = async () => {};
-  internals.schedule = () => {};
-  internals.retryLater = () => {};
-  const execute = () =>
-    (internals.execute as (i: StoredIssue, s: AbortSignal) => Promise<void>).call(service, store.getIssue("issue")!, new AbortController().signal);
-  return { config, store, service, execute };
+    async replaceConveyorLabels(_address: string, _number: number, labels: string[]) {
+      const issue = store.getIssue("issue")!;
+      store.upsertIssue({ id: issue.id, repositoryId: issue.repositoryId, sourceNumber: issue.sourceNumber, sourceUrl: issue.sourceUrl, title: issue.title, body: issue.body, sourceState: issue.sourceState, labels, sourceUpdatedAt: new Date().toISOString() });
+    },
+    async rateLimit() { return { core: null, graphql: null }; },
+    async upsertStatusComment() { return 1; },
+    async hasCommentWithMarker() { return false; },
+    async addComment() { return 1; },
+  };
+  const service = new ConveyorService(config, store, github as never);
+  return { config, store, service };
 }
 
-/** The flaky step answers each of its launches by the next of `sequence` (`fail`: reports failure, so its gate sends the stage back; `tempfail`: exits 75, so the stage waits for a retry), then succeeds. */
-async function setup(sequence: ("fail" | "tempfail")[]) {
+async function until(condition: () => boolean | Promise<boolean>, what: string, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await condition())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(10);
+  }
+}
+
+/** The flaky step answers each of its launches by the next of `sequence` (`fail`: reports failure, so its gate sends the stage back; `hold`: does not end until it is stopped), then succeeds. */
+async function setup(sequence: ("fail" | "hold")[]) {
   const root = await shortTemporaryDirectory("cv-reuse-", { visibleInSandbox: true });
   directories.push(root);
   const repositoryPath = path.join(root, "repo");
@@ -72,7 +87,7 @@ console.log(JSON.stringify({ outcome: "success", summary: "ok" }));
 const launches = (await Bun.file(${JSON.stringify(path.join(outside, "flaky.log"))}).text()).split("\\n").filter(Boolean).length;
 const mode = ${JSON.stringify(sequence)}[launches - 1];
 if (mode === "fail") { console.log(JSON.stringify({ outcome: "failure", summary: "flaky" })); process.exit(0); }
-if (mode === "tempfail") process.exit(75);`));
+if (mode === "hold") { setInterval(() => {}, 1000); await new Promise(() => {}); }`));
   const configFile = path.join(root, "config", "config.yml");
   await writeFile(configFile, `
 settings:
@@ -108,7 +123,7 @@ repositories:
     folder: ${repositoryPath}
     pipeline: default
 `);
-  const world = await open(root, configFile);
+  const world = await open(configFile);
   world.store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: repositoryPath, configHash: world.config.hash });
   world.store.upsertIssue({
     id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.test/1", title: "Feature", body: CRITERIA,
@@ -119,20 +134,21 @@ repositories:
   world.store.setStageState({ issueId: "issue", stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
   world.store.activateEnrollment("issue");
   const launches = (log: string) => (existsSync(path.join(outside, log)) ? readFileSync(path.join(outside, log), "utf8").split("\n").filter(Boolean).length : 0);
-  /** The retry timer's resume: the stage is ready to run again. */
-  const resume = (store: ConveyorStore, hash: string, feedbackCycle = 0) => store.setStageState({ issueId: "issue", stageId: "implementation", status: "ready", feedbackCycle, configHash: hash });
   /** The task instances that passed and that failed so far, in order. */
   const tasks = (store: ConveyorStore, type: "task.passed" | "task.failed") =>
     store.events().read({ issueId: "issue", limit: 5_000 }).filter((event) => event.type === type).map((event) => (event.payload as { taskInstanceId: string }).taskInstanceId);
-  return { ...world, root, configFile, launches, resume, tasks };
+  /** Waits until both exit gates have passed once the stage ran to its end. */
+  const finished = (store: ConveyorStore) => until(() => tasks(store, "task.passed").includes("reuseGate") && tasks(store, "task.passed").includes("flakyGate"), "the stage to pass both gates");
+  return { ...world, root, configFile, launches, tasks, finished };
 }
 
 describe("a stage that an unrelated exit gate sends back", () => {
   test("the opted-in step is not launched again, the other is, and the gate on the reused step passes [AC-1.2][AC-2.1]", async () => {
     const w = await setup(["fail"]);
     try {
-      await w.execute();
-      // The flaky gate failed and sent the stage back once; the stage ran its actions again within the same execution.
+      await w.service.tick();
+      await w.finished(w.store);
+      // The flaky gate failed and sent the stage back once; the stage ran its actions again.
       expect(w.launches("flaky.log")).toBe(2);
       expect(w.launches("reuse.log")).toBe(1);
       const results = w.store.executions().getContext("issue")?.context.script?.results ?? {};
@@ -140,7 +156,6 @@ describe("a stage that an unrelated exit gate sends back", () => {
       expect(results.flakyStep).toMatchObject({ passed: true });
       // The first gate evaluation failed on the flaky step only; the final one passed both gates.
       expect(w.tasks(w.store, "task.failed").filter((id) => id.includes("Gate"))).toEqual(["flakyGate"]);
-      expect(w.tasks(w.store, "task.passed")).toEqual(expect.arrayContaining(["reuseGate", "flakyGate"]));
       expect(w.tasks(w.store, "task.passed").filter((id) => id === "flakyGate")).toHaveLength(1);
       expect(w.store.events().read({ issueId: "issue", limit: 1_000 }).filter((event) => event.type === "step.reused")).toHaveLength(1);
     } finally {
@@ -149,29 +164,25 @@ describe("a stage that an unrelated exit gate sends back", () => {
   }, 60_000);
 
   test("the success survives a restart: a fresh service over the same database reuses it [AC-29.1]", async () => {
-    // The flaky step fails once (its gate sends the stage back, and the reused step is reused), then asks for a retry, which ends this service's work.
-    const w = await setup(["fail", "tempfail", "fail"]);
-    const hash = w.config.hash;
+    // The flaky step fails once (its gate sends the stage back and the reused step is reused), then holds until the service stops.
+    const w = await setup(["fail", "hold"]);
     const reused = (store: ConveyorStore) => store.events().read({ issueId: "issue", limit: 1_000 }).filter((event) => event.type === "step.reused").length;
-    let before = 0;
     try {
-      await w.execute();
+      await w.service.tick();
+      await until(() => w.launches("flaky.log") >= 2 && reused(w.store) === 1, "the stage to reuse the step and hold");
       expect(w.launches("reuse.log")).toBe(1);
-      expect(w.launches("flaky.log")).toBe(2);
-      before = reused(w.store);
-      expect(before).toBe(1);
     } finally {
       await w.service.close();
     }
-    const restarted = await open(w.root, w.configFile);
+    const restarted = await open(w.configFile);
     try {
-      w.resume(restarted.store, hash);
-      await restarted.execute();
-      // Another stage attempt happened (the flaky step failed again, then passed) and the reused step was not launched again.
-      expect(w.launches("flaky.log")).toBe(4);
+      await restarted.service.tick();
+      await w.finished(restarted.store);
+      // The stage ran again after the restart: the flaky step passed, and the reused step was not launched again.
+      expect(w.launches("flaky.log")).toBe(3);
       expect(w.launches("reuse.log")).toBe(1);
-      expect(reused(restarted.store)).toBeGreaterThan(before);
-      expect(w.tasks(restarted.store, "task.passed")).toEqual(expect.arrayContaining(["reuseGate", "flakyGate"]));
+      // The resumed attempt is the same planned act: its reuse is recorded once, not again.
+      expect(reused(restarted.store)).toBe(1);
     } finally {
       await restarted.service.close();
     }

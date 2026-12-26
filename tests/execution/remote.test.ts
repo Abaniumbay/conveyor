@@ -1011,15 +1011,69 @@ describe("a step on a worker that reuses its result", () => {
     expect(await w.runs()).toHaveLength(2);
   });
 
-  test("AC-14.2 a step whose pull policy is always is not reused: the image a pull selects is only known by pulling", async () => {
+  test("AC-14.2 with pull policy always the image the pull selects decides: the local image is unchanged until the pull replaces it", async () => {
     const w = await world({ root: { image: { reference: "example.com/app:1", pull: "always" } } });
     await w.podman.keeps({ image: [OLD], volume: [] });
+    await w.podman.pullGives("example.com/app:1", "sha256:bbb");
     await w.run(OK, { step: REUSE });
-    await w.podman.keeps({ image: [{ ...OLD, Id: "sha256:bbb" }], volume: [] });
+    expect(await w.runs()).toHaveLength(1);
+    const pulls = async () => (await w.podman.calls()).filter((call) => call[0] === "pull" && call.includes("example.com/app:1")).length;
+    // The first attempt's pull moved the tag to bbb; the next pull selects bbb again, so the success stands.
     await w.run(OK, { step: REUSE });
+    expect(await w.runs()).toHaveLength(1);
+    expect(await pulls()).toBeGreaterThanOrEqual(2);
+    // The registry moves the tag: the local image is still bbb, only the pull selects another.
+    expect((await w.podman.kept()).includes("example.com/app:1")).toBe(true);
+    await w.podman.pullGives("example.com/app:1", "sha256:ccc");
+    const before = await pulls();
+    expect(resultOf(await w.run(OK, { step: REUSE })).passed).toBe(true);
     expect(await w.runs()).toHaveLength(2);
-    const pulls = (await w.podman.calls()).filter((call) => call[0] === "pull" && call.includes("example.com/app:1"));
-    expect(pulls).toHaveLength(2);
+    expect(await pulls()).toBeGreaterThan(before);
+  });
+
+  test("a changed package cache mount runs the step again", async () => {
+    const w = await world();
+    await w.run(OK, { step: REUSE });
+    await w.run(OK, { step: REUSE });
+    expect(await w.runs()).toHaveLength(1);
+    w.config.repositories.repo!.settings = { ...w.config.repositories.repo!.settings, packageCache: { target: "/cache/npm" } };
+    expect(resultOf(await w.run(OK, { step: REUSE })).passed).toBe(true);
+    expect(await w.runs()).toHaveLength(2);
+    expect((await w.runs())[1]!.join(" ")).toContain("/cache/npm");
+  });
+
+  test("turning on the repository's network policy runs the step again", async () => {
+    const w = await world();
+    await w.run(OK, { step: REUSE });
+    w.config.repositories.repo!.agentEgress = { httpsHosts: [] } as never;
+    expect(resultOf(await w.run(OK, { step: REUSE })).passed).toBe(true);
+    expect(await w.runs()).toHaveLength(2);
+  });
+
+  test("a success on a worker that is gone is not reused on the machine that takes its place", async () => {
+    const w = await world();
+    await w.run(OK, { step: REUSE });
+    await w.replaceWorker();
+    await until(() => w.store.workers().list().some(({ presence }) => presence === "connected"));
+    expect(resultOf(await w.run(OK, { step: REUSE })).passed).toBe(true);
+    expect(await w.runs()).toHaveLength(2);
+  });
+
+  test("a worker that does not know the image question still runs the step, which is never reused", async () => {
+    const w = await world({ unsupported: ["image.id"] });
+    expect(resultOf(await w.run(OK, { step: REUSE })).passed).toBe(true);
+    expect(resultOf(await w.run(OK, { step: REUSE, key: "check" })).passed).toBe(true);
+    expect(await w.runs()).toHaveLength(2);
+    expect(w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "step.reused")).toEqual([]);
+  });
+
+  test("a step without the setting is not asked about its image", async () => {
+    const asked: string[] = [];
+    const w = await world({ onStream: (label) => asked.push(label) });
+    await w.run(OK);
+    await w.run(OK);
+    expect(await w.runs()).toHaveLength(2);
+    expect(asked).not.toContain("image.id");
   });
 
   test("AC-15.3 a changed resource limit runs the step again", async () => {

@@ -59,8 +59,8 @@ export class WorkerStorage {
     return this.#serial(() => this.#ask(["image", "inspect", "--format", "{{.Id}}", reference]));
   }
 
-  /** A job uses them until `done`. Called before the image is prepared and again after, when a pull may have replaced it. Returns the image's id. */
-  use(job: string, { image, volume }: { image: string; volume?: string | undefined }): Promise<string | null> {
+  /** A job uses them until `done`. Called before the image is prepared and again after, when a pull may have replaced it. */
+  use(job: string, { image, volume }: { image: string; volume?: string | undefined }): Promise<void> {
     return this.#serial(async () => {
       const id = await this.#ask(["image", "inspect", "--format", "{{.Id}}", image]);
       const entries: Omit<Used, "usedAt">[] = [...(id ? [{ kind: "image" as const, name: id }] : []), ...(volume ? [{ kind: "volume" as const, name: volume }] : [])];
@@ -71,7 +71,6 @@ export class WorkerStorage {
         this.#used = [...this.#used.filter(({ name }) => name !== entry.name), { ...entry, usedAt: Date.now() }];
       }
       await this.#save();
-      return id;
     });
   }
 

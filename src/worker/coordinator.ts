@@ -60,8 +60,8 @@ interface Waiter {
   asked: number;
 }
 
-/** How long a worker may take to say which image it holds. */
-const IMAGE_ASK_MS = 10_000;
+/** How long a worker may take to prepare an image and say which one it selected: a pull can be long. */
+const IMAGE_ASK_MS = 10 * 60_000;
 
 /** A waiter that has not asked again for this long is gone: its step looks again every minute and when a job ends. */
 const WAITER_MS = 150_000;
@@ -349,26 +349,39 @@ export class WorkerCoordinator {
   }
 
   /**
-   * The id of the image a connected worker's engine holds under `reference`, asked outside any job so that no lease is
-   * taken. Null when the worker is not connected, does not answer in time, or holds none.
+   * The worker the job would be placed on now (the best that fits and has a slot, else the best that fits) and the id of the
+   * image its engine selects for the job, asked outside any job: no lease is granted and nothing waits. Null when no worker fits
+   * or the worker does not answer in time (a worker that predates the question resets the stream).
    */
-  async imageOf(workerId: string, reference: string): Promise<string | null> {
-    const stream = this.open(workerId, IMAGE_ID);
+  async imageFor(request: JobRequest, image: { reference: string; pull?: "missing" | "always" | undefined; platform?: string | undefined }, signal?: AbortSignal): Promise<{ worker: string; image: string } | null> {
+    let worker: string;
+    try {
+      const { ranked } = this.#choose(request);
+      worker = (ranked.find((candidate) => slotsOf({ facts: candidate.facts, machine: candidate.machine }) - this.#options.workers.activeLeases(candidate.id).length > 0) ?? ranked[0]!).id;
+    } catch (error) {
+      if (error instanceof NoWorkerError) return null;
+      throw error;
+    }
+    const stream = this.open(worker, IMAGE_ID);
     if (!stream) return null;
     const late = Promise.withResolvers<null>();
     const timer = setTimeout(() => late.resolve(null), IMAGE_ASK_MS);
+    const aborted = () => late.resolve(null);
+    signal?.addEventListener("abort", aborted, { once: true });
     try {
       const exchange = (async () => {
-        await say(stream, { reference });
+        await say(stream, { reference: image.reference, ...(image.pull ? { pull: image.pull } : {}), ...(image.platform ? { platform: image.platform } : {}) });
         await stream.end();
         return (await new Incoming(stream).line(imageAnswerSchema)).id;
       })();
       exchange.catch(() => undefined);
-      return await Promise.race([exchange, late.promise]);
+      const id = await Promise.race([exchange, late.promise]);
+      return id === null ? null : { worker, image: id };
     } catch {
       return null;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
       stream.reset();
     }
   }

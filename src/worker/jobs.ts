@@ -8,6 +8,7 @@ import path from "node:path";
 
 import type { ExecutionBackend, ExecutionProcess, PreparedExecution } from "../execution/types";
 import { CONTAINER_WORKSPACE, jobPodKey, podName, removeOwnedContainers, type ContainerMount } from "../isolation/container-launch";
+import { prepareImage } from "../isolation/image-preparation";
 import { composeDocument, environmentNames } from "../isolation/pod-services";
 import type { ContainerScriptJob } from "../isolation/script-launch";
 import { log } from "../log/logger";
@@ -191,16 +192,18 @@ export class WorkerJobs {
     await this.#options.storage.use(spec.job, uses);
     const prepared = await this.#options.backend.script(script);
     job.prepared = prepared;
-    const image = await this.#options.storage.use(spec.job, uses);
+    await this.#options.storage.use(spec.job, uses);
     // Stopped meanwhile: the stop waits for this stream and then closes what was prepared.
     const pod = typeof script.pod === "string" ? script.pod : "";
     const compose = spec.services.length > 0 ? { compose: { pod, document: composeDocument({ name: pod, container: { image: spec.image.reference, environment: [...environmentNames({ ...spec.environment, HOME: "", TMPDIR: "" }, spec.services)] }, services: spec.services }) } } : {};
-    await say(stream, { engine: prepared.container?.engine ?? "podman", ...compose, ...(image ? { image } : {}) });
+    await say(stream, { engine: prepared.container?.engine ?? "podman", ...compose });
   }
 
   /** Which image the engine holds under a reference now: what a step that ran here would start from. */
   async #imageId(stream: MultiplexedStream, incoming: Incoming): Promise<void> {
-    const { reference } = await incoming.line(imageRequestSchema);
+    const { reference, pull, platform } = await incoming.line(imageRequestSchema);
+    // Prepared as a job's own preparation does: the image a later job starts from is the one reported.
+    await prepareImage({ engine: "podman", reference, ...(pull ? { pull } : {}), ...(platform ? { platform } : {}) });
     await say(stream, { id: await this.#options.storage.imageId(reference) });
   }
 

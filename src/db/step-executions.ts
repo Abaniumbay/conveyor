@@ -2,7 +2,7 @@
 // that time, so a later revoke or a reused name changes nothing of what is shown. Rows are written from the execution
 // path and never from worker leases; what ran before this record existed has no row.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 
 import { eventLog } from "./event-log";
@@ -198,14 +198,17 @@ export class StepExecutions {
     };
   }
 
-  /** Records that a step took the result of `original` instead of running: an execution that ended at once on no machine, and its event. Returns its id. */
-  reuse(step: { itemId: string; stageId: string; stepId: string }, original: string): string {
-    const id = randomUUID();
+  /**
+   * Records that a step took the result of `original` instead of running: an execution that ended at once on no machine, and its
+   * event. The record belongs to the attempt (`attemptKey`), so a replay of the same attempt records nothing again. Returns its id.
+   */
+  reuse(step: { itemId: string; stageId: string; stepId: string; attemptKey: string }, original: string): string {
+    const id = `reuse-${createHash("sha256").update([step.itemId, step.stageId, step.stepId, step.attemptKey].join("\0")).digest("hex").slice(0, 32)}`;
     this.#db.transaction(() => {
       const at = now();
-      this.#db.query(`INSERT INTO step_executions (id, item_id, stage_id, step_id, kind, started_at, finished_at, outcome, reused_from)
+      const inserted = this.#db.query(`INSERT OR IGNORE INTO step_executions (id, item_id, stage_id, step_id, kind, started_at, finished_at, outcome, reused_from)
         VALUES (?, ?, ?, ?, 'script', ?, ?, 'done', ?)`).run(id, step.itemId, step.stageId, step.stepId, at, at, original);
-      eventLog(this.#db).append("step.reused", { executionId: original, stage: step.stageId }, { issueId: step.itemId });
+      if (inserted.changes > 0) eventLog(this.#db).append("step.reused", { executionId: original, stage: step.stageId }, { issueId: step.itemId });
     })();
     return id;
   }
