@@ -147,6 +147,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
   const ci = new FakeRecoveryCi();
   const changes = { head: "head-0001" };
   const host = {
+    async baseSha() { return null; },
     async getChange() { return { id: "pr-5", number: 5, url: "https://example.com/owner/my-app/pull/5", state: "open", headSha: changes.head, draft: false, mergeable: true }; },
     async getChangeDelivery() {
       return {

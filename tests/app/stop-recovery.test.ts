@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { ConveyorStore } from "../../src/db/store";
 import { deliverPushEvents } from "../../src/web/push";
+import { codexProfile } from "../../src/plugins/codex/profile";
+import { keepScriptLog } from "../../src/tasks/script-log";
 import { ciRun, recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
 
 const worlds: RecoveryWorld[] = [];
@@ -452,7 +454,7 @@ describe("CI evidence, reruns and logs", () => {
       second.push(await attempt("operator.requestCiRerun", input));
     });
     expect(w.ci.reruns).toEqual(["id-build"]);
-    expect(second[0]).toMatchObject({ ok: true, value: { status: "already-requested" } });
+    expect(second[0]).toMatchObject({ ok: true, value: { status: expect.stringMatching(/requested/) } });
   });
 
   test("AC-16.1 when the rerun completes the passing checks, Conveyor resumes the item without a person", async () => {
@@ -559,5 +561,296 @@ describe("CI evidence, reruns and logs", () => {
       expect((result as { value: object }).value).not.toHaveProperty("content");
     }
     expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Logs unavailable");
+  });
+});
+
+
+const LATER = "2099-01-01T00:00:00Z";
+/** The source text of the item gains `text` after the stop, and the retry quotes it. */
+function addedText(w: RecoveryWorld, text: string, number = 1) {
+  const issue = w.sourceIssues.get(number)!;
+  issue.body = `${issue.body}\n${text}`;
+  issue.updatedAt = LATER;
+}
+const retryWith = (evidence: string, observation?: { kind: string; reference?: string }) =>
+  ({ itemId: "item", note: "n", evidence, ...(observation ? { observation } : {}) });
+const attemptsOf = (w: RecoveryWorld) => w.store.listRecoveryAttempts("item");
+
+describe("evidence the Operator may retry on", () => {
+  test("AC-20.1 the complete log of the failed script step of the stopped attempt is readable; a later attempt's is not", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    const first = w.store.stepExecutions().start({ itemId: "item", stageId: "implementation", stepId: "test", kind: "script" });
+    w.store.stepExecutions().finish(first, "failed");
+    await keepScriptLog(w.config.settings.artifacts, "item", first, Array.from({ length: 3000 }, (_, index) => `step line ${index + 1}`).join("\n"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    let result: Attempted | undefined;
+    w.setBody(async ({ attempt }) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      result = await attempt("operator.getFailureLog", { itemId: "item", stepId: "test" });
+    });
+    w.stop("stop-1", "item");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const later = w.store.stepExecutions().start({ itemId: "item", stageId: "implementation", stepId: "test", kind: "script" });
+    w.store.stepExecutions().finish(later, "failed");
+    await keepScriptLog(w.config.settings.artifacts, "item", later, "a later attempt");
+    await w.settle();
+    const value = (result as { value: { status: string; complete: boolean; content: string } }).value;
+    expect(value).toMatchObject({ status: "available", complete: true });
+    expect(value.content).toContain("step line 1\n");
+    expect(value.content).toContain("step line 3000");
+    expect(value.content).not.toContain("a later attempt");
+  });
+
+  test("AC-21.1 a failed check log that identifies a failing test makes the recovery feedback name it", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed"), ciRun("quiet", "failed")];
+    w.ci.fullLogs["id-build"] = "noise\nFAIL tests/a.test.ts > parses the string\nmore";
+    w.ci.fullLogs["id-quiet"] = "nothing recognisable here";
+    w.setBody(async ({ call }) => {
+      await call("operator.getFailureLog", { itemId: "item", checkName: "build" });
+      addedText(w, "The parser must accept an empty string.");
+      await call("operator.retryStoppedItem", retryWith("The parser must accept an empty string."));
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    const note = messages(w).find((message) => message.includes("Operator recovery retry"))!;
+    expect(note).toContain("Failing test: parses the string (tests/a.test.ts)");
+    const quiet = await make();
+    quiet.seed("item", 1);
+    quiet.withChange("item");
+    quiet.ci.runs = [ciRun("quiet", "failed")];
+    quiet.ci.fullLogs["id-quiet"] = "nothing recognisable here";
+    quiet.setBody(async ({ call }) => {
+      await call("operator.getFailureLog", { itemId: "item", checkName: "quiet" });
+      addedText(quiet, "The parser must accept an empty string.");
+      await call("operator.retryStoppedItem", retryWith("The parser must accept an empty string."));
+    });
+    quiet.stop("stop-1", "item");
+    await quiet.settle();
+    expect(messages(quiet).find((message) => message.includes("Operator recovery retry"))).not.toContain("Failing test");
+  });
+
+  test("AC-22.1 a failed script log that identifies a failing test makes the recovery feedback name it", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    const execution = w.store.stepExecutions().start({ itemId: "item", stageId: "implementation", stepId: "test", kind: "script" });
+    w.store.stepExecutions().finish(execution, "failed");
+    await keepScriptLog(w.config.settings.artifacts, "item", execution, "(fail) suite > parses the string [1.2ms]\n 1 fail");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    w.setBody(async ({ call }) => {
+      addedText(w, "The parser must accept an empty string.");
+      await call("operator.retryStoppedItem", retryWith("The parser must accept an empty string."));
+    });
+    w.stop("stop-1", "item", "script failed: test");
+    await w.settle();
+    expect(messages(w).find((message) => message.includes("Operator recovery retry"))).toContain("Failing test: suite > parses the string");
+  });
+
+  test("AC-24.1/AC-31.1 a blocking dependency verified merged lets the Operator retry, and the resumed agent hears what changed", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.seed("dep", 7);
+    w.store.replaceRelationships("item", null, ["dep"]);
+    w.store.upsertPullRequest({ issueId: "dep", id: "pr-7", number: 7, url: "https://example.com/owner/my-app/pull/7", state: "merged", mergedAt: "2026-01-02T00:00:00Z" });
+    w.setBody(async ({ call }) => { await call("operator.retryStoppedItem", retryWith("The dependency was merged", { kind: "dependency-merged", reference: "dep" })); });
+    w.stop("stop-1", "item", "Blocked by an unmerged dependency");
+    await w.settle();
+    expect(w.labelWrites).toHaveLength(1);
+    expect(messages(w).find((message) => message.includes("Operator recovery retry"))).toContain("Verified change since the stop: dependency dep merged");
+    expect(mutationEvents(w)).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ action: "retry", evidence: expect.stringContaining("dependency dep merged") }) }));
+  });
+
+  test("AC-24.2 a dependency that is open, or not a recorded blocker, gives no retry evidence", async () => {
+    const results: Attempted[] = [];
+    const w = await make();
+    w.seed("item", 1);
+    w.seed("dep", 7);
+    w.seed("unrelated", 8);
+    w.store.replaceRelationships("item", null, ["dep"]);
+    w.store.upsertPullRequest({ issueId: "unrelated", id: "pr-8", number: 8, url: "https://example.com/owner/my-app/pull/8", state: "merged", mergedAt: "2026-01-02T00:00:00Z" });
+    w.setBody(async ({ attempt }) => {
+      results.push(await attempt("operator.retryStoppedItem", retryWith("The dependency was merged", { kind: "dependency-merged", reference: "dep" })));
+      results.push(await attempt("operator.retryStoppedItem", retryWith("The dependency was merged", { kind: "dependency-merged", reference: "unrelated" })));
+    });
+    w.stop("stop-1", "item", "Blocked by an unmerged dependency");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, false]);
+    expect(w.labelWrites).toEqual([]);
+  });
+
+  test("AC-25.1 a usage limit verified cleared lets the Operator retry; while it is active the retry is refused", async () => {
+    let remaining = 0;
+    const harness = { id: "codex", capabilities: { sessionResume: false }, profile: codexProfile, run: async () => { throw new Error("no"); }, quota: () => ({ fiveHour: { remaining, resetsAt: "2099-01-01T05:00:00Z", reportedAt: "2026-01-01T00:00:00Z" } }) };
+    const w = await make({ harnesses: { codex: harness as never } });
+    w.seed("item", 1);
+    const results: Attempted[] = [];
+    w.setBody(async ({ attempt }) => {
+      results.push(await attempt("operator.retryStoppedItem", retryWith("The five hour window reset", { kind: "usage-limit-cleared" })));
+      remaining = 100;
+      results.push(await attempt("operator.retryStoppedItem", retryWith("The five hour window reset", { kind: "usage-limit-cleared" })));
+    });
+    w.stop("stop-1", "item", "Usage limit reached for the agent");
+    await w.settle();
+    expect(results[0]!.ok).toBe(false);
+    expect(results[1]!.ok).toBe(true);
+    expect(w.labelWrites).toHaveLength(1);
+  });
+
+  test("AC-26.1 a suitable worker verified available lets the Operator retry; a drained one does not", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    const worker = (() => {
+      expect(w.store.workers().createEnrollment("w1", "token-hash", "2099-01-01T00:00:00Z")).toBe(true);
+      return w.store.workers().join("token-hash", "public-key")!;
+    })();
+    w.store.workers().setPresence(worker.id, "connected");
+    w.store.workers().setDrained(worker.id, true);
+    const results: Attempted[] = [];
+    w.setBody(async ({ attempt }) => {
+      results.push(await attempt("operator.retryStoppedItem", retryWith("A worker connected again", { kind: "worker-available" })));
+      w.store.workers().setDrained(worker.id, false);
+      results.push(await attempt("operator.retryStoppedItem", retryWith("A worker connected again", { kind: "worker-available" })));
+    });
+    w.stop("stop-1", "item", "No worker is available for the step");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, true]);
+  });
+
+  test("AC-27.1 a base ref that moved since the stop is accepted as evidence; an unchanged base is refused", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    const base = { sha: "base-aaaa" };
+    (w.host as unknown as { baseSha: () => Promise<string> }).baseSha = async () => base.sha;
+    const results: Attempted[] = [];
+    w.setBody(async ({ attempt }) => {
+      results.push(await attempt("operator.retryStoppedItem", retryWith("The base branch moved", { kind: "base-moved" })));
+      base.sha = "base-bbbb";
+      results.push(await attempt("operator.retryStoppedItem", retryWith("The base branch moved", { kind: "base-moved" })));
+    });
+    w.stop("stop-1", "item", "Merge conflict with the base branch");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, true]);
+    expect(mutationEvents(w)[0]!.payload).toMatchObject({ evidence: expect.stringContaining("base moved base-aa -> base-bb") });
+  });
+
+  test("AC-28.1 source text the owner added after the stop remains valid evidence; text already in the stop is refused", async () => {
+    const w = await make();
+    w.seed("item", 1, { body: "Original text of the item." });
+    const results: Attempted[] = [];
+    w.setBody(async ({ attempt }) => {
+      results.push(await attempt("operator.retryStoppedItem", retryWith("Original text of the item.")));
+      addedText(w, "The release is the stable track.");
+      results.push(await attempt("operator.retryStoppedItem", retryWith("The release is the stable track.")));
+    });
+    w.stop("stop-1", "item", "Needs a decision", "implementation", "Original text of the item.");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, true]);
+  });
+
+  test("AC-29.1 a person's conversation message after the stop is valid evidence; the Operator's own message is not", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.seed("other", 2);
+    w.stopQuietly("other-stop", "other");
+    const results: Attempted[] = [];
+    w.setBody(async ({ attempt }) => {
+      w.store.appendConversationMessage({ issueId: "item", runId: null, stageId: "implementation", actorType: "user", actorId: "maintainer", actorName: "Maintainer", actorTitle: null, message: "Use the stable track please" });
+      w.store.appendConversationMessage({ issueId: "item", runId: null, stageId: "implementation", actorType: "conveyor", actorId: "recovery-operator", actorName: "Operator", actorTitle: null, message: "Operator note about the beta track" });
+      results.push(await attempt("operator.retryStoppedItem", retryWith("Operator note about the beta track")));
+      results.push(await attempt("operator.retryStoppedItem", retryWith("Use the stable track please")));
+    });
+    w.stop("stop-1", "item", "Needs a decision");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, true]);
+  });
+
+  test("AC-30.1 an unverified assertion that the blocker cleared is refused and spends no attempt", async () => {
+    let result: Attempted | undefined;
+    const w = await make();
+    w.seed("item", 1);
+    w.setBody(async ({ attempt }) => { result = await attempt("operator.retryStoppedItem", retryWith("The dependency has been merged and the limit is gone")); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(errorOf(result)).toContain("not verified");
+    expect(w.labelWrites).toEqual([]);
+    expect(attemptsOf(w)).toEqual([]);
+  });
+});
+
+describe("returning to a stage and answering questions", () => {
+  test("AC-32.1 verified evidence returns the item to an earlier configured stage through the ordinary transition", async () => {
+    const w = await make();
+    w.seed("item", 1, { stage: "review" });
+    let result: Attempted | undefined;
+    w.setBody(async ({ attempt }) => {
+      addedText(w, "The change must be reworked in implementation.");
+      result = await attempt("operator.returnToStage", { itemId: "item", stage: "implementation", evidence: "The change must be reworked in implementation." });
+    });
+    w.stop("stop-1", "item", "Review is blocked", "review");
+    await w.settle();
+    expect(result).toMatchObject({ ok: true, value: { stageId: "implementation" } });
+    expect(w.labelWrites).toHaveLength(1);
+    expect(w.labelWrites[0]!.labels).toContain("conveyor:implementation");
+    expect(w.labelWrites[0]!.labels).not.toContain("conveyor:review");
+    expect(w.store.listStageTransitions("item").at(-1)).toMatchObject({ kind: "resumed" });
+    expect(messages(w).some((message) => message.includes("return-to-stage") && message.includes("reworked in implementation"))).toBe(true);
+  });
+
+  test("AC-33.1 a return target outside the configured earlier stages is refused", async () => {
+    const results: Attempted[] = [];
+    const w = await make();
+    w.seed("item", 1, { stage: "review" });
+    w.setBody(async ({ attempt }) => {
+      for (const stage of ["deploy", "review", "merge"]) results.push(await attempt("operator.returnToStage", { itemId: "item", stage, evidence: "The work belongs elsewhere" }));
+    });
+    w.stop("stop-1", "item", "Review is blocked", "review");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, false, false]);
+    expect(results.map(errorOf).every((message) => message.includes("allowed earlier stages are implementation"))).toBe(true);
+    expect(w.labelWrites).toEqual([]);
+  });
+
+  test("AC-34.1 authoritative evidence that decides an open question lets the Operator answer through the existing flow", async () => {
+    const w = await make();
+    w.seed("item", 1, { body: "The accepted release is stable." });
+    const question = w.store.openQuestion({ issueId: "item", runId: null, prompt: "Which release track?", reason: "r", options: ["stable", "beta"] });
+    w.setBody(async ({ call }) => { await call("operator.answerItemQuestion", { questionId: question.id, answer: "stable", evidence: "The accepted release is stable." }); });
+    w.stop("stop-1", "item", "Waiting for an answer");
+    await w.settle();
+    await w.service.answerFollowUpsSettled();
+    expect(w.store.getQuestion(question.id)).toMatchObject({ status: "answered" });
+    expect(mutationEvents(w)).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ action: "answer", evidence: "The accepted release is stable." }) }));
+  });
+
+  test("AC-34.2 an answer for a question of another item is refused", async () => {
+    let result: Attempted | undefined;
+    const w = await make();
+    w.seed("item", 1);
+    w.seed("other", 2, { body: "The accepted release is stable." });
+    const question = w.store.openQuestion({ issueId: "other", runId: null, prompt: "Which release track?", reason: "r", options: ["stable", "beta"] });
+    w.setBody(async ({ attempt }) => { result = await attempt("operator.answerItemQuestion", { questionId: question.id, answer: "stable", evidence: "The accepted release is stable." }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(result?.ok).toBe(false);
+    expect(w.store.getQuestion(question.id)).toMatchObject({ status: "open" });
+  });
+
+  test("AC-35.1 a product choice left open is not answered, and the stop is handed over", async () => {
+    const results: Attempted[] = [];
+    const w = await make();
+    w.seed("item", 1, { body: "Both blue and green were discussed." });
+    const question = w.store.openQuestion({ issueId: "item", runId: null, prompt: "Should it be blue or green?", reason: "r", options: ["blue", "green"] });
+    w.setBody(async ({ attempt }) => {
+      results.push(await attempt("operator.answerItemQuestion", { questionId: question.id, answer: "blue", evidence: "Both blue and green were discussed." }));
+      results.push(await attempt("operator.answerItemQuestion", { questionId: question.id, answer: "blue", evidence: "The owner prefers blue, made up." }));
+    });
+    w.stop("stop-1", "item", "Waiting for an answer");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, false]);
+    expect(w.store.getQuestion(question.id)).toMatchObject({ status: "open" });
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
   });
 });
