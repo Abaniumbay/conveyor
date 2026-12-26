@@ -301,6 +301,10 @@ export class GitHubActionsCiProvider implements CiProvider {
     return focusGitHubActionsLog(await this.github.jobLog(change.repository, Number(runId), Number(change.changeId)), lines);
   }
 
+  async baseCommit(change: CiChange, headCommit: string): Promise<string | null> {
+    return this.github.pullRequestMergeBase(change.repository, Number(change.changeId), headCommit);
+  }
+
   async reports(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options: CiReportReadOptions = {}): Promise<CiTestReport[]> {
     const reports: CiTestReport[] = [];
     const workflowIds = new Set<number>();
@@ -314,7 +318,7 @@ export class GitHubActionsCiProvider implements CiProvider {
       for (const artifact of artifacts.filter((candidate) => candidate.name === locator.artifact && !candidate.expired)) {
         const archive = await this.github.downloadWorkflowArtifact(change.repository, artifact.id);
         try {
-          for (const report of zipEntries(archive, locator.path, options.maxBytes, reports.length === 0)) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...report });
+          for (const report of zipEntries(archive, locator.path, options.maxBytes, reports.length === 0)) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...(run.run_attempt === undefined ? {} : { attempt: String(run.run_attempt) }), ...report });
         } catch (error) {
           reports.push({
             runId: String(run.id),

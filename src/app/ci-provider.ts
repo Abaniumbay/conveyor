@@ -15,6 +15,8 @@ export interface CiRun {
   completedAt?: string | null;
   /** The invocation this run belongs to; a rerun of a run stays in its group, an unrelated run of the same name does not. */
   group?: string;
+  /** Which attempt of its invocation this run is; absent when the provider does not say. */
+  attempt?: string;
 }
 
 export interface CiChange {
@@ -28,6 +30,8 @@ export interface CiTestReport {
   runId: string;
   artifactId: string;
   path: string;
+  /** The attempt of the invocation that produced the report; absent when the provider does not say. */
+  attempt?: string;
   content: string;
   /** A completed artifact was found but could not be read as a report. */
   error?: string;
@@ -68,6 +72,11 @@ export interface CiProvider {
    * same-name run of another invocation. Optional: a provider without invocations has nothing to add.
    */
   invocations?(change: CiChange, commit: string, wanted: ReadonlyArray<{ name: string; group: string }>): Promise<CiRun[]>;
+  /**
+   * The commit of the base branch the change would merge into (the merge base with the head), where CI results for the base
+   * branch can be read with `list`. Optional: without it there is no base comparison.
+   */
+  baseCommit?(change: CiChange, headCommit: string): Promise<string | null>;
   rerun(change: CiChange, runId: string): Promise<void>;
   definitions(change: CiChange, commit: string): Promise<CiDefinition>;
   log(change: CiChange, runId: string, lines?: number): Promise<string>;

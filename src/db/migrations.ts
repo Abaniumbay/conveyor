@@ -1504,4 +1504,59 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 72,
+    sql: `
+      -- Flaky tests, per repository. An execution is one observed run of a check (a CI run, a script launch or a base-branch run);
+      -- \`group_key\` says which executions are comparable (the commit for CI, the inputs fingerprint for a script).
+      CREATE TABLE IF NOT EXISTS flaky_executions (
+        repository_id TEXT NOT NULL,
+        execution_key TEXT NOT NULL,
+        group_key TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        check_name TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        -- The failed tests as JSON, or NULL when the failing test is not known.
+        tests TEXT,
+        run_ref TEXT,
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (repository_id, execution_key)
+      );
+      CREATE INDEX IF NOT EXISTS flaky_executions_group_idx ON flaky_executions(repository_id, group_key, check_name);
+      CREATE TABLE IF NOT EXISTS flaky_tests (
+        repository_id TEXT NOT NULL,
+        test_key TEXT NOT NULL,
+        check_name TEXT NOT NULL,
+        suite TEXT,
+        file TEXT,
+        name TEXT,
+        first_detected_at TEXT NOT NULL,
+        PRIMARY KEY (repository_id, test_key)
+      );
+      CREATE TABLE IF NOT EXISTS flaky_evidence (
+        repository_id TEXT NOT NULL,
+        test_key TEXT NOT NULL,
+        execution_key TEXT NOT NULL,
+        role TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        run_ref TEXT,
+        error TEXT,
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (repository_id, test_key, execution_key, role)
+      );
+      -- The repair issues of a flaky test, oldest first; the newest is the current one. A row without an issue number is a filing
+      -- whose source write may or may not have happened: it is observed in the source before it is repeated.
+      CREATE TABLE IF NOT EXISTS flaky_tracking (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repository_id TEXT NOT NULL,
+        test_key TEXT NOT NULL,
+        issue_number INTEGER,
+        issue_url TEXT,
+        previous_url TEXT,
+        reported_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS flaky_tracking_test_idx ON flaky_tracking(repository_id, test_key, id);
+    `,
+  },
 ];

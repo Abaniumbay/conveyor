@@ -36,7 +36,7 @@ export type JournalStore = Pick<ConveyorStore,
 /** What gates read: findings, criterion approvals and test evidence, review threads, todos, release lookups, indicators, manual gates and advisory CI. */
 export type EvidenceStore = Pick<ConveyorStore,
   | "findings" | "criterionApprovals" | "reviewBaselines" | "reviewThreads" | "reviewRounds" | "todos" | "releaseLookups" | "manualGates" | "advisoryWatchStore"
-  | "criterionTestEvidence" | "replaceCriterionTestEvidence" | "refreshCriterionTestEvidence"
+  | "flakyTests" | "criterionTestEvidence" | "replaceCriterionTestEvidence" | "refreshCriterionTestEvidence"
   | "saveIndicator" | "listIndicators" | "clearIndicator" | "findIssueIdsByIndicatorHead"
 >;
 

@@ -257,6 +257,7 @@ export interface GitHubActionsWorkflowRun {
   id: number;
   head_sha: string;
   status: string;
+  run_attempt?: number;
 }
 
 export interface GitHubActionsArtifact {
@@ -1587,6 +1588,18 @@ export class GitHubAdapter implements ItemSourceClient {
       path: `repos/${address}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`,
     });
     return (response.workflow_runs ?? []).filter((run) => run.head_sha === sha);
+  }
+
+  /** The commit where the pull request's head left its base branch, or null when GitHub does not say. */
+  async pullRequestMergeBase(address: string, pullRequestNumber: number, headSha: string): Promise<string | null> {
+    const pull = await this.transport.request<{ base?: { ref?: string } }>({ method: "GET", path: `repos/${address}/pulls/${pullRequestNumber}` });
+    const base = pull.base?.ref;
+    if (!base) return null;
+    const comparison = await this.transport.request<{ merge_base_commit?: { sha?: string } }>({
+      method: "GET",
+      path: `repos/${address}/compare/${encodeURIComponent(base)}...${encodeURIComponent(headSha)}`,
+    });
+    return comparison.merge_base_commit?.sha ?? null;
   }
 
   async listWorkflowArtifacts(address: string, runId: number): Promise<GitHubActionsArtifact[]> {

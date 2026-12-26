@@ -41,7 +41,13 @@ type RecordEvidenceInput = z.output<typeof recordEvidenceInput>;
 
 const NO_CHANGE = "No change request exists yet";
 
-export type JunitCase = { name: string; suite: string | null; outcome: "passed" | "skipped" | "failed" | "errored" };
+export type JunitCase = {
+  name: string; suite: string | null; outcome: "passed" | "skipped" | "failed" | "errored";
+  /** The testcase's `file` attribute, when the report has one. */
+  file?: string | null;
+  /** The failure's message and text, for a failed or errored case. */
+  message?: string;
+};
 const JUNIT_SIMILAR_LIMIT = 5;
 
 function decodeXml(value: string): string {
@@ -67,7 +73,9 @@ export function junitCases(xml: string, path: string): JunitCase[] | { error: st
     if (!name) return { error: `report ${path} has a testcase without a name` };
     const body = match[2] ?? "";
     const outcome = /<skipped\b/.test(body) ? "skipped" : /<failure\b/.test(body) ? "failed" : /<error\b/.test(body) ? "errored" : "passed";
-    cases.push({ name, suite: attrs.get("classname") ?? null, outcome });
+    const problem = outcome === "failed" || outcome === "errored" ? /<(?:failure|error)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:failure|error)>)/.exec(body) : null;
+    const message = problem ? [/\bmessage\s*=\s*(["'])([\s\S]*?)\1/.exec(problem[1]!)?.[2], problem[2]].filter((part): part is string => !!part?.trim()).map((part) => decodeXml(part.replace(/^<!\[CDATA\[|\]\]>$/g, "")).trim()).join("\n") : undefined;
+    cases.push({ name, suite: attrs.get("classname") ?? null, outcome, ...(attrs.has("file") ? { file: attrs.get("file")! } : {}), ...(message === undefined ? {} : { message }) });
   }
   return cases.length > 0 ? cases : { error: `report ${path} contains no test cases` };
 }

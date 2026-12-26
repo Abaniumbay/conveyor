@@ -102,6 +102,7 @@ Each event has:
 | `change.opened` | fact | Conveyor recorded a pull request for an item. | `number`: integer<br>`state`: string |
 | `change.stateChanged` | fact | A recorded pull request's state changed (merged, closed, reopened). | `number`: integer<br>`state`: string |
 | `ci.flakyFailure` | fact | Required CI passed for a head after one automatic rerun of the checks that had failed on it: the first failure was random. `checkNames` are the checks that originally failed. | `checkNames`: string[] |
+| `ci.flakyTest` | fact | Conveyor concluded that a test is flaky: it failed and passed in comparable executions, or failed on the base branch too. `test` is null when only the check is known to be flaky; `basis` says whether the base branch gave the evidence. | `check`: string<br>`test`: string \| null<br>`commit`: string<br>`basis`: `"executions"` \| `"base"` |
 | `indicator.changed` | fact | A board indicator (such as CI) changed state, progress or head. | `indicatorId`: string<br>`state`: string<br>`progress`: string<br>`headSha`: string \| null |
 | `indicator.cleared` | fact | A board indicator was removed. | `indicatorId`: string |
 
