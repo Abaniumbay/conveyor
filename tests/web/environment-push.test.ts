@@ -65,7 +65,7 @@ describe("migration 73", () => {
     const file = path.join(directory, "old.sqlite");
     const old = new Database(file, { create: true });
     old.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
-    for (const migration of migrations.filter((m) => m.version <= 72)) {
+    for (const migration of migrations.filter((m) => m.version <= 74)) {
       old.exec(migration.sql);
       old.query("INSERT INTO schema_migrations VALUES (?, 'x')").run(migration.version);
     }
@@ -74,13 +74,15 @@ describe("migration 73", () => {
       INSERT INTO push_subscriptions(id, account_id, endpoint, p256dh, auth, created_at) VALUES ('s1', 'a1', 'https://p/e', 'k', 'a', 'x');
       INSERT INTO push_events(id, category, target, created_at) VALUES ('e1', 'questions', 'issue-1', 'x');
       INSERT INTO push_event_subscriptions VALUES ('e1', 's1');
-      INSERT INTO push_deliveries VALUES ('e1', 's1');`);
+      INSERT INTO push_deliveries VALUES ('e1', 's1');
+      INSERT INTO push_event_stops(event_id, stop_id, held) VALUES ('e1', 'stop-1', 0);`);
     old.close();
     const store = await ConveyorStore.open(file);
-    expect(store.schemaVersion()).toBe(73);
+    expect(store.schemaVersion()).toBe(75);
     expect(store.getPushPreferences("a1")).toMatchObject({ questions: true });
     const count = (table: string) => (store.sqlite().query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
     expect([count("push_events"), count("push_event_subscriptions"), count("push_deliveries")]).toEqual([1, 1, 1]);
+    expect(count("push_event_stops")).toBe(1);
     store.environmentChecks().record(check("dart is missing"));
     expect(store.pendingPushEvents().map((event) => event.category)).toEqual(["environment"]);
     store.close();

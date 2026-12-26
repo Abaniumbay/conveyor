@@ -739,8 +739,6 @@ export const migrations: readonly Migration[] = [
     version: 24,
     sql: `
       -- Recent activity has independently timestamped Done sources as well as transitions.
-      INSERT INTO push_event_stops(event_id, stop_id, held) SELECT event_id, stop_id, held FROM push_event_stops_keep;
-      DROP TABLE push_event_stops_keep;
       CREATE INDEX push_events_done_created_at_idx
         ON push_events(category, created_at DESC, id DESC);
       CREATE INDEX push_events_done_target_idx
@@ -1753,6 +1751,8 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE push_events_new RENAME TO push_events;
       ALTER TABLE push_event_subscriptions_new RENAME TO push_event_subscriptions;
       ALTER TABLE push_deliveries_new RENAME TO push_deliveries;
+      INSERT INTO push_event_stops(event_id, stop_id, held) SELECT event_id, stop_id, held FROM push_event_stops_keep;
+      DROP TABLE push_event_stops_keep;
       CREATE INDEX push_events_done_created_at_idx ON push_events(category, created_at DESC, id DESC);
       CREATE INDEX push_events_done_target_idx ON push_events(category, target);
     `,
