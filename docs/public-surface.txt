@@ -539,7 +539,9 @@ event item.requeued
 event item.retryScheduleEnded
 event item.retryScheduled
 event item.stageChanged
+event item.stopExplanationCleared
 event item.stopExplanationRecorded
+event item.stopSummaryRecorded
 event item.unpromoted
 event item.updated
 event itemSource.itemChanged
@@ -674,7 +676,9 @@ event-field item.stageChanged fromStage
 event-field item.stageChanged fromState
 event-field item.stageChanged toStage
 event-field item.stageChanged toState
+event-field item.stopExplanationCleared stopId
 event-field item.stopExplanationRecorded stopId
+event-field item.stopSummaryRecorded stopId
 event-field item.updated changed
 event-field item.updated number
 event-field itemSource.itemChanged action

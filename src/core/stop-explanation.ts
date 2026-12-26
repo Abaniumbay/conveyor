@@ -58,6 +58,8 @@ export interface StopExplanationView {
   /** The whole why part, as a sentence a reader can take as it is. */
   why: string;
   certainty: Certainty;
+  /** The cause as recorded; null when it is not known (an unknown cause is never presented as one). */
+  cause: string | null;
   holdsUp: { waiting: string[]; summary: string };
   whoActs: string;
   /** When a chosen retry-later will run; null when none waits. */
@@ -106,25 +108,31 @@ export function actionText(option: { kind: OptionKind; delayMinutes?: number | n
   }
 }
 
-/** The id an option has while its stop is current: it changes with the stop, so a choice of an earlier stop is never taken for a current one. */
-export function optionId(stopId: string, index: number): string {
+/**
+ * The id an option has while its stop is current. It depends on the stop and on the revision of the explanation
+ * it belongs to (the recorded options, or the fallback), so a control rendered for an earlier revision or an
+ * earlier stop never selects another option.
+ */
+export function optionId(stopId: string, index: number, revision = ""): string {
   let hash = 5381;
-  for (const char of stopId) hash = ((hash * 33) ^ char.codePointAt(0)!) >>> 0;
+  for (const char of `${stopId}\u0000${revision}`) hash = ((hash * 33) ^ char.codePointAt(0)!) >>> 0;
   return `${hash.toString(36).padStart(6, "0").slice(-6)}-${index + 1}`;
 }
 
 export interface FallbackContext { stage: string | null; repeated: boolean }
 
+const fallbackRevision = (context: FallbackContext) => `fallback:${context.repeated}`;
+
 /** Conveyor's explanation when none was recorded: retry now (or pause after a repeated stop) and pause. */
 export function fallbackOptions(stopId: string, context: FallbackContext): ExplanationOption[] {
   const retry: ExplanationOption = {
-    id: optionId(stopId, 0), label: "Retry now", kind: "retry-now", action: actionText({ kind: "retry-now" }, context.stage),
+    id: optionId(stopId, 0, fallbackRevision(context)), label: "Retry now", kind: "retry-now", action: actionText({ kind: "retry-now" }, context.stage),
     cost: "Uses another agent run, and the same stop may come back.", recommended: !context.repeated,
-    recommendedReason: context.repeated ? null : "Most stops pass on a second try, and nothing is lost if this one does not.",
+    recommendedReason: context.repeated ? null : "Nothing is known yet that would make a fresh attempt worse, and finished work is kept if it stops again.",
     delayMinutes: null, stage: null,
   };
   const pause: ExplanationOption = {
-    id: optionId(stopId, 1), label: "Pause", kind: "pause", action: actionText({ kind: "pause" }, context.stage),
+    id: optionId(stopId, 1, fallbackRevision(context)), label: "Pause", kind: "pause", action: actionText({ kind: "pause" }, context.stage),
     cost: "Nothing moves until you resume the item.", recommended: context.repeated,
     recommendedReason: context.repeated ? "The same stop came back after a retry with nothing changed, so another retry is unlikely to help." : null,
     delayMinutes: null, stage: null,
@@ -146,7 +154,7 @@ export interface RecordContext {
 }
 
 const CRITERION_NUMBER = /\bAC-\d+\b/;
-const COMMIT_HASH = /\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
+const COMMIT_HASH = /\b[0-9a-f]{7,40}\b/i;
 
 /** The owner-facing texts of an explanation, as `[where, text]`. */
 function shownTexts(input: RecordedExplanation): Array<[string, string]> {
@@ -225,15 +233,19 @@ export function explainStop(store: ExplainStore, issueId: string): StopExplanati
   const stopId = store.currentStopId(issueId);
   if (stopId === null) return null;
   const stops = store.stopExplanations();
-  const stage = store.listStageTransitions(issueId).find((transition) => transition.id === stopId)?.toStage ?? issue.projectedStage;
+  const transition = store.listStageTransitions(issueId).find((candidate) => candidate.id === stopId);
+  const stoppedStage = transition?.toStage ?? issue.projectedStage;
+  // Retry now and retry later go where a retry of the item goes: a stopped CI gate with a recorded handoff retries the stage the handoff names.
+  const stage = transition?.retryTargetStage && transition.retryFeedback ? transition.retryTargetStage : stoppedStage;
   const recorded = stops.get(issueId, stopId);
+  const revision = recorded ? `recorded:${JSON.stringify(recorded)}` : "";
   const waiting = waitingTitles(store, issueId);
   const nothingWaits = "Nothing waits for it.";
   const waitsText = waiting.length === 0 ? nothingWaits : `Waiting for it: ${waiting.join("; ")}.`;
   const scheduled = stops.pendingRetry(issueId, stopId);
   const options = recorded
     ? recorded.options.map((option, index): ExplanationOption => ({
-      id: optionId(stopId, index), label: option.label, kind: option.kind, action: actionText(option, stage), cost: option.cost,
+      id: optionId(stopId, index, revision), label: option.label, kind: option.kind, action: actionText(option, stage), cost: option.cost,
       recommended: option.recommended, recommendedReason: option.recommended ? option.recommendedReason ?? null : null,
       delayMinutes: option.delayMinutes ?? null, stage: option.stage ?? null,
     }))
@@ -247,6 +259,7 @@ export function explainStop(store: ExplainStore, issueId: string): StopExplanati
     whatHappened: recorded ? recorded.whatHappened : fallbackSentence(issue.projectedState),
     why: recorded ? whyText(recorded.cause, recorded.certainty) : "The cause is not known. Open the technical reason for the details.",
     certainty: recorded ? recorded.certainty : "unknown",
+    cause: recorded && recorded.certainty !== "unknown" ? recorded.cause.trim() : null,
     holdsUp: {
       waiting,
       summary: recorded ? `${waitsText} ${recorded.holdsUp}` : `${waitsText} Finished work is kept: the branch, change request and history stay as they are.`,

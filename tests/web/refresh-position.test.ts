@@ -2087,7 +2087,7 @@ describe("dashboard stop summary and full result", () => {
   const FULL = `Required check failed: ${"averyveryverylongunbrokenlogtoken".repeat(8)}\nsecond line\n\nFirst failure: https://example.com/pull/1 at abc1234\n(fail) keeps Recent usable`;
   const stopped = (summary: string | null): IssueCardViewModel => ({
     ...issue("stopped", 30, "Stopped item with a deliberately long title that must stay inside the phone viewport"),
-    state: "blocked", blocked: true, needsAttention: true, tone: "danger", reason: FULL, stopExplanation: summary === null ? null : { stopId: "s", source: "operator", whatHappened: summary, why: "It is likely so.", certainty: "likely", holdsUp: { waiting: [], summary: "Nothing waits for it." }, whoActs: "You.", retryAt: null, options: [] },
+    state: "blocked", blocked: true, needsAttention: true, tone: "danger", reason: FULL, stopExplanation: summary === null ? null : { stopId: "s", source: "operator", whatHappened: summary, why: "It is likely so.", certainty: "likely", cause: "x", holdsUp: { waiting: [], summary: "Nothing waits for it." }, whoActs: "You.", retryAt: null, options: [] },
     stopHeadline: FULL.split("\n")[0]!.slice(0, 300),
   });
   const withNeedsYou = (item: IssueCardViewModel) => ({ ...dashboard("stop-summary", [item]), needsYou: [item] });

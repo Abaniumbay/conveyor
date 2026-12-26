@@ -38,7 +38,9 @@ Each event has:
 | `item.retryScheduled` | fact | A person chose to retry an item's stopped stage later; `runAt` is when. A later choice replaces it. | `stopId`: string<br>`runAt`: string |
 | `item.retryScheduleEnded` | fact | A chosen retry-later ended: it `ran`, or the item had `moved-on` (retried, paused or stopped anew) and nothing was done. | `stopId`: string<br>`outcome`: `"ran"` \| `"moved-on"` |
 | `item.stageChanged` | fact | An item's projected stage or state changed. | `fromStage`: string \| null<br>`fromState`: string \| null<br>`toStage`: string \| null<br>`toState`: string \| null |
+| `item.stopExplanationCleared` | fact | The explanation recorded for an item's stop was removed because the Operator run that wrote it failed; `stopId` names the stop. | `stopId`: string |
 | `item.stopExplanationRecorded` | fact | The Operator recorded an explanation for an item's current stop; `stopId` names the stop. The text is not in the event. | `stopId`: string |
+| `item.stopSummaryRecorded` | fact | Legacy: the Operator recorded a short advice summary for an item's stop. No longer emitted; kept so older events still read. | `stopId`: string |
 | `item.unpromoted` | fact | An item's promotion ended: an operator undid it, or the item is done. | - |
 | `item.updated` | fact | A source issue's title, body, state, labels, parent or accepted text changed; `changed` names the fields. | `number`: integer<br>`changed`: (`"title"` \| `"body"` \| `"state"` \| `"labels"` \| `"parent"` \| `"acceptedText"`)[] |
 | `journey.recorded` | fact | A journey entry (a stage transition, resume or restart) completed or failed. | `transitionId`: string<br>`kind`: string<br>`fromStage`: string \| null<br>`toStage`: string \| null<br>`status`: `"completed"` \| `"failed"` |

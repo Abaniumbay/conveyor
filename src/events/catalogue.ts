@@ -70,6 +70,8 @@ export const EVENT_CATALOGUE = {
     reason: z.enum(["retry", "message", "resume", "answer"]),
   }).strict()),
   "item.stopExplanationRecorded": define("Items", "The Operator recorded an explanation for an item's current stop; `stopId` names the stop. The text is not in the event.", z.object({ stopId: id }).strict()),
+  "item.stopExplanationCleared": define("Items", "The explanation recorded for an item's stop was removed because the Operator run that wrote it failed; `stopId` names the stop.", z.object({ stopId: id }).strict()),
+  "item.stopSummaryRecorded": define("Items", "Legacy: the Operator recorded a short advice summary for an item's stop. No longer emitted; kept so older events still read.", z.object({ stopId: id }).strict()),
   "item.optionChosen": define("Items", "A person chose one of the options of an item's stop, or answered the stop in their own words (`kind` is `answer`). The text is not in the event.", z.object({
     stopId: id, kind: z.enum(["retry-now", "retry-later", "return", "pause", "answer"]),
   }).strict()),

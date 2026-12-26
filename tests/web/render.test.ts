@@ -781,7 +781,7 @@ describe("renderDashboard", () => {
   const needsYouList = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
 
   const explanation = (whatHappened: string): StopExplanationView => ({
-    stopId: "stop-1", source: "operator", whatHappened, why: "It is likely that the check is flaky.", certainty: "likely",
+    stopId: "stop-1", source: "operator", whatHappened, why: "It is likely that the check is flaky.", certainty: "likely", cause: "x",
     holdsUp: { waiting: ["Build search UI"], summary: "Waiting for it: Build search UI. Nothing finished is at risk." }, whoActs: "You: pick an option.", retryAt: null,
     options: [
       { id: "abc-1", label: "Run it again", kind: "retry-now", action: "Runs the review stage again now.", cost: "Uses another run.", recommended: true, recommendedReason: "It failed once.", delayMinutes: null, stage: null },

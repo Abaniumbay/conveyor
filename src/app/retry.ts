@@ -27,7 +27,7 @@ export interface RetryDeps {
     | "getIssue" | "listIssues" | "listLiveIssues" | "repositoryPause" | "hasMergedPullRequest" | "listChildren" | "setQueueRank" | "nextQueueRank"
   >
     & Pick<JournalStore,
-      | "executions" | "getStageState" | "setStageState" | "listStageTransitions" | "stopExplanations"
+      | "executions" | "getStageState" | "setStageState" | "listStageTransitions" | "stopExplanations" | "currentStopId"
       | "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation" | "getLatestSourceMutationByKeyPrefix"
     >
     & Pick<RunLogStore, "listIssueRuns">
@@ -73,6 +73,20 @@ function retryFeedbackFromRequest(request: Record<string, unknown>, issueId: str
 }
 
 /** Retries of stopped items, by people, the AI Operator and scheduled checks. */
+/** How a retry started from a stop explanation differs from `item retry`. */
+export interface RetryOptions {
+  /** The retry carries out an owner's choice: rejected stops may be retried and the note limit is checked by the caller. */
+  stopAction?: boolean;
+  /** Retry the stopped stage itself, whatever handoff the stop recorded. */
+  sameStage?: boolean;
+  /** What the owner chose and what it does, as Conveyor wrote it; recorded as its own message before the owner's note. */
+  choice?: string;
+  /** The stop the owner saw; nothing is written when it is no longer the item's current stop. */
+  expectedStopId?: string;
+}
+
+export const MOVED_ON = "The item has moved on";
+
 export class ItemRetries {
   readonly #deps: RetryDeps;
   readonly #retrying = new Set<string>();
@@ -82,22 +96,23 @@ export class ItemRetries {
   }
 
   /** Whether an item's recorded state is a stop a retry may restart. */
-  retryable(issue: StoredIssue, children: number, running: boolean): boolean {
+  retryable(issue: StoredIssue, children: number, running: boolean, stopAction = false): boolean {
     return (issue.sourceState === "open" ||
       (issue.sourceState === "closed" && this.#deps.store.hasMergedPullRequest(issue.id))) &&
       issue.labels.includes(this.#deps.config.labels.enrollment) &&
       issue.projectedStage !== null &&
-      ["blocked", "error", "needs-intervention"].includes(issue.projectedState ?? "") &&
+      (stopAction ? ["blocked", "error", "needs-intervention", "rejected"] : ["blocked", "error", "needs-intervention"]).includes(issue.projectedState ?? "") &&
       !running && (children === 0 || this.#deps.stageCreatesChildren(issue.repositoryId, issue.projectedStage));
   }
 
   /** Whether the stored state permits a stage retry before the command verifies the source snapshot. */
-  canRetry(issueId: string): boolean {
+  canRetry(issueId: string, stopAction = false): boolean {
     const issue = this.#deps.store.getIssue(issueId);
     return issue !== null && this.retryable(
       issue,
       this.#deps.store.listChildren(issueId).length,
       this.#deps.hasLiveRun(issueId),
+      stopAction,
     );
   }
 
@@ -202,7 +217,9 @@ export class ItemRetries {
   }
 
   /** Retries a stopped item: clears its stop label on the source, reconciles it and requeues it. */
-  async retry(issueId: string, note: string, username: string, automated = false, returnStage?: string): Promise<{ status: "started" | "queued"; stageId: string }> {
+  async retry(
+    issueId: string, note: string, username: string, automated = false, returnStage?: string, options: RetryOptions = {},
+  ): Promise<{ status: "started" | "queued"; stageId: string }> {
     const { config, store } = this.#deps;
     if (this.#retrying.has(issueId)) throw new Error("retry already in progress");
     this.#retrying.add(issueId);
@@ -211,7 +228,8 @@ export class ItemRetries {
       const repository = issue ? config.repositories[issue.repositoryId] : undefined;
       if (!issue || !repository || issue.projectedState === "unlisted") throw new Error("issue not found");
       if (store.repositoryPause(issue.repositoryId)) throw new RepositoryPausedError();
-      if (note.length > 4_000) throw new Error("retry note must not exceed 4000 characters");
+      // An owner's choice from a stop explanation checks its own note before it gets here; its feedback text is longer than the note.
+      if (!options.stopAction && note.length > 4_000) throw new Error("retry note must not exceed 4000 characters");
       const expectedPostMergeClosure = store.hasMergedPullRequest(issueId);
       if ((issue.sourceState !== "open" && !(issue.sourceState === "closed" && expectedPostMergeClosure)) ||
         !issue.labels.includes(config.labels.enrollment)) {
@@ -230,12 +248,12 @@ export class ItemRetries {
         stages: pipeline.stages.map((stage) => stage.id),
         expectedPostMergeClosure,
       });
-      const stoppedStates = new Set(["blocked", "error", "needs-intervention"]);
+      const stoppedStates = new Set(options.stopAction ? ["blocked", "error", "needs-intervention", "rejected"] : ["blocked", "error", "needs-intervention"]);
       if (live.number !== issue.sourceNumber ||
         (live.state !== "open" && !(live.state === "closed" && expectedPostMergeClosure)) || evaluated.mode !== "stopped" ||
         !evaluated.state || !stoppedStates.has(evaluated.state) || !evaluated.stage ||
         evaluated.state !== issue.projectedState || evaluated.stage !== issue.projectedStage ||
-        !this.canRetry(issueId)) {
+        !this.canRetry(issueId, options.stopAction === true)) {
         throw new Error("issue state changed or is inconsistent; refresh before retrying");
       }
 
@@ -244,9 +262,12 @@ export class ItemRetries {
       if (returnStage !== undefined && !(stageIds.indexOf(returnStage) >= 0 && stageIds.indexOf(returnStage) < stageIds.indexOf(evaluated.stage))) {
         throw new Error(`${returnStage} is not a stage before ${evaluated.stage}`);
       }
-      const route = returnStage !== undefined ? { stageId: returnStage, feedback: null } : this.#route(issue, stageIds);
+      const route = returnStage !== undefined ? { stageId: returnStage, feedback: null }
+        : options.sameStage ? { stageId: evaluated.stage, feedback: null } : this.#route(issue, stageIds);
       if (!route) throw new Error("issue state changed or is inconsistent; refresh before retrying");
       const stageId = route.stageId;
+      // The item may have moved on while the source was read; nothing is written for a stop that is no longer the current one.
+      if (options.expectedStopId !== undefined && store.currentStopId(issueId) !== options.expectedStopId) throw new Error(`${MOVED_ON}: its stop is no longer the current one.`);
       const sourceStageLabel = config.labels.stageTemplate.replace("{stage}", evaluated.stage);
       const destinationStageLabel = config.labels.stageTemplate.replace("{stage}", stageId);
       const conveyorLabels = live.labels.filter((label) =>
@@ -294,6 +315,11 @@ export class ItemRetries {
       // Before the reconcile records the item as resumed, so the stop being left is still the current one.
       store.stopExplanations().markRetried(issueId);
 
+      if (options.choice) {
+        store.appendConversationMessage({
+          issueId, runId: null, stageId, actorType: "user", actorId: username, actorName: username, actorTitle: null, message: options.choice,
+        });
+      }
       if (note.trim()) {
         store.appendConversationMessage({
           issueId, runId: null, stageId, actorType: automated ? "conveyor" : "user", actorId: automated ? "scheduled-operator" : username,

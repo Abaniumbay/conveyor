@@ -97,17 +97,17 @@ describe("operator.recordStopExplanation", () => {
   test("AC-14.1: a hexadecimal hash of 7 to 40 characters is refused", async () => {
     const { transition, refuses } = await world();
     const stopId = transition("stopped");
-    for (const hash of ["abcdef1", "09b909bf3c", "0123456789abcdef0123456789abcdef01234567"]) {
+    for (const hash of ["abcdef1", "09b909bf3c", "1234567", "0123456789abcdef0123456789abcdef01234567"]) {
       await refuses(stopId, { ...V, cause: `It broke at ${hash} yesterday.` });
     }
     await refuses(stopId, withOption(1, { cost: "Undoes abcdef1." }));
     await refuses(stopId, withOption(0, { recommendedReason: "Fixed in 09b909bf3c." }));
   });
 
-  test("AC-14.2: six-letter hex words and ordinary numbers are accepted", async () => {
+  test("AC-14.2: six-letter hex words and short numbers are accepted", async () => {
     const { transition, call, stored } = await world();
     const stopId = transition("stopped");
-    await call(stopId, { ...V, cause: "The change was a decade old and added 3 files; facade is only six letters; it took 1234567 ms." });
+    await call(stopId, { ...V, cause: "The change was a decade old and added 3 files; facade is only six letters; it took 123456 ms." });
     expect(stored(stopId)).not.toBeNull();
   });
 
@@ -316,3 +316,53 @@ describe("a repeated stop", () => {
   });
 });
 
+
+describe("the store's explanation events", () => {
+  const types = (w: ItemWorld, after: number) => w.store.events().read({ afterSeq: after }).map((event) => event.type).filter((type) => type.startsWith("item.stopExplanation"));
+
+  test("a write that changes nothing announces nothing and a removal is announced with the stop id only", async () => {
+    const { w, issueId, transition, call, stored } = await world();
+    const stopId = transition("stopped");
+    const seq = w.store.events().latestSeq();
+    await call(stopId, clone(V));
+    await call(stopId, clone(V));
+    expect(types(w, seq)).toEqual(["item.stopExplanationRecorded"]);
+    w.store.stopExplanations().clear(issueId, stopId);
+    w.store.stopExplanations().clear(issueId, stopId);
+    expect(stored(stopId)).toBeNull();
+    const events = w.store.events().read({ afterSeq: seq }).filter((event) => event.type === "item.stopExplanationCleared");
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload).toEqual({ stopId });
+  });
+
+  test("an option id changes when the explanation of the stop is replaced, so a control shown before no longer selects an option", async () => {
+    const { w, issueId, transition, call } = await world();
+    const stopId = transition("stopped");
+    const before = explainStop(w.store, issueId)!;
+    expect(before.source).toBe("fallback");
+    await call(stopId, clone(V));
+    const after = explainStop(w.store, issueId)!;
+    expect(after.source).toBe("operator");
+    expect(after.options.map((option) => option.id).filter((id) => before.options.some((old) => old.id === id))).toEqual([]);
+    expect(after.cause).toBe(V.cause);
+  });
+
+  test("a retry-now option names the stage a retry reaches, not only the stopped one", async () => {
+    const { w, issueId } = await world("ci-gate");
+    w.store.beginStageTransition({
+      id: "ci-stop", issueId, fromStage: "ci-gate", toStage: "ci-gate", kind: "stopped", sourceMutationId: null,
+      detail: { reason: "red", requiredFixes: [], resultStatus: null, retryTargetStage: "implementation", retryFeedback: { from: { stage: "ci-gate", taskInstanceId: "x" }, message: "red" } },
+    });
+    w.store.completeStageTransition("ci-stop");
+    expect(explainStop(w.store, issueId)!.options[0]!.action).toContain("implementation");
+  });
+
+  test("a stop whose change head was not observed is not a repeated stop", async () => {
+    const { w, issueId, transition } = await world();
+    const first = transition("stopped");
+    w.store.stopExplanations().markRetried(issueId);
+    const second = transition("stopped");
+    expect(w.store.stopExplanations().repeated(issueId, second)).toBe(false);
+    expect(first).not.toBe(second);
+  });
+});

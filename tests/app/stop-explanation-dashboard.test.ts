@@ -145,11 +145,20 @@ describe("a stop's explanation on the dashboard", () => {
     const second = cards.find((card) => card.id === "plain")!;
     expect(first.stopExplanation?.whatHappened).toBe(V.whatHappened);
     expect(first.reason).toBe(REASON);
-    const list = needsYou(renderDashboard(model));
+    const fullList = needsYou(renderDashboard(model));
+    // The card text is the sentence; the technical reason is only in the dialog its "View full result" button opens.
+    const list = fullList.replace(/<dialog[\s\S]*?<\/dialog>/g, "");
     expect(list).toContain(V.whatHappened);
     expect(list).not.toContain("Required check failed");
     expect(list).toContain(fallbackSentence("blocked"));
     expect(list).not.toContain("Other reason first line");
+    for (const [id, last] of [["item", "second line of the log"], ["plain", "second"]] as const) {
+      const target = `needs-you-result-${id}`;
+      expect(fullList).toContain(`data-full-result-open="${target}"`);
+      const dialog = fullList.slice(fullList.indexOf(`<dialog class="full-result" id="${target}"`));
+      expect(dialog.slice(0, dialog.indexOf("</dialog>"))).toContain(last);
+    }
+    expect(fullList.slice(fullList.indexOf('id="needs-you-result-item"'))).toContain(LONG_FIRST_LINE);
     for (const id of ["item", "plain"]) {
       const html = page(id);
       expect(html).toContain("data-full-result-open");

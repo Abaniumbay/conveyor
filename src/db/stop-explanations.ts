@@ -31,6 +31,8 @@ export class StopExplanations {
   record(issueId: string, stopId: string, explanation: RecordedExplanation): void {
     this.#db.transaction(() => {
       if (this.#currentStop(issueId) !== stopId) throw new Error(`Stop ${stopId} is not the current stop of ${issueId}`);
+      const before = this.get(issueId, stopId);
+      if (before !== null && JSON.stringify(before) === JSON.stringify(explanation)) return;
       this.#db.query(
         `INSERT INTO item_stop_explanations(issue_id, stop_id, what_happened, cause, certainty, holds_up, who_acts, options_json, recorded_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -45,7 +47,10 @@ export class StopExplanations {
 
   /** Removes what was recorded for one stop (a failed run leaves none). */
   clear(issueId: string, stopId: string): void {
-    this.#db.query("DELETE FROM item_stop_explanations WHERE issue_id = ? AND stop_id = ?").run(issueId, stopId);
+    this.#db.transaction(() => {
+      const removed = this.#db.query("DELETE FROM item_stop_explanations WHERE issue_id = ? AND stop_id = ?").run(issueId, stopId);
+      if (removed.changes > 0) this.#events.append("item.stopExplanationCleared", { stopId }, { issueId });
+    })();
   }
 
   /** The explanation recorded for that stop; null when none was. */
@@ -78,7 +83,8 @@ export class StopExplanations {
     if (!current) return false;
     const previous = this.#db.query("SELECT * FROM item_stop_context WHERE issue_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 1")
       .get(issueId, current.position) as ContextRow | null;
-    return previous !== null && previous.retried === 1 && previous.stage === current.stage && previous.head_sha === current.head_sha;
+    // A head that was not observed at either stop is no evidence that the change stayed the same.
+    return previous !== null && previous.retried === 1 && previous.stage === current.stage && current.head_sha !== null && previous.head_sha === current.head_sha;
   }
 
   /** Stores the retry chosen for later, replacing the item's earlier one. */
@@ -107,6 +113,11 @@ export class StopExplanations {
   /** The time of the earliest waiting retry. */
   nextRunAt(): string | null {
     return (this.#db.query("SELECT MIN(run_at) AS next FROM item_scheduled_retries").get() as { next: string | null }).next;
+  }
+
+  /** Moves a waiting retry to a later time (the source could not be reached when it was due). */
+  postpone(retry: ScheduledRetry, runAt: string): void {
+    this.#db.query("UPDATE item_scheduled_retries SET run_at = ? WHERE id = ?").run(runAt, retry.id);
   }
 
   /** Ends a scheduled retry: it ran, or it was not carried out because the item had moved on. */

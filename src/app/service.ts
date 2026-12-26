@@ -318,8 +318,8 @@ export class ConveyorService {
     this.#stopChoices = new StopChoices({
       config: { labels: config.labels },
       store,
-      retry: (issueId, note, actor, returnStage) => this.#retries.retry(issueId, note, actor, false, returnStage),
-      pause: (issueId, actor) => this.#admission.pauseItem(issueId, actor),
+      retry: (issueId, note, actor, options) => this.#retries.retry(issueId, note, actor, false, options.returnStage, { stopAction: true, ...(options.sameStage ? { sameStage: true } : {}), expectedStopId: options.expectedStopId, ...(options.choice ? { choice: options.choice } : {}) }),
+      pause: (issueId, actor, expectedStopId) => this.#admission.pauseItem(issueId, actor, expectedStopId),
       scheduled: () => this.#armStopRetryTimer(),
     });
     this.#rollups = new Rollups({
@@ -1126,6 +1126,12 @@ export class ConveyorService {
         this.#steering.startStopSummary(event.issueId, event.payload.transitionId);
       }
     });
+    // What the stop comment says depends on the explanation and on a chosen retry-later; both change after the stop.
+    for (const type of ["item.stopExplanationRecorded", "item.stopExplanationCleared", "item.retryScheduled", "item.retryScheduleEnded"] as const) {
+      this.events.subscribe(type, "refresh the status comment of the stop", (event) => {
+        if (event.issueId) void this.updateStatusComment(event.issueId).catch((error: unknown) => log.warn("Could not refresh the status comment", { item: event.issueId ?? undefined }, error));
+      });
+    }
     for (const type of SCHEDULING_EVENTS) this.events.subscribe(type, "schedule", () => this.#scheduler.requestSchedule());
     // A blocker's stage or state can release a dependent held at selection, whatever made the change.
     for (const type of ["item.stageChanged", "item.updated"] as const) {

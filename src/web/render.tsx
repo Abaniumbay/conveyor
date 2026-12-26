@@ -1228,6 +1228,16 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
             <div>
               <h3><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
               {needsYouReason(issue) !== null && <p>{needsYouReason(issue)}</p>}
+              {issue.reason && <Fragment>
+                <button type="button" class="action-button action-button--secondary" data-full-result-open={`needs-you-result-${issue.id}`} aria-haspopup="dialog">View full result</button>
+                <dialog class="full-result" id={`needs-you-result-${issue.id}`} aria-labelledby={`needs-you-result-${issue.id}-title`}>
+                  <header>
+                    <h3 id={`needs-you-result-${issue.id}-title`}>Full result · #{issue.number}</h3>
+                    <form method="dialog"><button class="dialog-close" aria-label="Close full result">×</button></form>
+                  </header>
+                  <pre class="full-result-text">{issue.reason}</pre>
+                </dialog>
+              </Fragment>}
               {issue.awaitingSource && <p>Waiting for the source to show stage {issue.awaitingSource.stage} since <LocalTime value={issue.awaitingSource.since} /></p>}
             </div>
             <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>

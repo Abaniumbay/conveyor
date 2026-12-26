@@ -2400,7 +2400,14 @@ export class ConveyorStore {
     const row = this.#database
       .query("SELECT id, kind FROM stage_transitions WHERE issue_id = ? AND status = 'completed' ORDER BY created_at DESC, rowid DESC LIMIT 1")
       .get(issueId) as { id: string; kind: string } | null;
-    return row?.kind === "stopped" ? row.id : null;
+    if (row?.kind === "stopped") return row.id;
+    // A stop that came from the source's labels has no journaled transition; its projection is its identity.
+    const issue = this.#database.query("SELECT projected_state, projection_changed_at, updated_at FROM issues WHERE id = ?")
+      .get(issueId) as { projected_state: string | null; projection_changed_at: string | null; updated_at: string } | null;
+    if (issue && ["blocked", "error", "needs-intervention", "rejected"].includes(issue.projected_state ?? "")) {
+      return `source:${issueId}:${issue.projection_changed_at ?? issue.updated_at}`;
+    }
+    return null;
   }
 
   listStageTransitions(issueId: string): StoredStageTransition[] {

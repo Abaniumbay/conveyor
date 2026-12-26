@@ -309,13 +309,15 @@ describe("restart route", () => {
 });
 
 describe("operating through the CLI", () => {
-  test("status shows only the first paragraph of a long stop reason", async () => {
+  test("status lists a stop with no explanation by the plain sentence, not by its reason", async () => {
     const { cli, store } = await running();
     const excerpt = "(fail) dashboard live refresh position > keeps Recent usable";
     store.setIssueProjection("issue-1", { stage: "implementation", state: "blocked", warning: `The same required CI failure repeated. Another automatic retry will not fix it.\n\nFirst failure: https://example.com/pull/1 at abc1234.\n\n\`\`\`\n${excerpt}\n\`\`\`` });
     const result = await cli("status");
-    expect(result.out).toContain("app:1 implementation blocked: The same required CI failure repeated. Another automatic retry will not fix it.");
+    // A stop with no recorded explanation is listed by Conveyor's plain sentence; the reason stays in item show.
+    expect(result.out).toContain(`app:1 implementation blocked: ${fallbackSentenceFor("blocked")}`);
     expect(result.out).not.toContain(excerpt);
+    expect((await cli("item", "show", "app:1")).out).toContain("The same required CI failure repeated.");
   });
 
   test("status shows capacity, stopped items with their blocker, and paths", async () => {
@@ -345,7 +347,7 @@ describe("operating through the CLI", () => {
     const shown = await cli("item", "show", "app:1");
     expect(shown.code).toBe(0);
     expect(shown.out).toContain("Stage: implementation   State: stopped");
-    expect(shown.out).toContain("Blocker: The agent needs the API key rotated");
+    expect(shown.out).toContain("Technical reason:\nThe agent needs the API key rotated");
     expect(shown.out).toContain("retry the implementation stage: conveyor item retry app:1");
     expect(shown.out).toContain("pause it: conveyor item pause app:1");
     expect((await cli("item", "show", "app:99")).code).toBe(EXIT.failure);
@@ -848,8 +850,8 @@ describe("items that wait too long for their source", () => {
     const stopped = lines.indexOf("Stopped items: 2");
     expect(stopped).toBeGreaterThan(-1);
     expect(lines.slice(stopped + 1, stopped + 3)).toEqual([
-      "  app:1 implementation blocked: The agent needs the API key rotated",
-      "  app:2 implementation blocked: The agent needs the API key rotated",
+      `  app:1 implementation blocked: ${fallbackSentenceFor("blocked")}`,
+      `  app:2 implementation blocked: ${fallbackSentenceFor("blocked")}`,
     ]);
   });
 
@@ -1450,7 +1452,19 @@ describe("choosing among a stopped item's options", () => {
   test("AC-5.1 AC-5.2 AC-6.1 item show prints the five parts, the whole reason and a command for every option", async () => {
     const { store, cli } = await running();
     stop(store, "issue-1");
+    store.replaceRelationships("issue-2", null, ["issue-1"]);
     const shown = (await cli("item", "show", "app:1")).out;
+    const json = await shownJson(cli);
+    // Every option prints its label, the action Conveyor wrote, its cost and its own command together.
+    for (const option of (json.explanation as unknown as { options: Array<{ id: string; label: string; action: string; cost: string }> }).options) {
+      const block = shown.split("\n").filter((line) => line.includes(option.label) || line.includes(option.action) || line.includes(option.cost) || line.includes(`item choose app:1 ${option.id}`));
+      expect(block.join("\n")).toContain(option.action);
+      expect(block.join("\n")).toContain(option.cost);
+      expect(block.join("\n")).toContain(`conveyor item choose app:1 ${option.id}`);
+    }
+    expect(shown).toContain("Item 2");
+    expect(shown).toContain(EXPLANATION.whoActs);
+    expect(shown).toContain(EXPLANATION.holdsUp);
     for (const text of ["What happened", EXPLANATION.whatHappened, "Why", "Likely cause: The build ran out of memory.", "What it holds up", "Who has to act", "Options", "Run it again", "Try again later", "Pause the item", "Uses another agent run.", "The item waits half an hour.", "recommended", "The limit was hit once."]) {
       expect(shown).toContain(text);
     }
@@ -1480,7 +1494,11 @@ describe("choosing among a stopped item's options", () => {
     stop(store, "issue-2", null);
     const status = (await cli("status")).out;
     expect(status).toContain(long);
+    expect(status).not.toContain("ENDMARK…");
+    expect(status).not.toContain(LONG.slice(0, 60));
     expect(status).toContain(fallbackSentenceFor("blocked"));
+    const parsed = JSON.parse((await cli("status", "--json")).out) as { stopped: Array<{ item: string; whatHappened?: string }> };
+    expect(JSON.stringify(parsed)).toContain(long);
   });
 
   test("AC-33.1 a stop without a recorded explanation shows the fallback with a retry-now and a pause option", async () => {
@@ -1687,6 +1705,84 @@ describe("choosing among a stopped item's options", () => {
     expect(store.events().read({ type: "item.requeued" }).length).toBe(before);
     expect(store.sqlite().query("SELECT issue_id FROM item_scheduled_retries").all()).toHaveLength(0);
   });
+
+  test("a stop that came from the source's labels, with no journaled transition, shows the fallback explanation", async () => {
+    const { cli, store } = await running();
+    expect(store.currentStopId("issue-1")).toStartWith("source:issue-1:");
+    const explanation = (await shownJson(cli)).explanation as unknown as { source: string; options: Array<{ kind: string; recommended: boolean }> };
+    expect(explanation.source).toBe("fallback");
+    expect(explanation.options.map((option) => option.kind)).toEqual(["retry-now", "pause"]);
+    expect(explanation.options[0]!.recommended).toBe(true);
+  });
+
+  test("an option id of the fallback is refused once an explanation was recorded for the stop", async () => {
+    const context = await running();
+    const { store, cli, issues } = context;
+    const stopId = stop(store, "issue-1", null);
+    const fallbackPause = await optionId(cli, "Pause");
+    store.stopExplanations().record("issue-1", stopId, { ...EXPLANATION, options: [
+      { label: "Run it again", kind: "retry-now", recommended: true, recommendedReason: "Once is rarely a pattern.", cost: "Uses another run." },
+      { label: "Pause the item", kind: "pause", recommended: false, cost: "Nothing moves." },
+      { label: "Run it again later", kind: "retry-later", delayMinutes: 30, recommended: false, cost: "It waits." },
+    ] });
+    const labels = [...issues[0]!.labels];
+    const refused = await cli("item", "choose", "app:1", fallbackPause);
+    expect(refused.code).not.toBe(0);
+    expect((await web(context).post("issue-1", "choose", { optionId: fallbackPause })).status).toBe(409);
+    expect(issues[0]!.labels).toEqual(labels);
+    expect(store.stopExplanations().pendingRetry("issue-1", stopId)).toBeNull();
+  });
+
+  test("a note of exactly 4000 characters is carried out, also when the retry waits for later; one more is refused", async () => {
+    const context = await running();
+    const { store, cli, service } = context;
+    stop(store, "issue-1");
+    const note = "n".repeat(4_000);
+    const later = await optionId(cli, "Try again later");
+    expect((await web(context).post("issue-1", "choose", { optionId: later, note: `${note}x` })).status).toBe(400);
+    expect((await web(context).post("issue-1", "choose", { optionId: later, note })).status).toBe(202);
+    expect(store.stopExplanations().nextRunAt()).not.toBeNull();
+    setSystemTime(new Date(Date.now() + 31 * 60_000));
+    try { await service.runDueRetries(); } finally { setSystemTime(); }
+    expect(store.getIssue("issue-1")!.projectedState).not.toBe("blocked");
+    expect(messages(store)).toContain(note);
+  });
+
+  test("retry now follows the stopped CI gate's handoff and says so; answering in own words retries the gate itself", async () => {
+    const choose = await running({ ciRetryRoute: true });
+    expect(((await shownJson(choose.cli)).explanation as unknown as { options: Array<{ action: string }> }).options[0]!.action).toContain("implementation");
+    const id = await optionId(choose.cli, "Retry now");
+    expect((await web(choose).post("issue-1", "choose", { optionId: id })).status).toBe(202);
+    expect(choose.store.getIssue("issue-1")).toMatchObject({ projectedStage: "implementation", projectedState: "active" });
+
+    const answer = await running({ ciRetryRoute: true });
+    expect((await answer.cli("item", "answer", "app:1", "Look at the gate again")).code).toBe(0);
+    expect(answer.store.getIssue("issue-1")).toMatchObject({ projectedStage: "ci-gate", projectedState: "active" });
+  });
+
+  test("a retry chosen for later is kept and tried again when the source cannot be reached at its time", async () => {
+    const { store, cli, service, github } = await running();
+    stop(store, "issue-1");
+    await cli("item", "choose", "app:1", await optionId(cli, "Try again later"));
+    const source = github as unknown as { getIssue: (...args: unknown[]) => Promise<unknown> };
+    const original = source.getIssue;
+    source.getIssue = async () => { throw new Error("the source timed out"); };
+    setSystemTime(new Date(Date.now() + 31 * 60_000));
+    try {
+      await service.runDueRetries();
+      expect(store.stopExplanations().nextRunAt()).not.toBeNull();
+      expect(store.getIssue("issue-1")!.projectedState).toBe("blocked");
+      source.getIssue = original;
+      setSystemTime(new Date(Date.now() + 6 * 60_000));
+      await service.runDueRetries();
+      expect(store.getIssue("issue-1")!.projectedState).not.toBe("blocked");
+      expect(store.stopExplanations().nextRunAt()).toBeNull();
+    } finally {
+      source.getIssue = original;
+      setSystemTime();
+    }
+  });
+
 });
 
 function fallbackSentenceFor(state: Parameters<typeof fallbackSentence>[0]): string {
