@@ -55,6 +55,22 @@ describe("the confined egress wrapper's bridge command", () => {
   });
 });
 
+describe("a bridge that is stopped while its command starts", () => {
+  for (const compiled of [true, false]) {
+    test(`passes the stop on and leaves nothing running (${compiled ? "the subcommand" : "the inline program"})`, async () => {
+      // The command stops the bridge as its first act, so the signal can arrive before the bridge has done anything else.
+      const spec = JSON.stringify({ forwards: [], command: ["/bin/sh", "-c", "kill -TERM $PPID; exec tail -f /dev/null"] });
+      const argv = compiled ? [process.execPath, cli, "__bridge", spec] : confinedBridgeCommand(spec);
+      for (let round = 0; round < 5; round++) {
+        const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+        // The output closes only when the command ended too.
+        const [code] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+        expect(code).toBe(143);
+      }
+    }, 30_000);
+  }
+});
+
 async function bridge(spec: unknown): Promise<{ code: number; stdout: string }> {
   const child = Bun.spawn([process.execPath, cli, "__bridge", JSON.stringify(spec)], { stdout: "pipe", stderr: "pipe" });
   const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
