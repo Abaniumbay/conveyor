@@ -422,8 +422,7 @@ export class Recovery {
 
   async #retry(scope: Scope, itemId: string, note: string, evidence: string, observation?: RecoveryObservation): Promise<{ status: "started" | "queued"; stageId: string }> {
     const issue = this.#scoped(scope, itemId, true);
-    const verified = await this.#verify(scope, issue, evidence, observation);
-    this.#scoped(scope, itemId, true);
+    const verified = await this.#verifyFenced(scope, issue, evidence, observation);
     const feedback = await this.#failureFeedback(scope, issue);
     const text = [`Operator recovery retry. Verified change since the stop: ${verified}.`, ...feedback, note.trim()].filter(Boolean).join("\n");
     const attempt = this.#attempt(scope, "retry", verified);
@@ -439,6 +438,19 @@ export class Recovery {
   /** A refused or failed action spends no attempt. */
   #refund(attemptId: string): void {
     this.#deps.store.discardRecoveryAttempt(attemptId);
+  }
+
+  /** Verifies evidence, then checks the fences again: a person who acted meanwhile makes the action stale, whatever the evidence says. */
+  async #verifyFenced(scope: Scope, issue: StoredIssue, evidence: string, observation: RecoveryObservation | undefined): Promise<string> {
+    let verified: string;
+    try {
+      verified = await this.#verify(scope, issue, evidence, observation);
+    } catch (error) {
+      this.#scoped(scope, issue.id, true);
+      throw error;
+    }
+    this.#scoped(scope, issue.id, true);
+    return verified;
   }
 
   /** What a retry is allowed to rest on; throws when the evidence is only an assertion. */
@@ -472,6 +484,10 @@ export class Recovery {
         return `base moved ${scope.baseSha.slice(0, 7)} -> ${now.slice(0, 7)}`;
       }
       case "ci-green": {
+        const ci = await this.#deps.ci(issue);
+        if (ci && observation.reference && observation.reference !== ci.headSha) {
+          throw new Error(`the evidence is not verified: head mismatch (the results are for ${observation.reference.slice(0, 7)}, the current head is ${ci.headSha.slice(0, 7)})`);
+        }
         const green = await this.#greenHead(issue);
         if (!("headSha" in green)) throw new Error(`the evidence is not verified: ${green.reason}`);
         if (observation.reference && observation.reference !== green.headSha) {
@@ -531,10 +547,10 @@ export class Recovery {
     };
   }
 
-  async #readLog(scope: Scope, issue: StoredIssue, input: { checkName?: string | undefined; stepId?: string | undefined; headSha?: string | undefined; runId?: string | undefined }):
+  async #readLog(scope: Scope, issue: StoredIssue, input: { checkName?: string | undefined; stepId?: string | undefined; headSha?: string | undefined; checkRunId?: string | undefined }):
     Promise<{ status: "available"; complete: boolean; content: string; source: string } | { status: "unavailable"; reason: string }> {
     const unavailable = (reason: string) => { scope.unavailable.push(reason); return { status: "unavailable" as const, reason }; };
-    if (input.stepId !== undefined || (input.checkName === undefined && input.runId === undefined)) {
+    if (input.stepId !== undefined || (input.checkName === undefined && input.checkRunId === undefined)) {
       const script = await this.#deps.scriptLog(issue, scope.stopId).catch((error) => ({ unavailable: error instanceof Error ? error.message : String(error) }));
       if (script && "content" in script) { scope.logs.push(script.content); return { status: "available", complete: true, content: script.content, source: "script" }; }
       if (input.stepId !== undefined || (script && "unavailable" in script)) return unavailable(script && "unavailable" in script ? script.unavailable : "no script log was captured for the stopped attempt");
@@ -543,9 +559,9 @@ export class Recovery {
     if (!ci) return unavailable("the item has no change request");
     if (input.headSha && input.headSha !== ci.headSha) throw new Error("the requested head is not the item's current head; the request is refused");
     const runs = await ci.provider.list(ci.change, ci.headSha);
-    const run = runs.find((candidate) => (input.runId !== undefined ? candidate.id === input.runId : candidate.name === input.checkName));
+    const run = runs.find((candidate) => (input.checkRunId !== undefined ? candidate.id === input.checkRunId : candidate.name === input.checkName));
     if (!run) {
-      if (input.runId !== undefined) throw new Error("that run does not belong to the item's current head; the request is refused");
+      if (input.checkRunId !== undefined) throw new Error("that run does not belong to the item's current head; the request is refused");
       return unavailable(`no check named ${input.checkName} on the current head`);
     }
     if (!run.hasLog) return unavailable(`the provider has no log for ${run.name}`);
@@ -602,8 +618,7 @@ export class Recovery {
     if (target < 0 || current < 0 || target >= current) {
       throw new Error(`cannot return to ${input.stage}: allowed earlier stages are ${stages.slice(0, Math.max(0, current)).join(", ") || "none"}`);
     }
-    const verified = await this.#verify(scope, issue, input.evidence, undefined);
-    this.#scoped(scope, input.itemId, true);
+    const verified = await this.#verifyFenced(scope, issue, input.evidence, undefined);
     const attempt = this.#attempt(scope, "return-to-stage", `${verified}; ${input.evidence}`);
     const outcome = await this.#deps.retry(issue.id, `Operator recovery: returned to ${input.stage}. ${input.evidence}`, { targetStage: input.stage }).catch((error) => { this.#refund(attempt); throw error; });
     scope.disposition = "acted";

@@ -101,8 +101,8 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     },
     pipelines: { default: { stages: [{ id: "implementation" }, { id: "review" }, { id: "merge" }] } },
     repositories: {
-      repo: { source: "github", address: "owner/my-app", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [], ci: {} },
-      tracker: { source: "github", address: "owner/tracker", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [], ci: {} },
+      repo: { source: "github", address: "owner/my-app", folder: root, baseBranch: "main", pipeline: "default", concurrency: 0, systemLabels: [], ci: {} },
+      tracker: { source: "github", address: "owner/tracker", folder: root, baseBranch: "main", pipeline: "default", concurrency: 0, systemLabels: [], ci: {} },
     },
     sources: { github: { type: "github" } }, checks: {}, ci: {},
   } as unknown as ConveyorConfig;
@@ -199,6 +199,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     store.setStageState({ issueId: id, stageId: extra.stage ?? "implementation", status: "blocked", feedbackCycle: 0, configHash: config.hash });
     store.setIssueProjection(id, { stage: extra.stage ?? "implementation", state: "blocked", warning: "stopped" });
     store.setQueueRank(id, store.nextQueueRank());
+    store.activateEnrollment(id);
     sourceIssues.set(number, { id, number, url: `https://example.com/owner/my-app/issues/${number}`, title: id, body: extra.body ?? "", state: "open", stateReason: null, labels, updatedAt });
   }
   function stop(id: string, issueId: string, reason = "CI failed: build", stage = "implementation", body = "") {

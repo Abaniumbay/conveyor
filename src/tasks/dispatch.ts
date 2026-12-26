@@ -76,7 +76,8 @@ export async function dispatchTool(
   if (grant.issueScoped && !call.actor) throw new Error(`${name} requires an actor`);
 
   const headSha = (input as { headSha?: unknown }).headSha;
-  if (typeof headSha === "string") {
+  // A system-scoped Operator tool has no item grant to read a head from: it checks the head it is given itself.
+  if (typeof headSha === "string" && grant.issueScoped) {
     let live = await env.liveHeadSha();
     // A cached change can lag a push whose webhook never arrived: read it once more before refusing.
     if (live !== null && live !== headSha) live = await env.liveHeadSha({ refresh: true });

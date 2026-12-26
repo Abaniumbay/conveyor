@@ -37,7 +37,8 @@ const failureLogInput = z.object({
   checkName: z.string().min(1).optional(),
   stepId: z.string().min(1).optional(),
   headSha: z.string().min(1).optional(),
-  runId: z.string().min(1).optional(),
+  /** The provider's id of a check run on the current head (named `checkRunId` because `runId` is the grant's own scope). */
+  checkRunId: z.string().min(1).optional(),
 }).strict();
 const ciRerunInput = z.object({ itemId: z.string().min(1), checkName: z.string().min(1), headSha: z.string().min(7) }).strict();
 const returnToStageInput = z.object({ itemId: z.string().min(1), stage: z.string().min(1), evidence: z.string().min(12).max(4_000), note: z.string().max(4_000).optional() }).strict();
@@ -203,7 +204,7 @@ const getFailureLog: TaskDefinition<unknown, z.infer<typeof failureLogInput>, De
     return pass(await recovery(deps, "operator.getFailureLog").getFailureLog({
       itemId: input!.itemId,
       ...(input!.checkName ? { checkName: input!.checkName } : {}), ...(input!.stepId ? { stepId: input!.stepId } : {}),
-      ...(input!.headSha ? { headSha: input!.headSha } : {}), ...(input!.runId ? { runId: input!.runId } : {}),
+      ...(input!.headSha ? { headSha: input!.headSha } : {}), ...(input!.checkRunId ? { checkRunId: input!.checkRunId } : {}),
     }));
   },
 };
