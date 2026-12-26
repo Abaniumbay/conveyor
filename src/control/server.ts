@@ -313,7 +313,7 @@ function registerControlCommands(sources: ControlSources, info: ControlInfo, hoo
 
 export function createControlHandler(sources: ControlSources, info: ControlInfo, hooks: ControlHooks = {}) {
   registerControlCommands(sources, info, hooks);
-  const routes = async (request: Request): Promise<Response> => {
+  return withDelivery(sources, async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname}`;
     try {
@@ -474,8 +474,12 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
       // Service preconditions (already running, state changed, not paused, ...) are refusals, not crashes.
       return json({ error: error instanceof Error ? error.message : String(error) }, 409);
     }
-  };
-  return async (request: Request): Promise<Response> => deliveryReply(sources, request) ?? routes(request);
+  });
+}
+
+/** Serves the delivery report ahead of the other control routes. */
+function withDelivery(sources: ControlSources, next: (request: Request) => Promise<Response>): (request: Request) => Promise<Response> {
+  return async (request) => deliveryReply(sources, request) ?? next(request);
 }
 
 const REPORT_PERIODS = ["7d", "30d", "90d", "12m", "all"] as const;

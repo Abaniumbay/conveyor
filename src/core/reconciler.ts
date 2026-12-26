@@ -198,6 +198,12 @@ function releaseAwaitingSource(input: ReconcileRepositoryInput, seen: ReadonlySe
   }
 }
 
+/** Tells the caller what is about to be applied and records a person's edit of the workflow labels. */
+function applySnapshot(input: ReconcileRepositoryInput, issueId: string, current: StoredIssue | undefined, sourceIssue: SourceIssue): void {
+  input.onApply?.(current, sourceIssue);
+  recordWorkflowLabelEdit(input, issueId, current, sourceIssue);
+}
+
 /** A change of the stage or state labels that is not the echo of Conveyor's own label write is a person's edit. */
 function recordWorkflowLabelEdit(input: ReconcileRepositoryInput, issueId: string, current: StoredIssue | undefined, sourceIssue: SourceIssue): void {
   if (!current || current.projectedState === "unlisted") return;
@@ -317,8 +323,7 @@ export async function reconcileRepository(
     // a stale read must never put a purged item back.
     if (input.store.isPurging(issueId) || (prior && !current)) continue;
 
-    input.onApply?.(current, sourceIssue);
-    recordWorkflowLabelEdit(input, issueId, current, sourceIssue);
+    applySnapshot(input, issueId, current, sourceIssue);
     input.store.upsertIssue({
       id: issueId,
       repositoryId: input.repository.id,
