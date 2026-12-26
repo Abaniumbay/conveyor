@@ -1252,9 +1252,22 @@ describe("an agent run whose container had a process killed for memory", () => {
     expect(git(w.workspace, "status", "--porcelain")).toBe("");
   };
 
-  test("AC-10.1, AC-11.2, AC-15.2: a successful kaveh run passes, leaves one warning of its run and nothing of the engine in the worktree", () => successfulRun("kaveh", scenarios[0][1]));
+  test("AC-10.1: a successful run passes the agent step for Claude Code and for Codex", async () => {
+    await successfulRun("kaveh", scenarios[0][1]);
+    await successfulRun("codex", scenarios[1][1]);
+  });
 
-  test("AC-10.1, AC-11.2, AC-15.2: a successful codex run passes, leaves one warning of its run and nothing of the engine in the worktree", () => successfulRun("codex", scenarios[1][1]));
+  test("AC-11.2: a successful run of either harness leaves exactly one warning naming its run, and a run without a kill none", async () => {
+    await successfulRun("codex", scenarios[1][1]);
+    await successfulRun("kaveh", scenarios[0][1]);
+    const w = await world();
+    await w.run(`cat > /dev/null; ${claudeResult()}`);
+    expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-15.2: a successful kaveh run leaves nothing of the engine in the worktree", () => successfulRun("kaveh", scenarios[0][1]));
+
+  test("AC-15.2: a successful codex run leaves nothing of the engine in the worktree", () => successfulRun("codex", scenarios[1][1]));
 
   test("AC-12.1, AC-15.2: a crash after a kill fails with its exit code and leaves one warning", async () => {
     for (const agent of ["kaveh", "codex"]) {
