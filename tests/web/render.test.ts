@@ -426,6 +426,12 @@ const findingsReport = (overrides: Partial<ReportViewModel> = {}): ReportViewMod
   ...overrides,
 });
 
+const weeks = [
+  { week: "2026-W43", delivered: 2, firstPassRate: 0.5, avgReturnsPerItem: 0.5 },
+  { week: "2026-W42", delivered: 1, firstPassRate: 1, avgReturnsPerItem: 0 },
+  { week: "2026-W41", delivered: 3, firstPassRate: 0, avgReturnsPerItem: 1.3333 },
+];
+
 const delivery = (over: Partial<ReportViewModel["delivery"]> = {}): ReportViewModel["delivery"] => ({
   ...EMPTY_DELIVERY,
   stopFree: { count: 3, of: 4, share: 0.75 }, previous: { count: 1, of: 4, share: 0.5 }, changePoints: 25,
@@ -1118,12 +1124,6 @@ describe("renderDashboard", () => {
       expect(renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ period }) })).toContain(`href="/reports/beta?period=${period}"`);
     }
   });
-
-  const weeks = [
-    { week: "2026-W43", delivered: 2, firstPassRate: 0.5, avgReturnsPerItem: 0.5 },
-    { week: "2026-W42", delivered: 1, firstPassRate: 1, avgReturnsPerItem: 0 },
-    { week: "2026-W41", delivered: 3, firstPassRate: 0, avgReturnsPerItem: 1.3333 },
-  ];
 
   test("renders the weekly table newest first with percent and decimal figures, also for a drilled-in repository", () => {
     for (const repository of [null, "alpha"]) {
