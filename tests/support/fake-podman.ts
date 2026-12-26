@@ -111,7 +111,7 @@ if (pids) {
   writeFileSync(cgroup + "/pids.max", pids.limit + "\\n");
 }
 if (memory) {
-  writeFileSync(cgroup + "/memory.events", "low 0\\nhigh 0\\nmax 0\\noom 0\\noom_kill " + memory.count + "\\n");
+  writeFileSync(cgroup + "/memory.events", "low 0\\nhigh 0\\nmax 0\\noom " + memory.count + "\\noom_kill " + memory.count + "\\n");
   writeFileSync("oom", "");
 }
 `;
@@ -260,6 +260,8 @@ const mounts = flags["--volume"].map((value) => value.split(":")).sort((a, b) =>
 const here = placed(mounts);
 ${ENVIRONMENT}// Recorded before its command starts: a container that was removed meanwhile never runs it.
 register(null);
+// As Podman does once it created the container: its id, in the file the launch asked for.
+if (flags["--cidfile"]) writeFileSync(flags["--cidfile"][0], Buffer.from(name).toString("hex").padEnd(64, "0").slice(0, 64));
 const record = JSON.stringify({ pid: 0, owner, network, pod, mounts }).replace("0", "%s");
 const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
 const child = Bun.spawn(["/bin/sh", "-c", start, "sh", containers + name, record, ...rest.slice(at + 1).map(here)], { cwd: here(flags["--workdir"][0]), env: { PATH: process.env.PATH, ...env }, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });

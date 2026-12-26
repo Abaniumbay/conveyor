@@ -35,6 +35,8 @@ const reason = unusableReason(REAL_ENGINES[0]);
 (reason ? describe.skip : describe)("a script step in a real podman container that has a process killed for memory", () => {
   const world = (options: Parameters<typeof remoteWorld>[1] = {}) => remoteWorld(cleanups, { ...WORLD, ...options });
   const warnings = (w: Awaited<ReturnType<typeof world>>) => w.store.events().read({ issueId: "i1" }).filter((event) => event.type === "step.memoryKilled");
+  /** Files named `oom` anywhere in the world: the worktrees of the coordinator and the worker's folders alike (those of a failed step are gone by now, those of a success are returned). */
+  const stray = (w: Awaited<ReturnType<typeof world>>, expected: string[] = []) => Bun.spawnSync(["find", w.base, "-name", "oom", "-type", "f"]).stdout.toString().split("\n").filter(Boolean).filter((file) => !expected.includes(file));
   const files = (directory: string) => (existsSync(directory) ? Bun.spawnSync(["find", directory, "-path", `${directory}/.git`, "-prune", "-o", "-type", "f", "-print"]).stdout.toString() : "");
 
   test("AC-1.3, AC-3.1, AC-6.1, AC-14.1: a failed step stops for intervention each time, and leaves no file of the engine in the worktree", async () => {
@@ -48,6 +50,7 @@ const reason = unusableReason(REAL_ENGINES[0]);
       expect(warnings(w)).toHaveLength(attempt);
       expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
       expect(files(w.workspace)).not.toMatch(/\/oom$/m);
+      expect(stray(w)).toEqual([]);
     }
     expect(w.startedHere).toEqual([]);
     expect(await w.leftovers()).toEqual(NOTHING);
@@ -60,6 +63,7 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(warnings(w)).toHaveLength(1);
     expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
+    expect(stray(w)).toEqual([]);
   });
 
   test("AC-16.1: a tracked oom file keeps its content", async () => {
@@ -134,6 +138,7 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect((await failure(w.run("", { key: "key-1" }))).message).toContain("exited with code 133");
     expect(warnings(w)).toHaveLength(1);
     expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
+    expect(Bun.spawnSync(["find", w.base, "-name", "oom", "-type", "f"]).stdout.toString()).toBe("");
   });
 
   test("AC-16.1, AC-17.1, AC-25.1: a tracked and an untracked oom file keep their place and content", async () => {
@@ -146,6 +151,8 @@ const reason = unusableReason(REAL_ENGINES[0]);
     git(w.workspace, "add", "oom");
     git(w.workspace, "commit", "-qm", "oom");
     await w.run("", { key: "key-2" });
+    // Both runs saw their kill.
+    expect(warnings(w)).toHaveLength(2);
     expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("precious contents\n");
     expect(git(w.workspace, "status", "--porcelain")).toBe("");
     expect(git(w.workspace, "rev-parse", "--abbrev-ref", "HEAD")).toBe(BRANCH);

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser, CONTAINER_WORKSPACE, createPod, dockerIdentityProblem, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, createPod, dockerIdentityProblem, killedForOwnLimit, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
 import { ENGINES, fakeEngines, type Engine } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
 import { packageCacheMount, packageCacheVolumeName } from "../../src/isolation/package-cache";
@@ -32,7 +32,23 @@ describe("dockerIdentityProblem", () => {
   });
 });
 
+describe("killedForOwnLimit", () => {
+  test("a kill counts when the container's own limit was reached, and not when the kernel's OOM killer came from elsewhere", () => {
+    expect(killedForOwnLimit("low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\n")).toBe(true);
+    // A victim of an out-of-memory of the host or of an ancestor cgroup: the container never reached its own limit.
+    expect(killedForOwnLimit("low 0\nhigh 0\nmax 0\noom 0\noom_kill 1\n")).toBe(false);
+    expect(killedForOwnLimit("low 0\nhigh 0\nmax 3\noom 1\noom_kill 0\n")).toBe(false);
+    expect(killedForOwnLimit("")).toBe(false);
+  });
+});
+
 describe("renderContainerArgv", () => {
+  test("a Podman container writes its id to the file asked for, a Docker container is not given the option", () => {
+    expect(renderContainerArgv({ ...base("podman"), cidfile: "/host/c1.cid" }).join(" ")).toContain("--name c1 --cidfile /host/c1.cid");
+    expect(renderContainerArgv({ ...base("docker"), cidfile: "/host/c1.cid" })).not.toContain("--cidfile");
+    expect(renderContainerArgv(base("podman"))).not.toContain("--cidfile");
+  });
+
   for (const engine of ["docker", "podman"] as const) {
     test(`AC-1.6: ${engine}: the specification renders to argv and a sibling's additions to the specification alone appear in it`, () => {
       const plain = renderContainerArgv(base(engine));

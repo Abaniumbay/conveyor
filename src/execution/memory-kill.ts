@@ -16,3 +16,6 @@ export function memoryStopReason(step: string, memory: number | null | undefined
 
 /** What the next run of an agent is told when a command of its previous run was killed for memory. */
 export const MEMORY_KILL_NOTE = "A command of your previous run was killed because the container ran out of memory (it hit the memory limit). Its failure may be this, not a mistake in the code: run less at once or use less memory.";
+
+/** What a failure of a run says when a process of its container was killed for memory; it comes after the failure's own message. */
+export const MEMORY_KILL_CAUSE = " (a process in its container was killed because the container ran out of memory)";

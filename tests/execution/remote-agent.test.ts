@@ -1262,6 +1262,7 @@ describe("an agent run whose container had a process killed for memory", () => {
       await w.podman.killsForMemory();
       const error = await failure(w.run("cat > /dev/null; echo crashed >&2; exit 133", { agents: [agent] }));
       expect(error.message).toContain("exited with code 133");
+      expect(error.message).toMatch(/out of memory/i);
       const runs = w.runsOf();
       expect(runs.map(({ status }) => status)).toEqual(["failed"]);
       expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: runs[0]!.id }]);
@@ -1302,6 +1303,35 @@ describe("an agent run whose container had a process killed for memory", () => {
     expect(await w.note("prompt-2")).toMatch(/previous run[\s\S]*out of memory|out of memory[\s\S]*previous run/i);
   });
 
+  test("AC-13.1: a retry after a crash that left no feedback of its own is told about the kill", async () => {
+    const w = await world();
+    await w.podman.killsForMemory();
+    await failure(w.run("cat > /dev/null; exit 133", { key: "key-1" }));
+    await w.podman.staysWithinMemory();
+    await w.run(recording("prompt-2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-2", attempt: 2 });
+    expect(await w.note("prompt-2")).toMatch(/previous run[\s\S]*out of memory|out of memory[\s\S]*previous run/i);
+    await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 3 });
+    expect(await w.note("prompt-3")).not.toMatch(/out of memory|memory limit|killed/i);
+  });
+
+  test("AC-13.2: the prompt of a run after a kill-free run is the one a world without any kill builds", async () => {
+    const promptAfter = async (killedBefore: boolean) => {
+      const w = await world();
+      if (killedBefore) await w.podman.killsForMemory();
+      await w.run(claudeResult(), { key: "key-1" });
+      await w.podman.staysWithinMemory();
+      await w.run(recording("prompt-2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-2", attempt: 2, feedback: FEEDBACK });
+      await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 3, feedback: FEEDBACK });
+      return { second: await w.note("prompt-2"), third: await w.note("prompt-3") };
+    };
+    const clean = await promptAfter(false);
+    const after = await promptAfter(true);
+    // The kill-free run in between ends the note: the prompt that follows is the one a world without any kill builds (but for its own folders and times).
+    const same = (text: string) => text.replace(/cv-rem-\w+/g, "world").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "time").replace(/[0-9a-f]{40}/g, "sha").replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "id").replace(/\s+/g, " ");
+    expect(clean.second).not.toMatch(/out of memory/i);
+    expect(same(after.third)).toBe(same(clean.third));
+  });
+
   test("AC-13.2: without any kill the prompt has no note", async () => {
     const w = await world();
     await w.run(recording("prompt-1", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-1" });
@@ -1325,6 +1355,19 @@ describe("an agent run whose container had a process killed for memory", () => {
     expect(git(w.workspace, "status", "--porcelain")).toBe("");
   });
 
+  test("AC-26.1: a tracked oom file of the repository, with no kill, is no diagnosis for a success or a crash", async () => {
+    const w = await world();
+    await writeFile(path.join(w.workspace, "oom"), "tracked original\n");
+    git(w.workspace, "add", "oom");
+    git(w.workspace, "commit", "-qm", "oom");
+    expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
+    expect((await failure(w.run("cat > /dev/null; exit 133", { key: "key-2" }))).message).not.toMatch(/memory/i);
+    await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 2, feedback: FEEDBACK });
+    expect(await w.note("prompt-3")).not.toMatch(/out of memory|memory limit|killed/i);
+    expect(warnings(w)).toEqual([]);
+    expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("tracked original\n");
+  });
+
   test("AC-20.1, AC-26.1: a SIGKILL or an oom file without a kill is no diagnosis", async () => {
     const w = await world();
     await writeFile(path.join(w.workspace, "oom"), "precious contents\n");
@@ -1334,6 +1377,30 @@ describe("an agent run whose container had a process killed for memory", () => {
     await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 2, feedback: FEEDBACK });
     expect(await w.note("prompt-3")).not.toMatch(/out of memory|memory limit|killed/i);
     expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-21.2: of two runs in their containers at the same time only the one whose container was killed has a warning", async () => {
+    const w = await world();
+    // Both harnesses are in their containers at the same time; the engine's stand-in kills only the container whose command line holds "codex".
+    const both = `cat > /dev/null; touch ${w.seen}/in-$$; while [ "$(ls ${w.seen} | grep -c '^in-')" -lt 2 ]; do sleep 0.02; done; case "$0" in *codex*) ${CODEX};; *) ${claudeResult()};; esac`;
+    await w.podman.killsForMemory({ only: ["codex"] });
+    // Two items: one item's runs take turns on its working folder.
+    w.store.upsertIssue({ id: "i2", repositoryId: "repo", sourceNumber: 8, sourceUrl: "https://example.com/8", title: "Other", body: "Body", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+    w.store.recordWorkspace({ id: "w2", enrollmentId: w.store.activateEnrollment("i2").id, path: w.workspace, branch: BRANCH, status: "active" });
+    const [killedRun, otherRun] = await Promise.all([
+      w.run(both, { agents: ["codex"], key: "key-a" }),
+      w.run(both, { agents: ["kaveh"], key: "key-b", issueId: "i2" }),
+    ]);
+    expect(killedRun.status).toBe("pass");
+    expect(otherRun.status).toBe("pass");
+    const runOf = (issue: string, key: string) => w.store.listRunsForExecution(issue, "implementation", "producer", key)[0]!.id;
+    expect(warnings(w).map(({ payload }) => (payload as { runId: string }).runId)).toEqual([runOf("i1", "key-a")]);
+    expect(w.store.events().read({ issueId: "i2" }).filter((event) => event.type === "step.memoryKilled")).toEqual([]);
+    expect(runOf("i2", "key-b")).not.toBe(runOf("i1", "key-a"));
+    // The other item is told nothing of a memory kill in its next run.
+    await w.podman.staysWithinMemory();
+    await w.run(recording("prompt-i2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-c", attempt: 2, issueId: "i2", feedback: FEEDBACK });
+    expect(await w.note("prompt-i2")).not.toMatch(/out of memory|memory limit|killed/i);
   });
 
   test("AC-21.2, AC-22.1: of two runs only the one whose container was killed has a warning, and the run after it none", async () => {

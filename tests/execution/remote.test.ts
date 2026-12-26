@@ -1161,6 +1161,21 @@ describe("a step on a worker whose container was killed for memory", () => {
     expect(await w.runs()).toHaveLength(1);
     expect(w.startedHere).toEqual([]);
     expect(await w.leftovers()).toEqual(NOTHING);
+    // The step's execution keeps what really happened to its process.
+    expect(w.executions()).toMatchObject([{ outcome: "failed" }]);
+  });
+
+  test("AC-2.1: a resumed observation that reports a failure, or none that can be read, stops for intervention too", async () => {
+    const observed = (reply: string) => `if grep -q '"phase":"observe"'; then printf '${reply}'; exit; fi; ${OK}`;
+    for (const reply of [`{"state":"already-applied","operationId":"op-1","result":{"outcome":"failure","summary":"bad","reason":"two tests failed"}}`, "not json"]) {
+      const w = await killed();
+      expect(await w.run(observed(reply), { recovery: "reconcile", resumed: true })).toMatchObject(STOPPED);
+    }
+    // Without a kill, and with a valid success, the observation keeps its ways.
+    const clean = await world({});
+    expect(resultOf(await clean.run(observed(`{"state":"already-applied","operationId":"op-1","result":{"outcome":"success","summary":"was applied"}}`), { recovery: "reconcile", resumed: true }))).toMatchObject({ summary: "was applied" });
+    const withKill = await killed();
+    expect(resultOf(await withKill.run(observed(`{"state":"already-applied","operationId":"op-1","result":{"outcome":"success","summary":"was applied"}}`), { recovery: "reconcile", resumed: true }))).toMatchObject({ passed: true });
   });
 
   test("AC-2.1: a reported failure stops for intervention instead of a failed result", async () => {
@@ -1200,7 +1215,8 @@ describe("a step on a worker whose container was killed for memory", () => {
     const w = await killed({ connection: { machines: { pi: { publicRepositories: false, memory: 1024 ** 3 } } } });
     expect(((await w.run(CRASH)) as { message: string }).message).toContain("1GiB");
     const [run] = await w.runs();
-    expect(run).toContain("1073741824b");
+    // The `--memory` argument itself is the figure the reason names (`--memory-swap` repeats it).
+    expect(run![run!.indexOf("--memory") + 1]).toBe("1073741824b");
   });
 
   test("AC-8.1: a script that reports success still passes, with its result unchanged, and the gate passes", async () => {
@@ -1262,6 +1278,17 @@ describe("a step on a worker whose container was killed for memory", () => {
     expect(end.message).toContain("process exited with code 137");
     expect(end.message).not.toMatch(/memory/i);
     expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-26.1: a tracked oom file of the repository is never taken for a kill", async () => {
+    const w = await world({});
+    await writeFile(path.join(w.workspace, "oom"), "tracked original\n");
+    git(w.workspace, "add", "oom");
+    git(w.workspace, "commit", "-qm", "oom");
+    expect(await ended(w, CRASH)).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as never);
+    expect(await ended(w, `cat > /dev/null; ${OK}`)).toMatchObject({ passed: true });
+    expect(warnings(w)).toEqual([]);
+    expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("tracked original\n");
   });
 
   test("AC-26.1: an oom file of the repository is never taken for a kill", async () => {

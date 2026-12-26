@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { localBackend } from "../execution/local";
 import { ExecutionLostError, NoWorkerError, type PreparedExecution } from "../execution/types";
-import { collectProcess, resolveProcessInput, RunnerProcessError, type ProcessOutput } from "../runner/json-process";
+import { collectProcess, resolveProcessInput, RunnerProcessError } from "../runner/json-process";
 import { memoryStopReason } from "../execution/memory-kill";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { accessSettingsShape } from "../config/access-settings";
@@ -133,6 +133,22 @@ function parseOutput<T>(task: string, phase: string, schema: z.ZodType<T>, stdou
   return parsed.data;
 }
 
+/** The nonzero exit of a script's process that a failed step carries as the cause of its error. */
+function failedExit(error: unknown): RunnerProcessError | null {
+  const cause = error instanceof Error ? error.cause : null;
+  return cause instanceof RunnerProcessError && cause.exitCode !== null && cause.exitCode !== 0 && cause.message.startsWith("process exited with code") ? cause : null;
+}
+
+/** Reads a script's output; after a memory kill, output that cannot be read gives null instead of an error. */
+function afterKill<T>(killed: unknown, read: () => T): T | null {
+  if (!killed) return read();
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
 const toResult = (recovery: Recovery, output: ApplyOutput, operationId: string | null, outputTail: string): ScriptResult => ({
   passed: output.outcome === "success",
   recovery,
@@ -182,7 +198,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "script.run",
   kind: "act",
   description:
-    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. A sandboxed step goes to a connected worker, which runs it in a rootless Podman container over its own copy of the working folder (the working folder is mounted read-write at `/workspace`, the working directory, the script is mounted read-only, and the container uses the repository's `agentEgress` network policy); it waits while no worker fits and never starts on the coordinator. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names its container image, set at the root, a repository, a native stage or the step, the most specific level winning; a sandboxed step without an effective image is a configuration error. `sandbox: false` runs the script directly on the service host and needs no image. `reuse: unchanged-inputs` opts the step in to reusing its last successful result: a script eligible for reuse depends only on the code inputs and its effective configuration, and the step does not start again while none of them changed. The code inputs are the commit HEAD names, the index, every working file that is tracked or not ignored (content, additions and removals), the merge base with the repository's base branch and the content of the script file; the effective configuration is the recovery mode, interpreter, the step's settings, the resolved image, resources, access lists, services, package cache, network policy and environment, and, for a step on a worker, the image that worker's engine selects. Only a successful result of the same item and step is reused (never a failure, an interrupted or a lost run), and a reuse is recorded in the item's history with the original execution. Reuse is opt-in: without `reuse` the step runs every time. A step on a worker is reused only when the worker it would be placed on selects the image its success ran from (`pull: always` pulls first, as a run would; another policy fetches nothing, and an image that worker does not hold yet is not reused); a worker that cannot say runs it. A `reconcile` step that resumes observes first and never takes a stored result. Inputs that cannot be established (not a Git worktree, an unresolved base branch, an unreadable script, Git fails) run the step again. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the coordinator in a container or Bubblewrap. When the kernel kills a process of the step's container because it ran out of memory and the step then fails (a non-zero exit or a reported failure), the item stops for intervention with a reason that names the step and the memory limit and tells you to raise `settings.resources.memory`; the failure is neither retried nor routed, and the agent is not sent back. A step that succeeds in spite of such a kill passes, with a warning in the item's history.",
+    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes passes this task unless the memory kill described at the end of this text applies; the bounded result is captured per instance in `script`. A sandboxed step goes to a connected worker, which runs it in a rootless Podman container over its own copy of the working folder (the working folder is mounted read-write at `/workspace`, the working directory, the script is mounted read-only, and the container uses the repository's `agentEgress` network policy); it waits while no worker fits and never starts on the coordinator. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names its container image, set at the root, a repository, a native stage or the step, the most specific level winning; a sandboxed step without an effective image is a configuration error. `sandbox: false` runs the script directly on the service host and needs no image. `reuse: unchanged-inputs` opts the step in to reusing its last successful result: a script eligible for reuse depends only on the code inputs and its effective configuration, and the step does not start again while none of them changed. The code inputs are the commit HEAD names, the index, every working file that is tracked or not ignored (content, additions and removals), the merge base with the repository's base branch and the content of the script file; the effective configuration is the recovery mode, interpreter, the step's settings, the resolved image, resources, access lists, services, package cache, network policy and environment, and, for a step on a worker, the image that worker's engine selects. Only a successful result of the same item and step is reused (never a failure, an interrupted or a lost run), and a reuse is recorded in the item's history with the original execution. Reuse is opt-in: without `reuse` the step runs every time. A step on a worker is reused only when the worker it would be placed on selects the image its success ran from (`pull: always` pulls first, as a run would; another policy fetches nothing, and an image that worker does not hold yet is not reused); a worker that cannot say runs it. A `reconcile` step that resumes observes first and never takes a stored result. Inputs that cannot be established (not a Git worktree, an unresolved base branch, an unreadable script, Git fails) run the step again. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the coordinator in a container or Bubblewrap. When the kernel kills a process of the step's container because it ran out of memory and the step then fails (a non-zero exit or a reported failure), the item stops for intervention with a reason that names the step and the memory limit and tells you to raise `settings.resources.memory`; the failure is neither retried nor routed, and the agent is not sent back. A step that succeeds in spite of such a kill passes, with a warning in the item's history.",
   reads: ["repository", "run"],
   writes: ["script"],
   invalidates: [],
@@ -268,7 +284,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       }
       return prepared;
       };
-      const runStep = async (): Promise<ProcessOutput & { stopped?: true }> => {
+      const runStep = async () => {
       const prepared = await prepare();
       const { container } = prepared;
       if (prepared.worker) execution.worker = prepared.worker.id;
@@ -280,10 +296,6 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         });
       } catch (error) {
         failed = true;
-        // A script that failed after the container killed one of its processes for memory is stopped for intervention, whatever its exit code says.
-        if (error instanceof RunnerProcessError && error.exitCode !== null && error.exitCode !== 0 && error.message.startsWith("process exited with code") && record.killedForMemory()) {
-          return { stdout: "", stderr: error.stderr, exitCode: error.exitCode, durationMs: 0, stopped: true };
-        }
         if (error instanceof RunnerProcessError && error.exitCode === EX_TEMPFAIL) {
           throw new TransientScriptError(`script.run ${phase}: ${config.script} exited ${EX_TEMPFAIL} (temporary failure)${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
         }
@@ -311,11 +323,15 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         const output = await runStep();
         const killed = record.killedForMemory();
         record.end({});
-        return { ...output, killed };
+        return { ...output, killed, stopped: false as const };
       } catch (error) {
+        // A script that failed after the container killed one of its processes for memory is stopped for intervention, whatever its exit code says; its execution stays failed.
+        const exited = failedExit(error);
+        const killed = exited ? record.killedForMemory() : null;
         // A step that no worker could take did not run: it is tried again, and has no record.
         if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
         else record.end({ error, signal: deps.signal });
+        if (exited && killed) return { stdout: "", stderr: exited.stderr, exitCode: exited.exitCode, durationMs: 0, killed, stopped: true as const };
         throw error;
       }
     };
@@ -348,18 +364,9 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         throwIfTransient(config.script, stdout);
         return toResult(config.recovery, parseOutput("script.run", "apply", applyOutput, stdout), null, tail(stdout));
       };
-      let result: ScriptResult;
-      if (killed) {
-        // A kill that left no usable result, or a reported failure, is the memory limit's doing: the script is not sent back to its agent.
-        try {
-          result = interpret();
-        } catch {
-          return stopForMemory(killed);
-        }
-        if (!result.passed) return stopForMemory(killed);
-      } else {
-        result = interpret();
-      }
+      // A kill that left no usable result, or a reported failure, is the memory limit's doing: the script is not sent back to its agent.
+      const result = afterKill(killed, interpret);
+      if (!result || (killed && !result.passed)) return stopForMemory(killed);
       // Kept only for the execution that ended done with a script that reported success.
       if (reuse && result.passed && execution.id) await keep(reuse, execution.id, execution.worker, result);
       return pass(result);
@@ -370,13 +377,15 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
 
       const { stdout, killed, stopped } = await call("observe");
       if (stopped) return stopForMemory(killed);
-      const observation = parseOutput("script.run", "observe", observeOutput, stdout);
+      const observation = afterKill(killed, () => parseOutput("script.run", "observe", observeOutput, stdout));
+      if (!observation) return stopForMemory(killed);
       if (observation.state === "not-applied") return apply();
       if (observation.state === "indeterminate") {
         return fail(observation.reason, { route: { stop: "needs-intervention" } });
       }
-      const applied = applyOutput.parse(observation.result);
-      return pass(toResult("reconcile", applied, observation.operationId, tail(stdout)));
+      const applied = afterKill(killed, () => toResult("reconcile", applyOutput.parse(observation.result), observation.operationId, tail(stdout)));
+      if (!applied || (killed && !applied.passed)) return stopForMemory(killed);
+      return pass(applied);
     };
     try {
       return await go();
