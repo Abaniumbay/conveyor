@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { ItemRetries } from "../../src/app/retry";
+import { explainStop } from "../../src/core/stop-explanation";
 import { EVENT_CATALOGUE } from "../../src/events/catalogue";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { TaskDeps } from "../../src/tasks/deps";
@@ -292,6 +293,20 @@ describe("a repeated stop", () => {
     const t = await repeated({ first: "H1", second: "H1", retry: false });
     await t.call(t.stop2, V);
     expect(t.stored(t.stop2)).not.toBeNull();
+  });
+
+  test("AC-27.1: with no recorded explanation, a repeated stop's fallback recommends pause and not retry now", async () => {
+    const t = await repeated({ first: "H1", second: "H1" });
+    const view = explainStop(t.w.store, t.issueId)!;
+    expect(view.source).toBe("fallback");
+    expect(view.options.map((option) => [option.kind, option.recommended])).toEqual([["retry-now", false], ["pause", true]]);
+    expect(view.options.find((option) => option.recommended)!.recommendedReason).toBeTruthy();
+  });
+
+  test("AC-27.2: without the repeated condition the fallback recommends retry now", async () => {
+    const t = await repeated({ first: "H1", second: "H1", retry: false });
+    const view = explainStop(t.w.store, t.issueId)!;
+    expect(view.options.map((option) => [option.kind, option.recommended])).toEqual([["retry-now", true], ["pause", false]]);
   });
 
   test("AC-26.5: retry later may still be recommended after a repeated stop", async () => {

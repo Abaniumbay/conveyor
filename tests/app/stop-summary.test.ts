@@ -100,7 +100,7 @@ const EXPLANATION: Record<string, unknown> = {
 const recorded = (f: Fixture) => f.store.stopExplanations().get("item", f.store.currentStopId("item") ?? "");
 
 describe("stop-summary Operator run", () => {
-  test("starts exactly one run per stop on a Claude Code runner, grants only read-only tools plus the recorder, and changes nothing else", async () => {
+  test("AC-25.1 AC-25.2 starts exactly one run per stop on a Claude Code runner, grants only read-only tools plus the recorder, and changes nothing else", async () => {
     let tokenValue = "";
     let allowed: string[] = [];
     const rejected: string[] = [];

@@ -1483,7 +1483,7 @@ describe("choosing among a stopped item's options", () => {
     expect(status).toContain(fallbackSentenceFor("blocked"));
   });
 
-  test("AC-27.1 AC-33.1 a stop without a recorded explanation shows the fallback with a retry-now and a pause option", async () => {
+  test("AC-33.1 a stop without a recorded explanation shows the fallback with a retry-now and a pause option", async () => {
     const { store, cli } = await running();
     stop(store, "issue-1", null);
     const json = await shownJson(cli);
