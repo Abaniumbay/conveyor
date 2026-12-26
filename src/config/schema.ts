@@ -226,6 +226,8 @@ const settingsSchema = z
     interruptGrace: durationSchema.prefault("10s"),
     retries: retrySchema,
     maxReturns: z.number().int().nonnegative().default(5),
+    /** Whether a `blocked` agent result that rests only on unfinished work the pipeline can address continues through a `return` (within `maxReturns`) instead of stopping. It needs `web.steering`. */
+    continueBlockedWork: z.boolean().optional(),
     /** Which review finding priorities send an item back to implementation: P1 always does. */
     reviewPriorities: z
       .object({

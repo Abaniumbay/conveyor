@@ -204,6 +204,20 @@ describe("settings for task chains", () => {
   });
 });
 
+describe("settings.continueBlockedWork", () => {
+  const withSwitch = (value: string) => ({ header: HEADER.replace("  artifacts: /tmp/artifacts\n", `  artifacts: /tmp/artifacts\n  continueBlockedWork: ${value}\n`) });
+
+  test("is off by default and can be set both ways", async () => {
+    expect((await load("")).config.settings.continueBlockedWork).toBeUndefined();
+    expect((await load("", withSwitch("true"))).config.settings.continueBlockedWork).toBe(true);
+    expect((await load("", withSwitch("false"))).config.settings.continueBlockedWork).toBe(false);
+  });
+
+  test("rejects a value that is not a boolean, naming the setting", async () => {
+    await expect(load("", withSwitch('"yes"'))).rejects.toThrow(/continueBlockedWork/);
+  });
+});
+
 describe("GitHub cache settings", () => {
   const withCache = (cache: string) => ({ header: HEADER.replace("  artifacts: /tmp/artifacts\n", `  artifacts: /tmp/artifacts\n  githubCache:\n${cache}`) });
 

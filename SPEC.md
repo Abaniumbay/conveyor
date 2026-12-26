@@ -182,7 +182,7 @@ and sends the existing questions-category notification once. A superuser's board
 is durable for that stage visit; clearing notes wakes a waiting visit, while editing notes after
 acknowledgement does not reopen it.
 
-Settings added by task chains: `maxReturns` (default 5, the cross-stage `return` budget), `taskDefaults.wait`, and `history.contextSummaryBytes` (default 65536, the bound on the stored item context).
+Settings added by task chains: `maxReturns` (default 5, the cross-stage `return` budget), `continueBlockedWork` (default off; with `web.steering` configured, `agent.run` turns a `blocked` result that names only findings, failing tests or unsatisfied criteria the item's evidence still shows into a `return` that consumes one `maxReturns`, instead of a stop), `taskDefaults.wait`, and `history.contextSummaryBytes` (default 65536, the bound on the stored item context).
 
 ### Packaged defaults (and the deprecated import)
 
@@ -201,6 +201,7 @@ settings:
   artifacts: /srv/conveyor/state/artifacts
   reconcileInterval: 5m
   maxReturns: 5
+  continueBlockedWork: false
   history:
     contextSummaryBytes: 65536
   retries:

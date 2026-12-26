@@ -328,6 +328,7 @@ config settings.artifacts
 config settings.containerRuntime
 config settings.containerRuntime.engine
 config settings.containerRuntime.ociRuntime
+config settings.continueBlockedWork
 config settings.database
 config settings.dependencyChainWarning
 config settings.environment

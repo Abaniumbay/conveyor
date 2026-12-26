@@ -474,3 +474,30 @@ describe("item.dependenciesMet after", () => {
     expect(real({ stages: [stage("merge", [], [{ id: "deps", task: "item.dependenciesMet", with: { after: "merge" } }])] }).stages[0]!.exitGate[0]!.with).toEqual({ after: "merge" });
   });
 });
+
+describe("compilePipeline and settings.continueBlockedWork", () => {
+  const compileReal = (settings: Record<string, unknown>, web: Record<string, unknown>) => {
+    const config = configSchema.parse({
+      settings: { database: "/d", logs: "/l", workspaces: "/w", artifacts: "/a", ...settings },
+      labels: { stageTemplate: "c:{stage}", states: { blocked: "c:blocked", done: "c:done" }, metadata: { closable: "c:closable", orderTemplate: "c:order:{number}" } },
+      web,
+      sources: { github: { type: "github" } },
+      pipelines: { delivery: { stages: [stage("impl", [{ id: "work", task: "agent.run", with: { agent: "a" } }], [{ task: "workspace.pushed" }])] } },
+      repositories: { sample: { source: "github", address: "o/r", folder: "/r", pipeline: "delivery" } },
+    });
+    return compilePipeline({ config, repositoryId: "sample", registry: createTaskRegistry() }).stages[0]!.actions[0]!;
+  };
+  const steering = { steering: { agent: "a", workspace: "/operator" } };
+
+  test("the agent loads the change and CI only when the switch is on and an Operator is configured", () => {
+    const off = compileReal({}, {});
+    expect(off.reads).not.toContain("change");
+    expect(off.reads).not.toContain("ci");
+    expect(off.invalidates).toEqual(["workspace"]);
+    expect(compileReal({ continueBlockedWork: true }, {}).reads).not.toContain("ci");
+    expect(compileReal({ continueBlockedWork: false }, steering).reads).not.toContain("ci");
+    const on = compileReal({ continueBlockedWork: true }, steering);
+    expect(on.reads).toEqual(expect.arrayContaining(["change", "ci"]));
+    expect(on.invalidates).toEqual(expect.arrayContaining(["workspace", "change", "ci"]));
+  });
+});
