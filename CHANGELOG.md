@@ -10,6 +10,22 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.34.0] - 2026-12-26
+
+This release is about fewer needless stops. Work that an agent left unfinished can continue on its own, within the existing return limit, when `settings.continueBlockedWork` is on. A job that runs out of memory says so, instead of failing with a misleading reason, and a script check that already passed for the same code can be reused instead of run again.
+
+### Added
+
+- A `script.run` step can now opt in to reusing its last successful result with `reuse: unchanged-inputs`. When an exit gate unrelated to the step sends an item back and nothing the step depends on has changed, the script is not launched again, and the item's Activity shows the result as reused with the execution it came from. Reuse looks at the commit, the staged and working files that are tracked or not ignored (their bytes, additions and removals), the merge base with the repository's base branch, the script file, the step's settings, environment and image. For a step on a worker, the image is the one that worker's engine selects now; a worker that predates the question simply runs the step. Failed, interrupted and lost runs are never reused, a step that cannot establish its inputs runs, and steps without `reuse` behave as before. Nothing changes for an installation until a step sets the option.
+
+- A new setting, `settings.continueBlockedWork` (off by default), lets an installation with an Operator configured (`web.steering`) keep an item moving when a delivery agent reports `blocked` only because its own open review findings, failing CI runs of the current head or unsatisfied acceptance criteria still need work. When the agent's reason names only such work and the item's recorded evidence shows it, `agent.run` returns the item to the stage that corrects it, carrying the evidence as required fixes, instead of stopping it. Each continuation uses one return of `settings.maxReturns`, and at the limit the item stops as `blocked` with the usual loop-guard reason. A reason that also names an external prerequisite or a decision for a person, a claim the evidence does not show, `rejected` results and every other status keep stopping as before.
+
+### Fixed
+
+- A job whose container runs out of memory is now reported as that. A script step that fails after the kernel killed a process of its container for memory stops the item in needs-intervention, with a reason that names the step and the memory limit and tells you to raise `settings.resources.memory`; the agent is no longer sent back again and again, and the failure is not retried. A script step that succeeds in spite of a kill, and an agent run in which a process was killed, carry on with a warning in the item's history, and an agent's next run is told in its feedback that a command of the previous run was killed for memory. The container engine's own files, such as the empty `oom` file that used to turn up in the working folder and fail `workspace.pushed` with "Workspace has uncommitted changes", no longer end up there, and a file named `oom` that belongs to your repository is left alone. A worker reports a memory kill only after one happened, so a worker that is newer than its coordinator behaves as before until then; update the coordinator before its workers.
+
+- A stop that arrives while an agent is just starting always reaches it. The sandbox helper could end first and leave the command it had started running, where nothing else ends it.
+
 ## [0.33.0] - 2026-12-25
 
 Merged since v0.32.1:
