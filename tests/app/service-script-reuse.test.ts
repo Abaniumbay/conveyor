@@ -157,32 +157,39 @@ describe("a stage that an unrelated exit gate sends back", () => {
       // The first gate evaluation failed on the flaky step only; the final one passed both gates.
       expect(w.tasks(w.store, "task.failed").filter((id) => id.includes("Gate"))).toEqual(["flakyGate"]);
       expect(w.tasks(w.store, "task.passed").filter((id) => id === "flakyGate")).toHaveLength(1);
+      // The gate on the reused step passed on the attempt that reused it, and the stage reached its end.
+      expect(w.tasks(w.store, "task.passed").filter((id) => id === "reuseGate")).toHaveLength(2);
+      expect(w.store.getStageState("issue")?.status).toBe("done");
       expect(w.store.events().read({ issueId: "issue", limit: 1_000 }).filter((event) => event.type === "step.reused")).toHaveLength(1);
     } finally {
       await w.service.close();
     }
   }, 60_000);
 
-  test("the success survives a restart: a fresh service over the same database reuses it [AC-29.1]", async () => {
-    // The flaky step fails once (its gate sends the stage back and the reused step is reused), then holds until the service stops.
-    const w = await setup(["fail", "hold"]);
+  test("the success survives a restart: a fresh service over the same database reuses it on a later attempt [AC-29.1]", async () => {
+    const w = await setup(["fail"]);
     const reused = (store: ConveyorStore) => store.events().read({ issueId: "issue", limit: 1_000 }).filter((event) => event.type === "step.reused").length;
     try {
       await w.service.tick();
-      await until(() => w.launches("flaky.log") >= 2 && reused(w.store) === 1, "the stage to reuse the step and hold");
+      await w.finished(w.store);
+      // The first service ran the stage twice (the flaky gate sent it back once); the opted-in step ran once and was reused once.
       expect(w.launches("reuse.log")).toBe(1);
+      expect(reused(w.store)).toBe(1);
     } finally {
       await w.service.close();
     }
     const restarted = await open(w.configFile);
     try {
+      // The item is sent back to the stage: a new attempt on a new service, over a code folder that did not change.
+      const state = restarted.store.getStageState("issue")!;
+      const issue = restarted.store.getIssue("issue")!;
+      restarted.store.upsertIssue({ id: issue.id, repositoryId: issue.repositoryId, sourceNumber: issue.sourceNumber, sourceUrl: issue.sourceUrl, title: issue.title, body: issue.body, sourceState: "open", labels: ["conveyor", "conveyor:implementation"], sourceUpdatedAt: new Date().toISOString() });
+      restarted.store.setIssueProjection("issue", { stage: "implementation", state: "active", warning: null });
+      restarted.store.setStageState({ issueId: "issue", stageId: "implementation", status: "ready", feedbackCycle: state.feedbackCycle + 1, configHash: state.configHash });
       await restarted.service.tick();
-      await w.finished(restarted.store);
-      // The stage ran again after the restart: the flaky step passed, and the reused step was not launched again.
-      expect(w.launches("flaky.log")).toBe(3);
+      await until(() => reused(restarted.store) === 2, "the new service to reuse the success of the old one");
+      await until(() => w.launches("flaky.log") === 3 && restarted.store.getIssue("issue")?.projectedState === "done", "the stage to end");
       expect(w.launches("reuse.log")).toBe(1);
-      // The resumed attempt is the same planned act: its reuse is recorded once, not again.
-      expect(reused(restarted.store)).toBe(1);
     } finally {
       await restarted.service.close();
     }

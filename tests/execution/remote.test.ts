@@ -1076,6 +1076,36 @@ describe("a step on a worker that reuses its result", () => {
     expect(asked).not.toContain("image.id");
   });
 
+  test("a tag that moves while the step runs is not a success of the image it started from", async () => {
+    const w = await world({ root: { image: { reference: "example.com/app:1", pull: "always" } } });
+    await w.podman.keeps({ image: [OLD], volume: [] });
+    await w.podman.pullGives("example.com/app:1", "sha256:bbb");
+    const waiting = `cat > /dev/null; echo started >> ${w.seen}/starts; while [ ! -e ${w.seen}/go ]; do sleep 0.02; done; ${OK}`;
+    const step = w.run(waiting, { step: REUSE });
+    await until(() => existsSync(`${w.seen}/starts`));
+    // The registry's tag now selects another image than the one the step was prepared with.
+    await w.podman.keeps({ image: [{ ...OLD, Id: "sha256:ccc" }], volume: [] });
+    await writeFile(`${w.seen}/go`, "");
+    expect(resultOf(await step).passed).toBe(true);
+    // Nothing is kept: the same inputs run again (the pull now gives ccc, and the next success is kept for it).
+    await w.podman.pullGives("example.com/app:1", "sha256:ccc");
+    expect(resultOf(await w.run(OK, { step: REUSE })).passed).toBe(true);
+    expect(await w.runs()).toHaveLength(2);
+    await w.run(OK, { step: REUSE });
+    expect(await w.runs()).toHaveLength(2);
+  });
+
+  test("a lowered default memory of the worker runs the step again, though it asked for none", async () => {
+    const machines = { pi: { publicRepositories: false, memory: 2 * 1024 ** 3 } };
+    const w = await world({ connection: { machines } });
+    await w.run(OK, { step: REUSE });
+    await w.run(OK, { step: REUSE });
+    expect(await w.runs()).toHaveLength(1);
+    machines.pi.memory = 1024 ** 3;
+    expect(resultOf(await w.run(OK, { step: REUSE })).passed).toBe(true);
+    expect(await w.runs()).toHaveLength(2);
+  });
+
   test("AC-15.3 a changed resource limit runs the step again", async () => {
     const w = await world();
     await w.run(OK, { step: REUSE, settings: { resources: { memory: "512MiB" } } });

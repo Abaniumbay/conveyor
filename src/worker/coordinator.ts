@@ -75,6 +75,12 @@ export interface JobRequest extends Omit<WorkerNeeds, "repository"> {
 
 const sum = (own: number | undefined, services: number | undefined) => (own === undefined && services === undefined ? undefined : (own ?? 0) + (services ?? 0));
 
+/** The limits a job runs under on a machine: what it asked for, else the machine's own (a machine that does not report an amount cannot hold a container to it). */
+const limitsOf = (needs: { memory?: number | undefined; cpus?: number | undefined }, facts: Candidate["facts"], machine: Candidate["machine"]): WorkerJob["limits"] => ({
+  memory: needs.memory ?? (facts.memory === undefined ? undefined : machine?.memory),
+  cpus: needs.cpus ?? (facts.cpus === undefined ? undefined : machine?.cpus),
+});
+
 /** A job a worker holds, from its grant until nothing of it runs there any more. */
 export interface WorkerJob {
   /** The worker's name. */
@@ -198,12 +204,12 @@ export class WorkerCoordinator {
    * The worker the job may take now. A job refused for want of a slot waits, and a slot a promoted job waits for is kept
    * for it.
    */
-  #place(request: JobRequest): { worker: Candidate; name: string } {
+  #place(request: JobRequest, wait = true): { worker: Candidate; name: string } {
     let chosen: { worker: Candidate; name: string; ranked: Candidate[]; names: Map<string, string> };
     try {
       chosen = this.#choose(request);
     } catch (error) {
-      if (error instanceof NoWorkerError && error.message === "every worker that fits is busy") throw this.#wait(request);
+      if (error instanceof NoWorkerError && error.message === "every worker that fits is busy") throw wait ? this.#wait(request) : error;
       throw error;
     }
     const { ranked } = chosen;
@@ -216,7 +222,7 @@ export class WorkerCoordinator {
       if (taken) free.set(taken.id, free.get(taken.id)! - 1);
     }
     const left = ranked.find((worker) => (free.get(worker.id) ?? 0) > 0);
-    if (!left) throw this.#wait(request);
+    if (!left) throw wait ? this.#wait(request) : new NoWorkerError("every worker that fits is busy");
     return { worker: left, name: chosen.names.get(left.id)! };
   }
 
@@ -288,11 +294,7 @@ export class WorkerCoordinator {
     this.#waiting.delete(id);
     // Only what the job asked for is held, its services' included, not the limit it gets by default.
     this.#running.get(lease.id)!.asked = { memory: sum(needs.memory, services?.memory) ?? 0, cpus: sum(needs.cpus, services?.cpus) ?? 0 };
-    return this.#job(lease, name, {
-      // A machine that does not report an amount cannot hold a container to it.
-      memory: needs.memory ?? (facts.memory === undefined ? undefined : machine?.memory),
-      cpus: needs.cpus ?? (facts.cpus === undefined ? undefined : machine?.cpus),
-    });
+    return this.#job(lease, name, limitsOf(needs, facts, machine));
   }
 
   #job(lease: WorkerLease, worker: string, limits: WorkerJob["limits"]): WorkerJob {
@@ -349,24 +351,29 @@ export class WorkerCoordinator {
   }
 
   /**
-   * The worker the job would be placed on now (the best that fits and has a slot, else the best that fits) and the id of the
-   * image its engine selects for the job, asked outside any job: no lease is granted and nothing waits. Null when no worker fits
-   * or the worker does not answer in time (a worker that predates the question resets the stream).
+   * The worker `take` would place the job on now, the limits it would run under there, and the id of the image that worker's
+   * engine selects for the job (null when it holds none under a pull policy that does not pull), asked outside any job: no lease
+   * is granted and nothing waits. Null when no worker has a free slot or the worker does not answer in time (a worker that
+   * predates the question resets the stream).
    */
-  async imageFor(request: JobRequest, image: { reference: string; pull?: "missing" | "always" | undefined; platform?: string | undefined }, signal?: AbortSignal): Promise<{ worker: string; image: string } | null> {
+  async imageFor(request: JobRequest, image: { reference: string; pull?: "missing" | "always" | undefined; platform?: string | undefined }, signal?: AbortSignal, onWorker?: string): Promise<{ worker: string; image: string | null; limits: WorkerJob["limits"] } | null> {
     let worker: string;
+    let limits: WorkerJob["limits"];
     try {
-      const { ranked } = this.#choose(request);
-      worker = (ranked.find((candidate) => slotsOf({ facts: candidate.facts, machine: candidate.machine }) - this.#options.workers.activeLeases(candidate.id).length > 0) ?? ranked[0]!).id;
+      const placed = onWorker === undefined ? this.#place(request, false).worker : this.#candidates(request.origin.repositoryId).candidates.find((candidate) => candidate.id === onWorker);
+      if (!placed) return null;
+      worker = placed.id;
+      const { id: _id, origin: _origin, services: _services, ...needs } = request;
+      limits = limitsOf(needs, placed.facts, placed.machine);
     } catch (error) {
       if (error instanceof NoWorkerError) return null;
       throw error;
     }
     const stream = this.open(worker, IMAGE_ID);
     if (!stream) return null;
-    const late = Promise.withResolvers<null>();
-    const timer = setTimeout(() => late.resolve(null), IMAGE_ASK_MS);
-    const aborted = () => late.resolve(null);
+    const late = Promise.withResolvers<undefined>();
+    const timer = setTimeout(() => late.resolve(undefined), IMAGE_ASK_MS);
+    const aborted = () => late.resolve(undefined);
     signal?.addEventListener("abort", aborted, { once: true });
     try {
       const exchange = (async () => {
@@ -376,7 +383,7 @@ export class WorkerCoordinator {
       })();
       exchange.catch(() => undefined);
       const id = await Promise.race([exchange, late.promise]);
-      return id === null ? null : { worker, image: id };
+      return id === undefined ? null : { worker, image: id, limits };
     } catch {
       return null;
     } finally {

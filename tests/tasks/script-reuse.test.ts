@@ -82,11 +82,11 @@ async function world(options: { reuse?: boolean; settings?: Config; levels?: Con
     repository: { id: "repo", address: "o/r", folder: path.join(root, "repo-folder"), baseBranch: options.baseBranch ?? "main" },
     issueId, ...(signal ? { signal } : {}),
   }) as unknown as TaskDeps;
-  const run = (extra: { id?: string; issue?: string; signal?: AbortSignal; config?: Config; key?: string; resumed?: boolean } = {}) => {
+  const run = (extra: { id?: string; issue?: string; signal?: AbortSignal; config?: Config; key?: string; resumed?: boolean; epoch?: number } = {}) => {
     attempts += 1;
     const id = extra.id ?? "check";
     return runTask(registry.require("script.run"), {
-      context: { run: { stage: "implementation", attempt: attempts, taskInstanceId: id, feedback: null } } as never,
+      context: { run: { stage: "implementation", attempt: attempts, taskInstanceId: id, feedback: null, ...(extra.epoch === undefined ? {} : { stageEpoch: extra.epoch }) } } as never,
       deps: deps(extra.issue ?? "i1", extra.signal),
       config: { script: current.script, recovery: "replay-safe", sandbox: false, ...(options.reuse === false ? {} : { reuse: REUSE }), ...(current.settings ? { settings: current.settings } : {}), ...extra.config },
       instance: { id, stage: "implementation", idempotencyKey: extra.key ?? `key-${attempts}`, resumed: extra.resumed ?? false },
@@ -393,20 +393,23 @@ describe("script.run reuse: what is never reused", () => {
 
   test("an opted-in step left unfinished by a restart is not a success to reuse [AC-19.2]", async () => {
     const w = await world();
-    writeFileSync(w.flag, "sleep");
-    const stop = new AbortController();
-    const running = w.run({ signal: stop.signal });
-    while (w.launches() === 0) await Bun.sleep(20);
-    // The service restarts while the step runs: a fresh store on the same file marks what was left running as interrupted.
+    // The service stopped while the step ran: its execution is left unfinished and no success was kept.
+    w.store.stepExecutions().start({ itemId: "i1", stageId: "implementation", stepId: "check", attemptKey: "key-1", kind: "script", machine: { kind: "coordinator" } });
+    w.store.close();
     const reopened = await ConveyorStore.open(w.database);
-    expect(reopened.stepExecutions().interruptUnfinished()).toBe(1);
-    reopened.close();
-    stop.abort();
-    await running.catch(() => undefined);
-    rmSync(w.flag);
-    expect(output(await w.run()).passed).toBe(true);
-    expect(w.launches()).toBe(2);
-    expect(w.events("step.reused")).toEqual([]);
+    cleanups.push(() => reopened.close());
+    // The service's own start-up recovery of what a stop left running.
+    reopened.recoverInterruptedExecutions("h");
+    const result = await runTask(registry.require("script.run"), {
+      context: { run: { stage: "implementation", attempt: 2, taskInstanceId: "check", feedback: null } } as never,
+      deps: { store: reopened, config: { settings: { interruptGraceMs: 100 } }, repository: { id: "repo", address: "o/r", folder: path.join(w.root, "repo-folder"), baseBranch: "main" }, issueId: "i1" } as unknown as TaskDeps,
+      config: { script: w.script, recovery: "replay-safe", sandbox: false, reuse: REUSE },
+      instance: { id: "check", stage: "implementation", idempotencyKey: "key-2", resumed: false },
+    });
+    expect(output(result).passed).toBe(true);
+    expect(w.launches()).toBe(1);
+    expect(reopened.stepExecutions().ofItem("i1").map((execution) => execution.outcome).sort()).toEqual(["done", "interrupted"]);
+    expect(reopened.events().read({ issueId: "i1", limit: 100 }).filter((event) => event.type === "step.reused")).toEqual([]);
   });
 
   test("a success of another item with identical inputs is not reused [AC-23.1]", async () => {
@@ -465,6 +468,55 @@ describe("script.run reuse: what the check can read and what it was run by", () 
     expect(w.launches()).toBe(1);
     expect(w.events("step.reused")).toHaveLength(1);
     expect(objects()).toBe(before);
+  });
+
+  test("a file whose name is not valid UTF-8 cannot be proved unchanged: the step runs every time", async () => {
+    const w = await world();
+    const odd = Buffer.concat([Buffer.from(`${w.repo}/`), Buffer.from([0x66, 0xff])]);
+    writeFileSync(odd, "one");
+    await w.run();
+    writeFileSync(odd, "two");
+    await w.run();
+    expect(w.launches()).toBe(2);
+    expect(w.events("step.reused")).toEqual([]);
+  });
+
+  test("a submodule is not part of the state: the step runs every time", async () => {
+    const w = await world();
+    const nested = path.join(w.root, "nested");
+    await mkdir(nested);
+    git(nested, "init", "-q", "-b", "main");
+    await writeFile(path.join(nested, "lib.txt"), "one");
+    git(nested, "add", "-A");
+    git(nested, "commit", "-q", "-m", "lib");
+    w.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", nested, "sub");
+    w.git("commit", "-q", "-m", "submodule");
+    await w.run();
+    writeFileSync(path.join(w.repo, "sub", "lib.txt"), "two");
+    await w.run();
+    expect(w.launches()).toBe(2);
+    expect(w.events("step.reused")).toEqual([]);
+  });
+
+  test("a readable file that is not a regular file is not opened: the step runs", async () => {
+    const w = await world();
+    const pipe = path.join(w.outside, "pipe");
+    expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+    await w.run({ config: { readableFiles: [pipe] } });
+    await w.run({ config: { readableFiles: [pipe] } });
+    expect(w.launches()).toBe(2);
+  });
+
+  test("a reuse for a stage that was fenced meanwhile is not recorded", async () => {
+    const w = await world();
+    const epoch = w.store.executions().stageEpoch("i1");
+    await w.run({ epoch });
+    await expect(w.run({ epoch: epoch + 1 })).rejects.toMatchObject({ name: "StaleEpochError" });
+    expect(w.launches()).toBe(1);
+    expect(w.events("step.reused")).toEqual([]);
+    expect(w.store.stepExecutions().ofItem("i1").filter((execution) => execution.reusedFrom !== null)).toEqual([]);
+    expect(output(await w.run({ epoch })).passed).toBe(true);
+    expect(w.events("step.reused")).toHaveLength(1);
   });
 
   test("a base branch that does not resolve is an unknown comparison: the step runs every time", async () => {

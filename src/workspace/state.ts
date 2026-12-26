@@ -59,9 +59,13 @@ export async function workingState(folder: string, baseBranch: string): Promise<
   if (await realpath(await git(["rev-parse", "--show-toplevel"])) !== await realpath(folder)) throw new Error(`${folder} is not the top of a Git worktree`);
   const head = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
   const index = await git(["ls-files", "--stage", "-z"]);
+  // A checked-out submodule is one entry whose files this digest does not read: what a step reads there cannot be proved unchanged.
+  if (index.split("\0").some((entry) => entry.startsWith("160000 "))) throw new Error(`${folder} holds a submodule, whose files are not part of the state`);
   // Tracked paths (a deleted one is listed too) and untracked ones that are not ignored; the working files are read as they
   // are on disk, so what a text or line-ending attribute would normalise in Git's own trees still counts.
   const paths = [...new Set((await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).split("\0").filter(Boolean))].sort();
+  // Git's output is decoded as text: a name that is not valid UTF-8 comes back changed and could not be read as the file it names.
+  if (paths.some((name) => name.includes("\uFFFD"))) throw new Error(`${folder} holds a file whose name is not valid UTF-8`);
   const files: string[] = [];
   for (const name of paths) files.push(`${name}\0${await fileState(path.join(folder, name))}`);
   return digest(JSON.stringify({ head, index: digest(index), files: digest(files.join("\n")), mergeBase: await mergeBaseOf(git, baseBranch) }));

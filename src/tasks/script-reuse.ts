@@ -5,7 +5,7 @@
 // kept. When an input cannot be established the step runs: nothing here ever guesses.
 
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { resolvePodServices } from "../config/run-services";
@@ -28,9 +28,20 @@ function canonical(value: unknown): string {
     inner && typeof inner === "object" && !Array.isArray(inner) ? Object.fromEntries(Object.entries(inner).sort(([left], [right]) => (left < right ? -1 : 1))) : inner);
 }
 
-/** The digest of a file's content and permissions. Throws when it cannot be read: an identity that cannot be proved is not one. */
+/**
+ * The digest of a file's content and permissions. Throws when it cannot be read or is not a regular file: an identity that
+ * cannot be proved is not one, and opening a named pipe could wait for a writer (the open does not block, the type is checked
+ * on the descriptor that is then read).
+ */
 function contentOf(file: string): string {
-  return `${statSync(file).mode & 0o777}:${sha256(readFileSync(file))}`;
+  const descriptor = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(descriptor);
+    if (!info.isFile()) throw new Error(`${file} is not a regular file`);
+    return `${info.mode & 0o777}:${sha256(readFileSync(descriptor))}`;
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 export interface ReuseInputs {

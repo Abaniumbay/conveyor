@@ -202,8 +202,8 @@ export class WorkerJobs {
   /** Which image the engine holds under a reference now: what a step that ran here would start from. */
   async #imageId(stream: MultiplexedStream, incoming: Incoming): Promise<void> {
     const { reference, pull, platform } = await incoming.line(imageRequestSchema);
-    // Prepared as a job's own preparation does: the image a later job starts from is the one reported.
-    await prepareImage({ engine: "podman", reference, ...(pull ? { pull } : {}), ...(platform ? { platform } : {}) });
+    // Only a policy that pulls changes the image (as a job's own preparation would); otherwise the image held is reported and nothing is fetched.
+    if (pull === "always") await prepareImage({ engine: "podman", reference, ...(pull ? { pull } : {}), ...(platform ? { platform } : {}) });
     await say(stream, { id: await this.#options.storage.imageId(reference) });
   }
 

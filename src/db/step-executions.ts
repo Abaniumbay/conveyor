@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 
 import { eventLog } from "./event-log";
+import { StaleEpochError } from "./journal";
 
 export type ExecutionMachine = { kind: "coordinator" } | { kind: "worker"; workerId: string; name: string };
 /** How a step execution ended; `lost` is a worker lost together with the job. */
@@ -179,10 +180,21 @@ export class StepExecutions {
   }
 
   /** Keeps the successful result of a script step with the digest of its inputs, replacing the step's earlier one. */
-  keepResult(step: { itemId: string; stageId: string; stepId: string }, kept: ReusableResult): void {
-    this.#db.query(`INSERT OR REPLACE INTO step_results (item_id, stage_id, step_id, execution_id, fingerprint, worker_id, image_id, result, recorded_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(step.itemId, step.stageId, step.stepId, kept.executionId, kept.fingerprint, kept.worker?.id ?? null, kept.worker?.imageId ?? null, JSON.stringify(kept.result), now());
+  keepResult(step: { itemId: string; stageId: string; stepId: string; expectedEpoch?: number | undefined }, kept: ReusableResult): void {
+    this.#db.transaction(() => {
+      this.#fence(step.itemId, step.expectedEpoch);
+      this.#db.query(`INSERT OR REPLACE INTO step_results (item_id, stage_id, step_id, execution_id, fingerprint, worker_id, image_id, result, recorded_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(step.itemId, step.stageId, step.stepId, kept.executionId, kept.fingerprint, kept.worker?.id ?? null, kept.worker?.imageId ?? null, JSON.stringify(kept.result), now());
+    }).immediate();
+  }
+
+  /** Throws when the item's stage was fenced since the attempt that writes began (`expected`, when it is known). */
+  #fence(itemId: string, expected: number | undefined): void {
+    if (expected === undefined) return;
+    const row = this.#db.query("SELECT stage_epoch FROM item_contexts WHERE issue_id = ?").get(itemId) as { stage_epoch: number } | null;
+    const actual = row?.stage_epoch ?? 0;
+    if (actual !== expected) throw new StaleEpochError(itemId, expected, actual);
   }
 
   /** The step's last successful result, when its execution is recorded as done. */
@@ -202,14 +214,15 @@ export class StepExecutions {
    * Records that a step took the result of `original` instead of running: an execution that ended at once on no machine, and its
    * event. The record belongs to the attempt (`attemptKey`), so a replay of the same attempt records nothing again. Returns its id.
    */
-  reuse(step: { itemId: string; stageId: string; stepId: string; attemptKey: string }, original: string): string {
+  reuse(step: { itemId: string; stageId: string; stepId: string; attemptKey: string; expectedEpoch?: number | undefined }, original: string): string {
     const id = `reuse-${createHash("sha256").update([step.itemId, step.stageId, step.stepId, step.attemptKey].join("\0")).digest("hex").slice(0, 32)}`;
     this.#db.transaction(() => {
+      this.#fence(step.itemId, step.expectedEpoch);
       const at = now();
       const inserted = this.#db.query(`INSERT OR IGNORE INTO step_executions (id, item_id, stage_id, step_id, kind, started_at, finished_at, outcome, reused_from)
         VALUES (?, ?, ?, ?, 'script', ?, ?, 'done', ?)`).run(id, step.itemId, step.stageId, step.stepId, at, at, original);
       if (inserted.changes > 0) eventLog(this.#db).append("step.reused", { executionId: original, stage: step.stageId }, { issueId: step.itemId });
-    })();
+    }).immediate();
     return id;
   }
 
