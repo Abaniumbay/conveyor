@@ -17,7 +17,7 @@ const V = {
   whatHappened: "The builder stopped before finishing the review comments.",
   cause: "The build ran out of memory.",
   certainty: "likely",
-  holdsUp: "Nothing finished is at risk.",
+  finishedWork: "safe",
   whoActs: "You: pick an option below.",
   options: [
     { label: "Run it again", kind: "retry-now", recommended: true, recommendedReason: "The memory limit was only hit once.", cost: "Uses another agent run." },
@@ -71,7 +71,7 @@ describe("operator.recordStopExplanation", () => {
     const finding = w.store.findings().create({ issueId, runId: null, author: "reviewer", headSha: "abc", body: "x" });
     const F = `Problem ${finding.id} is open.`;
     const cases: Input[] = [
-      { ...V, whatHappened: F }, { ...V, cause: F }, { ...V, holdsUp: F }, { ...V, whoActs: F },
+      { ...V, whatHappened: F }, { ...V, cause: F }, { ...V, whoActs: F },
       withOption(1, { label: F }), withOption(1, { cost: F }), withOption(0, { recommendedReason: F }),
     ];
     for (const input of cases) await refuses(stopId, input);
@@ -83,7 +83,7 @@ describe("operator.recordStopExplanation", () => {
     const { transition, refuses } = await world();
     const stopId = transition("stopped");
     const text = "Criterion AC-12 failed.";
-    for (const input of [{ ...V, whatHappened: text }, { ...V, cause: text }, { ...V, cause: "AC-1 is not met." }, { ...V, holdsUp: text }, { ...V, whoActs: text },
+    for (const input of [{ ...V, whatHappened: text }, { ...V, cause: text }, { ...V, cause: "AC-1 is not met." }, { ...V, whoActs: text },
       withOption(1, { label: text }), withOption(1, { cost: text }), withOption(0, { recommendedReason: text })]) await refuses(stopId, input);
   });
 
@@ -119,10 +119,19 @@ describe("operator.recordStopExplanation", () => {
     expect(names).toContain("workspace.pushed");
     for (const name of names) await refuses(stopId, { ...V, cause: `The step ${name} failed.` });
     await refuses(stopId, withOption(1, { label: "Use operator.getItemHistory" }));
-    await refuses(stopId, { ...V, holdsUp: "operator.getItemHistory shows it." });
-    // AC-30: the Operator may not claim that an item waits; Conveyor lists those from its dependencies.
-    await refuses(stopId, { ...V, holdsUp: "Imaginary item waits for this." });
-    await refuses(stopId, { ...V, holdsUp: "The export work is blocked by it." });
+    // AC-30: the Operator gives no holds-up text, so it cannot invent a waiting item; only finishedWork is taken.
+    await refuses(stopId, { ...V, holdsUp: "The export cannot proceed until this is fixed." });
+    await refuses(stopId, { ...V, finishedWork: "The export cannot proceed until this is fixed." });
+    await refuses(stopId, { ...V, finishedWork: "maybe" });
+  });
+
+  test("AC-30: finishedWork is worded by Conveyor, so no Operator text reaches the holds-up part", async () => {
+    const { transition, call, stored } = await world();
+    const stopId = transition("stopped");
+    await call(stopId, { ...V, finishedWork: "at-risk" });
+    expect(stored(stopId)?.holdsUp).toBe("Finished work may be at risk.");
+    await call(stopId, V);
+    expect(stored(stopId)?.holdsUp).toBe("Nothing finished is at risk.");
   });
 
   test("AC-15.2: the bare words of a name are accepted", async () => {

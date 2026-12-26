@@ -154,8 +154,14 @@ export interface RecordContext {
 }
 
 const CRITERION_NUMBER = /\bAC-\d+\b/;
-/** Words with which the Operator would claim that other work waits; Conveyor reads that from its recorded dependencies. */
-const WAITING_CLAIM = /\b(wait(s|ing|ed)?|blocks?|blocking|blocked|depend(s|ing|ent|ents|encies)?|held up|holds? up)\b/i;
+/** The Operator only says whether finished work is at risk; Conveyor words it and lists waiting items from its dependencies. */
+export const FINISHED_WORK = ["safe", "at-risk"] as const;
+export type FinishedWork = (typeof FINISHED_WORK)[number];
+const FINISHED_WORK_TEXT: Record<FinishedWork, string> = {
+  safe: "Nothing finished is at risk.",
+  "at-risk": "Finished work may be at risk.",
+};
+export const finishedWorkText = (value: FinishedWork): string => FINISHED_WORK_TEXT[value];
 const COMMIT_HASH = /\b[0-9a-f]{7,40}\b/i;
 
 /** The owner-facing texts of an explanation, as `[where, text]`. */
@@ -172,18 +178,10 @@ function shownTexts(input: RecordedExplanation): Array<[string, string]> {
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Why the holds-up text claims that other work waits, or null: only Conveyor's dependency records say that. */
-function waitingClaimError(where: string, text: string): string | null {
-  const claims = where === "what it holds up" && WAITING_CLAIM.test(text);
-  return claims ? "The what-it-holds-up text may only say whether finished work is at risk; Conveyor lists the waiting items itself" : null;
-}
-
 /** The first shown text that carries something an owner cannot read, or null. */
 function textError(input: RecordedExplanation, context: RecordContext): string | null {
   const names = context.taskNames.map((name) => new RegExp(`(?<![A-Za-z0-9.])${escapeRegExp(name)}(?![A-Za-z0-9])`));
   for (const [where, text] of shownTexts(input)) {
-    const claim = waitingClaimError(where, text);
-    if (claim !== null) return claim;
     for (const id of context.findingIds) if (id.length > 0 && text.includes(id)) return `The ${where} contains a review finding id; say it in plain words`;
     if (CRITERION_NUMBER.test(text)) return `The ${where} contains a criterion number; say it in plain words`;
     if (COMMIT_HASH.test(text)) return `The ${where} contains a commit hash; say it in plain words`;

@@ -1091,7 +1091,7 @@ task-input operator.moveBacklogItem itemId
 task-input operator.moveBacklogItem position
 task-input operator.recordStopExplanation cause
 task-input operator.recordStopExplanation certainty
-task-input operator.recordStopExplanation holdsUp
+task-input operator.recordStopExplanation finishedWork
 task-input operator.recordStopExplanation itemId
 task-input operator.recordStopExplanation options
 task-input operator.recordStopExplanation options[].cost

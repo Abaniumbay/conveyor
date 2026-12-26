@@ -91,7 +91,7 @@ function failures(f: Fixture) {
 
 const EXPLANATION: Record<string, unknown> = {
   whatHappened: "The build failed in the check that runs the string tests.",
-  cause: "A test expects `ok` and gets nothing.", certainty: "likely", holdsUp: "Nothing finished is at risk.", whoActs: "You: choose an option.",
+  cause: "A test expects `ok` and gets nothing.", certainty: "likely", finishedWork: "safe", whoActs: "You: choose an option.",
   options: [
     { label: "Run it again", kind: "retry-now", recommended: true, recommendedReason: "It failed only once.", cost: "Uses another agent run." },
     { label: "Pause the item", kind: "pause", recommended: false, cost: "Nothing moves until you resume it." },
@@ -401,7 +401,7 @@ describe("the stop-explanation run's prompt", () => {
     f.stop("stop-1");
     await finish(f);
     const prompt = f.calls[0]!.prompt;
-    for (const needle of ["operator.recordStopExplanation", "whatHappened", "certain, likely or unknown", "Say unknown", "holdsUp", "whoActs", "two to four", "exactly one recommended", "recommendedReason", "cost or risk", "finding ids, criterion numbers, commit hashes"]) {
+    for (const needle of ["operator.recordStopExplanation", "whatHappened", "certain, likely or unknown", "Say unknown", "finishedWork", "whoActs", "two to four", "exactly one recommended", "recommendedReason", "cost or risk", "finding ids, criterion numbers, commit hashes"]) {
       expect(prompt).toContain(needle);
     }
     expect(prompt).not.toContain("300");

@@ -5,7 +5,7 @@ describe("stop-explanation instructions and documentation", () => {
   test("operator instructions state the five parts and the option rules", async () => {
     for (const file of ["examples/config/instructions/omid.md", "skills/conveyor-operator/SKILL.md"]) {
       const text = await readFile(file, "utf8");
-      for (const needle of ["operator.recordStopExplanation", "whatHappened", "certain, likely or unknown", "Say unknown", "holdsUp", "whoActs", "two to four", "exactly one recommended", "recommendedReason", "Conveyor writes what each option does", "Do not include log excerpts"]) {
+      for (const needle of ["operator.recordStopExplanation", "whatHappened", "certain, likely or unknown", "Say unknown", "finishedWork", "whoActs", "two to four", "exactly one recommended", "recommendedReason", "Conveyor writes what each option does", "Do not include log excerpts"]) {
         expect(text).toContain(needle);
       }
       expect(text).not.toContain("recordStopSummary");

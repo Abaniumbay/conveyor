@@ -4,7 +4,7 @@
 
 import { z } from "zod";
 
-import { CERTAINTIES, OPTION_KINDS, earlierStages, explanationError, type RecordedExplanation } from "../core/stop-explanation";
+import { CERTAINTIES, FINISHED_WORK, OPTION_KINDS, earlierStages, explanationError, finishedWorkText, type RecordedExplanation } from "../core/stop-explanation";
 import { defineGroup, pass, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 
@@ -45,7 +45,7 @@ const stopExplanationInput = z.object({
   whatHappened: shown(400),
   cause: shown(600),
   certainty: z.enum(CERTAINTIES),
-  holdsUp: shown(600),
+  finishedWork: z.enum(FINISHED_WORK),
   whoActs: shown(400),
   options: z.array(z.object({
     label: shown(80),
@@ -214,7 +214,7 @@ const reportStoppedItemOutcome: TaskDefinition<unknown, z.infer<typeof scheduled
 const recordStopExplanation: TaskDefinition<unknown, z.infer<typeof stopExplanationInput>, Deps> = {
   name: "operator.recordStopExplanation",
   kind: "tool",
-  description: "Record the explanation of the item's current stop for its owner, in plain words: what happened (one sentence), the cause and how sure you are (certain, likely or unknown; say unknown when it is), what it holds up and whether finished work is at risk, who has to act, and two to four options with exactly one recommended. Each option has a label, a kind (retry-now, retry-later with delayMinutes, return with an earlier stage, or pause), its cost or risk, and for the recommended one the reason. Conveyor writes what each option does. Never write finding ids, criterion numbers, commit hashes or tool names. Only for the item and stop this run was started for; it never changes the item.",
+  description: "Record the explanation of the item's current stop for its owner, in plain words: what happened (one sentence), the cause and how sure you are (certain, likely or unknown; say unknown when it is), whether finished work is at risk (finishedWork: safe or at-risk; Conveyor words it and lists the waiting items itself), who has to act, and two to four options with exactly one recommended. Each option has a label, a kind (retry-now, retry-later with delayMinutes, return with an earlier stage, or pause), its cost or risk, and for the recommended one the reason. Conveyor writes what each option does. Never write finding ids, criterion numbers, commit hashes or tool names. Only for the item and stop this run was started for; it never changes the item.",
   reads: [], writes: [], invalidates: [], input: stopExplanationInput, mutating: true,
   async run({ deps, input }) {
     const scope = operator(deps).stopExplanation;
@@ -227,7 +227,7 @@ const recordStopExplanation: TaskDefinition<unknown, z.infer<typeof stopExplanat
     const stage = deps.store.listStageTransitions(scope.itemId).find((transition) => transition.id === scope.stopId)?.toStage ?? issue.projectedStage;
     const { createTaskRegistry } = await import("./catalogue");
     const explanation: RecordedExplanation = {
-      whatHappened: input!.whatHappened, cause: input!.cause, certainty: input!.certainty, holdsUp: input!.holdsUp, whoActs: input!.whoActs,
+      whatHappened: input!.whatHappened, cause: input!.cause, certainty: input!.certainty, holdsUp: finishedWorkText(input!.finishedWork), whoActs: input!.whoActs,
       options: input!.options.map(({ recommendedReason, delayMinutes, stage: returnStage, ...option }) => ({
         ...option, ...(recommendedReason === undefined ? {} : { recommendedReason }),
         ...(delayMinutes === undefined ? {} : { delayMinutes }), ...(returnStage === undefined ? {} : { stage: returnStage }),

@@ -17,7 +17,7 @@ An explanation has five parts, in plain language, for someone who does not know 
 
 1. `whatHappened`: one or two short sentences naming what stopped and where. Never a generic statement such as "CI failed" or "something went wrong".
 2. `cause` and `certainty`: say whether the cause is certain, likely or unknown. Say unknown when the evidence does not show it; never speculate.
-3. `holdsUp`: what the stop delays or puts at risk, besides the items waiting for it, which Conveyor lists itself.
+3. `finishedWork`: `safe` or `at-risk`, whether finished work is at risk. Give no text: Conveyor words it and lists the items waiting for the stop itself.
 4. `whoActs`: who has to do something next, and what.
 5. `options`: two to four concrete choices, exactly one recommended (with `recommendedReason`), each with a cost or risk. An option's kind is `retry-now`, `retry-later` (with `delayMinutes`), `return` (with an earlier stage to go back to) or `pause`. Conveyor writes what each option does, so do not describe it.
 
