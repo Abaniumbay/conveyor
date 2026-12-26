@@ -26,7 +26,8 @@ function forward(port: number, socketPath: string): Promise<net.Server> {
   });
 }
 
-async function bridge(argument: string | undefined): Promise<number> {
+/** Runs one bridge in this process and returns the status to exit with. */
+export async function bridge(argument: string | undefined): Promise<number> {
   const spec = JSON.parse(argument ?? "") as Spec;
   await Promise.all(spec.forwards.map((entry) => forward(entry.port, entry.socket)));
   if (spec.command.length === 0) {
@@ -38,8 +39,10 @@ async function bridge(argument: string | undefined): Promise<number> {
       process.stdin.resume();
     });
   }
-  const child = Bun.spawn(spec.command, { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: process.env });
-  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
+  // Listens first: a signal that arrives while the command starts would otherwise end the bridge and leave the command running.
+  let child: ReturnType<typeof Bun.spawn> | undefined;
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => child?.kill(signal));
+  child = Bun.spawn(spec.command, { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: process.env });
   const code = await child.exited;
   return child.signalCode ? 128 + (({ SIGTERM: 15, SIGINT: 2, SIGHUP: 1, SIGKILL: 9 } as Record<string, number>)[child.signalCode] ?? 1) : code;
 }

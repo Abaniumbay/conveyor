@@ -45,6 +45,12 @@ exec "$@"
   };
 }
 
+/**
+ * How long a stopped run may take before it is killed. The `bwrap` of these tests has no process namespace, so killing
+ * it before it passed the stop on would leave the fake Claude running with the output open, and the run waiting for it.
+ */
+const STOP_GRACE_MS = 10_000;
+
 const successfulResult = '{"type":"result","subtype":"success","is_error":false,"session_id":"s","usage":{"input_tokens":1,"output_tokens":1},"structured_output":{"version":1,"outcome":"success","status":"done","summary":"Done","reason":null,"metrics":{},"artifacts":[]}}';
 
 describe("claude code runner", () => {
@@ -239,7 +245,7 @@ exec tail -f /dev/null
 `);
     const controller = new AbortController();
     const ready = path.join(run.root, "ready");
-    const execution = run.run({ READY: ready }, { signal: controller.signal, interruptGraceMs: 20 });
+    const execution = run.run({ READY: ready }, { signal: controller.signal, interruptGraceMs: STOP_GRACE_MS });
     for (let attempt = 0; attempt < 100 && !existsSync(ready); attempt++) await Bun.sleep(5);
     expect(existsSync(path.join(run.artifactsDirectory, "home", "tool-state"))).toBe(true);
 
@@ -255,7 +261,7 @@ echo cache > "$HOME/tool-state"
 exec tail -f /dev/null
 `);
 
-    await expect(run.run({}, { timeoutMs: 20, interruptGraceMs: 20 })).rejects.toThrow("timed out");
+    await expect(run.run({}, { timeoutMs: 20, interruptGraceMs: STOP_GRACE_MS })).rejects.toThrow("timed out");
 
     expect(existsSync(path.join(run.artifactsDirectory, "home"))).toBe(false);
   });
@@ -326,7 +332,7 @@ exec tail -f /dev/null
     const controller = new AbortController();
     await mkdir(outside);
 
-    const execution = run.run({ OUTSIDE: outside, READY: ready }, { signal: controller.signal, interruptGraceMs: 20 });
+    const execution = run.run({ OUTSIDE: outside, READY: ready }, { signal: controller.signal, interruptGraceMs: STOP_GRACE_MS });
     for (let attempt = 0; attempt < 100 && !existsSync(ready); attempt++) await Bun.sleep(5);
     controller.abort();
 

@@ -882,7 +882,8 @@ describe("Steering", () => {
 
   test("a steering request is refused when it is empty, while draining, or while another runs", async () => {
     let finish!: () => void;
-    const { steering, state } = await setup({ runSteering: () => new Promise((resolve) => { finish = () => resolve(SUMMARY); }) });
+    const running = Promise.withResolvers<void>();
+    const { steering, state } = await setup({ runSteering: () => new Promise((resolve) => { finish = () => resolve(SUMMARY); running.resolve(); }) });
     await expect(steering.start("   ")).rejects.toThrow("between 1 and 12000 characters");
     state.draining = true;
     await expect(steering.start("Look")).rejects.toThrow("Conveyor is draining");
@@ -890,20 +891,22 @@ describe("Steering", () => {
     const runId = await steering.start("Look");
     await expect(steering.start("Look again")).rejects.toThrow("A steering agent is already running");
     expect(steering.busy).toBe(true);
-    await Bun.sleep(5);
+    await running.promise;
     finish();
     await steering.waitFor(runId);
     expect(steering.busy).toBe(false);
   });
 
   test("an interrupted run is recorded as interrupted with its error", async () => {
+    const running = Promise.withResolvers<void>();
     const { world, steering } = await setup({
       runSteering: (input) => new Promise((_resolve, reject) => {
         input.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        running.resolve();
       }),
     });
     const runId = await steering.start("Look");
-    await Bun.sleep(5);
+    await running.promise;
     steering.interruptAll();
     await steering.waitFor(runId);
     expect(world.store.getRun(runId)).toMatchObject({ status: "interrupted", result: { reason: "aborted" } });

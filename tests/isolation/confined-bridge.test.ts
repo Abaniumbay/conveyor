@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { BRIDGE_READY } from "../../src/isolation/bridge";
+import { BRIDGE_READY, bridge as runInProcess } from "../../src/isolation/bridge";
 import { confinedBridgeCommand, sandboxCommand } from "../../src/isolation/sandbox";
 import { BUILD } from "../../src/version";
 
@@ -53,6 +53,37 @@ describe("the confined egress wrapper's bridge command", () => {
     const { argv, mounts } = confinedArgv(false);
     expect(argv.slice(0, argv.indexOf("--"))).toEqual([path.join(root, "bwrap"), "--unshare-net", "--unshare-pid", "--die-with-parent", ...mounts]);
   });
+});
+
+describe("a bridge that is stopped while its command starts", () => {
+  test("hands a stop to the command it runs and reports how that ended", async () => {
+    const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+    const before = new Set<unknown>(signals.flatMap((signal) => process.listeners(signal)));
+    try {
+      const status = runInProcess(JSON.stringify({ forwards: [], command: ["tail", "-f", "/dev/null"] }));
+      while (process.listeners("SIGTERM").every((listener) => before.has(listener))) await Bun.sleep(1);
+      for (const listener of process.listeners("SIGTERM")) if (!before.has(listener)) listener("SIGTERM");
+      expect(await status).toBe(143);
+    } finally {
+      for (const signal of signals) {
+        for (const listener of process.listeners(signal)) if (!before.has(listener)) process.off(signal, listener);
+      }
+    }
+  });
+
+  for (const compiled of [true, false]) {
+    test(`passes the stop on and leaves nothing running (${compiled ? "the subcommand" : "the inline program"})`, async () => {
+      // The command stops the bridge as its first act, so the signal can arrive before the bridge has done anything else.
+      const spec = JSON.stringify({ forwards: [], command: ["/bin/sh", "-c", "kill -TERM $PPID; exec tail -f /dev/null"] });
+      const argv = compiled ? [process.execPath, cli, "__bridge", spec] : confinedBridgeCommand(spec);
+      for (let round = 0; round < 5; round++) {
+        const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+        // The output closes only when the command ended too.
+        const [code] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+        expect(code).toBe(143);
+      }
+    }, 30_000);
+  }
 });
 
 async function bridge(spec: unknown): Promise<{ code: number; stdout: string }> {
