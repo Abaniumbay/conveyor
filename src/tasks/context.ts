@@ -256,6 +256,8 @@ export interface CiContext {
     log: string | null;
     /** The failed tests of a failed run, named by its JUnit report or its log; absent when no test is named unambiguously. */
     tests?: Array<{ suite: string | null; file: string | null; name: string; error: string }>;
+    /** Where `tests` were named from. */
+    testsFrom?: "report" | "log";
   }>;
 }
 

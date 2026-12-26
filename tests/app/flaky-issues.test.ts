@@ -8,10 +8,11 @@ import { RepositorySync } from "../../src/app/repository-sync";
 import { flakyTestKey, type FlakyTest } from "../../src/db/flaky";
 import { parseManagedSections } from "../../src/source/managed-sections";
 import type { SourceIssue } from "../../src/source/types";
+import { ciRun, ciWorld, cleanDirectories, report, visit } from "../support/ci-world";
 import { itemWorld, type ItemWorld } from "../support/item-world";
 
 let opened: ItemWorld | null = null;
-afterEach(async () => { await opened?.close(); opened = null; });
+afterEach(async () => { await opened?.close(); opened = null; await cleanDirectories(); });
 
 const TEST: FlakyTest = { suite: "Cart", file: null, name: "totals" };
 const KEY = flakyTestKey("Tests", TEST);
@@ -52,8 +53,8 @@ async function setup(options: { ci?: Record<string, unknown> } = {}) {
     forgetRepository: () => {},
     forgetIssue: () => {},
   };
-  const makeSync = () => new RepositorySync({
-    config: world.config, store: world.store, source, fencedSource: () => source, trust: { isTrusted: async () => true },
+  const makeSync = (syncStore: ItemWorld["store"] = world.store) => new RepositorySync({
+    config: world.config, store: syncStore, source, fencedSource: () => source, trust: { isTrusted: async () => true },
     webhooks: { url: () => null, register: async () => {}, redeliverMissed: async () => 0, ping: async () => true },
     purge: async () => {}, resumePurges: () => {}, interruptIneligibleRuns: () => [], runsEnded: async () => {}, schedule: () => {},
     refreshStatusComments: () => {}, restoreFeedback: () => {}, relabelOldPausedItems: async () => {},
@@ -265,5 +266,52 @@ describe("filing is safe and resumes without losing evidence", () => {
     expect(t.calls.created).toHaveLength(1);
     expect(t.calls.comments).toHaveLength(1);
     expect(t.calls.comments[0]!.markdown).toContain("runs/130");
+  });
+});
+
+describe("the gate files through the real filer", () => {
+  const JUNIT = { junit: { artifact: "junit", path: "*.xml" } };
+  const failing = (id: string, attempt: string) => ciRun("Tests", "failed", { id, group: `g-${attempt}`, attempt });
+
+  async function gate(ci: Record<string, unknown>, log?: string) {
+    const t = await setup({ ci });
+    const w = await ciWorld({ config: t.world.config, address: "owner/my-app", filing: (store) => t.filer(t.makeSync(store), store) });
+    w.provider.runs = [ciRun("Tests", "failed", { id: "id-1", group: "g", attempt: "1" })];
+    if (log === undefined) w.provider.reportsByCommit.head1 = [report("g", [{ classname: "Cart", name: "totals" }], { attempt: "1" })];
+    else w.provider.logs["id-1"] = log;
+    w.provider.onRerun = () => { w.provider.runs = [ciRun("Tests", "passed", { id: "id-2", group: "g", attempt: "2" })]; };
+    return { t, w };
+  }
+
+  test("AC-40.1 AC-51.1 AC-52.1: with the setting omitted a detection creates the issue, and the next failure comments on it", async () => {
+    const { t, w } = await gate(JUNIT);
+    await visit(w);
+    expect(await visit(w)).toMatchObject({ status: "pass" });
+    expect(t.calls.created).toHaveLength(1);
+    expect(t.calls.created[0]).toMatchObject({ address: "owner/my-app" });
+    expect(t.calls.created[0]!.title).toContain("Cart#totals");
+    w.changeState.change.headSha = "head2";
+    w.provider.runs = [failing("id-9", "9")];
+    w.provider.reportsByCommit.head2 = [report("g-9", [{ classname: "Cart", name: "totals", message: "again" }], { attempt: "9" })];
+    await visit(w);
+    expect(t.calls.created).toHaveLength(1);
+    expect(t.calls.comments).toHaveLength(1);
+    expect(t.calls.comments[0]!.markdown).toContain("head2");
+  });
+
+  test("AC-51.1: with filing disabled nothing is created or commented, and the detection is in the history", async () => {
+    const { t, w } = await gate({ ...JUNIT, flaky: { fileIssues: false } });
+    await visit(w); await visit(w);
+    expect(t.calls.created).toEqual([]);
+    expect(t.calls.comments).toEqual([]);
+    expect(w.store.flakyTests().detections("repo")).toHaveLength(1);
+    expect(w.store.events().read({ type: "ci.flakyTest" })).toHaveLength(1);
+  });
+
+  test("AC-53.1: a check whose failing test is not known creates no issue", async () => {
+    const { t, w } = await gate({}, "##[error]Process completed with exit code 1.");
+    await visit(w); await visit(w); await visit(w);
+    expect(w.store.flakyTests().detections("repo").map((entry) => entry.test)).toEqual([null]);
+    expect(t.calls.created).toEqual([]);
   });
 });

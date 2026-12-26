@@ -12,6 +12,9 @@ import { junitCases, type JunitCase } from "../tasks/change-criteria";
 const MAX_FAILED_TESTS = 200;
 const ERROR_LINES = 3;
 const ERROR_CHARS = 2_000;
+/** What one failed test of a report keeps, and the size of a report that is read at all: evidence is bounded like the logs are. */
+const TEST_ERROR_CHARS = 1_000;
+const MAX_REPORT_CHARS = 5_000_000;
 
 /** The same error twice, whatever differs only in timestamps, paths, ids, durations or hashes. */
 export function errorSignature(error: string): string {
@@ -68,13 +71,37 @@ export function failuresFromReports(reports: readonly CiTestReport[], run: Pick<
   if (mine.length === 0 || mine.some((report) => report.error !== undefined)) return null;
   const failures: FailedTest[] = [];
   for (const report of mine) {
+    if (report.content.length > MAX_REPORT_CHARS) return null;
     const cases = junitCases(report.content, report.path);
     if ("error" in cases || !wellFormed(report.content, cases.length)) return null;
-    for (const test of cases.filter(failedCase)) failures.push({ suite: test.suite ?? test.suiteName ?? null, file: test.file ?? null, name: test.name, error: (test.message ?? "").slice(0, ERROR_CHARS) });
+    for (const test of cases.filter(failedCase)) failures.push({ suite: test.suite ?? test.suiteName ?? null, file: test.file ?? null, name: test.name, error: (test.message ?? "").slice(0, TEST_ERROR_CHARS) });
     if (failures.length > MAX_FAILED_TESTS) return null;
   }
   return failures.length > 0 ? failures : null;
 }
+
+/**
+ * What the usable JUnit reports of a passed run say about one test: `passed` when it ran and passed, `not-passed` when the report
+ * has it skipped, failed or not at all, and null when no usable report applies (then nothing is known either way).
+ */
+export function passedInReports(reports: readonly CiTestReport[], run: Pick<CiRun, "id" | "group" | "attempt">, test: FlakyTest): "passed" | "not-passed" | null {
+  const mine = reports.filter((report) => report.runId === (run.group ?? run.id) && !report.stale
+    && !(report.attempt !== undefined && run.attempt !== undefined && report.attempt !== run.attempt));
+  if (mine.length === 0 || mine.some((report) => report.error !== undefined)) return null;
+  let passed = false;
+  for (const report of mine) {
+    if (report.content.length > MAX_REPORT_CHARS) return null;
+    const cases = junitCases(report.content, report.path);
+    if ("error" in cases || !wellFormed(report.content, cases.length)) return null;
+    for (const found of cases) {
+      if ((found.suite ?? found.suiteName ?? null) === test.suite && (found.file ?? null) === test.file && found.name === test.name && found.outcome === "passed") passed = true;
+    }
+  }
+  return passed ? "passed" : "not-passed";
+}
+
+/** Failed tests of a run with where they were named from. */
+export interface NamedTests { tests: FailedTest[]; from: "report" | "log" }
 
 /**
  * Names the failed tests of each failed run at a commit: from the repository's JUnit report when it gives one, else from the run's
@@ -88,21 +115,26 @@ export async function nameFailedRuns(input: {
   failed: readonly CiRun[];
   locator: CiTestReportLocator | undefined;
   log: (run: CiRun) => Promise<string | null>;
-}): Promise<Map<string, FailedTest[]>> {
-  const named = new Map<string, FailedTest[]>();
+  /** Runs already named from a report earlier: their immutable artifact is not read again. */
+  stored?: (run: CiRun) => FailedTest[] | null;
+}): Promise<Map<string, NamedTests>> {
+  const named = new Map<string, NamedTests>();
   if (input.failed.length === 0) return named;
+  const settled = (run: CiRun) => input.stored?.(run) ?? null;
   let reports: CiTestReport[] = [];
-  if (input.locator && input.provider.reports) {
+  if (input.locator && input.provider.reports && input.failed.some((run) => settled(run) === null)) {
     try { reports = await input.provider.reports(input.change, input.commit, input.listed, input.locator); }
     catch { reports = []; }
   }
   for (const run of input.failed) {
     // One workflow invocation with several failed runs has one report for all of them: it cannot say which run each case belongs to.
+    const kept = settled(run);
+    if (kept) { named.set(run.id, { tests: kept, from: "report" }); continue; }
     const siblings = input.failed.filter((other) => (other.group ?? other.id) === (run.group ?? run.id)
       && !(other.attempt !== undefined && run.attempt !== undefined && other.attempt !== run.attempt)).length;
     const fromReport = siblings === 1 ? failuresFromReports(reports, run) : null;
     const tests = fromReport ?? failuresFromLog(await input.log(run));
-    if (tests) named.set(run.id, tests);
+    if (tests) named.set(run.id, { tests, from: fromReport ? "report" : "log" });
   }
   return named;
 }

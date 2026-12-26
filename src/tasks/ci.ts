@@ -11,11 +11,11 @@ import { z } from "zod";
 import { RepositoryPausedError } from "../core/repository-pause";
 import { observeCi, observeCiError } from "../app/indicators";
 import { boundLog, boundSnapshotLogs, ciFailureFingerprint, classifyRuns, ciAnnouncement, describeCiFailure, describeNeverStartedCi, readRunLog } from "../app/ci-gate";
-import { compareExecutions, errorSignature, nameFailedRuns, testKeyOf } from "../app/flaky";
+import { compareExecutions, errorSignature, nameFailedRuns, passedInReports, testKeyOf } from "../app/flaky";
 import { ciFlakyPolicy } from "../config/schema";
 import { displayFlakyTest, flakyTestKey, type FailedTest, type FlakyTest } from "../db/flaky";
 import { log } from "../log/logger";
-import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiProvider } from "../app/ci-provider";
+import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiProvider, type CiTestReport } from "../app/ci-provider";
 import type { CodeHost } from "../codehost/types";
 import { changeTopic, ciTopic } from "../events/topics";
 import { StaleEpochError, type CiGateObservation, type CiMarkKind, type ExecutionStore } from "../db/journal";
@@ -139,10 +139,15 @@ const load: TaskDefinition<unknown, unknown, Deps> = {
     const named = await nameFailedRuns({
       provider, change: target, commit: head, listed, failed: failedRuns,
       locator: deps.config.repositories[deps.repository.id]?.ci.junit, log: async (run) => logs.get(run.id) ?? null,
+      // A run named from its report is named for good: its artifact is immutable and is not downloaded again on every poll.
+      stored: (run) => {
+        const earlier = deps.store.flakyTests().execution(deps.repository.id, `ci:${run.id}`);
+        return earlier?.testsFrom === "report" && earlier.tests ? earlier.tests : null;
+      },
     });
     for (const entry of runs) {
-      const tests = named.get(entry.id);
-      if (tests) entry.tests = tests;
+      const found = named.get(entry.id);
+      if (found) { entry.tests = found.tests; entry.testsFrom = found.from; }
     }
     const snapshot: CiContext = {
       headSha: head,
@@ -270,10 +275,10 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
       const current = deps.store.executions().stageEpoch(deps.issueId);
       if (current !== context.run.stageEpoch) throw new StaleEpochError(deps.issueId, context.run.stageEpoch, current);
     }
-    const observed = await observeFlaky({ deps, snapshot, sha });
+    const observed = await observeFlaky({ deps, snapshot, sha, target: { ...ciChange(change), repository: deps.repository.address }, run: context.run });
     const result = await gate(args, observed);
     // A detection is told once: with the gate's own message when it passes after a rerun, else on its own.
-    if (!observed.told && observed.fresh.length > 0) await announceFlaky({ deps, instance, sha }, observed.fresh);
+    if (!observed.told && observed.fresh.length > 0) { fenceEpoch(deps, context.run); await announceFlaky({ deps, instance, sha }, observed.fresh); }
     return result;
   },
 };
@@ -621,6 +626,11 @@ async function requestReruns(scope: RerunScope & { targets: FailedRun[]; request
   return pending(`Waiting for CI at ${sha}: ${waitingOn.join(", ")}.`, ciWait(deps.repository.address, change, head, waitingOn.length, 0));
 }
 
+const toCiRun = (run: FailedRun): CiRun => ({
+  id: run.id, name: run.name, url: run.url, state: run.state, canRerun: run.rerunnable, hasLog: run.hasLog,
+  ...(run.group === undefined ? {} : { group: run.group }), ...(run.attempt === undefined ? {} : { attempt: run.attempt }),
+});
+
 interface Observed {
   /** Detections this visit recorded for the first time. */
   fresh: Array<{ check: string; test: FlakyTest | null; key: string; /** Set when the evidence is a base-branch commit's result. */ base?: string }>;
@@ -628,6 +638,16 @@ interface Observed {
   filing: string[];
   /** Whether a message already told them. */
   told: boolean;
+}
+
+/** CI executions are comparable within one commit and one workflow invocation: a same-named job of another workflow is another check. */
+const groupOf = (head: string, run: { group?: string }) => run.group === undefined ? head : `${head}|${run.group}`;
+
+/** Writes made after an await belong to the stage that started them: a stage that moved on meanwhile publishes nothing. */
+function fenceEpoch(deps: Deps, run: { stageEpoch: number } | null | undefined): void {
+  if (!run) return;
+  const current = deps.store.executions().stageEpoch(deps.issueId);
+  if (current !== run.stageEpoch) throw new StaleEpochError(deps.issueId, run.stageEpoch, current);
 }
 
 const flakyStore = (deps: Deps) => deps.store.flakyTests();
@@ -639,19 +659,20 @@ const errorOf = (execution: { tests: FailedTest[] | null }, test: FlakyTest): st
  * the executions of one check at one commit, compared with each other, in whichever order they ended. A test already known to be
  * flaky that fails in an execution has that failure recorded as evidence of its own.
  */
-async function observeFlaky({ deps, snapshot, sha }: { deps: Deps; snapshot: CiContext; sha: string }): Promise<Observed> {
+async function observeFlaky({ deps, snapshot, sha, target, run: stageRun }: { deps: Deps; snapshot: CiContext; sha: string; target: CiChange; run?: { stageEpoch: number } | null | undefined }): Promise<Observed> {
   const store = flakyStore(deps);
   const repositoryId = deps.repository.id;
   const head = snapshot.headSha;
   const at = now(deps).toISOString();
   const observed: Observed = { fresh: [], told: false, filing: [] };
-  const checked = new Set<string>();
+  const checked = new Map<string, { group: string; check: string }>();
   const fileKeys = new Set<string>();
   for (const run of snapshot.runs) {
     if (run.neverStarted !== undefined || (run.state !== "failed" && run.state !== "passed")) continue;
     const key = `ci:${run.id}`;
-    store.recordExecution({ repositoryId, key, group: head, commit: head, check: run.name, outcome: run.state, tests: run.state === "failed" ? run.tests ?? null : null, runRef: run.url ?? run.id, at });
-    checked.add(run.name);
+    const group = groupOf(head, run);
+    store.recordExecution({ repositoryId, key, group, commit: head, check: run.name, outcome: run.state, tests: run.state === "failed" ? run.tests ?? null : null, testsFrom: run.state === "failed" && run.tests ? run.testsFrom ?? "log" : null, runRef: run.url ?? run.id, at });
+    checked.set(`${group}\u0000${run.name}`, { group, check: run.name });
     // A failure of a test known to be flaky is one more failing execution of it, wherever it is first seen.
     if (run.state === "failed") {
       for (const test of run.tests ?? []) {
@@ -661,8 +682,25 @@ async function observeFlaky({ deps, snapshot, sha }: { deps: Deps; snapshot: CiC
       }
     }
   }
-  for (const check of checked) {
-    for (const flake of compareExecutions(store.executions(repositoryId, head, check))) {
+  // A test that failed in one execution and "passed" in a green one is flaky only when the green execution shows it ran and passed:
+  // a usable report that skipped or omitted it proves nothing. Without a usable report nothing is known either way.
+  const locator = deps.config.repositories[deps.repository.id]?.ci.junit;
+  let reportsRead: CiTestReport[] | null | undefined;
+  const readReports = async (): Promise<CiTestReport[] | null> => {
+    if (reportsRead !== undefined) return reportsRead;
+    const provider = providerOf(deps);
+    if (!locator || !provider.reports) return reportsRead = null;
+    try { return reportsRead = await provider.reports(target, head, snapshot.runs.map(toCiRun), locator); }
+    catch { return reportsRead = null; }
+  };
+  for (const { group, check } of checked.values()) {
+    for (const flake of compareExecutions(store.executions(repositoryId, group, check))) {
+      if (flake.test !== null && flake.other.outcome === "passed") {
+        const passedRun = snapshot.runs.find((run) => `ci:${run.id}` === flake.other.key);
+        const reports = passedRun ? await readReports() : null;
+        fenceEpoch(deps, stageRun);
+        if (passedRun && reports && passedInReports(reports, toCiRun(passedRun), flake.test) === "not-passed") continue;
+      }
       const evidence = [
         { executionKey: flake.failing.key, role: "failing" as const, commit: flake.failing.commit, runRef: flake.failing.runRef, error: flake.test === null ? null : errorOf(flake.failing, flake.test) },
         { executionKey: flake.other.key, role: flake.other.outcome === "passed" ? "passing" as const : "absent" as const, commit: flake.other.commit, runRef: flake.other.runRef, error: null },
@@ -673,6 +711,7 @@ async function observeFlaky({ deps, snapshot, sha }: { deps: Deps; snapshot: CiC
     }
   }
   // Every named detection of the head is handed on each visit: filing is idempotent and a filing that failed earlier is repeated.
+  fenceEpoch(deps, stageRun);
   await fileFlaky(deps, [...fileKeys], sha);
   return observed;
 }
@@ -734,18 +773,22 @@ async function lookUpBase(scope: GateScope, row: Row, persisting: FailedTest[], 
     const base = await provider.baseCommit(target, head);
     if (!base) return;
     const runs = await provider.list(target, base);
-    const baseRun = runs.find((run) => run.name === row.run.name);
+    // A check name shared by several jobs (workflows) does not say which one to compare with.
+    const sameName = runs.filter((run) => run.name === row.run.name);
+    if (sameName.length !== 1 || snapshot.runs.filter((run) => run.name === row.run.name).length !== 1) return;
+    const baseRun = sameName[0];
     // Only a finished run of the same check is comparable.
     if (!baseRun || baseRun.neverStarted !== undefined || (baseRun.state !== "failed" && baseRun.state !== "passed")) return;
     const locator = deps.config.repositories[deps.repository.id]?.ci.junit;
     let onBase: FailedTest[] = [];
     if (baseRun.state === "failed") {
       const baseLog = await readRunLog(provider, target, baseRun, LOAD_LOG_LINES);
-      onBase = (await nameFailedRuns({ provider, change: target, commit: base, listed: runs, failed: [baseRun], locator, log: async () => baseLog })).get(baseRun.id) ?? [];
+      onBase = (await nameFailedRuns({ provider, change: target, commit: base, listed: runs, failed: [baseRun], locator, log: async () => baseLog })).get(baseRun.id)?.tests ?? [];
     } else if (locator && provider.reports) {
       // A passing base run is read through its report too: the test ran there and passed, or it is not shown to have.
       await provider.reports(target, base, runs, locator);
     }
+    fenceEpoch(deps, scope.context.run);
     const store = flakyStore(deps);
     const regressed: string[] = [];
     for (const test of persisting) {
@@ -764,6 +807,7 @@ async function lookUpBase(scope: GateScope, row: Row, persisting: FailedTest[], 
     }
     marks.markCi(deps.issueId, head, "base-checked", JSON.stringify({ run: row.run.id, check: row.run.name, regressed } satisfies BaseVerdict), now(deps).toISOString());
   } catch (error) {
+    if (error instanceof StaleEpochError) throw error;
     // A comparison that cannot be made is no evidence either way: the failure takes its normal route.
     log.warn("The base branch's CI result could not be read; the failure is routed without it", { item: deps.issueId, check: row.run.name }, error);
   }
@@ -793,11 +837,12 @@ async function namedGate(scope: GateScope, requests: OriginalFailure[], current:
   for (const row of classify()) {
     if (attempts(row.run.name) === 0) continue;
     // Failing here and in an earlier execution of the head: it persists after the rerun.
-    const earlier = store.executions(repositoryId, head, row.run.name).filter((execution) => execution.key !== `ci:${row.run.id}` && execution.outcome === "failed");
+    const earlier = store.executions(repositoryId, groupOf(head, row.run), row.run.name).filter((execution) => execution.key !== `ci:${row.run.id}` && execution.outcome === "failed");
     const persisting = row.tests.filter((test) => (row.unconfirmed.includes(test) || contraryToRecord(deps, test))
       && earlier.some((execution) => execution.tests?.some((candidate) => testKeyOf(candidate) === testKeyOf(test))));
     if (persisting.length > 0) await lookUpBase(scope, row, persisting, observed);
   }
+  fenceEpoch(deps, scope.context.run);
   await fileFlaky(deps, observed.filing, sha);
   if (observed.fresh.length > 0) await announceFlaky({ deps, instance: scope.instance, sha }, observed.fresh);
   const rows = classify();
@@ -837,7 +882,7 @@ function knownFlakyStop(scope: GateScope, rows: Row[], limit: number) {
   const lines = rows.flatMap((row) => {
     const now = new Set(row.tests.map(testKeyOf));
     // The tests that failed in this head's earlier runs of the check and not in this one are flaky too.
-    const earlier = store.executions(deps.repository.id, scope.snapshot.headSha, row.run.name)
+    const earlier = store.executions(deps.repository.id, groupOf(scope.snapshot.headSha, row.run), row.run.name)
       .flatMap((execution) => execution.key === `ci:${row.run.id}` ? [] : execution.tests ?? [])
       .filter((test, index, all) => !now.has(testKeyOf(test)) && all.findIndex((other) => testKeyOf(other) === testKeyOf(test)) === index);
     return [

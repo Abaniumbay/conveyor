@@ -7,6 +7,7 @@ import path from "node:path";
 
 import type { CiChange, CiDefinition, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "../../src/app/ci-provider";
 import type { ChangeDelivery, ChangeRequest, CodeHost } from "../../src/codehost/types";
+import type { ConveyorConfig } from "../../src/config/load";
 import { repositoryCiSchema } from "../../src/config/schema";
 import { ConveyorStore } from "../../src/db/store";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
@@ -58,8 +59,11 @@ export class FakeCi implements CiProvider {
   }
   async definitions() { return this.definition; }
   async log(_change: CiChange, runId: string) { return this.logs[runId] ?? ""; }
+  /** Runs while a report is read: a stage that moves on in the middle of a visit. */
+  onReports: () => void = () => {};
   async reports(_change: CiChange, commit: string, _runs: readonly CiRun[], locator: CiTestReportLocator) {
     this.calls.push(`reports@${commit}`);
+    this.onReports();
     this.reportCalls.push({ commit, locator });
     return this.reportsByCommit[commit] ?? [];
   }
@@ -91,7 +95,11 @@ export const report = (runId: string, cases: JunitCaseSpec[], over: Partial<CiTe
 
 export interface WorldOptions {
   ci?: Record<string, unknown>;
-  filing?: FlakyIssueFiling;
+  /** The filing component, or one built over the world's own store. */
+  filing?: FlakyIssueFiling | ((store: ConveyorStore) => FlakyIssueFiling);
+  /** A fully loaded configuration whose repository `repo` carries the settings, and the address it has there. */
+  config?: ConveyorConfig;
+  address?: string;
   repositories?: string[];
 }
 
@@ -100,7 +108,7 @@ export async function ciWorld(options: WorldOptions = {}) {
   directories.push(root);
   const dbPath = path.join(root, "db.sqlite");
   const store = await ConveyorStore.open(dbPath);
-  store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "o/r", folder: "/f", configHash: "h" });
+  store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: options.address ?? "o/r", folder: options.config?.root ?? "/f", configHash: options.config?.hash ?? "h" });
   store.upsertIssue({ id: "i1", repositoryId: "repo", sourceNumber: 7, sourceUrl: "https://x/7", title: "T", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
   store.activateEnrollment("i1");
   store.upsertPullRequest({ issueId: "i1", id: ID, number: 5, url: PR_URL, state: "open" });
@@ -116,14 +124,14 @@ export async function ciWorld(options: WorldOptions = {}) {
     },
   } as unknown as CodeHost;
   const parsed = repositoryCiSchema.parse({ mode: "required", ...options.ci });
-  const config = { repositories: { repo: { ci: parsed } } } as never;
+  const config = options.config ?? { repositories: { repo: { ci: parsed } } } as never;
   const deps: TaskDeps = {
     store, config, items: {} as never, repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
     issueId: "i1", sourceGuidance: "", git: {} as never, workspaces: {} as never, codeHost: host,
     ci: { provider: () => provider, watchAdvisory: () => {} },
     notify: (message, stage) => { notes.push([stage, message]); },
     clock: () => new Date(clock.now),
-    ...(options.filing ? { flakyIssues: options.filing } : {}),
+    ...(options.filing ? { flakyIssues: typeof options.filing === "function" ? options.filing(store) : options.filing } : {}),
   };
   return { store, deps, provider, changeState, notes, clock, dbPath, visits: 0, filings: [] as Array<[string, readonly string[]]> };
 }
@@ -143,7 +151,7 @@ const change = (headSha: string) => ({
 }) as never;
 
 /** One pass through the gate: load the head's CI, then judge it. Each pass is a new task attempt a minute later. */
-export async function visit(world: CiWorld, options: { key?: string; head?: string } = {}) {
+export async function visit(world: CiWorld, options: { key?: string; head?: string; epoch?: number } = {}) {
   const head = options.head ?? world.changeState.change.headSha;
   if (world.visits > 0) world.clock.now += 40_000;
   world.visits += 1;
@@ -154,7 +162,7 @@ export async function visit(world: CiWorld, options: { key?: string; head?: stri
   };
   return runTask(registry.require("ci.passed"), {
     config: {}, instance: { id: "ciPassed", stage: "impl", idempotencyKey: options.key ?? `visit-${world.visits}`, resumed: false },
-    context, deps: world.deps, issueId: "i1", journal: world.store.executions(),
+    context: options.epoch === undefined ? context : { ...context, run: { stage: "impl", stageEpoch: options.epoch } }, deps: world.deps, issueId: "i1", journal: world.store.executions(),
   } as never);
 }
 

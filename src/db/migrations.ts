@@ -1621,6 +1621,8 @@ export const migrations: readonly Migration[] = [
         outcome TEXT NOT NULL,
         -- The failed tests as JSON, or NULL when the failing test is not known.
         tests TEXT,
+        -- Where the tests were named from: 'report' (a JUnit report of the run) or 'log'. A report replaces a log's naming later.
+        tests_source TEXT,
         run_ref TEXT,
         recorded_at TEXT NOT NULL,
         PRIMARY KEY (repository_id, execution_key)

@@ -554,8 +554,81 @@ describe("a repository's flaky knowledge follows its lifecycle", () => {
     check(w, "Tests", [[cart("totals")], "pass"]);
     await visit(w); await visit(w);
     expect(namesOf(w)).toEqual(["Cart#totals"]);
+    expect(w.store.flakyTests().executions("repo", "head1|g-Tests", "Tests")).toHaveLength(2);
     w.store.removeRepositoriesExcept([]);
     expect(w.store.flakyTests().detections("repo")).toEqual([]);
-    expect(w.store.flakyTests().executions("repo", "head1", "Tests")).toEqual([]);
+    expect(w.store.flakyTests().executions("repo", "head1|g-Tests", "Tests")).toEqual([]);
+  });
+});
+
+describe("the evidence a detection rests on", () => {
+  const passing = (name: string, outcome: NonNullable<JunitCaseSpec["outcome"]>): JunitCaseSpec => ({ classname: "Cart", name, outcome });
+
+  test("a green rerun whose report ran and passed the test makes it flaky; one that skipped or omitted it does not", async () => {
+    const proven = await ciWorld({ ci: JUNIT });
+    check(proven, "Tests", [[cart("totals")], "pass"]);
+    await visit(proven);
+    proven.provider.reportsByCommit.head1!.push(report("g-Tests", [passing("totals", "passed")], { attempt: "2" }));
+    expect(await visit(proven)).toMatchObject({ status: "pass" });
+    expect(namesOf(proven)).toEqual(["Cart#totals"]);
+    for (const other of [passing("totals", "skipped"), passing("tax", "passed")]) {
+      const w = await ciWorld({ ci: JUNIT });
+      check(w, "Tests", [[cart("totals")], "pass"]);
+      await visit(w);
+      w.provider.reportsByCommit.head1!.push(report("g-Tests", [other], { attempt: "2" }));
+      expect(await visit(w)).toMatchObject({ status: "pass" });
+      expect(namesOf(w)).toEqual([]);
+    }
+  });
+
+  test("a report that arrives after the log named the failure replaces that naming without counting a second execution", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    w.provider.runs = [ciRun("Tests", "failed", { id: "id-1", group: "g-Tests", attempt: "1" })];
+    w.provider.logs["id-1"] = "(fail) Other > from the log [2ms]";
+    expect((await visit(w)).status).toBe("pending");
+    const early = w.store.flakyTests().execution("repo", "ci:id-1");
+    expect(early).toMatchObject({ testsFrom: "log", tests: [{ name: "Other > from the log" }] });
+    w.provider.reportsByCommit.head1 = [report("g-Tests", [cart("totals")], { attempt: "1" })];
+    await visit(w);
+    expect(w.store.flakyTests().execution("repo", "ci:id-1")).toMatchObject({ testsFrom: "report", tests: [{ suite: "Cart", name: "totals" }], at: early!.at });
+    expect(w.store.flakyTests().executions("repo", "head1|g-Tests", "Tests")).toHaveLength(1);
+  });
+
+  test("a report already read is not downloaded again on the next load", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    w.provider.runs = [ciRun("Tests", "failed", { id: "id-1", group: "g-Tests", attempt: "1" })];
+    w.provider.reportsByCommit.head1 = [report("g-Tests", [cart("totals")], { attempt: "1" })];
+    await visit(w);
+    const afterFirst = w.provider.calls.filter((call) => call === "reports@head1").length;
+    await visit(w);
+    expect(w.provider.calls.filter((call) => call === "reports@head1").length).toBe(afterFirst);
+    expect(w.store.flakyTests().execution("repo", "ci:id-1")?.tests).toMatchObject([{ name: "totals" }]);
+  });
+
+  test("a report too large to be evidence names no test", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    w.provider.runs = [ciRun("Tests", "failed", { id: "id-1", group: "g-Tests", attempt: "1" })];
+    w.provider.reportsByCommit.head1 = [report("g-Tests", [cart("totals", "x".repeat(5_100_000))], { attempt: "1" })];
+    w.provider.logs["id-1"] = "##[error]Process completed with exit code 1.";
+    await visit(w);
+    expect(w.store.flakyTests().execution("repo", "ci:id-1")?.tests).toBeNull();
+  });
+
+  test("same-named checks of two workflow invocations are not compared with each other", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    w.provider.runs = [ciRun("Tests", "failed", { id: "id-1", group: "wf-a" }), ciRun("Tests", "passed", { id: "id-2", group: "wf-b" })];
+    w.provider.logs["id-1"] = "(fail) Cart > totals [2ms]";
+    await visit(w); await visit(w);
+    expect(namesOf(w)).toEqual([]);
+  });
+
+  test("a stage that moves on while a report is read publishes nothing", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals")], "pass"]);
+    await visit(w);
+    w.provider.onReports = () => { w.store.executions().bumpStageEpoch("i1"); };
+    const epoch = w.store.executions().stageEpoch("i1");
+    await expect(visit(w, { epoch })).rejects.toThrow();
+    expect(namesOf(w)).toEqual([]);
   });
 });

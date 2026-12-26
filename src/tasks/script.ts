@@ -216,6 +216,8 @@ interface ScriptFlaky {
   issueId: string;
   stageId: string;
   config: RunConfig;
+  /** The stage epoch the step runs in: a stage that moved on while the process ran publishes nothing. */
+  expectedEpoch?: number | undefined;
   /** The digest of what a launch would run on now (inputs and resolved launch), or null when that cannot be established. */
   fingerprint: () => Promise<string | null>;
 }
@@ -241,6 +243,7 @@ async function observeScriptExecution(input: ScriptFlaky, result: ScriptResult, 
   const { deps, check } = input;
   const repositoryId = deps.repository.id;
   const store = deps.flakyTests!;
+  const fence = () => deps.store.stepExecutions().fence(input.issueId, input.expectedEpoch);
   const failures = result.passed ? null : failuresFromLog([result.reason, result.summary].filter(Boolean).join("\n"));
   const outcome = { named: failures !== null, allKnown: failures === null || failures.every((test) => store.isKnown(repositoryId, test)) };
   if (before === null) return outcome;
@@ -248,6 +251,7 @@ async function observeScriptExecution(input: ScriptFlaky, result: ScriptResult, 
   if (await fingerprintOf(input) !== before) return outcome;
   const at = new Date().toISOString();
   const commit = await headOf(input.folder);
+  fence();
   store.recordExecution({ repositoryId, key, group: before, commit, check, outcome: result.passed ? "passed" : "failed", tests: failures, runRef: key, at });
   const fresh: Array<{ test: FlakyTest | null }> = [];
   const keys = new Set<string>();
@@ -267,9 +271,11 @@ async function observeScriptExecution(input: ScriptFlaky, result: ScriptResult, 
     if (found.fresh) fresh.push({ test: flake.test });
     if (flake.test !== null) keys.add(found.key);
   }
+  fence();
   const named = fresh.filter((entry) => entry.test !== null).map((entry) => displayFlakyTest(entry.test!));
   if (named.length > 0) await deps.notify?.(`Flaky ${named.length === 1 ? "test" : "tests"} in ${check}: ${named.sort().join(", ")} failed in one execution and not in another on the same code inputs.`, stage);
   if (fresh.some((entry) => entry.test === null)) await deps.notify?.(`Flaky check ${check}: it failed and passed on the same code inputs; the failing test is not known.`, stage);
+  fence();
   if (keys.size > 0 && deps.flakyIssues && ciFlakyPolicy(deps.config.repositories?.[repositoryId]?.ci).fileIssues) {
     try { await deps.flakyIssues.file(repositoryId, [...keys]); }
     catch (error) { log.warn("Filing a flaky-test issue failed; the step goes on", { item: input.issueId, check }, error); }
@@ -460,7 +466,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
     // and what its executions show about those tests is recorded. A step that cannot be repeated safely is never run by this policy.
     const apply = async () => {
       const flaky: ScriptFlaky = {
-        deps, check: instance.id, folder, issueId: step.itemId, stageId: instance.stage, config,
+        deps, check: instance.id, folder, issueId: step.itemId, stageId: instance.stage, config, expectedEpoch,
         fingerprint: async () => {
           let job: Awaited<ReturnType<typeof confined>> | null = null;
           if (config.sandbox !== false) {

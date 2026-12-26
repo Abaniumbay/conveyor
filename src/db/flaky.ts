@@ -25,6 +25,8 @@ export interface FlakyExecution {
   outcome: ExecutionOutcome;
   /** The failed tests, or null when the failing test is not known. */
   tests: FailedTest[] | null;
+  /** Where the failed tests were named from; a report is stronger than a log and replaces it when it arrives later. */
+  testsFrom?: "report" | "log" | null;
   runRef: string | null;
   at: string;
 }
@@ -57,14 +59,14 @@ export function flakyTestKey(check: string, test: FlakyTest | null): string {
 
 export const displayFlakyTest = (test: FlakyTest): string => test.suite ? `${test.suite}#${test.name}` : test.name;
 
-interface ExecutionRow { repository_id: string; execution_key: string; group_key: string; commit_sha: string; check_name: string; outcome: ExecutionOutcome; tests: string | null; run_ref: string | null; recorded_at: string }
+interface ExecutionRow { repository_id: string; execution_key: string; group_key: string; commit_sha: string; check_name: string; outcome: ExecutionOutcome; tests: string | null; tests_source: "report" | "log" | null; run_ref: string | null; recorded_at: string }
 interface TestRow { repository_id: string; test_key: string; check_name: string; suite: string | null; file: string | null; name: string | null; first_detected_at: string }
 interface EvidenceRow { execution_key: string; role: EvidenceRole; commit_sha: string; run_ref: string | null; error: string | null; recorded_at: string }
 interface TrackingRow { id: number; repository_id: string; test_key: string; issue_number: number | null; issue_url: string | null; previous_url: string | null; reported_keys: string; pending_keys: string | null; created_at: string }
 
 const toExecution = (row: ExecutionRow): FlakyExecution => ({
   repositoryId: row.repository_id, key: row.execution_key, group: row.group_key, commit: row.commit_sha, check: row.check_name,
-  outcome: row.outcome, tests: row.tests === null ? null : JSON.parse(row.tests) as FailedTest[], runRef: row.run_ref, at: row.recorded_at,
+  outcome: row.outcome, tests: row.tests === null ? null : JSON.parse(row.tests) as FailedTest[], testsFrom: row.tests_source, runRef: row.run_ref, at: row.recorded_at,
 });
 
 export class FlakyTests {
@@ -76,13 +78,27 @@ export class FlakyTests {
     this.#events = eventLog(database);
   }
 
-  /** Records an execution once; a repeat (same key) changes nothing and returns false. */
+  /**
+   * Records an execution once; a repeat (same key) changes nothing and returns false. A repeat that names its failed tests from a
+   * report replaces an earlier naming from a log or none: the execution and its count stay, only the evidence improves.
+   */
   recordExecution(execution: FlakyExecution): boolean {
+    const tests = execution.tests === null ? null : JSON.stringify(execution.tests);
+    const source = execution.tests === null ? null : execution.testsFrom ?? null;
     const result = this.#db.query(
-      "INSERT OR IGNORE INTO flaky_executions(repository_id, execution_key, group_key, commit_sha, check_name, outcome, tests, run_ref, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(execution.repositoryId, execution.key, execution.group, execution.commit, execution.check, execution.outcome,
-      execution.tests === null ? null : JSON.stringify(execution.tests), execution.runRef, execution.at);
+      "INSERT OR IGNORE INTO flaky_executions(repository_id, execution_key, group_key, commit_sha, check_name, outcome, tests, tests_source, run_ref, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(execution.repositoryId, execution.key, execution.group, execution.commit, execution.check, execution.outcome, tests, source, execution.runRef, execution.at);
+    if (result.changes === 0 && source === "report" && execution.outcome === "failed") {
+      this.#db.query("UPDATE flaky_executions SET tests = ?, tests_source = 'report' WHERE repository_id = ? AND execution_key = ? AND outcome = 'failed' AND (tests_source IS NULL OR tests_source <> 'report')")
+        .run(tests, execution.repositoryId, execution.key);
+    }
     return result.changes > 0;
+  }
+
+  /** One recorded execution, or null. */
+  execution(repositoryId: string, key: string): FlakyExecution | null {
+    const row = this.#db.query("SELECT * FROM flaky_executions WHERE repository_id = ? AND execution_key = ?").get(repositoryId, key) as ExecutionRow | null;
+    return row ? toExecution(row) : null;
   }
 
   /** The executions of one check in one comparability group, oldest first. */
