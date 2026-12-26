@@ -170,8 +170,8 @@ function shownTexts(input: RecordedExplanation): Array<[string, string]> {
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Why an explanation cannot be recorded, or null. Texts are plain words for a product owner. */
-export function explanationError(input: RecordedExplanation, context: RecordContext): string | null {
+/** The first shown text that carries something an owner cannot read, or null. */
+function textError(input: RecordedExplanation, context: RecordContext): string | null {
   const names = context.taskNames.map((name) => new RegExp(`(?<![A-Za-z0-9.])${escapeRegExp(name)}(?![A-Za-z0-9])`));
   for (const [where, text] of shownTexts(input)) {
     for (const id of context.findingIds) if (id.length > 0 && text.includes(id)) return `The ${where} contains a review finding id; say it in plain words`;
@@ -179,28 +179,43 @@ export function explanationError(input: RecordedExplanation, context: RecordCont
     if (COMMIT_HASH.test(text)) return `The ${where} contains a commit hash; say it in plain words`;
     if (names.some((pattern) => pattern.test(text))) return `The ${where} contains the name of a Conveyor task or tool; say it in plain words`;
   }
-  const { options } = input;
+  return null;
+}
+
+/** Why the set of options is not one to choose from, or null: two to four, exactly one recommended with its reason. */
+function optionCountError(options: RecordedExplanation["options"]): string | null {
   if (options.length < 2) return "Give at least two options";
   if (options.length > 4) return "Give at most four options";
   const recommended = options.filter((option) => option.recommended);
   if (recommended.length === 0) return "Recommend exactly one option; none is recommended";
   if (recommended.length > 1) return "Recommend exactly one option; more than one is recommended";
   if ((recommended[0]!.recommendedReason ?? "").trim() === "") return "The recommended option needs the reason for the recommendation";
+  return null;
+}
+
+/** Why one option cannot be offered, or null: its cost, its delay and its stage must fit its kind. */
+function optionError(option: RecordedExplanation["options"][number], number: number, context: RecordContext): string | null {
+  if (option.cost.trim() === "") return `Option ${number} needs its cost or risk`;
+  if (option.kind === "retry-later") {
+    if (!Number.isInteger(option.delayMinutes) || option.delayMinutes! < 1 || option.delayMinutes! > MAX_RETRY_LATER_MINUTES) {
+      return `Option ${number} needs delayMinutes, a whole number from 1 to ${MAX_RETRY_LATER_MINUTES}`;
+    }
+  } else if (option.delayMinutes !== undefined) return `Option ${number}: delayMinutes belongs to retry-later only`;
+  if (option.kind !== "return") return option.stage !== undefined ? `Option ${number}: stage belongs to return only` : null;
+  if (option.stage !== undefined && context.earlierStages.includes(option.stage)) return null;
+  return `Option ${number} must return to a stage before the stopped one${context.earlierStages.length > 0 ? ` (${context.earlierStages.join(", ")})` : ""}`;
+}
+
+/** Why an explanation cannot be recorded, or null. Texts are plain words for a product owner. */
+export function explanationError(input: RecordedExplanation, context: RecordContext): string | null {
+  const { options } = input;
+  const found = textError(input, context) ?? optionCountError(options);
+  if (found !== null) return found;
   for (const [index, option] of options.entries()) {
-    const number = index + 1;
-    if (option.cost.trim() === "") return `Option ${number} needs its cost or risk`;
-    if (option.kind === "retry-later") {
-      if (!Number.isInteger(option.delayMinutes) || option.delayMinutes! < 1 || option.delayMinutes! > MAX_RETRY_LATER_MINUTES) {
-        return `Option ${number} needs delayMinutes, a whole number from 1 to ${MAX_RETRY_LATER_MINUTES}`;
-      }
-    } else if (option.delayMinutes !== undefined) return `Option ${number}: delayMinutes belongs to retry-later only`;
-    if (option.kind === "return") {
-      if (option.stage === undefined || !context.earlierStages.includes(option.stage)) {
-        return `Option ${number} must return to a stage before the stopped one${context.earlierStages.length > 0 ? ` (${context.earlierStages.join(", ")})` : ""}`;
-      }
-    } else if (option.stage !== undefined) return `Option ${number}: stage belongs to return only`;
+    const problem = optionError(option, index + 1, context);
+    if (problem !== null) return problem;
   }
-  if (context.repeated && recommended[0]!.kind === "retry-now") {
+  if (context.repeated && options.find((option) => option.recommended)!.kind === "retry-now") {
     return "Retry now cannot be recommended after a repeated stop: the same stage stopped again after a retry with the change unchanged";
   }
   return null;
@@ -223,6 +238,17 @@ export function waitingTitles(store: Pick<ItemStore, "getIssue" | "listDependent
   });
 }
 
+/** The options as the owner sees them: the recorded ones with Conveyor's action text, or the fallback's two. */
+function viewOptions(recorded: RecordedExplanation | null, stopId: string, stage: string | null, repeated: () => boolean): ExplanationOption[] {
+  if (!recorded) return fallbackOptions(stopId, { stage, repeated: repeated() });
+  const revision = `recorded:${JSON.stringify(recorded)}`;
+  return recorded.options.map((option, index): ExplanationOption => ({
+    id: optionId(stopId, index, revision), label: option.label, kind: option.kind, action: actionText(option, stage), cost: option.cost,
+    recommended: option.recommended, recommendedReason: option.recommended ? option.recommendedReason ?? null : null,
+    delayMinutes: option.delayMinutes ?? null, stage: option.stage ?? null,
+  }));
+}
+
 /**
  * The explanation of the item's current stop as an owner reads it; null when the item is not stopped in one
  * of the four stopped states or has no recorded current stop (an item waiting on an agent's question has none).
@@ -238,35 +264,38 @@ export function explainStop(store: ExplainStore, issueId: string): StopExplanati
   // Retry now and retry later go where a retry of the item goes: a stopped CI gate with a recorded handoff retries the stage the handoff names.
   const stage = transition?.retryTargetStage && transition.retryFeedback ? transition.retryTargetStage : stoppedStage;
   const recorded = stops.get(issueId, stopId);
-  const revision = recorded ? `recorded:${JSON.stringify(recorded)}` : "";
   const waiting = waitingTitles(store, issueId);
-  const nothingWaits = "Nothing waits for it.";
-  const waitsText = waiting.length === 0 ? nothingWaits : `Waiting for it: ${waiting.join("; ")}.`;
+  const waitsText = waiting.length === 0 ? "Nothing waits for it." : `Waiting for it: ${waiting.join("; ")}.`;
   const scheduled = stops.pendingRetry(issueId, stopId);
-  const options = recorded
-    ? recorded.options.map((option, index): ExplanationOption => ({
-      id: optionId(stopId, index, revision), label: option.label, kind: option.kind, action: actionText(option, stage), cost: option.cost,
-      recommended: option.recommended, recommendedReason: option.recommended ? option.recommendedReason ?? null : null,
-      delayMinutes: option.delayMinutes ?? null, stage: option.stage ?? null,
-    }))
-    : fallbackOptions(stopId, { stage, repeated: stops.repeated(issueId, stopId) });
-  const whoActs = scheduled
-    ? `Nobody needs to act: Conveyor will retry at ${scheduled.runAt} unless the item has moved on by then.`
-    : recorded ? recorded.whoActs : "You: choose an option below, or answer in your own words.";
+  const options = viewOptions(recorded, stopId, stage, () => stops.repeated(issueId, stopId));
   return {
     stopId,
     source: recorded ? "operator" : "fallback",
-    whatHappened: recorded ? recorded.whatHappened : fallbackSentence(issue.projectedState),
-    why: recorded ? whyText(recorded.cause, recorded.certainty) : "The cause is not known. Open the technical reason for the details.",
-    certainty: recorded ? recorded.certainty : "unknown",
-    cause: recorded && recorded.certainty !== "unknown" ? recorded.cause.trim() : null,
-    holdsUp: {
-      waiting,
-      summary: recorded ? `${waitsText} ${recorded.holdsUp}` : `${waitsText} Finished work is kept: the branch, change request and history stay as they are.`,
-    },
-    whoActs,
+    ...viewTexts(recorded, issue.projectedState),
+    holdsUp: { waiting, summary: holdsUpText(recorded, waitsText) },
+    whoActs: scheduled
+      ? `Nobody needs to act: Conveyor will retry at ${scheduled.runAt} unless the item has moved on by then.`
+      : recorded ? recorded.whoActs : "You: choose an option below, or answer in your own words.",
     retryAt: scheduled?.runAt ?? null,
     options,
+  };
+}
+
+function holdsUpText(recorded: RecordedExplanation | null, waitsText: string): string {
+  return recorded ? `${waitsText} ${recorded.holdsUp}` : `${waitsText} Finished work is kept: the branch, change request and history stay as they are.`;
+}
+
+/** What happened, why and how sure: the recorded explanation's words, or the fixed fallback sentences. */
+function viewTexts(recorded: RecordedExplanation | null, state: Parameters<typeof fallbackSentence>[0]) {
+  if (!recorded) {
+    return {
+      whatHappened: fallbackSentence(state), why: "The cause is not known. Open the technical reason for the details.",
+      certainty: "unknown" as const, cause: null,
+    };
+  }
+  return {
+    whatHappened: recorded.whatHappened, why: whyText(recorded.cause, recorded.certainty), certainty: recorded.certainty,
+    cause: recorded.certainty !== "unknown" ? recorded.cause.trim() : null,
   };
 }
 

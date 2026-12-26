@@ -25,6 +25,25 @@ import type { SteeringLeaseOptions } from "./mcp-grants";
 import type { ScopedMcpLease } from "./runtime";
 import { isHarnessRunner, type HarnessRunnerConfig } from "../config/schema";
 
+/** The prompt of a stop-explanation run: the Operator's instructions, its tools, and what the explanation must hold. */
+function stopExplanationPrompt(instructions: string, toolGuidance: string, issueId: string, stopId: string): string {
+  return [
+    instructions.trim(),
+    toolGuidance,
+        "",
+        "You are the Conveyor Operator explaining a stop to the item's owner, a product owner who does not read code. This is a read-only run: you cannot retry, answer, reorder or change anything.",
+        `Read the history of item ${issueId} with operator.getItemHistory, then record the explanation of stop ${stopId} with operator.recordStopExplanation (itemId ${issueId}, stopId ${stopId}).`,
+        "The explanation has five parts, in plain words:",
+        "1. whatHappened: one sentence the owner understands.",
+        "2. cause and certainty: the cause, and whether it is certain, likely or unknown. Say unknown when you do not know the cause; never guess.",
+        "3. holdsUp: whether finished work is at risk and what else is held up. Conveyor lists the waiting items itself.",
+        "4. whoActs: who has to act, the owner or nobody because it will continue by itself.",
+        "5. options: two to four concrete choices, exactly one recommended (with recommendedReason), each with a cost or risk. An option's kind is retry-now, retry-later (with delayMinutes), return (with the earlier stage to go back to) or pause. Pause is also how to stop an item without losing its work. Conveyor writes what each option does, so do not describe it.",
+        "Never write review finding ids, criterion numbers, commit hashes or tool or task names. A call that does is refused and nothing is stored. Do not recommend retry-now when the same stop came back after a retry with nothing changed.",
+        "Finish with a one-line result.",
+  ].join("\n");
+}
+
 /** The read-only Operator tools plus the recorder; a stop-summary run is granted exactly these. */
 const STOP_SUMMARY_TOOLS = ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.recordStopExplanation"] as const;
 /** How long a stop-summary run may take by default. */
@@ -300,6 +319,11 @@ export class Steering {
     }
   }
 
+  /** The stop's notification goes now, with the explanation or with the fallback sentence. */
+  #releasePush(issueId: string, stopId: string): void {
+    try { this.#deps.store.stopExplanations().releasePush(issueId, stopId); } catch (error) { log.warn("Could not release the notification of a stop", { ...this.#deps.itemFields(issueId) }, error); }
+  }
+
   async #executeStopSummary(runId: string, issueId: string, stopId: string, agentId: string, controller: AbortController): Promise<void> {
     const { config, store } = this.#deps;
     const timeoutMs = this.#deps.stopSummaryTimeoutMs;
@@ -338,21 +362,7 @@ export class Steering {
         // Always the run's own empty scratch directory: the same filesystem a confined Operator gets.
         workspace: scratch,
         artifactsDirectory: path.join(config.settings.artifacts, runId),
-        prompt: [
-          instructions.trim(),
-          conveyorToolGuidance([...STOP_SUMMARY_TOOLS], harness.profile.toolNameGuidance),
-          "",
-          "You are the Conveyor Operator explaining a stop to the item's owner, a product owner who does not read code. This is a read-only run: you cannot retry, answer, reorder or change anything.",
-          `Read the history of item ${issueId} with operator.getItemHistory, then record the explanation of stop ${stopId} with operator.recordStopExplanation (itemId ${issueId}, stopId ${stopId}).`,
-          "The explanation has five parts, in plain words:",
-          "1. whatHappened: one sentence the owner understands.",
-          "2. cause and certainty: the cause, and whether it is certain, likely or unknown. Say unknown when you do not know the cause; never guess.",
-          "3. holdsUp: whether finished work is at risk and what else is held up. Conveyor lists the waiting items itself.",
-          "4. whoActs: who has to act, the owner or nobody because it will continue by itself.",
-          "5. options: two to four concrete choices, exactly one recommended (with recommendedReason), each with a cost or risk. An option's kind is retry-now, retry-later (with delayMinutes), return (with the earlier stage to go back to) or pause. Pause is also how to stop an item without losing its work. Conveyor writes what each option does, so do not describe it.",
-          "Never write review finding ids, criterion numbers, commit hashes or tool or task names. A call that does is refused and nothing is stored. Do not recommend retry-now when the same stop came back after a retry with nothing changed.",
-          "Finish with a one-line result.",
-        ].join("\n"),
+        prompt: stopExplanationPrompt(instructions, conveyorToolGuidance([...STOP_SUMMARY_TOOLS], harness.profile.toolNameGuidance), issueId, stopId),
         ...(agent.model ? { model: agent.model } : {}),
         ...(agent.effort ? { effort: agent.effort } : {}),
         sandbox: "read-only",
@@ -385,8 +395,7 @@ export class Steering {
       try { store.stopExplanations().clear(issueId, stopId); } catch (error) { log.warn("Could not clear the stop explanation of a failed run", { ...this.#deps.itemFields(issueId) }, error); }
       store.appendRunEvent(runId, "operator.stopSummaryFailed", { issueId, stopId, kind: failure.kind, reason: failure.reason });
     }
-    // The stop's notification goes now, with the explanation or with the fallback sentence.
-    try { store.stopExplanations().releasePush(issueId, stopId); } catch (error) { log.warn("Could not release the notification of a stop", { ...this.#deps.itemFields(issueId) }, error); }
+    this.#releasePush(issueId, stopId);
     store.finishRun(runId, {
       status: failure ? "failed" : "succeeded",
       exitCode: failure ? 1 : 0,

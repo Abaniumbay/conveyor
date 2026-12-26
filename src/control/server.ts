@@ -199,6 +199,18 @@ function board(sources: ControlSources, all: boolean) {
 }
 
 /** The item routes that send exactly one command with the item as its only input. */
+const text = (value: unknown): string => typeof value === "string" ? value : "";
+
+/** The item commands whose input comes from the request body: retry, choosing an option, and answering in the owner's words. */
+const BODY_COMMANDS: Record<string, ((sources: ControlSources, issueId: string, fields: Record<string, unknown>, actor: CommandActor) => Promise<{ result: object }>) | undefined> = {
+  retry: (sources, issueId, fields, actor) => sources.commands.dispatch("item.retry", { issueId, note: text(fields.note) }, actor),
+  choose: (sources, issueId, fields, actor) => {
+    if (text(fields.option) === "") throw new ControlError("name the option to choose", 400);
+    return sources.commands.dispatch("item.choose", { issueId, optionId: text(fields.option), note: text(fields.note) }, actor);
+  },
+  answer: (sources, issueId, fields, actor) => sources.commands.dispatch("item.answer", { issueId, text: text(fields.text) }, actor),
+};
+
 const ITEM_COMMANDS: Record<string, "item.pause" | "item.promote" | "item.unpromote" | undefined> = {
   pause: "item.pause", promote: "item.promote", unpromote: "item.unpromote",
 };
@@ -370,20 +382,9 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
           const events = sources.store.listIssueRunEventsAfter(issueId, after, 500).map((event) => ({ ...event, machine: machineOfRun(event.runId) }));
           return json({ item: itemReference(sources, issueId), events });
         }
-        if (method === "POST" && action === "retry") {
-          const note = (await body(request)).note;
-          const { result } = await sources.commands.dispatch("item.retry", { issueId, note: typeof note === "string" ? note : "" }, cliActor(request));
-          return json({ item: itemReference(sources, issueId), ...result });
-        }
-        if (method === "POST" && action === "choose") {
-          const { option, note } = await body(request);
-          if (typeof option !== "string" || option === "") throw new ControlError("name the option to choose", 400);
-          const { result } = await sources.commands.dispatch("item.choose", { issueId, optionId: option, note: typeof note === "string" ? note : "" }, cliActor(request));
-          return json({ item: itemReference(sources, issueId), ...result });
-        }
-        if (method === "POST" && action === "answer") {
-          const { text } = await body(request);
-          const { result } = await sources.commands.dispatch("item.answer", { issueId, text: typeof text === "string" ? text : "" }, cliActor(request));
+        const withBody = method === "POST" ? BODY_COMMANDS[action as string] : undefined;
+        if (withBody) {
+          const { result } = await withBody(sources, issueId, await body(request), cliActor(request));
           return json({ item: itemReference(sources, issueId), ...result });
         }
         if (method === "POST" && action === "resume-waiting") {

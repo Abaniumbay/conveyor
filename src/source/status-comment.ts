@@ -155,6 +155,32 @@ function section(title: string, lines: readonly (string | undefined)[]): string[
 }
 
 /** Render a deterministic, plain Markdown status comment for an item. */
+/** The one-line blocker; with an explanation the full technical reason moves to a collapsed section below it. */
+function blockerLine(input: StatusCommentInput): string | undefined {
+  return input.explanation ? undefined : optionalLine("Blocker", input.blocker);
+}
+
+/** The five parts of a stop's explanation, then the full technical reason collapsed; nothing without an explanation. */
+function explanationBlock(input: StatusCommentInput): string[] {
+  const { explanation, blocker } = input;
+  if (!explanation) return [];
+  const lines = ["", ...section("Why it stopped", [
+    `- What happened: ${text(explanation.whatHappened)}`,
+    `- Why: ${text(explanation.why)}`,
+    `- What it holds up: ${text(explanation.holdsUp)}`,
+    `- Who has to act: ${text(explanation.whoActs)}`,
+    "- Options:",
+    ...explanation.options.map((option, index) => {
+      const marker = option.recommended ? ` (recommended${option.recommendedReason ? ` — ${text(option.recommendedReason)}` : ""})` : "";
+      return `  ${index + 1}. **${text(option.label)}**${marker} — ${text(option.action)} Cost or risk: ${text(option.cost)}`;
+    }),
+  ])];
+  if (blocker !== undefined && blocker.trim().length > 0) {
+    lines.push("", "<details>", "<summary>Technical reason</summary>", "", "<pre>", rawText(blocker), "</pre>", "", "</details>");
+  }
+  return lines;
+}
+
 export function renderStatusComment(input: StatusCommentInput): string {
   const lines = [
     `## Conveyor status: ${issueNumber(input.issue.number)} — ${text(input.issue.title)}`,
@@ -163,26 +189,9 @@ export function renderStatusComment(input: StatusCommentInput): string {
     optionalLine("Status", input.status),
     optionalLine("Activity", input.activity),
     optionalLine("Rationale", input.rationale),
-    input.explanation ? undefined : optionalLine("Blocker", input.blocker),
+    blockerLine(input),
+    ...explanationBlock(input),
   ].filter((line): line is string => line !== undefined);
-
-  if (input.explanation) {
-    const explanation = input.explanation;
-    lines.push("", ...section("Why it stopped", [
-      `- What happened: ${text(explanation.whatHappened)}`,
-      `- Why: ${text(explanation.why)}`,
-      `- What it holds up: ${text(explanation.holdsUp)}`,
-      `- Who has to act: ${text(explanation.whoActs)}`,
-      "- Options:",
-      ...explanation.options.map((option, index) => {
-        const marker = option.recommended ? ` (recommended${option.recommendedReason ? ` — ${text(option.recommendedReason)}` : ""})` : "";
-        return `  ${index + 1}. **${text(option.label)}**${marker} — ${text(option.action)} Cost or risk: ${text(option.cost)}`;
-      }),
-    ]));
-    if (input.blocker !== undefined && input.blocker.trim().length > 0) {
-      lines.push("", "<details>", "<summary>Technical reason</summary>", "", "<pre>", rawText(input.blocker), "</pre>", "", "</details>");
-    }
-  }
 
   const criteria = (input.acceptanceCriteria ?? []).map((criterion) => {
     const evidence = criterion.evidence?.trim() ? ` — Evidence: ${text(criterion.evidence)}` : "";

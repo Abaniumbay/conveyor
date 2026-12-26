@@ -208,6 +208,14 @@ function explanationLines(reference: string, explanation: StopExplanationView): 
   ];
 }
 
+/** The explanation of a stop, then its technical reason in full. */
+function stopLines(item: ItemPayload): string[] {
+  return [
+    ...(item.explanation ? explanationLines(item.item, item.explanation) : []),
+    ...(item.blocker ? [item.explanation ? `Technical reason:\n${item.blocker}` : `Blocker: ${item.blocker}`] : []),
+  ];
+}
+
 export const itemShow: Command = {
   name: "item show",
   usage: "<item>",
@@ -220,8 +228,7 @@ export const itemShow: Command = {
       `  ${item.url}`,
       `Stage: ${item.stage ?? "-"}   State: ${item.paused ? "paused" : item.state === "waiting" ? "Waiting" : item.state === "queued" ? "Queued" : item.state ?? "-"}${item.since ? `   Since: ${item.since}` : ""}`,
       ...(item.promoted ? ["Promoted: it goes first wherever items wait for a slot"] : []),
-      ...(item.explanation ? explanationLines(item.item, item.explanation) : []),
-      ...(item.blocker ? [item.explanation ? `Technical reason:\n${item.blocker}` : `Blocker: ${item.blocker}`] : []),
+      ...stopLines(item),
       ...(item.warning && item.warning !== item.blocker ? [`Warning: ${item.warning}`] : []),
       ...(item.childrenContinue ? ["Children can keep running while this parent waits."] : []),
       ...(item.question ? [`Question ${item.question.id}: ${item.question.prompt}`] : []),
@@ -304,32 +311,36 @@ export const itemRetry: Command = {
   },
 };
 
+async function chooseOption(context: CommandContext): Promise<void> {
+  const option = positional(context, 1, "option");
+  const result = await control<{ item: string; status: string; stageId?: string | null; runAt?: string }>(context, "POST", itemPath(context, "/choose"), { option, note: stringOption(context, "note") ?? "" });
+  if (context.json) return printJson(context, result);
+  context.out(result.status === "scheduled" ? `${result.item}: Conveyor will retry at ${result.runAt}.`
+    : result.status === "paused" ? `${result.item} paused${result.stageId ? ` at ${result.stageId}` : ""}.`
+    : `${result.item}: ${result.stageId} ${result.status === "started" ? "started" : "queued (it starts when capacity and dependencies allow)"}.`);
+}
+
+async function answerInOwnWords(context: CommandContext): Promise<void> {
+  const text = context.positionals.slice(1).join(" ").trim();
+  if (!text) throw new CliError("missing the answer", EXIT.usage);
+  const result = await control<{ item: string; status: string; stageId: string }>(context, "POST", itemPath(context, "/answer"), { text });
+  if (context.json) return printJson(context, result);
+  context.out(`${result.item}: ${result.stageId} ${result.status === "started" ? "started" : "queued (it starts when capacity and dependencies allow)"}.`);
+}
+
 export const itemChoose: Command = {
   name: "item choose",
   usage: "<item> <option>",
   summary: "choose one of the options `item show` lists for a stopped item; Conveyor carries it out",
   options: { note: { type: "string", value: "<text>", description: "a note for the agent that gets the retry" } },
-  async run(context) {
-    const option = positional(context, 1, "option");
-    const result = await control<{ item: string; status: string; stageId?: string | null; runAt?: string }>(context, "POST", itemPath(context, "/choose"), { option, note: stringOption(context, "note") ?? "" });
-    if (context.json) return printJson(context, result);
-    context.out(result.status === "scheduled" ? `${result.item}: Conveyor will retry at ${result.runAt}.`
-      : result.status === "paused" ? `${result.item} paused${result.stageId ? ` at ${result.stageId}` : ""}.`
-      : `${result.item}: ${result.stageId} ${result.status === "started" ? "started" : "queued (it starts when capacity and dependencies allow)"}.`);
-  },
+  run: chooseOption,
 };
 
 export const itemAnswer: Command = {
   name: "item answer",
   usage: "<item> <text...>",
   summary: "answer a stopped item in your own words: its stopped stage is retried with your text as the agent's note",
-  async run(context) {
-    const text = context.positionals.slice(1).join(" ").trim();
-    if (!text) throw new CliError("missing the answer", EXIT.usage);
-    const result = await control<{ item: string; status: string; stageId: string }>(context, "POST", itemPath(context, "/answer"), { text });
-    if (context.json) return printJson(context, result);
-    context.out(`${result.item}: ${result.stageId} ${result.status === "started" ? "started" : "queued (it starts when capacity and dependencies allow)"}.`);
-  },
+  run: answerInOwnWords,
 };
 
 export const itemDismissFinding: Command = {

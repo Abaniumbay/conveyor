@@ -85,6 +85,14 @@ export class StatusCommentWriter {
     return update;
   }
 
+  /** The five parts of the explanation of a stopped item's current stop, as the status comment shows them. */
+  #explanationOf(issue: StoredIssue, live: boolean) {
+    const explanation = live || !STOPPED_ISSUE_STATES.has(issue.projectedState ?? "") ? null : this.#deps.stopExplanation(issue.id);
+    if (!explanation) return {};
+    const { whatHappened, why, whoActs, options } = explanation;
+    return { explanation: { whatHappened, why, holdsUp: explanation.holdsUp.summary, whoActs, options } };
+  }
+
   async #write(issueId: string): Promise<void> {
     const { config, store } = this.#deps;
     const issue = store.getIssue(issueId);
@@ -119,20 +127,14 @@ export class StatusCommentWriter {
     const status = this.#deps.status(issue);
     // A stopped item says why on its issue: the recorded stop reason, so the owner knows what to do.
     const blocker = status || !STOPPED_ISSUE_STATES.has(issue.projectedState ?? "") ? null : this.#deps.stopReason(issue.id);
-    const explanation = status || !STOPPED_ISSUE_STATES.has(issue.projectedState ?? "") ? null : this.#deps.stopExplanation(issue.id);
     const markdown = renderStatusComment({
       issue: { number: issue.sourceNumber, title: issue.title, state: issue.sourceState },
       stage: issue.projectedStage ?? "unassigned",
       state: issue.projectedState ?? "unknown",
       ...(status ? { status: statusCommentText(status) } : {}),
       ...(blocker ? { blocker } : {}),
-      ...(explanation ? { explanation: {
-        whatHappened: explanation.whatHappened, why: explanation.why, holdsUp: explanation.holdsUp.summary, whoActs: explanation.whoActs,
-        options: explanation.options,
-      } } : {}),
-      ...(stageState
-        ? { activity: `${stageState.stageId} · ${stageState.status}` }
-        : {}),
+      ...this.#explanationOf(issue, status !== null),
+      ...(stageState ? { activity: `${stageState.stageId} · ${stageState.status}` } : {}),
       acceptanceCriteria,
       children,
       dependencies,
