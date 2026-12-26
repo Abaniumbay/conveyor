@@ -2443,10 +2443,18 @@ export class ConveyorStore {
     this.#events.append("item.workflowLabelsEdited", { number: input.number }, { repositoryId: input.repositoryId, issueId: input.issueId });
   }
 
-  /** The workflow labels Conveyor last wrote for an item (a stage move or a retry), or null when it never wrote any. */
+  /**
+   * The workflow labels Conveyor last wrote for an item (a stage move or a retry), or null when it never wrote any, the write
+   * failed, or a person has edited the labels since: an observation of those labels is then a person's, not Conveyor's echo.
+   */
   lastConveyorLabelWrite(issueId: string): string[] | null {
     const row = this.#database
-      .query("SELECT request_json FROM source_mutations WHERE substr(operation, 1, 13) = 'issue.labels.' AND json_extract(request_json, '$.issueId') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+      .query(
+        `SELECT request_json FROM source_mutations
+         WHERE substr(operation, 1, 13) = 'issue.labels.' AND status <> 'failed' AND json_extract(request_json, '$.issueId') = ?1
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.issue_id = ?1 AND e.type = 'item.workflowLabelsEdited' AND e.occurred_at > source_mutations.created_at)
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
       .get(issueId) as { request_json: string } | null;
     if (!row) return null;
     const labels = parseJson<{ labels?: unknown }>(row.request_json)?.labels;

@@ -328,6 +328,9 @@ describe("delivery report", () => {
     const unknown = await cli("report", "delivery", "--repository", "nope");
     expect(unknown.code).toBe(EXIT.usage);
     expect(unknown.err).toContain("no configured repository nope");
+    const inherited = await cli("report", "delivery", "--repository", "constructor");
+    expect(inherited.code).not.toBe(0);
+    expect(inherited.err).toContain("no configured repository constructor");
   });
 
   test("AC-70.2 bad dates, a lone bound, a reversed range and a bad period are usage errors that name the option", async () => {

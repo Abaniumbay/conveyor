@@ -69,10 +69,10 @@ export function webDependencies(
       return { id: issue.id, repository: issue.repositoryId, number: issue.sourceNumber };
     },
     getAgentProfiles: () => buildAgentProfiles(config),
-    getReport: ({ period, repository, range }) => (repository !== null && !config.repositories[repository]
+    getReport: ({ period, repository, range }) => (repository !== null && !Object.hasOwn(config.repositories, repository)
       ? null
       : buildReport({ store, config, period, repository, range })),
-    getReportDrilldown: ({ period, repository, range, figure, value }) => (repository !== null && !config.repositories[repository]
+    getReportDrilldown: ({ period, repository, range, figure, value }) => (repository !== null && !Object.hasOwn(config.repositories, repository)
       ? null
       : buildDrilldown({
         store, config, repository, now: new Date(),

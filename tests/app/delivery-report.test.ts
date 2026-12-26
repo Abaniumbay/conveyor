@@ -413,9 +413,27 @@ describe("stops by cause, clearance and rework", () => {
     labels.item("l", "alpha", D1, []);
     labels.stop("l", start);
     labels.event("l", "item.workflowLabelsEdited", at(start, MIN), "webhook", { number: 1 });
+    labels.transition("l", "resumed", at(start, MIN));
     expect(report(labels).delivery.clearedBy.find((row) => row.actor === "Person")?.stops).toBe(1);
     expect(entries(w, "actor-stops", "Operator")).toHaveLength(2);
     expect(buildDrilldown({ store: w.store, config, repository: null, now: NOW, scope: { kind: "period", period: "30d" } }, "actor-stops", "Nobody")).toBeNull();
+  });
+
+  test("AC-53.1 a stopped item that is only paused, or has a label edit that leaves it stopped, is still open", async () => {
+    const w = await world();
+    w.item("p", "alpha", D1, []);
+    w.item("e", "alpha", D1, []);
+    const start = "2026-12-15T00:00:00.000Z";
+    w.stop("p", start, "Environment");
+    w.transition("p", "paused", at(start, H));
+    w.stop("e", start, "Environment");
+    w.event("e", "item.workflowLabelsEdited", at(start, H), "webhook", { number: 1 });
+    const delivery = report(w).delivery;
+    expect(delivery.clearedBy.every((row) => row.stops === 0)).toBe(true);
+    const all = entries(w, "cause-stops", "Environment");
+    expect(all).toHaveLength(2);
+    expect(all.every((entry) => entry.open === true)).toBe(true);
+    expect(delivery.causes.every((row) => row.medianMs === null)).toBe(true);
   });
 
   test("AC-59.1 AC-60.1 rework is counted per stage and gate; an unrecorded gate is Not recorded", async () => {

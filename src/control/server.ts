@@ -489,7 +489,7 @@ const REPORT_PERIODS = ["7d", "30d", "90d", "12m", "all"] as const;
 /** The scope of a delivery report request: a repository, then dates or a period. */
 function deliveryScope(sources: ControlSources, url: URL): { repository: string | null; scope: DeliveryScope } {
   const repository = url.searchParams.get("repository");
-  if (repository !== null && !sources.config.repositories[repository]) throw new ControlError(`no configured repository ${repository}`, 400);
+  if (repository !== null && !Object.hasOwn(sources.config.repositories, repository)) throw new ControlError(`no configured repository ${repository}`, 400);
   const from = url.searchParams.get("from");
   const to = url.searchParams.get("to");
   if ((from === null) !== (to === null)) throw new ControlError("from and to go together", 400);

@@ -655,6 +655,33 @@ describe("reconcileRepository", () => {
     store.close();
   });
 
+  test("AC-28.1 a person who applies the labels of a failed Conveyor write is recorded; so is a person who restores labels Conveyor wrote earlier", async () => {
+    const store = await openStore();
+    const common = {
+      store, configHash: "hash-1",
+      repository: { id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: "repository" },
+      stages: ["refinement", "implementation", "review"], labels,
+    };
+    let current: SourceIssue[] = [1, 2].map((n) => issue(n, ["conveyor", "conveyor:review"]));
+    const source = { async listIssues() { return current; } };
+    await reconcileRepository({ ...common, source });
+    const edits = () => store.sqlite().query("SELECT issue_id FROM events WHERE type = 'item.workflowLabelsEdited' ORDER BY seq").all().map((row) => (row as { issue_id: string }).issue_id);
+    const failed = store.beginSourceMutation({ idempotencyKey: "failed-write", source: "github", operation: "issue.labels.replace", request: { issueId: "github:owner/repo#1", labels: ["conveyor", "conveyor:implementation"] } });
+    store.failSourceMutation(failed.id, "GitHub refused");
+    // Conveyor's write to item 2 lands and is echoed; a person then moves it away and back.
+    store.beginSourceMutation({ idempotencyKey: "own-write", source: "github", operation: "issue.labels.replace", request: { issueId: "github:owner/repo#2", labels: ["conveyor", "conveyor:implementation"] } });
+    current = [issue(1, ["conveyor", "conveyor:implementation"]), issue(2, ["conveyor", "conveyor:implementation"])];
+    await reconcileRepository({ ...common, source });
+    expect(edits()).toEqual(["github:owner/repo#1"]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    current = [issue(1, ["conveyor", "conveyor:implementation"]), issue(2, ["conveyor", "conveyor:review"])];
+    await reconcileRepository({ ...common, source });
+    current = [issue(1, ["conveyor", "conveyor:implementation"]), issue(2, ["conveyor", "conveyor:implementation"])];
+    await reconcileRepository({ ...common, source });
+    expect(edits()).toEqual(["github:owner/repo#1", "github:owner/repo#2", "github:owner/repo#2"]);
+    store.close();
+  });
+
   test("records an onboarded journey entry once, when an item is first enrolled", async () => {
     const store = await openStore();
     const common = {
