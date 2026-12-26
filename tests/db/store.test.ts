@@ -64,7 +64,7 @@ describe("ConveyorStore", () => {
 
     expect(store.pragma("journal_mode")).toEqual([{ journal_mode: "wal" }]);
     expect(store.pragma("foreign_keys")).toEqual([{ foreign_keys: 1 }]);
-    expect(store.schemaVersion()).toBe(71);
+    expect(store.schemaVersion()).toBe(73);
 
     store.close();
   });
@@ -117,7 +117,7 @@ describe("ConveyorStore", () => {
     store.close();
 
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(71);
+    expect(store.schemaVersion()).toBe(73);
     // The load table is back, the worker kept its row and has no load.
     expect(store.workers().get(id)).toMatchObject({ name: "pi", load: null });
     expect(store.workers().recordLoad(id, { cpuLoad: 1, memoryUsedBytes: 1, memoryTotalBytes: 2, diskFreeBytes: 1, diskTotalBytes: 2 }, new Date().toISOString())).toBe(true);
@@ -193,7 +193,7 @@ describe("ConveyorStore", () => {
     store.close();
 
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(71);
+    expect(store.schemaVersion()).toBe(73);
     expect(new ReviewFindings(store.sqlite()).get("issue", "finding")).toMatchObject({ state: "open", priority: null, escalation: null });
     expect(store.reviewRounds().decided("issue")).toBe(0);
     // The tool the implementer reads it through reports the same row: open, unprioritized, and blocking.
@@ -493,7 +493,7 @@ describe("ConveyorStore", () => {
     store.sqlite().exec("DROP INDEX issues_live_idx; DROP INDEX issue_relationships_child_idx; DROP INDEX issues_source_updated_idx; DROP INDEX enrollments_active_idx; DROP INDEX stage_transitions_pending_idx; DROP INDEX stage_states_status_idx; DROP INDEX github_mirror_updated_idx; ALTER TABLE github_mirror DROP COLUMN owners_json; DROP INDEX worker_leases_unconfirmed; ALTER TABLE worker_leases DROP COLUMN unconfirmed; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; ALTER TABLE source_events DROP COLUMN repository_id; ALTER TABLE source_events DROP COLUMN item_number; DROP TABLE criterion_test_evidence_lookups; DROP TABLE release_lookups; ALTER TABLE step_executions DROP COLUMN reused_from; ALTER TABLE findings DROP COLUMN priority; ALTER TABLE findings DROP COLUMN escalation; DROP TABLE review_gate_decisions; ALTER TABLE review_thread_evidence DROP COLUMN finding_id; ALTER TABLE review_thread_evidence DROP COLUMN unanswered; DELETE FROM schema_migrations WHERE version >= 60;");
     store.close();
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(71);
+    expect(store.schemaVersion()).toBe(73);
     expect(store.criterionTestEvidence("issue")).toMatchObject([{ criterionId: "a", baseSatisfiedReason: null, tests: [{ name: "old", file: "tests/a.test.ts" }] }]);
     store.close();
   });
@@ -537,7 +537,7 @@ describe("ConveyorStore", () => {
       expect(store.schemaVersion()).toBe(63);
       store.close();
       const upgraded = await ConveyorStore.open(database);
-      expect(upgraded.schemaVersion()).toBe(71);
+      expect(upgraded.schemaVersion()).toBe(73);
       expect(upgraded.criterionTestEvidence("issue")).toEqual([entry("a")]);
       upgraded.close();
     });
@@ -1862,7 +1862,7 @@ describe("the indexes of migration 67 (#966)", () => {
     first.close();
 
     const store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(71);
+    expect(store.schemaVersion()).toBe(73);
     const recorder = recordStatements(store);
     try {
       store.listSchedulableIssues();

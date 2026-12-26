@@ -127,4 +127,24 @@ describe("status comment renderer", () => {
     expect(markdown).toContain("Duration: 1h 1m 1s");
     expect(markdown).toContain("Updated: 2026-09-01T16:30:00.000Z");
   });
+
+  test("AC-3.2: the explanation block is deterministic and in a fixed order, before the technical reason", () => {
+    const input = {
+      issue: { number: 5, title: "Add search", state: "open" }, stage: "implementation", state: "blocked", blocker: "The log line.\nSecond line.",
+      explanation: {
+        whatHappened: "WHAT-HAPPENED", why: "WHY-TEXT", holdsUp: "HOLDS-UP-TEXT", whoActs: "WHO-ACTS-TEXT",
+        options: [
+          { label: "OPTION-ONE", action: "Does one.", cost: "Cost one.", recommended: true, recommendedReason: "REASON-ONE" },
+          { label: "OPTION-TWO", action: "Does two.", cost: "Cost two.", recommended: false, recommendedReason: null },
+          { label: "OPTION-THREE", action: "Does three.", cost: "Cost three.", recommended: false, recommendedReason: null },
+        ],
+      },
+    };
+    const first = renderStatusComment(input);
+    expect(renderStatusComment(input)).toBe(first);
+    const positions = ["WHAT-HAPPENED", "WHY-TEXT", "HOLDS-UP-TEXT", "WHO-ACTS-TEXT", "OPTION-ONE", "OPTION-TWO", "OPTION-THREE", "<details>", "The log line."].map((needle) => first.indexOf(needle));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect([...positions].sort((left, right) => left - right)).toEqual(positions);
+    expect(first.match(/recommended/g)).toHaveLength(1);
+  });
 });

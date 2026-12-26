@@ -19,6 +19,7 @@ import type { ControlSources } from "../app/control-sources";
 import { CommandForbiddenError, CommandInputError, CommandUnavailableError, type CommandActor } from "../commands/bus";
 import type { CommandInput } from "../commands/registry";
 import { boardStageOrder } from "../core/pipeline";
+import { explainStop } from "../core/stop-explanation";
 import { MAX_SOCKET_PATH } from "../isolation/run-network";
 import { log } from "../log/logger";
 import { readReleaseState } from "../release/state";
@@ -147,6 +148,7 @@ export function status(sources: ControlSources, info: ControlInfo) {
         stage: issue.projectedStage,
         state: issue.projectedState,
         reason: sources.itemNow(issue.id)?.reason ?? issue.warning,
+        whatHappened: explainStop(sources.store, issue.id)?.whatHappened ?? null,
       })),
     // Items whose source has not shown their new stage for too long; they are active, not stopped.
     awaitingSource: issues.flatMap((issue) => {
@@ -197,6 +199,18 @@ function board(sources: ControlSources, all: boolean) {
 }
 
 /** The item routes that send exactly one command with the item as its only input. */
+const text = (value: unknown): string => typeof value === "string" ? value : "";
+
+/** The item commands whose input comes from the request body: retry, choosing an option, and answering in the owner's words. */
+const BODY_COMMANDS: Record<string, ((sources: ControlSources, issueId: string, fields: Record<string, unknown>, actor: CommandActor) => Promise<{ result: object }>) | undefined> = {
+  retry: (sources, issueId, fields, actor) => sources.commands.dispatch("item.retry", { issueId, note: text(fields.note) }, actor),
+  choose: (sources, issueId, fields, actor) => {
+    if (text(fields.option) === "") throw new ControlError("name the option to choose", 400);
+    return sources.commands.dispatch("item.choose", { issueId, optionId: text(fields.option), note: text(fields.note) }, actor);
+  },
+  answer: (sources, issueId, fields, actor) => sources.commands.dispatch("item.answer", { issueId, text: text(fields.text) }, actor),
+};
+
 const ITEM_COMMANDS: Record<string, "item.pause" | "item.promote" | "item.unpromote" | undefined> = {
   pause: "item.pause", promote: "item.promote", unpromote: "item.unpromote",
 };
@@ -235,6 +249,8 @@ function item(sources: ControlSources, issueId: string) {
     state: running ? "running" : now?.state ?? issue.projectedState,
     since: now?.since ?? null,
     blocker: now?.reason ?? null,
+    // What the owner reads about the stop, with the ids that choose among its options; null unless the item is stopped.
+    explanation: explainStop(sources.store, issueId),
     warning: issue.warning,
     paused,
     promoted: sources.store.promotionOf(issueId) !== null,
@@ -349,7 +365,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         log.info("Question answered", { item: itemReference(sources, question.issueId), question: question.id, actor: answeringActor.name });
         return json({ answered: question.id, item: itemReference(sources, question.issueId) });
       }
-      const itemRoute = /^(GET|POST) \/v1\/items\/([^/]+)(?:\/(history|logs|retry|resume-waiting|pause|resume|promote|unpromote))?$/.exec(route);
+      const itemRoute = /^(GET|POST) \/v1\/items\/([^/]+)(?:\/(history|logs|retry|choose|answer|resume-waiting|pause|resume|promote|unpromote))?$/.exec(route);
       if (itemRoute) {
         const [, method, reference, action] = itemRoute;
         const issueId = resolveItem(sources, decodeURIComponent(reference!));
@@ -366,9 +382,9 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
           const events = sources.store.listIssueRunEventsAfter(issueId, after, 500).map((event) => ({ ...event, machine: machineOfRun(event.runId) }));
           return json({ item: itemReference(sources, issueId), events });
         }
-        if (method === "POST" && action === "retry") {
-          const note = (await body(request)).note;
-          const { result } = await sources.commands.dispatch("item.retry", { issueId, note: typeof note === "string" ? note : "" }, cliActor(request));
+        const withBody = method === "POST" ? BODY_COMMANDS[action as string] : undefined;
+        if (withBody) {
+          const { result } = await withBody(sources, issueId, await body(request), cliActor(request));
           return json({ item: itemReference(sources, issueId), ...result });
         }
         if (method === "POST" && action === "resume-waiting") {

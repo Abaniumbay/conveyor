@@ -42,8 +42,9 @@ self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch {}
   const target = typeof data.url === 'string' && data.url.startsWith('/') && !data.url.startsWith('//') ? data.url : '/board';
-  event.waitUntil(self.registration.showNotification('Conveyor update', {
-    body: 'There is an update in Conveyor.',
+  const stopped = data.category === 'stopped' && typeof data.title === 'string' && data.title !== '' && typeof data.body === 'string' && data.body !== '';
+  event.waitUntil(self.registration.showNotification(stopped ? data.title : 'Conveyor update', {
+    body: stopped ? data.body : 'There is an update in Conveyor.',
     icon: '/icons/conveyor-192.svg',
     badge: '/icons/conveyor-192.svg',
     data: { url: target },

@@ -131,7 +131,7 @@ The coordinator's own disk space and memory in the System panel use the same two
 
 Every agent run and every sandboxed `script.run` step goes to a connected worker. There is no setting for it: the coordinator itself never starts either one, in a container or in Bubblewrap. While no worker fits, the step waits until one does. Each needs an effective `settings.image`, set at the root, a repository, a native stage or (for a script step) the step; without one, `conveyor config check` fails and names the step.
 
-What stays on the coordinator: Git, pushing, GitHub calls, logins and their relays, steps with `sandbox: false`, check scripts, legacy script stages, and the Operator and stop-summary runs. None of them needs an image or a worker.
+What stays on the coordinator: Git, pushing, GitHub calls, logins and their relays, steps with `sandbox: false`, check scripts, legacy script stages, and the Operator and stop-explanation runs. None of them needs an image or a worker.
 
 ```yaml
 settings:

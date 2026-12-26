@@ -25,7 +25,7 @@ export interface AdmissionDeps {
     | "getIssue" | "repositoryPause" | "pauseRepository" | "resumeRepository" | "listRecoveryCandidates"
     | "listPendingPauseRelabels" | "completePauseRelabel"
   >
-    & Pick<JournalStore, "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation">
+    & Pick<JournalStore, "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation" | "currentStopId">
     & Pick<ConversationStore, "appendConversationMessage">
     & EventStore;
   source: Pick<ItemReader, "getIssue">;
@@ -121,8 +121,12 @@ export class Admission {
    * Pauses an item by adding the paused label: Conveyor stops scheduling it and interrupts its
    * running agent; its labels, stage, worktree and history are kept.
    */
-  async pauseItem(issueId: string, actor: string): Promise<{ stageId: string | null }> {
+  async pauseItem(issueId: string, actor: string, expectedStopId?: string): Promise<{ stageId: string | null }> {
     const { issue, repository, live } = await this.#liveEnrolledIssue(issueId);
+    // The owner chose from a stop's options: it must still be the item's current stop after the live read.
+    if (expectedStopId !== undefined && this.#deps.store.currentStopId(issueId) !== expectedStopId) {
+      throw new Error("The item has moved on: its stop is no longer the current one.");
+    }
     const pausedLabel = this.#deps.config.labels.metadata.paused;
     if (live.labels.includes(pausedLabel)) throw new Error("the item is already paused");
     const labels = [...this.#conveyorLabels(live.labels), pausedLabel];

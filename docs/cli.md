@@ -221,6 +221,18 @@ Retry a stopped item at its stage, or a configured CI return stage.
 | --- | --- |
 | `--note <text>` | a note added to the item's conversation |
 
+### `conveyor item choose <item> <option>`
+
+Choose one of the options `item show` lists for a stopped item; Conveyor carries it out.
+
+| Option | Description |
+| --- | --- |
+| `--note <text>` | a note for the agent that gets the retry |
+
+### `conveyor item answer <item> <text...>`
+
+Answer a stopped item in your own words: its stopped stage is retried with your text as the agent's note.
+
 ### `conveyor item resume-waiting <item>`
 
 Clear a stopped roll-up parent so it can resume waiting for its children.

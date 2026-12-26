@@ -33,9 +33,9 @@ async function setup() {
       calls.issueDeps.push(issueId);
       throw new Error("these tests call no item tool");
     },
-    operatorTools: (runId, stopSummary) => ({
+    operatorTools: (runId, stopExplanation) => ({
       scheduled: false,
-      ...(stopSummary ? { stopSummary } : {}),
+      ...(stopExplanation ? { stopExplanation } : {}),
       board: () => { calls.boards.push(runId); return { items: [], runId }; },
       findItem: (reference) => ({ reference, status: "not-on-board", items: [] }),
       itemHistory: () => ({}),

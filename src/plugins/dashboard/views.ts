@@ -20,6 +20,7 @@ import { findingBlocks } from "../../engine/finding-types";
 import { reviewPolicyOf } from "../../config/review-policy";
 import { STOPPED_ISSUE_STATES } from "../../core/issue-state";
 import { boardStageOrder } from "../../core/pipeline";
+import { explainStop } from "../../core/stop-explanation";
 import { stopHeadline, type FinishedIssueCountQuery, type StoredIssue } from "../../db/store";
 import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
@@ -462,7 +463,7 @@ export class DashboardViews {
         resumable,
         resumableRollup,
         stoppedRollup: stopped && children.length > 0,
-        stopSummary: stopped ? this.#store.currentStopSummary(issue.id) : null,
+        stopExplanation: stopped ? explainStop(this.#store, issue.id) : null,
         stopHeadline: stopped && stopReason ? stopHeadline(stopReason) : null,
       };
     };
@@ -1241,7 +1242,7 @@ export class DashboardViews {
       resumable,
       resumableRollup,
       stoppedRollup: stopped && children.length > 0,
-      stopSummary: stopped ? this.#store.currentStopSummary(issue.id) : null,
+      stopExplanation: stopped ? explainStop(this.#store, issue.id) : null,
       stopHeadline: stopped && stopReason ? stopHeadline(stopReason) : null,
     };
   }

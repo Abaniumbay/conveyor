@@ -11,6 +11,11 @@ import { COMMANDS, type CommandInput, type CommandName, type CommandRole } from 
 /** What each command returns to the dashboard or the CLI. */
 export interface CommandResults {
   "item.retry": { status: "started" | "queued"; stageId: string };
+  "item.choose":
+    | { status: "started" | "queued"; stageId: string }
+    | { status: "scheduled"; runAt: string }
+    | { status: "paused"; stageId: string | null };
+  "item.answer": { status: "started" | "queued"; stageId: string };
   "item.resumeRollup": { stageId: string };
   "item.pause": { stageId: string | null };
   "item.resume": { status: "started" | "queued"; stageId: string | null };

@@ -8,3 +8,7 @@ export const UNDO_EVENT_CLASSES =
 
 /** Undoes migration 52 (head-bound manual gate receipts). */
 export const UNDO_HEAD_APPROVALS = "DROP TABLE step_worker_waits; DROP TABLE step_executions; DROP TABLE worker_load; DROP TABLE worker_leases; DROP TABLE worker_enrollments; DROP TABLE workers; DROP TABLE manual_gate_head_approvals;";
+
+/** Undoes migrations 72 and 73 (stop explanations, the stop context, scheduled retries, and the stop a notification announces). */
+export const UNDO_STOP_EXPLANATIONS =
+  "DROP TABLE item_stop_explanations; DROP TABLE item_stop_context; DROP TABLE item_scheduled_retries; DROP TABLE push_event_stops; DELETE FROM schema_migrations WHERE version >= 72;";

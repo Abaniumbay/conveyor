@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import type { ConveyorConfig } from "../config/load";
 import { STOPPED_ISSUE_STATES } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
+import type { StopExplanationView } from "../core/stop-explanation";
 import type { ConversationStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
 import type { StatusComments } from "../source/client";
@@ -32,6 +33,8 @@ export interface StatusCommentDeps {
   status: (issue: StoredIssue) => LiveIssueStatus | null;
   /** The recorded reason of the item's latest stop. */
   stopReason: (issueId: string) => string | null;
+  /** The explanation of the item's current stop, or null when it has none. */
+  stopExplanation: (issueId: string) => StopExplanationView | null;
 }
 
 /**
@@ -82,6 +85,14 @@ export class StatusCommentWriter {
     return update;
   }
 
+  /** The five parts of the explanation of a stopped item's current stop, as the status comment shows them. */
+  #explanationOf(issue: StoredIssue, live: boolean) {
+    const explanation = live || !STOPPED_ISSUE_STATES.has(issue.projectedState ?? "") ? null : this.#deps.stopExplanation(issue.id);
+    if (!explanation) return {};
+    const { whatHappened, why, whoActs, options } = explanation;
+    return { explanation: { whatHappened, why, holdsUp: explanation.holdsUp.summary, whoActs, options } };
+  }
+
   async #write(issueId: string): Promise<void> {
     const { config, store } = this.#deps;
     const issue = store.getIssue(issueId);
@@ -122,9 +133,8 @@ export class StatusCommentWriter {
       state: issue.projectedState ?? "unknown",
       ...(status ? { status: statusCommentText(status) } : {}),
       ...(blocker ? { blocker } : {}),
-      ...(stageState
-        ? { activity: `${stageState.stageId} · ${stageState.status}` }
-        : {}),
+      ...this.#explanationOf(issue, status !== null),
+      ...(stageState ? { activity: `${stageState.stageId} · ${stageState.status}` } : {}),
       acceptanceCriteria,
       children,
       dependencies,

@@ -585,7 +585,8 @@ describe("GitHub calls made for webhook deliveries", () => {
     await deliver("pull_request_review_comment", { action: "created", pull_request: { number: 23 }, comment: { id: 9, body: "hello" } });
     await deliver("issue_comment", { action: "created", issue: { number: 1 }, comment: { id: 43, body: "Is this shipped?" } });
     await conveyor.webhooksSettled();
-    expect(calls.statusMarkdown.at(-1)).toContain("Blocker: Change #23 merged, but GitHub did not close issue #1.");
+    expect(calls.statusMarkdown.at(-1)).toContain("Technical reason");
+    expect(calls.statusMarkdown.at(-1)).toContain("Change #23 merged, but GitHub did not close issue #1.");
     expect(calls.statusMarkdown.at(-1)).toContain("close the issue as completed, or reopen the work");
     store.close();
   });

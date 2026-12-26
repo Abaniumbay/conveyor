@@ -1,3 +1,4 @@
+import { fallbackSentence } from "../../src/core/stop-explanation";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -54,7 +55,8 @@ test("the Needs you list and the dashboard card show the reason", async () => {
   expect(start).toBeGreaterThan(-1);
   const needsYou = html.slice(start, html.indexOf("</section>", start));
   expect(needsYou).toContain("Shipped but open");
-  expect(needsYou).toContain("GitHub did not close issue #1");
-  expect(needsYou).toContain("close the issue as completed, or reopen the work");
+  // The list says what happened in plain words; the full reason stays on the card.
+  expect(needsYou).toContain(fallbackSentence("needs-intervention"));
+  expect(model.needsYou[0]!.reason).toContain("close the issue as completed, or reopen the work");
   store.close();
 });
