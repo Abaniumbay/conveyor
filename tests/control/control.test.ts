@@ -1574,6 +1574,28 @@ describe("choosing among a stopped item's options", () => {
     expect(conversation).toContain("(CLI)");
   });
 
+  test("AC-39.1 AC-40.1 in the CI-return setup the dashboard and the CLI choose retry-now with the same result as item retry", async () => {
+    const twin = await running({ ciRetryRoute: true });
+    await twin.cli("item", "retry", "app:1");
+    const expected = { labels: [...twin.issues[0]!.labels], projection: twin.store.getIssue("issue-1")!.projectedState, stage: twin.store.getIssue("issue-1")!.projectedStage };
+
+    const viaCli = await running({ ciRetryRoute: true });
+    viaCli.store.stopExplanations().record("issue-1", "repeated-ci-failure", EXPLANATION);
+    expect((await viaCli.cli("item", "choose", "app:1", await optionId(viaCli.cli, "Run it again"))).code).toBe(0);
+
+    const viaDashboard = await running({ ciRetryRoute: true });
+    viaDashboard.store.stopExplanations().record("issue-1", "repeated-ci-failure", EXPLANATION);
+    const id = await optionId(viaDashboard.cli, "Run it again");
+    // A successful request with no note at all.
+    expect((await web(viaDashboard).post("issue-1", "choose", { optionId: id })).status).toBe(202);
+
+    for (const context of [viaCli, viaDashboard]) {
+      expect(context.issues[0]!.labels).toEqual(expected.labels);
+      expect(context.store.getIssue("issue-1")).toMatchObject({ projectedState: expected.projection, projectedStage: expected.stage });
+      expect(messages(context.store)).toContain("Run it again");
+    }
+  });
+
   test("AC-39.3 AC-50.1 the dashboard chooses for a superuser only, needs a session and the token, and refuses a note over 4,000 characters", async () => {
     const context = await running();
     const { store, cli } = context;
