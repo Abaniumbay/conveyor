@@ -43,7 +43,7 @@ export interface StageCursor {
  * `failed-first` (a JSON run), `failed-visit` (the task key of the visit that saw them), `failed-rerun` (the JSON original run), `failed-rejected` (a JSON check and
  * reason) and `flaky` are the facts of the one automatic rerun of failed checks per head.
  */
-export type CiMarkKind = "first-seen" | "announced" | "rerun" | "rerun-id" | "started" | "failed-first" | "failed-visit" | "failed-rerun" | "failed-rejected" | "flaky";
+export type CiMarkKind = "first-seen" | "announced" | "rerun" | "rerun-id" | "started" | "failed-first" | "failed-visit" | "failed-rerun" | "failed-rejected" | "flaky" | "base-checked";
 
 export type CiGateOutcome = "passed" | "failed";
 

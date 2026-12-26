@@ -11,17 +11,21 @@ import { z } from "zod";
 import { RepositoryPausedError } from "../core/repository-pause";
 import { observeCi, observeCiError } from "../app/indicators";
 import { boundLog, boundSnapshotLogs, ciFailureFingerprint, classifyRuns, ciAnnouncement, describeCiFailure, describeNeverStartedCi, readRunLog } from "../app/ci-gate";
+import { compareExecutions, errorSignature, nameFailedRuns, testKeyOf } from "../app/flaky";
+import { ciFlakyPolicy } from "../config/schema";
+import { displayFlakyTest, flakyTestKey, type FailedTest, type FlakyTest } from "../db/flaky";
+import { log } from "../log/logger";
 import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiProvider } from "../app/ci-provider";
 import type { CodeHost } from "../codehost/types";
 import { changeTopic, ciTopic } from "../events/topics";
 import { StaleEpochError, type CiGateObservation, type CiMarkKind, type ExecutionStore } from "../db/journal";
 import type { ChangeContext, CiContext } from "./context";
-import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition } from "./contract";
+import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { EvidenceStore, JournalStore } from "../db/ports";
 import type { TaskDeps, TaskStore } from "./deps";
 
 /** What the ci group uses: the CI provider, the gate's journal marks and indicators, the stored change and the code host's change reads. */
-export interface CiTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "ci" | "notify" | "clock"> {
+export interface CiTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "ci" | "notify" | "clock" | "flakyIssues"> {
   store: JournalStore & EvidenceStore & Pick<TaskStore, "getCurrentPullRequest">;
   codeHost?: Pick<CodeHost, "getChangeDelivery"> | null;
 }
@@ -82,7 +86,7 @@ type PassedArgs = Args<z.output<typeof passedConfig>>;
 const load: TaskDefinition<unknown, unknown, Deps> = {
   name: "ci.load",
   kind: "load",
-  description: "Loads the CI runs of the change's current head from the provider (ignoring `ci.ignoreChecks`), whether CI is defined for it, and the durable gate facts; null until a change request exists.",
+  description: "Loads the CI runs of the change's current head from the provider (ignoring `ci.ignoreChecks`), whether CI is defined for it, and the durable gate facts; null until a change request exists. A failed run's failing tests are named from the repository's `ci.junit` report, else from its log.",
   reads: ["change"],
   writes: ["ci"],
   invalidates: [],
@@ -110,11 +114,13 @@ const load: TaskDefinition<unknown, unknown, Deps> = {
     // The provider may keep reporting the rerun run as cancelled for a while: that same id is still running.
     const rerunIds = new Set(marks.ciMarks(deps.issueId, head, "rerun-id"));
     const runs: CiContext["runs"] = [];
+    const logs = new Map<string, string | null>();
     for (const run of listed) {
       const state = run.state === "cancelled" && rerunIds.has(run.id) ? "running" : run.state;
       const wantsRerun = state === "cancelled" && run.canRerun && !reruns.includes(run.name);
       const log = (state === "failed" || state === "cancelled") && !wantsRerun && run.neverStarted === undefined
         ? await readRunLog(provider, target, run, LOAD_LOG_LINES) : null;
+      logs.set(run.id, log);
       runs.push({
         id: run.id,
         name: run.name,
@@ -124,8 +130,19 @@ const load: TaskDefinition<unknown, unknown, Deps> = {
         hasLog: run.hasLog,
         ...(run.neverStarted === undefined ? {} : { neverStarted: run.neverStarted }),
         ...(run.group === undefined ? {} : { group: run.group }),
+        ...(run.attempt === undefined ? {} : { attempt: run.attempt }),
         log,
       });
+    }
+    // The failed tests are named from the unbounded-by-focus logs read above, before they are bounded for the snapshot.
+    const failedRuns = listed.filter((run) => (run.state === "failed") && run.neverStarted === undefined && runs.some((entry) => entry.id === run.id && entry.state === "failed"));
+    const named = await nameFailedRuns({
+      provider, change: target, commit: head, listed, failed: failedRuns,
+      locator: deps.config.repositories[deps.repository.id]?.ci.junit, log: async (run) => logs.get(run.id) ?? null,
+    });
+    for (const entry of runs) {
+      const tests = named.get(entry.id);
+      if (tests) entry.tests = tests;
     }
     const snapshot: CiContext = {
       headSha: head,
@@ -234,7 +251,7 @@ const defined: TaskDefinition<unknown, unknown, Deps> = {
 const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
   name: "ci.passed",
   kind: "check",
-  description: "Passes when every CI run of the change head passed. Pending during the settle window (default 30 s) and while runs are queued or running, until the head's CI finishes or the change gets a new head; reruns a cancelled run once per head without failing the gate; stops blocked when that rerun was used or impossible; fails with focused logs when a run failed. When the same head comes back with those failures still current, reruns each failed check once and waits; a check that fails again on its rerun stops for intervention, one that cannot be rerun or whose rerun the provider rejects stops blocked, and a pass after the rerun is recorded as flaky CI. A second consecutive matching diagnosed failure on a different head stops for intervention; the same head observed again never counts as a repeat.",
+  description: "Passes when every CI run of the change head passed. Pending during the settle window (default 30 s) and while runs are queued or running, until the head's CI finishes or the change gets a new head; reruns a cancelled run once per head without failing the gate; stops blocked when that rerun was used or impossible; fails with focused logs when a run failed. When the same head comes back with those failures still current, reruns each failed check once and waits; a check that fails again on its rerun stops for intervention, one that cannot be rerun or whose rerun the provider rejects stops blocked, and a pass after the rerun is recorded as flaky CI. A second consecutive matching diagnosed failure on a different head stops for intervention; the same head observed again never counts as a repeat. Failures whose tests are all named (by the `ci.junit` report, else the runner's log) follow the repository's flaky-test policy instead: each execution is recorded and a test that failed in one execution and not in another of the same check at the same commit is recorded as flaky; a first named failure with no evidence is rerun once on the same head before it is routed, and when it persists the base branch's result for the same check is compared; a test that fails at the base with the same error is flaky. Only known flaky tests: the failed check is rerun while `ci.flaky.maxReruns` (default 1, counting the diagnostic rerun) allows and the item then stops for intervention naming each test and its tracking issue; a failure the change may have caused goes the gate's normal route.",
   reads: ["change", "ci", "repository", "run"],
   writes: [],
   invalidates: [],
@@ -242,7 +259,21 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
   config: passedConfig,
   checkpoint: { name: "ciPassed", scope: "task" },
   defaultWait: { timeoutMs: 3 * 3_600_000, pollMs: 60_000 },
-  async run({ context, config, instance, issueId, journal, deps }) {
+  async run(args: PassedArgs) {
+    const { context, config, instance, issueId, journal, deps } = args;
+    const change = context.change;
+    const snapshot = context.ci;
+    if (!change || !snapshot) return fail(NO_CHANGE);
+    const sha = short(snapshot.headSha);
+    const observed = await observeFlaky({ deps, snapshot, sha });
+    const result = await gate(args, observed);
+    // A detection is told once: with the gate's own message when it passes after a rerun, else on its own.
+    if (!observed.told && observed.fresh.length > 0) await announceFlaky({ deps, instance, sha }, observed.fresh);
+    return result;
+  },
+};
+
+async function gate({ context, config, instance, issueId, journal, deps }: PassedArgs, observed: Observed): Promise<TaskResult> {
     const change = context.change;
     const snapshot = context.ci;
     if (!change || !snapshot) return fail(NO_CHANGE);
@@ -256,6 +287,10 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
     const marks = deps.store.executions();
     const scope: GateScope = { deps, context, change, snapshot, running, sha, instance, issueId, journal, logLines: config.logLines };
     const requests = readMarks<OriginalFailure>(marks, deps.issueId, snapshot.headSha, "failed-rerun");
+    // A failure whose failing tests are all named is judged by the flaky-test policy; any failure that is not goes the way it always did.
+    const answered = new Set(requests.map((request) => request.id));
+    const namedCurrent = ordinaryFailures.filter((run) => run.state === "failed" && !answered.has(run.id));
+    if (namedCurrent.length > 0 && namedCurrent.every((run) => run.tests !== undefined)) return namedGate(scope, requests, namedCurrent);
     if (requests.length > 0) {
       const followed = await followRerun({ ...scope, requests, failures: ordinaryFailures });
       if (followed) return followed;
@@ -297,10 +332,9 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
         changeUrl: change.url,
       });
     }
-    await recordFlakyPass(scope, requests);
+    await recordFlakyPass(scope, requests, observed);
     return pass();
-  },
-};
+}
 
 interface OriginalFailure { id: string; name: string; url: string | null; group?: string }
 type FailedRun = CiContext["runs"][number];
@@ -408,16 +442,21 @@ function failureBesideRerun(scope: GateScope, failures: FailedRun[]) {
 }
 
 /**
- * CI passed after the one rerun of failed checks: the first failure was random. Recorded once per head.
+ * CI passed after the rerun of failed checks: the first failure was random. Recorded once per head.
  * Only a check whose rerun verifiably passed counts, and none when an operator had to rerun a refused request.
+ * The message names the flaky tests, or says the failing test is not known.
  */
-async function recordFlakyPass({ deps, snapshot, sha, instance }: GateScope, requests: OriginalFailure[]): Promise<void> {
+async function recordFlakyPass({ deps, snapshot, sha, instance }: GateScope, requests: OriginalFailure[], observed: Observed): Promise<void> {
   const marks = deps.store.executions();
   const ignored = ignoredChecks(deps);
   if (readMarks<{ name: string }>(marks, deps.issueId, snapshot.headSha, "failed-rejected").some((entry) => !ignored.has(entry.name))) return;
   const names = requests.filter((request) => !ignored.has(request.name) && rerunResult(request, snapshot)?.state === "passed").map((request) => request.name);
   if (names.length > 0 && marks.recordFlakyCi(deps.issueId, snapshot.headSha, names, now(deps).toISOString())) {
-    await deps.notify?.(`Flaky CI at ${sha}: ${names.sort().join(", ")} failed first and passed on one automatic rerun.`, instance.stage);
+    const unknown = observed.fresh.filter((entry) => entry.test === null && names.includes(entry.check)).map((entry) => entry.check);
+    const tests = observed.fresh.filter((entry) => entry.test !== null).map((entry) => displayFlakyTest(entry.test!));
+    const detail = [tests.length > 0 ? ` Flaky tests: ${[...new Set(tests)].sort().join(", ")}.` : "", unknown.length > 0 ? ` The failing test is not known for ${[...new Set(unknown)].sort().join(", ")}.` : ""].join("");
+    observed.told = true;
+    await deps.notify?.(`Flaky CI at ${sha}: ${names.sort().join(", ")} failed first and passed on one automatic rerun.${detail}`, instance.stage);
   }
 }
 
@@ -542,6 +581,185 @@ async function requestReruns(scope: RerunScope & { targets: FailedRun[]; request
   const names = [...requested.map((request) => request.name), ...targets.map((run) => run.name)];
   const waitingOn = [...names.map((name) => `${name} (rerun requested)`), ...running.filter((run) => !names.includes(run.name)).map((run) => run.name)];
   return pending(`Waiting for CI at ${sha}: ${waitingOn.join(", ")}.`, ciWait(deps.repository.address, change, head, waitingOn.length, 0));
+}
+
+interface Observed {
+  /** Detections this visit recorded for the first time. */
+  fresh: Array<{ check: string; test: FlakyTest | null; key: string }>;
+  /** Whether a message already told them. */
+  told: boolean;
+}
+
+const flakyStore = (deps: Deps) => deps.store.flakyTests();
+const flakyPolicy = (deps: Deps) => ciFlakyPolicy(deps.config.repositories[deps.repository.id]?.ci);
+const errorOf = (execution: { tests: FailedTest[] | null }, test: FlakyTest): string | null => execution.tests?.find((candidate) => testKeyOf(candidate) === testKeyOf(test))?.error ?? null;
+
+/**
+ * Records every terminal execution of the head's checks (idempotently, by run) and concludes from them which tests are flaky:
+ * the executions of one check at one commit, compared with each other.
+ */
+async function observeFlaky({ deps, snapshot, sha }: { deps: Deps; snapshot: CiContext; sha: string }): Promise<Observed> {
+  const store = flakyStore(deps);
+  const repositoryId = deps.repository.id;
+  const head = snapshot.headSha;
+  const at = now(deps).toISOString();
+  const observed: Observed = { fresh: [], told: false };
+  const checked = new Set<string>();
+  for (const run of snapshot.runs) {
+    if (run.neverStarted !== undefined || (run.state !== "failed" && run.state !== "passed")) continue;
+    const key = `ci:${run.id}`;
+    if (run.state === "passed" && store.executions(repositoryId, head, run.name).length === 0) continue;
+    store.recordExecution({ repositoryId, key, group: head, commit: head, check: run.name, outcome: run.state, tests: run.state === "failed" ? run.tests ?? null : null, runRef: run.url ?? run.id, at });
+    checked.add(run.name);
+  }
+  for (const check of checked) {
+    for (const flake of compareExecutions(store.executions(repositoryId, head, check))) {
+      const evidence = [
+        { executionKey: flake.failing.key, role: "failing" as const, commit: flake.failing.commit, runRef: flake.failing.runRef, error: flake.test === null ? null : errorOf(flake.failing, flake.test) },
+        { executionKey: flake.other.key, role: "passing" as const, commit: flake.other.commit, runRef: flake.other.runRef, error: null },
+      ];
+      const found = store.detect({ repositoryId, check, test: flake.test, evidence, at, issueId: deps.issueId, commit: head });
+      if (found.fresh) observed.fresh.push({ check, test: flake.test, key: found.key });
+    }
+  }
+  await fileFlaky(deps, observed.fresh.filter((entry) => entry.test !== null).map((entry) => entry.key), sha);
+  return observed;
+}
+
+/** Hands the repair-issue filing the tests whose evidence changed. A filing that fails is logged; it never changes the gate's answer. */
+async function fileFlaky(deps: Deps, keys: string[], sha: string): Promise<void> {
+  if (keys.length === 0 || !deps.flakyIssues || !flakyPolicy(deps).fileIssues) return;
+  try {
+    await deps.flakyIssues.file(deps.repository.id, [...new Set(keys)]);
+  } catch (error) {
+    log.warn("Filing a flaky-test issue failed; the gate goes on", { item: deps.issueId, head: sha }, error);
+  }
+}
+
+async function announceFlaky({ deps, instance, sha }: { deps: Deps; instance: { stage: string }; sha: string }, fresh: Observed["fresh"]): Promise<void> {
+  const named = fresh.filter((entry) => entry.test !== null);
+  const unknown = fresh.filter((entry) => entry.test === null);
+  if (named.length > 0) {
+    await deps.notify?.(`Flaky ${named.length === 1 ? "test" : "tests"} at ${sha}: ${named.map((entry) => `${displayFlakyTest(entry.test!)} (${entry.check})`).sort().join(", ")} failed in one execution and not in another at the same commit.`, instance.stage);
+  }
+  if (unknown.length > 0) {
+    await deps.notify?.(`Flaky CI at ${sha}: ${[...new Set(unknown.map((entry) => entry.check))].sort().join(", ")} failed and passed at the same commit; the failing test is not known.`, instance.stage);
+  }
+}
+
+interface Row { run: FailedRun; tests: FailedTest[]; unconfirmed: FailedTest[] }
+
+/** The base-branch result of a check whose test keeps failing on the head: the same test failing there with the same error is flaky. Unavailable comparison changes nothing. */
+async function lookUpBase(scope: GateScope, row: Row, persisting: FailedTest[], observed: Observed): Promise<void> {
+  const { deps, change, snapshot } = scope;
+  const provider = providerOf(deps);
+  const marks = deps.store.executions();
+  const head = snapshot.headSha;
+  if (!provider.baseCommit || marks.ciMarks(deps.issueId, head, "base-checked").includes(row.run.name)) return;
+  const target: CiChange = { ...ciChange(change), repository: deps.repository.address };
+  try {
+    const base = await provider.baseCommit(target, head);
+    if (!base) return;
+    const runs = await provider.list(target, base);
+    const baseRun = runs.find((run) => run.name === row.run.name);
+    marks.markCi(deps.issueId, head, "base-checked", row.run.name, now(deps).toISOString());
+    // Only a finished run of the same check is comparable.
+    if (!baseRun || baseRun.state !== "failed" || baseRun.neverStarted !== undefined) return;
+    const baseLog = await readRunLog(provider, target, baseRun, LOAD_LOG_LINES);
+    const named = await nameFailedRuns({ provider, change: target, commit: base, listed: runs, failed: [baseRun], locator: deps.config.repositories[deps.repository.id]?.ci.junit, log: async () => baseLog });
+    const store = flakyStore(deps);
+    for (const test of persisting) {
+      const onBase = named.get(baseRun.id)?.find((candidate) => testKeyOf(candidate) === testKeyOf(test));
+      if (!onBase || errorSignature(onBase.error) !== errorSignature(test.error)) continue;
+      const found = store.detect({
+        repositoryId: deps.repository.id, check: row.run.name, test, commit: head, at: now(deps).toISOString(), issueId: deps.issueId,
+        evidence: [
+          { executionKey: `ci:${row.run.id}`, role: "failing", commit: head, runRef: row.run.url ?? row.run.id, error: test.error },
+          { executionKey: `base:${baseRun.id}`, role: "base", commit: base, runRef: baseRun.url ?? baseRun.id, error: onBase.error },
+        ],
+      });
+      if (found.fresh) observed.fresh.push({ check: row.run.name, test, key: found.key });
+    }
+  } catch (error) {
+    // A comparison that cannot be made is no evidence either way: the failure takes its normal route.
+    log.warn("The base branch's CI result could not be read; the failure is routed without it", { item: deps.issueId, check: row.run.name }, error);
+  }
+}
+
+/**
+ * A failure whose failing tests are all named. A test with flaky evidence is known flaky; the rest are unconfirmed. An unconfirmed
+ * first failure is rerun once on the same head (the diagnostic rerun) before it is routed; one that persists is compared with the
+ * base branch. What the change may have caused goes the gate's normal way; a failure that is only known flaky tests is rerun while the
+ * budget lasts and stops the item for intervention when it is spent.
+ */
+async function namedGate(scope: GateScope, requests: OriginalFailure[], current: FailedRun[]): Promise<TaskResult> {
+  const { deps, snapshot, sha } = scope;
+  const store = flakyStore(deps);
+  const repositoryId = deps.repository.id;
+  const head = snapshot.headSha;
+  const limit = flakyPolicy(deps).maxReruns;
+  const attempts = (name: string) => requests.filter((request) => request.name === name).length;
+  const classify = (): Row[] => current.map((run) => ({ run, tests: run.tests!, unconfirmed: run.tests!.filter((test) => !store.isKnown(repositoryId, test)) }));
+  const observed: Observed = { fresh: [], told: false };
+  for (const row of classify()) {
+    if (row.unconfirmed.length === 0 || attempts(row.run.name) === 0) continue;
+    // Failing here and in an earlier execution of the head: it persists after the rerun.
+    const earlier = store.executions(repositoryId, head, row.run.name).filter((execution) => execution.key !== `ci:${row.run.id}` && execution.outcome === "failed");
+    const persisting = row.unconfirmed.filter((test) => earlier.some((execution) => execution.tests?.some((candidate) => testKeyOf(candidate) === testKeyOf(test))));
+    if (persisting.length > 0) await lookUpBase(scope, row, persisting, observed);
+  }
+  await fileFlaky(deps, observed.fresh.map((entry) => entry.key), sha);
+  if (observed.fresh.length > 0) await announceFlaky({ deps, instance: scope.instance, sha }, observed.fresh);
+  const rows = classify();
+  const unconfirmed = rows.filter((row) => row.unconfirmed.length > 0);
+  const rerunnable = (row: Row) => row.run.rerunnable && attempts(row.run.name) < limit;
+  // The diagnostic rerun: the first named failure with nothing to classify it by is looked at once more before it is routed.
+  const diagnostic = unconfirmed.some((row) => rerunnable(row) && attempts(row.run.name) === 0);
+  if (diagnostic) {
+    const targets = rows.filter((row) => rerunnable(row) && (row.unconfirmed.length === 0 || attempts(row.run.name) === 0)).map((row) => row.run);
+    return requestReruns({ ...scope, targets, requested: requests });
+  }
+  if (unconfirmed.length > 0) return changeMayHaveCaused(scope, rows);
+  const withBudget = rows.filter((row) => attempts(row.run.name) < limit);
+  if (withBudget.length > 0) return requestReruns({ ...scope, targets: withBudget.map((row) => row.run), requested: requests });
+  return knownFlakyStop(scope, rows, limit);
+}
+
+/** The normal failure route for tests the change may have caused; known flaky tests beside them are not what it asks to fix. */
+function changeMayHaveCaused(scope: GateScope, rows: Row[]) {
+  const { change, sha } = scope;
+  const bounded = boundedFailureRuns(rows.map((row) => row.run), scope.logLines);
+  const report = describeCiFailure(change.url, sha, bounded);
+  const causes = rows.flatMap((row) => row.unconfirmed.map((test) => ({ run: row.run, test })));
+  const requiredFixes = causes.map(({ run, test }) => `Fix the failing test ${displayFlakyTest(test)} in the "${run.name}" check (${run.url ?? "no URL"}); it is not known to be flaky. Read the log with ci.getLogs.`);
+  const reason = `${report.reason} Failing tests the change may have caused: ${causes.map(({ test, run }) => `${displayFlakyTest(test)} (${run.name})`).join(", ")}.`;
+  return observeFailure(scope, bounded) ?? fail(reason, { details: { requiredFixes, evidence: report.sections } });
+}
+
+/** The stop for a failure of known flaky tests only, when the rerun budget is used up (or off). */
+function knownFlakyStop(scope: GateScope, rows: Row[], limit: number) {
+  const { deps, sha } = scope;
+  const store = flakyStore(deps);
+  const tracked = (check: string, test: FlakyTest) => {
+    const issue = store.tracking(deps.repository.id, flakyTestKey(check, test))?.issueUrl;
+    return issue ? `tracked in ${issue}` : "untracked (no repair issue)";
+  };
+  const lines = rows.flatMap((row) => {
+    const now = new Set(row.tests.map(testKeyOf));
+    // The tests that failed in this head's earlier runs of the check and not in this one are flaky too.
+    const earlier = store.executions(deps.repository.id, scope.snapshot.headSha, row.run.name)
+      .flatMap((execution) => execution.key === `ci:${row.run.id}` ? [] : execution.tests ?? [])
+      .filter((test, index, all) => !now.has(testKeyOf(test)) && all.findIndex((other) => testKeyOf(other) === testKeyOf(test)) === index);
+    return [
+      ...row.tests.map((test) => `- ${displayFlakyTest(test)} in ${row.run.name}: ${tracked(row.run.name, test)}`),
+      ...earlier.map((test) => `- ${displayFlakyTest(test)} in ${row.run.name}, failed in an earlier run of this head: ${tracked(row.run.name, test)}`),
+    ];
+  });
+  const spent = limit === 0 ? "automatic reruns are off for this repository" : `the rerun budget of ${limit} per check is used up`;
+  return fail(
+    [`Required CI still fails at ${sha} in known flaky tests, and ${spent}:`, ...lines].join("\n"),
+    { route: { stop: "needs-intervention" }, details: { requiredFixes: rows.map((row) => `Repair the flaky tests of the CI check ${row.run.name}.`), evidence: lines } },
+  );
 }
 
 function rejectedRerunReason(rejected: Array<{ name: string; reason: string }>, sha: string): string {

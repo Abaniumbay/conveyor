@@ -1,0 +1,181 @@
+// The flaky tests of each repository: the executions Conveyor observed, the tests it concluded are flaky with the evidence that
+// shows it, and the repair issues filed for them. The rules that decide what is flaky live in src/app/flaky.ts; this file only
+// stores facts, each idempotently, so observing the same execution again changes nothing.
+
+import type { Database } from "bun:sqlite";
+
+import { eventLog } from "./event-log";
+
+/** One test: its identity within the repository. `name` alone identifies it when the report gave no suite or file. */
+export interface FlakyTest { suite: string | null; file: string | null; name: string }
+
+/** A failed test as one execution reported it. */
+export interface FailedTest extends FlakyTest { error: string }
+
+export type ExecutionOutcome = "passed" | "failed";
+
+export interface FlakyExecution {
+  repositoryId: string;
+  /** Unique per execution: `ci:<run id>`, `script:<execution id>` or `base:<run id>`. */
+  key: string;
+  /** Executions with the same group are comparable: the commit for CI, the digest of the code inputs for a script. */
+  group: string;
+  commit: string;
+  check: string;
+  outcome: ExecutionOutcome;
+  /** The failed tests, or null when the failing test is not known. */
+  tests: FailedTest[] | null;
+  runRef: string | null;
+  at: string;
+}
+
+export type EvidenceRole = "failing" | "passing" | "base";
+
+export interface FlakyEvidence { executionKey: string; role: EvidenceRole; commit: string; runRef: string | null; error: string | null; at: string }
+
+export interface FlakyDetection {
+  repositoryId: string;
+  key: string;
+  check: string;
+  /** The test, or null when only the check is known to be flaky. */
+  test: FlakyTest | null;
+  firstDetectedAt: string;
+  /** Distinct failing executions (base-branch ones included). */
+  failureCount: number;
+  evidence: FlakyEvidence[];
+}
+
+export interface FlakyTracking { id: number; repositoryId: string; testKey: string; issueNumber: number | null; issueUrl: string | null; previousUrl: string | null; reportedCount: number; createdAt: string }
+
+const ERROR_BYTES = 4_000;
+
+/** The stable key of a test; a check whose failing test is unknown has the key of the check alone. */
+export function flakyTestKey(check: string, test: FlakyTest | null): string {
+  return test === null ? JSON.stringify(["check", check]) : JSON.stringify(["test", test.suite ?? "", test.file ?? "", test.name]);
+}
+
+export const displayFlakyTest = (test: FlakyTest): string => test.suite ? `${test.suite}#${test.name}` : test.name;
+
+interface ExecutionRow { repository_id: string; execution_key: string; group_key: string; commit_sha: string; check_name: string; outcome: ExecutionOutcome; tests: string | null; run_ref: string | null; recorded_at: string }
+interface TestRow { repository_id: string; test_key: string; check_name: string; suite: string | null; file: string | null; name: string | null; first_detected_at: string }
+interface EvidenceRow { execution_key: string; role: EvidenceRole; commit_sha: string; run_ref: string | null; error: string | null; recorded_at: string }
+interface TrackingRow { id: number; repository_id: string; test_key: string; issue_number: number | null; issue_url: string | null; previous_url: string | null; reported_count: number; created_at: string }
+
+const toExecution = (row: ExecutionRow): FlakyExecution => ({
+  repositoryId: row.repository_id, key: row.execution_key, group: row.group_key, commit: row.commit_sha, check: row.check_name,
+  outcome: row.outcome, tests: row.tests === null ? null : JSON.parse(row.tests) as FailedTest[], runRef: row.run_ref, at: row.recorded_at,
+});
+
+export class FlakyTests {
+  readonly #db: Database;
+  readonly #events: ReturnType<typeof eventLog>;
+
+  constructor(database: Database) {
+    this.#db = database;
+    this.#events = eventLog(database);
+  }
+
+  /** Records an execution once; a repeat (same key) changes nothing and returns false. */
+  recordExecution(execution: FlakyExecution): boolean {
+    const result = this.#db.query(
+      "INSERT OR IGNORE INTO flaky_executions(repository_id, execution_key, group_key, commit_sha, check_name, outcome, tests, run_ref, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(execution.repositoryId, execution.key, execution.group, execution.commit, execution.check, execution.outcome,
+      execution.tests === null ? null : JSON.stringify(execution.tests), execution.runRef, execution.at);
+    return result.changes > 0;
+  }
+
+  /** The executions of one check in one comparability group, oldest first. */
+  executions(repositoryId: string, group: string, check: string): FlakyExecution[] {
+    return (this.#db.query("SELECT * FROM flaky_executions WHERE repository_id = ? AND group_key = ? AND check_name = ? ORDER BY recorded_at, rowid").all(repositoryId, group, check) as ExecutionRow[]).map(toExecution);
+  }
+
+  /** Whether a script check has a failed execution recorded (any inputs); the passing ones of such a check are worth comparing. */
+  hasFailedScriptExecution(repositoryId: string, check: string): boolean {
+    return this.#db.query("SELECT 1 FROM flaky_executions WHERE repository_id = ? AND check_name = ? AND execution_key LIKE 'script:%' AND outcome = 'failed' LIMIT 1").get(repositoryId, check) !== null;
+  }
+
+  /**
+   * Records that a test is flaky, with one piece of evidence. Returns whether the test or the evidence was new; the history gets
+   * one event then, in the same transaction.
+   */
+  detect(input: { repositoryId: string; check: string; test: FlakyTest | null; evidence: Array<Omit<FlakyEvidence, "at"> & { at?: string }>; at: string; issueId?: string | null; commit: string }): { fresh: boolean; key: string } {
+    const key = flakyTestKey(input.check, input.test);
+    return this.#db.transaction(() => {
+      const known = this.#db.query("SELECT 1 FROM flaky_tests WHERE repository_id = ? AND test_key = ?").get(input.repositoryId, key) !== null;
+      if (!known) {
+        this.#db.query("INSERT INTO flaky_tests(repository_id, test_key, check_name, suite, file, name, first_detected_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run(input.repositoryId, key, input.check, input.test?.suite ?? null, input.test?.file ?? null, input.test?.name ?? null, input.at);
+      }
+      let added = 0;
+      for (const item of input.evidence) {
+        const error = item.error === null ? null : item.error.length > ERROR_BYTES ? `${item.error.slice(0, ERROR_BYTES)}…` : item.error;
+        added += this.#db.query("INSERT OR IGNORE INTO flaky_evidence(repository_id, test_key, execution_key, role, commit_sha, run_ref, error, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+          .run(input.repositoryId, key, item.executionKey, item.role, item.commit, item.runRef, error, item.at ?? input.at).changes;
+      }
+      const fresh = !known || added > 0;
+      if (fresh) {
+        this.#events.append("ci.flakyTest", {
+          check: input.check, test: input.test === null ? null : displayFlakyTest(input.test), commit: input.commit,
+          basis: input.evidence.some((item) => item.role === "base") ? "base" : "executions",
+        }, { issueId: input.issueId ?? null, repositoryId: input.repositoryId });
+      }
+      return { fresh, key };
+    })();
+  }
+
+  isKnown(repositoryId: string, test: FlakyTest): boolean {
+    return this.#db.query("SELECT 1 FROM flaky_tests WHERE repository_id = ? AND test_key = ?").get(repositoryId, flakyTestKey("", test)) !== null;
+  }
+
+  detection(repositoryId: string, key: string): FlakyDetection | null {
+    const row = this.#db.query("SELECT * FROM flaky_tests WHERE repository_id = ? AND test_key = ?").get(repositoryId, key) as TestRow | null;
+    return row ? this.#toDetection(row) : null;
+  }
+
+  /** Every detection of a repository, oldest first. */
+  detections(repositoryId: string): FlakyDetection[] {
+    return (this.#db.query("SELECT * FROM flaky_tests WHERE repository_id = ? ORDER BY first_detected_at, test_key").all(repositoryId) as TestRow[]).map((row) => this.#toDetection(row));
+  }
+
+  #toDetection(row: TestRow): FlakyDetection {
+    const evidence = (this.#db.query("SELECT execution_key, role, commit_sha, run_ref, error, recorded_at FROM flaky_evidence WHERE repository_id = ? AND test_key = ? ORDER BY recorded_at, rowid").all(row.repository_id, row.test_key) as EvidenceRow[])
+      .map((item): FlakyEvidence => ({ executionKey: item.execution_key, role: item.role, commit: item.commit_sha, runRef: item.run_ref, error: item.error, at: item.recorded_at }));
+    return {
+      repositoryId: row.repository_id, key: row.test_key, check: row.check_name,
+      test: row.name === null ? null : { suite: row.suite, file: row.file, name: row.name },
+      firstDetectedAt: row.first_detected_at,
+      failureCount: new Set(evidence.filter((item) => item.role !== "passing").map((item) => item.executionKey)).size,
+      evidence,
+    };
+  }
+
+  /** The newest repair issue row of a test, or null. */
+  tracking(repositoryId: string, key: string): FlakyTracking | null {
+    const row = this.#db.query("SELECT * FROM flaky_tracking WHERE repository_id = ? AND test_key = ? ORDER BY id DESC LIMIT 1").get(repositoryId, key) as TrackingRow | null;
+    return row ? toTracking(row) : null;
+  }
+
+  /** The repair issues of a test with an issue number, oldest first. */
+  trackingHistory(repositoryId: string, key: string): FlakyTracking[] {
+    return (this.#db.query("SELECT * FROM flaky_tracking WHERE repository_id = ? AND test_key = ? ORDER BY id").all(repositoryId, key) as TrackingRow[]).map(toTracking);
+  }
+
+  /** Records the intent to file a repair issue, before the source is written. */
+  beginTracking(repositoryId: string, key: string, previousUrl: string | null, at: string): FlakyTracking {
+    const id = Number(this.#db.query("INSERT INTO flaky_tracking(repository_id, test_key, previous_url, created_at) VALUES (?, ?, ?, ?)").run(repositoryId, key, previousUrl, at).lastInsertRowid);
+    return toTracking(this.#db.query("SELECT * FROM flaky_tracking WHERE id = ?").get(id) as TrackingRow);
+  }
+
+  completeTracking(id: number, issue: { number: number; url: string }, reportedCount: number): void {
+    this.#db.query("UPDATE flaky_tracking SET issue_number = ?, issue_url = ?, reported_count = ? WHERE id = ?").run(issue.number, issue.url, reportedCount, id);
+  }
+
+  setReportedCount(id: number, reportedCount: number): void {
+    this.#db.query("UPDATE flaky_tracking SET reported_count = ? WHERE id = ?").run(reportedCount, id);
+  }
+}
+
+const toTracking = (row: TrackingRow): FlakyTracking => ({
+  id: row.id, repositoryId: row.repository_id, testKey: row.test_key, issueNumber: row.issue_number, issueUrl: row.issue_url,
+  previousUrl: row.previous_url, reportedCount: row.reported_count, createdAt: row.created_at,
+});
