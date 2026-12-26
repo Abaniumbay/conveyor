@@ -1426,3 +1426,185 @@ describe("agent.run toolchain paths", () => {
   };
 
 });
+
+describe("agent.run continues blocked work the pipeline can address", () => {
+  const findingGate = { id: "findings", task: "change.findingsResolved", onFail: { return: "implementation" } };
+  const OPEN = "Open review finding FID (Rename this) is still unresolved and must be fixed in the code.";
+  const blocked = (reason: string) => ({ outcome: "failure" as const, status: "blocked", summary: "Cannot pass", reason });
+  const approval = { reviewer: "shirin", headSha: "h1", checkedAt: "2026-01-01T00:00:00Z" };
+
+  type Setup = { stage?: string; finding?: boolean; failedCi?: boolean; approved?: string[]; operator?: boolean; enabled?: boolean; review?: boolean };
+  async function ready(setup: Setup = {}) {
+    const w = await world();
+    const { stage = "implementation", finding = false, failedCi = false, approved = ["AC-1", "AC-2"], operator = true, enabled = true, review = true } = setup;
+    w.config.settings.continueBlockedWork = enabled;
+    if (operator) w.config.web.steering = { agent: "kaveh", workspace: "/tmp/operator" } as never;
+    if (stage === "review" && review) Object.assign(w.config.pipelines.repo!.stages[1]!, { exitGate: [findingGate] });
+    Object.assign(w.context, {
+      run: { stage, attempt: 1, feedback: null, taskInstanceId: "implement" },
+      item: { criteria: [{ id: "AC-1", text: "First", manual: false }, { id: "AC-2", text: "Second", manual: false }] },
+      change: { headSha: "h1", criteria: ["AC-1", "AC-2"].map((id) => ({ id, approval: approved.includes(id) ? approval : null })) },
+      ci: { headSha: "h1", runs: [{ id: "r1", name: "unit-tests", state: failedCi ? "failed" : "passed", url: null, rerunnable: true, hasLog: true, log: "FAIL tests/a.test.ts > parses input" }] },
+    });
+    const id = finding ? new ReviewFindings(w.store.sqlite()).create({ issueId: "i1", runId: "earlier", author: "shirin", headSha: "h1", body: "Rename this" }).id : "F-0";
+    return { w, id };
+  }
+  const agent = (stage: string) => (stage === "review" ? "shirin" : "kaveh");
+  const run = (w: World, stage = "implementation") => w.run(false, { agent: agent(stage) });
+  const STOP = { status: "fail" as const, route: { stop: "blocked" } };
+
+  test("an open review finding returns to the stage that corrects findings, with the agent's reason and the finding id", async () => {
+    const { w, id } = await ready({ stage: "review", finding: true });
+    w.setBehaviour(() => blocked(OPEN.replace("FID", id)));
+    const result = await run(w, "review");
+    expect(result).toMatchObject({ status: "fail", route: { return: "implementation" } });
+    expect((result as { route: object }).route).not.toHaveProperty("stop");
+    expect((result as { message: string }).message).toContain(id);
+    expect((result as { message: string }).message).toContain("must be fixed in the code");
+  });
+
+  test("a finding block the pipeline cannot route anywhere keeps the blocked stop", async () => {
+    const { w, id } = await ready({ stage: "review", finding: true, review: false });
+    Object.assign(w.config.pipelines.repo!.stages[1]!, { exitGate: [{ id: "findings", task: "change.findingsResolved", onFail: { stop: "blocked" } }] });
+    w.setBehaviour(() => blocked(OPEN.replace("FID", id)));
+    expect(await run(w, "review")).toMatchObject({ ...STOP, message: OPEN.replace("FID", id) });
+  });
+
+  test("failing tests recorded in the current head's CI return to the current stage", async () => {
+    const { w } = await ready({ failedCi: true });
+    const reason = "The unit tests fail: parses input in tests/a.test.ts still fails after my change; I ran out of attempts.";
+    w.setBehaviour(() => blocked(reason));
+    const result = await run(w);
+    expect(result).toMatchObject({ status: "fail", message: reason, route: { return: "implementation" } });
+  });
+
+  test("failing tests blocked from a stage without the ci gate return to the stage that holds it", async () => {
+    const { w } = await ready({ stage: "review", failedCi: true });
+    Object.assign(w.config.pipelines.repo!.stages[0]!, { exitGate: [{ id: "ci", task: "ci.passed", onFail: { stop: "blocked" } }] });
+    w.setBehaviour(() => blocked("The unit tests fail."));
+    expect(await run(w, "review")).toMatchObject({ status: "fail", route: { return: "implementation" } });
+  });
+
+  test("a gate whose return names a missing stage keeps the blocked stop", async () => {
+    const { w, id } = await ready({ stage: "review", finding: true, review: false });
+    Object.assign(w.config.pipelines.repo!.stages[1]!, { exitGate: [{ id: "findings", task: "change.findingsResolved", onFail: { return: "nowhere" } }] });
+    w.setBehaviour(() => blocked(OPEN.replace("FID", id)));
+    expect(await run(w, "review")).toMatchObject(STOP);
+  });
+
+  test("an unsatisfied acceptance criterion returns to the current stage", async () => {
+    const { w } = await ready({ approved: ["AC-1"] });
+    w.setBehaviour(() => blocked("Acceptance criterion AC-2 is not satisfied: the error path is still untested and unimplemented."));
+    const result = await run(w);
+    expect(result).toMatchObject({ status: "fail", route: { return: "implementation" } });
+    expect((result as { message: string }).message).toContain("AC-2");
+  });
+
+  test.each([
+    ["findings and tests", "Open review finding FID and the unit tests fail."],
+    ["findings and criteria", "Open review finding FID is unresolved and AC-2 is not satisfied."],
+    ["tests and criteria", "The unit tests fail and AC-2 is not satisfied."],
+  ])("%s together are continued", async (_name, reason) => {
+    const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"] });
+    w.setBehaviour(() => blocked(reason.replace("FID", id)));
+    const result = await run(w);
+    expect(result).toMatchObject({ status: "fail", route: { return: "implementation" } });
+    expect((result as { route: object }).route).not.toHaveProperty("stop");
+  });
+
+  test("the failure carries the evidence that identifies the unfinished work", async () => {
+    const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"] });
+    const reason = `Remaining work: open finding ${id} is unresolved; the unit tests fail; AC-2 is not satisfied.`;
+    w.setBehaviour(() => blocked(reason));
+    const result = await run(w) as { message: string; details: { requiredFixes: string[]; evidence: string[] } };
+    expect(result.message).toContain(reason);
+    expect(result.details.requiredFixes.length).toBeGreaterThan(0);
+    expect(result.details.evidence.length).toBeGreaterThan(0);
+    const all = [...result.details.requiredFixes, ...result.details.evidence].join("\n");
+    for (const needle of [id, "unit-tests", "AC-2", "Rename this"]) expect(all).toContain(needle);
+  });
+
+  test.each([
+    ["an external credential", "Open finding FID is unresolved, and I am also waiting for the vendor to grant API credentials."],
+    ["a service outage", "Open finding FID is unresolved and the unit tests fail, and the staging service is down so they cannot run."],
+    ["another repository", "AC-2 is not satisfied and depends on another repository releasing its package first."],
+  ])("a block that also names %s keeps the blocked stop", async (_name, reason) => {
+    const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"] });
+    w.setBehaviour(() => blocked(reason.replace("FID", id)));
+    expect(await run(w)).toEqual({ ...STOP, message: reason.replace("FID", id) });
+  });
+
+  test.each([
+    ["a product decision", "Open finding FID is unresolved, but fixing it needs a product decision from the owner."],
+    ["the owner deciding", "Open finding FID is unresolved and the owner must decide which behaviour is intended."],
+    ["human approval", "AC-2 is unsatisfied and requires human approval of the scope change."],
+  ])("a block that also names %s keeps the blocked stop", async (_name, reason) => {
+    const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"] });
+    w.setBehaviour(() => blocked(reason.replace("FID", id)));
+    expect(await run(w)).toEqual({ ...STOP, message: reason.replace("FID", id) });
+  });
+
+  test.each([
+    ["no findings", () => {}],
+    ["the only finding is resolved", (f: ReviewFindings, issue: string, id: string) => { f.resolve(issue, id, "kaveh"); }],
+    ["the only finding is dismissed", (f: ReviewFindings, issue: string, id: string) => { f.dismiss(issue, id, { actor: "owner", reason: "no", at: "2026-01-01T00:00:00Z" }); }],
+    ["the only open finding belongs to another item", (f: ReviewFindings, issue: string, id: string, w: World) => {
+      w.store.upsertIssue({ id: "i2", repositoryId: "repo", sourceNumber: 8, sourceUrl: "https://x/8", title: "Other", body: "B", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+      w.store.sqlite().run("UPDATE findings SET issue_id = 'i2' WHERE id = ?", [id]);
+    }],
+  ])("findings the item does not hold open (%s) are not continued", async (name, close) => {
+    const reason = "Open review finding F-9 is still unresolved.";
+    const { w, id } = await ready({ stage: "review", finding: name !== "no findings" });
+    close(new ReviewFindings(w.store.sqlite()), "i1", id, w);
+    w.setBehaviour(() => blocked(reason));
+    expect(await run(w, "review")).toEqual({ ...STOP, message: reason });
+  });
+
+  test.each([
+    ["no CI recorded", (c: Record<string, unknown>) => { c.ci = null; }],
+    ["every run passed", () => {}],
+    ["the failed run is for an older head", (c: Record<string, unknown>) => { (c.ci as { headSha: string }).headSha = "old"; }],
+  ])("failing tests the CI evidence does not show (%s) are not continued", async (_name, mutate) => {
+    const { w } = await ready({ failedCi: _name !== "every run passed" });
+    mutate(w.context as Record<string, unknown>);
+    w.setBehaviour(() => blocked("The unit tests fail."));
+    expect(await run(w)).toEqual({ ...STOP, message: "The unit tests fail." });
+  });
+
+  test.each([
+    ["every criterion approved", { approved: ["AC-1", "AC-2"] }, "AC-2 is not satisfied."],
+    ["only a manual criterion unapproved", { approved: ["AC-1"], manualAc2: true }, "AC-2 is not satisfied."],
+    ["the named criterion does not exist", { approved: ["AC-1"] }, "AC-9 is not satisfied."],
+  ])("unsatisfied criteria the item does not show (%s) are not continued", async (_name, setup, reason) => {
+    const { w } = await ready(setup);
+    if ((setup as { manualAc2?: boolean }).manualAc2) (w.context.item!.criteria[1] as { manual: boolean }).manual = true;
+    w.setBehaviour(() => blocked(reason));
+    expect(await run(w)).toEqual({ ...STOP, message: reason });
+  });
+
+  test("one corroborated kind plus one uncorroborated kind, and a block naming no unfinished work, keep the blocked stop", async () => {
+    const mixed = await ready({ finding: true });
+    const reason = `Open finding ${mixed.id} is unresolved and the unit tests fail.`;
+    mixed.w.setBehaviour(() => blocked(reason));
+    expect(await run(mixed.w)).toEqual({ ...STOP, message: reason });
+    const vague = await ready({ finding: true, failedCi: true, approved: [] });
+    vague.w.setBehaviour(() => blocked("Cannot continue; I could not complete this stage."));
+    expect(await run(vague.w)).toEqual({ ...STOP, message: "Cannot continue; I could not complete this stage." });
+  });
+
+  test("with the switch off or no Operator, an otherwise eligible block stays a stop", async () => {
+    for (const setup of [{ enabled: false }, { operator: false }]) {
+      const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"], ...setup });
+      const reason = `Remaining work: open finding ${id} is unresolved; the unit tests fail; AC-2 is not satisfied.`;
+      w.setBehaviour(() => blocked(reason));
+      expect(await run(w)).toEqual({ ...STOP, message: reason });
+    }
+  });
+
+  test("only blocked is continued: rejected stays a stop even with every condition met", async () => {
+    const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"] });
+    const reason = `Remaining work: open finding ${id} is unresolved; the unit tests fail; AC-2 is not satisfied.`;
+    w.setBehaviour(() => ({ outcome: "failure", status: "rejected", summary: "No", reason }));
+    expect(await run(w)).toEqual({ status: "fail", message: reason, route: { stop: "rejected" } });
+  });
+});

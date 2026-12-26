@@ -90,6 +90,8 @@ export interface DeliveryWorld {
 export interface ReviewPlan {
   approve?: boolean;
   status?: "changes-requested";
+  /** The review reports `blocked` with this reason; `{finding}` stands for the id of the open finding. */
+  blocked?: string;
   finding?: { path?: string; line?: number; type?: string };
 }
 
@@ -278,7 +280,7 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
 
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
 async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
-  interruptGrace?: string; settings?: Record<string, unknown>; managedWebhook?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean;
+  interruptGrace?: string; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean;
 }): Promise<string> {
   const ownStages = options.ciGateStage || options.checkOnlyStageBefore ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
@@ -292,7 +294,9 @@ async function writeConfiguration(root: string, directory: string, repository: u
         image: { reference: "example.com/app:1" },
         ...options.settings,
       },
-      ...(options.managedWebhook ? { web: { publicUrl: "https://conveyor.example.com" } } : {}),
+      ...(options.managedWebhook || options.steering
+        ? { web: { ...(options.managedWebhook ? { publicUrl: "https://conveyor.example.com" } : {}), ...(options.steering ? { steering: { agent: "kaveh", workspace: path.join(root, "operator") } } : {}) } }
+        : {}),
       repositories: { conveyor: repository },
       ...(ownStages ? { stages: ownStages } : {}),
     }),
@@ -342,7 +346,7 @@ export async function deliveryWorld(options: {
   /** Called with the name of every request the service makes to GitHub, as it is made. */
   onGithubCall?: (method: string) => void | Promise<void>;
   /** Conveyor manages the repository's webhook, so periodic ticks do not read the repository. Default: polling. */
-  managedWebhook?: boolean;
+  managedWebhook?: boolean; steering?: boolean; // `steering` configures the Operator (`web.steering`), as continuing blocked work needs
   /** Called once GitHub carries the labels the engine wrote, before the engine learns that the write succeeded. */
   afterLabelWrite?: (labels: readonly string[]) => void | Promise<void>;
   /** Puts a check-only stage `before-<stage>`, whose gate passes at once, directly before each of these stages. */
@@ -530,6 +534,7 @@ export async function deliveryWorld(options: {
     if (plan?.finding) {
       await tool("change.comment", { body: "A problem.", headSha: host.headSha, priority: "P1", ...plan.finding }, "review", { id: "shirin", name: "Shirin", title: "Reviewer" });
     }
+    if (plan?.blocked) return { ...envelope("blocked"), stageResult: { ...envelope("").stageResult, outcome: "failure", status: "blocked", summary: "review cannot pass", reason: plan.blocked.replace("{finding}", store.findings().listVisible("issue").find((entry) => entry.state === "open")?.id ?? "none") } };
     if (plan?.status) return { ...envelope(options.agentSummary ?? `review done`), stageResult: { ...envelope("").stageResult, status: plan.status, summary: `review found a problem` } };
     if (plan?.approve !== false && approvesCriteria(options, description)) {
       const approvals = new CriterionApprovals(store.sqlite());

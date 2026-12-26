@@ -318,11 +318,17 @@ function compileTask(
     with: withValue,
     wait,
     onFail,
-    reads: [...definition.reads],
+    reads: [...definition.reads, ...continuationLoads(definition, config)],
     writes: [...definition.writes],
-    invalidates: [...definition.invalidates],
+    // What the run may change on the host is invalidated like the other loaded snapshots, so a later reader reloads it.
+    invalidates: [...definition.invalidates, ...continuationLoads(definition, config).filter((key) => key !== "item" && !definition.invalidates.includes(key))],
     implicitLoads: [],
   };
+}
+
+/** The snapshots a task reads only to continue blocked work: loaded when the setting is on and an Operator is configured. */
+function continuationLoads(definition: { continuationReads?: SnapshotKey[] }, config: ConveyorConfigData): SnapshotKey[] {
+  return config.settings.continueBlockedWork === true && config.web.steering !== undefined ? [...(definition.continuationReads ?? [])] : [];
 }
 
 function checkDataflow(

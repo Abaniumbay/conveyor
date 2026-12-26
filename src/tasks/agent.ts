@@ -31,7 +31,7 @@ import {
   AGENT_STOP_STATUSES, RETURN_TO_PLANNING, RETURN_TO_REFINEMENT, agentActor, agentMessage, conversationForPrompt, conveyorMessage, failedEnvelope, finishRun,
   producerConversationMessage, prompt, startRun, warnOnTokenUsage } from "./agent-support";
 import { agentContainer, workerMcpCommand, workerMcpServers } from "./agent-placement";
-import type { AgentContext, Feedback } from "./context";
+import type { AgentContext, Feedback, TaskContext } from "./context";
 import { buildHandover, type HandoverDeps } from "./handover";
 import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
@@ -46,6 +46,7 @@ import type { CodeHost } from "../codehost/types";
 import type { ItemStore } from "../db/ports";
 import { normalizedQuestionOptions, questionConfigurationError } from "../questions";
 import { scopeHead } from "./review-scope";
+import { continuationOf } from "./agent-continuation";
 
 /**
  * What the agent group uses: the item's workspace, runs, questions and conversation, the handover's
@@ -107,7 +108,7 @@ function executionAgent(deps: Deps, runId: string): string | null {
   return typeof agentId === "string" ? agentId : null;
 }
 
-function outcomeOf(deps: Deps, runIds: string[], agentId: string, result: RunEnvelope): TaskResult {
+function outcomeOf(deps: Deps, runIds: string[], agentId: string, result: RunEnvelope, context: Partial<TaskContext>): TaskResult {
   const { status, outcome, summary, reason } = result.stageResult;
   const captured: AgentContext = { agentId, status, summary, reason, sessionId: result.sessionId, runId: runIds[runIds.length - 1]! };
   if (status === "needs-input") {
@@ -134,9 +135,40 @@ function outcomeOf(deps: Deps, runIds: string[], agentId: string, result: RunEnv
     }
     return fail(reason.trim(), { route: { return: returnStage } });
   }
-  if ((AGENT_STOP_STATUSES as readonly string[]).includes(status)) return fail(reason ?? summary, { route: { stop: status } });
+  if ((AGENT_STOP_STATUSES as readonly string[]).includes(status)) return stopOrContinue(deps, context, status, summary, reason);
   if (outcome === "success") return pass(captured);
   return fail(`Agent returned an invalid result: unexpected failure status "${status}" (${reason ?? summary})`, { route: { stop: "error" } });
+}
+
+/** A `blocked` result whose only remaining work the pipeline can do: a correction through the executor's `return` route. */
+function continueBlocked(deps: Deps, context: Partial<TaskContext>, summary: string, reason: string | null | undefined) {
+  const stageId = context.run?.stage ?? "";
+  const stages = deps.config.pipelines?.[deps.config.repositories?.[deps.repository.id]?.pipeline ?? ""]?.stages ?? [];
+  const tasksOf = (entry: (typeof stages)[number]) => ("actions" in entry ? [...(entry.actions ?? []), ...(entry.exitGate ?? [])] : []);
+  const current = stages.find((entry) => entry.id === stageId);
+  const continuation = continuationOf({
+    enabled: deps.config.settings.continueBlockedWork === true,
+    hasOperator: deps.config.web?.steering !== undefined,
+    stage: stageId,
+    tasks: current ? tasksOf(current) : [],
+    stages: stages.map((entry) => entry.id),
+    stageTasks: Object.fromEntries(stages.map((entry) => [entry.id, tasksOf(entry)])),
+    context,
+    findings: deps.store.findings(),
+    issueId: deps.issueId,
+    result: { summary, reason: reason ?? null },
+  });
+  if (!continuation || !stageId) return null;
+  return fail(reason ?? summary, {
+    route: { return: continuation.target },
+    details: { requiredFixes: continuation.requiredFixes, evidence: continuation.evidence },
+  });
+}
+
+/** The stop a result with a stop status records; a continuable `blocked` result returns for correction instead. */
+function stopOrContinue(deps: Deps, context: Partial<TaskContext>, status: string, summary: string, reason: string | null | undefined) {
+  const continued = status === "blocked" ? continueBlocked(deps, context, summary, reason) : null;
+  return continued ?? fail(reason ?? summary, { route: { stop: status as (typeof AGENT_STOP_STATUSES)[number] } });
 }
 
 /** A shutdown abort is authoritative evidence that the control channel was deliberately torn down.
@@ -154,8 +186,9 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "agent.run",
   kind: "act",
   description:
-    "Runs a configured agent (`agent`, or `agents` in order of preference: the next runs when one's harness cannot) through its harness in the item's workspace (creating or re-attaching it when needed) and captures `{ agentId, status, summary, reason, sessionId, runId }` in `agent`. `needs-input` parks the action until the question is answered, then continues the agent's session when the harness supports resuming and otherwise starts a fresh attempt that carries the question and answer. `blocked` and `rejected` stop with the agent's reason, `return-to-planning` (with a non-empty reason) returns the item to the `planning` stage as a correction carrying the reason (refused when there is no reason or the stages have no `planning` stage), `return-to-refinement` (a planning agent whose criteria must change; with a non-empty reason) returns the item to the `refinement` stage as a correction carrying the reason (refused when there is no reason or the stages have no `refinement` stage), `changes-requested` passes (the exit gate decides) when the item has an open finding, including imported findings or findings from earlier runs, and otherwise stops as an error. An invalid structured result is returned to the same agent once, in the same session, with the validation message; a second one ends the attempt as an infrastructure error retried with the executor's backoff. Only a harness that cannot run (usage limit, process failure or missing CLI) falls back to the next agent; workspace, MCP and protocol errors do not.",
+    "Runs a configured agent (`agent`, or `agents` in order of preference: the next runs when one's harness cannot) through its harness in the item's workspace (creating or re-attaching it when needed) and captures `{ agentId, status, summary, reason, sessionId, runId }` in `agent`. `needs-input` parks the action until the question is answered, then continues the agent's session when the harness supports resuming and otherwise starts a fresh attempt that carries the question and answer. `blocked` and `rejected` stop with the agent's reason, except that with `settings.continueBlockedWork` on and `web.steering` configured a `blocked` result whose reason names only findings, failing tests or unsatisfied acceptance criteria that the item's recorded evidence (open findings, failed CI runs of the current head, criteria not approved for it) still shows, with no external prerequisite or decision reserved for a person, returns to the stage that corrects them (the `onFail` return of the matching exit gate, else this stage) as a correction carrying that evidence, using one return of `settings.maxReturns`, `return-to-planning` (with a non-empty reason) returns the item to the `planning` stage as a correction carrying the reason (refused when there is no reason or the stages have no `planning` stage), `return-to-refinement` (a planning agent whose criteria must change; with a non-empty reason) returns the item to the `refinement` stage as a correction carrying the reason (refused when there is no reason or the stages have no `refinement` stage), `changes-requested` passes (the exit gate decides) when the item has an open finding, including imported findings or findings from earlier runs, and otherwise stops as an error. An invalid structured result is returned to the same agent once, in the same session, with the validation message; a second one ends the attempt as an infrastructure error retried with the executor's backoff. Only a harness that cannot run (usage limit, process failure or missing CLI) falls back to the next agent; workspace, MCP and protocol errors do not.",
   reads: ["run"],
+  continuationReads: ["item", "change", "ci"],
   writes: ["agent"],
   invalidates: ["workspace"],
   config: runConfig,
@@ -427,7 +460,7 @@ async function runAgent(
     record.end({ interrupted });
     warnOnTokenUsage(store, deps.config, issue.id, stageId, runId, agentId, result.usage.inputTokens);
     agentMessage(store, deps.config, issue.id, stageId, runId, agentId, producerConversationMessage(stageId, result));
-    return interrupted ? fail(result.stageResult.summary, { route: { stop: "interrupted" } }) : withReviewedHead(outcomeOf(deps, runIds, agentId, result), reviewedHead, deps);
+    return interrupted ? fail(result.stageResult.summary, { route: { stop: "interrupted" } }) : withReviewedHead(outcomeOf(deps, runIds, agentId, result, context), reviewedHead, deps);
   } catch (error) {
     // A run that no worker could take did not run: it is tried again, and has no record. Any other run's record names a memory kill in the error first, so the stored failure says it too.
     if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }

@@ -105,6 +105,12 @@ export interface TaskDefinition<C = unknown, I = unknown, D = unknown> {
   kind: TaskKind;
   description: string;
   reads: ContextKey[];
+  /**
+   * Keys the task receives when the context holds them, but that the compiled plan loads for it only when
+   * `settings.continueBlockedWork` is on with an Operator configured (see `continuationLoads`), so an installation
+   * without it keeps the loads and the stored context it always had.
+   */
+  continuationReads?: SnapshotKey[];
   writes: ContextKey[];
   invalidates: SnapshotKey[];
   /** Validates the stage `with` block. */
@@ -281,7 +287,7 @@ export async function runTask<C, I, D>(
   }
   const source = args.context as Record<string, unknown>;
   const picked: Record<string, unknown> = {};
-  for (const key of definition.reads) {
+  for (const key of [...definition.reads, ...(definition.continuationReads ?? [])]) {
     if (source[key] !== undefined) picked[key] = source[key];
   }
   const context = deepFreeze(structuredClone(picked)) as Partial<TaskContext>;
