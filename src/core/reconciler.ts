@@ -216,6 +216,31 @@ function recordWorkflowLabelEdit(input: ReconcileRepositoryInput, issueId: strin
   }
 }
 
+/** A stop ends when the item turns active again, or done when a person marked it so. */
+function recordClearance(
+  store: JournalStore,
+  pausedLabel: string,
+  issueId: string,
+  stage: string | null,
+  state: string,
+  priorState: string | null,
+): boolean {
+  if (priorState === null || !STOPPED_STATES.has(priorState)) return false;
+  if (state === "done") {
+    store.recordJourneyEvent({ issueId, stage, kind: "resumed", reason: `Finished from ${priorState}: the item is done.` });
+  } else if (state === "active") {
+    store.recordJourneyEvent({
+      issueId,
+      stage,
+      kind: "resumed",
+      reason: priorState === "paused"
+        ? `Resumed: the ${pausedLabel} label was removed.`
+        : `Resumed from ${priorState}: the ${priorState} label was removed.`,
+    });
+  }
+  return state === "active";
+}
+
 /**
  * Refresh the local read model from one complete source snapshot, or from the issues changed
  * `since` a time (which cannot tell a deleted issue from an unchanged one).
@@ -375,22 +400,7 @@ export async function reconcileRepository(
         reason: `Paused: the ${input.labels.metadata.paused} label is present.`,
       });
     }
-    const resumed = projectedState === "active" && priorState !== null && STOPPED_STATES.has(priorState);
-    // A stop that ends in done (a person marked it so) is as much a clearance as one that ends in active.
-    const finished = projectedState === "done" && priorState !== null && STOPPED_STATES.has(priorState);
-    if (finished) {
-      input.store.recordJourneyEvent({ issueId, stage: projected.stage, kind: "resumed", reason: `Finished from ${priorState}: the item is done.` });
-    }
-    if (resumed) {
-      input.store.recordJourneyEvent({
-        issueId,
-        stage: projected.stage,
-        kind: "resumed",
-        reason: priorState === "paused"
-          ? `Resumed: the ${input.labels.metadata.paused} label was removed.`
-          : `Resumed from ${priorState}: the ${priorState} label was removed.`,
-      });
-    }
+    const resumed = recordClearance(input.store, input.labels.metadata.paused, issueId, projected.stage, projectedState, priorState);
     input.store.setIssueProjection(issueId, {
       stage: visible ? projectedStage : null,
       state: projectedState,
