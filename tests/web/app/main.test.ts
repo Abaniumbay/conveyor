@@ -949,7 +949,7 @@ describe("dashboard application", () => {
   }, 30_000);
   const entry = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>): IssueActivityViewModel["runs"][number] => ({
     id, stageId: "implementation", stepId: null, attempt: 1, kind: "producer", status: "succeeded", machine: null, outcome: null,
-    startedAt: "2026-10-20T10:00:00Z", finishedAt: "2026-10-20T10:05:00Z", result: null, events: [], nextEventBefore: null, ...over,
+    startedAt: "2026-10-20T10:00:00Z", finishedAt: "2026-10-20T10:05:00Z", result: null, events: [], nextEventBefore: null, reusedFrom: null, ...over,
   });
   const script = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>) => entry(id, { kind: "script", stageId: "verify", stepId: "check", attempt: 0, status: "done", outcome: "done", ...over });
   const LONG = "a-worker-with-a-rather-long-name";
@@ -991,6 +991,42 @@ describe("dashboard application", () => {
       expect(await text("script-here")).toContain("a-step-with-a-rather-long-identifier-too");
       // A script step has no event log to load.
       expect(await page.locator("[data-run-id='script-done'] .activity-events").count()).toBe(0);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("an item's Activity marks a reused result and names the original execution [AC-27.2][AC-28.1]", async () => {
+    const original = script("exec-original", { startedAt: "2026-10-20T09:00:00Z", finishedAt: "2026-10-20T09:30:00Z" });
+    const reused = script("script-reused", { reusedFrom: "exec-original", machine: { kind: "coordinator" } });
+    const app = startApp({ activity: { ...activity, runs: [reused, original, entry("run-plain", {})] } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20/logs`);
+      await page.locator("[data-run-id='script-reused']").waitFor();
+      const text = (id: string) => page.locator(`[data-run-id='${id}']`).innerText();
+      expect(await text("script-reused")).toContain("Reused");
+      expect(await text("script-reused")).toContain("exec-original");
+      expect(await text("script-reused")).not.toMatch(/script-reused|run-plain/);
+      expect(await text("exec-original")).not.toContain("Reused");
+      expect(await text("run-plain")).not.toContain("Reused");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("a reuse whose original is not on the loaded page still shows the original's id [AC-28.2]", async () => {
+    const app = startApp({ activity: { issueId: activity.issueId, nextRunBefore: "exec-older", runs: [script("script-reused", { reusedFrom: "exec-not-loaded" })] } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20/logs`);
+      await page.locator("[data-run-id='script-reused']").waitFor();
+      expect(await page.locator("[data-run-id='script-reused']").innerText()).toContain("exec-not-loaded");
+      expect(await page.locator("[data-run-id='exec-not-loaded']").count()).toBe(0);
     } finally {
       app.stop();
     }

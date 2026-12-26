@@ -1279,6 +1279,7 @@ export class DashboardViews {
             id: execution.id, stageId: execution.stageId, stepId: execution.stepId, attempt: 0, kind: "script",
             status: execution.outcome ?? "running", machine: machineOf(execution), outcome: execution.outcome,
             startedAt: execution.startedAt, finishedAt: execution.finishedAt, result: null, events: [], nextEventBefore: null,
+            reusedFrom: execution.reusedFrom,
           };
         }
         const events = this.#store.listRunEventsPage(run.id, { limit: ACTIVITY_EVENT_PAGE_SIZE });
@@ -1296,6 +1297,7 @@ export class DashboardViews {
           result: run.result,
           events: events.events,
           nextEventBefore: events.nextBefore,
+          reusedFrom: null,
         };
       }),
       nextRunBefore: page.nextBefore,
