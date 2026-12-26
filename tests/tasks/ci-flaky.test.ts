@@ -456,15 +456,22 @@ describe("the rerun budget", () => {
     for (const limit of [1, 2]) {
       let w = await ciWorld({ ci: { ...JUNIT, flaky: { maxReruns: limit } } });
       w.store.flakyTests().detect({ repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name: "totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
-      check(w, "Tests", [[cart("totals")]]);
+      check(w, "Tests", [[cart("totals")], [cart("totals")]]);
+      const original = w.provider.runs[0]!;
       w.provider.lostResponses = [new Error("response lost")];
       await visit(w).catch(() => undefined);
       expect(w.provider.reruns()).toEqual(["rerun id-1"]);
+      // The provider accepted the request (it made a second run); the provider keeps that state across the restart.
+      const accepted = { runs: w.provider.runs, reports: w.provider.reportsByCommit.head1 ?? [] };
       w = await restarted(w);
-      // The accepted rerun is listed, failing again; every later rerun fails too.
-      let n = 1;
+      w.provider.reportsByCommit.head1 = accepted.reports;
+      // The provider does not list the accepted run yet: the original is still the red one. No second request is sent.
+      w.provider.runs = [original];
+      expect((await visit(w)).status).toBe("pending");
+      expect(w.provider.reruns()).toEqual([]);
+      w.provider.runs = accepted.runs;
+      let n = 2;
       const again = () => { n += 1; w.provider.runs = [ciRun("Tests", "failed", { id: `id-r${n}`, group: "g-Tests", attempt: String(n) })]; w.provider.reportsByCommit.head1 = [report("g-Tests", [cart("totals")], { attempt: String(n) })]; };
-      again();
       w.provider.onRerun = again;
       let last = await visit(w);
       for (let i = 0; i < 6; i += 1) last = await visit(w);
