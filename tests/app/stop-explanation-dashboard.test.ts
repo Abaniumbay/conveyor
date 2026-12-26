@@ -278,10 +278,10 @@ describe("a stop's explanation on the dashboard", () => {
     const old = first.store.sqlite();
     old.exec("INSERT INTO item_stop_summaries(issue_id, stop_id, summary, recorded_at) VALUES ('item', 't0001', 'The old one-sentence summary.', '2026-11-01T00:00:00Z')");
     // Return the database to the shape of the previous schema version, so reopening runs the migration.
-    old.exec("DROP TABLE item_stop_explanations; DROP TABLE item_stop_context; DROP TABLE item_scheduled_retries; DELETE FROM schema_migrations WHERE version >= 71;");
+    old.exec("DROP TABLE item_stop_explanations; DROP TABLE item_stop_context; DROP TABLE item_scheduled_retries; DELETE FROM schema_migrations WHERE version >= 72;");
     first.store.close();
     const second = await world({ root: first.root });
-    expect(second.store.schemaVersion()).toBe(71);
+    expect(second.store.schemaVersion()).toBe(72);
     const view = second.views.issueDetails("csrf", "item")!.stopExplanation!;
     expect(view.source).toBe("fallback");
     expect(view.whatHappened).toBe(fallbackSentence("needs-intervention"));
