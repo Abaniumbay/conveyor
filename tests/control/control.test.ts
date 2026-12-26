@@ -6,6 +6,7 @@ import path from "node:path";
 import { DiskSnapshot, DISK_SNAPSHOT_INTERVAL_MS, type DirectoryMeasure } from "../../src/app/disk-snapshot";
 import { ConveyorService } from "../../src/app/service";
 import { EXIT } from "../../src/cli/args";
+import { environmentCheck } from "../../src/cli/commands/doctor";
 import { systemd } from "../../src/cli/commands/service";
 import { runCli } from "../../src/cli/main";
 import type { ConveyorConfig } from "../../src/config/load";
@@ -159,6 +160,21 @@ describe("control socket", () => {
     const handler = createControlHandler(service.controlSources(), { supervised: false } as never);
     const report = await (await handler(new Request("http://x/v1/github-calls"))).json() as { total: number; bySource: Record<string, number>; rateLimit: unknown };
     expect(report).toMatchObject({ total: 1, bySource: { tick: 1 }, rateLimit: null });
+  });
+
+  test("AC-51.1 reports the environment check state of every repository, also one that was never checked", async () => {
+    const { service, store, config } = await running();
+    const [first, ...others] = Object.keys(config.repositories);
+    const key = { repositoryId: first!, environment: "script" as const, workerId: "w1", fingerprint: "f", imageId: "" };
+    store.environmentChecks().setCurrent(key);
+    store.environmentChecks().record({ ...key, startedAt: new Date().toISOString(), result: "failed", prerequisites: [{ id: "command:dart", status: "failed", detail: "the command dart is missing" }] });
+    const handler = createControlHandler(service.controlSources(), { supervised: false } as never);
+    const report = await (await handler(new Request("http://x/v1/environments"))).json() as Array<{ id: string; status: string; problems: Array<{ detail: string }> }>;
+    expect(report.map((repository) => repository.id)).toEqual(Object.keys(config.repositories));
+    expect(report.find((repository) => repository.id === first)).toMatchObject({ status: "failed", problems: [{ detail: "the command dart is missing" }] });
+    for (const id of others) expect(report.find((repository) => repository.id === id)?.status).toBe("unchecked");
+    expect(environmentCheck({ ...report.find((repository) => repository.id === first)! } as never)).toMatchObject({ name: `Environment ${first}`, status: "fail", detail: "the command dart is missing" });
+    expect(environmentCheck({ id: "x", status: "unchecked", problems: [], checkedAt: null })).toMatchObject({ status: "warn" });
   });
 
   test("CLI actions are commands sent by the CLI, and a retry's changes share its correlation id", async () => {

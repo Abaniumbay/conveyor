@@ -1,10 +1,11 @@
 // A read-only dashboard contract built from loaded configuration and durable store facts.
 // It deliberately has no source/provider dependency so callers can render it without a request.
 
+import { environmentSummary, type EnvironmentSummary } from "../environment/summary";
 import { buildReport } from "./reports";
 import { isLightweightRepositoryStage } from "./stage-capacity";
 import type { ConveyorConfig } from "../config/load";
-import type { ConversationStore, EvidenceStore, ItemStore, JournalStore, ReportStore, RunLogStore } from "../db/ports";
+import type { ConversationStore, EnvironmentStore, EvidenceStore, ItemStore, JournalStore, ReportStore, RunLogStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
 import type { CallSummary } from "../source/calls";
 import { publicRepositoryTrustPolicy } from "../source/trust";
@@ -41,6 +42,8 @@ export interface RepositorySummary {
   startup: RepositoryStartupState | null;
   error: string | null;
   errorSummary: string | null;
+  /** What the checks of the repository's working environment say now. */
+  environment: EnvironmentSummary;
   lastReconciledAt: string | null;
   pause: { actor: string; pausedAt: string; reason: string | null } | null;
   backlog: number;
@@ -92,7 +95,7 @@ export interface RepositorySummaries {
 }
 
 export interface BuildRepositorySummariesInput {
-  store: ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore & ReportStore;
+  store: ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore & ReportStore & Partial<EnvironmentStore>;
   config: ConveyorConfig;
   /**
    * The board already loaded these rows; reuse them instead of issuing another list query. They are
@@ -191,6 +194,7 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
       startup: startupState,
       error,
       errorSummary: error === null ? null : concise(error, 240),
+      environment: environmentSummary(store, id),
       lastReconciledAt,
       pause: pause && { actor: pause.actor, pausedAt: pause.pausedAt, reason: pause.reason },
       backlog: nonDone.filter((issue) => issue.projectedStage === null).length,

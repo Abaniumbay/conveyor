@@ -1442,6 +1442,14 @@ function repositoryStatus(repository: RepositoryDashboardSummary): string {
   ].filter((value): value is string => Boolean(value)).join(" · ");
 }
 
+/** What the checks of the repository's environment say, in words. */
+function environmentStatus(repository: RepositoryDashboardSummary): string {
+  const environment = repository.environment;
+  if (!environment || environment.status === "unchecked") return "Environment not checked yet";
+  if (environment.status === "failed") return `Environment problem: ${environment.problems.map((problem) => problem.detail).join("; ")}`;
+  return "Environment healthy";
+}
+
 function RepositoryCard({ repository }: { repository: RepositoryDashboardSummary }) {
   const health = repository.health === "healthy" ? "Healthy" : repository.health === "starting" ? "Starting" : "Degraded";
   return (
@@ -1449,6 +1457,7 @@ function RepositoryCard({ repository }: { repository: RepositoryDashboardSummary
       <span class="repository-card-heading"><i class="repository-dot" aria-hidden="true" /><strong title={repository.id}>{repository.id}</strong>{repository.pause && <span class="repository-pause-badge">Paused</span>}<span class="repository-health" role="img" aria-label={health}>{repository.health === "healthy" ? "✓" : repository.health === "starting" ? "…" : "!"}</span></span>
       <span class="repository-address">{repository.address}</span>
       <span class="repository-status" title={repository.errorSummary ?? undefined}>{repositoryStatus(repository)}</span>
+      <span class={`repository-environment repository-environment--${repository.environment?.status ?? "unchecked"}`}>{environmentStatus(repository)}</span>
     </a>
   );
 }
@@ -1520,6 +1529,7 @@ function RepositoryDetail({ model }: { model: DashboardViewModel }) {
         {repository.lastReconciledAt && <p class="repository-last-checked">Last checked <RelativeTime value={repository.lastReconciledAt} /></p>}
         {repository.error && <p class="repository-error">{repository.error}</p>}
       </header>
+      <section><h3>Environment</h3><p>{repository.environment?.status === "failed" ? "Failing" : repository.environment?.status === "healthy" ? "Healthy" : "Not checked yet"}{repository.environment?.checkedAt && <> · last checked <RelativeTime value={repository.environment.checkedAt} /></>}</p>{repository.environment && repository.environment.problems.length > 0 && <ul class="repository-environment-problems">{repository.environment.problems.map((problem) => <li key={`${problem.prerequisite}:${problem.workerId}`}><strong>{problem.prerequisite}</strong>: {problem.detail}</li>)}</ul>}</section>
       <section><h3>Line</h3><p>{line.join(" · ")}</p><p class="repository-empty">Completed all-time includes completed roll-up parents; Last 30 days counts deliveries only.</p></section>
       <section><h3>Now</h3>{repository.items.length > 0 ? <><p>{repository.capacity.busy} of {repository.capacity.slots} run slots busy</p><ol class="repository-items">{repository.items.map((item) => <li key={item.number}><a href={issueHref(repository.id, item.number)}>#{item.number} {item.title}</a><span>{item.stage ?? "Backlog"} · {item.state}</span></li>)}</ol></> : <p class="repository-empty">No work is in progress.</p>}</section>
       <section><h3>Recently delivered</h3>{repository.deliveries.length > 0 ? <ol class="repository-items">{repository.deliveries.map((delivery) => <li key={delivery.number}><a href={issueHref(repository.id, delivery.number)}>#{delivery.number} {delivery.title}</a><time dateTime={delivery.deliveredAt} data-local-time>…</time></li>)}</ol> : <p class="repository-empty">Nothing has been delivered yet.</p>}</section>

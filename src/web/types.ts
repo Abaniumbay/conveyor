@@ -433,6 +433,15 @@ export interface RepositorySkippedReviewItemViewModel {
   count: number;
 }
 
+/** What the checks of a repository's working environment say now. */
+export interface RepositoryEnvironmentSummary {
+  status: "healthy" | "failed" | "unchecked";
+  /** The open problems: the failed prerequisite and what was observed. */
+  problems: readonly { prerequisite: string; detail: string; workerId: string; openedAt: string }[];
+  /** When the last check completed; null when none did. */
+  checkedAt: string | null;
+}
+
 export interface RepositoryDashboardSummary {
   id: string;
   address: string;
@@ -442,6 +451,7 @@ export interface RepositoryDashboardSummary {
   startup?: "waiting" | "onboarding" | "reconciling" | null;
   error: string | null;
   errorSummary: string | null;
+  environment?: RepositoryEnvironmentSummary;
   lastReconciledAt: string | null;
   pause?: { actor: string; pausedAt: string; reason: string | null } | null;
   backlog: number;

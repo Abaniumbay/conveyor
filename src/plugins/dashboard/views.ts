@@ -154,7 +154,7 @@ export class DashboardViews {
 
   /** Matches the event stream revision to displayed repository facts, excluding volatile report timestamps. */
   #dashboardRevision(repositorySummaries = this.#sources.repositorySummaries()): string {
-    const repositoryFacts = repositorySummaries.repositories.map(({ id, health, error, lastReconciledAt, startup }) => ({ id, health, error, lastReconciledAt, startup }));
+    const repositoryFacts = repositorySummaries.repositories.map(({ id, health, error, lastReconciledAt, startup, environment }) => ({ id, health, error, lastReconciledAt, startup, environment }));
     const repositoryDigest = createHash("sha256").update(JSON.stringify(repositoryFacts)).digest("hex");
     return `${this.#store.dashboardRevision()}|repositories:${repositoryDigest}`;
   }

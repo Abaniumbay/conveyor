@@ -3,6 +3,7 @@
 // authentication: whoever can open the socket can operate this Conveyor, as on its own dashboard.
 // It reads only ControlSources (src/app/control-sources.ts), and every change is a command, as on the dashboard.
 
+import { environmentSummary } from "../environment/summary";
 import { chmod, mkdir, rm } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -317,6 +318,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
     try {
       if (route === "GET /v1/status") return json(status(sources, info));
       if (route === "GET /v1/board") return json(board(sources, boardAll(url)));
+      if (route === "GET /v1/environments") return json(Object.keys(sources.config.repositories).map((id) => ({ id, ...environmentSummary(sources.store, id) })));
       if (route === "GET /v1/github-calls") return json(await sources.githubCallReport());
       if (route === "GET /v1/reports/findings") {
         const repository = url.searchParams.get("repository");
