@@ -226,6 +226,10 @@ describe("detecting flaky tests at the gate", () => {
     const result = await visit(w);
     expect(result.status).toBe("pending");
     expect(w.provider.reruns()).toEqual(["rerun id-7"]);
+    // Only a known flake stops for intervention when its rerun fails the same way; an unknown test would be routed to the builder.
+    w.provider.runs = [ciRun("Tests", "failed", { id: "id-8", group: "g7", attempt: "2" })];
+    w.provider.reportsByCommit.head2 = [report("g7", [cart("totals")], { attempt: "1" }), report("g7", [cart("totals")], { attempt: "2" })];
+    expect(((await visit(w)) as Fail).route).toEqual({ stop: "needs-intervention" });
     expect(w.store.flakyTests().detections("other")).toEqual([]);
     expect(w.store.flakyTests().isKnown("other", { suite: "Cart", file: null, name: "totals" })).toBe(false);
   });
@@ -361,6 +365,12 @@ describe("routing named failures", () => {
     const first = await visit(w) as Fail;
     expect(first.status).toBe("fail");
     expect(first.route).toBeUndefined();
+    // The same check fails again on its rerun: it is a persistent failure, not a known flake, whatever the check-level record says.
+    expect((await visit(w)).status).toBe("pending");
+    const again = await visit(w) as Fail;
+    expect(again.status).toBe("fail");
+    expect(messageOf(again)).not.toContain("known flaky");
+    expect(namesOf(w)).toEqual(["check:Tests"]);
   });
 
   test("AC-26.1 AC-27.2: a red check keeps the gate pending while its rerun runs; a passed rerun does not release another red check", async () => {
@@ -374,6 +384,17 @@ describe("routing named failures", () => {
     w.provider.runs = [ciRun("Tests", "failed", { id: "id-1", group: "g-Tests", attempt: "1" })];
     expect((await visit(w)).status).toBe("pending");
     expect(w.provider.reruns()).toEqual(["rerun id-1"]);
+    for (const state of ["running", "queued"] as const) {
+      const waiting = await ciWorld({ ci: JUNIT });
+      check(waiting, "Tests", [[cart("totals")], "pass"]);
+      waiting.provider.runs.push(ciRun("Lint", state, { id: "id-lint" }));
+      await visit(waiting);
+      // Tests' rerun passed, but another required check has not finished: the gate waits and requests nothing more.
+      const held = await visit(waiting) as Pending;
+      expect(held.status).toBe("pending");
+      expect(held.waitFor?.kind).toBe("ci");
+      expect(waiting.provider.reruns()).toEqual(["rerun id-1"]);
+    }
     const lint = await ciWorld({ ci: JUNIT });
     check(lint, "Tests", [[cart("totals")], "pass"]);
     lint.provider.runs.push(ciRun("Lint", "failed", { id: "id-lint", canRerun: false }));

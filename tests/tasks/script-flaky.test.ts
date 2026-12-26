@@ -25,10 +25,10 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 /** Each launch logs itself outside the worktree and answers by its number: `pass`, or the text of a failure's reason. */
-const SCRIPT = (log: string, modes: string) => `
-import { appendFileSync, readFileSync } from "node:fs";
+const SCRIPT = (log: string, modes: string, observed: string) => `
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const request = JSON.parse(await Bun.stdin.text());
-if (request.phase === "observe") { console.log(JSON.stringify({ state: "not-applied" })); process.exit(0); }
+if (request.phase === "observe") { console.log(existsSync(${JSON.stringify(observed)}) ? readFileSync(${JSON.stringify(observed)}, "utf8") : JSON.stringify({ state: "not-applied" })); process.exit(0); }
 appendFileSync(${JSON.stringify(log)}, "run\\n");
 const launch = readFileSync(${JSON.stringify(log)}, "utf8").split("\\n").filter(Boolean).length;
 const modes = JSON.parse(readFileSync(${JSON.stringify(modes)}, "utf8"));
@@ -48,7 +48,7 @@ async function world(options: { ci?: Record<string, unknown>; modes: string[] })
   const modes = path.join(outside, "modes.json");
   const script = path.join(outside, "check.ts");
   writeFileSync(modes, JSON.stringify(options.modes));
-  await writeFile(script, SCRIPT(log, modes));
+  await writeFile(script, SCRIPT(log, modes, path.join(outside, "observed.json")));
   const store = await ConveyorStore.open(path.join(root, "db.sqlite"));
   cleanups.push(() => store.close());
   store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "o/r", folder: path.join(root, "repo-folder"), configHash: "h" });
@@ -85,6 +85,7 @@ async function world(options: { ci?: Record<string, unknown>; modes: string[] })
     launches: () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0),
     detections: () => store.flakyTests().detections("repo"),
     seed: () => store.flakyTests().detect({ repositoryId: "repo", check: "check", test: { suite: null, file: null, name: "Cart > totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] }),
+    observation: (text: string) => writeFileSync(path.join(outside, "observed.json"), text),
     write: (name: string, text: string) => writeFileSync(path.join(folder, name), text),
   };
 }
@@ -140,6 +141,27 @@ describe("script.run and flaky tests", () => {
     failing.seed();
     expect(result(await failing.run()).passed).toBe(false);
     expect(failing.launches()).toBe(2);
+  });
+
+  test("AC-19.1: a known flaky test is applied again as often as the budget allows, an unconfirmed one only once", async () => {
+    const known = await world({ ci: { flaky: { maxReruns: 3 } }, modes: [FAIL, FAIL, FAIL, "pass"] });
+    known.seed();
+    expect(result(await known.run()).passed).toBe(true);
+    expect(known.launches()).toBe(4);
+    const unconfirmed = await world({ ci: { flaky: { maxReruns: 3 } }, modes: [FAIL, FAIL, FAIL, "pass"] });
+    expect(result(await unconfirmed.run()).passed).toBe(false);
+    expect(unconfirmed.launches()).toBe(2);
+  });
+
+  test("AC-20.1: an indeterminate observation on resume stops for intervention without applying again", async () => {
+    const w = await world({ modes: [FAIL, FAIL] });
+    w.seed();
+    await w.run({ recovery: "reconcile" });
+    expect(w.launches()).toBe(1);
+    w.observation(JSON.stringify({ state: "indeterminate", reason: "cannot tell whether it applied" }));
+    const stopped = await w.run({ recovery: "reconcile", resumed: true });
+    expect(stopped).toMatchObject({ status: "fail", route: { stop: "needs-intervention" } });
+    expect(w.launches()).toBe(1);
   });
 
   test("AC-20.1: a reconcile step is never applied again by the policy, even for a known flaky test", async () => {
