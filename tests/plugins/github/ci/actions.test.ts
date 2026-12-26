@@ -37,8 +37,10 @@ class FakeTransport implements GitHubTransport {
     if (request.path.includes("/labels")) return {} as T;
     throw new Error(`unexpected transport path: ${request.path}`);
   }
+  /** What the job log endpoint answers. */
+  logText = "build log";
   private job(path: string): unknown {
-    if (path.endsWith("/logs")) return "build log";
+    if (path.endsWith("/logs")) return this.logText;
     if (!path.endsWith("/rerun")) return this.jobs[Number(path.split("/").at(-1))];
     if (this.rerunFailure) throw this.rerunFailure;
     return {};
@@ -190,6 +192,17 @@ describe("GitHub Actions CiProvider contract", () => {
     await expect(instance.log(change, run!.id)).resolves.toBe("build log");
     expect(transport.requests.some((request) => request.path.endsWith("/rerun"))).toBe(true);
     expect(transport.requests.some((request) => request.path.endsWith("/logs"))).toBe(true);
+  });
+  test("AC-19 reads a complete failed-check log without the line cap that bounds log()", async () => {
+    const transport = new FakeTransport(); transport.runs = [check(12, "Failed", "completed", "failure")];
+    transport.jobs[12] = { runner_name: "r", steps: [{ status: "completed" }] };
+    transport.logText = Array.from({ length: 5000 }, (_, index) => index === 11 ? "FAIL tests/a.test.ts > parses the string" : `line ${index + 1}`).join("\n");
+    const instance = provider(transport);
+    const [run] = await instance.list(change, "commit-1");
+    const full = await instance.fullLog!(change, run!.id);
+    expect(full).toBe(transport.logText);
+    expect(full.split("\n")).toHaveLength(5000);
+    expect((await instance.log(change, run!.id, 20)).split("\n").length).toBeLessThan(100);
   });
   test("a rerun the provider refuses for good is rejected without the raw provider text; a rate limit or server error stays transient", async () => {
     const refusal = (status: number, text: string) => new GitHubTransportError(`GitHub API POST repos/owner/repo/actions/jobs/12/rerun failed: ${text} (HTTP ${status})`, 1, `gh: ${text} (HTTP ${status})`);
