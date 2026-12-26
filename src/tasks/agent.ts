@@ -17,7 +17,7 @@ import { resolveRunAccess } from "../config/run-access";
 import { resolveMcpServers, type ResolvedMcpServer } from "../config/mcp-servers";
 import { agentRunVariables, commandVariables } from "../config/run-environment";
 import { isHarnessRunner } from "../config/schema";
-import type { ConversationStore, RunLogStore } from "../db/ports";
+import type { ConversationStore, EnvironmentStore, RunLogStore } from "../db/ports";
 import type { StoredQuestion } from "../db/store";
 import { ExecutionLostError, NoWorkerError } from "../execution/types";
 import { recordStep } from "./step-record";
@@ -35,9 +35,11 @@ import type { AgentContext, Feedback } from "./context";
 import { buildHandover, type HandoverDeps } from "./handover";
 import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
+import { environmentWait } from "./environment-wait";
 import { MEMORY_KILL_NOTE } from "../execution/memory-kill";
 import { log } from "../log/logger";
 import { waitForWorker } from "./worker-wait";
+import { resolveStepServices } from "../config/services";
 import { ensureGitExcludes } from "../workspace/git";
 import { ensureWorkspace } from "../workspace/lifecycle";
 import { WorkspaceError, workspaceScratchPath } from "../workspace/manager";
@@ -54,7 +56,7 @@ import { scopeHead } from "./review-scope";
 export type AgentTaskDeps = HandoverDeps
   & Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "workspaces" | "mcp" | "harnesses" | "delivery" | "run" | "signal" | "execution">
   & {
-    store: ItemStore & RunLogStore & ConversationStore;
+    store: ItemStore & RunLogStore & ConversationStore & EnvironmentStore;
     codeHost?: Pick<CodeHost, "findOpenChange" | "getChangeDelivery"> | null;
   };
 
@@ -161,6 +163,9 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   config: runConfig,
   defaultWait: { timeoutMs: null, pollMs: 60_000 },
   async run({ context, config, deps, instance }: TaskArgs<RunConfig, unknown, Deps>) {
+    // An agent waits, before anything starts, for a prerequisite of its environment that is confirmed failed.
+    const wait = environmentWait(deps.store, { repositoryId: deps.repository.id, issueId: deps.issueId, needs: { environment: "agent", services: resolveStepServices(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, undefined) } });
+    if (wait) return wait;
     let answered: Answered | null = null;
     if (instance.resumed) {
       const prior = priorQuestion(deps, instance.stage, instance.idempotencyKey);

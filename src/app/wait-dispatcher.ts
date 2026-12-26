@@ -2,7 +2,7 @@
 // runs again, reads GitHub once and either passes or waits again with a fresh fallback.
 
 import { isEventOf, type StoredEvent } from "../events/catalogue";
-import { changeTopic, ciTopic, issueTopic, WORKERS_TOPIC } from "../events/topics";
+import { changeTopic, ciTopic, ENVIRONMENT_TOPIC, issueTopic, WORKERS_TOPIC } from "../events/topics";
 import type { ExecutionStore } from "../db/journal";
 
 /** Pull request actions that change what a wait on the pull request decides. */
@@ -42,6 +42,7 @@ export class WaitDispatcher {
     }
     if (isEventOf(event, "worker.leaseEnded") || (isEventOf(event, "worker.presenceChanged") && event.payload.presence === "connected")
       || (isEventOf(event, "worker.drainChanged") && !event.payload.drained)) return [WORKERS_TOPIC];
+    if (isEventOf(event, "environment.problemResolved")) return [ENVIRONMENT_TOPIC];
     return [];
   }
 

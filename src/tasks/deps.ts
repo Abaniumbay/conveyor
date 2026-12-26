@@ -5,13 +5,13 @@
 
 import type { CodeHost } from "../codehost/types";
 import type { ConveyorConfig } from "../config/load";
-import type { ConversationStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
+import type { ConversationStore, EnvironmentStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 
 /**
  * The storage tasks may use: items, the journal, gate evidence, run logs and conversations. Accounts,
  * the event log, the provider cache, webhook deliveries and the database handle are not theirs.
  */
-export type TaskStore = ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore;
+export type TaskStore = ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore & EnvironmentStore;
 import type { ItemTracker } from "../source/types";
 import type { GitOps } from "../workspace/git";
 import type { WorkspaceLifecycleManager } from "../workspace/lifecycle";
