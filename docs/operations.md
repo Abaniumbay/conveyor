@@ -279,11 +279,13 @@ repositories:
 
 Ranges are space-separated comparators that must all hold: `>=1.0.0 <2.0.0`, `^1.2`, `~1.2.3`, `=1.2`, `>1.2.3`. A range that does not parse, or a required service the repository does not declare, fails `conveyor config check`.
 
-What the pipeline needs anyway is always checked, with no declaration: the image, the sandbox, Git and, for an agent, its harness and login.
+What the pipeline needs anyway is always checked, with no declaration: the image, the sandbox and Git and, for an agent, whether its harness starts. The login of a harness is not probed yet.
 
-A check runs where the work runs, on the worker selected for the job, in the same image, sandbox and network rules. It runs at startup, when the repository's run configuration changes, when a worker resolves the image to a different digest, when an eligible worker connects, 24 hours after its last completed check, and every 5 minutes while a problem is open. A check that is not done after 2 minutes ends inconclusive: it never fails a job and never resolves an open problem.
+A check runs where the work runs: on a connected worker that could take the repository's jobs, in a container of the repository's image, started through the same launch as a script step (its sandbox, resources, network rules and services) over an empty working folder. The coordinator never runs it, and a worker of an earlier release that does not know the check gives an inconclusive result. It runs when the service starts, when the repository's run configuration changes, when an eligible worker connects, 24 hours after its last completed check and every 5 minutes while a problem is open. A job that is first to use an environment waits for that environment's check. A check that is not done after 2 minutes ends inconclusive: it never fails a job and never resolves an open problem.
 
-A confirmed failure is one problem of the repository. Items that need the failed part wait, with the reason in their status; waiting is not a stop and counts in no stop report. Work that does not need it goes on. The owner gets one report when a problem is confirmed, and none when another item starts waiting, when a repeat check confirms it, or after a restart. When a recheck passes the last failed part an item needs, the item resumes by itself, unless a person paused it.
+A confirmed failure is one problem of the repository. Items that need the failed part wait, with the reason in their status; waiting is not a stop and counts in no stop report. Work that does not need it goes on. Each problem is reported once, as the `environment.problemReported` event, when it is confirmed, and not again when another item starts waiting, when a repeat check confirms it, or after a restart. When a recheck passes the last failed part an item needs, the item resumes by itself, unless a person paused it.
+
+The Repositories page shows each repository's check status and, for an open problem, the failed prerequisite and what was observed. `conveyor doctor` lists the state of every repository while the service runs, also one that was never checked.
 
 ## Closed items and recovery
 
