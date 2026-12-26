@@ -275,7 +275,6 @@ export async function removeOwnedContainers(executable: string, owner: string, e
 
 /** Where the kernel mounts the control groups; the engine reports a container's cgroup relative to it. */
 const CGROUP_ROOT = "/sys/fs/cgroup";
-const WATCH_MS = 100;
 const FIND_MS = 5;
 const INSPECT_MS = 5_000;
 const ASK_MS = 100;
@@ -384,7 +383,8 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
       if (scope === null && cidfile !== undefined) await find();
       if (folder === null && !asking && Date.now() - askedAt >= ASK_MS) void ask().catch(() => undefined);
       await sample();
-      await Bun.sleep(folder === null && scope === null ? FIND_MS : WATCH_MS);
+      // The container's cgroup goes with the container, a few milliseconds after a command that ends right after its kill: the sampling is as tight as the search.
+      await Bun.sleep(FIND_MS);
     }
   })().catch(() => undefined);
   return {

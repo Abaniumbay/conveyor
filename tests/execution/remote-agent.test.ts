@@ -1278,6 +1278,8 @@ describe("an agent run whose container had a process killed for memory", () => {
       expect(error.message).toMatch(/out of memory/i);
       const runs = w.runsOf();
       expect(runs.map(({ status }) => status)).toEqual(["failed"]);
+      // The run's stored failure says it too, beside the exit it came from.
+      expect(JSON.stringify(runs[0])).toMatch(/exited with code 133[^"]*out of memory/i);
       expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: runs[0]!.id }]);
       expect(git(w.workspace, "status", "--porcelain")).toBe("");
     }
@@ -1342,6 +1344,11 @@ describe("an agent run whose container had a process killed for memory", () => {
     // The kill-free run in between ends the note: the prompt that follows is the one a world without any kill builds (but for its own folders and times).
     const same = (text: string) => text.replace(/cv-rem-\w+/g, "world").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "time").replace(/[0-9a-f]{40}/g, "sha").replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "id").replace(/\s+/g, " ");
     expect(clean.second).not.toMatch(/out of memory/i);
+    // The feedback block as the code before this change built it (taken from the prompt of that code), byte for byte.
+    const BASELINE_FEEDBACK = `  "attempt": 2,\n  "feedback": {\n    "from": {\n      "stage": "implementation",\n      "taskInstanceId": "pushed"\n    },\n    "message": "Workspace has uncommitted changes"\n  },\n  "handover": {`;
+    expect(clean.second).toContain(BASELINE_FEEDBACK);
+    expect(clean.third).toContain(BASELINE_FEEDBACK.replace('"attempt": 2', '"attempt": 3'));
+    expect(after.third).toContain(BASELINE_FEEDBACK.replace('"attempt": 2', '"attempt": 3'));
     expect(same(after.third)).toBe(same(clean.third));
   });
 
@@ -1414,6 +1421,29 @@ describe("an agent run whose container had a process killed for memory", () => {
     await w.podman.staysWithinMemory();
     await w.run(recording("prompt-i2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-c", attempt: 2, issueId: "i2", feedback: FEEDBACK });
     expect(await w.note("prompt-i2")).not.toMatch(/out of memory|memory limit|killed/i);
+  });
+
+  test("AC-21.2: an agent run and a script step in their containers at the same time: only the killed one is diagnosed", async () => {
+    const meet = `touch ${"${SEEN}"}/in-$$; while [ "$(ls ${"${SEEN}"}/ | grep -c '^in-')" -lt 2 ]; do sleep 0.02; done`;
+    for (const killed of ["script", "agent"] as const) {
+      const w = await world();
+      await w.podman.killsForMemory({ only: [killed === "script" ? "conveyor-script" : "codex"] });
+      const [run, scripted] = await Promise.all([
+        w.run(`cat > /dev/null; ${meet.replaceAll("${SEEN}", w.seen)}; ${CODEX}`, { agents: ["codex"], key: "key-a" }),
+        w.script(`cat > /dev/null; ${meet.replaceAll("${SEEN}", w.seen)}; exit 3`, { key: "step" }).then((outcome) => outcome as unknown, (error: Error) => error),
+      ]) as [{ status: string }, unknown];
+      expect(run.status).toBe("pass");
+      const warned = warnings(w).map(({ payload }) => payload as { kind: string });
+      if (killed === "script") {
+        // The script step stopped for memory; the agent run beside it has no warning.
+        expect(warned.map(({ kind }) => kind)).toEqual(["script"]);
+        expect(scripted).toMatchObject({ status: "fail", route: { stop: "needs-intervention" } });
+      } else {
+        expect(warned.map(({ kind }) => kind)).toEqual(["agent"]);
+        expect((scripted as Error).message).toContain("process exited with code 3");
+        expect((scripted as Error).message).not.toMatch(/memory/i);
+      }
+    }
   });
 
   test("AC-21.2, AC-22.1: of two runs only the one whose container was killed has a warning, and the run after it none", async () => {

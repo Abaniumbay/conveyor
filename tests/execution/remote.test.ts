@@ -1171,6 +1171,11 @@ describe("a step on a worker whose container was killed for memory", () => {
       const w = await killed();
       expect(await w.run(observed(reply), { recovery: "reconcile", resumed: true })).toMatchObject(STOPPED);
     }
+    // An observation that cannot tell stops too, and says what the kill was.
+    const undecided = await (await killed()).run(observed(`{"state":"indeterminate","reason":"cannot tell"}`), { recovery: "reconcile", resumed: true }) as { message: string };
+    expect(undecided).toMatchObject(STOPPED);
+    expect(undecided.message).toMatch(/out of memory/i);
+    expect(undecided.message).toContain("settings.resources.memory");
     // Without a kill, and with a valid success, the observation keeps its ways.
     const clean = await world({});
     expect(resultOf(await clean.run(observed(`{"state":"already-applied","operationId":"op-1","result":{"outcome":"success","summary":"was applied"}}`), { recovery: "reconcile", resumed: true }))).toMatchObject({ summary: "was applied" });

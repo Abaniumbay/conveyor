@@ -89,6 +89,11 @@ const env = Object.fromEntries(variables.split("\\n").filter(Boolean).map((line)
  * The control group of a run container: a folder of the fake's own that holds the kernel's `pids.events` and `pids.max`, which
  * `inspect` reports relative to the cgroup root as the engine does. Only a run container has one, and only while `reachesProcessLimit` is set.
  */
+/** Recorded before the command starts (a container that was removed meanwhile never runs it); then, as Podman does once it created the container, its id in the file the launch asked for. */
+const CREATED = `register(null);
+if (flags["--cidfile"]) writeFileSync(flags["--cidfile"][0], Buffer.from(name).toString("hex").padEnd(64, "0").slice(0, 64));
+`;
+
 const CGROUPS = `if (command === "inspect") {
   const container = rest.at(-1);
   if (!existsSync(containers + container) || !existsSync(directory + "/cgroups/" + container)) { console.error("Error: no such container " + container); process.exit(125); }
@@ -258,11 +263,7 @@ if (name.startsWith("conveyor-net-")) {
 ${SERVICE_PROGRAM}
 const mounts = flags["--volume"].map((value) => value.split(":")).sort((a, b) => b[1].length - a[1].length);
 const here = placed(mounts);
-${ENVIRONMENT}// Recorded before its command starts: a container that was removed meanwhile never runs it.
-register(null);
-// As Podman does once it created the container: its id, in the file the launch asked for.
-if (flags["--cidfile"]) writeFileSync(flags["--cidfile"][0], Buffer.from(name).toString("hex").padEnd(64, "0").slice(0, 64));
-const record = JSON.stringify({ pid: 0, owner, network, pod, mounts }).replace("0", "%s");
+${ENVIRONMENT}${CREATED}const record = JSON.stringify({ pid: 0, owner, network, pod, mounts }).replace("0", "%s");
 const start = 'f="$1"; r="$2"; shift 2; [ -e "$f" ] || exit 137; printf "$r" "$$" > "$f"; exec "$@"';
 const child = Bun.spawn(["/bin/sh", "-c", start, "sh", containers + name, record, ...rest.slice(at + 1).map(here)], { cwd: here(flags["--workdir"][0]), env: { PATH: process.env.PATH, ...env }, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 process.on("SIGTERM", () => child.kill("SIGTERM"));

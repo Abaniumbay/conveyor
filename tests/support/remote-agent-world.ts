@@ -96,6 +96,6 @@ export async function agentWorld(cleanups: (() => unknown)[], { mcpServers, time
   const noted = (name: string) => until(() => existsSync(path.join(w.seen, name)));
   /** A step of a scenario that waits for `tell(name)`. */
   const wait = (name: string) => `while [ ! -e ${w.seen}/${name} ]; do sleep 0.02; done`;
-  return { ...w, dir, claudeConfig, codexHome, toolCalls, run, tool, starts, note, noted, wait, tell: (name: string) => writeFile(path.join(w.seen, name), ""), runsOf: () => store.listRunsForStage("i1", "implementation", "producer") };
+  return { ...w, script: w.run, dir, claudeConfig, codexHome, toolCalls, run, tool, starts, note, noted, wait, tell: (name: string) => writeFile(path.join(w.seen, name), ""), runsOf: () => store.listRunsForStage("i1", "implementation", "producer") };
 }
 

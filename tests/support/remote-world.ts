@@ -52,16 +52,29 @@ export interface RemoteWorldOptions {
   realEngine?: boolean;
 }
 
-/** What the real engine holds of the world's containers and pods, in the shape of the fake's own readings. */
-function realPodman() {
+/**
+ * What the real engine holds of the world's containers and pods, in the shape of the fake's own readings. Its `podman` is
+ * first on PATH as a thin wrapper that records each call's arguments and runs the real one, so that the starts are counted.
+ */
+async function realPodman(directory: string, cleanups: (() => unknown)[]) {
+  const real = Bun.which("podman");
+  if (!real) throw new Error("podman is not installed");
+  const bin = path.join(directory, "real-bin");
+  const log = path.join(directory, "real-calls.log");
+  await mkdir(bin, { recursive: true });
+  await writeFile(log, "");
+  await writeFile(path.join(bin, "podman"), `#!/bin/sh\nprintf '%s\\0' "$@" >> ${log}; printf -- '--END--\\0' >> ${log}\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const path_ = process.env.PATH;
+  process.env.PATH = `${bin}:${path_}`;
+  cleanups.push(() => { process.env.PATH = path_; });
   const names = async (args: string[]) => {
-    const listed = Bun.spawn(["podman", ...args], { stdout: "pipe", stderr: "ignore" });
+    const listed = Bun.spawn([real, ...args], { stdout: "pipe", stderr: "ignore" });
     return (await new Response(listed.stdout).text()).split("\n").map((line) => line.trim()).filter(Boolean).sort();
   };
   return {
     containers: () => names(["ps", "--all", "--format", "{{.Names}}", "--filter", "name=conveyor-"]),
     pods: () => names(["pod", "ps", "--format", "{{.Name}}", "--filter", "name=conveyor-"]),
-    calls: async () => [] as string[][],
+    calls: async () => (await Bun.file(log).text()).split("\0--END--\0").filter(Boolean).map((call) => call.split("\0").filter((_, at, all) => at < all.length - 1 || all[at] !== "")),
   };
 }
 
@@ -77,7 +90,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   const base = await shortTemporaryDirectory("cv-rem-", { visibleInSandbox: true, socketPath: "worker/runs/000000000000/net/service-65535.sock" });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   // A real engine has none of the fake's settings; a test that uses them has no business with a real one.
-  const podman = (options.realEngine ? realPodman() : await fakePodman(path.join(base, "podman"))) as Awaited<ReturnType<typeof fakePodman>>;
+  const podman = (options.realEngine ? await realPodman(path.join(base, "podman"), cleanups) : await fakePodman(path.join(base, "podman"))) as Awaited<ReturnType<typeof fakePodman>>;
   const [repository, workspace, scripts, seen] = ["repo", "ws", "scripts", "seen"].map((name) => path.join(base, name)) as [string, string, string, string];
   await Promise.all([repository, scripts, seen].map((directory) => mkdir(directory)));
   git(repository, "init", "-q", "-b", "main");

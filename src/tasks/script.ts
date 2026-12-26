@@ -381,6 +381,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       if (!observation) return stopForMemory(killed);
       if (observation.state === "not-applied") return apply();
       if (observation.state === "indeterminate") {
+        if (killed) return stopForMemory(killed);
         return fail(observation.reason, { route: { stop: "needs-intervention" } });
       }
       const applied = afterKill(killed, () => toResult("reconcile", applyOutput.parse(observation.result), observation.operationId, tail(stdout)));

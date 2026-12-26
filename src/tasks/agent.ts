@@ -429,15 +429,15 @@ async function runAgent(
     agentMessage(store, deps.config, issue.id, stageId, runId, agentId, producerConversationMessage(stageId, result));
     return interrupted ? fail(result.stageResult.summary, { route: { stop: "interrupted" } }) : withReviewedHead(outcomeOf(deps, runIds, agentId, result), reviewedHead, deps);
   } catch (error) {
+    // A run that no worker could take did not run: it is tried again, and has no record. Any other run's record names a memory kill in the error first, so the stored failure says it too.
+    if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
+    else record.end({ error, signal: deps.signal });
     finishRun(
       store,
       runId,
       deps.signal?.aborted ? "interrupted" : "failed",
       failedEnvelope(error, Math.max(0, Math.round(performance.now() - started))),
     );
-    // A run that no worker could take did not run: it is tried again, and has no record.
-    if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
-    else record.end({ error, signal: deps.signal });
     throw error;
   }
 }
