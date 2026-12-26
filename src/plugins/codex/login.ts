@@ -1,12 +1,10 @@
-// Asks a harness's login whether it still works, on the coordinator: the real login stays in the service's home and never goes to
+// Asks the Codex login whether it still works, on the coordinator: the real login stays in the service's home and never goes to
 // a worker. Only an answer of the harness's own endpoint that refuses the login says it expired; anything else (no answer, an
 // unreadable record, a harness with no probe) claims nothing. No answer carries a token.
 
-import { codexCredentialSource } from "../plugins/codex/credential-source";
-import { serviceCodexHome } from "../plugins/codex/home";
-
-export type LoginState = "valid" | "expired" | "unknown";
-export type LoginProbe = (harness: string) => Promise<LoginState>;
+import type { LoginState } from "../../core/plugins";
+import { codexCredentialSource } from "./credential-source";
+import { serviceCodexHome } from "./home";
 
 export interface CodexLoginSeams {
   env?: Record<string, string | undefined>;
@@ -31,6 +29,3 @@ export async function codexLogin(seams: CodexLoginSeams = {}): Promise<LoginStat
     return /was refused \(HTTP (400|401|403)\)|has no refresh token/.test(message) ? "expired" : "unknown";
   }
 }
-
-/** The probe of the harnesses that have one. */
-export const defaultLoginProbe = (seams: CodexLoginSeams = {}): LoginProbe => async (harness) => (harness === "codex" ? codexLogin(seams) : "unknown");

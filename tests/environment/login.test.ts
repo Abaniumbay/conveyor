@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { ConveyorStore } from "../../src/db/store";
 import { EnvironmentChecker } from "../../src/environment/checker";
-import { codexLogin } from "../../src/environment/login";
+import { codexLogin } from "../../src/plugins/codex/login";
 import { environmentTargets } from "../../src/environment/targets";
 import { localBackend } from "../../src/execution/local";
 import type { ExecutionBackend } from "../../src/execution/types";

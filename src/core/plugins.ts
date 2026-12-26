@@ -108,6 +108,9 @@ export interface CiPlugin {
   create(context: PluginContext, options: CiPluginOptions): CiProvider;
 }
 
+/** What a harness's login says: it works, its own endpoint refused it as expired, or nothing could be learned. */
+export type LoginState = "valid" | "expired" | "unknown";
+
 /** An agent harness for runners of this type. */
 export interface HarnessPlugin {
   readonly role: "harness";
@@ -130,6 +133,11 @@ export interface HarnessPlugin {
   readonly agentSettingsSchema?: z.ZodType<HarnessSettings>;
   /** Deprecated keys of a runner entry, each with what to use instead; the loader warns about them. */
   readonly deprecatedSettings?: Readonly<Record<string, string>>;
+  /**
+   * Asks, on the coordinator, whether the harness's login still works. Only an answer of the harness's own endpoint that refuses the
+   * login says `expired`; anything else claims nothing. Absent when the harness has no login to ask about.
+   */
+  loginState?(): Promise<LoginState>;
   /** Checks for `conveyor doctor` that a runner of this type can start; absent when there is nothing to check. */
   doctor?(input: HarnessDoctorInput): HarnessDoctorCheck;
   create(context: PluginContext): Harness;
@@ -215,6 +223,11 @@ export class PluginRegistry {
   /** The presentation of a type, built from `options`, or null when no plugin provides it. */
   presentation(type: string, options: PresentationOptions): PresentationModule | null {
     return this.#find("presentation", type)?.create(this.context, options) ?? null;
+  }
+
+  /** The state of a harness's login; `unknown` for a harness that cannot say. */
+  async loginState(type: string): Promise<LoginState> {
+    return (await this.#find("harness", type)?.loginState?.()) ?? "unknown";
   }
 
   /** Every harness by runner type. */

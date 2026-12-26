@@ -7,7 +7,7 @@ import type { ExecutionBackend, ProbeWorker } from "../execution/types";
 import { log } from "../log/logger";
 import type { PreflightAnswer } from "../worker/job-protocol";
 import { evaluateBuiltIns, evaluateRequirements, redact, resultOf } from "./evaluate";
-import type { LoginProbe, LoginState } from "./login";
+import type { LoginState } from "../core/plugins";
 import { checkDue, CHECK_TIME_LIMIT_MS } from "./schedule";
 import { environmentTargets, type EnvironmentTarget } from "./targets";
 
@@ -18,7 +18,7 @@ export interface CheckerOptions {
   /** How long a check may take before it ends inconclusive. */
   timeLimitMs?: number | undefined;
   /** Asks a harness's login whether it works; without it no login is claimed either way. */
-  login?: LoginProbe | undefined;
+  login?: ((harness: string) => Promise<LoginState>) | undefined;
   now?: (() => number) | undefined;
 }
 
