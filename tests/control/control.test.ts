@@ -1501,6 +1501,18 @@ describe("choosing among a stopped item's options", () => {
     expect(JSON.stringify(parsed)).toContain(long);
   });
 
+  test("AC-28.1 AC-36.1 item show says the cause is not known for an unknown cause and for the fallback, and points to the technical reason", async () => {
+    const { store, cli } = await running();
+    stop(store, "issue-1", { ...EXPLANATION, certainty: "unknown", cause: "Perhaps the disk." });
+    const unknown = (await cli("item", "show", "app:1")).out;
+    expect(unknown).toContain("not known");
+    expect(unknown).not.toContain("Perhaps the disk.");
+    stop(store, "issue-2", null);
+    const fallback = (await cli("item", "show", "app:2")).out;
+    expect(fallback).toContain("not known");
+    expect(fallback).toContain("technical reason");
+  });
+
   test("AC-33.1 a stop without a recorded explanation shows the fallback with a retry-now and a pause option", async () => {
     const { store, cli } = await running();
     stop(store, "issue-1", null);
