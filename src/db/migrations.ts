@@ -1755,8 +1755,6 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE push_deliveries_new RENAME TO push_deliveries;
       CREATE INDEX push_events_done_created_at_idx ON push_events(category, created_at DESC, id DESC);
       CREATE INDEX push_events_done_target_idx ON push_events(category, target);
-      -- Every account that has preferences, existing or new, gets the category switched on.
-      ALTER TABLE push_preferences ADD COLUMN environment INTEGER NOT NULL DEFAULT 1 CHECK (environment IN (0, 1));
     `,
   },
 ];

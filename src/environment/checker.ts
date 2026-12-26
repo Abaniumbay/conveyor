@@ -82,6 +82,31 @@ export class EnvironmentChecker {
     const running = [...this.#running].filter(([id]) => id.startsWith(prefix)).map(([, check]) => check);
     if (running.length === 0 && this.#options.checks().checkedWorkers(repositoryId, environment).length === 0) await this.pass();
     else await Promise.all(running);
+    await this.#digests(repositoryId, environment);
+  }
+
+  /** A worker whose engine selects another image id for the reference than the one last checked is checked again, before work uses it. */
+  async #digests(repositoryId: string, environment: EnvironmentKind): Promise<void> {
+    const { config, checks, execution } = this.#options;
+    if (!execution.probeWorkers || !execution.probeImage) return;
+    const limit = this.#options.timeLimitMs ?? CHECK_TIME_LIMIT_MS;
+    const work: Promise<unknown>[] = [];
+    for (const target of environmentTargets(config(), limit)) {
+      if (target.repositoryId !== repositoryId || target.environment !== environment) continue;
+      for (const worker of execution.probeWorkers(target.probe)) {
+        const key = { repositoryId, environment, workerId: worker.id };
+        const latest = checks().latest(key);
+        if (!latest || latest.imageId === "") continue;
+        const abort = new AbortController();
+        const timer = setTimeout(() => abort.abort(), limit);
+        const selected = await execution.probeImage(target.probe, worker.id, abort.signal).catch(() => null).finally(() => clearTimeout(timer));
+        if (selected === null || selected === latest.imageId) continue;
+        // The replaced digest's results are stale from here on; its records stay as history.
+        checks().setCurrent({ ...key, fingerprint: target.fingerprint, imageId: selected });
+        work.push(this.check(target, worker));
+      }
+    }
+    await Promise.all(work);
   }
 
   /** Checks one environment on one worker; a check already under way for it is the one waited for. */

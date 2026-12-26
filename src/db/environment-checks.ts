@@ -78,7 +78,8 @@ export class EnvironmentChecks {
   setCurrent(state: EnvironmentState): boolean {
     const row = this.database.query("SELECT fingerprint, image_id FROM environment_current WHERE repository_id = ? AND environment = ? AND worker_id = ?")
       .get(state.repositoryId, state.environment, state.workerId) as { fingerprint: string; image_id: string } | null;
-    if (row && row.fingerprint === state.fingerprint && row.image_id === state.imageId) return false;
+    // An empty image id says nothing about the image: the one known stays.
+    if (row && row.fingerprint === state.fingerprint && (state.imageId === "" || row.image_id === state.imageId)) return false;
     this.database.query(`INSERT INTO environment_current(repository_id, environment, worker_id, fingerprint, image_id) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(repository_id, environment, worker_id) DO UPDATE SET fingerprint = excluded.fingerprint, image_id = excluded.image_id`)
       .run(state.repositoryId, state.environment, state.workerId, state.fingerprint, state.imageId);
@@ -119,12 +120,12 @@ export class EnvironmentChecks {
             .run(problemId, input.repositoryId, prerequisite.id, input.workerId, prerequisite.detail, completedAt, completedAt);
           // Reported once per occurrence, in the same transaction that opened it.
           eventLog(this.database).append("environment.problemReported", { problemId, prerequisite: prerequisite.id, workerId: input.workerId, detail: prerequisite.detail }, scope);
-          // The owner's push report: one event per occurrence (its id is the problem), durable like the problem itself. The text is built from the stored problem when it is sent.
+          // The owner's push report: one event per occurrence (its id is the problem), durable like the problem itself, for every subscription (an account with all categories off has none). The text is built from the stored problem when it is sent.
           const pushId = `environment:${problemId}`;
           const pushed = this.database.query("INSERT INTO push_events(id, category, target, created_at) VALUES (?, 'environment', ?, ?) ON CONFLICT(id) DO NOTHING").run(pushId, input.repositoryId, completedAt);
           if (pushed.changes > 0) {
             this.database.query(`INSERT INTO push_event_subscriptions(event_id, subscription_id)
-              SELECT ?, s.id FROM push_subscriptions s JOIN push_preferences p ON p.account_id = s.account_id WHERE p.environment = 1`).run(pushId);
+              SELECT ?, s.id FROM push_subscriptions s`).run(pushId);
           }
           opened.push(toProblem(this.database.query("SELECT * FROM environment_problems WHERE id = ?").get(problemId) as ProblemRow));
         } else if (open) {

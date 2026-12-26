@@ -148,6 +148,8 @@ export interface ExecutionBackend {
   probe?(probe: EnvironmentProbe, workerId: string, signal?: AbortSignal): Promise<PreflightAnswer>;
   /** Remembers that the worker has no build of the image for its architecture, so a job is not placed there. */
   markUnbuilt?(workerId: string, image: string): void;
+  /** The image id the worker's engine selects now for the probe's image (pulling first when the image says so); null when it cannot say. */
+  probeImage?(probe: EnvironmentProbe, workerId: string, signal?: AbortSignal): Promise<string | null>;
   /** The run that works on a copy of this folder on another machine; undefined when there is none. */
   copyOf?(folder: string): WorkingCopy | undefined;
   /** Releases what the backend itself holds, once no job runs any more. */

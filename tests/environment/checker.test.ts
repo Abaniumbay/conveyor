@@ -226,3 +226,55 @@ describe("a job that is first to use an environment", () => {
     expect(probed.filter((probe) => probe.environment === "script")).toHaveLength(1);
   });
 });
+
+describe("the digest a worker selects", () => {
+  const withDigest = (workers: string[], selected: { id: string | null }, respond: () => PreflightAnswer) => {
+    const base = backend(workers, () => respond());
+    return { ...base, execution: { ...base.execution, probeImage: async () => selected.id } as ExecutionBackend };
+  };
+
+  test("AC-3.1 a digest other than the checked one is checked before the job; the record of the replaced digest stays as history", async () => {
+    const w = await world();
+    const selected = { id: "sha256:aaa" as string | null };
+    let served = "sha256:aaa";
+    const { execution, probed } = withDigest(["w1"], selected, () => answer({ imageId: served }));
+    const checker = checkerOf(w, execution, () => Date.now());
+    await checker.settled("repo", "script");
+    expect(probed.filter((probe) => probe.environment === "script")).toHaveLength(1);
+    selected.id = "sha256:bbb";
+    served = "sha256:bbb";
+    await checker.settled("repo", "script");
+    expect(probed.filter((probe) => probe.environment === "script")).toHaveLength(2);
+    expect(scripts(w).map((check) => check.imageId).sort()).toEqual(["sha256:aaa", "sha256:bbb"]);
+  });
+
+  test("AC-3.2 an unchanged digest, or one the worker cannot say, triggers no further check", async () => {
+    const w = await world();
+    const selected = { id: "sha256:aaa" as string | null };
+    const { execution, probed } = withDigest(["w1"], selected, () => answer({ imageId: "sha256:aaa" }));
+    const checker = checkerOf(w, execution, () => Date.now());
+    await checker.settled("repo", "script");
+    await checker.settled("repo", "script");
+    selected.id = null;
+    await checker.settled("repo", "script");
+    expect(probed.filter((probe) => probe.environment === "script")).toHaveLength(1);
+  });
+
+  test("AC-41.1 a late result for the replaced digest does not touch the replacement", async () => {
+    const w = await world({ requires: { commands: { dart: "any" } } });
+    const selected = { id: "sha256:aaa" as string | null };
+    let served = "sha256:aaa";
+    let dart = true;
+    const { execution } = withDigest(["w1"], selected, () => answer({ imageId: served, commands: { dart: { found: dart } } }));
+    const checker = checkerOf(w, execution, () => Date.now());
+    await checker.settled("repo", "script");
+    selected.id = "sha256:bbb";
+    served = "sha256:bbb";
+    await checker.settled("repo", "script");
+    // A result for the replaced digest arrives late and is refused.
+    const stale = w.store.environmentChecks().record({ repositoryId: "repo", environment: "script", workerId: "w1", fingerprint: environmentTargets(w.config).find((t) => t.environment === "script")!.fingerprint, imageId: "sha256:aaa", startedAt: new Date().toISOString(), result: "failed", prerequisites: [{ id: "command:dart", status: "failed", detail: "dart is missing" }] });
+    expect(stale.recorded).toBe(false);
+    expect(w.store.environmentChecks().openProblems("repo")).toEqual([]);
+    void dart;
+  });
+});

@@ -114,6 +114,7 @@ export function placedBackend(local: ExecutionBackend, workers: () => RemoteWork
     imageOf: async (job, onWorker) => (isRemote(job) ? workers()?.imageFor(jobRequest(job.remote, job.image, job.resources ?? {}), job.image, job.signal, onWorker) ?? null : null),
     probeWorkers: (probe) => workers()?.eligibleWorkers(probeRequest(probe)) ?? [],
     probe: (probe, workerId, signal) => available().preflight(workerId, probe.spec, signal),
+    probeImage: async (probe, workerId, signal) => (await workers()?.imageFor(probeRequest(probe), probe.spec.image, signal, workerId))?.image ?? null,
     markUnbuilt: (workerId, image) => workers()?.markUnbuilt(workerId, image),
     copyOf: (folder) => copies.get(resolveFilesystemPath(folder)),
     async close() {

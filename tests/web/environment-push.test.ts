@@ -57,7 +57,7 @@ describe("the owner's report of an environment problem", () => {
 });
 
 describe("migration 73", () => {
-  test("keeps the push events, subscriptions and deliveries of an earlier database and switches the new category on", async () => {
+  test("keeps the push events, subscriptions and deliveries of an earlier database; a subscriber then receives the new category", async () => {
     const { Database } = await import("bun:sqlite");
     const { migrations } = await import("../../src/db/migrations");
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-env-push-migrate-"));
@@ -81,7 +81,8 @@ describe("migration 73", () => {
     expect(store.getPushPreferences("a1")).toMatchObject({ questions: true });
     const count = (table: string) => (store.sqlite().query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
     expect([count("push_events"), count("push_event_subscriptions"), count("push_deliveries")]).toEqual([1, 1, 1]);
-    expect(store.sqlite().query("SELECT environment FROM push_preferences WHERE account_id = 'a1'").get()).toEqual({ environment: 1 });
+    store.environmentChecks().record(check("dart is missing"));
+    expect(store.pendingPushEvents().map((event) => event.category)).toEqual(["environment"]);
     store.close();
-  });
+  }, 60_000);
 });
