@@ -253,16 +253,32 @@ async function observeScriptExecution(input: ScriptFlaky, result: ScriptResult, 
   const commit = await headOf(input.folder);
   fence();
   store.recordExecution({ repositoryId, key, group: before, commit, check, outcome: result.passed ? "passed" : "failed", tests: failures, runRef: key, at });
-  const fresh: Array<{ test: FlakyTest | null }> = [];
   const keys = new Set<string>();
   for (const test of failures ?? []) {
     if (!store.isKnown(repositoryId, test)) continue;
     keys.add(store.detect({ repositoryId, check, test, commit, at, issueId: input.issueId, evidence: [{ executionKey: key, role: "failing", commit, runRef: key, error: test.error }] }).key);
   }
-  for (const flake of compareExecutions(store.executions(repositoryId, before, check))) {
+  const fresh = concludeScriptFlakes(input, { group: before, commit, at }, keys);
+  fence();
+  await announceScriptFlakes(input, fresh, stage);
+  fence();
+  if (keys.size > 0 && deps.flakyIssues && ciFlakyPolicy(deps.config.repositories?.[repositoryId]?.ci).fileIssues) {
+    try { await deps.flakyIssues.file(repositoryId, [...keys]); }
+    catch (error) { log.warn("Filing a flaky-test issue failed; the step goes on", { item: input.issueId, check }, error); }
+  }
+  return outcome;
+}
+
+/** Records the tests that failed in one execution of the group and not in another; returns the new detections and adds the named ones' keys to `keys`. */
+function concludeScriptFlakes(input: ScriptFlaky, at: { group: string; commit: string; at: string }, keys: Set<string>): Array<{ test: FlakyTest | null }> {
+  const { deps, check } = input;
+  const repositoryId = deps.repository.id;
+  const store = deps.flakyTests!;
+  const fresh: Array<{ test: FlakyTest | null }> = [];
+  for (const flake of compareExecutions(store.executions(repositoryId, at.group, check))) {
     const error = flake.test === null ? null : flake.failing.tests?.find((test) => testKeyOf(test) === testKeyOf(flake.test!))?.error ?? null;
     const found = store.detect({
-      repositoryId, check, test: flake.test, commit, at, issueId: input.issueId,
+      repositoryId, check, test: flake.test, commit: at.commit, at: at.at, issueId: input.issueId,
       evidence: [
         { executionKey: flake.failing.key, role: "failing", commit: flake.failing.commit, runRef: flake.failing.runRef, error },
         { executionKey: flake.other.key, role: flake.other.outcome === "passed" ? "passing" : "absent", commit: flake.other.commit, runRef: flake.other.runRef, error: null },
@@ -271,16 +287,14 @@ async function observeScriptExecution(input: ScriptFlaky, result: ScriptResult, 
     if (found.fresh) fresh.push({ test: flake.test });
     if (flake.test !== null) keys.add(found.key);
   }
-  fence();
+  return fresh;
+}
+
+async function announceScriptFlakes(input: ScriptFlaky, fresh: Array<{ test: FlakyTest | null }>, stage: string): Promise<void> {
+  const { deps, check } = input;
   const named = fresh.filter((entry) => entry.test !== null).map((entry) => displayFlakyTest(entry.test!));
   if (named.length > 0) await deps.notify?.(`Flaky ${named.length === 1 ? "test" : "tests"} in ${check}: ${named.sort().join(", ")} failed in one execution and not in another on the same code inputs.`, stage);
   if (fresh.some((entry) => entry.test === null)) await deps.notify?.(`Flaky check ${check}: it failed and passed on the same code inputs; the failing test is not known.`, stage);
-  fence();
-  if (keys.size > 0 && deps.flakyIssues && ciFlakyPolicy(deps.config.repositories?.[repositoryId]?.ci).fileIssues) {
-    try { await deps.flakyIssues.file(repositoryId, [...keys]); }
-    catch (error) { log.warn("Filing a flaky-test issue failed; the step goes on", { item: input.issueId, check }, error); }
-  }
-  return outcome;
 }
 
 const run: TaskDefinition<RunConfig, unknown, Deps> = {

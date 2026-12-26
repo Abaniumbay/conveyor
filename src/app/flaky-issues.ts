@@ -131,6 +131,26 @@ export class FlakyIssueFiler implements FlakyIssueFiling {
     return next;
   }
 
+  /** Tells an issue already filed for the test what is new: "done" when that settles it, or the URL of the completed repair issue that did not hold. */
+  async #tellTracked({ address, source, detection, tracking, failing }: { address: string; source: ReturnType<FlakyIssueDeps["source"]>; detection: FlakyDetection; tracking: FlakyTracking; failing: string[] }): Promise<"done" | { previous: string | null }> {
+    const store = this.#deps.store.flakyTests();
+    const unreported = failing.filter((entry) => !tracking.reportedKeys.includes(entry));
+    // Nothing new and nothing half done: the source is not asked.
+    if (unreported.length === 0 && tracking.pendingKeys === null) return "done";
+    const issue = await source.getIssue(address, tracking.issueNumber!);
+    if (issue.state === "open") {
+      // An earlier attempt that did not complete is repeated with the evidence it set out to tell.
+      store.beginReport(tracking.id, tracking.pendingKeys ?? unreported);
+      await source.addComment(address, tracking.issueNumber!, evidenceComment(detection));
+      store.confirmPending(tracking.id);
+      return "done";
+    }
+    // Closed as declined: the owner decided; only a completed repair that did not hold, shown by a failing execution
+    // it was never told about, opens a new issue. The old snapshot replayed changes nothing.
+    if (issue.stateReason !== "completed" || unreported.length === 0) return "done";
+    return { previous: tracking.issueUrl };
+  }
+
   async #fileOne(repositoryId: string, key: string): Promise<void> {
     const repository = this.#deps.config.repositories[repositoryId];
     const store = this.#deps.store.flakyTests();
@@ -143,21 +163,9 @@ export class FlakyIssueFiler implements FlakyIssueFiling {
     const failing = failingKeys(detection);
     let previous: string | null = null;
     if (tracking && tracking.issueNumber !== null) {
-      const unreported = failing.filter((entry) => !tracking!.reportedKeys.includes(entry));
-      // Nothing new and nothing half done: the source is not asked.
-      if (unreported.length === 0 && tracking.pendingKeys === null) return;
-      const issue = await source.getIssue(repository.address, tracking.issueNumber);
-      if (issue.state === "open") {
-        // An earlier attempt that did not complete is repeated with the evidence it set out to tell.
-        store.beginReport(tracking.id, tracking.pendingKeys ?? unreported);
-        await source.addComment(repository.address, tracking.issueNumber, evidenceComment(detection));
-        store.confirmPending(tracking.id);
-        return;
-      }
-      // Closed as declined: the owner decided; only a completed repair that did not hold, shown by a failing execution
-      // it was never told about, opens a new issue. The old snapshot replayed changes nothing.
-      if (issue.stateReason !== "completed" || unreported.length === 0) return;
-      previous = tracking.issueUrl;
+      const outcome = await this.#tellTracked({ address: repository.address, source, detection, tracking, failing });
+      if (outcome === "done") return;
+      previous = outcome.previous;
       tracking = null;
     }
     if (tracking === null) tracking = store.beginTracking(repositoryId, key, previous, failing, at);

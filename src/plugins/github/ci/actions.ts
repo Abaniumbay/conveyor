@@ -311,17 +311,7 @@ export class GitHubActionsCiProvider implements CiProvider {
 
   async reports(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options: CiReportReadOptions = {}): Promise<CiTestReport[]> {
     const reports: CiTestReport[] = [];
-    const workflowIds = new Set<number>();
-    // When each workflow's jobs of the attempt being read started: an artifact made before that belongs to an earlier attempt.
-    const attemptStart = new Map<number, number>();
-    for (const run of runs.filter((candidate) => candidate.hasLog)) {
-      const job = await this.github.githubActionsJob(change.repository, Number(run.id));
-      if (job.run_id !== undefined) {
-        workflowIds.add(job.run_id);
-        const started = run.startedAt ? Date.parse(run.startedAt) : Number.NaN;
-        if (!Number.isNaN(started)) attemptStart.set(job.run_id, Math.min(attemptStart.get(job.run_id) ?? Infinity, started));
-      }
-    }
+    const { workflowIds, attemptStart } = await this.#attempts(change, runs);
     const workflowRuns = await this.github.listWorkflowRuns(change.repository, commit);
     for (const run of workflowRuns.filter((candidate) => workflowIds.has(candidate.id) && candidate.status === "completed" && candidate.head_sha === commit)) {
       const artifacts = await this.github.listWorkflowArtifacts(change.repository, run.id);
@@ -345,6 +335,20 @@ export class GitHubActionsCiProvider implements CiProvider {
       }
     }
     return reports;
+  }
+
+  /** The workflow runs of the given jobs, and when each workflow's jobs of the attempt being read started (an artifact made before that belongs to an earlier attempt). */
+  async #attempts(change: CiChange, runs: readonly CiRun[]): Promise<{ workflowIds: Set<number>; attemptStart: Map<number, number> }> {
+    const workflowIds = new Set<number>();
+    const attemptStart = new Map<number, number>();
+    for (const run of runs.filter((candidate) => candidate.hasLog)) {
+      const job = await this.github.githubActionsJob(change.repository, Number(run.id));
+      if (job.run_id === undefined) continue;
+      workflowIds.add(job.run_id);
+      const started = run.startedAt ? Date.parse(run.startedAt) : Number.NaN;
+      if (!Number.isNaN(started)) attemptStart.set(job.run_id, Math.min(attemptStart.get(job.run_id) ?? Infinity, started));
+    }
+    return { workflowIds, attemptStart };
   }
 
   /** Workflow files at the commit that run for a change, plus configured label triggers whose workflow exists. */

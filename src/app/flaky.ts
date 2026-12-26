@@ -90,15 +90,22 @@ export function passedInReports(reports: readonly CiTestReport[], run: Pick<CiRu
   if (mine.length === 0 || mine.some((report) => report.error !== undefined)) return null;
   let passed = false;
   for (const report of mine) {
-    if (report.content.length > MAX_REPORT_CHARS) return null;
-    const cases = junitCases(report.content, report.path);
-    if ("error" in cases || !wellFormed(report.content, cases.length)) return null;
-    for (const found of cases) {
-      if ((found.suite ?? found.suiteName ?? null) === test.suite && (found.file ?? null) === test.file && found.name === test.name && found.outcome === "passed") passed = true;
-    }
+    const cases = usableCases(report);
+    if (cases === null) return null;
+    if (cases.some((found) => isPassOf(found, test))) passed = true;
   }
   return passed ? "passed" : "not-passed";
 }
+
+/** The cases of a report, or null when it is too large, not JUnit, or not well formed. */
+function usableCases(report: CiTestReport): JunitCase[] | null {
+  if (report.content.length > MAX_REPORT_CHARS) return null;
+  const cases = junitCases(report.content, report.path);
+  return "error" in cases || !wellFormed(report.content, cases.length) ? null : cases;
+}
+
+const isPassOf = (found: JunitCase, test: FlakyTest): boolean =>
+  (found.suite ?? found.suiteName ?? null) === test.suite && (found.file ?? null) === test.file && found.name === test.name && found.outcome === "passed";
 
 /** Failed tests of a run with where they were named from. */
 export interface NamedTests { tests: FailedTest[]; from: "report" | "log" }
