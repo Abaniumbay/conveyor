@@ -32,6 +32,8 @@ export interface CiTestReport {
   path: string;
   /** The attempt of the invocation that produced the report; absent when the provider does not say. */
   attempt?: string;
+  /** The provider could not tie the report to the attempt being read: an earlier attempt's report that a rerun left in place. */
+  stale?: boolean;
   content: string;
   /** A completed artifact was found but could not be read as a report. */
   error?: string;

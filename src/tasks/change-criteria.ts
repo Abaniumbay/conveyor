@@ -45,6 +45,8 @@ export type JunitCase = {
   name: string; suite: string | null; outcome: "passed" | "skipped" | "failed" | "errored";
   /** The testcase's `file` attribute, when the report has one. */
   file?: string | null;
+  /** The name of the enclosing `testsuite`, for reports whose testcases carry no `classname`. */
+  suiteName?: string | null;
   /** The failure's message and text, for a failed or errored case. */
   message?: string;
 };
@@ -66,6 +68,19 @@ export function junitCases(xml: string, path: string): JunitCase[] | { error: st
   if (!/<(?:testsuites?|testcase)\b/.test(xml)) return { error: `report ${path} is not JUnit XML` };
   const cases: JunitCase[] = [];
   const matcher = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+  const suites: Array<{ at: number; open: boolean; name: string | null }> = [];
+  for (const tag of xml.matchAll(/<(\/?)testsuite\b([^>]*?)(\/?)>/g)) {
+    if (tag[3] === "/") continue;
+    suites.push({ at: tag.index!, open: tag[1] === "", name: tag[1] === "" ? /\bname\s*=\s*(["'])([\s\S]*?)\1/.exec(tag[2]!)?.[2] ?? null : null });
+  }
+  const enclosing = (at: number): string | null => {
+    const stack: Array<string | null> = [];
+    for (const tag of suites) {
+      if (tag.at > at) break;
+      if (tag.open) stack.push(tag.name); else stack.pop();
+    }
+    return [...stack].reverse().find((name) => name !== null && name !== "") ?? null;
+  };
   for (const match of xml.matchAll(matcher)) {
     const attrs = new Map<string, string>();
     for (const attr of match[1]!.matchAll(/([\w:.-]+)\s*=\s*(["'])([\s\S]*?)\2/g)) attrs.set(attr[1]!, decodeXml(attr[3]!));
@@ -75,7 +90,7 @@ export function junitCases(xml: string, path: string): JunitCase[] | { error: st
     const outcome = /<skipped\b/.test(body) ? "skipped" : /<failure\b/.test(body) ? "failed" : /<error\b/.test(body) ? "errored" : "passed";
     const problem = outcome === "failed" || outcome === "errored" ? /<(?:failure|error)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:failure|error)>)/.exec(body) : null;
     const message = problem ? [/\bmessage\s*=\s*(["'])([\s\S]*?)\1/.exec(problem[1]!)?.[2], problem[2]].filter((part): part is string => !!part?.trim()).map((part) => decodeXml(part.replace(/^<!\[CDATA\[|\]\]>$/g, "")).trim()).join("\n") : undefined;
-    cases.push({ name, suite: attrs.get("classname") ?? null, outcome, ...(attrs.has("file") ? { file: attrs.get("file")! } : {}), ...(message === undefined ? {} : { message }) });
+    cases.push({ name, suite: attrs.get("classname") ?? null, suiteName: enclosing(match.index!), outcome, ...(attrs.has("file") ? { file: attrs.get("file")! } : {}), ...(message === undefined ? {} : { message }) });
   }
   return cases.length > 0 ? cases : { error: `report ${path} contains no test cases` };
 }

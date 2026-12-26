@@ -44,7 +44,8 @@ export class FakeCi implements CiProvider {
   async list(_change: CiChange, commit: string) {
     this.calls.push(`list@${commit}`);
     if (this.listFails.has(commit)) throw new Error(`list failed for ${commit}`);
-    return this.byCommit[commit] ?? this.runs;
+    // A base commit nobody listed has no runs; only the head falls back to the runs the test set.
+    return this.byCommit[commit] ?? (Object.values(this.baseCommits).includes(commit) ? [] : this.runs);
   }
   async rerun(_change: CiChange, runId: string) {
     this.calls.push(`rerun ${runId}`);

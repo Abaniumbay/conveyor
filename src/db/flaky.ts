@@ -29,7 +29,8 @@ export interface FlakyExecution {
   at: string;
 }
 
-export type EvidenceRole = "failing" | "passing" | "base";
+/** `absent`: the other execution failed too, in other tests, and did not report this one. */
+export type EvidenceRole = "failing" | "passing" | "base" | "absent";
 
 export interface FlakyEvidence { executionKey: string; role: EvidenceRole; commit: string; runRef: string | null; error: string | null; at: string }
 
@@ -45,7 +46,7 @@ export interface FlakyDetection {
   evidence: FlakyEvidence[];
 }
 
-export interface FlakyTracking { id: number; repositoryId: string; testKey: string; issueNumber: number | null; issueUrl: string | null; previousUrl: string | null; reportedCount: number; createdAt: string }
+export interface FlakyTracking { id: number; repositoryId: string; testKey: string; issueNumber: number | null; issueUrl: string | null; previousUrl: string | null; reportedKeys: string[]; pendingKeys: string[] | null; createdAt: string }
 
 const ERROR_BYTES = 4_000;
 
@@ -59,7 +60,7 @@ export const displayFlakyTest = (test: FlakyTest): string => test.suite ? `${tes
 interface ExecutionRow { repository_id: string; execution_key: string; group_key: string; commit_sha: string; check_name: string; outcome: ExecutionOutcome; tests: string | null; run_ref: string | null; recorded_at: string }
 interface TestRow { repository_id: string; test_key: string; check_name: string; suite: string | null; file: string | null; name: string | null; first_detected_at: string }
 interface EvidenceRow { execution_key: string; role: EvidenceRole; commit_sha: string; run_ref: string | null; error: string | null; recorded_at: string }
-interface TrackingRow { id: number; repository_id: string; test_key: string; issue_number: number | null; issue_url: string | null; previous_url: string | null; reported_count: number; created_at: string }
+interface TrackingRow { id: number; repository_id: string; test_key: string; issue_number: number | null; issue_url: string | null; previous_url: string | null; reported_keys: string; pending_keys: string | null; created_at: string }
 
 const toExecution = (row: ExecutionRow): FlakyExecution => ({
   repositoryId: row.repository_id, key: row.execution_key, group: row.group_key, commit: row.commit_sha, check: row.check_name,
@@ -144,7 +145,7 @@ export class FlakyTests {
       repositoryId: row.repository_id, key: row.test_key, check: row.check_name,
       test: row.name === null ? null : { suite: row.suite, file: row.file, name: row.name },
       firstDetectedAt: row.first_detected_at,
-      failureCount: new Set(evidence.filter((item) => item.role !== "passing").map((item) => item.executionKey)).size,
+      failureCount: new Set(evidence.filter((item) => item.role === "failing" || item.role === "base").map((item) => item.executionKey)).size,
       evidence,
     };
   }
@@ -160,22 +161,29 @@ export class FlakyTests {
     return (this.#db.query("SELECT * FROM flaky_tracking WHERE repository_id = ? AND test_key = ? ORDER BY id").all(repositoryId, key) as TrackingRow[]).map(toTracking);
   }
 
-  /** Records the intent to file a repair issue, before the source is written. */
-  beginTracking(repositoryId: string, key: string, previousUrl: string | null, at: string): FlakyTracking {
-    const id = Number(this.#db.query("INSERT INTO flaky_tracking(repository_id, test_key, previous_url, created_at) VALUES (?, ?, ?, ?)").run(repositoryId, key, previousUrl, at).lastInsertRowid);
+  /** Records the intent to file a repair issue with the evidence it will carry, before the source is written. */
+  beginTracking(repositoryId: string, key: string, previousUrl: string | null, submittedKeys: readonly string[], at: string): FlakyTracking {
+    const id = Number(this.#db.query("INSERT INTO flaky_tracking(repository_id, test_key, previous_url, pending_keys, created_at) VALUES (?, ?, ?, ?, ?)").run(repositoryId, key, previousUrl, JSON.stringify(submittedKeys), at).lastInsertRowid);
     return toTracking(this.#db.query("SELECT * FROM flaky_tracking WHERE id = ?").get(id) as TrackingRow);
   }
 
-  completeTracking(id: number, issue: { number: number; url: string }, reportedCount: number): void {
-    this.#db.query("UPDATE flaky_tracking SET issue_number = ?, issue_url = ?, reported_count = ? WHERE id = ?").run(issue.number, issue.url, reportedCount, id);
+  /** Records the intent to tell an existing issue about these failing executions, before the source is written. */
+  beginReport(id: number, keys: readonly string[]): void {
+    this.#db.query("UPDATE flaky_tracking SET pending_keys = ? WHERE id = ?").run(JSON.stringify(keys), id);
   }
 
-  setReportedCount(id: number, reportedCount: number): void {
-    this.#db.query("UPDATE flaky_tracking SET reported_count = ? WHERE id = ?").run(reportedCount, id);
+  /** The source took the pending evidence: it is reported, and the issue (when this is its creation) is noted, in one transaction. */
+  confirmPending(id: number, issue?: { number: number; url: string }): void {
+    this.#db.transaction(() => {
+      const row = this.#db.query("SELECT * FROM flaky_tracking WHERE id = ?").get(id) as TrackingRow;
+      const reported = [...new Set([...JSON.parse(row.reported_keys) as string[], ...JSON.parse(row.pending_keys ?? "[]") as string[]])];
+      this.#db.query("UPDATE flaky_tracking SET reported_keys = ?, pending_keys = NULL, issue_number = COALESCE(?, issue_number), issue_url = COALESCE(?, issue_url) WHERE id = ?")
+        .run(JSON.stringify(reported), issue?.number ?? null, issue?.url ?? null, id);
+    })();
   }
 }
 
 const toTracking = (row: TrackingRow): FlakyTracking => ({
   id: row.id, repositoryId: row.repository_id, testKey: row.test_key, issueNumber: row.issue_number, issueUrl: row.issue_url,
-  previousUrl: row.previous_url, reportedCount: row.reported_count, createdAt: row.created_at,
+  previousUrl: row.previous_url, reportedKeys: JSON.parse(row.reported_keys) as string[], pendingKeys: row.pending_keys === null ? null : JSON.parse(row.pending_keys) as string[], createdAt: row.created_at,
 });

@@ -8,6 +8,8 @@ import { flakyTestKey, type FailedTest, type FlakyExecution, type FlakyTest } fr
 import { junitCases, type JunitCase } from "../tasks/change-criteria";
 
 
+/** A report that fails more tests than this is not evidence that fits the gate's snapshot: it names none. */
+const MAX_FAILED_TESTS = 200;
 const ERROR_LINES = 3;
 const ERROR_CHARS = 2_000;
 
@@ -16,6 +18,7 @@ export function errorSignature(error: string): string {
   return error.split("\n").map(normalizeCiDiagnostic).filter(Boolean).join(" ").slice(0, ERROR_CHARS);
 }
 
+const QUALIFIED = /\s[>›]\s|::|[/.:]/;
 const bareLine = (line: string) => line.trim().replace(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+/, "");
 
 /**
@@ -27,16 +30,29 @@ export function failuresFromLog(log: string | null | undefined): FailedTest[] | 
   const lines = log.split("\n").map(bareLine).filter((line) => line !== "" && line !== "…");
   const named = new Map<string, string>();
   for (const line of lines) {
+    // A `# Subtest:` line opens a test; only a result line says it failed.
+    if (/^# Subtest:/i.test(line)) continue;
     const match = line.match(TEST_FAILURE_LINE);
     const name = (match?.[1] ?? match?.[2])?.replace(/\s*\(failed\)$/i, "").trim();
     if (!name) continue;
     const earlier = named.get(name);
-    if (earlier !== undefined && earlier !== line) return null;
+    // A qualified name repeated verbatim is a runner's summary; a bare name repeated could be two tests.
+    if (earlier !== undefined && (earlier !== line || !QUALIFIED.test(name))) return null;
     named.set(name, line);
   }
-  if (named.size === 0) return null;
-  const error = [...new Set(lines.filter((line) => ERROR_LINE.test(line) && !TEST_FAILURE_LINE.test(line)))].slice(0, ERROR_LINES).join("\n");
+  if (named.size === 0 || named.size > MAX_FAILED_TESTS) return null;
+  // A log's error lines belong to the job, not to one test: they are the error of a test only when it is the one that failed.
+  const error = named.size === 1 ? [...new Set(lines.filter((line) => ERROR_LINE.test(line) && !TEST_FAILURE_LINE.test(line)))].slice(0, ERROR_LINES).join("\n") : "";
   return [...named.keys()].map((name) => ({ suite: null, file: null, name, error }));
+}
+
+/** A report cut off or malformed is no evidence: every testcase and testsuite it opens is closed. */
+function wellFormed(xml: string, cases: number): boolean {
+  const count = (pattern: RegExp) => [...xml.matchAll(pattern)].length;
+  const opened = count(/<testsuite\b[^>]*?(?<!\/)>/g);
+  const closed = count(/<\/testsuite>/g);
+  const wrappers = count(/<testsuites\b[^>]*?(?<!\/)>/g) === count(/<\/testsuites>/g);
+  return opened === closed && wrappers && count(/<testcase\b/g) === cases;
 }
 
 const failedCase = (test: JunitCase) => test.outcome === "failed" || test.outcome === "errored";
@@ -47,14 +63,15 @@ const failedCase = (test: JunitCase) => test.outcome === "failed" || test.outcom
  * Null when no usable report applies.
  */
 export function failuresFromReports(reports: readonly CiTestReport[], run: Pick<CiRun, "id" | "group" | "attempt">): FailedTest[] | null {
-  const mine = reports.filter((report) => report.runId === (run.group ?? run.id)
+  const mine = reports.filter((report) => report.runId === (run.group ?? run.id) && !report.stale
     && !(report.attempt !== undefined && run.attempt !== undefined && report.attempt !== run.attempt));
   if (mine.length === 0 || mine.some((report) => report.error !== undefined)) return null;
   const failures: FailedTest[] = [];
   for (const report of mine) {
     const cases = junitCases(report.content, report.path);
-    if ("error" in cases) return null;
-    for (const test of cases.filter(failedCase)) failures.push({ suite: test.suite, file: test.file ?? null, name: test.name, error: test.message ?? "" });
+    if ("error" in cases || !wellFormed(report.content, cases.length)) return null;
+    for (const test of cases.filter(failedCase)) failures.push({ suite: test.suite ?? test.suiteName ?? null, file: test.file ?? null, name: test.name, error: (test.message ?? "").slice(0, ERROR_CHARS) });
+    if (failures.length > MAX_FAILED_TESTS) return null;
   }
   return failures.length > 0 ? failures : null;
 }
