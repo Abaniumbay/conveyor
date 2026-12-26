@@ -1368,6 +1368,15 @@ export class ConveyorStore {
     if (state === "done") this.unpromoteIssue(issueId);
   }
 
+  /** The notification a change of state owes the owner: done, or stopped (held back while the Operator recovers the stop). */
+  #recordProjectionPush(issueId: string, from: string | null, state: string | null): void {
+    if (state === "done" && from !== "done") {
+      this.recordPushEvent({ id: randomUUID(), category: "done", target: issueId });
+    } else if (["blocked", "error", "needs-intervention", "rejected"].includes(state ?? "") && from !== state) {
+      this.recordPushEvent({ id: randomUUID(), category: "stopped", target: issueId, ...(this.withholdStoppedNotifications ? { withheld: true } : {}) });
+    }
+  }
+
   /** A change of projected stage or state fences the item; a warning-only change does not. */
   setIssueProjection(
     issueId: string,
@@ -1396,12 +1405,7 @@ export class ConveyorStore {
         cursor?.state === "pending" && cursor.stage === projection.stage;
       if (changed && !questionPause) {
         this.#executions.onStageChange(issueId);
-        const state = projection.state;
-        if (state === "done" && before!.projected_state !== "done") {
-          this.recordPushEvent({ id: randomUUID(), category: "done", target: issueId });
-        } else if (["blocked", "error", "needs-intervention", "rejected"].includes(state ?? "") && before!.projected_state !== state) {
-          this.recordPushEvent({ id: randomUUID(), category: "stopped", target: issueId, ...(this.withholdStoppedNotifications ? { withheld: true } : {}) });
-        }
+        this.#recordProjectionPush(issueId, before!.projected_state, projection.state);
       }
     })();
   }

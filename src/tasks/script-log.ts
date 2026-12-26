@@ -26,3 +26,8 @@ export async function keepScriptLog(artifacts: string | undefined, itemId: strin
 export async function readScriptLog(artifacts: string, itemId: string, executionId: string): Promise<string | null> {
   try { return await readFile(scriptLogPath(artifacts, itemId, executionId), "utf8"); } catch { return null; }
 }
+
+/** Keeps what a step printed: its output when it ended, or the output a failed process carries. */
+export async function keepStepOutput(artifacts: string | undefined, itemId: string, executionId: string | null, output: { stdout: string; stderr: string } | null): Promise<void> {
+  if (output) await keepScriptLog(artifacts, itemId, executionId, `${output.stdout}${output.stderr ? `\n${output.stderr}` : ""}`);
+}

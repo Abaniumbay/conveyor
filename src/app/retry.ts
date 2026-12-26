@@ -217,8 +217,15 @@ export class ItemRetries {
     }
   }
 
+  /** The route of a retry: into the stage asked for (an earlier configured one), else where the item stopped. */
+  #routeTo(issue: StoredIssue, stageIds: readonly string[], target: string | undefined): { stageId: string; feedback: Feedback | null } | null {
+    if (target === undefined) return this.#route(issue, stageIds);
+    if (!stageIds.includes(target)) throw new Error(`${target} is not a configured stage`);
+    return { stageId: target, feedback: null };
+  }
+
   /** Retries a stopped item: clears its stop label on the source, reconciles it and requeues it. */
-  async retry(issueId: string, note: string, username: string, automated = false, options: { targetStage?: string } = {}): Promise<{ status: "started" | "queued"; stageId: string }> {
+  async retry(issueId: string, note: string, username: string, automated = false, options?: { targetStage?: string }): Promise<{ status: "started" | "queued"; stageId: string }> {
     const { config, store } = this.#deps;
     if (this.#retrying.has(issueId)) throw new Error("retry already in progress");
     this.#retrying.add(issueId);
@@ -255,9 +262,7 @@ export class ItemRetries {
         throw new Error("issue state changed or is inconsistent; refresh before retrying");
       }
 
-      const stageIds = pipeline.stages.map((stage) => stage.id);
-      if (options.targetStage !== undefined && !stageIds.includes(options.targetStage)) throw new Error(`${options.targetStage} is not a configured stage`);
-      const route = options.targetStage !== undefined ? { stageId: options.targetStage, feedback: null } : this.#route(issue, stageIds);
+      const route = this.#routeTo(issue, pipeline.stages.map((stage) => stage.id), options?.targetStage);
       if (!route) throw new Error("issue state changed or is inconsistent; refresh before retrying");
       const stageId = route.stageId;
       const sourceStageLabel = config.labels.stageTemplate.replace("{stage}", evaluated.stage);

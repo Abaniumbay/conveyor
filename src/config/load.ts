@@ -553,6 +553,18 @@ function repositoryAgents(config: ConveyorConfigData, repository: ConveyorConfig
   return agents;
 }
 
+/** The steering block's references to agents and repositories that the configuration does not have. */
+function steeringReferenceErrors(config: ConveyorConfigData): LocatedError[] {
+  const steering = config.web.steering;
+  const unknown = (segments: string[], kind: string, name: string): LocatedError => ({ path: segments, message: ` references unknown ${kind} "${name}"` });
+  const errors: LocatedError[] = [];
+  if (steering && !config.agents[steering.agent]) errors.push(unknown(["web", "steering", "agent"], "agent", steering.agent));
+  const recovery = steering?.recovery;
+  if (recovery?.fallbackAgent && !config.agents[recovery.fallbackAgent]) errors.push(unknown(["web", "steering", "recovery", "fallbackAgent"], "agent", recovery.fallbackAgent));
+  if (recovery?.trackingRepository && !config.repositories[recovery.trackingRepository]) errors.push(unknown(["web", "steering", "recovery", "trackingRepository"], "repository", recovery.trackingRepository));
+  return errors;
+}
+
 function crossReferenceErrors(config: ConveyorConfigData, plugins: readonly Plugin[] | undefined): LocatedError[] {
   const errors: LocatedError[] = [];
   const error = (segments: readonly (string | number)[], message: string) =>
@@ -569,16 +581,7 @@ function crossReferenceErrors(config: ConveyorConfigData, plugins: readonly Plug
       );
     }
   };
-  if (config.web.steering && !config.agents[config.web.steering.agent]) {
-    error(["web", "steering", "agent"], `references unknown agent "${config.web.steering.agent}"`);
-  }
-  const recovery = config.web.steering?.recovery;
-  if (recovery?.fallbackAgent && !config.agents[recovery.fallbackAgent]) {
-    error(["web", "steering", "recovery", "fallbackAgent"], `references unknown agent "${recovery.fallbackAgent}"`);
-  }
-  if (recovery?.trackingRepository && !config.repositories[recovery.trackingRepository]) {
-    error(["web", "steering", "recovery", "trackingRepository"], `references unknown repository "${recovery.trackingRepository}"`);
-  }
+  errors.push(...steeringReferenceErrors(config));
   // Without the plugins no harness is known, so only the rules that need no profile apply.
   const profiles = plugins ? harnessProfiles(plugins) : null;
   const confining = [...profiles?.values() ?? []].filter((profile) => profile.confinedAccess).map((profile) => profile.name);

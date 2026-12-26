@@ -55,6 +55,17 @@ async function refuseBeforeJournal(definition: TaskDefinition, input: unknown, c
   if (reason) throw new Error(reason);
 }
 
+/** Refuses a tool whose headSha is not the change's current head. */
+async function assertCurrentHead(name: string, headSha: string, env: DispatchEnv): Promise<void> {
+  let live = await env.liveHeadSha();
+  // A cached change can lag a push whose webhook never arrived: read it once more before refusing.
+  if (live !== null && live !== headSha) live = await env.liveHeadSha({ refresh: true });
+  // Before a change exists, workspace.push validates its lease against origin itself. Every
+  // other SHA-bearing tool remains fenced by the authoritative change head.
+  if (live === null && name !== "workspace.push") throw new ToolRequestError(`${name}: the item has no change request to check headSha ${headSha} against${omitHint(name)}`);
+  if (live !== null && live !== headSha) throw new ToolRequestError(`${name}: headSha ${headSha} is not the current change head ${live}; read change.get and retry`);
+}
+
 export async function dispatchTool(
   call: { name: string; input: unknown; actor: AgentActor | null; grant: ToolGrant },
   env: DispatchEnv,
@@ -77,15 +88,7 @@ export async function dispatchTool(
 
   const headSha = (input as { headSha?: unknown }).headSha;
   // A system-scoped Operator tool has no item grant to read a head from: it checks the head it is given itself.
-  if (typeof headSha === "string" && grant.issueScoped) {
-    let live = await env.liveHeadSha();
-    // A cached change can lag a push whose webhook never arrived: read it once more before refusing.
-    if (live !== null && live !== headSha) live = await env.liveHeadSha({ refresh: true });
-    // Before a change exists, workspace.push validates its lease against origin itself. Every
-    // other SHA-bearing tool remains fenced by the authoritative change head.
-    if (live === null && name !== "workspace.push") throw new ToolRequestError(`${name}: the item has no change request to check headSha ${headSha} against${omitHint(name)}`);
-    if (live !== null && live !== headSha) throw new ToolRequestError(`${name}: headSha ${headSha} is not the current change head ${live}; read change.get and retry`);
-  }
+  if (typeof headSha === "string" && grant.issueScoped) await assertCurrentHead(name, headSha, env);
 
   await refuseBeforeJournal(definition, input, call, env);
 

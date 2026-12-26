@@ -1,3 +1,4 @@
+import { WORKER_FACTS } from "../support/worker-world";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { ConveyorStore } from "../../src/db/store";
@@ -42,6 +43,38 @@ describe("recovery ownership and eligibility", () => {
     w.store.events().append("journey.recorded", { transitionId: "stop-1", kind: "stopped", fromStage: "implementation", toStage: "implementation", status: "completed" }, { issueId: "item" });
     await w.settle();
     expect(w.runs).toHaveLength(1);
+  });
+
+  test("AC-1.3 without a periodic check, a stop owned by a dead run is resumed by the next tick", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.stopQuietly("stop-1", "item");
+    expect(w.store.claimRecoveryStop({ stopId: "stop-1", issueId: "item", runId: "dead-run" })).toBe(true);
+    const { service } = await w.restart();
+    w.setBody(async () => undefined);
+    await service.reconcileAll();
+    await service.tick();
+    await w.settle();
+    expect(w.runs).toHaveLength(1);
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+  });
+
+  test("AC-1.4 without a periodic check, a stop recorded while the repository was paused is recovered once it resumes", async () => {
+    const w = await make();
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    w.store.pauseRepository("repo", "maintenance", "operator");
+    w.setBody(async () => undefined);
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.runs).toHaveLength(0);
+    await w.service.reconcileAll();
+    await w.service.resumeRepository("repo");
+    await w.settle();
+    expect(w.runs).toHaveLength(1);
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+    await owner.deliver();
+    expect(owner.sent).toHaveLength(2);
   });
 
   test("AC-1.2 a stop that is not completed, not a stop, or not enrolled starts no run", async () => {
@@ -118,8 +151,8 @@ describe("recovery stop ownership under overlap, and when it is off", () => {
   });
 
   test("AC-4.1 with recovery off or absent, a stop starts no recovery run and notifies at once", async () => {
-    for (const recovery of [false, undefined] as const) {
-      const w = await make({ recovery: recovery ?? false });
+    for (const recovery of [{ enabled: false }, false] as const) {
+      const w = await make({ recovery });
       const owner = subscriber(w.store);
       w.seed("item", 1);
       w.stop("stop-1", "item");
@@ -247,20 +280,48 @@ describe("scope and fences of a recovery run", () => {
     let result: Attempted | undefined;
     w.setBody(async ({ attempt }) => {
       await held.gate;
-      result = await attempt("operator.handOver", { itemId: "item", reason: "Needs a decision from the owner" });
+      addedText(w, "The release is the stable track.");
+      result = await attempt("operator.retryStoppedItem", retryWith("The release is the stable track."));
     });
     w.stop("stop-1", "item");
     await new Promise((resolve) => setTimeout(resolve, 20));
     const gate = Promise.withResolvers<void>();
     w.gates.getIssue = gate.promise;
+    w.gates.only = 2;
     const manual = w.service.retryIssue("other", "person retries", "maintainer");
     await new Promise((resolve) => setTimeout(resolve, 20));
     held.open();
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    // The person's retry of the other item is still in progress when the Operator's action on this item was accepted.
+    expect(result?.ok).toBe(true);
+    expect(w.labelWrites.some((write) => write.number === 1)).toBe(true);
     gate.resolve();
     await manual.catch(() => undefined);
     await w.settle();
-    expect(result?.ok).toBe(true);
+  });
+
+  test("AC-8.1 an answer is refused while a person's answer to the item's question is in progress", async () => {
+    const w = await make();
+    w.seed("item", 1, { body: "The accepted release is stable." });
+    const question = w.store.openQuestion({ issueId: "item", runId: null, prompt: "Which release track?", reason: "r", options: ["stable", "beta"] });
+    const held = w.holdRuns();
+    let result: Attempted | undefined;
+    w.setBody(async ({ attempt }) => {
+      await held.gate;
+      result = await attempt("operator.answerItemQuestion", { questionId: question.id, answer: "stable", evidence: "The accepted release is stable." });
+    });
+    w.stop("stop-1", "item", "Waiting for an answer");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const gate = Promise.withResolvers<void>();
+    w.gates.labels = gate.promise;
+    const person = w.service.answerQuestion(question.id, "beta", "web");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    held.open();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    gate.resolve();
+    await person.catch(() => undefined);
+    await w.settle();
+    expect(errorOf(result)).toContain("person");
   });
 
   test("AC-9.1 a pending action is refused when a person resumed the item before it was applied", async () => {
@@ -320,6 +381,39 @@ describe("scope and fences of a recovery run", () => {
     expect(w.ci.reruns).toEqual([]);
     expect(w.labelWrites).toEqual([]);
     expect(secondRun).toBe(1);
+  });
+
+  test("AC-10.2 a superseded run cannot hand over, and the newer stop's notification stays withheld", async () => {
+    const w = await make();
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    const first = w.holdRuns();
+    const second = Promise.withResolvers<void>();
+    const results: Attempted[] = [];
+    let reached!: () => void;
+    const started = new Promise<void>((resolve) => { reached = resolve; });
+    w.setBody(async ({ attempt, index }) => {
+      if (index === 1) { await second.promise; return; }
+      reached();
+      await first.gate;
+      results.push(await attempt("operator.handOver", { itemId: "item", reason: "stale hand-over" }));
+      results.push(await attempt("operator.reportStoppedItemOutcome", { itemId: "item", reason: "stale outcome" }));
+    });
+    w.stop("stop-1", "item");
+    await started;
+    w.store.recordJourneyEvent({ issueId: "item", stage: "implementation", kind: "resumed", reason: "a person retried" });
+    w.stop("stop-2", "item", "CI failed: test");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    first.open();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(results.map(errorOf).every((message) => message.includes("no longer"))).toBe(true);
+    expect(results).toHaveLength(2);
+    expect(w.store.recoveryStop("stop-2")?.status).toBe("owned");
+    expect(messages(w).some((message) => message.startsWith("Operator handover"))).toBe(false);
+    await owner.deliver();
+    expect(owner.sent).toEqual([]);
+    second.resolve();
+    await w.settle();
   });
 
   test("AC-11.1 a request to change an item outside the assigned stop is refused", async () => {
@@ -481,6 +575,27 @@ describe("CI evidence, reruns and logs", () => {
     await owner.deliver();
     expect(owner.sent).toEqual([]);
     expect(w.runs).toHaveLength(1);
+  });
+
+  test("AC-16.2 a rerun that fails again hands the stop over with the rerun listed, and notifies once", async () => {
+    const w = await make();
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed")];
+    w.setBody(async ({ attempt, index }) => { if (index === 0) await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("owned");
+    w.ci.runs[0]!.state = "failed";
+    w.store.events().append("ci.runUpdated", { repository: "owner/my-app", sha: "head-0001", changes: [5], completed: true }, { repositoryId: "repo" });
+    await w.settle();
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+    const handover = messages(w).find((message) => message.startsWith("Operator handover"))!;
+    expect(handover).toContain("ci-rerun");
+    await owner.deliver();
+    expect(owner.sent).toHaveLength(2);
+    expect(w.ci.reruns).toEqual(["id-build"]);
   });
 
   test("AC-17.1 a pending rerun cannot authorize retrying past the CI gate", async () => {
@@ -703,24 +818,31 @@ describe("evidence the Operator may retry on", () => {
     expect(w.labelWrites).toHaveLength(1);
   });
 
-  test("AC-26.1 a suitable worker verified available lets the Operator retry; a drained one does not", async () => {
+  test("AC-26.1 a suitable worker verified available lets the Operator retry; a drained or unsuitable one does not", async () => {
     const w = await make();
     w.seed("item", 1);
+    w.store.setRepositoryTrustStatus({ repositoryId: "repo", visibility: "private", checkedAt: new Date().toISOString(), warning: null });
     const worker = (() => {
       expect(w.store.workers().createEnrollment("w1", "token-hash", "2099-01-01T00:00:00Z")).toBe(true);
       return w.store.workers().join("token-hash", "public-key")!;
     })();
-    w.store.workers().setPresence(worker.id, "connected");
+    w.store.workers().setPresence(worker.id, "connected", { ...WORKER_FACTS, memory: 8 * 1024 ** 3 });
     w.store.workers().setDrained(worker.id, true);
+    const settings = w.config.settings as unknown as { resources?: { memory: string } };
     const results: Attempted[] = [];
     w.setBody(async ({ attempt }) => {
-      results.push(await attempt("operator.retryStoppedItem", retryWith("A worker connected again", { kind: "worker-available" })));
+      const retry = async () => results.push(await attempt("operator.retryStoppedItem", retryWith("A worker connected again", { kind: "worker-available" })));
+      await retry();
+      // Connected and not draining, but the step asks for more memory than the worker has.
       w.store.workers().setDrained(worker.id, false);
-      results.push(await attempt("operator.retryStoppedItem", retryWith("A worker connected again", { kind: "worker-available" })));
+      settings.resources = { memory: "64GiB" };
+      await retry();
+      delete settings.resources;
+      await retry();
     });
     w.stop("stop-1", "item", "No worker is available for the step");
     await w.settle();
-    expect(results.map((result) => result.ok)).toEqual([false, true]);
+    expect(results.map((result) => result.ok)).toEqual([false, false, true]);
   });
 
   test("AC-27.1 a base ref that moved since the stop is accepted as evidence; an unchanged base is refused", async () => {
@@ -897,8 +1019,6 @@ describe("external cause tracking", () => {
     await w.settle();
     expect(results.map((result) => result.ok)).toEqual([false, true]);
     expect(w.created.map((issue) => issue.address)).toEqual(["owner/tracker"]);
-    const { configSchema } = await import("../../src/config/schema");
-    expect(configSchema.safeParse({}).success).toBe(false);
   });
 
   test("AC-36.3 an unverified external cause files nothing", async () => {

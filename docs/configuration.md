@@ -299,7 +299,7 @@ web:
 - `trackingRepository` is the repository where `operator.trackExternalCause` files one tracking issue per external cause. An unknown repository fails loading.
 
 While recovery owns a stop, the stopped-item notification is withheld. It is released once recovery hands the item over
-(after at most three attempts, an unrecoverable cause, or the end of the window) and dropped when the item resumes.
+(after at most two attempts, an unrecoverable cause, or the end of the window) and dropped when the item resumes.
 A person's retry or answer ends recovery's ownership. Recovery may read the full failing log, rerun a failed CI check,
 return an item to an earlier stage, retry it with evidence, or track an external cause; every tool is fenced to the item
 and stop it was started for.

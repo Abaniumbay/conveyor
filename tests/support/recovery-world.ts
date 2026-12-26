@@ -65,7 +65,7 @@ export interface RecoveryOptions {
   primary?: "operator" | "standby";
   /** No steering agent at all. */
   steering?: false;
-  recovery?: boolean | { fallbackAgent?: string; trackingRepository?: string; windowMs?: number };
+  recovery?: boolean | { enabled?: boolean; fallbackAgent?: string; trackingRepository?: string; windowMs?: number };
   periodic?: boolean;
   harnesses?: Record<string, import("../../src/harness/types").Harness>;
   /** Sets the retry backoff in ms. */
@@ -74,13 +74,11 @@ export interface RecoveryOptions {
 
 const SUMMARY = { summary: "done", sessionId: null, usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }, durationMs: 1, exitCode: 0, stderr: "" };
 
-export async function recoveryWorld(options: RecoveryOptions = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), "conveyor-recovery-"));
+/** The configuration of a recovery world: a steering Operator, a fallback on another harness, two repositories. */
+function recoveryConfig(root: string, options: RecoveryOptions): ConveyorConfig {
   const instructions = path.join(root, "operator.md");
-  await writeFile(instructions, "Recover stops.");
-  const databasePath = path.join(root, "conveyor.sqlite");
   const recovery = options.recovery === false ? undefined : typeof options.recovery === "object" ? options.recovery : {};
-  const config = {
+  return {
     hash: "config-hash", root,
     settings: {
       workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor",
@@ -110,17 +108,25 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     },
     sources: { github: { type: "github" } }, checks: {}, ci: {},
   } as unknown as ConveyorConfig;
+}
+
+export async function recoveryWorld(options: RecoveryOptions = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), "conveyor-recovery-"));
+  const instructions = path.join(root, "operator.md");
+  await writeFile(instructions, "Recover stops.");
+  const databasePath = path.join(root, "conveyor.sqlite");
+  const config = recoveryConfig(root, options);
 
   const sourceIssues = new Map<number, SourceIssue>();
   const created: Array<{ address: string; title: string; body: string; labels: readonly string[]; number: number }> = [];
   const comments: Array<{ address: string; number: number; body: string }> = [];
   const labelWrites: Array<{ number: number; labels: string[] }> = [];
-  const gates = { getIssue: null as null | Promise<void>, createIssue: null as null | Promise<void> };
+  const gates = { getIssue: null as null | Promise<void>, createIssue: null as null | Promise<void>, labels: null as null | Promise<void>, /** When set, only reads of this source issue wait for `getIssue`. */ only: null as null | number };
   let nextCreated = 100;
   const github = {
     async listIssues(address: string) { return address === "owner/my-app" ? [...sourceIssues.values()] : []; },
     async getIssue(_address: string, number: number) {
-      if (gates.getIssue) await gates.getIssue;
+      if (gates.getIssue && (gates.only === null || gates.only === number)) await gates.getIssue;
       const issue = sourceIssues.get(number);
       if (!issue) throw new Error(`no source issue ${number}`);
       return { ...issue, labels: [...issue.labels] };
@@ -131,6 +137,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     async collaboratorPermission() { return "write" as const; },
     async repositoryVisibility() { return "private" as const; },
     async replaceConveyorLabels(_address: string, number: number, labels: readonly string[]) {
+      if (gates.labels) await gates.labels;
       labelWrites.push({ number, labels: [...labels] });
       const issue = sourceIssues.get(number)!;
       issue.labels = [...labels];

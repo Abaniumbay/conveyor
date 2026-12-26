@@ -128,7 +128,7 @@ export class Steering {
     const controller = new AbortController();
     this.#active.set(input.runId, controller);
     try {
-      await this.#execute(input.runId, input.prompt, input.agentId, { ...agent, tasks: [...input.tools] }, runner, config.web!.steering!.workspace, controller.signal, true, true);
+      await this.#execute(input.runId, input.prompt, input.agentId, { ...agent, tasks: [...input.tools] }, runner, config.web!.steering!.workspace, controller.signal, "recovery");
     } finally {
       this.#active.delete(input.runId);
     }
@@ -253,7 +253,7 @@ export class Steering {
       "You may answer only an open target question when its answer is unambiguous and you quote the current issue, acceptance criteria, or recorded conversation evidence.",
       "For every inspected target you cannot safely retry or answer, use the outcome-reporting tool to record why it remains stopped. Do not move backlog items, inspect or act on unrelated items, or make up owner preferences.",
     ].join("\n");
-    const completion = this.#execute(runId, prompt, steering.agent, { ...agent, tasks: allowed }, runner, steering.workspace, controller.signal, true)
+    const completion = this.#execute(runId, prompt, steering.agent, { ...agent, tasks: allowed }, runner, steering.workspace, controller.signal, "scheduled")
       .finally(() => {
         const check = this.#scheduledChecks.get(runId);
         const run = store.getRun(runId);
@@ -471,8 +471,7 @@ export class Steering {
     runner: HarnessRunnerConfig,
     workspace: string,
     signal: AbortSignal,
-    scheduled = false,
-    recovery = false,
+    role: "chat" | "scheduled" | "recovery" = "chat",
   ): Promise<void> {
     const { config, store } = this.#deps;
     const started = performance.now();
@@ -492,7 +491,7 @@ export class Steering {
           instructions.trim(),
           conveyorToolGuidance(agent.tasks, toolNameGuidance),
           "",
-          recovery ? "You are the Conveyor Operator recovering one stopped item. Work only within that stop." : scheduled ? "You are the scheduled Conveyor Operator. Work only within the scheduled check." : "You are the authenticated Conveyor steering agent. Work only within the user's request.",
+          role === "recovery" ? "You are the Conveyor Operator recovering one stopped item. Work only within that stop." : role === "scheduled" ? "You are the scheduled Conveyor Operator. Work only within the scheduled check." : "You are the authenticated Conveyor steering agent. Work only within the user's request.",
           "Inspect current state before changing it. Never close source issues. Finish with a concise report of actions, verification, and anything still unresolved.",
           "Use agent.reportProgress only for concise user-facing updates. Never expose private reasoning, raw command output, command names, or tool-call mechanics in those updates.",
           "",
