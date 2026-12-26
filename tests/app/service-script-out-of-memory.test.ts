@@ -6,6 +6,9 @@ import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore, type StoredIssue } from "../../src/db/store";
 import type { ExecutionBackend, ExecutionProcess } from "../../src/execution/types";
+import type { Harness } from "../../src/harness/types";
+import { codexProfile } from "../../src/plugins/codex/profile";
+import { EMPTY_USAGE, UNAVAILABLE_COST, type RunEnvelope } from "../../src/runner/result";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
@@ -48,7 +51,7 @@ function engine(endings: Ending[]) {
 }
 
 /** A real service and stage executor over a real configuration; only the container engine is replaced. */
-async function setup(endings: Ending[], stages: "alone" | "returns") {
+async function setup(endings: Ending[], stages: "alone" | "returns" | "agent") {
   const root = await shortTemporaryDirectory("cv-oom-", { visibleInSandbox: true });
   directories.push(root);
   const repositoryPath = path.join(root, "repo");
@@ -81,7 +84,11 @@ labels:
   metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" }
 pipelines:
   default:
-    stages:${stages === "returns" ? `${check("planning", "")}${check("implementation", ", onFail: { return: planning }")}` : check("implementation", "")}
+    stages:${stages === "agent" ? `
+          - id: implementation
+            concurrency: 1
+            actions: [{ task: agent.run, with: { agent: worker } }]
+            exit-gate: [{ task: item.criteriaDefined }]${check("verify", ", onFail: { return: implementation }")}` : stages === "returns" ? `${check("planning", "")}${check("implementation", ", onFail: { return: planning }")}` : check("implementation", "")}
 repositories:
   repo:
     source: github
@@ -120,10 +127,27 @@ repositories:
     async addComment() { return 1; },
   };
   const fake = engine(endings);
-  const service = new ConveyorService(config, store, github as never, { execution: fake.backend });
+  const harnessRuns: string[] = [];
+  const harness: Harness = {
+    id: "fake",
+    capabilities: { sessionResume: false },
+    profile: codexProfile,
+    async run(input): Promise<RunEnvelope> {
+      harnessRuns.push(path.basename(input.artifactsDirectory));
+      return { stageResult: { outcome: "success", status: "done", summary: "Done", reason: null, metrics: {} }, sessionId: "sess-1", usage: { ...EMPTY_USAGE }, cost: { ...UNAVAILABLE_COST }, durationMs: 1, exitCode: 0, artifacts: [], stderr: "" };
+    },
+  };
+  const service = new ConveyorService(config, store, github as never, { execution: fake.backend, harnesses: { codex: harness } });
   const internals = service as unknown as Record<string, unknown>;
   internals.updateStatusComment = async () => {};
   internals.schedule = () => {};
+  // The fixture's workspace lies outside the configured worktree root, so the lifecycle manager is modelled (as the agent service tests do).
+  const workspace = path.join(root, "workspace");
+  internals.workspaceManager = {
+    create: async () => { await mkdir(workspace, { recursive: true }); await mkdir(`${workspace}.tmp`, { recursive: true }); return { path: workspace, branch: "conveyor/1-issue" }; },
+    ensureScratch: async (folder: string) => { await mkdir(`${folder}.tmp`, { recursive: true }); },
+    restore: async () => {}, remove: async () => {},
+  };
   const delays: number[] = [];
   internals.retryLater = (_issueId: string, delayMs: number) => { delays.push(delayMs); };
   store.upsertIssue({
@@ -134,12 +158,12 @@ repositories:
   store.setQueueRank("issue", store.nextQueueRank());
   store.setStageState({ issueId: "issue", stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: config.hash });
   const enrollment = store.activateEnrollment("issue");
-  const workspace = path.join(root, "workspace");
   await mkdir(workspace);
+  await mkdir(`${workspace}.tmp`);
   store.recordWorkspace({ id: "w1", enrollmentId: enrollment.id, path: workspace, branch: "conveyor/1-r1-feature", status: "active" });
   const execute = () =>
     (internals.execute as (i: StoredIssue, s: AbortSignal) => Promise<void>).call(service, store.getIssue("issue")!, new AbortController().signal);
-  return { service, store, labelWrites, delays, execute, started: fake.started };
+  return { service, store, labelWrites, delays, execute, started: fake.started, harnessRuns };
 }
 
 const CRASH: Ending = { stdout: "", exit: 3, killed: true };
@@ -195,6 +219,29 @@ describe("a script step whose container was killed for memory, in a real stage",
       expect(returned.store.getIssue("issue")).toMatchObject({ projectedState: "active", projectedStage: "planning" });
       expect(returned.store.events().read({ issueId: "issue" }).filter((event) => event.type === "step.memoryKilled")).toEqual([]);
       expect(returned.started).toHaveLength(1);
+    } finally {
+      await returned.service.close();
+    }
+  });
+
+  test("AC-7.1: after the stop no further agent run starts, however often the item is executed again; without a kill the item goes back to the agent", async () => {
+    const stopped = await setup([PROTOCOL_FAILURE], "agent");
+    try {
+      // The agent's stage passes, the script of the next stage fails after a kill.
+      for (let pass = 0; pass < 6 && stopped.store.getIssue("issue")?.projectedState === "active"; pass += 1) await stopped.execute();
+      expect(stopped.store.getIssue("issue")).toMatchObject({ projectedState: "needs-intervention", projectedStage: "verify" });
+      expect(stopped.harnessRuns).toHaveLength(1);
+      await stopped.execute();
+      await stopped.execute();
+      expect(stopped.harnessRuns).toHaveLength(1);
+      expect(stopped.started).toEqual(["container"]);
+    } finally {
+      await stopped.service.close();
+    }
+    const returned = await setup([{ ...PROTOCOL_FAILURE, killed: false }], "agent");
+    try {
+      for (let pass = 0; pass < 6 && returned.harnessRuns.length < 2 && returned.store.getIssue("issue")?.projectedState === "active"; pass += 1) await returned.execute();
+      expect(returned.harnessRuns).toHaveLength(2);
     } finally {
       await returned.service.close();
     }
