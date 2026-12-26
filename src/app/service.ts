@@ -1217,6 +1217,7 @@ export class ConveyorService {
       mcp: this.mcpFactory(),
       harnesses: this.#harnesses,
       execution: this.#execution,
+      environment: this.#environment,
       delivery: () => this.loadDeliveryState(issueId, repository.address),
       forgetChange: () => this.forgetChange(issueId, repository.address),
       codeHost: this.executionCodeHost(issueId, this.codeHostFor(repository.id)),

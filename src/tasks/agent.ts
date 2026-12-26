@@ -54,7 +54,7 @@ import { scopeHead } from "./review-scope";
  * reads, the harnesses and the run-scoped MCP endpoint. It never gets git, the CI watch or the operator facade.
  */
 export type AgentTaskDeps = HandoverDeps
-  & Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "workspaces" | "mcp" | "harnesses" | "delivery" | "run" | "signal" | "execution">
+  & Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "workspaces" | "mcp" | "harnesses" | "delivery" | "run" | "signal" | "execution" | "environment">
   & {
     store: ItemStore & RunLogStore & ConversationStore & EnvironmentStore;
     codeHost?: Pick<CodeHost, "findOpenChange" | "getChangeDelivery"> | null;
@@ -164,6 +164,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   defaultWait: { timeoutMs: null, pollMs: 60_000 },
   async run({ context, config, deps, instance }: TaskArgs<RunConfig, unknown, Deps>) {
     // An agent waits, before anything starts, for a prerequisite of its environment that is confirmed failed.
+    await deps.environment?.settled(deps.repository.id, "agent");
     const wait = environmentWait(deps.store, { repositoryId: deps.repository.id, issueId: deps.issueId, needs: { environment: "agent", services: resolveStepServices(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, undefined) } });
     if (wait) return wait;
     let answered: Answered | null = null;

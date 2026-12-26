@@ -34,7 +34,7 @@ import { waitForWorker } from "./worker-wait";
 import { resolveStepServices } from "../config/services";
 
 /** What the script group uses: the stored item and workspace, the repository folder and the interrupt signal. */
-export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution"> {
+export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution" | "environment"> {
   store: Pick<TaskStore, "getIssue" | "getActiveWorkspace" | "stepExecutions" | "environmentChecks">;
 }
 
@@ -210,6 +210,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
     if (!issue) throw new InfrastructureError(`issue ${deps.issueId} is not stored`);
     // A step in a container waits, before anything starts, for a prerequisite of its environment that is confirmed failed.
     if (config.sandbox !== false) {
+      await deps.environment?.settled(deps.repository.id, "script");
       const wait = environmentWait(deps.store, { repositoryId: deps.repository.id, issueId: deps.issueId, needs: { environment: "script", services: resolveStepServices(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, config) } });
       if (wait) return wait;
     }

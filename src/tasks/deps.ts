@@ -54,6 +54,8 @@ export interface TaskDeps {
   signal?: AbortSignal;
   /** Where script steps and agent runs start their processes; absent: on this host. */
   execution?: ExecutionBackend;
+  /** Lets a job that first uses an environment wait for its bounded check (the script and agent groups). */
+  environment?: { settled(repositoryId: string, environment: "agent" | "script"): Promise<void> };
   /** Leases the run-scoped MCP endpoint an agent talks to (the agent group). */
   mcp?: ScopedMcpFactory;
   /** Agent harnesses by runner type (the agent group). */

@@ -192,3 +192,22 @@ describe("when environments are checked", () => {
     expect(w.store.environmentChecks().openProblems("repo").map((problem) => problem.prerequisite)).toContain("service:db");
   });
 });
+
+describe("a job that is first to use an environment", () => {
+  test("AC-30.1 AC-30.2 jobs wait for the one bounded check of an unchecked environment and later ones do not wait", async () => {
+    const w = await world();
+    let release!: (value: PreflightAnswer) => void;
+    const held = new Promise<PreflightAnswer>((resolve) => { release = resolve; });
+    const { execution, probed } = backend(["w1"], () => held);
+    const checker = checkerOf(w, execution, () => Date.now());
+    let waited = 0;
+    const jobs = [checker.settled("repo", "script"), checker.settled("repo", "script")].map((job) => job.then(() => { waited += 1; }));
+    await Bun.sleep(30);
+    expect(waited).toBe(0);
+    release(answer());
+    await Promise.all(jobs);
+    expect(probed.filter((probe) => probe.environment === "script")).toHaveLength(1);
+    await checker.settled("repo", "script");
+    expect(probed.filter((probe) => probe.environment === "script")).toHaveLength(1);
+  });
+});
