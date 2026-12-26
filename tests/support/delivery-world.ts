@@ -536,10 +536,7 @@ export async function deliveryWorld(options: {
     if (plan?.finding) {
       await tool("change.comment", { body: "A problem.", headSha: host.headSha, priority: "P1", ...plan.finding }, "review", { id: "shirin", name: "Shirin", title: "Reviewer" });
     }
-    if (plan?.blocked) {
-      const open = store.findings().listVisible("issue").filter((entry) => entry.state === "open").map((entry) => entry.id);
-      return { ...envelope("blocked"), stageResult: { ...envelope("").stageResult, outcome: "failure", status: "blocked", summary: "review cannot pass", reason: plan.blocked.replace("{finding}", open[0] ?? "none") } };
-    }
+    if (plan?.blocked) return { ...envelope("blocked"), stageResult: { ...envelope("").stageResult, outcome: "failure", status: "blocked", summary: "review cannot pass", reason: plan.blocked.replace("{finding}", store.findings().listVisible("issue").find((entry) => entry.state === "open")?.id ?? "none") } };
     if (plan?.status) return { ...envelope(options.agentSummary ?? `review done`), stageResult: { ...envelope("").stageResult, status: plan.status, summary: `review found a problem` } };
     if (plan?.approve !== false && approvesCriteria(options, description)) {
       const approvals = new CriterionApprovals(store.sqlite());

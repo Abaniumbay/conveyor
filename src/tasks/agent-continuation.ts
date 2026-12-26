@@ -69,6 +69,52 @@ function targetOf(kind: Kind, input: ContinuationInput): string | null {
   return typeof route?.return === "string" && input.stages.includes(route.return) ? route.return : holder === input.stage || !input.stages.includes(holder) ? null : holder;
 }
 
+type Found = Pick<Continuation, "requiredFixes" | "evidence">;
+
+function findingsEvidence(input: ContinuationInput): Found | null {
+  const open: Finding[] = input.findings.listVisible(input.issueId).filter((finding) => finding.state === "open");
+  if (open.length === 0) return null;
+  return {
+    requiredFixes: open.map((finding) => `Resolve review finding ${finding.id}: ${trimmed(finding.body)}`),
+    evidence: open.map((finding) => `Open finding ${finding.id} by ${finding.author}${finding.path ? ` at ${finding.path}${finding.line ? `:${finding.line}` : ""}` : ""}: ${trimmed(finding.body)}`),
+  };
+}
+
+function testsEvidence(input: ContinuationInput): Found | null {
+  const { change, ci } = input.context;
+  if (!ci || (change && ci.headSha !== change.headSha)) return null;
+  const failed = ci.runs.filter((run) => run.state === "failed");
+  if (failed.length === 0) return null;
+  return {
+    requiredFixes: failed.map((run) => `Fix the failing check ${run.name}`),
+    evidence: failed.map((run) => `Check ${run.name} failed at ${ci.headSha}${run.log ? `: ${trimmed(run.log)}` : ""}`),
+  };
+}
+
+function criteriaEvidence(input: ContinuationInput, text: string): Found | null {
+  const { change, item } = input.context;
+  const unsatisfied = (item?.criteria ?? []).filter((criterion) => {
+    if (criterion.manual) return false;
+    const recorded = change?.criteria.find((entry) => entry.id === criterion.id);
+    if (recorded?.manual || recorded?.criterionManual) return false;
+    return !(change && recorded?.approval && recorded.approval.headSha === change.headSha);
+  });
+  const named = namedCriteria(text);
+  const chosen = named.length > 0 ? named.map((id) => unsatisfied.find((criterion) => criterion.id === id)) : unsatisfied;
+  if (chosen.length === 0 || chosen.some((criterion) => !criterion)) return null;
+  const found = chosen as NonNullable<(typeof chosen)[number]>[];
+  return {
+    requiredFixes: found.map((criterion) => `Satisfy acceptance criterion ${criterion.id}: ${trimmed(criterion.text)}`),
+    evidence: found.map((criterion) => `Criterion ${criterion.id} is not approved${change ? ` for ${change.headSha}` : ""}`),
+  };
+}
+
+const EVIDENCE: Record<Kind, (input: ContinuationInput, text: string) => Found | null> = {
+  findings: findingsEvidence,
+  tests: testsEvidence,
+  criteria: criteriaEvidence,
+};
+
 export function continuationOf(input: ContinuationInput): Continuation | null {
   if (!input.enabled || !input.hasOperator) return null;
   const text = [input.result.reason, input.result.summary].filter((part): part is string => typeof part === "string" && part.trim() !== "").join("\n");
@@ -81,38 +127,11 @@ export function continuationOf(input: ContinuationInput): Continuation | null {
 
   const requiredFixes: string[] = [];
   const evidence: string[] = [];
-  const { change, ci, item } = input.context;
   for (const kind of kinds) {
-    if (kind === "findings") {
-      const open: Finding[] = input.findings.listVisible(input.issueId).filter((finding) => finding.state === "open");
-      if (open.length === 0) return null;
-      for (const finding of open) {
-        requiredFixes.push(`Resolve review finding ${finding.id}: ${trimmed(finding.body)}`);
-        evidence.push(`Open finding ${finding.id} by ${finding.author}${finding.path ? ` at ${finding.path}${finding.line ? `:${finding.line}` : ""}` : ""}: ${trimmed(finding.body)}`);
-      }
-    } else if (kind === "tests") {
-      if (!ci || (change && ci.headSha !== change.headSha)) return null;
-      const failed = ci.runs.filter((run) => run.state === "failed");
-      if (failed.length === 0) return null;
-      for (const run of failed) {
-        requiredFixes.push(`Fix the failing check ${run.name}`);
-        evidence.push(`Check ${run.name} failed at ${ci.headSha}${run.log ? `: ${trimmed(run.log)}` : ""}`);
-      }
-    } else {
-      const unsatisfied = (item?.criteria ?? []).filter((criterion) => {
-        if (criterion.manual) return false;
-        const recorded = change?.criteria.find((entry) => entry.id === criterion.id);
-        if (recorded?.manual || recorded?.criterionManual) return false;
-        return !(change && recorded?.approval && recorded.approval.headSha === change.headSha);
-      });
-      const named = namedCriteria(text);
-      const chosen = named.length > 0 ? named.map((id) => unsatisfied.find((criterion) => criterion.id === id)) : unsatisfied;
-      if (chosen.length === 0 || chosen.some((criterion) => !criterion)) return null;
-      for (const criterion of chosen) {
-        requiredFixes.push(`Satisfy acceptance criterion ${criterion!.id}: ${trimmed(criterion!.text)}`);
-        evidence.push(`Criterion ${criterion!.id} is not approved${change ? ` for ${change.headSha}` : ""}`);
-      }
-    }
+    const found = EVIDENCE[kind](input, text);
+    if (!found) return null;
+    requiredFixes.push(...found.requiredFixes);
+    evidence.push(...found.evidence);
   }
   const targets = new Set(kinds.map((kind) => targetOf(kind, input)));
   const [target] = [...targets];

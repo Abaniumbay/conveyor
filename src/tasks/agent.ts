@@ -135,33 +135,40 @@ function outcomeOf(deps: Deps, runIds: string[], agentId: string, result: RunEnv
     }
     return fail(reason.trim(), { route: { return: returnStage } });
   }
-  if (status === "blocked") {
-    const stageId = context.run?.stage ?? "";
-    const stages = deps.config.pipelines?.[deps.config.repositories?.[deps.repository.id]?.pipeline ?? ""]?.stages ?? [];
-    const stage = stages.find((entry) => entry.id === stageId);
-    const native = stage && "actions" in stage ? stage : null;
-    const continuation = continuationOf({
-      enabled: deps.config.settings.continueBlockedWork === true,
-      hasOperator: deps.config.web?.steering !== undefined,
-      stage: stageId,
-      tasks: [...(native?.actions ?? []), ...(native?.exitGate ?? [])],
-      stages: stages.map((entry) => entry.id),
-      stageTasks: Object.fromEntries(stages.map((entry) => [entry.id, "actions" in entry ? [...(entry.actions ?? []), ...(entry.exitGate ?? [])] : []])),
-      context,
-      findings: deps.store.findings(),
-      issueId: deps.issueId,
-      result: { summary, reason },
-    });
-    if (continuation && stageId) {
-      return fail(reason ?? summary, {
-        route: { return: continuation.target },
-        details: { requiredFixes: continuation.requiredFixes, evidence: continuation.evidence },
-      });
-    }
-  }
-  if ((AGENT_STOP_STATUSES as readonly string[]).includes(status)) return fail(reason ?? summary, { route: { stop: status } });
+  if ((AGENT_STOP_STATUSES as readonly string[]).includes(status)) return stopOrContinue(deps, context, status, summary, reason);
   if (outcome === "success") return pass(captured);
   return fail(`Agent returned an invalid result: unexpected failure status "${status}" (${reason ?? summary})`, { route: { stop: "error" } });
+}
+
+/** A `blocked` result whose only remaining work the pipeline can do: a correction through the executor's `return` route. */
+function continueBlocked(deps: Deps, context: Partial<TaskContext>, summary: string, reason: string | null | undefined) {
+  const stageId = context.run?.stage ?? "";
+  const stages = deps.config.pipelines?.[deps.config.repositories?.[deps.repository.id]?.pipeline ?? ""]?.stages ?? [];
+  const tasksOf = (entry: (typeof stages)[number]) => ("actions" in entry ? [...(entry.actions ?? []), ...(entry.exitGate ?? [])] : []);
+  const current = stages.find((entry) => entry.id === stageId);
+  const continuation = continuationOf({
+    enabled: deps.config.settings.continueBlockedWork === true,
+    hasOperator: deps.config.web?.steering !== undefined,
+    stage: stageId,
+    tasks: current ? tasksOf(current) : [],
+    stages: stages.map((entry) => entry.id),
+    stageTasks: Object.fromEntries(stages.map((entry) => [entry.id, tasksOf(entry)])),
+    context,
+    findings: deps.store.findings(),
+    issueId: deps.issueId,
+    result: { summary, reason: reason ?? null },
+  });
+  if (!continuation || !stageId) return null;
+  return fail(reason ?? summary, {
+    route: { return: continuation.target },
+    details: { requiredFixes: continuation.requiredFixes, evidence: continuation.evidence },
+  });
+}
+
+/** The stop a result with a stop status records; a continuable `blocked` result returns for correction instead. */
+function stopOrContinue(deps: Deps, context: Partial<TaskContext>, status: string, summary: string, reason: string | null | undefined) {
+  const continued = status === "blocked" ? continueBlocked(deps, context, summary, reason) : null;
+  return continued ?? fail(reason ?? summary, { route: { stop: status as (typeof AGENT_STOP_STATUSES)[number] } });
 }
 
 /** A shutdown abort is authoritative evidence that the control channel was deliberately torn down.
