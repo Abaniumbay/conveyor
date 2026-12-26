@@ -97,6 +97,17 @@ describe("conveyor doctor on a coordinator with a workers endpoint", () => {
     expect(code).toBe(EXIT.failure);
   });
 
+  test("AC-51.2 without a running service doctor still runs its other checks and has no environment section", async () => {
+    const w = await world({ service: false });
+    const result = await run(w.home, "doctor", "--json");
+    const checks = (JSON.parse(result.out) as { checks: { name: string; status: string }[] }).checks;
+    expect(checks.length).toBeGreaterThan(1);
+    expect(checks.some(({ name }) => name === "Auto-upgrade")).toBe(true);
+    expect(checks.filter(({ name }) => name.startsWith("Environment "))).toEqual([]);
+    // Nothing fails for the missing section.
+    expect(checks.filter(({ status, name }) => status === "fail" && /nvironment/.test(name))).toEqual([]);
+  });
+
   test("is ok with a connected worker of this machine, also while it is drained", async () => {
     const w = await world();
     await w.join("pi", THIS_MACHINE);

@@ -52,3 +52,27 @@ describe("which workers are checked", () => {
     expect(w.coordinator.eligibleWorkers(jobRequest("check")).map((worker) => worker.name)).toEqual(["pi"]);
   });
 });
+
+describe("memory held by other jobs", () => {
+  test("AC-21.2 memory held by running jobs does not fail the memory requirement or keep the worker from being checked", async () => {
+    const config = await load({ repositories: { repo: { extra: { requires: { memory: "8GiB" } } } }, root: { image: { reference: "example.com/app:1" }, containerRuntime: { engine: "podman" } } });
+    const w = await workerWorld(cleanups);
+    const worker = w.start(await joinCoordinator(w.url, w.enroll("big")), { facts: { ...WORKER_FACTS, memory: 16 * 1024 ** 3, slots: 4 } });
+    await worker.connected();
+    const gib = 1024 ** 3;
+    w.coordinator.take(jobRequest("a", { memory: 6 * gib }));
+    w.coordinator.take(jobRequest("b", { memory: 6 * gib }));
+    // The two jobs hold 12 GiB: a third one of 6 GiB does not fit now, but the worker is still one to check.
+    expect(() => w.coordinator.take(jobRequest("c", { memory: 6 * gib }))).toThrow();
+    expect(w.coordinator.eligibleWorkers(jobRequest("check", { memory: 6 * gib })).map((entry) => entry.name)).toEqual(["big"]);
+    const execution: ExecutionBackend = {
+      ...localBackend,
+      probeWorkers: () => w.coordinator.eligibleWorkers(jobRequest("check")),
+      probe: async () => ({ imageId: "sha256:aaa", image: { ok: true }, sandbox: { ok: true }, servicesFailed: [], git: true, commands: {}, hosts: {}, harness: null }),
+      markUnbuilt: () => undefined,
+    };
+    await new EnvironmentChecker({ config: () => config, checks: () => w.store.environmentChecks(), execution }).pass();
+    expect(w.store.environmentChecks().openProblems("repo").filter((problem) => problem.prerequisite === "memory")).toEqual([]);
+    expect(w.store.environmentChecks().history("repo").some((entry) => entry.prerequisites.some((one) => one.id === "memory" && one.status === "passed"))).toBe(true);
+  });
+});

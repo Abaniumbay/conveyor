@@ -1,3 +1,4 @@
+import { environmentWait } from "../../src/tasks/environment-wait";
 import { afterEach, describe, expect, test } from "bun:test";
 import path from "node:path";
 
@@ -256,6 +257,41 @@ describe("live status", () => {
     expect(scheduler.liveIssueStatus(id)).toMatchObject({ kind: "waiting", nextCheckAt: wakeAt });
     expect(scheduler.liveIssueStatus("missing")).toBeNull();
     expect(scheduler.itemNow("missing")).toBeNull();
+  });
+
+  test("AC-35.1 AC-35.2 AC-36.2 an item waiting for its environment names the failed prerequisite, follows its change and records no stop", async () => {
+    const { world, scheduler, ready } = await setup();
+    const id = ready(1);
+    const checks = world.store.environmentChecks();
+    const check = (prerequisite: string, detail: string) => checks.record({
+      repositoryId: "repo", environment: "script", workerId: "w1", fingerprint: "f", imageId: "", startedAt: new Date().toISOString(),
+      result: "failed", prerequisites: [{ id: prerequisite, status: "failed", detail }],
+    });
+    /** What the task does when its environment has a confirmed failure: it parks the execution with the wait's message. */
+    const park = () => {
+      const wait = environmentWait(world.store, { repositoryId: "repo", issueId: id, needs: { environment: "script", services: [] } }) as { message: string } | null;
+      const journal = world.store.executions();
+      const epoch = journal.stageEpoch(id);
+      const { record } = journal.planExecution({ itemId: id, stage: "implementation", stageEpoch: epoch, attempt: 1, list: "exit-gate", taskInstanceId: "check" });
+      journal.markRunning(record.id, epoch);
+      const wakeAt = new Date(Date.now() + 60_000).toISOString();
+      journal.markPending(record.id, { wakeAt, deadlineAt: null, message: wait!.message }, epoch);
+      journal.saveCursor({ issueId: id, stage: "implementation", stageEpoch: epoch, attempt: 1, returns: 0, list: "exit-gate", taskInstanceId: "check", state: "pending", feedback: null, pendingSince: new Date().toISOString(), wakeAt, deadlineAt: null }, epoch);
+    };
+    check("command:dart", "the command dart is missing");
+    park();
+    expect(scheduler.liveIssueStatus(id)).toMatchObject({ kind: "waiting", reason: "Waiting for the environment: the command dart is missing" });
+    expect(scheduler.itemNow(id)).toMatchObject({ state: "waiting", reason: expect.stringContaining("dart") });
+    // The failure changes: the status names the new one and no longer the old.
+    checks.record({ repositoryId: "repo", environment: "script", workerId: "w1", fingerprint: "f", imageId: "", startedAt: new Date().toISOString(), result: "healthy", prerequisites: [{ id: "command:dart", status: "passed", detail: "ok" }] });
+    check("host:registry.example.com", "the host registry.example.com is unreachable");
+    park();
+    const reason = scheduler.itemNow(id)!.reason!;
+    expect(reason).toContain("registry.example.com");
+    expect(reason).not.toContain("dart");
+    // Waiting is no stop: no stop event, and the item stays active.
+    expect(world.store.events().read({}).filter((event) => /stop/i.test(event.type)).map((event) => event.type)).toEqual([]);
+    expect(world.store.getIssue(id)?.projectedState).not.toBe("blocked");
   });
 
   test("a stopped item shows its stop", async () => {

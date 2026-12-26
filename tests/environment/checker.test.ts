@@ -278,3 +278,39 @@ describe("the digest a worker selects", () => {
     void dart;
   });
 });
+
+describe("the window of a recheck and a late pass", () => {
+  test("AC-5.2 the 24 hours count from the last completed check, not from its start or from a restart", async () => {
+    const w = await world();
+    const { execution, probed } = backend(["w1"], () => answer());
+    const target = environmentTargets(w.config).find((one) => one.environment === "script")!;
+    const checks = w.store.environmentChecks();
+    checks.setCurrent({ repositoryId: "repo", environment: "script", workerId: "w1", fingerprint: target.fingerprint, imageId: "" });
+    // Started ten minutes before it completed.
+    checks.record({ repositoryId: "repo", environment: "script", workerId: "w1", fingerprint: target.fingerprint, imageId: "sha256:aaa", startedAt: new Date(Date.now() - 600_000).toISOString(), result: "healthy", prerequisites: [{ id: "script:git", status: "passed", detail: "ok" }] });
+    const done = Date.parse(checks.latest({ repositoryId: "repo", environment: "script", workerId: "w1" })!.completedAt);
+    // A service restarted twenty hours later: a new checker, nothing in memory.
+    let now = done + 20 * 3_600_000;
+    const restarted = checkerOf(w, execution, () => now);
+    now = done + RECHECK_HEALTHY_MS - 60_000;
+    await restarted.pass();
+    expect(probed.filter((probe) => probe.environment === "script")).toHaveLength(0);
+    now = done + RECHECK_HEALTHY_MS;
+    await restarted.pass();
+    expect(probed.filter((probe) => probe.environment === "script")).toHaveLength(1);
+  });
+
+  test("AC-41.2 a late pass from the replaced environment does not clear the replacement's failure", async () => {
+    const w = await world({ requires: { commands: { dart: "any" } } });
+    const checks = w.store.environmentChecks();
+    const target = environmentTargets(w.config).find((one) => one.environment === "script")!;
+    const key = { repositoryId: "repo", environment: "script" as const, workerId: "w1" };
+    checks.setCurrent({ ...key, fingerprint: "replacement", imageId: "" });
+    const failed = checks.record({ ...key, fingerprint: "replacement", imageId: "", startedAt: new Date().toISOString(), result: "failed", prerequisites: [{ id: "command:dart", status: "failed", detail: "the command dart is missing" }] });
+    expect(failed.recorded).toBe(true);
+    const late = checks.record({ ...key, fingerprint: target.fingerprint, imageId: "", startedAt: new Date().toISOString(), result: "healthy", prerequisites: [{ id: "command:dart", status: "passed", detail: "ok" }] });
+    expect(late.recorded).toBe(false);
+    expect(checks.openProblems("repo").map((problem) => problem.prerequisite)).toEqual(["command:dart"]);
+    expect(checks.history("repo")).toHaveLength(1);
+  });
+});

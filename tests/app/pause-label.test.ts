@@ -117,3 +117,33 @@ describe("the conveyor:paused label", () => {
     expect(w.service.activeWork().items).toEqual([]);
   });
 });
+
+describe("a person's pause while the environment recovers", () => {
+  test("AC-40.1 the recovery of a problem does not start a paused item; it starts once the pause is lifted", async () => {
+    world = await deliveryWorld({ interruptGrace: "50ms", publicLifecycle: true, deployScript: HANGING_DEPLOY });
+    const w = world;
+    const ready = path.join(w.root, "repos", "conveyor", "script-ready");
+    w.store.setIssueProjection("issue", { stage: "deploy", state: "active", warning: null });
+    w.editLabelsOnGitHub(() => ["conveyor", "conveyor:deploy", "conveyor:paused"]);
+    w.store.setStageState({ issueId: "issue", stageId: "deploy", status: "ready", feedbackCycle: 0, configHash: w.config.hash });
+    await w.service.syncRepository("conveyor");
+    expect(w.store.getIssue("issue")).toMatchObject({ projectedState: "paused" });
+
+    // A problem opens and resolves: the environment is healthy again.
+    const checks = w.store.environmentChecks();
+    const key = { repositoryId: "conveyor", environment: "script" as const, workerId: "w1", fingerprint: "f", imageId: "", startedAt: new Date().toISOString() };
+    checks.record({ ...key, result: "failed", prerequisites: [{ id: "command:dart", status: "failed", detail: "the command dart is missing" }] });
+    const [problem] = checks.openProblems("conveyor");
+    checks.wait("issue", problem!.id);
+    checks.record({ ...key, result: "healthy", prerequisites: [{ id: "command:dart", status: "passed", detail: "ok" }] });
+    expect(w.store.events().read({ type: "environment.problemResolved" })).toHaveLength(1);
+    await Bun.sleep(300);
+    await w.service.syncRepository("conveyor");
+    expect(existsSync(ready)).toBe(false);
+    expect(w.store.getIssue("issue")).toMatchObject({ projectedState: "paused" });
+
+    w.editLabelsOnGitHub((labels) => labels.filter((label) => label !== "conveyor:paused"));
+    await w.service.syncRepository("conveyor");
+    await until(() => existsSync(ready), "the deploy script to start after the pause was lifted");
+  });
+});

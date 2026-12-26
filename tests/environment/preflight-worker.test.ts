@@ -234,3 +234,16 @@ describe("two workers", () => {
     expect(world.startedHere).toEqual([]);
   });
 });
+
+describe("a repository that asks nothing more", () => {
+  test("AC-28.1 once its built-ins pass, the next eligible step runs and never waits for its environment", async () => {
+    const world = await remoteWorld(cleanups, {});
+    await checkerOf(world).pass();
+    // The agent environment needs a harness this machine may not have: only the script environment is the step's.
+    expect(problems(world).filter((problem) => !problem.prerequisite.startsWith("harness:"))).toEqual([]);
+    const result = await world.run(`cat > /dev/null; printf '{"outcome":"success","summary":"ok"}'`);
+    expect(result).toMatchObject({ status: "pass" });
+    expect(world.store.environmentChecks().waitsOf("i1")).toEqual([]);
+    expect((await world.runs()).length).toBe(1);
+  });
+});
