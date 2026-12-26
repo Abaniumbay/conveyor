@@ -2401,7 +2401,9 @@ describe("the delivery section of the Reports view", () => {
     expect(html).toContain("Deploy; cleared by Person");
     expect(html.match(/; Open/g)).toHaveLength(1);
   });
+});
 
+describe("the stop cause correction in the Reports drill-down", () => {
   test("AC-44 a superuser gets a cause correction form on each stop in the drill-down; a plain user does not", () => {
     const drilldown = {
       figure: "cause-stops", title: "Other stops",
