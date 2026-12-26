@@ -171,7 +171,7 @@ export interface PushSubscription {
 
 export interface PushEvent {
   id: string;
-  category: "questions" | "stopped" | "done";
+  category: "questions" | "stopped" | "done" | "environment";
   target: string;
   /** For a stop: the stop it announces; null when it is not bound to one. */
   stopId?: string | null;
@@ -828,6 +828,13 @@ export class ConveyorStore {
         AND NOT (e.category = 'stopped' AND COALESCE(s.held, 0) = 1 AND e.created_at > ?)
       ORDER BY e.created_at, e.id`).all(lapsed) as Array<PushEvent & { stopId: string | null }>)
       .map(({ stopId, ...event }) => stopId === null ? event : { ...event, stopId });
+  }
+
+  /** The text of an environment report, built from its stored problem; null for any other event. */
+  pushEventText(event: PushEvent): string | null {
+    if (event.category !== "environment") return null;
+    const problem = this.#environmentChecks.problem(event.id.slice("environment:".length));
+    return problem ? `${event.target}: ${problem.detail}`.slice(0, 300) : null;
   }
 
   pushEventSubscriptions(eventId: string): PushSubscription[] {

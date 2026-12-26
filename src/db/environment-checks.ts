@@ -119,6 +119,13 @@ export class EnvironmentChecks {
             .run(problemId, input.repositoryId, prerequisite.id, input.workerId, prerequisite.detail, completedAt, completedAt);
           // Reported once per occurrence, in the same transaction that opened it.
           eventLog(this.database).append("environment.problemReported", { problemId, prerequisite: prerequisite.id, workerId: input.workerId, detail: prerequisite.detail }, scope);
+          // The owner's push report: one event per occurrence (its id is the problem), durable like the problem itself. The text is built from the stored problem when it is sent.
+          const pushId = `environment:${problemId}`;
+          const pushed = this.database.query("INSERT INTO push_events(id, category, target, created_at) VALUES (?, 'environment', ?, ?) ON CONFLICT(id) DO NOTHING").run(pushId, input.repositoryId, completedAt);
+          if (pushed.changes > 0) {
+            this.database.query(`INSERT INTO push_event_subscriptions(event_id, subscription_id)
+              SELECT ?, s.id FROM push_subscriptions s JOIN push_preferences p ON p.account_id = s.account_id WHERE p.environment = 1`).run(pushId);
+          }
           opened.push(toProblem(this.database.query("SELECT * FROM environment_problems WHERE id = ?").get(problemId) as ProblemRow));
         } else if (open) {
           this.database.query("UPDATE environment_problems SET resolved_at = ?, last_confirmed_at = ? WHERE id = ?").run(completedAt, completedAt, open.id);
@@ -154,6 +161,12 @@ export class EnvironmentChecks {
       ? this.database.query("SELECT * FROM environment_problems WHERE resolved_at IS NULL ORDER BY opened_at, id").all()
       : this.database.query("SELECT * FROM environment_problems WHERE resolved_at IS NULL AND repository_id = ? ORDER BY opened_at, id").all(repositoryId);
     return (rows as ProblemRow[]).map(toProblem);
+  }
+
+  /** One problem, open or resolved. */
+  problem(id: string): EnvironmentProblem | null {
+    const row = this.database.query("SELECT * FROM environment_problems WHERE id = ?").get(id) as ProblemRow | null;
+    return row ? toProblem(row) : null;
   }
 
   /** Every occurrence of a problem, resolved or not, oldest first. */

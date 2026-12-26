@@ -38,13 +38,15 @@ export async function deliverPushEvents(
 ): Promise<void> {
   if (!configuration) return;
   for (const event of store.pendingPushEvents()) {
-    const resolved = await resolveTarget(event.target, event.stopId ?? null);
+    // An environment report names the repository and its text is built from the stored problem now, so the row carries none.
+    const resolved = event.category === "environment" ? `/repositories/${encodeURIComponent(event.target)}` : await resolveTarget(event.target, event.stopId ?? null);
     if (!resolved) continue;
     const target = typeof resolved === "string" ? resolved : resolved.url;
-    // Only a stop carries text; every other notification says only that there is an update.
+    // Only a stop and an environment report carry text; every other notification says only that there is an update.
+    const environmentText = event.category === "environment" ? store.pushEventText(event) : null;
     const text = event.category === "stopped" && typeof resolved !== "string" && resolved.body !== ""
       ? { title: resolved.title, body: resolved.body }
-      : {};
+      : environmentText ? { body: environmentText } : {};
     for (const subscription of store.pushEventSubscriptions(event.id)) {
       if (!store.claimPushDelivery(event.id, subscription.id)) continue;
       try {

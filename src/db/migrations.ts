@@ -739,6 +739,8 @@ export const migrations: readonly Migration[] = [
     version: 24,
     sql: `
       -- Recent activity has independently timestamped Done sources as well as transitions.
+      INSERT INTO push_event_stops(event_id, stop_id, held) SELECT event_id, stop_id, held FROM push_event_stops_keep;
+      DROP TABLE push_event_stops_keep;
       CREATE INDEX push_events_done_created_at_idx
         ON push_events(category, created_at DESC, id DESC);
       CREATE INDEX push_events_done_target_idx
@@ -1716,6 +1718,45 @@ export const migrations: readonly Migration[] = [
         since TEXT NOT NULL,
         PRIMARY KEY (problem_id, issue_id)
       );
+    `,
+  },
+  {
+    version: 77,
+    sql: `
+      -- A new push category, \`environment\`, for a repository's environment problem (its target is the repository).
+      -- A CHECK cannot be altered, so the three push tables are rebuilt with their rows, subscriptions and deliveries.
+      CREATE TABLE push_events_new (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL CHECK (category IN ('questions', 'stopped', 'done', 'environment')),
+        target TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE push_event_subscriptions_new (
+        event_id TEXT NOT NULL REFERENCES push_events_new(id) ON DELETE CASCADE,
+        subscription_id TEXT NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+        PRIMARY KEY(event_id, subscription_id)
+      );
+      CREATE TABLE push_deliveries_new (
+        event_id TEXT NOT NULL REFERENCES push_events_new(id) ON DELETE CASCADE,
+        subscription_id TEXT NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+        PRIMARY KEY(event_id, subscription_id)
+      );
+      INSERT INTO push_events_new SELECT id, category, target, created_at FROM push_events;
+      INSERT INTO push_event_subscriptions_new SELECT event_id, subscription_id FROM push_event_subscriptions;
+      INSERT INTO push_deliveries_new SELECT event_id, subscription_id FROM push_deliveries;
+      -- Dropping push_events would cascade into the stop bindings that reference it; keep them aside and put them back.
+      CREATE TEMP TABLE push_event_stops_keep AS SELECT event_id, stop_id, held FROM push_event_stops;
+      DELETE FROM push_event_stops;
+      DROP TABLE push_deliveries;
+      DROP TABLE push_event_subscriptions;
+      DROP TABLE push_events;
+      ALTER TABLE push_events_new RENAME TO push_events;
+      ALTER TABLE push_event_subscriptions_new RENAME TO push_event_subscriptions;
+      ALTER TABLE push_deliveries_new RENAME TO push_deliveries;
+      CREATE INDEX push_events_done_created_at_idx ON push_events(category, created_at DESC, id DESC);
+      CREATE INDEX push_events_done_target_idx ON push_events(category, target);
+      -- Every account that has preferences, existing or new, gets the category switched on.
+      ALTER TABLE push_preferences ADD COLUMN environment INTEGER NOT NULL DEFAULT 1 CHECK (environment IN (0, 1));
     `,
   },
 ];
