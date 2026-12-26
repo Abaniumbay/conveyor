@@ -366,3 +366,198 @@ describe("scope and fences of a recovery run", () => {
     expect(w.ci.reads).toEqual(["full id-build"]);
   });
 });
+
+
+describe("CI evidence, reruns and logs", () => {
+  test("AC-13.1 a stopped CI gate whose required checks are all green on the same current head resumes without a person", async () => {
+    const w = await make();
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "passed"), ciRun("test", "passed"), ciRun("lint", "failed")];
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.runs).toHaveLength(0);
+    expect(w.labelWrites).toHaveLength(1);
+    expect(w.labelWrites[0]!.labels).not.toContain("conveyor:blocked");
+    expect(messages(w).some((message) => message.includes("head-00") && message.includes("build, test"))).toBe(true);
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("cleared");
+    await owner.deliver();
+    expect(owner.sent).toEqual([]);
+  });
+
+  test("AC-13.2 a mix of green and failing required checks does not resume", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "passed"), ciRun("test", "failed")];
+    w.setBody(async () => undefined);
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.labelWrites).toEqual([]);
+    expect(w.runs).toHaveLength(1);
+  });
+
+  test("AC-14.1 green checks on a superseded head cannot authorize resuming the current head", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.byCommit["head-old"] = [ciRun("build", "passed")];
+    w.ci.byCommit["head-0001"] = [ciRun("build", "failed")];
+    let result: Attempted | undefined;
+    w.setBody(async ({ attempt }) => {
+      result = await attempt("operator.retryStoppedItem", { itemId: "item", note: "n", evidence: "Required checks passed on the previous head", observation: { kind: "ci-green", reference: "head-old" } });
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(errorOf(result)).toContain("head mismatch");
+    expect(w.labelWrites).toEqual([]);
+  });
+
+  test("AC-15.1 the Operator can request a rerun of a rerunnable failed required check on the current head", async () => {
+    let result: Attempted | undefined;
+    const w = await ciStop(async ({ attempt }) => {
+      result = await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" });
+    });
+    expect(result).toMatchObject({ ok: true, value: { status: "requested" } });
+    expect(w.ci.reruns).toEqual(["id-build"]);
+    expect(mutationEvents(w)).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ action: "ci-rerun", stopId: "stop-1" }) }));
+  });
+
+  test("AC-15.2 a rerun is refused for a non-rerunnable, passing, non-required run or a stale head", async () => {
+    const results: Record<string, Attempted> = {};
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("fixed", "failed", { canRerun: false }), ciRun("green", "passed"), ciRun("lint", "failed"), ciRun("build", "failed")];
+    w.setBody(async ({ attempt }) => {
+      results.fixed = await attempt("operator.requestCiRerun", { itemId: "item", checkName: "fixed", headSha: "head-0001" });
+      results.green = await attempt("operator.requestCiRerun", { itemId: "item", checkName: "green", headSha: "head-0001" });
+      results.lint = await attempt("operator.requestCiRerun", { itemId: "item", checkName: "lint", headSha: "head-0001" });
+      results.stale = await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-9999" });
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    const reasons = Object.values(results).map(errorOf);
+    expect(reasons.every((reason) => reason !== "")).toBe(true);
+    expect(new Set(reasons).size).toBe(4);
+    expect(w.ci.reruns).toEqual([]);
+  });
+
+  test("AC-15.3 repeating a rerun request for the same head and check reruns once", async () => {
+    const second: Attempted[] = [];
+    const w = await ciStop(async ({ attempt }) => {
+      const input = { itemId: "item", checkName: "build", headSha: "head-0001" };
+      await attempt("operator.requestCiRerun", input);
+      second.push(await attempt("operator.requestCiRerun", input));
+    });
+    expect(w.ci.reruns).toEqual(["id-build"]);
+    expect(second[0]).toMatchObject({ ok: true, value: { status: "already-requested" } });
+  });
+
+  test("AC-16.1 when the rerun completes the passing checks, Conveyor resumes the item without a person", async () => {
+    const w = await make();
+    const owner = subscriber(w.store);
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed")];
+    w.setBody(async ({ attempt }) => { await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.labelWrites).toEqual([]);
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("owned");
+    w.ci.runs[0]!.state = "passed";
+    w.store.events().append("ci.runUpdated", { repository: "owner/my-app", sha: "head-0001", changes: [5], completed: true }, { repositoryId: "repo" });
+    await w.settle();
+    expect(w.labelWrites).toHaveLength(1);
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("cleared");
+    expect(w.store.recoveryAttemptCount("item", w.store.listRecoveryAttempts("item")[0]!.cause)).toBe(0);
+    await owner.deliver();
+    expect(owner.sent).toEqual([]);
+    expect(w.runs).toHaveLength(1);
+  });
+
+  test("AC-17.1 a pending rerun cannot authorize retrying past the CI gate", async () => {
+    let result: Attempted | undefined;
+    const w = await ciStop(async ({ attempt }) => {
+      await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" });
+      result = await attempt("operator.retryStoppedItem", { itemId: "item", note: "n", evidence: "The rerun was requested", observation: { kind: "ci-green", reference: "head-0001" } });
+    });
+    expect(errorOf(result)).toContain("rerun is still pending");
+    expect(w.labelWrites).toEqual([]);
+  });
+
+  test("AC-18.1 a permanent provider refusal is stated in the handover", async () => {
+    const { CiRerunRejectedError } = await import("../../src/app/ci-provider");
+    let result: Attempted | undefined;
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed")];
+    w.ci.rerunError = new CiRerunRejectedError("Resource not accessible");
+    w.setBody(async ({ attempt }) => { result = await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(result).toMatchObject({ ok: true, value: { status: "refused" } });
+    expect(w.ci.reruns).toEqual(["id-build"]);
+    const handover = messages(w).find((message) => message.startsWith("Operator handover"))!;
+    expect(handover).toContain("Resource not accessible");
+    expect(handover).toContain("unavailable");
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+  });
+
+  test("AC-18.2 a deferred rerun is not treated as permanent and spends no attempt", async () => {
+    const { CiRerunDeferredError } = await import("../../src/app/ci-provider");
+    let result: Attempted | undefined;
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed")];
+    w.ci.rerunError = new CiRerunDeferredError("rate limited");
+    w.setBody(async ({ attempt }) => { result = await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(result).toMatchObject({ ok: true, value: { status: "deferred" } });
+    expect(messages(w).join("\n")).not.toContain("permanently");
+    expect(w.store.listRecoveryAttempts("item")).toEqual([]);
+  });
+
+  test("AC-19.1 the complete failed-check log is read without a tail limit", async () => {
+    const lines = Array.from({ length: 5000 }, (_, index) => index === 11 ? "FAIL tests/a.test.ts > parses the string" : `line ${index + 1}`);
+    let result: Attempted | undefined;
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed")];
+    w.ci.fullLogs["id-build"] = lines.join("\n");
+    w.setBody(async ({ attempt }) => { result = await attempt("operator.getFailureLog", { itemId: "item", checkName: "build" }); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    const value = (result as { value: { status: string; complete: boolean; content: string } }).value;
+    expect(value).toMatchObject({ status: "available", complete: true });
+    expect(value.content).toContain("line 1\n");
+    expect(value.content).toContain("line 5000");
+    expect(value.content.split("\n")).toHaveLength(5000);
+  });
+
+  test("AC-23.1 an unavailable log is an explicit unavailable result", async () => {
+    const results: Record<string, Attempted> = {};
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("nolog", "failed", { hasLog: false }), ciRun("gone", "failed")];
+    w.setBody(async ({ attempt }) => {
+      results.hasLog = await attempt("operator.getFailureLog", { itemId: "item", checkName: "nolog" });
+      results.notFound = await attempt("operator.getFailureLog", { itemId: "item", checkName: "gone" });
+      results.script = await attempt("operator.getFailureLog", { itemId: "item", stepId: "test-step" });
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    for (const result of Object.values(results)) {
+      expect(result).toMatchObject({ ok: true, value: { status: "unavailable" } });
+      expect(((result as { value: { reason: string } }).value.reason).length).toBeGreaterThan(0);
+      expect((result as { value: object }).value).not.toHaveProperty("content");
+    }
+    expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Logs unavailable");
+  });
+});

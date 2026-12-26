@@ -1074,6 +1074,17 @@ export class GitHubAdapter implements ItemSourceClient {
     return { id: comment.id, url: comment.html_url };
   }
 
+  /** The commit a branch points at, or null when the branch does not exist. */
+  async branchHead(address: string, branch: string): Promise<string | null> {
+    try {
+      const ref = await this.transport.request<{ object?: { sha?: string } }>({ method: "GET", path: `repos/${address}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}` });
+      return ref.object?.sha ?? null;
+    } catch (error) {
+      if (error instanceof GitHubTransportError && /HTTP 404/.test(error.stderr)) return null;
+      throw error;
+    }
+  }
+
   /** Deletes a branch ref; false when it does not exist. */
   async deleteBranchRef(address: string, branch: string): Promise<boolean> {
     try {

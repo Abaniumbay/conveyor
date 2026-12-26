@@ -64,6 +64,7 @@ export interface RecoveryOptions {
   steering?: false;
   recovery?: boolean | { fallbackAgent?: string; trackingRepository?: string; windowMs?: number };
   periodic?: boolean;
+  harnesses?: Record<string, import("../../src/harness/types").Harness>;
   /** Sets the retry backoff in ms. */
   backoff?: number;
 }
@@ -99,7 +100,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
       operator: { runner: "codex", model: "model", effort: "high", instructions, workspaceAccess: "read-only", tasks: ["operator.getBoard"] },
       standby: { runner: "fallback", model: "model", effort: "high", instructions, workspaceAccess: "read-only", tasks: ["operator.getBoard"] },
     },
-    pipelines: { default: { stages: [{ id: "implementation" }, { id: "review" }, { id: "merge" }] } },
+    pipelines: { default: { stages: [{ id: "implementation" }, { id: "review" }, { id: "merge", ci: { ignoreChecks: ["lint"] } }] } },
     repositories: {
       repo: { source: "github", address: "owner/my-app", folder: root, baseBranch: "main", pipeline: "default", concurrency: 0, systemLabels: [], ci: {} },
       tracker: { source: "github", address: "owner/tracker", folder: root, baseBranch: "main", pipeline: "default", concurrency: 0, systemLabels: [], ci: {} },
@@ -168,6 +169,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     const plugins = githubPlugins(config, github as never, undefined, [{ role: "ci", configSchema: z.object({ type: z.string() }).passthrough(), type: DEFAULT_CI_TYPE, create: () => ci }]);
     return new ConveyorService(config, forStore, github as never, {
       plugins,
+      ...(options.harnesses ? { harnesses: options.harnesses } : {}),
       codeHosts: new CodeHostRegistry().register("github", host),
       steering: async (input) => {
         const contextFile = input.mcp!.args[input.mcp!.args.indexOf("--context") + 1]!;

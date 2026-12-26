@@ -472,6 +472,21 @@ export class ConveyorService {
       },
       repositoryAuthorized: (repositoryId) => store.repositoryPause(repositoryId) === null && store.repositoryTrustStatus(repositoryId)?.visibility !== "unknown",
       observations: {
+        baseSha: async (issue) => {
+          const repository = config.repositories[issue.repositoryId];
+          const host = repository ? this.codeHostFor(issue.repositoryId) : null;
+          return repository && host?.baseSha ? host.baseSha({ address: repository.address, branch: repository.baseBranch }) : null;
+        },
+        usageLimitCleared: async () => {
+          const reported = Object.entries(config.runners).flatMap(([runnerId, runner]) => {
+            const harness = this.#harnesses[runner.type];
+            if (!harness?.quota) return [];
+            const agentIds = Object.entries(config.agents).filter(([, agent]) => agent.runner === runnerId).map(([id]) => id);
+            return [harness.quota({ harnessEvents: () => agentIds.flatMap((agentId) => store.listHarnessRunEvents(agentId)) })];
+          });
+          const windows = reported.flatMap((quota) => Object.values(quota));
+          return windows.length > 0 && windows.every((window) => window.remaining > 0 || Date.parse(window.resetsAt) <= Date.now());
+        },
         workerAvailable: async () => store.workers().list().some((worker) => worker.revokedAt === null && worker.drainedAt === null && worker.presence === "connected"),
       },
     });

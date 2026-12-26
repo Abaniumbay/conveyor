@@ -398,6 +398,10 @@ export class GitHubCodeHost implements CodeHost {
     throw new Error(`unknown review artifact "${input.providerKey}"`);
   }
 
+  async baseSha(input: { address: string; branch: string }): Promise<string | null> {
+    return this.github.branchHead(input.address, input.branch);
+  }
+
   async deleteBranch(input: { address: string; branch: string }): Promise<"deleted" | "absent" | "kept"> {
     if (await this.github.hasOpenPullRequestFor(input.address, input.branch)) return "kept";
     return (await this.github.deleteBranchRef(input.address, input.branch)) ? "deleted" : "absent";

@@ -458,7 +458,11 @@ export class Recovery {
     const { store } = this.#deps;
     const reason = latestStopReason(store, issue.id) ?? "";
     if (!observation) {
-      await this.#deps.verifyHumanEvidence(issue.id, evidence);
+      try {
+        await this.#deps.verifyHumanEvidence(issue.id, evidence);
+      } catch (error) {
+        throw new Error(`the evidence is not verified: ${error instanceof Error ? error.message : String(error)}`);
+      }
       return "new source text or a person's message recorded after the stop";
     }
     switch (observation.kind) {
