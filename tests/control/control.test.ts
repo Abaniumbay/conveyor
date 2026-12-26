@@ -1501,6 +1501,35 @@ describe("choosing among a stopped item's options", () => {
     expect(JSON.stringify(parsed)).toContain(long);
   });
 
+  test("AC-24.1 AC-24.2 item show --json carries the action Conveyor wrote, with the delay, whatever the option's label says", async () => {
+    const { store, cli } = await running();
+    stop(store, "issue-1", {
+      ...EXPLANATION,
+      options: [
+        EXPLANATION.options[0]!,
+        { label: "Wait a while", kind: "retry-later", delayMinutes: 90, recommended: false, cost: "Slower." },
+        { label: "Close the item", kind: "pause", recommended: false, cost: "Nothing moves." },
+      ],
+    });
+    const json = await shownJson(cli) as unknown as { explanation: { options: Array<{ label: string; action: string; delayMinutes?: number }> } };
+    const actions = json.explanation.options.map((option) => option.action);
+    expect(new Set(actions).size).toBe(3);
+    expect(actions[1]).toContain("90 minutes");
+    expect(actions[2]).toContain("Pauses the item");
+    expect(actions[2]).not.toContain("Close the item");
+  });
+
+  test("AC-31.1 item show says nothing waits for it, with no dependent and with only a closed one", async () => {
+    const { store, cli } = await running();
+    stop(store, "issue-1");
+    expect((await cli("item", "show", "app:1")).out).toContain("Nothing waits");
+    store.upsertIssue({ ...store.getIssue("issue-2")!, sourceState: "closed", sourceUpdatedAt: "2026-12-26T00:00:00Z" });
+    store.replaceRelationships("issue-2", null, ["issue-1"]);
+    const shown = (await cli("item", "show", "app:1")).out;
+    expect(shown).toContain("Nothing waits");
+    expect(shown).not.toContain("Item 2");
+  });
+
   test("AC-28.1 AC-36.1 item show says the cause is not known for an unknown cause and for the fallback, and points to the technical reason", async () => {
     const { store, cli } = await running();
     stop(store, "issue-1", { ...EXPLANATION, certainty: "unknown", cause: "Perhaps the disk." });

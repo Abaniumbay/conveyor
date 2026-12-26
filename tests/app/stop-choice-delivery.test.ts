@@ -156,4 +156,14 @@ describe("choosing an option of a stop, through the real service and a counting 
     expect(w.prompts).toEqual([]);
     expect(w.store.getIssue("issue")).toMatchObject({ projectedState: "paused" });
   });
+
+  test("AC-47.2: blank, whitespace-only and over-long own-words text is refused and changes nothing", async () => {
+    const { w } = await stopped("implementation", [RETRY_NOW, PAUSE]);
+    const before = { labels: w.sourceLabels(), messages: w.store.listConversationMessages("issue").length, state: w.store.getIssue("issue")!.projectedState };
+    for (const text of ["", "   ", "x".repeat(4_001)]) {
+      await expect(w.service.webSources().commands.dispatch("item.answer", { issueId: "issue", text }, OWNER)).rejects.toThrow();
+    }
+    expect({ labels: w.sourceLabels(), messages: w.store.listConversationMessages("issue").length, state: w.store.getIssue("issue")!.projectedState }).toEqual(before);
+    expect(w.prompts).toEqual([]);
+  });
 });
