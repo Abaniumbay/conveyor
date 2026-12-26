@@ -72,6 +72,6 @@ test("AC-16.1 AC-17.1 the Check workflow has a Podman 4.9 job that runs the real
   expect(image.run).toContain("podman import");
   expect(image.run).not.toMatch(/podman pull|docker\.io|\.io\//);
   const tests = steps.find((step) => step.run?.startsWith("bun test"))!;
-  for (const file of ["tests/isolation/pod-userns-real.test.ts", "tests/tasks/script-container-real.test.ts"]) expect(tests.run).toContain(file);
+  for (const file of ["tests/isolation/pod-userns-real.test.ts", "tests/tasks/script-container-real.test.ts", "tests/worker/out-of-memory-real.test.ts"]) expect(tests.run).toContain(file);
   expect(job!.env?.CONVEYOR_REQUIRE_REAL_ENGINE).toBe("podman");
 });

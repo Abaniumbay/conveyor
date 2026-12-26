@@ -48,6 +48,21 @@ export interface RemoteWorldOptions {
   onStream?: (label: string, bytes: Promise<Buffer>) => void;
   /** The labels of the streams that the worker does not know and resets, as a worker of an earlier release does. */
   unsupported?: string[];
+  /** The real `podman` on PATH runs the containers (the image names must then be one it holds), where otherwise a fake of it does. `podman` of the world only reads it. */
+  realEngine?: boolean;
+}
+
+/** What the real engine holds of the world's containers and pods, in the shape of the fake's own readings. */
+function realPodman() {
+  const names = async (args: string[]) => {
+    const listed = Bun.spawn(["podman", ...args], { stdout: "pipe", stderr: "ignore" });
+    return (await new Response(listed.stdout).text()).split("\n").map((line) => line.trim()).filter(Boolean).sort();
+  };
+  return {
+    containers: () => names(["ps", "--all", "--format", "{{.Names}}", "--filter", "name=conveyor-"]),
+    pods: () => names(["pod", "ps", "--format", "{{.Name}}", "--filter", "name=conveyor-"]),
+    calls: async () => [] as string[][],
+  };
 }
 
 /** The stream, with its incoming bytes also handed to a watcher. */
@@ -61,7 +76,8 @@ function observed(stream: MultiplexedStream, watch: (label: string, bytes: Promi
 export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWorldOptions = {}) {
   const base = await shortTemporaryDirectory("cv-rem-", { visibleInSandbox: true, socketPath: "worker/runs/000000000000/net/service-65535.sock" });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
-  const podman = await fakePodman(path.join(base, "podman"));
+  // A real engine has none of the fake's settings; a test that uses them has no business with a real one.
+  const podman = (options.realEngine ? realPodman() : await fakePodman(path.join(base, "podman"))) as Awaited<ReturnType<typeof fakePodman>>;
   const [repository, workspace, scripts, seen] = ["repo", "ws", "scripts", "seen"].map((name) => path.join(base, name)) as [string, string, string, string];
   await Promise.all([repository, scripts, seen].map((directory) => mkdir(directory)));
   git(repository, "init", "-q", "-b", "main");

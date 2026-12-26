@@ -22,6 +22,7 @@ import { joinCoordinator } from "../../src/worker/client";
 import { cliGit } from "../../src/workspace/git";
 import { forwardsOf, mountsOf, variableArguments } from "../support/fake-container-engine";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
+import { agentWorld, SECRET, type AgentWorldOptions } from "../support/remote-agent-world";
 import { agentSpecSchema, PREPARE_AGENT } from "../../src/worker/job-protocol";
 import { parse } from "yaml";
 import { until } from "../support/worker-world";
@@ -36,7 +37,6 @@ afterEach(async () => {
   setSystemTime();
 });
 
-const SECRET = "the-real-login";
 const result = (changes: Record<string, unknown> = {}) => JSON.stringify({ version: 1, outcome: "success", status: "done", summary: "done there", reason: null, metrics: {}, artifacts: [], ...changes });
 const print = (event: unknown) => `printf '%s\\n' '${JSON.stringify(event)}'`;
 const claudeResult = (session = "s1", changes?: Record<string, unknown>) => print({ type: "result", session_id: session, structured_output: JSON.parse(result(changes)), usage: {} });
@@ -53,84 +53,8 @@ async function contents(directory: string): Promise<Record<string, string>> {
   })));
 }
 
-interface Options extends RemoteWorldOptions {
-  mcpServers?: Record<string, unknown>;
-  /** The harness's own timeout. */
-  timeoutMs?: number;
-}
-
-/** The item's `agent.run` with the real runners, whose executables run a shell script each test gives. */
-async function world({ mcpServers, timeoutMs, ...options }: Options = {}) {
-  const w = await remoteWorld(cleanups, {
-    harnesses: { "claude-code": "2.1.0", codex: "0.50.0" },
-    ...options,
-    agents: {
-      kaveh: {}, reviewer: { extra: { workspaceAccess: "read-only" } }, codex: { harness: "codex" },
-    },
-    root: { ...(mcpServers ? { mcpServers } : {}), ...options.root },
-  });
-  const dir = (name: string) => path.join(w.base, name);
-  const [bin, claudeConfig, codexHome] = ["harness-bin", "claude-config", "codex-home"].map(dir) as [string, string, string];
-  await Promise.all([bin, claudeConfig, codexHome, dir("state/artifacts")].map((directory) => mkdir(directory, { recursive: true })));
-  for (const name of ["claude", "codex"]) {
-    await writeFile(path.join(bin, name), `#!/bin/sh\nset -e\necho started >> ${w.seen}/starts\n. ${dir("scenario.sh")}\n`);
-    await chmod(path.join(bin, name), 0o755);
-  }
-  // First, so that a harness installed on this machine is never started.
-  process.env.PATH = `${bin}:${process.env.PATH}`;
-  await writeFile(path.join(claudeConfig, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: SECRET, expiresAt: Date.now() + 86_400_000 } }));
-  await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: SECRET }));
-  const conveyor = dir("conveyor");
-  await writeFile(conveyor, "#!/bin/sh\n");
-  await chmod(conveyor, 0o755);
-  const instructions = dir("instructions.md");
-  await writeFile(instructions, "Do it.");
-  for (const agent of Object.values(w.config.agents)) agent.instructions = instructions;
-
-  const { store } = w;
-  store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: w.repository, configHash: "h" });
-  store.upsertIssue({ id: "i1", repositoryId: "repo", sourceNumber: 7, sourceUrl: "https://example.com/7", title: "Fix it", body: "Body", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
-  store.recordWorkspace({ id: "w1", enrollmentId: store.activateEnrollment("i1").id, path: w.workspace, branch: BRANCH, status: "active" });
-
-  // Conveyor's tools, at the socket the service serves them on.
-  const toolCalls: string[] = [];
-  const tools = Bun.serve({ unix: mcpSocketPath(w.config.settings.artifacts), fetch: async (request) => { toolCalls.push(await request.text()); return new Response("answered"); } });
-  cleanups.push(() => tools.stop(true));
-
-  const harnesses: Record<string, Harness> = {
-    "claude-code": { id: "claude-code", capabilities: { sessionResume: true }, profile: claudeCodeProfile, sessionProblem: ({ sessionId }) => claudeSessionProblem({ sessionId, env: { CLAUDE_CONFIG_DIR: claudeConfig } }), run: (input) => runClaudeCode({ ...input, ...(timeoutMs ? { timeoutMs } : {}), env: { ...input.env, CLAUDE_CONFIG_DIR: claudeConfig } }) },
-    codex: { id: "codex", capabilities: { sessionResume: true }, profile: codexProfile, sessionProblem: ({ sessionId }) => codexSessionProblem({ sessionId, env: { CODEX_HOME: codexHome } }), run: (input) => runCodex({ ...input, env: { ...input.env, CODEX_HOME: codexHome } }) },
-  };
-  const deps = {
-    store, config: w.config, items: {}, git: cliGit, execution: w.execution, harnesses, issueId: "i1", sourceGuidance: "",
-    workspaces: { create: async () => ({ path: w.workspace, branch: BRANCH, baseRevision: "0".repeat(40) }), restore: async () => undefined, ensureScratch: async (folder: string) => { await mkdir(`${folder}.tmp`, { recursive: true }); }, remove: async () => undefined },
-    repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" },
-    delivery: async () => ({ pullRequest: null, checks: [] }),
-    mcp: { create: async ({ runId }: { runId: string }) => {
-      const context = path.join(w.config.settings.artifacts, runId, "mcp-context.json");
-      await mkdir(path.dirname(context), { recursive: true });
-      await writeFile(context, JSON.stringify({ runId }), { mode: 0o600 });
-      return { configuration: { command: conveyor, args: ["__mcp", "--context", context] }, close: () => undefined };
-    } },
-  } as unknown as TaskDeps;
-  const run = async (scenario: string, { agents = ["kaveh"], signal, resumed = false, key = "key-1", issueId = "i1" }: { agents?: string[]; signal?: AbortSignal; resumed?: boolean; key?: string; issueId?: string } = {}) => {
-    await writeFile(dir("scenario.sh"), `${scenario}\n`);
-    return runTask(registry.require("agent.run"), {
-      context: { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement", stageEpoch: 1, maxAttempts: 3, enteredAt: "2026-01-01T00:00:00Z" } },
-      deps: { ...deps, issueId, ...(signal ? { signal } : {}) }, config: { agents },
-      instance: { id: "implement", stage: "implementation", idempotencyKey: key, resumed },
-    });
-  };
-  const tool = (name: string, input: unknown) => runTask(registry.require(name), {
-    context: {}, deps, config: undefined, input, instance: { id: name, stage: "implementation", idempotencyKey: name, resumed: false },
-  });
-  const starts = async () => (await readFile(path.join(w.seen, "starts"), "utf8").catch(() => "")).split("\n").filter(Boolean).length;
-  const note = (name: string) => readFile(path.join(w.seen, name), "utf8");
-  const noted = (name: string) => until(() => existsSync(path.join(w.seen, name)));
-  /** A step of a scenario that waits for `tell(name)`. */
-  const wait = (name: string) => `while [ ! -e ${w.seen}/${name} ]; do sleep 0.02; done`;
-  return { ...w, dir, claudeConfig, codexHome, toolCalls, run, tool, starts, note, noted, wait, tell: (name: string) => writeFile(path.join(w.seen, name), ""), runsOf: () => store.listRunsForStage("i1", "implementation", "producer") };
-}
+type Options = AgentWorldOptions;
+const world = (options?: Options) => agentWorld(cleanups, options);
 
 /** A bare origin that has the base branch, known to the item's worktree. */
 async function withOrigin(w: Awaited<ReturnType<typeof world>>) {
@@ -1313,5 +1237,124 @@ describe("an agent run whose container reached its process limit", () => {
     const error = await failure(w.run(`cat > /dev/null; ${bad}`));
     expect(error.message).toContain("Claude Code structured output failed validation");
     expect(error.message).not.toMatch(/process limit/i);
+  });
+});
+
+describe("an agent run whose container had a process killed for memory", () => {
+  const CODEX = CODEX_RESULT;
+  const scenarios = [["kaveh", `cat > /dev/null; ${claudeResult()}`], ["codex", CODEX]] as const;
+  const warnings = (w: Awaited<ReturnType<typeof world>>) => w.store.events().read({ issueId: "i1" }).filter((event) => event.type === "step.memoryKilled");
+  const FEEDBACK = { from: { stage: "implementation", taskInstanceId: "pushed" }, message: "Workspace has uncommitted changes" };
+  /** Records the prompt the harness reads on its stdin. */
+  const recording = (name: string, rest: string) => `cat > ${"$SEEN"}/${name}; ${rest}`;
+
+  for (const [agent, scenario] of scenarios) {
+    test(`AC-10.1, AC-11.2, AC-15.2: a successful ${agent} run passes, leaves one warning of its run and nothing of the engine in the worktree`, async () => {
+      const w = await world();
+      await w.podman.killsForMemory({ count: 2 });
+      const outcome = await w.run(scenario, { agents: [agent] });
+      expect(outcome.status).toBe("pass");
+      expect(JSON.stringify(outcome)).not.toMatch(/out of memory/i);
+      const runs = w.runsOf();
+      expect(runs.map(({ status }) => status)).toEqual(["succeeded"]);
+      expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: runs[0]!.id, stage: "implementation" }]);
+      expect(await w.leftovers()).toEqual(NOTHING);
+      expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
+      expect(git(w.workspace, "status", "--porcelain")).toBe("");
+    });
+  }
+
+  test("AC-12.1, AC-15.2: a crash after a kill fails with its exit code and leaves one warning", async () => {
+    for (const agent of ["kaveh", "codex"]) {
+      const w = await world();
+      await w.podman.killsForMemory();
+      const error = await failure(w.run("cat > /dev/null; echo crashed >&2; exit 133", { agents: [agent] }));
+      expect(error.message).toContain("exited with code 133");
+      const runs = w.runsOf();
+      expect(runs.map(({ status }) => status)).toEqual(["failed"]);
+      expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: runs[0]!.id }]);
+      expect(git(w.workspace, "status", "--porcelain")).toBe("");
+    }
+  });
+
+  test("AC-12.1: a blocked result after a kill keeps its outcome and leaves one warning", async () => {
+    const w = await world();
+    await w.podman.killsForMemory();
+    const outcome = await w.run(`cat > /dev/null; ${claudeResult("s1", { status: "blocked", outcome: "failure", reason: "needs a decision" })}`);
+    expect(outcome.status).toBe("fail");
+    expect(warnings(w)).toHaveLength(1);
+  });
+
+  test("AC-13.1, AC-13.2: the next run is told about the kill once, and only for the run right after it", async () => {
+    const w = await world();
+    const prompts = async (name: string) => (await w.note(name)).toString();
+    await w.podman.killsForMemory();
+    await w.run(recording("prompt-1", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-1" });
+    await w.podman.staysWithinMemory();
+    await w.run(recording("prompt-2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-2", attempt: 2, feedback: FEEDBACK });
+    const second = await prompts("prompt-2");
+    expect(second).toContain(FEEDBACK.message);
+    expect(second).toMatch(/out of memory/i);
+    expect(second).toMatch(/previous run/i);
+    await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 3, feedback: FEEDBACK });
+    expect(await prompts("prompt-3")).not.toMatch(/out of memory|memory limit|killed/i);
+    expect(warnings(w)).toHaveLength(1);
+  });
+
+  test("AC-13.1: a previous run that crashed after a kill gives the same note", async () => {
+    const w = await world();
+    await w.podman.killsForMemory();
+    await failure(w.run("cat > /dev/null; exit 133", { key: "key-1" }));
+    await w.podman.staysWithinMemory();
+    await w.run(recording("prompt-2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-2", attempt: 2, feedback: FEEDBACK });
+    expect(await w.note("prompt-2")).toMatch(/previous run[\s\S]*out of memory|out of memory[\s\S]*previous run/i);
+  });
+
+  test("AC-13.2: without any kill the prompt has no note", async () => {
+    const w = await world();
+    await w.run(recording("prompt-1", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-1" });
+    await w.run(recording("prompt-2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-2", attempt: 2, feedback: FEEDBACK });
+    const prompt = await w.note("prompt-2");
+    expect(prompt).toContain(FEEDBACK.message);
+    expect(prompt).not.toMatch(/out of memory|memory limit|killed/i);
+  });
+
+  test("AC-16.2, AC-17.2, AC-25.1: a repository's oom file keeps its content and its place", async () => {
+    const w = await world();
+    await w.podman.killsForMemory();
+    await writeFile(path.join(w.workspace, "oom"), "precious contents\n");
+    await w.run(`cat > /dev/null; ${claudeResult()}`);
+    expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("precious contents\n");
+    expect(git(w.workspace, "status", "--porcelain")).toBe("?? oom");
+    git(w.workspace, "add", "oom");
+    git(w.workspace, "commit", "-qm", "oom");
+    await w.run(`cat > /dev/null; ${claudeResult()}`, { key: "key-2" });
+    expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("precious contents\n");
+    expect(git(w.workspace, "status", "--porcelain")).toBe("");
+  });
+
+  test("AC-20.1, AC-26.1: a SIGKILL or an oom file without a kill is no diagnosis", async () => {
+    const w = await world();
+    await writeFile(path.join(w.workspace, "oom"), "precious contents\n");
+    const error = await failure(w.run("cat > /dev/null; kill -9 $$"));
+    expect(error.message).not.toMatch(/memory/i);
+    await failure(w.run("cat > /dev/null; exit 133", { key: "key-2" }));
+    await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 2, feedback: FEEDBACK });
+    expect(await w.note("prompt-3")).not.toMatch(/out of memory|memory limit|killed/i);
+    expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-21.2, AC-22.1: of two runs only the one whose container was killed has a warning, and the run after it none", async () => {
+    // Runs of one item share its working folder and take turns on it; the engine kills only the container of the Codex run.
+    const w = await world();
+    await w.podman.killsForMemory({ only: ["codex"] });
+    await w.run(CODEX, { agents: ["codex"], key: "key-codex" });
+    const codexRun = w.runsOf()[0]!.id;
+    await w.run(`cat > /dev/null; ${claudeResult()}`, { agents: ["kaveh"], key: "key-claude" });
+    expect(w.runsOf()).toHaveLength(2);
+    expect(warnings(w).map(({ payload }) => (payload as { runId: string }).runId)).toEqual([codexRun]);
+    await w.podman.staysWithinMemory();
+    await w.run(`cat > /dev/null; ${claudeResult()}`, { key: "key-3" });
+    expect(warnings(w)).toHaveLength(1);
   });
 });
