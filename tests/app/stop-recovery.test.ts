@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { ConveyorStore } from "../../src/db/store";
 import { deliverPushEvents } from "../../src/web/push";
+import { externalCauseKey } from "../../src/app/recovery";
 import { codexProfile } from "../../src/plugins/codex/profile";
 import { keepScriptLog } from "../../src/tasks/script-log";
 import { ciRun, recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
@@ -852,5 +853,126 @@ describe("returning to a stage and answering questions", () => {
     expect(results.map((result) => result.ok)).toEqual([false, false]);
     expect(w.store.getQuestion(question.id)).toMatchObject({ status: "open" });
     expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+  });
+});
+
+
+const outage = (item = "item") => ({ itemId: item, kind: "ci-outage", fingerprint: "runner-pool-down", evidence: "The runner pool never started the build check", observation: { kind: "ci-never-started" } });
+const neverStarted = ciRun("build", "failed", { neverStarted: { annotation: "no runner" } });
+
+describe("external cause tracking", () => {
+  test("AC-36.1 a verified external cause with no tracking issue is filed with its evidence, in the item's repository by default", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [neverStarted];
+    let result: Attempted | undefined;
+    w.setBody(async ({ attempt }) => { result = await attempt("operator.trackExternalCause", outage()); });
+    w.stop("stop-1", "item", "Check build never started");
+    await w.settle();
+    expect(result).toMatchObject({ ok: true, value: { status: "linked", issueNumber: 101 } });
+    expect(w.created).toHaveLength(1);
+    expect(w.created[0]!.address).toBe("owner/my-app");
+    expect(w.created[0]!.body).toContain("The runner pool never started the build check");
+    expect(w.created[0]!.labels).toEqual([]);
+    expect(mutationEvents(w)).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ action: "track-external-cause", target: expect.objectContaining({ issueNumber: 101 }) }) }));
+  });
+
+  test("AC-36.2 an authorized configured tracking repository is used; an unauthorized one is refused and nothing is created", async () => {
+    const w = await make({ recovery: { trackingRepository: "tracker" } });
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [neverStarted];
+    const results: Attempted[] = [];
+    w.setBody(async ({ attempt }) => {
+      w.store.pauseRepository("tracker", "maintenance", "operator");
+      results.push(await attempt("operator.trackExternalCause", outage()));
+      w.store.resumeRepository("tracker");
+      results.push(await attempt("operator.trackExternalCause", outage()));
+    });
+    w.stop("stop-1", "item", "Check build never started");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, true]);
+    expect(w.created.map((issue) => issue.address)).toEqual(["owner/tracker"]);
+    const { configSchema } = await import("../../src/config/schema");
+    expect(configSchema.safeParse({}).success).toBe(false);
+  });
+
+  test("AC-36.3 an unverified external cause files nothing", async () => {
+    const results: Attempted[] = [];
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed")];
+    w.setBody(async ({ attempt }) => {
+      results.push(await attempt("operator.trackExternalCause", { itemId: "item", kind: "ci-outage", fingerprint: "f", evidence: "The runner pool is down, trust me" }));
+      results.push(await attempt("operator.trackExternalCause", outage()));
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, false]);
+    expect(w.created).toEqual([]);
+  });
+
+  test("AC-37.1 a second item with the same verified cause is linked to the existing tracking issue", async () => {
+    const w = await make();
+    for (const [id, number] of [["item", 1], ["second", 2]] as const) { w.seed(id, number); w.withChange(id); }
+    w.ci.runs = [neverStarted];
+    w.setBody(async ({ call, input }) => { await call("operator.trackExternalCause", outage(input.prompt.includes("Item second") ? "second" : "item")); });
+    w.stop("stop-1", "item", "Check build never started");
+    await w.settle();
+    w.stop("stop-2", "second", "Check build never started");
+    await w.settle();
+    expect(w.created).toHaveLength(1);
+    expect(mutationEvents(w, "second")).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ target: expect.objectContaining({ issueNumber: 101 }) }) }));
+    expect(messages(w, "second").some((message) => message.includes("issues/101"))).toBe(true);
+    expect(w.comments.map((comment) => comment.number)).toEqual([101]);
+  });
+
+  test("AC-38.1 two runs reporting the same cause concurrently produce a single tracking issue", async () => {
+    const w = await make();
+    for (const [id, number] of [["item", 1], ["second", 2]] as const) { w.seed(id, number); w.withChange(id); }
+    w.ci.runs = [neverStarted];
+    const gate = Promise.withResolvers<void>();
+    w.gates.createIssue = gate.promise;
+    w.setBody(async ({ call, input }) => { await call("operator.trackExternalCause", outage(input.prompt.includes("Item second") ? "second" : "item")); });
+    w.stop("stop-1", "item", "Check build never started");
+    w.stop("stop-2", "second", "Check build never started");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    gate.resolve();
+    await w.settle();
+    expect(w.created).toHaveLength(1);
+    expect(mutationEvents(w, "item")).toHaveLength(1);
+    expect(mutationEvents(w, "second")).toHaveLength(1);
+  });
+
+  test("AC-39.1 after a restart a later report reuses the recorded tracking issue, and an interrupted filing resumes without a duplicate", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [neverStarted];
+    const itemOf = (prompt: string) => /Item (\w+),/.exec(prompt)![1]!;
+    w.setBody(async ({ call, input }) => { await call("operator.trackExternalCause", outage(itemOf(input.prompt))); });
+    w.stop("stop-1", "item", "Check build never started");
+    await w.settle();
+    expect(w.created).toHaveLength(1);
+    await w.restart();
+    w.seed("second", 2);
+    w.withChange("second");
+    w.stop("stop-2", "second", "Check build never started");
+    await w.settle();
+    expect(w.created).toHaveLength(1);
+    expect(mutationEvents(w, "second")).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ target: expect.objectContaining({ issueNumber: 101 }) }) }));
+    // An interrupted filing: the row was claimed and the source created the issue, but the link was never recorded.
+    const interrupted = externalCauseKey("ci-outage", "other-outage");
+    w.store.claimRecoveryCause(interrupted, "repo");
+    w.created.push({ address: "owner/my-app", title: "t", body: `<!-- conveyor-recovery-cause:${interrupted} -->`, labels: [], number: 555 });
+    w.seed("third", 3);
+    w.withChange("third");
+    w.setBody(async ({ call }) => { await call("operator.trackExternalCause", { ...outage("third"), fingerprint: "other-outage" }); });
+    w.stop("stop-3", "third", "Check build never started");
+    await w.settle();
+    expect(w.created).toHaveLength(2);
+    expect(w.store.recoveryCause(interrupted)).toMatchObject({ issueNumber: 555 });
   });
 });

@@ -88,7 +88,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
       ...(options.steering === false ? {} : { steering: {
         agent: "operator", workspace: root,
         ...(options.periodic ? { periodic: { intervalMs: 60_000 } } : {}),
-        ...(options.recovery === undefined || options.recovery ? { recovery: { enabled: true, windowMs: 30 * 60_000, ...recovery } } : {}),
+        ...(options.recovery === undefined || options.recovery ? { recovery: { enabled: true, windowMs: 1_500, ...recovery } } : {}),
       } }),
     },
     runners: {
@@ -109,7 +109,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
   } as unknown as ConveyorConfig;
 
   const sourceIssues = new Map<number, SourceIssue>();
-  const created: Array<{ address: string; title: string; body: string; labels: readonly string[] }> = [];
+  const created: Array<{ address: string; title: string; body: string; labels: readonly string[]; number: number }> = [];
   const comments: Array<{ address: string; number: number; body: string }> = [];
   const labelWrites: Array<{ number: number; labels: string[] }> = [];
   const gates = { getIssue: null as null | Promise<void>, createIssue: null as null | Promise<void> };
@@ -136,10 +136,14 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     async hasCommentWithMarker() { return false; },
     async addComment(address: string, number: number, body: string) { comments.push({ address, number, body }); return 1; },
     async upsertStatusComment() { return "status-comment"; },
+    async findIssueByMarker(address: string, marker: string) {
+      const found = created.find((issue) => issue.address === address && issue.body.includes(marker));
+      return found ? { id: `created-${found.number}`, number: found.number, url: `https://example.com/${found.address}/issues/${found.number}`, title: found.title, body: found.body, state: "open" as const, stateReason: null, labels: [], updatedAt: new Date().toISOString() } : null;
+    },
     async createIssue(input: { address: string; title: string; body: string; labels: readonly string[] }) {
       if (gates.createIssue) await gates.createIssue;
-      created.push(input);
       nextCreated += 1;
+      created.push({ ...input, number: nextCreated });
       return { id: `created-${nextCreated}`, number: nextCreated, url: `https://example.com/${input.address}/issues/${nextCreated}`, title: input.title, body: input.body, state: "open" as const, stateReason: null, labels: [...input.labels], updatedAt: new Date().toISOString() };
     },
   };
@@ -160,7 +164,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
   const runs: Array<{ agent: "primary" | "fallback"; prompt: string; runId: string }> = [];
   let body: RunBody = () => undefined;
   let release: (() => void) | null = null;
-  const store = await ConveyorStore.open(databasePath);
+  let store = await ConveyorStore.open(databasePath);
   for (const [id, address] of [["repo", "owner/my-app"], ["tracker", "owner/tracker"]] as const) {
     store.upsertRepository({ id, configName: id, source: "github", address, folder: root, configHash: config.hash });
   }
@@ -222,7 +226,8 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
   }
   /** A change request for the item with the given checks on the current head. */
   function withChange(issueId: string) {
-    store.upsertPullRequest({ issueId, id: "pr-5", number: 5, url: "https://example.com/owner/my-app/pull/5", state: "open" });
+    // The code host fake answers for pull request 5 whichever item asks; the stored id is only the item's own handle.
+    store.upsertPullRequest({ issueId, id: issueId === "item" ? "pr-5" : `pr-5-${issueId}`, number: 5, url: "https://example.com/owner/my-app/pull/5", state: "open" });
   }
   async function settle() {
     await store.events().settled();
@@ -231,7 +236,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
   }
 
   return {
-    root, config, store, github, ci, host, changes, sourceIssues, created, comments, labelWrites, gates, runs, instructions,
+    root, config, get store() { return store; }, github, ci, host, changes, sourceIssues, created, comments, labelWrites, gates, runs, instructions,
     get service() { return live; },
     setBody(next: RunBody) { body = next; },
     seed, stop, stopQuietly, withChange, settle,
@@ -240,6 +245,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     async restart() {
       await live.close();
       const reopened = await ConveyorStore.open(databasePath);
+      store = reopened;
       live = build(reopened);
       return { store: reopened, service: live };
     },

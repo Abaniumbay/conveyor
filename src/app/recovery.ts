@@ -93,6 +93,8 @@ export interface RecoveryDeps {
   itemHistory: OperatorFacade["itemHistory"];
   /** Creates a tracking issue (not enrolled) in a configured repository. */
   createTrackingIssue: (repositoryId: string, title: string, body: string, marker: string) => Promise<{ number: number; url: string }>;
+  /** A tracking issue already filed for the marker (a filing that was interrupted after the source created it), or null. */
+  findTrackingIssue: (repositoryId: string, marker: string) => Promise<{ number: number; url: string } | null>;
   commentOnIssue: (repositoryId: string, number: number, markdown: string) => Promise<void>;
   /** Whether a repository is trusted for Conveyor's writes. */
   repositoryAuthorized: (repositoryId: string) => boolean;
@@ -105,6 +107,11 @@ const BASE_ACTORS = new Set(["scheduled-operator", RECOVERY_ACTOR, "operator"]);
 export function causeKey(stage: string | null, reason: string | null): string {
   const text = (reason ?? "unknown").toLowerCase().replace(/\b[0-9a-f]{7,40}\b/g, "#").replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
   return createHash("sha256").update(`${stage ?? ""}\u0000${text}`).digest("hex").slice(0, 24);
+}
+
+/** The identity of an external cause: the same kind and fingerprint are the same cause, whichever item reports it. */
+export function externalCauseKey(kind: string, fingerprint: string): string {
+  return createHash("sha256").update(`${kind}\u0000${fingerprint}`).digest("hex").slice(0, 24);
 }
 
 /** The failing tests a CI or script log names. */
@@ -504,6 +511,26 @@ export class Recovery {
     }
   }
 
+  /** Verifies an external cause against what Conveyor can observe; an assertion alone proves nothing. */
+  async #verifyCause(issue: StoredIssue, observation: RecoveryObservation): Promise<void> {
+    switch (observation.kind) {
+      case "ci-never-started": {
+        const ci = await this.#deps.ci(issue);
+        const runs = ci ? await ci.provider.list(ci.change, ci.headSha) : [];
+        if (!runs.some((run) => run.neverStarted !== undefined)) throw new Error("the cause is not verified: no check on the current head never started");
+        return;
+      }
+      case "usage-limit-active":
+        if (await this.#deps.observations.usageLimitCleared?.(issue) !== false) throw new Error("the cause is not verified: the usage limit is not observed as active");
+        return;
+      case "worker-unavailable":
+        if (await this.#deps.observations.workerAvailable?.(issue) !== false) throw new Error("the cause is not verified: a worker is available");
+        return;
+      default:
+        throw new Error(`the cause is not verified: unknown observation ${observation.kind}`);
+    }
+  }
+
   /** Names the failing test of the failed check or script, so the resumed agent hears it. */
   async #failureFeedback(scope: Scope, issue: StoredIssue): Promise<string[]> {
     const texts = [...scope.logs];
@@ -635,11 +662,11 @@ export class Recovery {
     const { store, config } = this.#deps;
     const issue = this.#scoped(scope, input.itemId, true);
     if (!input.observation) throw new Error("the evidence is not verified: an external cause needs an observation Conveyor can check");
-    await this.#verify(scope, issue, input.evidence, input.observation);
+    await this.#verifyCause(issue, input.observation);
     const recovery = config.web!.steering!.recovery!;
     const repositoryId = recovery.trackingRepository ?? issue.repositoryId;
     if (!config.repositories[repositoryId] || !this.#deps.repositoryAuthorized(repositoryId)) throw new Error(`repository ${repositoryId} is not an authorized configured repository for tracking issues`);
-    const key = createHash("sha256").update(`${input.kind}\u0000${input.fingerprint}`).digest("hex").slice(0, 24);
+    const key = externalCauseKey(input.kind, input.fingerprint);
     const marker = `conveyor-recovery-cause:${key}`;
     let filed = this.#filing.get(key);
     let created = false;
@@ -649,6 +676,8 @@ export class Recovery {
         const known = store.recoveryCause(key);
         if (known?.issueNumber != null && known.issueUrl) { created = false; return { number: known.issueNumber, url: known.issueUrl }; }
         store.claimRecoveryCause(key, repositoryId);
+        const interrupted = await this.#deps.findTrackingIssue(repositoryId, marker).catch(() => null);
+        if (interrupted) { created = false; store.completeRecoveryCause(key, interrupted.number, interrupted.url); return interrupted; }
         const made = await this.#deps.createTrackingIssue(repositoryId, input.title?.trim() || `External cause: ${input.kind}`, [
           `<!-- ${marker} -->`, `Cause: ${input.kind}`, `Fingerprint: ${input.fingerprint}`, "", "Evidence:", input.evidence, "", `First affected item: ${issue.id}`,
         ].join("\n"), marker);

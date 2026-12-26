@@ -679,6 +679,15 @@ export class GitHubAdapter implements ItemSourceClient {
     return sourceIssue(input.address, issue);
   }
 
+  async findIssueByMarker(address: string, marker: string): Promise<SourceIssue | null> {
+    const found = await this.transport.request<{ items?: GitHubIssue[] }>({
+      method: "GET",
+      path: `search/issues?q=${encodeURIComponent(`"${marker}" repo:${address} in:body is:issue`)}&per_page=5`,
+    });
+    const match = (found.items ?? []).find((item) => (item.body ?? "").includes(marker));
+    return match ? sourceIssue(address, match) : null;
+  }
+
   async createChildIssue(input: {
     address: string;
     parentNumber: number;

@@ -467,6 +467,10 @@ export class ConveyorService {
         const created = await this.executionSource(repositoryId).createIssue({ address: repository.address, title, body, labels: [] });
         return { number: created.number, url: created.url };
       },
+      findTrackingIssue: async (repositoryId, marker) => {
+        const found = await this.executionSource(repositoryId).findIssueByMarker?.(config.repositories[repositoryId]!.address, marker);
+        return found ? { number: found.number, url: found.url } : null;
+      },
       commentOnIssue: async (repositoryId, number, markdown) => {
         await this.executionSource(repositoryId).addComment(config.repositories[repositoryId]!.address, number, markdown);
       },
