@@ -38,7 +38,7 @@ async function world() {
       { name: TOOL, input, actor: null, grant: { runId: "run-1", stageId: "steering", issueScoped: false, actor: null, tasks: new Set([TOOL]) } },
       {
         registry: createTaskRegistry(),
-        deps: () => ({ store, operator: scope ? { stopSummary: scope } : {} }) as unknown as TaskDeps,
+        deps: () => ({ store, operator: scope ? { stopExplanation: scope } : {} }) as unknown as TaskDeps,
         liveHeadSha: async () => null,
         store,
       },
