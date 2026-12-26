@@ -1639,13 +1639,26 @@ describe("choosing among a stopped item's options", () => {
     }
   });
 
-  test("AC-32.1 AC-32.2 while a retry waits, who-acts says nobody needs to; before and after it does not", async () => {
-    const { store, cli } = await running();
-    stop(store, "issue-1");
-    expect((await shownJson(cli)).explanation).toMatchObject({ whoActs: "You: pick an option below." });
-    await cli("item", "choose", "app:1", await optionId(cli, "Try again later"));
-    expect(((await shownJson(cli)).explanation as unknown as { whoActs: string }).whoActs).toContain("Nobody needs to act");
-    expect((await cli("item", "show", "app:1")).out).toContain("Nobody needs to act");
+  test("AC-32.1 AC-32.2 while a retry waits, who-acts says nobody needs to and when Conveyor retries; before it does not", async () => {
+    const t0 = new Date("2026-12-26T12:00:00Z");
+    setSystemTime(t0);
+    try {
+      const { store, cli } = await running();
+      stop(store, "issue-1");
+      const before = (await cli("item", "show", "app:1")).out;
+      expect(before).not.toContain("Nobody needs to act");
+      expect((await shownJson(cli)).explanation).toMatchObject({ whoActs: "You: pick an option below." });
+      await cli("item", "choose", "app:1", await optionId(cli, "Try again later"));
+      const retryAt = new Date(t0.getTime() + 30 * 60_000).toISOString();
+      const whoActs = ((await shownJson(cli)).explanation as unknown as { whoActs: string }).whoActs;
+      expect(whoActs).toContain("Nobody needs to act");
+      expect(whoActs).toContain(retryAt);
+      const shown = (await cli("item", "show", "app:1")).out;
+      expect(shown).toContain("Nobody needs to act");
+      expect(shown).toContain(retryAt);
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("AC-43.1 AC-42.2 a retry chosen for later survives a restart and does nothing when the item was retried by hand before", async () => {
