@@ -307,7 +307,9 @@ export class WorkerJobs {
     const started = run.start("");
     signal.addEventListener("abort", () => started.kill(), { once: true });
     const read = async (name: "stdout" | "stderr") => { let text = ""; for await (const bytes of started[name]) text += new TextDecoder().decode(bytes); return text; };
-    const [out] = await Promise.all([read("stdout"), read("stderr"), started.exited.catch(() => 1)]);
+    const [out, err, code] = await Promise.all([read("stdout"), read("stderr"), started.exited.catch(() => 1)]);
+    // What `podman run` exits with when the container could not be created or its command invoked: the sandbox did not start.
+    if ([125, 126, 127].includes(code) && !out.includes("git ")) return { ...answer, sandbox: { ok: false, message: (err.trim() || `the engine exited with ${code}`).slice(0, 2_000) } };
     return { ...answer, ...readProbe(out, spec) };
   }
 

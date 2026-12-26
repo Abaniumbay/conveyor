@@ -85,9 +85,9 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
 }
 
 /** The job a check stands for when a worker is chosen for it: no memory or CPUs, so only what a worker is and has decides. */
-const probeRequest = ({ repositoryId, environment, harness, spec }: EnvironmentProbe): JobRequest => ({
+const probeRequest = ({ repositoryId, environment, spec }: EnvironmentProbe): JobRequest => ({
   id: `environment-check:${repositoryId}:${environment}`, origin: { repositoryId, itemId: "", stageId: "", stepId: "" }, image: spec.image.reference,
-  ...(harness ? { harness } : {}), architecture: spec.image.platform === undefined ? undefined : spec.image.platform === "linux/arm64" ? "arm64" : "x64",
+  architecture: spec.image.platform === undefined ? undefined : spec.image.platform === "linux/arm64" ? "arm64" : "x64",
 });
 
 const isRemote = (job: ScriptJob): job is RemoteScript => job.confinement === "container" && job.remote !== undefined;
