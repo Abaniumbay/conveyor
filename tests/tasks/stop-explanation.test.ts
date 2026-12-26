@@ -223,7 +223,7 @@ describe("operator.recordStopExplanation", () => {
     await refuses(stopId, input);
     await refuses(stopId, { ...V, certainty: "maybe" });
     await refuses(stopId, { ...V, certainty: "" });
-    for (const certainty of ["certain", "likely", "unknown"]) {
+    for (const certainty of (["certain", "likely", "unknown"] as const)) {
       await call(stopId, { ...V, certainty });
       expect(stored(stopId)?.certainty).toBe(certainty);
     }
@@ -251,7 +251,7 @@ describe("a repeated stop", () => {
     const t = await world();
     const { w, issueId } = t;
     const indicator = (head: string) => w.store.saveIndicator(issueId, head, {
-      id: "ci", label: "CI", state: "passed", detail: "", progress: "", url: null, observedAt: new Date().toISOString(), entries: [], reference: null,
+      id: "ci", label: "CI", state: "passing", detail: "", progress: "", url: null, observedAt: new Date().toISOString(), entries: [], reference: null,
     }, true);
     indicator(options.first);
     const stop1 = t.transition("stopped");

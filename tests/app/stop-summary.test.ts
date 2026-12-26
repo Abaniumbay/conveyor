@@ -129,7 +129,7 @@ describe("stop-summary Operator run", () => {
     expect(allowed.sort()).toEqual(["operator.findItem", "operator.getBoard", "operator.getItemHistory", "operator.recordStopExplanation"]);
     expect(rejected).toEqual([]);
     expect(tokenValue).not.toBe("");
-    expect(recorded(f)?.whatHappened).toBe(EXPLANATION.whatHappened);
+    expect(recorded(f)?.whatHappened).toBe(EXPLANATION.whatHappened as string);
     expect(snapshot(f.store)).toEqual(before);
     f.stop("stop-2");
     await finish(f);

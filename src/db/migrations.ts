@@ -1541,6 +1541,7 @@ export const migrations: readonly Migration[] = [
         run_at TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS item_scheduled_retries_run_at ON item_scheduled_retries(run_at, id);
     `,
   },
 ];
