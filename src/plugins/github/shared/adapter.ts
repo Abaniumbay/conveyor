@@ -679,6 +679,15 @@ export class GitHubAdapter implements ItemSourceClient {
     return sourceIssue(input.address, issue);
   }
 
+  async findIssueByMarker(address: string, marker: string): Promise<SourceIssue | null> {
+    const found = await this.transport.request<{ items?: GitHubIssue[] }>({
+      method: "GET",
+      path: `search/issues?q=${encodeURIComponent(`"${marker}" repo:${address} in:body is:issue`)}&per_page=5`,
+    });
+    const match = (found.items ?? []).find((item) => (item.body ?? "").includes(marker));
+    return match ? sourceIssue(address, match) : null;
+  }
+
   async createChildIssue(input: {
     address: string;
     parentNumber: number;
@@ -1072,6 +1081,17 @@ export class GitHubAdapter implements ItemSourceClient {
       body: { body: input.body, commit_id: input.commitId, path: input.path, line: input.line, side: "RIGHT" },
     });
     return { id: comment.id, url: comment.html_url };
+  }
+
+  /** The commit a branch points at, or null when the branch does not exist. */
+  async branchHead(address: string, branch: string): Promise<string | null> {
+    try {
+      const ref = await this.transport.request<{ object?: { sha?: string } }>({ method: "GET", path: `repos/${address}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}` });
+      return ref.object?.sha ?? null;
+    } catch (error) {
+      if (error instanceof GitHubTransportError && /HTTP 404/.test(error.stderr)) return null;
+      throw error;
+    }
   }
 
   /** Deletes a branch ref; false when it does not exist. */

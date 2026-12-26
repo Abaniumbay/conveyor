@@ -199,12 +199,17 @@ Gate open: advance. Gate `fail`: run the stage's actions again with `run.feedbac
 | `operator.answerItemQuestion` | tool | - | - | Answer an open question for a scheduled-check target only when the answer follows unambiguously from the quoted current source or recorded conversation evidence. |
 | `operator.findItem` | tool | - | - | Find visible board items by #123, 123, repository 123, repository#123, owner/repository#123, or repository-id:123. Returns every visible match and says explicitly when none is on this configured board. |
 | `operator.getBoard` | tool | - | - | Read the reconciled board, configured repository health, and item state without changing anything. |
+| `operator.getFailureLog` | tool | - | - | Read the complete failure log (no tail limit) of a failed check on the stop's current head, or of the failed script step of the stopped attempt. Returns an explicit unavailable result when the log cannot be read. |
 | `operator.getItemHistory` | tool | - | - | Read a bounded, pageable diagnostic history for one visible configured board item. Its itemId accepts the same supported reference forms as operator.findItem. |
+| `operator.handOver` | tool | - | - | Hand the current stop to the owner when only a person can act: records the reason, what was tried and the owner's choices, and releases the stop notification. |
 | `operator.moveBacklogItem` | tool | - | - | Move an eligible top-level backlog item up, down, before another item, or to the end. |
 | `operator.recordStopExplanation` | tool | - | - | Record the explanation of the item's current stop for its owner, in plain words: what happened (one sentence), the cause and how sure you are (certain, likely or unknown; say unknown when it is), whether finished work is at risk (finishedWork: safe or at-risk; Conveyor words it and lists the waiting items itself), who has to act, and two to four options with exactly one recommended. Each option has a label, a kind (retry-now, retry-later with delayMinutes, return with an earlier stage, or pause), its cost or risk, and for the recommended one the reason. Conveyor writes what each option does. Never write finding ids, criterion numbers, commit hashes or tool names. Only for the item and stop this run was started for; it never changes the item. |
 | `operator.reportStoppedItemOutcome` | tool | - | - | Record why an inspected scheduled-check target remains stopped when the Operator cannot safely retry it or answer its question. |
+| `operator.requestCiRerun` | tool | - | - | Request a rerun of one failed, rerunnable required check on the stopped item's current head through the CI provider. |
 | `operator.retryItem` | tool | - | - | Retry an eligible stopped board item after the owner explicitly requests it. |
 | `operator.retryStoppedItem` | tool | - | - | Retry a scheduled-check target only after inspecting its history and quoting current evidence that the blocker is resolved or a new attempt is warranted. |
+| `operator.returnToStage` | tool | - | - | Return the stopped item to an earlier configured stage of its pipeline when verified evidence shows the work belongs there. |
+| `operator.trackExternalCause` | tool | - | - | Report a verified cause outside the item: files one tracking issue per cause (or links the item to the existing one). Needs an observation Conveyor can verify. |
 
 ### release
 

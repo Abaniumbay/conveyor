@@ -61,6 +61,14 @@ type ScheduledOperatorCheck = {
 };
 type ItemReference = { id: string; repositoryId: string; number: number; url: string; title: string };
 
+/** What the steering needs of autonomous recovery. */
+export interface RecoveryHook {
+  enabled: boolean;
+  has(runId: string): boolean;
+  tools(runId: string, base: Pick<NonNullable<TaskDeps["operator"]>, "board" | "findItem" | "moveBacklog" | "retry">): NonNullable<TaskDeps["operator"]>;
+  pass(): Promise<string | null>;
+}
+
 export interface SteeringDeps {
   config: ConveyorConfig;
   store: Pick<ItemStore, "getIssue" | "listIssues" | "listDependencies" | "repositoryPause">
@@ -110,9 +118,54 @@ export class Steering {
   /** The stops a summary run was started for, so each stop gets one. */
   readonly #stopSummaryStarted = new Set<string>();
   readonly #scheduledChecks = new Map<string, ScheduledOperatorCheck>();
+  /** Autonomous stop recovery, when the service has it. */
+  #recovery: RecoveryHook | undefined;
 
   constructor(deps: SteeringDeps) {
     this.#deps = deps;
+  }
+
+  /** Gives the steering the recovery whose runs use its grants and whose pass replaces the scheduled check. */
+  attachRecovery(recovery: RecoveryHook): void {
+    this.#recovery = recovery;
+  }
+
+  /**
+   * Runs the Operator agent for one stop-recovery run: its own run record bound to the item, a grant of
+   * exactly the given tools, and the steering runner. Throws when the run failed.
+   */
+  async runRecovery(input: { runId: string; issueId: string; stopId: string; agentId: string; prompt: string; tools: readonly string[]; deadline: number }): Promise<void> {
+    const { config, store } = this.#deps;
+    const agent = config.agents[input.agentId];
+    if (!agent) throw new Error(`Unknown steering agent: ${input.agentId}`);
+    const runner = this.#steeringRunner(agent.runner);
+    store.createRun({
+      id: input.runId, issueId: input.issueId, stageId: "steering", attempt: 1, kind: "steering", status: "running",
+      configHash: config.hash, startedAt: new Date().toISOString(),
+    });
+    store.appendRunEvent(input.runId, "operator.recovery", { issueId: input.issueId, stopId: input.stopId, agentId: input.agentId });
+    const controller = new AbortController();
+    this.#active.set(input.runId, controller);
+    // The recovery window bounds the invocation: a run still going at its end is interrupted.
+    const timer = setTimeout(() => controller.abort(), Math.max(0, input.deadline - Date.now()));
+    try {
+      await this.#execute(input.runId, input.prompt, input.agentId, { ...agent, tasks: [...input.tools] }, runner, config.web!.steering!.workspace, controller.signal, "recovery");
+    } finally {
+      clearTimeout(timer);
+      this.#active.delete(input.runId);
+    }
+    const run = store.getRun(input.runId);
+    if (run?.status !== "succeeded") {
+      const reason = (run?.result as { reason?: string } | null)?.reason ?? `the recovery run ${run?.status ?? "ended"}`;
+      throw new Error(reason);
+    }
+  }
+
+  /** Whether the agent can run recovery: it exists and its harness can run the Operator. */
+  agentUsable(agentId: string): boolean {
+    const agent = this.#deps.config.agents[agentId];
+    if (!agent) return false;
+    try { this.#steeringRunner(agent.runner); return true; } catch { return false; }
   }
 
   /** How many steering runs (a person's or a scheduled check) are running. */
@@ -139,6 +192,11 @@ export class Steering {
   /** The Operator tools a steering grant's run may use; a scheduled check's are limited to its targets. */
   operatorTools(runId: string, stopExplanation: { itemId: string; stopId: string } | undefined): NonNullable<TaskDeps["operator"]> {
     const scheduled = this.#scheduledChecks.has(runId);
+    const base = this.#baseTools(runId, stopExplanation, scheduled);
+    return this.#recovery?.has(runId) ? this.#recovery.tools(runId, base) : base;
+  }
+
+  #baseTools(runId: string, stopExplanation: { itemId: string; stopId: string } | undefined, scheduled: boolean): NonNullable<TaskDeps["operator"]> {
     return {
       scheduled,
       ...(stopExplanation ? { stopExplanation } : {}),
@@ -155,7 +213,7 @@ export class Steering {
         if (scheduled && !this.#scheduledChecks.get(runId)?.targets.has(issue.id)) {
           throw new Error("scheduled checks may inspect history only for their stopped targets");
         }
-        const history = await this.#itemHistory({ ...input, itemId: issue.id });
+        const history = await this.itemHistory({ ...input, itemId: issue.id });
         if (scheduled) this.#scheduledChecks.get(runId)?.inspected.add(issue.id);
         return history;
       },
@@ -174,6 +232,7 @@ export class Steering {
   async runScheduledCheck(): Promise<string | null> {
     const { config, store } = this.#deps;
     const steering = config.web?.steering;
+    if (this.#recovery?.enabled) return this.#recovery.pass();
     if (!steering?.periodic || !this.#deps.lastReconciledAt() || this.#deps.reconcileErrors().size > 0 ||
       this.#deps.shuttingDown() || this.#deps.draining() || this.#active.size > 0) return null;
     const targets = store.listIssues().filter((issue) =>
@@ -216,7 +275,7 @@ export class Steering {
       "You may answer only an open target question when its answer is unambiguous and you quote the current issue, acceptance criteria, or recorded conversation evidence.",
       "For every inspected target you cannot safely retry or answer, use the outcome-reporting tool to record why it remains stopped. Do not move backlog items, inspect or act on unrelated items, or make up owner preferences.",
     ].join("\n");
-    const completion = this.#execute(runId, prompt, steering.agent, { ...agent, tasks: allowed }, runner, steering.workspace, controller.signal, true)
+    const completion = this.#execute(runId, prompt, steering.agent, { ...agent, tasks: allowed }, runner, steering.workspace, controller.signal, "scheduled")
       .finally(() => {
         const check = this.#scheduledChecks.get(runId);
         const run = store.getRun(runId);
@@ -432,7 +491,7 @@ export class Steering {
     runner: HarnessRunnerConfig,
     workspace: string,
     signal: AbortSignal,
-    scheduled = false,
+    role: "chat" | "scheduled" | "recovery" = "chat",
   ): Promise<void> {
     const { config, store } = this.#deps;
     const started = performance.now();
@@ -452,7 +511,7 @@ export class Steering {
           instructions.trim(),
           conveyorToolGuidance(agent.tasks, toolNameGuidance),
           "",
-          scheduled ? "You are the scheduled Conveyor Operator. Work only within the scheduled check." : "You are the authenticated Conveyor steering agent. Work only within the user's request.",
+          role === "recovery" ? "You are the Conveyor Operator recovering one stopped item. Work only within that stop." : role === "scheduled" ? "You are the scheduled Conveyor Operator. Work only within the scheduled check." : "You are the authenticated Conveyor steering agent. Work only within the user's request.",
           "Inspect current state before changing it. Never close source issues. Finish with a concise report of actions, verification, and anything still unresolved.",
           "Use agent.reportProgress only for concise user-facing updates. Never expose private reasoning, raw command output, command names, or tool-call mechanics in those updates.",
           "",
@@ -650,7 +709,7 @@ export class Steering {
   }
 
   /** History is deliberately bounded by transition, run, and event limits and rejects non-board references uniformly. */
-  async #itemHistory(input: {
+  async itemHistory(input: {
     itemId: string;
     beforeRunId?: string;
     eventRunId?: string;

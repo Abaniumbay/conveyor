@@ -301,6 +301,10 @@ export class GitHubActionsCiProvider implements CiProvider {
     return focusGitHubActionsLog(await this.github.jobLog(change.repository, Number(runId), Number(change.changeId)), lines);
   }
 
+  async fullLog(change: CiChange, runId: string): Promise<string> {
+    return this.github.jobLog(change.repository, Number(runId), Number(change.changeId));
+  }
+
   async reports(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options: CiReportReadOptions = {}): Promise<CiTestReport[]> {
     const reports: CiTestReport[] = [];
     const workflowIds = new Set<number>();

@@ -21,14 +21,14 @@ const SCRIPT = path.join(import.meta.dir, "../fixtures/scripts/recovering.ts");
 const success = (summary = "done") => ({ version: 1, outcome: "success", status: "deployed", summary, reason: null });
 const failure = { version: 1, outcome: "failure", status: "broken", summary: "it broke", reason: "boom" };
 
-async function world(control: Record<string, unknown>, options: { workers?: boolean; signal?: AbortSignal } = {}) {
+async function world(control: Record<string, unknown>, options: { workers?: boolean; signal?: AbortSignal; artifacts?: string } = {}) {
   const folder = await mkdtemp(path.join(tmpdir(), "conveyor-script-"));
   directories.push(folder);
   await writeFile(path.join(folder, "control.json"), JSON.stringify(control));
   const database = await ConveyorStore.open(path.join(folder, "..", `${path.basename(folder)}.sqlite`));
   const deps = {
     store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null, stepExecutions: () => database.stepExecutions() },
-    config: { settings: { interruptGraceMs: 100 }, ...(options.workers ? { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: {} } } : {}) },
+    config: { settings: { interruptGraceMs: 100, ...(options.artifacts ? { artifacts: options.artifacts } : {}) }, ...(options.workers ? { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: {} } } : {}) },
     ...(options.signal ? { signal: options.signal } : {}),
     repository: { id: "repo", address: "o/r", folder, baseBranch: "main" },
     issueId: "i1",
@@ -317,6 +317,17 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     expect((check as { details: string }).details).toContain("boom");
   });
 
+  test("AC-20 a failed script step keeps its complete output under the artifacts directory", async () => {
+    const artifacts = await mkdtemp(path.join(tmpdir(), "conveyor-script-artifacts-"));
+    directories.push(artifacts);
+    const w = await world({ apply: { ...failure, metrics: { big: "x".repeat(10_000) } } }, { artifacts });
+    try {
+      await w.run("replay-safe", false);
+      const [execution] = w.executions();
+      const kept = await readFile(path.join(artifacts, "script-logs", "i1", `${execution!.id}.log`), "utf8");
+      expect(kept).toContain("x".repeat(10_000));
+    } finally { w.close(); }
+  });
   test("keeps the concrete failure reason even when it falls outside the output tail", async () => {
     const w = await world({ apply: { ...failure, metrics: { big: "x".repeat(10_000) } } });
     const result = output(await w.run("replay-safe", false));

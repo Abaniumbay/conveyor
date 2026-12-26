@@ -882,3 +882,57 @@ describe("harness runners", () => {
     await expect(loadWith(pi("workspaceAccess: read-only", "harnessSettings: { x: 1 }"))).rejects.toThrow("agents.worker runs on pi, which does not take harnessSettings");
   });
 });
+
+describe("web.steering.recovery", () => {
+  const document = (steering: string) => `
+settings: {}
+web:
+  steering:
+    agent: worker
+    workspace: /tmp/steering
+${steering}
+labels:
+  stageTemplate: "conveyor:{stage}"
+  states: { done: done }
+  metadata: { closable: close, orderTemplate: "order:{number}" }
+sources: { github: { type: github } }
+runners: { codex: { type: codex, command: codex } }
+agents:
+  worker:
+    runner: codex
+    instructions: /tmp/worker.md
+    workspaceAccess: read-only
+    tools: [item.get]
+pipelines:
+  default:
+    successStatuses: [done]
+    failureStatuses: [blocked]
+    stages:
+      - { id: work, run: { agent: worker }, concurrency: 1 }
+repositories:
+  sample: { source: github, address: owner/sample, folder: /tmp/sample, pipeline: default }
+`;
+  const load = async (steering: string) => {
+    const directory = await temporaryDirectory();
+    await writeFile(path.join(directory, "conveyor.yml"), document(steering));
+    return loadConfig(directory);
+  };
+
+  test("is off by default and takes a window, a fallback agent and a tracking repository", async () => {
+    expect((await load("")).web.steering?.recovery).toBeUndefined();
+    const config = await load("    recovery: { enabled: true, window: 20m, fallbackAgent: worker, trackingRepository: sample }");
+    expect(config.web.steering?.recovery).toEqual({ enabled: true, fallbackAgent: "worker", trackingRepository: "sample", windowMs: 1_200_000 });
+    expect((await load("    recovery: { enabled: true }")).web.steering?.recovery).toMatchObject({ enabled: true, windowMs: 1_800_000 });
+  });
+
+  test("a fallback agent or tracking repository that is not configured is refused, naming the key", async () => {
+    await expect(load("    recovery: { enabled: true, fallbackAgent: missing }")).rejects.toThrow(/web\.steering\.recovery\.fallbackAgent.*unknown agent "missing"/s);
+    await expect(load("    recovery: { enabled: true, trackingRepository: owner/other }")).rejects.toThrow(/web\.steering\.recovery\.trackingRepository.*unknown repository "owner\/other"/s);
+  });
+
+  test("recovery belongs to the steering block: a web-level recovery key is refused", async () => {
+    const directory = await temporaryDirectory();
+    await writeFile(path.join(directory, "conveyor.yml"), document("").replace("web:\n", "web:\n  recovery: { enabled: true }\n"));
+    await expect(loadConfig(directory)).rejects.toThrow(/recovery/);
+  });
+});
