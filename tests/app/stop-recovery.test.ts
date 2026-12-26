@@ -1193,7 +1193,7 @@ describe("the Operator's availability", () => {
     expect(started).toHaveLength(4);
     const gaps = started.slice(1).map((time, index) => time - started[index]!);
     expect(gaps[0]).toBeGreaterThanOrEqual(25);
-    expect(gaps[1]).toBeGreaterThanOrEqual(gaps[0]! + 20);
+    expect(gaps[1]).toBeGreaterThanOrEqual(55);
   });
 
   test("AC-52.1 a configured harness other than Codex performs the recovery", async () => {
