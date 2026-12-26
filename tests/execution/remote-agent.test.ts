@@ -1238,21 +1238,23 @@ describe("an agent run whose container had a process killed for memory", () => {
   /** Records the prompt the harness reads on its stdin. */
   const recording = (name: string, rest: string) => `cat > ${"$SEEN"}/${name}; ${rest}`;
 
-  for (const [agent, scenario] of scenarios) {
-    test(`AC-10.1, AC-11.2, AC-15.2: a successful ${agent} run passes, leaves one warning of its run and nothing of the engine in the worktree`, async () => {
-      const w = await world();
-      await w.podman.killsForMemory({ count: 2 });
-      const outcome = await w.run(scenario, { agents: [agent] });
-      expect(outcome.status).toBe("pass");
-      expect(JSON.stringify(outcome)).not.toMatch(/out of memory/i);
-      const runs = w.runsOf();
-      expect(runs.map(({ status }) => status)).toEqual(["succeeded"]);
-      expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: runs[0]!.id, stage: "implementation" }]);
-      expect(await w.leftovers()).toEqual(NOTHING);
-      expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
-      expect(git(w.workspace, "status", "--porcelain")).toBe("");
-    });
-  }
+  const successfulRun = async (agent: string, scenario: string) => {
+    const w = await world();
+    await w.podman.killsForMemory({ count: 2 });
+    const outcome = await w.run(scenario, { agents: [agent] });
+    expect(outcome.status).toBe("pass");
+    expect(JSON.stringify(outcome)).not.toMatch(/out of memory/i);
+    const runs = w.runsOf();
+    expect(runs.map(({ status }) => status)).toEqual(["succeeded"]);
+    expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: runs[0]!.id, stage: "implementation" }]);
+    expect(await w.leftovers()).toEqual(NOTHING);
+    expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
+    expect(git(w.workspace, "status", "--porcelain")).toBe("");
+  };
+
+  test("AC-10.1, AC-11.2, AC-15.2: a successful kaveh run passes, leaves one warning of its run and nothing of the engine in the worktree", () => successfulRun("kaveh", scenarios[0][1]));
+
+  test("AC-10.1, AC-11.2, AC-15.2: a successful codex run passes, leaves one warning of its run and nothing of the engine in the worktree", () => successfulRun("codex", scenarios[1][1]));
 
   test("AC-12.1, AC-15.2: a crash after a kill fails with its exit code and leaves one warning", async () => {
     for (const agent of ["kaveh", "codex"]) {
