@@ -1265,18 +1265,18 @@ describe("audit and notifications", () => {
     const question = w.store.openQuestion({ issueId: "item", runId: null, prompt: "Which release track?", reason: "r", options: ["stable", "beta"] });
     w.setBody(async ({ call }) => {
       await call("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" });
-      await call("operator.answerItemQuestion", { questionId: question.id, answer: "stable", evidence: "The accepted release is stable." });
       await call("operator.trackExternalCause", outage());
+      await call("operator.answerItemQuestion", { questionId: question.id, answer: "stable", evidence: "The accepted release is stable." });
     });
     w.stop("stop-1", "item", "Check build never started");
     await w.settle();
     const events = mutationEvents(w).map((event) => event.payload as { action: string; evidence: string; result: string; stopId: string });
-    expect(events.map((event) => event.action)).toEqual(["ci-rerun", "answer", "track-external-cause"]);
+    expect(events.map((event) => event.action)).toEqual(["ci-rerun", "track-external-cause", "answer"]);
     expect(events.every((event) => event.stopId === "stop-1" && event.evidence.length > 0 && event.result.length > 0)).toBe(true);
     const recorded = w.store.listConversationMessages("item").filter((message) => message.message.startsWith("Recovery action"));
     expect(recorded).toHaveLength(3);
     expect(recorded.every((message) => message.actorType === "conveyor" && message.actorId === "recovery-operator")).toBe(true);
-    expect(recorded[1]!.message).toContain("The accepted release is stable.");
+    expect(recorded[2]!.message).toContain("The accepted release is stable.");
   });
 
   test("AC-63.1 while a stop is under recovery the owner's stopped notification is withheld, not dropped", async () => {
