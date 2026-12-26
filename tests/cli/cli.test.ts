@@ -2349,6 +2349,34 @@ describe("config check rejects a string sandbox", () => {
   });
 });
 
+describe("config check validates the reuse setting of a script step", () => {
+  const checked = async (reuse: string | null) => {
+    const root = await initialisedHome();
+    const entrypoint = path.join(root, "config/conveyor.yaml");
+    await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace(
+      "stages: !include builtin:stages.yaml",
+      `stages:\n  - { id: deploy, concurrency: 1, actions: [{ id: deployScript, task: script.run, with: { script: ./d.ts, recovery: replay-safe, sandbox: false${reuse === null ? "" : `, reuse: ${reuse}`} } }], exit-gate: [{ task: item.criteriaDefined }] }`,
+    ));
+    await writeFile(path.join(root, "config/repositories/app.yaml"), "items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: /tmp/app\n");
+    return Promise.all([cli("config", "check", "--home", root), cli("config", "check", "--json", "--home", root)]);
+  };
+
+  test("AC-30.1: an unsupported value is refused, naming the setting and the step, in text and in JSON", async () => {
+    const [text, json] = await checked("sometimes");
+    for (const result of [text, json]) {
+      expect(result.code).toBe(EXIT.config);
+      expect(`${result.out}\n${result.err}`).toMatch(/invalid with for script\.run[\s\S]*reuse/);
+      expect(`${result.out}\n${result.err}`).toContain("stages[0].actions[0]");
+    }
+  });
+
+  test("AC-30.2: the supported value and an absent one are accepted", async () => {
+    for (const reuse of ["unchanged-inputs", null]) {
+      for (const result of await checked(reuse)) expect(result.code).toBe(EXIT.ok);
+    }
+  });
+});
+
 describe("conveyor doctor script setup without an image", () => {
   test("AC-3.7: a step with no image fails with a detail naming settings.image and a fix that never mentions placement", async () => {
     const root = await nativeHome([STAGE("verify", [ACTION("verifyScript")])], { app: { folder: await temporary() } });
