@@ -73,11 +73,12 @@ export interface BuiltIns {
 }
 
 /** What every environment needs whatever the repository says: the image, the sandbox, Git and, for an agent, its harness and login. */
-export function evaluateBuiltIns(built: BuiltIns): PrerequisiteOutcome[] {
+export function evaluateBuiltIns(environment: "agent" | "script", built: BuiltIns): PrerequisiteOutcome[] {
   const outcomes: PrerequisiteOutcome[] = [];
-  outcomes.push(built.image.ok ? pass("image", "the image is prepared") : fail("image", `the image ${built.image.reference} is unavailable: ${built.image.message}`));
-  outcomes.push(built.sandbox.ok ? pass("sandbox", "the sandbox started") : fail("sandbox", `the sandbox cannot start: ${built.sandbox.message}`));
-  outcomes.push(built.git ? pass("git", "git is available") : fail("git", "git is unavailable"));
+  // The image and the sandbox belong to one environment: another one may use another image.
+  outcomes.push(built.image.ok ? pass(`${environment}:image`, "the image is prepared") : fail(`${environment}:image`, `the image ${built.image.reference} is unavailable: ${built.image.message}`));
+  outcomes.push(built.sandbox.ok ? pass(`${environment}:sandbox`, "the sandbox started") : fail(`${environment}:sandbox`, `the sandbox cannot start: ${built.sandbox.message}`));
+  outcomes.push(built.git ? pass(`${environment}:git`, "git is available") : fail(`${environment}:git`, "git is unavailable"));
   if (built.harness) {
     const { name, startable, login } = built.harness;
     outcomes.push(startable ? pass(`harness:${name}`, `${name} starts`) : fail(`harness:${name}`, `the harness ${name} is unavailable: it cannot start in this environment`));

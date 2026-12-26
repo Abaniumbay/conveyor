@@ -138,6 +138,11 @@ export class EnvironmentChecks {
     return row ? toCheck(row) : null;
   }
 
+  /** The workers that have a check for an environment of a repository. */
+  checkedWorkers(repositoryId: string, environment: EnvironmentKind): string[] {
+    return (this.database.query("SELECT DISTINCT worker_id FROM environment_checks WHERE repository_id = ? AND environment = ? ORDER BY worker_id").all(repositoryId, environment) as { worker_id: string }[]).map((row) => row.worker_id);
+  }
+
   /** Every check of a repository, newest first. */
   history(repositoryId: string): EnvironmentCheckRecord[] {
     return (this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? ORDER BY completed_at DESC, rowid DESC").all(repositoryId) as CheckRow[]).map(toCheck);

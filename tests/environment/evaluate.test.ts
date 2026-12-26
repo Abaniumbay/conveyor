@@ -72,26 +72,26 @@ describe("built-in prerequisites", () => {
   const ok = { image: { ok: true as const }, sandbox: { ok: true as const }, git: true };
 
   test("AC-27: an agent environment checks image, sandbox, git, harness and login; a script one no harness", () => {
-    const agent = evaluateBuiltIns({ ...ok, harness: { name: "codex", startable: true, login: "valid" } });
-    expect(agent.map((outcome) => outcome.id)).toEqual(["image", "sandbox", "git", "harness:codex", "login:codex"]);
-    expect(evaluateBuiltIns(ok).map((outcome) => outcome.id)).toEqual(["image", "sandbox", "git"]);
+    const agent = evaluateBuiltIns("agent", { ...ok, harness: { name: "codex", startable: true, login: "valid" } });
+    expect(agent.map((outcome) => outcome.id)).toEqual(["agent:image", "agent:sandbox", "agent:git", "harness:codex", "login:codex"]);
+    expect(evaluateBuiltIns("script", ok).map((outcome) => outcome.id)).toEqual(["script:image", "script:sandbox", "script:git"]);
     expect(resultOf(agent)).toBe("healthy");
   });
 
   test("AC-22/23: an unstartable harness is unavailable; an expired login is an expiry; an unanswered probe claims neither", () => {
-    expect(evaluateBuiltIns({ ...ok, harness: { name: "claude-code", startable: false, login: "unknown" } }).find((outcome) => outcome.status === "failed")).toMatchObject({ id: "harness:claude-code" });
-    const expired = evaluateBuiltIns({ ...ok, harness: { name: "codex", startable: true, login: "expired" } }).find((outcome) => outcome.status === "failed")!;
+    expect(evaluateBuiltIns("agent", { ...ok, harness: { name: "claude-code", startable: false, login: "unknown" } }).find((outcome) => outcome.status === "failed")).toMatchObject({ id: "harness:claude-code" });
+    const expired = evaluateBuiltIns("agent", { ...ok, harness: { name: "codex", startable: true, login: "expired" } }).find((outcome) => outcome.status === "failed")!;
     expect(expired.id).toBe("login:codex");
     expect(expired.detail).toContain("expired");
-    expect(evaluateBuiltIns({ ...ok, harness: { name: "codex", startable: true, login: "unknown" } }).map((outcome) => outcome.id)).toEqual(["image", "sandbox", "git", "harness:codex"]);
+    expect(evaluateBuiltIns("agent", { ...ok, harness: { name: "codex", startable: true, login: "unknown" } }).map((outcome) => outcome.id)).toEqual(["agent:image", "agent:sandbox", "agent:git", "harness:codex"]);
   });
 
   test("AC-24/25/26: sandbox startup failure, missing git and an unavailable image are named", () => {
-    const outcomes = evaluateBuiltIns({ image: { ok: false, reference: "example.com/app:1", message: "manifest unknown" }, sandbox: { ok: false, message: "cannot create user namespace" }, git: false });
-    expect(outcomes.find((outcome) => outcome.id === "image")!.detail).toContain("example.com/app:1");
-    expect(outcomes.find((outcome) => outcome.id === "image")!.detail).toContain("manifest unknown");
-    expect(outcomes.find((outcome) => outcome.id === "sandbox")!.detail).toContain("cannot create user namespace");
-    expect(outcomes.find((outcome) => outcome.id === "git")!.detail).toContain("git is unavailable");
+    const outcomes = evaluateBuiltIns("script", { image: { ok: false, reference: "example.com/app:1", message: "manifest unknown" }, sandbox: { ok: false, message: "cannot create user namespace" }, git: false });
+    expect(outcomes.find((outcome) => outcome.id === "script:image")!.detail).toContain("example.com/app:1");
+    expect(outcomes.find((outcome) => outcome.id === "script:image")!.detail).toContain("manifest unknown");
+    expect(outcomes.find((outcome) => outcome.id === "script:sandbox")!.detail).toContain("cannot create user namespace");
+    expect(outcomes.find((outcome) => outcome.id === "script:git")!.detail).toContain("git is unavailable");
   });
 });
 

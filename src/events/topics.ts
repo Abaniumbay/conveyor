@@ -12,6 +12,8 @@ export interface WaitFor {
 
 /** A worker connected, or one finished a job. */
 export const WORKERS_TOPIC = "workers";
+/** A repository's environment problem was resolved. */
+export const ENVIRONMENT_TOPIC = "environment";
 export const ciTopic = (repository: string, sha: string): string => `ci:${repository.toLowerCase()}:${sha}`;
 export const changeTopic = (repository: string, number: number): string => `change:${repository.toLowerCase()}:${number}`;
 export const issueTopic = (repository: string, number: number): string => `issue:${repository.toLowerCase()}:${number}`;
