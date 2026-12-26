@@ -1,4 +1,5 @@
 import type { ZodType } from "zod";
+import type { StopCause } from "../core/stop-cause";
 import type { ExecutionStore } from "../db/journal";
 import type { WaitFor } from "../events/topics";
 import { ToolRequestError } from "./errors";
@@ -18,7 +19,7 @@ export type Route = { retry: true } | { return: string } | { stop: string };
 export type TaskResult =
   | { status: "pass"; output?: unknown; /** A completed review: the head it covered, recorded as the item's review baseline when the journal accepts the result. */ reviewedHead?: string }
   | { status: "pending"; message: string; after?: number; waitFor?: WaitFor; approval?: { headSha: string }; unlimited?: true }
-  | { status: "fail"; message: string; details?: unknown; route?: Route };
+  | { status: "fail"; message: string; details?: unknown; route?: Route; /** What a stop for this failure is recorded as; a failure that says nothing is Other. */ cause?: StopCause };
 
 export function pass(output?: unknown): TaskResult {
   return output === undefined ? { status: "pass" } : { status: "pass", output };

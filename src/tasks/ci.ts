@@ -79,6 +79,14 @@ async function hiddenRerunResults(deps: Deps, target: CiChange, head: string, se
 type CiRun = Awaited<ReturnType<CiProvider["list"]>>[number];
 type PassedArgs = Args<z.output<typeof passedConfig>>;
 
+/** The start and finish time of a run, when the provider reports them. */
+function runTimes(run: { startedAt?: string | null | undefined; completedAt?: string | null | undefined }): { startedAt?: string | null; completedAt?: string | null } {
+  return {
+    ...(run.startedAt === undefined ? {} : { startedAt: run.startedAt }),
+    ...(run.completedAt === undefined ? {} : { completedAt: run.completedAt }),
+  };
+}
+
 const load: TaskDefinition<unknown, unknown, Deps> = {
   name: "ci.load",
   kind: "load",
@@ -124,6 +132,7 @@ const load: TaskDefinition<unknown, unknown, Deps> = {
         hasLog: run.hasLog,
         ...(run.neverStarted === undefined ? {} : { neverStarted: run.neverStarted }),
         ...(run.group === undefined ? {} : { group: run.group }),
+        ...runTimes(run),
         log,
       });
     }
@@ -231,7 +240,7 @@ const defined: TaskDefinition<unknown, unknown, Deps> = {
   },
 };
 
-const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
+const evaluated: PassedDefinition = {
   name: "ci.passed",
   kind: "check",
   description: "Passes when every CI run of the change head passed. Pending during the settle window (default 30 s) and while runs are queued or running, until the head's CI finishes or the change gets a new head; reruns a cancelled run once per head without failing the gate; stops blocked when that rerun was used or impossible; fails with focused logs when a run failed. When the same head comes back with those failures still current, reruns each failed check once and waits; a check that fails again on its rerun stops for intervention, one that cannot be rerun or whose rerun the provider rejects stops blocked, and a pass after the rerun is recorded as flaky CI. A second consecutive matching diagnosed failure on a different head stops for intervention; the same head observed again never counts as a repeat.",
@@ -301,6 +310,31 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
     return pass();
   },
 };
+
+type PassedDefinition = TaskDefinition<z.output<typeof passedConfig>, unknown, Deps>;
+
+/** Records every finished CI run once and names the cause of a stop for failing CI. */
+function withCiCause(definition: PassedDefinition): PassedDefinition {
+  return {
+    ...definition,
+    async run(args) {
+      const snapshot = args.context.ci;
+      const marks = args.deps.store.executions();
+      if (snapshot) {
+        // Every finished run is kept once, for the Reports' time spent on checks that reran on unchanged code.
+        marks.recordCheckRuns(args.deps.issueId, snapshot.headSha, snapshot.runs.filter((run) => run.completedAt && (run.state === "passed" || run.state === "failed")));
+      }
+      const result = await definition.run(args);
+      if (result.status !== "fail" || !snapshot) return result;
+      // A stop for failing CI is a flaky test when every failing check already has a recorded flaky failure.
+      const names = snapshot.runs.filter((run) => run.state === "failed").map((run) => run.name);
+      const flaky = new Set(marks.flakyChecks(args.deps.issueId));
+      return { ...result, cause: names.length > 0 && names.every((name) => flaky.has(name)) ? "Flaky test" : "CI failure" };
+    },
+  };
+}
+
+const passed = withCiCause(evaluated);
 
 interface OriginalFailure { id: string; name: string; url: string | null; group?: string }
 type FailedRun = CiContext["runs"][number];

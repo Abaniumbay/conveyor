@@ -5,6 +5,7 @@
 import { z } from "zod";
 
 import { CERTAINTIES, FINISHED_WORK, OPTION_KINDS, earlierStages, explanationError, finishedWorkText, type RecordedExplanation } from "../core/stop-explanation";
+import { STOP_CAUSES } from "../core/stop-cause";
 import { defineGroup, pass, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 
@@ -57,6 +58,11 @@ const stopExplanationInput = z.object({
     stage: z.string().min(1).optional(),
   }).strict()).max(20),
 }).strict();
+const stopCauseInput = z.object({
+  itemId: z.string().min(1),
+  stopId: z.string().min(1),
+  cause: z.enum(STOP_CAUSES),
+}).strict();
 const moveInput = z.object({
   itemId: z.string().min(1),
   position: z.enum(["up", "down", "before", "end"]),
@@ -75,7 +81,7 @@ const moveInput = z.object({
 
 /** What the operator group uses: the steering facade, the steering run and its audit events and stop summaries. */
 export interface OperatorTaskDeps extends Pick<TaskDeps, "operator" | "run" | "config"> {
-  store: Pick<TaskStore, "appendRunEvent" | "stopExplanations" | "findings" | "getIssue" | "listStageTransitions">;
+  store: Pick<TaskStore, "appendRunEvent" | "stopExplanations" | "findings" | "getIssue" | "listStageTransitions" | "correctStopCause">;
 }
 
 type Deps = OperatorTaskDeps;
@@ -245,6 +251,21 @@ const recordStopExplanation: TaskDefinition<unknown, z.infer<typeof stopExplanat
   },
 };
 
+const correctStopCause: TaskDefinition<unknown, z.infer<typeof stopCauseInput>, Deps> = {
+  name: "operator.correctStopCause",
+  kind: "tool",
+  description: `Correct the recorded cause of the item's current stop to one of: ${STOP_CAUSES.join(", ")}. Only for the item and stop this run was started for. It never changes the item's stage, state, labels or stop reason.`,
+  reads: [], writes: [], invalidates: [], input: stopCauseInput, mutating: true,
+  run({ deps, input }) {
+    const scope = operator(deps).stopExplanation;
+    if (!scope) throw new Error("operator.correctStopCause requires a stop-explanation Operator run");
+    if (input!.itemId !== scope.itemId) throw new Error("operator.correctStopCause: this run was started for another item");
+    if (input!.stopId !== scope.stopId) throw new Error("operator.correctStopCause: this run was started for another stop");
+    const changed = deps.store.correctStopCause({ issueId: scope.itemId, stopId: scope.stopId, cause: input!.cause });
+    return pass({ itemId: scope.itemId, stopId: scope.stopId, action: "correct-stop-cause", status: changed ? "corrected" : "unchanged" });
+  },
+};
+
 export const OPERATOR_STEERING_TOOLS = new Set([
   "operator.getBoard",
   "operator.findItem",
@@ -255,6 +276,7 @@ export const OPERATOR_STEERING_TOOLS = new Set([
   "operator.answerItemQuestion",
   "operator.reportStoppedItemOutcome",
   "operator.recordStopExplanation",
+  "operator.correctStopCause",
 ]);
 
 export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
@@ -267,4 +289,5 @@ export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
   answerQuestion,
   reportStoppedItemOutcome,
   recordStopExplanation,
+  correctStopCause,
 ]);

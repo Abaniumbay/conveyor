@@ -876,6 +876,7 @@ settings:
   reconcileInterval: 5m
   maxReturns: 5
   continueBlockedWork: false      # true: a blocked agent result that only reports unfinished work the pipeline can still do returns for a correction instead of stopping (needs web.steering)
+  stopFreeTarget: 90              # the Reports page's target for the share of merged items that reach their merge without a stop (percent, 0 to 100)
   reviewPriorities:               # which review finding priorities send an item back to implementation (P1 always does)
     earlyRounds: 3                # reviews 1..N use blockEarly; later reviews use blockLater (a whole number, 0 or more)
     blockEarly: [P1, P2]          # priorities that block in the early rounds

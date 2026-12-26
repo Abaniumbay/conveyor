@@ -3,6 +3,7 @@ import type { StoredIssue } from "../db/store";
 import type { StageExecutionResult } from "./pipeline";
 import type { LabelConfiguration } from "./issue-state";
 import { RepositoryPausedError } from "./repository-pause";
+import type { StopCause } from "./stop-cause";
 
 export interface TransitionSource {
   replaceConveyorLabels(
@@ -189,6 +190,7 @@ export async function applyStageTransition(
       toStage: target.stageId,
       kind: input.result.kind,
       detail,
+      ...stopOrReturnReason(input.result),
     },
     mutation: {
       idempotencyKey: `transition:${input.transitionId}`,
@@ -359,4 +361,11 @@ export async function applyRollupTransition(
     configHash: input.configHash,
   });
   return true;
+}
+
+/** The cause of a stop and the gate that sent an item back, kept with the transition for the Reports. */
+function stopOrReturnReason(result: { kind: string; cause?: StopCause | undefined; gate?: string | undefined }): { cause?: StopCause; gate?: string } {
+  if (result.kind === "stopped" && result.cause !== undefined) return { cause: result.cause };
+  if (result.kind === "correction" && result.gate !== undefined) return { gate: result.gate };
+  return {};
 }

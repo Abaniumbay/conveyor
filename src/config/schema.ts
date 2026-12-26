@@ -228,6 +228,8 @@ const settingsSchema = z
     maxReturns: z.number().int().nonnegative().default(5),
     /** Whether a `blocked` agent result that rests only on unfinished work the pipeline can address continues through a `return` (within `maxReturns`) instead of stopping. It needs `web.steering`. */
     continueBlockedWork: z.boolean().optional(),
+    /** The share of merged items that should reach their merge without a stop, in percent; the Reports page shows it beside the measured share. */
+    stopFreeTarget: z.number("must be a number from 0 to 100").min(0, "must be a number from 0 to 100").max(100, "must be a number from 0 to 100").default(90),
     /** Which review finding priorities send an item back to implementation: P1 always does. */
     reviewPriorities: z
       .object({

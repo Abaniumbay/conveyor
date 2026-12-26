@@ -45,7 +45,7 @@ function stopExplanationPrompt(instructions: string, toolGuidance: string, issue
 }
 
 /** The read-only Operator tools plus the recorder; a stop-summary run is granted exactly these. */
-const STOP_SUMMARY_TOOLS = ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.recordStopExplanation"] as const;
+const STOP_SUMMARY_TOOLS = ["operator.getBoard", "operator.findItem", "operator.getItemHistory", "operator.recordStopExplanation", "operator.correctStopCause"] as const;
 /** How long a stop-summary run may take by default. */
 export const STOP_SUMMARY_TIMEOUT_MS = 10 * 60_000;
 

@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
 import type { ScriptConfinement } from "../isolation/script-launch";
 import { confinedScriptJob } from "./script-sandbox";
 import { recordStep } from "./step-record";
+import { workingState } from "../workspace/state";
 import { reuseInputs, REUSE_UNCHANGED_INPUTS } from "./script-reuse";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
 import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
@@ -266,6 +267,14 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       });
       const backend = record.backend;
       execution = { id: record.id, worker: null };
+      // What the code was when the step started; a step that cannot establish it adds no time to the Reports' unchanged-code check time.
+      if (record.id !== null) {
+        try {
+          deps.store.stepExecutions().setCodeRef(record.id, await workingState(resolveFilesystemPath(folder), deps.repository.baseBranch));
+        } catch (error) {
+          log.warn("The code a script step ran on could not be recorded", { item: step.itemId, stage: step.stageId }, error);
+        }
+      }
       const prepare = async (): Promise<PreparedExecution> => {
       let prepared: PreparedExecution;
       if (config.sandbox === false) {
