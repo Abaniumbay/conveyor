@@ -1482,4 +1482,26 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 71,
+    sql: `
+      -- A script step that reuses its result: the execution row of a reuse names the successful execution it took the result from.
+      ALTER TABLE step_executions ADD COLUMN reused_from TEXT;
+      -- The last successful result of an opted-in script step, with the digest of the inputs it ran on (never the inputs themselves).
+      -- The key is the lookup; a step has at most one row, which a newer success replaces.
+      CREATE TABLE IF NOT EXISTS step_results (
+        item_id TEXT NOT NULL,
+        stage_id TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        execution_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        -- Where the step ran and which image the engine there selected, for a step that ran on a worker.
+        worker_id TEXT,
+        image_id TEXT,
+        result TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (item_id, stage_id, step_id)
+      );
+    `,
+  },
 ];

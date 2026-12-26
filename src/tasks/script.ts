@@ -21,6 +21,7 @@ import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { log } from "../log/logger";
 import { confinedScriptJob } from "./script-sandbox";
 import { recordStep } from "./step-record";
+import { reuseInputs, REUSE_UNCHANGED_INPUTS } from "./script-reuse";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
 import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
@@ -67,6 +68,8 @@ const runConfig = z
     readableFiles: z.array(z.string().min(1)).optional(),
     /** `false` runs the step directly on the service host. Omitted: the script is confined (default). */
     sandbox: z.boolean().optional(),
+    /** `unchanged-inputs`: the step's last successful result stands while the code and the step's configuration are unchanged. Omitted: the step runs every time. */
+    reuse: z.literal(REUSE_UNCHANGED_INPUTS, { error: `reuse must be "${REUSE_UNCHANGED_INPUTS}"` }).optional(),
   })
   .strict();
 type RunConfig = z.output<typeof runConfig>;
@@ -137,11 +140,30 @@ const toResult = (recovery: Recovery, output: ApplyOutput, operationId: string |
   finishedAt: new Date().toISOString(),
 });
 
+/** The result the step may reuse: its last success, when it ran on the same inputs (and, on a worker, the same image there). */
+async function reusableResult(deps: Deps, step: { itemId: string; stageId: string; stepId: string }, inputs: { fingerprint: string; image: { reference: string } | null }): Promise<unknown> {
+  try {
+    const executions = deps.store.stepExecutions();
+    const earlier = executions.keptResult(step);
+    if (!earlier || earlier.fingerprint !== inputs.fingerprint) return null;
+    if (inputs.image) {
+      // The reference is part of the inputs; what the worker holds under it now must be what the success ran from.
+      const now = earlier.worker && deps.execution?.imageOf ? await deps.execution.imageOf(earlier.worker.id, inputs.image.reference) : null;
+      if (now === null || now !== earlier.worker?.imageId) return null;
+    }
+    executions.reuse(step, earlier.executionId);
+    return earlier.result;
+  } catch (error) {
+    log.warn("The earlier result of a script step could not be checked; it runs again", { item: step.itemId, stage: step.stageId }, error);
+    return null;
+  }
+}
+
 const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "script.run",
   kind: "act",
   description:
-    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. A sandboxed step goes to a connected worker, which runs it in a rootless Podman container over its own copy of the working folder (the working folder is mounted read-write at `/workspace`, the working directory, the script is mounted read-only, and the container uses the repository's `agentEgress` network policy); it waits while no worker fits and never starts on the coordinator. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names its container image, set at the root, a repository, a native stage or the step, the most specific level winning; a sandboxed step without an effective image is a configuration error. `sandbox: false` runs the script directly on the service host and needs no image. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the coordinator in a container or Bubblewrap.",
+    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes always passes this task; the bounded result is captured per instance in `script`. A sandboxed step goes to a connected worker, which runs it in a rootless Podman container over its own copy of the working folder (the working folder is mounted read-write at `/workspace`, the working directory, the script is mounted read-only, and the container uses the repository's `agentEgress` network policy); it waits while no worker fits and never starts on the coordinator. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names its container image, set at the root, a repository, a native stage or the step, the most specific level winning; a sandboxed step without an effective image is a configuration error. `sandbox: false` runs the script directly on the service host and needs no image. `reuse: unchanged-inputs` opts the step in to reusing its last successful result: a script eligible for reuse depends only on the code inputs and its effective configuration, and the step does not start again while none of them changed. The code inputs are the commit HEAD names, the index, every working file that is tracked or not ignored (content, additions and removals), the merge base with the repository's base branch and the content of the script file; the effective configuration is the interpreter, the step's settings, the resolved image, resources, access lists, services and environment, and, for a step on a worker, the image that worker's engine holds under the reference. Only a successful result of the same item and step is reused (never a failure, an interrupted or a lost run), and a reuse is recorded in the item's history with the original execution. Reuse is opt-in: without `reuse` the step runs every time. Inputs that cannot be established (not a Git worktree, Git fails) and a step whose image has `pull: always` run again. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the coordinator in a container or Bubblewrap.",
   reads: ["repository", "run"],
   writes: ["script"],
   invalidates: [],
@@ -152,6 +174,14 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
     const activeWorkspace = deps.store.getActiveWorkspace(deps.issueId);
     const workspace = activeWorkspace ? resolveFilesystemPath(activeWorkspace.path) : null;
     const repository = { ...deps.repository, folder: resolveFilesystemPath(deps.repository.folder) };
+    const step = { itemId: String(issue.id), stageId: instance.stage, stepId: instance.id };
+    // A step that opted in compares its inputs with those of its last success before anything starts.
+    const reuse = config.reuse === undefined ? null : await reuseInputs({ deps, stageId: instance.stage, itemId: step.itemId, folder: workspace ?? repository.folder, config });
+    if (reuse) {
+      const reused = await reusableResult(deps, step, reuse);
+      if (reused) return pass(reused as ScriptResult);
+    }
+    let execution: { id: string | null; worker: { id: string; imageId: string } | null } = { id: null, worker: null };
     const call = async (phase: ScriptRecoveryRequest["phase"]) => {
       const request: ScriptRecoveryRequest = { phase, idempotencyKey: instance.idempotencyKey, taskInstanceId: instance.id };
       // The legacy fields keep stage scripts written for `run: { type: script }` working unchanged.
@@ -171,11 +201,12 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         itemId: String(issue.id), stageId: instance.stage, stepId: instance.id, attemptKey: instance.idempotencyKey, kind: "script",
         machine: config.sandbox === false ? { kind: "coordinator" } : null,
       });
-      const execution = record.backend;
+      const backend = record.backend;
+      execution = { id: record.id, worker: null };
       const runStep = async () => {
       let prepared: PreparedExecution;
       if (config.sandbox === false) {
-        prepared = await execution.script({
+        prepared = await backend.script({
           confinement: "host", command: scriptCommand(config.script, config.interpreter),
           workingDirectory: resolveFilesystemPath(folder), environment: resolvePathEnvironment(variables),
         });
@@ -188,7 +219,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
             env: variables, signal: deps.signal,
             item: { id: String(issue.id), stepId: instance.id, branch: activeWorkspace?.branch ?? null, baseBranch: deps.repository.baseBranch },
           });
-          prepared = await execution.script(await confined());
+          prepared = await backend.script(await confined());
         } catch (error) {
           if (error instanceof NoWorkerError) throw error;
           // A setup failure is infrastructure: it never runs the script on the host and records no result.
@@ -196,6 +227,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         }
       }
       const { container } = prepared;
+      if (prepared.worker && prepared.imageId) execution.worker = { id: prepared.worker.id, imageId: prepared.imageId };
       let failed = false;
       try {
         const request = container ? inContainer(input, workspace !== null) : resolveProcessInput(input);
@@ -241,7 +273,16 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
     const apply = async () => {
       const { stdout } = await call("apply");
       throwIfTransient(config.script, stdout);
-      return pass(toResult(config.recovery, parseOutput("script.run", "apply", applyOutput, stdout), null, tail(stdout)));
+      const result = toResult(config.recovery, parseOutput("script.run", "apply", applyOutput, stdout), null, tail(stdout));
+      // Kept only for the execution that ended done with a script that reported success.
+      if (reuse && result.passed && execution.id && (reuse.image === null || execution.worker)) {
+        try {
+          deps.store.stepExecutions().keepResult(step, { executionId: execution.id, fingerprint: reuse.fingerprint, worker: execution.worker, result });
+        } catch (error) {
+          log.warn("The result of a script step could not be kept for reuse", { item: step.itemId, stage: step.stageId }, error);
+        }
+      }
+      return pass(result);
     };
 
     const go = async () => {

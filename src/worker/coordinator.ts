@@ -6,6 +6,8 @@ import type { Server, ServerWebSocket } from "bun";
 import type { JobOrigin, WorkerLease, WorkerPresence, Workers } from "../db/workers";
 import { NoWorkerError } from "../execution/types";
 import { log } from "../log/logger";
+import { IMAGE_ID, imageAnswerSchema } from "./job-protocol";
+import { Incoming, say } from "./messages";
 import { hashEnrollmentToken, newNonce, verifyProof } from "./identity";
 import { ConnectionLostError, Multiplexer, type MultiplexedStream } from "./multiplexer";
 import { RunRoutes, type Route } from "./run-routes";
@@ -57,6 +59,9 @@ interface Waiter {
   /** On the monotonic clock. */
   asked: number;
 }
+
+/** How long a worker may take to say which image it holds. */
+const IMAGE_ASK_MS = 10_000;
 
 /** A waiter that has not asked again for this long is gone: its step looks again every minute and when a job ends. */
 const WAITER_MS = 150_000;
@@ -341,6 +346,31 @@ export class WorkerCoordinator {
   /** Opens a stream to a connected worker; null when it is not connected. */
   open(workerId: string, label: string): MultiplexedStream | null {
     return this.#connected.get(workerId)?.data.multiplexer.open(label) ?? null;
+  }
+
+  /**
+   * The id of the image a connected worker's engine holds under `reference`, asked outside any job so that no lease is
+   * taken. Null when the worker is not connected, does not answer in time, or holds none.
+   */
+  async imageOf(workerId: string, reference: string): Promise<string | null> {
+    const stream = this.open(workerId, IMAGE_ID);
+    if (!stream) return null;
+    const late = Promise.withResolvers<null>();
+    const timer = setTimeout(() => late.resolve(null), IMAGE_ASK_MS);
+    try {
+      const exchange = (async () => {
+        await say(stream, { reference });
+        await stream.end();
+        return (await new Incoming(stream).line(imageAnswerSchema)).id;
+      })();
+      exchange.catch(() => undefined);
+      return await Promise.race([exchange, late.promise]);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      stream.reset();
+    }
   }
 
   /** Revokes a worker and ends its connection at once; false when there is no such worker. */

@@ -158,3 +158,21 @@ describe("return-to-refinement documentation", () => {
     expect(text).toContain("Never edit criteria");
   });
 });
+
+describe("docs/tasks.md: reuse of a script step's result", () => {
+  const section = async () => {
+    const tasks = (await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8")).replaceAll(/\s+/g, " ");
+    return tasks.slice(tasks.indexOf("| `script.run` |"), tasks.indexOf("| `script.succeeded` |"));
+  };
+
+  test("AC-31.1 says how to enable reuse", async () => {
+    expect(await section()).toContain("`reuse: unchanged-inputs`");
+  });
+
+  test("AC-32.1 states the dependency contract, that only a success is reused and that it is opt-in", async () => {
+    const text = await section();
+    expect(text).toContain("depends only on the code inputs and its effective configuration");
+    expect(text).toContain("Only a successful result");
+    expect(text).toContain("Reuse is opt-in");
+  });
+});

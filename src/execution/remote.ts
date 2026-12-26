@@ -51,7 +51,7 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
   // Before a worker is taken: what cannot be sent needs none.
   const { spec, files } = describe(script);
   const job = workers.take(jobRequest(remote, image, script.resources ?? {}));
-  const { engine, receipt } = await setUpJob(job, signal, async () => {
+  const { engine, receipt, imageId } = await setUpJob(job, signal, async () => {
     const code = await sendJob(job, remote, script.folder);
     const preparing = await job.open(PREPARE_JOB);
     await say(preparing, { ...spec, resources: job.limits } satisfies ScriptSpecInput);
@@ -59,7 +59,7 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
     await preparing.end();
     const prepared = await new Incoming(preparing).line(preparedSchema);
     await keepPodFile(remote, prepared.compose);
-    return { engine: prepared.engine, receipt: code };
+    return { engine: prepared.engine, receipt: code, imageId: prepared.image };
   }).catch((error: unknown) => {
     if (!lacksBuild(error)) throw new Error(`worker ${job.worker}: ${reasonOf(error)}`, { cause: error });
     job.unbuilt(image.reference);
@@ -78,6 +78,7 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
   return {
     worker: { id: job.workerId, name: job.worker },
     container: { engine },
+    imageId,
     start: (input) => (process = new RemoteProcess(job, remote.job, new TextEncoder().encode(input), MAX_OUTPUT_BYTES)),
     close: () => (closed ??= close()),
   };
@@ -104,6 +105,7 @@ export function placedBackend(local: ExecutionBackend, workers: () => RemoteWork
     assertWorker({ remote, image, resources }) {
       if (remote) available().check(agentRequest(remote, image, resources));
     },
+    imageOf: async (worker, reference) => workers()?.imageOf(worker, reference) ?? null,
     copyOf: (folder) => copies.get(resolveFilesystemPath(folder)),
     async close() {
       await local.close?.();

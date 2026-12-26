@@ -569,6 +569,7 @@ event stage.stateChanged
 event step.discarded
 event step.finished
 event step.placed
+event step.reused
 event step.started
 event step.waiting
 event task.failed
@@ -736,6 +737,8 @@ event-field step.finished executionId
 event-field step.finished outcome
 event-field step.placed executionId
 event-field step.placed machine
+event-field step.reused executionId
+event-field step.reused stage
 event-field step.started executionId
 event-field step.started kind
 event-field step.started stage
@@ -913,6 +916,7 @@ task-config item.issueClosed graceMinutes
 task-config script.run interpreter
 task-config script.run readableFiles
 task-config script.run recovery
+task-config script.run reuse
 task-config script.run sandbox
 task-config script.run script
 task-config script.run settings

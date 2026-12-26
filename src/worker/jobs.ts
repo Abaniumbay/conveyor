@@ -14,7 +14,7 @@ import { log } from "../log/logger";
 import type { WorkerClient } from "./client";
 import { serveCode } from "./code-exchange";
 import { prepareAgentRun } from "./agent-launch";
-import { agentSpecSchema, MAX_AGENT_OUTPUT_BYTES, MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_AGENT, PREPARE_JOB, RETURN_FILES, returnFilesSchema, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec, type SentFile } from "./job-protocol";
+import { agentSpecSchema, MAX_AGENT_OUTPUT_BYTES, MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_AGENT, PREPARE_JOB, IMAGE_ID, imageRequestSchema, RETURN_FILES, returnFilesSchema, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec, type SentFile } from "./job-protocol";
 import { answer, say, type Incoming } from "./messages";
 import type { MultiplexedStream } from "./multiplexer";
 import { receivePrivateFiles, sendPrivateFiles, type PrivateRoots } from "./private-files";
@@ -104,7 +104,7 @@ export interface WorkerJobsOptions {
   /** Holds the jobs' private folders. */
   root: string;
   repositories: WorkerRepositories;
-  storage: Pick<WorkerStorage, "use" | "done">;
+  storage: Pick<WorkerStorage, "use" | "done" | "imageId">;
   backend: Pick<ExecutionBackend, "script" | "agent">;
   leases: Pick<WorkerClient, "hold" | "open">;
   /** The executable of each harness type Conveyor knows. */
@@ -157,6 +157,7 @@ export class WorkerJobs {
       [PREPARE_AGENT]: (incoming) => this.#prepareAgent(stream, incoming, claim),
       [RUN_JOB]: (incoming) => this.#run(stream, incoming, claim),
       [RETURN_FILES]: (incoming) => this.#returnFiles(stream, incoming, claim),
+      [IMAGE_ID]: (incoming) => this.#imageId(stream, incoming),
     };
     try {
       const step = steps[stream.label];
@@ -190,11 +191,17 @@ export class WorkerJobs {
     await this.#options.storage.use(spec.job, uses);
     const prepared = await this.#options.backend.script(script);
     job.prepared = prepared;
-    await this.#options.storage.use(spec.job, uses);
+    const image = await this.#options.storage.use(spec.job, uses);
     // Stopped meanwhile: the stop waits for this stream and then closes what was prepared.
     const pod = typeof script.pod === "string" ? script.pod : "";
     const compose = spec.services.length > 0 ? { compose: { pod, document: composeDocument({ name: pod, container: { image: spec.image.reference, environment: [...environmentNames({ ...spec.environment, HOME: "", TMPDIR: "" }, spec.services)] }, services: spec.services }) } } : {};
-    await say(stream, { engine: prepared.container?.engine ?? "podman", ...compose });
+    await say(stream, { engine: prepared.container?.engine ?? "podman", ...compose, ...(image ? { image } : {}) });
+  }
+
+  /** Which image the engine holds under a reference now: what a step that ran here would start from. */
+  async #imageId(stream: MultiplexedStream, incoming: Incoming): Promise<void> {
+    const { reference } = await incoming.line(imageRequestSchema);
+    await say(stream, { id: await this.#options.storage.imageId(reference) });
   }
 
   async #prepareAgent(stream: MultiplexedStream, incoming: Incoming, claim: (id: string) => Job): Promise<void> {

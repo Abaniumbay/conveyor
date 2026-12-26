@@ -849,7 +849,7 @@ describe("where a step ran, as it is recorded", () => {
     const [reported, ok] = w.executions();
     expect(ok).toEqual({
       id: expect.any(String), itemId: "i1", stageId: "implementation", stepId: "check", kind: "script", runId: null,
-      machine: pi(w), startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done",
+      machine: pi(w), startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done", reusedFrom: null,
     });
     expect(Date.parse(ok!.finishedAt!)).toBeGreaterThanOrEqual(Date.parse(ok!.startedAt));
     expect(reported).toMatchObject({ outcome: "done", machine: pi(w) });

@@ -24,6 +24,18 @@ export interface StepExecution {
   startedAt: string;
   finishedAt: string | null;
   outcome: ExecutionOutcome | null;
+  /** The successful execution whose result this one reused instead of running; null for an execution that ran. */
+  reusedFrom: string | null;
+}
+
+/** The last successful result of an opted-in script step, and what it ran on. */
+export interface ReusableResult {
+  executionId: string;
+  /** A digest of the step's inputs; the inputs themselves are never stored. */
+  fingerprint: string;
+  /** For a step that ran on a worker: the worker and the image the engine there had selected. */
+  worker: { id: string; imageId: string } | null;
+  result: unknown;
 }
 
 export interface StepExecutionStart {
@@ -40,7 +52,7 @@ export interface StepExecutionStart {
 interface Row {
   id: string; item_id: string; stage_id: string; step_id: string | null; kind: "agent" | "script"; run_id: string | null;
   machine: "coordinator" | "worker" | null; worker_id: string | null; worker_name: string | null;
-  started_at: string; finished_at: string | null; outcome: ExecutionOutcome | null;
+  started_at: string; finished_at: string | null; outcome: ExecutionOutcome | null; reused_from: string | null;
 }
 
 const executionOf = (row: Row): StepExecution => ({
@@ -48,7 +60,7 @@ const executionOf = (row: Row): StepExecution => ({
   machine: row.machine === "coordinator" ? { kind: "coordinator" }
     : row.machine === "worker" && row.worker_id !== null && row.worker_name !== null ? { kind: "worker", workerId: row.worker_id, name: row.worker_name }
     : null,
-  startedAt: row.started_at, finishedAt: row.finished_at, outcome: row.outcome,
+  startedAt: row.started_at, finishedAt: row.finished_at, outcome: row.outcome, reusedFrom: row.reused_from,
 });
 const now = () => new Date().toISOString();
 
@@ -166,8 +178,41 @@ export class StepExecutions {
     return { executions: page, nextBefore: rows.length > options.limit ? page.at(-1)?.id ?? null : null };
   }
 
+  /** Keeps the successful result of a script step with the digest of its inputs, replacing the step's earlier one. */
+  keepResult(step: { itemId: string; stageId: string; stepId: string }, kept: ReusableResult): void {
+    this.#db.query(`INSERT OR REPLACE INTO step_results (item_id, stage_id, step_id, execution_id, fingerprint, worker_id, image_id, result, recorded_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(step.itemId, step.stageId, step.stepId, kept.executionId, kept.fingerprint, kept.worker?.id ?? null, kept.worker?.imageId ?? null, JSON.stringify(kept.result), now());
+  }
+
+  /** The step's last successful result, when its execution is recorded as done. */
+  keptResult(step: { itemId: string; stageId: string; stepId: string }): ReusableResult | null {
+    const row = this.#db.query(`SELECT r.execution_id, r.fingerprint, r.worker_id, r.image_id, r.result FROM step_results r
+      JOIN step_executions e ON e.id = r.execution_id AND e.outcome = 'done'
+      WHERE r.item_id = ? AND r.stage_id = ? AND r.step_id = ?`).get(step.itemId, step.stageId, step.stepId) as
+      { execution_id: string; fingerprint: string; worker_id: string | null; image_id: string | null; result: string } | null;
+    if (!row) return null;
+    return {
+      executionId: row.execution_id, fingerprint: row.fingerprint, result: JSON.parse(row.result),
+      worker: row.worker_id !== null && row.image_id !== null ? { id: row.worker_id, imageId: row.image_id } : null,
+    };
+  }
+
+  /** Records that a step took the result of `original` instead of running: an execution that ended at once, and its event. Returns its id. */
+  reuse(step: { itemId: string; stageId: string; stepId: string }, original: string): string {
+    const id = randomUUID();
+    this.#db.transaction(() => {
+      const at = now();
+      this.#db.query(`INSERT INTO step_executions (id, item_id, stage_id, step_id, kind, machine, started_at, finished_at, outcome, reused_from)
+        VALUES (?, ?, ?, ?, 'script', 'coordinator', ?, ?, 'done', ?)`).run(id, step.itemId, step.stageId, step.stepId, at, at, original);
+      eventLog(this.#db).append("step.reused", { executionId: original, stage: step.stageId }, { issueId: step.itemId });
+    })();
+    return id;
+  }
+
   /** Forgets an item's executions with the item. */
   forgetItem(itemId: string): void {
+    this.#db.query("DELETE FROM step_results WHERE item_id = ?").run(itemId);
     this.#db.query("DELETE FROM step_executions WHERE item_id = ?").run(itemId);
     this.#db.query("DELETE FROM step_worker_waits WHERE item_id = ?").run(itemId);
   }

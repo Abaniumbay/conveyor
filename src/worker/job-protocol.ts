@@ -15,6 +15,8 @@ export const PREPARE_JOB = "job.prepare";
 export const PREPARE_AGENT = "job.prepare-agent";
 export const RUN_JOB = "job.run";
 export const RETURN_FILES = "job.files";
+/** Asks a worker, outside any job, which image its engine holds under a reference. */
+export const IMAGE_ID = "image.id";
 
 /** Output a script may write, both streams together. */
 export const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -138,7 +140,11 @@ export type AgentSpecInput = z.input<typeof agentSpecSchema>;
 
 /** The pod's setup as a compose-style file, which the coordinator keeps with the run's files. */
 export const composeSchema = z.object({ pod: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/), document: z.string().max(1024 * 1024) }).strict();
-export const preparedScriptSchema = z.object({ engine: z.string().min(1).max(40), compose: composeSchema.optional() }).strict();
+/** `image`: the id of the image the engine selected for the job, when it could tell; a worker that predates it leaves it out. */
+export const preparedScriptSchema = z.object({ engine: z.string().min(1).max(40), compose: composeSchema.optional(), image: z.string().min(1).max(200).optional() }).strict();
+export const imageRequestSchema = z.object({ reference: image.shape.reference }).strict();
+/** `id`: the image's id, or null when the engine holds none under that reference. */
+export const imageAnswerSchema = z.object({ id: z.string().min(1).max(200).nullable() }).strict();
 export const preparedSchema = z.union([
   preparedScriptSchema,
   /** Commands that neither the worker nor the image has; nothing was started. */

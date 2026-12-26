@@ -368,7 +368,7 @@ describe("where a script.run step is recorded as run", () => {
       await w.run("replay-safe", false);
       expect(w.executions()).toEqual([{
         id: expect.any(String), itemId: "i1", stageId: "deploy", stepId: "deploy", kind: "script", runId: null,
-        machine: { kind: "coordinator" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done",
+        machine: { kind: "coordinator" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done", reusedFrom: null,
       }]);
       w.close();
     }

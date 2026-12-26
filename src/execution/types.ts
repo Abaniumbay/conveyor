@@ -46,6 +46,8 @@ export interface ExecutionProcess {
 export interface PreparedExecution {
   /** The worker that runs the job; absent when it runs here, on the coordinator. */
   readonly worker?: { id: string; name: string } | undefined;
+  /** The id of the image the engine selected for the job, when the job runs in a container and the engine said. */
+  readonly imageId?: string | undefined;
   /** Present when the process starts in a container: the engine whose start failures are infrastructure errors. */
   readonly container?: { engine: string; watchProcessLimit?: (() => ProcessLimitWatch) | undefined } | undefined;
   /** Runs another command in the running container of an agent run; absent without one. */
@@ -116,6 +118,8 @@ export interface ExecutionBackend {
   script(job: ScriptJob): Promise<PreparedExecution>;
   /** Throws a `NoWorkerError` when no worker can take a run placed on one; a run placed here always can start. */
   assertWorker?(container: Pick<AgentContainer, "remote" | "image" | "resources">): void;
+  /** The id of the image the engine of a worker holds under a reference now; null when unknown. Asking takes no job and starts nothing. */
+  imageOf?(worker: string, reference: string): Promise<string | null>;
   /** The run that works on a copy of this folder on another machine; undefined when there is none. */
   copyOf?(folder: string): WorkingCopy | undefined;
   /** Releases what the backend itself holds, once no job runs any more. */
