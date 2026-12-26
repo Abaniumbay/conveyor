@@ -1,0 +1,83 @@
+// Real-Podman checks of the environment preflight, through a real worker (WorkerJobs over the local backend): the image the check
+// uses, the commands and versions it observes and a host it may not reach. Skipped, with the reason, unless a rootless Podman and the
+// test image are usable here (tests/support/container-engine.ts); the Real Podman CI job (CONVEYOR_REQUIRE_REAL_ENGINE) fails the file instead.
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { EnvironmentChecker } from "../../src/environment/checker";
+import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
+import { remoteWorld } from "../support/remote-world";
+import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+
+setDefaultTimeout(180_000);
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+const IMAGE_B = "conveyor-test-b:local";
+
+/** A local image made from the test image that adds programs to /usr/local/bin; built without a network. */
+async function derived(tag: string, programs: Record<string, string>): Promise<string> {
+  const context = await shortTemporaryDirectory("cv-pre-", { visibleInSandbox: true });
+  cleanups.push(() => rm(context, { recursive: true, force: true }));
+  await mkdir(path.join(context, "bin"));
+  for (const [name, body] of Object.entries(programs)) {
+    await writeFile(path.join(context, "bin", name), `#!/bin/sh\n${body}\n`);
+    await chmod(path.join(context, "bin", name), 0o755);
+  }
+  await writeFile(path.join(context, "Containerfile"), `FROM ${TEST_IMAGE}\nCOPY bin/ /usr/local/bin/\n`);
+  const built = Bun.spawnSync(["podman", "build", "--pull=never", "-t", tag, "-f", path.join(context, "Containerfile"), context], { stdout: "pipe", stderr: "pipe" });
+  if (built.exitCode !== 0) throw new Error(`could not build ${tag}: ${built.stderr.toString()}`);
+  cleanups.push(() => Bun.spawnSync(["podman", "rmi", "--force", tag]));
+  return tag;
+}
+
+const idOf = (tag: string) => Bun.spawnSync(["podman", "image", "inspect", "--format", "{{.Id}}", tag]).stdout.toString().trim();
+
+const reason = unusableReason(REAL_ENGINES[0]);
+(reason ? describe.skip : describe)("the environment preflight in a real podman container", () => {
+  const check = async (options: { requires?: Record<string, unknown>; image?: string; root?: Record<string, unknown> }) => {
+    const world = await remoteWorld(cleanups, {
+      realEngine: true,
+      root: { image: { reference: TEST_IMAGE }, ...options.root },
+      extra: { ...(options.requires ? { requires: options.requires } : {}), ...(options.image ? { settings: { image: { reference: options.image } } } : {}) },
+    });
+    await new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution }).pass();
+    const latest = (environment: "script" | "agent") => world.store.environmentChecks().latest({ repositoryId: "repo", environment, workerId: world.identity.workerId });
+    return { world, script: latest("script"), problems: world.store.environmentChecks().openProblems("repo").filter((problem) => !problem.prerequisite.startsWith("harness:") && !problem.prerequisite.startsWith("agent:")) };
+  };
+
+  test("AC-15.1 AC-16.1 a command that the container lacks is named and one it has is not", async () => {
+    const { problems, script, world } = await check({ requires: { commands: { "no-such-tool-xyz": "any", sh: "any" } } });
+    expect(problems.map((problem) => problem.prerequisite)).toEqual(["command:no-such-tool-xyz"]);
+    expect(script?.prerequisites.find((one) => one.id === "command:sh")?.status).toBe("passed");
+    expect(world.startedHere).toEqual([]);
+    expect(await world.leftovers()).toMatchObject({ containers: [], pods: [] });
+  });
+
+  test("AC-9.1 AC-10.1 AC-9.2 the check uses the image selected for the environment and records its digest", async () => {
+    await derived(IMAGE_B, { "only-in-b": "echo only-in-b 1.0.0" });
+    const onB = await check({ image: IMAGE_B, requires: { commands: { "only-in-b": "any" } } });
+    expect(onB.problems).toEqual([]);
+    expect(onB.script?.imageId).toBe(idOf(IMAGE_B));
+    const onRoot = await check({ requires: { commands: { "only-in-b": "any" } } });
+    expect(onRoot.problems.map((problem) => problem.prerequisite)).toEqual(["command:only-in-b"]);
+    expect(onRoot.script?.imageId).toBe(idOf(TEST_IMAGE));
+  });
+
+  test("AC-17.1 AC-17.2 AC-18.1 versions are compared to their requirements and an unreadable one is not taken as satisfied", async () => {
+    await derived(IMAGE_B, { versioned: 'echo "versioned 1.2.3"', silent: "true" });
+    const outside = await check({ image: IMAGE_B, requires: { commands: { versioned: ">=2.0.0" } } });
+    expect(outside.problems[0]?.detail).toContain("1.2.3");
+    expect(outside.problems[0]?.detail).toContain(">=2.0.0");
+    const unreadable = await check({ image: IMAGE_B, requires: { commands: { silent: ">=1.0.0" } } });
+    expect(unreadable.problems[0]?.detail).toContain("could not be read");
+    for (const range of [">=1.2.3", ">=1.0.0 <2.0.0", "^1.2", "any"]) expect((await check({ image: IMAGE_B, requires: { commands: { versioned: range } } })).problems).toEqual([]);
+    expect((await check({ image: IMAGE_B, requires: { commands: { versioned: ">1.2.3" } } })).problems[0]?.detail).toContain("1.2.3");
+  });
+
+  test("AC-13.2 AC-19.1 a host is unreachable where the repository gives the check no network", async () => {
+    const { problems } = await check({ requires: { hosts: ["example.com"] } });
+    expect(problems.map((problem) => problem.prerequisite)).toEqual(["host:example.com"]);
+  });
+});
