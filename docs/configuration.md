@@ -278,6 +278,32 @@ evidence, and report the result. They cannot move backlog items or take
 unrelated board actions. Failed source writes remain visible and are retried
 without recording a successful answer prematurely.
 
+## Stop recovery
+
+`web.steering.recovery` lets the Operator try to recover a stopped item before it is handed to a person.
+It is off by default and uses `web.steering.agent`.
+
+```yaml
+web:
+  steering:
+    recovery:
+      enabled: true
+      window: 30m
+      fallbackAgent: backup-operator
+      trackingRepository: owner/my-app
+```
+
+- `enabled` turns recovery on (default `false`). Without it a stop is announced at once, as before.
+- `window` (default `30m`) is how long recovery may keep trying, including waiting out an unusable agent, before the stop is handed over.
+- `fallbackAgent` names an agent used when the steering agent is unavailable. An unknown name fails loading.
+- `trackingRepository` is the repository where `operator.trackExternalCause` files one tracking issue per external cause. An unknown repository fails loading.
+
+While recovery owns a stop, the stopped-item notification is withheld. It is released once recovery hands the item over
+(after at most three attempts, an unrecoverable cause, or the end of the window) and dropped when the item resumes.
+A person's retry or answer ends recovery's ownership. Recovery may read the full failing log, rerun a failed CI check,
+return an item to an earlier stage, retry it with evidence, or track an external cause; every tool is fenced to the item
+and stop it was started for.
+
 ## Operator board boundary
 
 The default Operator runs in `access: confined`. Owner-started and scheduled
