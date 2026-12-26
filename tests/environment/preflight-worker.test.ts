@@ -106,3 +106,13 @@ describe("what a worker can and cannot check", () => {
     expect(world.startedHere).toEqual([]);
   });
 });
+
+describe("memory", () => {
+  test("AC-21.3 an operator's limit on the machine lowers what counts as available", async () => {
+    const world = await remoteWorld(cleanups, { extra: { requires: { memory: "6GiB" } }, connection: { machines: { pi: { publicRepositories: true, memory: 4 * 1024 ** 3 } } } });
+    await checkerOf(world).pass();
+    const found = problems(world).find((problem) => problem.prerequisite === "memory");
+    expect(found?.detail).toContain("6 GiB");
+    expect(found?.detail).toContain("4 GiB");
+  });
+});

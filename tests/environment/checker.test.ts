@@ -149,6 +149,21 @@ describe("when environments are checked", () => {
     expect(w.store.events().read({ type: "environment.problemReported" })).toHaveLength(1);
   });
 
+  test("AC-33.2 a later conclusive pass resolves the problem", async () => {
+    const w = await world({ requires: { commands: { dart: "any" } } });
+    let installed = false;
+    const { execution } = backend(["w1"], () => answer({ commands: { dart: installed ? { found: true, version: "Dart 3.5.0" } : { found: false } } }));
+    let now = Date.now();
+    const checker = checkerOf(w, execution, () => now);
+    await checker.pass();
+    expect(w.store.environmentChecks().openProblems("repo")).toHaveLength(1);
+    installed = true;
+    now = Date.now() + RETRY_PROBLEM_MS + 1_000;
+    await checker.pass();
+    expect(w.store.environmentChecks().openProblems("repo")).toEqual([]);
+    expect(w.store.events().read({ type: "environment.problemResolved" })).toHaveLength(1);
+  });
+
   test("AC-41.1 a late result of a replaced environment changes nothing of the replacement", async () => {
     const w = await world({ requires: { commands: { dart: "any" } } });
     let release!: (value: PreflightAnswer) => void;

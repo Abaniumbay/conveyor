@@ -27,6 +27,13 @@ describe("a step whose environment has a confirmed failure", () => {
     expect(w.store.events().read({ type: "step.started" })).toEqual([]);
   });
 
+  test("AC-36.1: waiting passes through no stop: nothing is recorded as stopped and the item stays active", async () => {
+    const w = await world();
+    record(w, outcome("command:lizard", "failed"));
+    for (let pass = 0; pass < 3; pass += 1) expect(await w.run(OK)).toMatchObject({ status: "pending", unlimited: true });
+    expect(w.store.events().read({}).filter((event) => /stop|retry|fail/i.test(event.type) && !event.type.startsWith("environment.")).map((event) => event.type)).toEqual([]);
+  });
+
   test("AC-43: items waiting on the same problem share its one record", async () => {
     const w = await world();
     record(w, outcome("command:lizard", "failed"));
