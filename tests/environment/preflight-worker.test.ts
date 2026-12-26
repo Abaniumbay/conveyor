@@ -1,3 +1,6 @@
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { EnvironmentChecker } from "../../src/environment/checker";
@@ -6,7 +9,7 @@ import { remoteWorld } from "../support/remote-world";
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
 
-const checkerOf = (world: Awaited<ReturnType<typeof remoteWorld>>, extra: { timeLimitMs?: number; now?: () => number } = {}) =>
+const checkerOf = (world: Awaited<ReturnType<typeof remoteWorld>>, extra: { timeLimitMs?: number; now?: () => number; login?: () => Promise<"valid" | "expired" | "unknown"> } = {}) =>
   new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution, ...extra });
 
 describe("the preflight on the selected worker", () => {
@@ -114,5 +117,120 @@ describe("memory", () => {
     const found = problems(world).find((problem) => problem.prerequisite === "memory");
     expect(found?.detail).toContain("6 GiB");
     expect(found?.detail).toContain("4 GiB");
+  });
+});
+
+const service = (extra: Record<string, unknown> = {}) => ({
+  image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "100ms", timeout: "5s" }, values: {}, ...extra,
+});
+
+describe("more of what a worker checks", () => {
+  test("AC-18.2 a satisfied command is passed and does not hide the absent one", async () => {
+    const world = await remoteWorld(cleanups, { extra: { requires: { commands: { sh: "any", "no-such-tool-xyz": "any" } } } });
+    await checkerOf(world).pass();
+    expect(scriptCheck(world)?.prerequisites.find((one) => one.id === "command:sh")?.status).toBe("passed");
+    expect(problems(world).filter((problem) => problem.prerequisite.startsWith("command:")).map((problem) => problem.prerequisite)).toEqual(["command:no-such-tool-xyz"]);
+  });
+
+  test("AC-27.1 an agent environment's built-ins are the image, the sandbox, Git, the harness and its login, none skipped", async () => {
+    // A `claude` the worker can start.
+    const bin = await mkdtemp(path.join(tmpdir(), "conveyor-claude-"));
+    await writeFile(path.join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const original = process.env.PATH;
+    process.env.PATH = `${bin}:${original}`;
+    cleanups.push(() => { process.env.PATH = original; return rm(bin, { recursive: true, force: true }); });
+    const world = await remoteWorld(cleanups, {});
+    await checkerOf(world, { login: async () => "valid" }).pass();
+    const agent = world.store.environmentChecks().latest({ repositoryId: "repo", environment: "agent", workerId: world.identity.workerId });
+    expect(agent?.prerequisites.map((one) => one.id).sort()).toEqual(["agent:git", "agent:image", "agent:sandbox", "harness:claude-code", "login:claude-code"]);
+    expect(agent?.prerequisites.every((one) => one.status === "passed")).toBe(true);
+  });
+
+  test("AC-26.2 an image with no build for the worker's architecture is named, and the worker is skipped for it afterwards", async () => {
+    const world = await remoteWorld(cleanups, { root: { image: { reference: "example.com/app:1", pull: "always" } } });
+    await world.podman.failing("pull example.com/app:1", { code: 1, message: "no image found in image index for architecture arm64" });
+    await checkerOf(world).pass();
+    const found = problems(world).find((problem) => problem.prerequisite === "script:image");
+    expect(found?.detail).toContain("example.com/app:1");
+    expect(found?.detail).toContain("architecture");
+    const job = { id: "x", origin: { repositoryId: "repo", itemId: "repo:1", stageId: "s", stepId: "c" }, image: "example.com/app:1" };
+    expect(world.coordinator.eligibleWorkers(job)).toEqual([]);
+    expect(world.coordinator.eligibleWorkers({ ...job, image: "example.com/other:1" })).toHaveLength(1);
+  });
+
+  test("AC-20.1 a required service whose readiness fails in the job's pod is named, and nothing is left", async () => {
+    const world = await remoteWorld(cleanups, { services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }) }, extra: { requires: { services: ["postgres"] } } });
+    await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+    await checkerOf(world).pass();
+    expect(problems(world).map((problem) => problem.prerequisite)).toContain("service:postgres");
+    const calls = await world.podman.calls();
+    // The readiness ran in the pod that was made for the check, and that pod is gone.
+    const created = calls.filter((call) => call[0] === "pod" && call[1] === "create");
+    expect(created.length).toBeGreaterThanOrEqual(1);
+    const members = calls.filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-service-")));
+    expect(members.length).toBe(created.length);
+    for (const member of members) expect(created.some((call) => call.includes(member[member.indexOf("--pod") + 1]!))).toBe(true);
+    expect(await world.leftovers()).toEqual({ containers: [], pods: [], folders: [], leases: 0 });
+  });
+
+  test("AC-20.2 a service that becomes ready on the third attempt passes", async () => {
+    const seen = path.join(await mkdtemp(path.join(tmpdir(), "conveyor-attempts-")), "attempts");
+    cleanups.push(() => rm(path.dirname(seen), { recursive: true, force: true }));
+    const counter = seen;
+    const again = await remoteWorld(cleanups, {
+      services: { postgres: service({ readiness: { command: ["sh", "-c", `echo x >> ${counter}; [ $(wc -l < ${counter}) -ge 3 ]`], interval: "50ms", timeout: "10s" } }) },
+      extra: { requires: { services: ["postgres"] } },
+    });
+    await again.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+    await checkerOf(again).pass();
+    expect(problems(again).filter((problem) => problem.prerequisite.startsWith("service:"))).toEqual([]);
+  });
+});
+
+describe("Git", () => {
+  /** A PATH without Git: the tools the fake engine and the probe need are linked into a directory of their own. */
+  async function withoutGit() {
+    const bin = await mkdtemp(path.join(tmpdir(), "conveyor-nogit-"));
+    cleanups.push(() => rm(bin, { recursive: true, force: true }));
+    const original = process.env.PATH;
+    for (const name of ["sh", "head", "bun", "env", "cat", "sleep", "printf", "mkdir", "rm", "node", "dirname", "basename", "ls", "tr", "sed", "grep", "wc", "echo", "true", "false"]) {
+      const found = Bun.which(name, { PATH: original ?? "" });
+      if (found) await symlink(found, path.join(bin, name)).catch(() => undefined);
+    }
+    // The fake engine stays reachable: its directory is the one `podman` is found in, which holds no Git.
+    const podman = Bun.which("podman", { PATH: original ?? "" });
+    const dirs = podman ? [path.dirname(podman)] : [];
+    return { apply: () => { process.env.PATH = [bin, ...dirs].join(":"); cleanups.push(() => { process.env.PATH = original; }); } };
+  }
+
+  test("AC-25.1 AC-25.2 Git unavailable where a job requires it is named; a host-only step is not held by it", async () => {
+    const world = await remoteWorld(cleanups, {});
+    const hidden = await withoutGit();
+    hidden.apply();
+    expect(Bun.which("git", { PATH: process.env.PATH ?? "" })).toBeNull();
+    await checkerOf(world).pass();
+    const found = problems(world).find((problem) => problem.prerequisite === "script:git");
+    expect(found?.detail).toContain("git is unavailable");
+    // The script step that needs no container is the host-only one: container problems do not hold it.
+    const result = await world.run(`cat > /dev/null; ${"printf '{\"outcome\":\"success\",\"summary\":\"ok\"}'"}`, { step: { sandbox: false } });
+    expect((result as { status: string }).status).toBe("pass");
+  });
+});
+
+describe("two workers", () => {
+  test("AC-8.1 AC-8.2 the check runs on the worker that fits the job's memory, never on the coordinator", async () => {
+    const world = await remoteWorld(cleanups, {
+      extra: { settings: { resources: { memory: "6GiB" } } },
+      connection: { machines: { pi: { publicRepositories: true, memory: 4 * 1024 ** 3 }, large: { publicRepositories: true } } },
+    });
+    const { joinCoordinator } = await import("../../src/worker/client");
+    const large = await joinCoordinator(world.url, world.enroll("large"));
+    await world.startWorker(large, path.join(world.base, "second"));
+    await checkerOf(world).pass();
+    const owners = (await world.probes()).map((call) => call.find((argument) => argument.startsWith("conveyor.owner="))?.slice("conveyor.owner=".length));
+    expect(owners.length).toBeGreaterThan(0);
+    expect(new Set(owners)).toEqual(new Set([large.workerId]));
+    expect(world.store.environmentChecks().checkedWorkers("repo", "script")).toEqual([large.workerId]);
+    expect(world.startedHere).toEqual([]);
   });
 });

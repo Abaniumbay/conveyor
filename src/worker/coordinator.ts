@@ -406,11 +406,11 @@ export class WorkerCoordinator {
     }
   }
 
-  /** The connected workers that could take a job like this one now (no memory or CPUs asked for), with what each offers of memory. */
+  /** The connected workers that could take a job like this one with nothing else running (the memory and CPUs the others hold do not count), with what each offers of memory. */
   eligibleWorkers(request: JobRequest): { id: string; name: string; memory: { total: number; limit?: number | undefined } | undefined }[] {
     const { candidates, names } = this.#candidates(request.origin.repositoryId);
     const needs = this.#needs(request);
-    return candidates.filter((candidate) => "workers" in selectWorkers([candidate], needs)).map((candidate) => ({
+    return candidates.filter((candidate) => "workers" in selectWorkers([{ ...candidate, held: { memory: 0, cpus: 0 } }], needs)).map((candidate) => ({
       id: candidate.id, name: names.get(candidate.id)!,
       memory: candidate.facts.memory === undefined ? undefined : { total: candidate.facts.memory, limit: candidate.machine?.memory },
     }));
