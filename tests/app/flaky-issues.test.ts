@@ -28,18 +28,22 @@ async function setup(options: { ci?: Record<string, unknown> } = {}) {
   const issues = new Map<string, SourceIssue>();
   const calls = { created: [] as Array<{ address: string; title: string; body: string; labels: readonly string[] }>, comments: [] as Array<{ number: number; markdown: string }>, forbidden: 0 };
   let createDelay: Promise<void> = Promise.resolve();
+  const hooks = { entered: null as (() => void) | null, loseNext: false, listed: [] as string[] };
   const source = {
     ...world.items.client,
-    listIssues: async (address: string) => [...issues.values()].filter((issue) => issue.url.includes(`/${address}/`)),
+    listIssues: async (address: string) => { hooks.listed.push(`list ${calls.created.length}`); return [...issues.values()].filter((issue) => issue.url.includes(`/${address}/`)); },
     getIssue: async (address: string, number: number) => issues.get(`${address}#${number}`)!,
     getIssueProvenance: async () => ({ enrollment: { login: "maintainer" }, title: { login: "maintainer" }, body: { login: "maintainer" } }),
     ensureLabels: async () => {},
     createIssue: async (input: { address: string; title: string; body: string; labels: readonly string[] }): Promise<SourceIssue> => {
       calls.created.push(input);
+      hooks.entered?.();
       await createDelay;
       const number = [...issues.keys()].filter((key) => key.startsWith(`${input.address}#`)).length + 1;
       const issue: SourceIssue = { id: `${input.address}#${number}`, number, url: `https://example.com/${input.address}/issues/${number}`, title: input.title, body: input.body, state: "open", stateReason: null, labels: [...input.labels], updatedAt: "2026-10-17T00:00:00Z" };
       issues.set(`${input.address}#${number}`, issue);
+      // The source kept the issue but the answer never reached Conveyor.
+      if (hooks.loseNext) { hooks.loseNext = false; throw new Error("response lost"); }
       return issue;
     },
     addComment: async (_address: string, number: number, markdown: string) => { calls.comments.push({ number, markdown }); return calls.comments.length; },
@@ -66,7 +70,7 @@ async function setup(options: { ci?: Record<string, unknown> } = {}) {
       { executionKey: `ci:${run}p`, role: "passing", commit: "b".repeat(40), runRef: `https://ci.example.com/runs/${run}p`, error: null },
     ],
   });
-  return { world, calls, issues, makeSync, filer, detect, store, setDelay: (promise: Promise<void>) => { createDelay = promise; } };
+  return { world, calls, issues, hooks, makeSync, filer, detect, store, setDelay: (promise: Promise<void>) => { createDelay = promise; } };
 }
 
 const criteriaOf = (body: string) => (parseManagedSections(body).sections["acceptance-criteria"] ?? "").split("\n").filter((line) => /^- \[ \] .* <!-- conveyor:criterion:AC-\d+ -->$/.test(line));
@@ -147,28 +151,32 @@ describe("filing a repair issue", () => {
     const { key } = t.detect("repo", 101);
     let release!: () => void;
     t.setDelay(new Promise<void>((resolve) => { release = resolve; }));
+    const entered = new Promise<void>((resolve) => { t.hooks.entered = resolve; });
     const filer = t.filer();
     const first = filer.file("repo", [key]);
-    await Bun.sleep(10);
+    // The first filing is inside the source's create call: only now does the second execution fail and the second filing start.
+    await entered;
     t.detect("repo", 102, { error: "second error" });
     const second = filer.file("repo", [key]);
-    await Bun.sleep(10);
     release();
     await Promise.all([first, second]);
     expect(t.calls.created).toHaveLength(1);
     expect(t.store.trackingHistory("repo", key)).toHaveLength(1);
+    expect(t.store.tracking("repo", key)?.issueNumber).toBe(1);
     expect(t.calls.comments.map((comment) => comment.markdown).join("\n")).toContain("https://ci.example.com/runs/102");
   });
 
-  test("AC-48.1: after the source accepted the issue but Conveyor did not note it, the source is observed and no second issue is made", async () => {
+  test("AC-48.1: after the source accepted the issue but its answer was lost, the source is observed and no second issue is made", async () => {
     const t = await setup();
     const { key } = t.detect("repo", 101);
-    // The first process dies right after the source accepted the issue, before the tracking record names it.
-    const dying = { ...t.world.store, flakyTests: () => new Proxy(t.store, { get: (target, name, receiver) => name === "confirmPending" ? () => { throw new Error("process died"); } : (Reflect.get(target, name, receiver) as (...args: unknown[]) => unknown).bind(target) }) } as unknown as ItemWorld["store"];
-    await expect(t.filer(t.makeSync(), dying).file("repo", [key])).rejects.toThrow("process died");
+    t.hooks.loseNext = true;
+    await expect(t.filer().file("repo", [key])).rejects.toThrow("response lost");
     expect(t.calls.created).toHaveLength(1);
     expect(t.store.tracking("repo", key)?.issueNumber).toBeNull();
+    // A fresh filer and sync, as after a restart: the source is read before anything is created.
+    t.hooks.listed.length = 0;
     await t.filer(t.makeSync()).file("repo", [key]);
+    expect(t.hooks.listed).toEqual(["list 1"]);
     expect(t.calls.created).toHaveLength(1);
     expect(t.store.tracking("repo", key)).toMatchObject({ issueNumber: 1, issueUrl: "https://example.com/owner/my-app/issues/1" });
     expect([...t.issues.values()].filter((issue) => issue.state === "open")).toHaveLength(1);
@@ -248,8 +256,8 @@ describe("filing is safe and resumes without losing evidence", () => {
   test("evidence that arrived after the source took the issue is told to the recovered issue", async () => {
     const t = await setup();
     const { key } = t.detect("repo", 101);
-    const dying = { ...t.world.store, flakyTests: () => new Proxy(t.store, { get: (target, name, receiver) => name === "confirmPending" ? () => { throw new Error("process died"); } : (Reflect.get(target, name, receiver) as (...args: unknown[]) => unknown).bind(target) }) } as unknown as ItemWorld["store"];
-    await expect(t.filer(t.makeSync(), dying).file("repo", [key])).rejects.toThrow("process died");
+    t.hooks.loseNext = true;
+    await expect(t.filer().file("repo", [key])).rejects.toThrow("response lost");
     t.detect("repo", 130);
     const filer = t.filer(t.makeSync());
     await filer.file("repo", [key]);
