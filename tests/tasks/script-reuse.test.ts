@@ -498,6 +498,19 @@ describe("script.run reuse: what the check can read and what it was run by", () 
     expect(w.events("step.reused")).toEqual([]);
   });
 
+  test("an untracked nested repository is not part of the state: the step runs every time", async () => {
+    const w = await world();
+    const nested = path.join(w.repo, "vendored");
+    await mkdir(nested);
+    git(nested, "init", "-q", "-b", "main");
+    await writeFile(path.join(nested, "f"), "one");
+    await w.run();
+    writeFileSync(path.join(nested, "f"), "two");
+    await w.run();
+    expect(w.launches()).toBe(2);
+    expect(w.events("step.reused")).toEqual([]);
+  });
+
   test("a readable file that is not a regular file is not opened: the step runs", async () => {
     const w = await world();
     const pipe = path.join(w.outside, "pipe");

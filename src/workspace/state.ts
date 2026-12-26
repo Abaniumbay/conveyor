@@ -42,7 +42,8 @@ async function fileState(file: string): Promise<string> {
     throw error;
   }
   if (info.isSymbolicLink()) return `link:${digest(await readlink(file))}`;
-  if (!info.isFile()) return "other";
+  // A directory (an untracked nested repository) or a device is listed as one entry whose files are not read here.
+  if (!info.isFile()) throw new Error(`${file} is neither a file nor a link, so what it holds is not part of the state`);
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
   return `file:${(info.mode & 0o111) !== 0 ? "x" : "-"}:${hash.digest("hex")}`;
