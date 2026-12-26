@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import type { CiChange, CiDefinition, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "../../src/app/ci-provider";
+import type { CiChange, CiDefinition, CiProvider, CiReportReadOptions, CiRun, CiTestReport, CiTestReportLocator } from "../../src/app/ci-provider";
 import type { ChangeDelivery, ChangeRequest, CodeHost } from "../../src/codehost/types";
 import type { ConveyorConfig } from "../../src/config/load";
 import { repositoryCiSchema } from "../../src/config/schema";
@@ -38,7 +38,7 @@ export class FakeCi implements CiProvider {
   rerunErrors: Array<Error | null> = [];
   lostResponses: Error[] = [];
   reportsByCommit: Record<string, CiTestReport[]> = {};
-  reportCalls: Array<{ commit: string; locator: CiTestReportLocator; runs: readonly CiRun[] }> = [];
+  reportCalls: Array<{ commit: string; locator: CiTestReportLocator; runs: readonly CiRun[]; options?: CiReportReadOptions }> = [];
   baseCommits: Record<string, string | null> = {};
   /** The workflow each run belongs to; a run not listed has the identity of its name alone. */
   workflows: Record<string, string> = {};
@@ -63,10 +63,10 @@ export class FakeCi implements CiProvider {
   async log(_change: CiChange, runId: string) { return this.logs[runId] ?? ""; }
   /** Runs while a report is read: a stage that moves on in the middle of a visit. */
   onReports: () => void = () => {};
-  async reports(_change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator) {
+  async reports(_change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options?: CiReportReadOptions) {
     this.calls.push(`reports@${commit}`);
     this.onReports();
-    this.reportCalls.push({ commit, locator, runs });
+    this.reportCalls.push({ commit, locator, runs, ...(options === undefined ? {} : { options }) });
     return this.reportsByCommit[commit] ?? [];
   }
   async checkIdentity(_change: CiChange, run: CiRun) { return `${this.workflows[run.id] ?? ""}\u0000${run.name}`; }

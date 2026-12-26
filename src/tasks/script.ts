@@ -28,7 +28,7 @@ import { confinedScriptJob } from "./script-sandbox";
 import { recordStep } from "./step-record";
 import { reuseInputs, REUSE_UNCHANGED_INPUTS } from "./script-reuse";
 import { compareExecutions, failuresFromLog, testKeyOf } from "../app/flaky";
-import { displayFlakyTest, type FlakyTest } from "../db/flaky";
+import { displayFlakyTest, flakyTestKey, type FlakyTest } from "../db/flaky";
 import { transferGit } from "../workspace/transfer";
 import { ciFlakyPolicy } from "../config/schema";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
@@ -277,6 +277,8 @@ function concludeScriptFlakes(input: ScriptFlaky, at: { group: string; commit: s
   const fresh: Array<{ test: FlakyTest | null }> = [];
   for (const flake of compareExecutions(store.executions(repositoryId, at.group, check))) {
     const error = flake.test === null ? null : flake.failing.tests?.find((test) => testKeyOf(test) === testKeyOf(flake.test!))?.error ?? null;
+    // A check known only by its name is told once; later executions of it add evidence without another message.
+    const had = flake.test === null && store.detection(repositoryId, flakyTestKey(check, null)) !== null;
     const found = store.detect({
       repositoryId, check, test: flake.test, commit: at.commit, at: at.at, issueId: input.issueId,
       evidence: [
@@ -284,7 +286,7 @@ function concludeScriptFlakes(input: ScriptFlaky, at: { group: string; commit: s
         { executionKey: flake.other.key, role: flake.other.outcome === "passed" ? "passing" : "absent", commit: flake.other.commit, runRef: flake.other.runRef, error: null },
       ],
     });
-    if (found.fresh) fresh.push({ test: flake.test });
+    if (found.fresh && !had) fresh.push({ test: flake.test });
     if (flake.test !== null) keys.add(found.key);
   }
   return fresh;

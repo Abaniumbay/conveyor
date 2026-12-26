@@ -94,13 +94,15 @@ const CHANGE_EVENTS = ["pull_request", "pull_request_target", "push"];
 function u16(bytes: Uint8Array, offset: number): number { return bytes[offset]! | (bytes[offset + 1]! << 8); }
 function u32(bytes: Uint8Array, offset: number): number { return (bytes[offset]! | (bytes[offset + 1]! << 8) | (bytes[offset + 2]! << 16) | (bytes[offset + 3]! << 24)) >>> 0; }
 
+/** A size limit alone (`boundOnly`) still reads every matching entry; a quality read is strict about the archive and ambiguity. */
+const readsStrictly = (options: CiReportReadOptions): boolean => options.maxBytes !== undefined && options.boundOnly !== true;
+
 /**
  * Extracts matching regular ZIP entries. Actions artifacts are ZIP files. With `maxBytes` (quality
  * reads) the archive is validated strictly and a bad entry becomes an entry-level error that keeps
  * its path, so the caller still sees every match; without it (JUnit) a bad entry fails the archive.
  */
-function zipEntries(bytes: Uint8Array, pattern: string, maxBytes?: number, decode = true, boundOnly = false): Array<{ path: string; content: string; error?: string }> {
-  const strict = maxBytes !== undefined && !boundOnly;
+function zipEntries(bytes: Uint8Array, pattern: string, maxBytes: number | undefined, decode: boolean, strict: boolean): Array<{ path: string; content: string; error?: string }> {
   let eocd = -1;
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65_557); at -= 1) {
     if (u32(bytes, at) === 0x06054b50) { eocd = at; break; }
@@ -328,7 +330,7 @@ export class GitHubActionsCiProvider implements CiProvider {
         const started = attemptStarts.get(run.id)?.get(run.run_attempt ?? 1);
         const earlier = (run.run_attempt ?? 1) > 1 && (Number.isNaN(made) || started === undefined || made < started);
         try {
-          for (const report of zipEntries(archive, locator.path, options.maxBytes, reports.length === 0, options.boundOnly === true)) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...(run.run_attempt === undefined ? {} : { attempt: String(run.run_attempt) }), ...(earlier ? { stale: true } : {}), ...report });
+          for (const report of zipEntries(archive, locator.path, options.maxBytes, reports.length === 0, readsStrictly(options))) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...(run.run_attempt === undefined ? {} : { attempt: String(run.run_attempt) }), ...(earlier ? { stale: true } : {}), ...report });
         } catch (error) {
           reports.push({
             runId: String(run.id),

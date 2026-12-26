@@ -699,6 +699,32 @@ describe("judging a failure against its history and the base branch", () => {
     for (const call of calls) for (const run of call.runs) expect(run.startedAt).toMatch(/^2026-01-01T00:0\d:00Z$/);
   });
 
+  test("AC-60.1: an unknown test is told once even when the rerun passes beside a required check that is still running", async () => {
+    const w = await ciWorld();
+    check(w, "Tests", ["unnamed", "pass"]);
+    w.provider.runs = [...w.provider.runs, ciRun("Lint", "running", { id: "lint-1" })];
+    await visit(w);
+    expect((await visit(w)).status).toBe("pending");
+    w.provider.runs = w.provider.runs.map((run) => run.name === "Lint" ? { ...run, state: "passed" as const } : run);
+    expect((await visit(w)).status).toBe("pass");
+    expect(w.notes.filter(([, message]) => message.includes("not known"))).toHaveLength(1);
+    expect(w.notes.filter(([, message]) => message.includes("failed first and passed on one automatic rerun"))).toHaveLength(1);
+  });
+
+  test("AC-1.1: reports are read with a size bound, and a comparison already settled is not read again while another check runs", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals")], "pass"]);
+    w.provider.runs = [...w.provider.runs, ciRun("Lint", "running", { id: "lint-1" })];
+    await visit(w); await visit(w);
+    expect(flakyOf(w)).toHaveLength(1);
+    const before = w.provider.reportCalls.length;
+    expect(before).toBeGreaterThan(0);
+    for (const call of w.provider.reportCalls) expect(call.options).toMatchObject({ maxBytes: expect.any(Number), boundOnly: true });
+    expect((await visit(w)).status).toBe("pending");
+    expect((await visit(w)).status).toBe("pending");
+    expect(w.provider.reportCalls.length).toBe(before);
+  });
+
   test("AC-15.2: the gate of another repository does not take a test known in the first for known", async () => {
     const w = await ciWorld({ ci: JUNIT });
     w.store.upsertRepository({ id: "other", configName: "other", source: "github", address: "o/other", folder: "/f", configHash: "h" });

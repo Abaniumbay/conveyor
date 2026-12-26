@@ -433,7 +433,7 @@ describe("GitHub Actions report attempt provenance", () => {
 
   test("an artifact left by an earlier attempt is marked stale; one made after the rerun's jobs started is not", async () => {
     const transport = new FakeTransport();
-    transport.jobs[101] = { run_id: 1 };
+    transport.jobs[101] = { run_id: 1, run_attempt: 2 };
     transport.workflowRuns = [{ id: 1, head_sha: "commit-1", status: "completed", run_attempt: 2 }];
     transport.artifacts[1] = [
       { id: 11, name: "junit", expired: false, created_at: "2026-01-01T10:00:00Z" },
@@ -443,6 +443,22 @@ describe("GitHub Actions report attempt provenance", () => {
     transport.archives[12] = storedZip("r.xml", "<testsuite><testcase name=\"new\"/></testsuite>");
     const reports = await provider(transport).reports(change, "commit-1", [rerunRun("2026-01-01T12:00:00Z")], junit);
     expect(reports.map((report) => [report.artifactId, report.attempt, report.stale ?? false])).toEqual([["11", "2", true], ["12", "2", false]]);
+  });
+
+  test("a rerun of one failed job leaves its successful sibling from the first attempt: the sibling's start does not date the rerun", async () => {
+    const transport = new FakeTransport();
+    transport.jobs[101] = { run_id: 1, run_attempt: 2 };
+    transport.jobs[102] = { run_id: 1, run_attempt: 1 };
+    transport.workflowRuns = [{ id: 1, head_sha: "commit-1", status: "completed", run_attempt: 2 }];
+    transport.artifacts[1] = [{ id: 11, name: "junit", expired: false, created_at: "2026-01-01T10:30:00Z" }];
+    transport.archives[11] = storedZip("r.xml", "<testsuite><testcase name=\"first attempt\"/></testsuite>");
+    const sibling = { id: "102", name: "Lint", state: "passed" as const, url: null, canRerun: true, hasLog: true, startedAt: "2026-01-01T10:00:00Z" };
+    const reports = await provider(transport).reports(change, "commit-1", [sibling, rerunRun("2026-01-01T12:00:00Z")], junit);
+    expect(reports.map((report) => [report.artifactId, report.stale ?? false])).toEqual([["11", true]]);
+    // A job whose own attempt the provider does not say dates nothing: the artifact cannot be attributed.
+    transport.jobs[101] = { run_id: 1 };
+    const unattributed = await provider(transport).reports(change, "commit-1", [rerunRun("2026-01-01T12:00:00Z")], junit);
+    expect(unattributed.map((report) => report.stale ?? false)).toEqual([true]);
   });
 });
 

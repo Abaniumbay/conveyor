@@ -62,11 +62,13 @@ async function world(options: { ci?: Record<string, unknown>; modes: string[] })
   const enrollment = store.activateEnrollment("i1");
   store.recordWorkspace({ id: "w-i1", enrollmentId: enrollment.id, path: folder, branch: "conveyor/i1", status: "active" });
   const filed: Array<readonly string[]> = [];
+  const notes: Array<[string, string]> = [];
   const deps = {
     store,
     config: { settings: { interruptGraceMs: 100 }, repositories: { repo: { ci: repositoryCiSchema.parse({ mode: "required", ...options.ci }) } } },
     repository: { id: "repo", address: "o/r", folder: path.join(root, "repo-folder"), baseBranch: "main" },
     issueId: "i1",
+    notify: (message: string, stage: string) => { notes.push([stage, message]); },
     flakyTests: store.flakyTests(),
     flakyIssues: { file: async (_repository: string, keys: readonly string[]) => { filed.push(keys); } },
   } as unknown as TaskDeps;
@@ -81,7 +83,7 @@ async function world(options: { ci?: Record<string, unknown>; modes: string[] })
     });
   };
   return {
-    run, store, folder, filed, git: (...args: string[]) => git(folder, ...args),
+    run, store, folder, filed, notes, git: (...args: string[]) => git(folder, ...args),
     launches: () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0),
     detections: () => store.flakyTests().detections("repo"),
     seed: () => store.flakyTests().detect({ repositoryId: "repo", check: "check", test: { suite: null, file: null, name: "Cart > totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] }),
@@ -114,6 +116,20 @@ describe("script.run and flaky tests", () => {
     expect(w.detections()).toEqual([]);
     expect(result(await w.run()).passed).toBe(true);
     expect(w.detections().map((entry) => entry.test?.name)).toEqual(["Cart > totals"]);
+  });
+
+  test("AC-60.1: a script check that fails without a named test and then passes on unchanged inputs says once in the history that the test is not known", async () => {
+    const w = await world({ modes: ["boom", "pass"] });
+    expect(result(await w.run()).passed).toBe(false);
+    expect(w.notes).toEqual([]);
+    expect(result(await w.run()).passed).toBe(true);
+    expect(w.detections().map((entry) => [entry.check, entry.test])).toEqual([["check", null]]);
+    expect(w.notes.filter(([, message]) => message.includes("check") && message.includes("the failing test is not known"))).toHaveLength(1);
+    expect(w.notes).toHaveLength(1);
+    // The same executions seen again are not told twice.
+    expect(result(await w.run()).passed).toBe(true);
+    expect(w.notes).toHaveLength(1);
+    expect(w.filed).toEqual([]);
   });
 
   test("AC-2.2: executions on different code inputs are not comparable", async () => {
