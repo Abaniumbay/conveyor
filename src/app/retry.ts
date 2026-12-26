@@ -50,6 +50,9 @@ export interface RetryDeps {
   scheduledCheck: (runId: string) => ScheduledRetryCheck | undefined;
 }
 
+/** The actor ids of the Operator's own conversation messages, which are never evidence for a retry. */
+const OPERATOR_ACTORS = new Set(["scheduled-operator", "recovery-operator", "operator"]);
+
 /** Like an object, but an absent or malformed value reads as an empty object. */
 function fields(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -168,25 +171,8 @@ export class ItemRetries {
     const issue = store.getIssue(issueId);
     const repository = issue && config.repositories[issue.repositoryId];
     if (!issue || !repository) throw new Error("item is not on this configured board");
-    const live = await this.#deps.source.getIssue(repository.address, issue.sourceNumber);
-    const recordedStop = latestStop(store, issueId);
     const evidenceText = evidence.trim();
-    if (!evidenceText) throw new Error("scheduled retry evidence must not be blank");
-    const stoppedAt = recordedStop.stoppedAt ? Date.parse(recordedStop.stoppedAt) : Number.NaN;
-    if (!Number.isFinite(stoppedAt)) throw new Error("scheduled retry requires a recorded stopped attempt");
-    const sourceChangedAfterStop = Date.parse(live.updatedAt) > stoppedAt;
-    const sourceEvidence = sourceChangedAfterStop &&
-      recordedStop.sourceSnapshot !== null &&
-      [live.title, live.body].some((text) => text.includes(evidenceText)) &&
-      ![recordedStop.sourceSnapshot.title, recordedStop.sourceSnapshot.body].some((text) => text.includes(evidenceText));
-    const conversationEvidence = store.listConversationMessages(issueId).some((message) =>
-      message.actorId !== "scheduled-operator" &&
-      Date.parse(message.createdAt) > stoppedAt &&
-      message.message.includes(evidenceText)
-    );
-    if (!sourceEvidence && !conversationEvidence) {
-      throw new Error("scheduled retry evidence must quote source content added after the recorded stop or a non-Operator conversation recorded after it");
-    }
+    await this.verifyEvidence(issueId, evidenceText);
     const outcome = await this.retry(issueId, note, "Scheduled Operator", true);
     store.appendConversationMessage({
       issueId, runId, stageId: outcome.stageId, actorType: "conveyor", actorId: "scheduled-operator",
@@ -201,8 +187,38 @@ export class ItemRetries {
     return outcome;
   }
 
+  /**
+   * Refuses a retry unless the evidence quotes source content added after the item's recorded stop, or a
+   * person's conversation message recorded after it. The Operator's own messages never count.
+   */
+  async verifyEvidence(issueId: string, evidence: string): Promise<void> {
+    const { config, store } = this.#deps;
+    const issue = store.getIssue(issueId);
+    const repository = issue && config.repositories[issue.repositoryId];
+    if (!issue || !repository) throw new Error("item is not on this configured board");
+    const live = await this.#deps.source.getIssue(repository.address, issue.sourceNumber);
+    const recordedStop = latestStop(store, issueId);
+    const evidenceText = evidence.trim();
+    if (!evidenceText) throw new Error("scheduled retry evidence must not be blank");
+    const stoppedAt = recordedStop.stoppedAt ? Date.parse(recordedStop.stoppedAt) : Number.NaN;
+    if (!Number.isFinite(stoppedAt)) throw new Error("scheduled retry requires a recorded stopped attempt");
+    const sourceChangedAfterStop = Date.parse(live.updatedAt) > stoppedAt;
+    const sourceEvidence = sourceChangedAfterStop &&
+      recordedStop.sourceSnapshot !== null &&
+      [live.title, live.body].some((text) => text.includes(evidenceText)) &&
+      ![recordedStop.sourceSnapshot.title, recordedStop.sourceSnapshot.body].some((text) => text.includes(evidenceText));
+    const conversationEvidence = store.listConversationMessages(issueId).some((message) =>
+      !OPERATOR_ACTORS.has(message.actorId ?? "") &&
+      Date.parse(message.createdAt) > stoppedAt &&
+      message.message.includes(evidenceText)
+    );
+    if (!sourceEvidence && !conversationEvidence) {
+      throw new Error("scheduled retry evidence must quote source content added after the recorded stop or a non-Operator conversation recorded after it");
+    }
+  }
+
   /** Retries a stopped item: clears its stop label on the source, reconciles it and requeues it. */
-  async retry(issueId: string, note: string, username: string, automated = false): Promise<{ status: "started" | "queued"; stageId: string }> {
+  async retry(issueId: string, note: string, username: string, automated = false, options: { targetStage?: string } = {}): Promise<{ status: "started" | "queued"; stageId: string }> {
     const { config, store } = this.#deps;
     if (this.#retrying.has(issueId)) throw new Error("retry already in progress");
     this.#retrying.add(issueId);
@@ -239,7 +255,9 @@ export class ItemRetries {
         throw new Error("issue state changed or is inconsistent; refresh before retrying");
       }
 
-      const route = this.#route(issue, pipeline.stages.map((stage) => stage.id));
+      const stageIds = pipeline.stages.map((stage) => stage.id);
+      if (options.targetStage !== undefined && !stageIds.includes(options.targetStage)) throw new Error(`${options.targetStage} is not a configured stage`);
+      const route = options.targetStage !== undefined ? { stageId: options.targetStage, feedback: null } : this.#route(issue, stageIds);
       if (!route) throw new Error("issue state changed or is inconsistent; refresh before retrying");
       const stageId = route.stageId;
       const sourceStageLabel = config.labels.stageTemplate.replace("{stage}", evaluated.stage);

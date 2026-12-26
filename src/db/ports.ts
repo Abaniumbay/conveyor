@@ -75,8 +75,15 @@ export type AccountStore = Pick<ConveyorStore,
   | "dashboardAccounts" | "dashboardAccountById" | "dashboardAccountByUsername"
   | "seedDashboardSuperuser" | "createDashboardUser" | "changeDashboardPassword" | "changeDashboardAvatar" | "deleteDashboardAccount"
   | "getPushPreferences" | "setPushPreferences" | "putPushSubscription" | "deletePushSubscription" | "deletePushSubscriptions"
-  | "listPushSubscriptions" | "recordPushEvent" | "pendingPushEvents" | "pushEventSubscriptions" | "claimPushDelivery"
+  | "listPushSubscriptions" | "recordPushEvent" | "releaseWithheldStoppedNotifications" | "dropWithheldStoppedNotifications" | "withholdStoppedNotifications" | "pendingPushEvents" | "pushEventSubscriptions" | "claimPushDelivery"
   | "createOperatorMcpToken" | "listOperatorMcpTokens" | "revokeOperatorMcpToken" | "operatorMcpTokenIsActive"
+>;
+
+/** Autonomous recovery of completed stops: who owns a stop, the attempts made against a cause, and tracking issues by cause. */
+export type RecoveryStore = Pick<ConveyorStore,
+  | "recoveryStop" | "claimRecoveryStop" | "assignRecoveryRun" | "closeRecoveryStop"
+  | "recordRecoveryAttempt" | "discardRecoveryAttempt" | "recoveryAttemptCount" | "listRecoveryAttempts" | "resolveRecoveryAttempts"
+  | "recoveryCause" | "claimRecoveryCause" | "completeRecoveryCause" | "linkRecoveryCauseItem"
 >;
 
 /** The workers of this installation and the jobs they hold. */

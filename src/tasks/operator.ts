@@ -26,9 +26,26 @@ const retryInput = z.object({
   itemId: z.string().min(1),
   note: z.string().max(4_000).default(""),
 }).strict();
+const observationInput = z.object({ kind: z.string().min(1).max(60), reference: z.string().min(1).max(500).optional() }).strict();
 const scheduledRetryInput = retryInput.extend({
   evidence: z.string().min(12).max(4_000),
+  /** Evidence Conveyor verifies against observed state (recovery runs): a dependency merged, a cleared limit, a green head... */
+  observation: observationInput.optional(),
 }).strict();
+const failureLogInput = z.object({
+  itemId: z.string().min(1),
+  checkName: z.string().min(1).optional(),
+  stepId: z.string().min(1).optional(),
+  headSha: z.string().min(1).optional(),
+  runId: z.string().min(1).optional(),
+}).strict();
+const ciRerunInput = z.object({ itemId: z.string().min(1), checkName: z.string().min(1), headSha: z.string().min(7) }).strict();
+const returnToStageInput = z.object({ itemId: z.string().min(1), stage: z.string().min(1), evidence: z.string().min(12).max(4_000), note: z.string().max(4_000).optional() }).strict();
+const trackCauseInput = z.object({
+  itemId: z.string().min(1), kind: z.string().min(1).max(100), fingerprint: z.string().min(1).max(300),
+  evidence: z.string().min(12).max(4_000), observation: observationInput.optional(), title: z.string().min(1).max(200).optional(),
+}).strict();
+const handOverInput = z.object({ itemId: z.string().min(1), reason: z.string().min(1).max(4_000), choices: z.string().min(1).max(2_000).optional() }).strict();
 const answerInput = z.object({
   questionId: z.string().min(1),
   answer: z.string().min(1).max(4_000),
@@ -164,10 +181,70 @@ const scheduledRetry: TaskDefinition<unknown, z.infer<typeof scheduledRetryInput
   reads: [], writes: [], invalidates: [], input: scheduledRetryInput, mutating: true,
   async run({ deps, input }) {
     if (!operator(deps).scheduled || !operator(deps).scheduledRetry) throw new Error("operator.retryStoppedItem requires a scheduled Operator check");
-    const outcome = await operator(deps).scheduledRetry!(input!.itemId, input!.note, input!.evidence);
+    const outcome = await operator(deps).scheduledRetry!(input!.itemId, input!.note, input!.evidence, input!.observation);
     const result = { issueId: input!.itemId, action: "scheduled-retry", ...outcome };
     audit(deps, "scheduled-retry", { issueId: input!.itemId, evidence: input!.evidence }, result);
     return pass(result);
+  },
+};
+
+function recovery(deps: Deps, name: string): NonNullable<NonNullable<Deps["operator"]>["recovery"]> {
+  const facade = operator(deps).recovery;
+  if (!facade) throw new Error(`${name} requires an autonomous recovery run`);
+  return facade;
+}
+
+const getFailureLog: TaskDefinition<unknown, z.infer<typeof failureLogInput>, Deps> = {
+  name: "operator.getFailureLog",
+  kind: "tool",
+  description: "Read the complete failure log (no tail limit) of a failed check on the stop's current head, or of the failed script step of the stopped attempt. Returns an explicit unavailable result when the log cannot be read.",
+  reads: [], writes: [], invalidates: [], input: failureLogInput,
+  async run({ deps, input }) {
+    return pass(await recovery(deps, "operator.getFailureLog").getFailureLog({
+      itemId: input!.itemId,
+      ...(input!.checkName ? { checkName: input!.checkName } : {}), ...(input!.stepId ? { stepId: input!.stepId } : {}),
+      ...(input!.headSha ? { headSha: input!.headSha } : {}), ...(input!.runId ? { runId: input!.runId } : {}),
+    }));
+  },
+};
+
+const requestCiRerun: TaskDefinition<unknown, z.infer<typeof ciRerunInput>, Deps> = {
+  name: "operator.requestCiRerun",
+  kind: "tool",
+  description: "Request a rerun of one failed, rerunnable required check on the stopped item's current head through the CI provider.",
+  reads: [], writes: [], invalidates: [], input: ciRerunInput, mutating: true,
+  async run({ deps, input }) {
+    return pass({ issueId: input!.itemId, action: "ci-rerun", ...await recovery(deps, "operator.requestCiRerun").requestCiRerun(input!) });
+  },
+};
+
+const returnToStage: TaskDefinition<unknown, z.infer<typeof returnToStageInput>, Deps> = {
+  name: "operator.returnToStage",
+  kind: "tool",
+  description: "Return the stopped item to an earlier configured stage of its pipeline when verified evidence shows the work belongs there.",
+  reads: [], writes: [], invalidates: [], input: returnToStageInput, mutating: true,
+  async run({ deps, input }) {
+    return pass({ issueId: input!.itemId, action: "return-to-stage", ...await recovery(deps, "operator.returnToStage").returnToStage(input!) });
+  },
+};
+
+const trackExternalCause: TaskDefinition<unknown, z.infer<typeof trackCauseInput>, Deps> = {
+  name: "operator.trackExternalCause",
+  kind: "tool",
+  description: "Report a verified cause outside the item: files one tracking issue per cause (or links the item to the existing one). Needs an observation Conveyor can verify.",
+  reads: [], writes: [], invalidates: [], input: trackCauseInput, mutating: true,
+  async run({ deps, input }) {
+    return pass({ issueId: input!.itemId, action: "track-external-cause", ...await recovery(deps, "operator.trackExternalCause").trackExternalCause(input!) });
+  },
+};
+
+const handOver: TaskDefinition<unknown, z.infer<typeof handOverInput>, Deps> = {
+  name: "operator.handOver",
+  kind: "tool",
+  description: "Hand the current stop to the owner when only a person can act: records the reason, what was tried and the owner's choices, and releases the stop notification.",
+  reads: [], writes: [], invalidates: [], input: handOverInput, mutating: true,
+  async run({ deps, input }) {
+    return pass({ issueId: input!.itemId, action: "hand-over", ...await recovery(deps, "operator.handOver").handOver(input!) });
   },
 };
 
@@ -226,6 +303,11 @@ export const OPERATOR_STEERING_TOOLS = new Set([
   "operator.answerItemQuestion",
   "operator.reportStoppedItemOutcome",
   "operator.recordStopSummary",
+  "operator.getFailureLog",
+  "operator.requestCiRerun",
+  "operator.returnToStage",
+  "operator.trackExternalCause",
+  "operator.handOver",
 ]);
 
 export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
@@ -238,4 +320,9 @@ export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
   answerQuestion,
   reportStoppedItemOutcome,
   recordStopSummary,
+  getFailureLog,
+  requestCiRerun,
+  returnToStage,
+  trackExternalCause,
+  handOver,
 ]);

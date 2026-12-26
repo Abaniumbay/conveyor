@@ -572,6 +572,13 @@ function crossReferenceErrors(config: ConveyorConfigData, plugins: readonly Plug
   if (config.web.steering && !config.agents[config.web.steering.agent]) {
     error(["web", "steering", "agent"], `references unknown agent "${config.web.steering.agent}"`);
   }
+  const recovery = config.web.steering?.recovery;
+  if (recovery?.fallbackAgent && !config.agents[recovery.fallbackAgent]) {
+    error(["web", "steering", "recovery", "fallbackAgent"], `references unknown agent "${recovery.fallbackAgent}"`);
+  }
+  if (recovery?.trackingRepository && !config.repositories[recovery.trackingRepository]) {
+    error(["web", "steering", "recovery", "trackingRepository"], `references unknown repository "${recovery.trackingRepository}"`);
+  }
   // Without the plugins no harness is known, so only the rules that need no profile apply.
   const profiles = plugins ? harnessProfiles(plugins) : null;
   const confining = [...profiles?.values() ?? []].filter((profile) => profile.confinedAccess).map((profile) => profile.name);

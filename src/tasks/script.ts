@@ -20,6 +20,7 @@ import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { log } from "../log/logger";
+import { keepScriptLog } from "./script-log";
 import { StaleEpochError } from "../db/journal";
 import { createHash } from "node:crypto";
 import type { ScriptConfinement } from "../isolation/script-launch";
@@ -323,8 +324,13 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         const output = await runStep();
         const killed = record.killedForMemory();
         record.end({});
+        await keepScriptLog(deps.config?.settings?.artifacts, String(issue.id), record.id, `${output.stdout}${output.stderr ? `\n${output.stderr}` : ""}`);
         return { ...output, killed, stopped: false as const };
       } catch (error) {
+        if (error instanceof RunnerProcessError || (error instanceof InfrastructureError && error.cause instanceof RunnerProcessError)) {
+          const failure = error instanceof RunnerProcessError ? error : error.cause as RunnerProcessError;
+          await keepScriptLog(deps.config?.settings?.artifacts, String(issue.id), record.id, `${failure.stdout}${failure.stderr ? `\n${failure.stderr}` : ""}`);
+        }
         // A script that failed after the container killed one of its processes for memory is stopped for intervention, whatever its exit code says; its execution stays failed.
         const exited = failedExit(error);
         const killed = exited ? record.killedForMemory() : null;

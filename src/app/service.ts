@@ -66,6 +66,8 @@ import { ItemRetries } from "./retry";
 import { Rollups } from "./rollups";
 import { Scheduler } from "./scheduler";
 import { Steering, STOP_SUMMARY_TIMEOUT_MS } from "./steering";
+import { Recovery } from "./recovery";
+import { ignoredChecksOf, readStoppedScriptLog } from "./recovery-support";
 import { StatusCommentWriter } from "./status-comments";
 import { WaitDispatcher } from "./wait-dispatcher";
 import { waitEventListenerContext } from "./wait-listener";
@@ -193,6 +195,10 @@ export class ConveyorService {
   readonly #retryTimers = new Set<ReturnType<typeof setTimeout>>();
   #timer: ReturnType<typeof setInterval> | null = null;
   #periodicOperatorTimer: ReturnType<typeof setInterval> | null = null;
+  /** People currently handling an item (a manual retry or answer in progress), counted per item. */
+  readonly #interventions = new Map<string, number>();
+  /** Autonomous recovery of completed stops by the Operator. */
+  readonly #recovery: Recovery;
   readonly #ciMemory = createCiGateMemory();
   readonly #ciProviders = new Map<string, CiProvider>();
   /** Fires an advisory CI poll at the earliest wake-up of an active watch. */
@@ -424,6 +430,56 @@ export class ConveyorService {
       reorderBacklog: (issueId, direction) => this.reorderBacklog(issueId, direction),
       moveBacklogIssue: (issueId, beforeIssueId) => this.moveBacklogIssue(issueId, beforeIssueId),
       itemFields: (issueId) => this.itemFields(issueId),
+    });
+    const recoveryRef = { get enabled() { return Boolean(config.web?.steering?.recovery?.enabled); } };
+    store.withholdStoppedNotifications = Boolean(config.web?.steering?.recovery?.enabled);
+    this.#recovery = new Recovery({
+      config,
+      store,
+      source: itemSource,
+      runAgent: (input) => this.#steering.runRecovery(input),
+      agentUsable: (agentId) => this.#steering.agentUsable(agentId),
+      lastReconciledAt: () => this.#sync.lastReconciledAt,
+      reconcileErrors: () => this.#sync.reconcileErrors,
+      shuttingDown: () => this.#shuttingDown,
+      draining: () => this.#admission.current !== null,
+      personIntervening: (issueId) => (this.#interventions.get(issueId) ?? 0) > 0,
+      ci: async (issue) => {
+        const repository = config.repositories[issue.repositoryId];
+        if (!repository) return null;
+        const delivery = await this.loadDeliveryState(issue.id, repository.address);
+        const change = delivery.change as { number: number; url: string; headSha: string } | null;
+        if (!change) return null;
+        return {
+          change: { repository: repository.address, changeId: String(change.number), url: change.url },
+          headSha: change.headSha,
+          provider: this.executionCiProvider(issue.repositoryId),
+          ignoredChecks: ignoredChecksOf(config.pipelines[repository.pipeline]),
+        };
+      },
+      scriptLog: (issue, stopId) => readStoppedScriptLog(store, config.settings.artifacts, issue.id, stopId),
+      retry: (itemId, note, options) => this.#retries.retry(itemId, note, "Recovery Operator", true, options),
+      verifyHumanEvidence: (issueId, evidence) => this.#retries.verifyEvidence(issueId, evidence),
+      answerQuestion: (questionId, answer, source, evidence) => this.answerQuestion(questionId, answer, source, evidence),
+      itemHistory: (input) => this.#steering.itemHistory(input),
+      createTrackingIssue: async (repositoryId, title, body) => {
+        const repository = config.repositories[repositoryId]!;
+        const created = await this.executionSource(repositoryId).createIssue({ address: repository.address, title, body, labels: [] });
+        return { number: created.number, url: created.url };
+      },
+      commentOnIssue: async (repositoryId, number, markdown) => {
+        await this.executionSource(repositoryId).addComment(config.repositories[repositoryId]!.address, number, markdown);
+      },
+      repositoryAuthorized: (repositoryId) => store.repositoryPause(repositoryId) === null && store.repositoryTrustStatus(repositoryId)?.visibility !== "unknown",
+      observations: {
+        workerAvailable: async () => store.workers().list().some((worker) => worker.revokedAt === null && worker.drainedAt === null && worker.presence === "connected"),
+      },
+    });
+    this.#steering.attachRecovery({
+      get enabled() { return recoveryRef.enabled; },
+      has: (runId) => this.#recovery.has(runId),
+      tools: (runId, base) => this.#recovery.tools(runId, base),
+      pass: () => this.#recovery.pass(),
     });
     this.#mcp = new McpGrants({
       config,
@@ -688,6 +744,7 @@ export class ConveyorService {
       active.controller.abort();
     }
     this.#steering.interruptAll();
+    this.#recovery.interruptAll();
     // An in-flight reconcile or advisory-CI poll still uses the database; let it finish first.
     while (this.busyConditions().length > 0) {
       await Bun.sleep(25);
@@ -1105,7 +1162,11 @@ export class ConveyorService {
     this.events.subscribe("journey.recorded", "start the stop-summary run", (event) => {
       if (event.issueId && event.payload.kind === "stopped" && event.payload.status === "completed") {
         this.#steering.startStopSummary(event.issueId, event.payload.transitionId);
+        this.#recovery.onStop(event.issueId, event.payload.transitionId);
       }
+    });
+    this.events.subscribe("ci.runUpdated", "look again at a stop waiting for a rerun", () => {
+      for (const issue of this.store.listIssues()) this.#recovery.onCi(issue.id);
     });
     for (const type of SCHEDULING_EVENTS) this.events.subscribe(type, "schedule", () => this.#scheduler.requestSchedule());
     // A blocker's stage or state can release a dependent held at selection, whatever made the change.
@@ -2339,7 +2400,18 @@ export class ConveyorService {
 
   /** Accepts an answer to an agent's question; see QuestionAnswers.answer. */
   answerQuestion(questionId: string, answer: string, source = "web", evidence?: string): Promise<void> {
-    return this.#answers.answer(questionId, answer, source, evidence);
+    const issueId = source.startsWith("scheduled-operator:") ? null : this.store.getQuestion(questionId)?.issueId ?? null;
+    return this.#intervening(issueId, () => this.#answers.answer(questionId, answer, source, evidence));
+  }
+
+  /** Counts a person's work on an item while it runs, so the Operator's recovery stands aside. */
+  async #intervening<T>(issueId: string | null, work: () => Promise<T>): Promise<T> {
+    if (issueId === null) return work();
+    this.#interventions.set(issueId, (this.#interventions.get(issueId) ?? 0) + 1);
+    try { return await work(); } finally {
+      const left = (this.#interventions.get(issueId) ?? 1) - 1;
+      if (left > 0) this.#interventions.set(issueId, left); else this.#interventions.delete(issueId);
+    }
   }
 
   /** Resolves once every answer's background work (comment, re-sync, status) has finished. */
@@ -2360,6 +2432,11 @@ export class ConveyorService {
   /** Starts one scheduled Operator check when stopped work is on the board; see Steering.runScheduledCheck. */
   runScheduledOperatorCheck(): Promise<string | null> {
     return this.#steering.runScheduledCheck();
+  }
+
+  /** Wait for every autonomous stop-recovery run to settle. */
+  waitForRecoveryRuns(): Promise<void> {
+    return this.#recovery.settled();
   }
 
   /** Wait for every running stop-summary run to settle. */
@@ -2648,7 +2725,8 @@ export class ConveyorService {
 
   /** Retries a stopped item: clears its stop label on the source, reconciles it and requeues it. */
   retryIssue(issueId: string, note: string, username: string, automated = false): Promise<{ status: "started" | "queued"; stageId: string }> {
-    return this.#retries.retry(issueId, note, username, automated);
+    return automated || username === "AI Operator" ? this.#retries.retry(issueId, note, username, automated)
+      : this.#intervening(issueId, () => this.#retries.retry(issueId, note, username, automated));
   }
 
   /** Reconciled at least once, not stopping, and every repository onboarded and reconciling. */

@@ -1504,4 +1504,50 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 72,
+    sql: `
+      -- Autonomous recovery of completed stops. A stop has one owner row: the Operator run that recovers it until it is cleared or
+      -- handed to the owner; the row outlives a restart so a stop is never recovered twice.
+      CREATE TABLE IF NOT EXISTS recovery_stops (
+        stop_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('owned', 'handed-over', 'cleared')),
+        run_id TEXT,
+        runs INTEGER NOT NULL DEFAULT 0,
+        started_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      -- Each recovery action taken against a cause of an item; the count of unresolved ones is the item's attempts for that cause.
+      CREATE TABLE IF NOT EXISTS recovery_attempts (
+        id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        cause TEXT NOT NULL,
+        stop_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        evidence TEXT NOT NULL,
+        outcome TEXT NOT NULL DEFAULT 'pending' CHECK (outcome IN ('pending', 'resolved')),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS recovery_attempts_by_issue ON recovery_attempts(issue_id, cause);
+      -- The tracking issue filed for a verified external cause, and the items it affects.
+      CREATE TABLE IF NOT EXISTS recovery_causes (
+        cause_key TEXT PRIMARY KEY,
+        repository_id TEXT NOT NULL,
+        issue_number INTEGER,
+        issue_url TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS recovery_cause_items (
+        cause_key TEXT NOT NULL REFERENCES recovery_causes(cause_key) ON DELETE CASCADE,
+        issue_id TEXT NOT NULL,
+        linked_at TEXT NOT NULL,
+        PRIMARY KEY (cause_key, issue_id)
+      );
+      -- A stopped notification held back while the stop is under recovery: withheld events are the ones with a row here.
+      CREATE TABLE IF NOT EXISTS push_withheld (
+        event_id TEXT PRIMARY KEY REFERENCES push_events(id) ON DELETE CASCADE
+      );
+    `,
+  },
 ];
