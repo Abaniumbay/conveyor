@@ -604,6 +604,81 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     }
   }
 
+  /** GET /api/v1/reports/drilldown: the items or stops behind one delivery figure. */
+  async function drilldownRoute(request: Request, url: URL): Promise<Response> {
+    const methodError = requireMethod(request, "GET");
+    if (methodError) return methodError;
+    if (!session(request)) return json({ error: "unauthorized" }, 401);
+    if (!dependencies.getReportDrilldown) return json({ error: "unavailable" }, 503);
+    const scope = reportScope(url);
+    if (scope instanceof Response) return scope;
+    const figure = url.searchParams.get("figure") ?? "";
+    const drilldown = await dependencies.getReportDrilldown({ ...scope, figure, value: url.searchParams.get("value") });
+    if (drilldown === null) return json({ error: scope.repository !== null && figure ? "Repository or figure not found" : "Figure not found" }, 404);
+    return response(JSON.stringify({ drilldown }), 200, "application/json; charset=utf-8", { "cache-control": "no-store" });
+  }
+
+  /** The period, dates and repository of a report request, or the response that refuses them. */
+  function reportScope(url: URL): { period: ReportPeriod; repository: string | null; range: { from: string; to: string } | null } | Response {
+    const period = url.searchParams.get("period") ?? "30d";
+    if (!(REPORT_PERIOD_VALUES as readonly string[]).includes(period)) return json({ error: "Unknown report period" }, 400);
+    const range = reportRange(url.searchParams);
+    if (typeof range === "string") return json({ error: range }, 400);
+    return { period: period as ReportPeriod, repository: url.searchParams.get("repository") || null, range };
+  }
+
+  /** GET /api/v1/views/reports: the Reports view, with the drill-down of one figure when it names one. */
+  async function reportViewRoute(request: Request, url: URL): Promise<Response> {
+    const methodError = requireMethod(request, "GET");
+    if (methodError) return methodError;
+    if (!session(request)) return json({ error: "unauthorized" }, 401);
+    const send = (body: unknown) => response(JSON.stringify(body), 200, "application/json; charset=utf-8", { "cache-control": "no-store" });
+    if (!dependencies.getReport) return json({ error: "unavailable" }, 503);
+    const scope = reportScope(url);
+    if (scope instanceof Response) return scope;
+    const report = await dependencies.getReport(scope);
+    if (!report) return json({ error: "Repository not found" }, 404);
+    const figure = url.searchParams.get("figure");
+    if (figure === null || !dependencies.getReportDrilldown) return send({ report });
+    const drilldown = await dependencies.getReportDrilldown({ ...scope, figure, value: url.searchParams.get("value") });
+    return drilldown ? send({ report: { ...report, drilldown } }) : json({ error: "Figure not found" }, 404);
+  }
+
+  /** POST /api/issues/:id/stops/:stopId/cause: a superuser corrects the cause of a stop. */
+  async function stopCauseRoute(request: Request, match: RegExpExecArray): Promise<Response> {
+    if (request.method !== "POST") return response(null, 405, "text/plain; charset=utf-8", { allow: "POST" });
+    const currentSession = session(request);
+    if (!currentSession) return json({ error: "unauthorized" }, 401);
+    if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
+    let issueId: string;
+    let stopId: string;
+    try { issueId = decodeURIComponent(match[1]!); stopId = decodeURIComponent(match[2]!); } catch { return text("Invalid id", 400); }
+    const form = await readForm(request, maxBodyBytes);
+    if (form instanceof Response) return form;
+    if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+    const causes = form.getAll("cause");
+    if (causes.length !== 1) return text("Invalid stop cause", 400);
+    try {
+      const { result, correlationId } = await dependencies.dispatch("stop.correctCause", { issueId, stopId, cause: causes[0] as never }, actorOf(currentSession));
+      return json({ accepted: true, result: result ?? null, correlationId }, 202);
+    } catch (error) {
+      const handled = commandError(error);
+      if (handled) return handled;
+      const message = error instanceof Error ? error.message : "Unable to correct the stop cause";
+      return text(message, message === "No such stop for this item" ? 404 : 409);
+    }
+  }
+
+  /** The Reports routes: the view, its drill-down and the correction of a stop's cause. */
+  async function reportRoute(request: Request): Promise<Response | null> {
+    let url: URL;
+    try { url = new URL(request.url); } catch { return null; }
+    if (url.pathname === "/api/v1/reports/drilldown") return drilldownRoute(request, url);
+    if (url.pathname === "/api/v1/views/reports") return reportViewRoute(request, url);
+    const match = /^\/api\/issues\/([^/]{1,1000})\/stops\/([^/]{1,1000})\/cause$/.exec(url.pathname);
+    return match ? stopCauseRoute(request, match) : null;
+  }
+
   const handle = async (request: Request): Promise<Response> => {
     let url: URL;
     try {
@@ -989,22 +1064,6 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       }
     }
 
-    if (path === "/api/v1/reports/drilldown") {
-      const methodError = requireMethod(request, "GET");
-      if (methodError) return methodError;
-      if (!session(request)) return json({ error: "unauthorized" }, 401);
-      if (!dependencies.getReportDrilldown) return json({ error: "unavailable" }, 503);
-      const period = url.searchParams.get("period") ?? "30d";
-      if (!(REPORT_PERIOD_VALUES as readonly string[]).includes(period)) return json({ error: "Unknown report period" }, 400);
-      const range = reportRange(url.searchParams);
-      if (typeof range === "string") return json({ error: range }, 400);
-      const repository = url.searchParams.get("repository") || null;
-      const figure = url.searchParams.get("figure") ?? "";
-      const drilldown = await dependencies.getReportDrilldown({ period: period as ReportPeriod, repository, range, figure, value: url.searchParams.get("value") });
-      if (drilldown === null) return json({ error: repository !== null && figure ? "Repository or figure not found" : "Figure not found" }, 404);
-      return response(JSON.stringify({ drilldown }), 200, "application/json; charset=utf-8", { "cache-control": "no-store" });
-    }
-
     const viewData = /^\/api\/v1\/views\/([a-z]+)$/.exec(path);
     if (viewData) {
       const methodError = requireMethod(request, "GET");
@@ -1015,20 +1074,6 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       switch (viewData[1]) {
         case "team":
           return send({ team: await dependencies.getAgentProfiles() });
-        case "reports": {
-          if (!dependencies.getReport) return json({ error: "unavailable" }, 503);
-          const period = url.searchParams.get("period") ?? "30d";
-          if (!(REPORT_PERIOD_VALUES as readonly string[]).includes(period)) return json({ error: "Unknown report period" }, 400);
-          const range = reportRange(url.searchParams);
-          if (typeof range === "string") return json({ error: range }, 400);
-          const repository = url.searchParams.get("repository") || null;
-          const report = await dependencies.getReport({ period: period as ReportPeriod, repository, range });
-          if (!report) return json({ error: "Repository not found" }, 404);
-          const figure = url.searchParams.get("figure");
-          if (figure === null || !dependencies.getReportDrilldown) return send({ report });
-          const drilldown = await dependencies.getReportDrilldown({ period: period as ReportPeriod, repository, range, figure, value: url.searchParams.get("value") });
-          return drilldown ? send({ report: { ...report, drilldown } }) : json({ error: "Figure not found" }, 404);
-        }
         case "operator": {
           if (!dependencies.getSteeringView) return json({ error: "unavailable" }, 503);
           const run = url.searchParams.get("run");
@@ -1237,31 +1282,6 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
         if (handled) return handled;
         const message = error instanceof Error ? error.message : "Unable to resume item";
         return text(message, message === "issue not found" ? 404 : 409);
-      }
-    }
-
-    const stopCause = /^\/api\/issues\/([^/]{1,1000})\/stops\/([^/]{1,1000})\/cause$/.exec(path);
-    if (stopCause) {
-      if (request.method !== "POST") return response(null, 405, "text/plain; charset=utf-8", { allow: "POST" });
-      const currentSession = session(request);
-      if (!currentSession) return json({ error: "unauthorized" }, 401);
-      if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
-      let issueId: string;
-      let stopId: string;
-      try { issueId = decodeURIComponent(stopCause[1]!); stopId = decodeURIComponent(stopCause[2]!); } catch { return text("Invalid id", 400); }
-      const form = await readForm(request, maxBodyBytes);
-      if (form instanceof Response) return form;
-      if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
-      const causes = form.getAll("cause");
-      if (causes.length !== 1) return text("Invalid stop cause", 400);
-      try {
-        const { result, correlationId } = await dependencies.dispatch("stop.correctCause", { issueId, stopId, cause: causes[0] as never }, actorOf(currentSession));
-        return json({ accepted: true, result: result ?? null, correlationId }, 202);
-      } catch (error) {
-        const handled = commandError(error);
-        if (handled) return handled;
-        const message = error instanceof Error ? error.message : "Unable to correct the stop cause";
-        return text(message, message === "No such stop for this item" ? 404 : 409);
       }
     }
 
@@ -1722,7 +1742,7 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     return text("Not found", 404);
   };
   return async (request: Request): Promise<Response> => {
-    const result = (await promotionRoute(request)) ?? (await handle(request));
+    const result = (await promotionRoute(request)) ?? (await reportRoute(request)) ?? (await handle(request));
     // Loading a page counts as activity: a session past half its lifetime is extended, so only a
     // stretch without visits signs anyone out.
     if (request.method === "GET" && result.status === 200 && !result.headers.has("set-cookie") && result.headers.get("content-type")?.startsWith("text/html")) {

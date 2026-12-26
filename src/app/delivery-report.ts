@@ -66,26 +66,41 @@ function actorOf(type: string, kind: string): ClearanceActor {
   return kind === "agent" ? "Operator" : kind === "system" ? "Conveyor" : "Not recorded";
 }
 
-function loadFacts(store: ReportStore, repository: string | null, repositories: readonly string[]): Facts {
-  const queries = store.reports();
+type Queries = ReturnType<ReportStore["reports"]>;
+type Journey = ReturnType<Queries["journey"]>[number];
+type ActorEvent = { at: number; type: string; kind: string };
+
+function push<V>(map: Map<string, V[]>, key: string, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+function loadIssues(queries: Queries, repository: string | null, repositories: readonly string[]): Map<string, Issue> {
   const issues = new Map<string, Issue>();
   for (const row of queries.issues()) {
     if (repositories.includes(row.repository_id) && (repository === null || row.repository_id === repository)) {
       issues.set(row.id, { id: row.id, repository: row.repository_id, number: row.source_number, title: row.title });
     }
   }
-  const enrolled = new Map(queries.firstEnrollments().map((row) => [row.issue_id, at(row.started_at)]));
-  const journey = queries.journey().filter((row) => issues.has(row.issue_id));
-  const eventsOf = new Map<string, Array<{ at: number; type: string; kind: string }>>();
-  for (const row of queries.actorEvents()) {
-    if (!issues.has(row.issue_id)) continue;
-    eventsOf.set(row.issue_id, [...(eventsOf.get(row.issue_id) ?? []), { at: at(row.occurred_at), type: row.type, kind: row.actor_kind }]);
-  }
-  const journeyOf = new Map<string, typeof journey>();
-  for (const row of journey) journeyOf.set(row.issue_id, [...(journeyOf.get(row.issue_id) ?? []), row]);
+  return issues;
+}
 
-  // Stops, each with who cleared it: the first requeue, answer or label edit after it and before the next stop, else the
-  // entry that moved the item on, whose actor nobody recorded.
+/** When a stop ended and who ended it: the first requeue, answer or label edit after it and before the next stop, else the entry that moved the item on, whose actor nobody recorded. */
+function clearanceOf(rows: Journey[], index: number, events: ActorEvent[]): { clearedAt: number | null; clearedBy: ClearanceActor | null } {
+  const start = at(rows[index]!.created_at);
+  const next = rows.slice(index + 1).find((later) => later.kind === "stopped");
+  const limit = next ? at(next.created_at) : Number.POSITIVE_INFINITY;
+  const moved = rows.slice(index + 1).find((later) => later.kind !== "stopped" && at(later.created_at) < limit);
+  const movedAt = moved ? at(moved.created_at) : null;
+  const clearing = events.find((event) => event.at >= start && event.at < limit && (movedAt === null || event.at <= movedAt + CLEARING_SLACK_MS));
+  if (clearing) return { clearedAt: clearing.at, clearedBy: actorOf(clearing.type, clearing.kind) };
+  if (moved) return { clearedAt: movedAt, clearedBy: "Not recorded" };
+  if (next) return { clearedAt: limit, clearedBy: "Not recorded" };
+  return { clearedAt: null, clearedBy: null };
+}
+
+function loadStops(journeyOf: Map<string, Journey[]>, issues: Map<string, Issue>, eventsOf: Map<string, ActorEvent[]>): { stops: Stop[]; stopTimes: Map<string, number[]> } {
   const stops: Stop[] = [];
   const stopTimes = new Map<string, number[]>();
   for (const [issueId, rows] of journeyOf) {
@@ -93,21 +108,53 @@ function loadFacts(store: ReportStore, repository: string | null, repositories: 
     const events = eventsOf.get(issueId) ?? [];
     rows.forEach((row, index) => {
       if (row.kind !== "stopped") return;
-      const start = at(row.created_at);
-      stopTimes.set(issueId, [...(stopTimes.get(issueId) ?? []), start]);
-      const next = rows.slice(index + 1).find((later) => later.kind === "stopped");
-      const limit = next ? at(next.created_at) : Number.POSITIVE_INFINITY;
-      const moved = rows.slice(index + 1).find((later) => later.kind !== "stopped" && at(later.created_at) < limit);
-      const movedAt = moved ? at(moved.created_at) : null;
-      const clearing = events.find((event) => event.at >= start && event.at < limit && (movedAt === null || event.at <= movedAt + CLEARING_SLACK_MS));
-      let clearedAt: number | null = null;
-      let clearedBy: ClearanceActor | null = null;
-      if (clearing) { clearedAt = clearing.at; clearedBy = actorOf(clearing.type, clearing.kind); }
-      else if (moved) { clearedAt = movedAt; clearedBy = "Not recorded"; }
-      else if (next) { clearedAt = limit; clearedBy = "Not recorded"; }
-      stops.push({ id: row.id, issue, at: start, cause: row.cause ?? NOT_RECORDED, clearedAt, clearedBy });
+      push(stopTimes, issueId, at(row.created_at));
+      stops.push({ id: row.id, issue, at: at(row.created_at), cause: row.cause ?? NOT_RECORDED, ...clearanceOf(rows, index, events) });
     });
   }
+  return { stops, stopTimes };
+}
+
+/** Runs of one check in order; each run on the same code as the run before it adds its time. */
+function repeatTimes<R extends { item_id: string }>(
+  groups: Map<string, R[]>, order: (a: R, b: R) => number, repeat: (before: R, run: R) => { at: string; from: string } | null, repositoryOf: (itemId: string) => string,
+): Facts["checks"] {
+  const checks: Facts["checks"] = [];
+  for (const runs of groups.values()) {
+    runs.sort(order);
+    runs.forEach((run, index) => {
+      const times = index === 0 ? null : repeat(runs[index - 1]!, run);
+      if (times) checks.push({ at: at(times.at), repository: repositoryOf(run.item_id), ms: Math.max(0, at(times.at) - at(times.from)) });
+    });
+  }
+  return checks;
+}
+
+/** Check runs again on the same code as the run before them, from CI runs and from script steps. */
+function loadChecks(queries: Queries, issues: Map<string, Issue>): Facts["checks"] {
+  const repositoryOf = (itemId: string) => issues.get(itemId)!.repository;
+  const ci = new Map<string, ReturnType<Queries["ciChecks"]>>();
+  for (const row of queries.ciChecks()) if (issues.has(row.item_id)) push(ci, `${row.item_id}\0${row.name}`, row);
+  const scripts = new Map<string, ReturnType<Queries["scriptChecks"]>>();
+  for (const row of queries.scriptChecks()) if (issues.has(row.item_id)) push(scripts, `${row.item_id}\0${row.stage_id}\0${row.step_id}`, row);
+  return [
+    ...repeatTimes(ci, (a, b) => (a.completed_at ?? "").localeCompare(b.completed_at ?? "") || a.run_id.localeCompare(b.run_id),
+      (before, run) => (before.head_sha === run.head_sha && run.started_at && run.completed_at ? { at: run.completed_at, from: run.started_at } : null), repositoryOf),
+    ...repeatTimes(scripts, (a, b) => a.started_at.localeCompare(b.started_at) || a.id.localeCompare(b.id),
+      (before, run) => (before.code_ref !== null && before.code_ref === run.code_ref && run.finished_at ? { at: run.finished_at, from: run.started_at } : null), repositoryOf),
+  ];
+}
+
+function loadFacts(store: ReportStore, repository: string | null, repositories: readonly string[]): Facts {
+  const queries = store.reports();
+  const issues = loadIssues(queries, repository, repositories);
+  const enrolled = new Map(queries.firstEnrollments().map((row) => [row.issue_id, at(row.started_at)]));
+  const journey = queries.journey().filter((row) => issues.has(row.issue_id));
+  const eventsOf = new Map<string, ActorEvent[]>();
+  for (const row of queries.actorEvents()) if (issues.has(row.issue_id)) push(eventsOf, row.issue_id, { at: at(row.occurred_at), type: row.type, kind: row.actor_kind });
+  const journeyOf = new Map<string, Journey[]>();
+  for (const row of journey) push(journeyOf, row.issue_id, row);
+  const { stops, stopTimes } = loadStops(journeyOf, issues, eventsOf);
 
   const returns = journey.filter((row) => row.kind === "correction").map((row) => ({
     at: at(row.created_at), repository: issues.get(row.issue_id)!.repository, stage: row.from_stage ?? "unknown", reason: row.gate ?? NOT_RECORDED,
@@ -115,52 +162,25 @@ function loadFacts(store: ReportStore, repository: string | null, repositories: 
 
   // Merges, one per item and range: its latest merge in the range ends the item's run through the pipeline.
   const merges = new Map<string, number[]>();
-  for (const row of queries.merges(repository)) {
-    if (row.rollup_parent === 1 || !issues.has(row.issue_id)) continue;
-    merges.set(row.issue_id, [...(merges.get(row.issue_id) ?? []), at(row.merged_at)]);
-  }
+  for (const row of queries.merges(repository)) if (row.rollup_parent !== 1 && issues.has(row.issue_id)) push(merges, row.issue_id, at(row.merged_at));
   const first = queries.firstEventAt([...merges.keys()]);
 
   const cohort = (range: Range): CohortItem[] => [...merges].flatMap(([issueId, times]) => {
     const inRange = times.filter((time) => within(time, range));
     if (inRange.length === 0) return [];
     const mergedAt = Math.max(...inRange);
-    const issue = issues.get(issueId)!;
     const from = enrolled.get(issueId) ?? at(journeyOf.get(issueId)?.[0]?.created_at ?? new Date(mergedAt).toISOString());
     const inWindow = (time: number) => time >= from && time <= mergedAt;
     const firstEvent = first.get(issueId);
     return [{
-      issue, mergedAt,
+      issue: issues.get(issueId)!, mergedAt,
       stopFree: !(stopTimes.get(issueId) ?? []).some(inWindow),
       withoutPerson: !(eventsOf.get(issueId) ?? []).some((event) => inWindow(event.at) && actorOf(event.type, event.kind) === "Person"),
       partial: firstEvent === undefined || at(firstEvent) > from,
     }];
   });
 
-  // Check runs again on the same code as the run before them, from CI runs and from script steps.
-  const checks: Facts["checks"] = [];
-  const repositoryOf = (issueId: string) => issues.get(issueId)?.repository;
-  const ci = new Map<string, ReturnType<typeof queries.ciChecks>>();
-  for (const row of queries.ciChecks()) if (issues.has(row.item_id)) ci.set(`${row.item_id}\0${row.name}`, [...(ci.get(`${row.item_id}\0${row.name}`) ?? []), row]);
-  for (const runs of ci.values()) {
-    runs.sort((a, b) => (a.completed_at ?? "").localeCompare(b.completed_at ?? "") || a.run_id.localeCompare(b.run_id));
-    runs.forEach((run, index) => {
-      const before = runs[index - 1];
-      if (!before || before.head_sha !== run.head_sha || !run.started_at || !run.completed_at) return;
-      checks.push({ at: at(run.completed_at), repository: repositoryOf(run.item_id)!, ms: Math.max(0, at(run.completed_at) - at(run.started_at)) });
-    });
-  }
-  const scripts = new Map<string, ReturnType<typeof queries.scriptChecks>>();
-  for (const row of queries.scriptChecks()) if (issues.has(row.item_id)) scripts.set(`${row.item_id}\0${row.stage_id}\0${row.step_id}`, [...(scripts.get(`${row.item_id}\0${row.stage_id}\0${row.step_id}`) ?? []), row]);
-  for (const runs of scripts.values()) {
-    runs.sort((a, b) => a.started_at.localeCompare(b.started_at) || a.id.localeCompare(b.id));
-    runs.forEach((run, index) => {
-      const before = runs[index - 1];
-      if (!before || before.code_ref === null || before.code_ref !== run.code_ref || !run.finished_at) return;
-      checks.push({ at: at(run.finished_at), repository: repositoryOf(run.item_id)!, ms: Math.max(0, at(run.finished_at) - at(run.started_at)) });
-    });
-  }
-  return { cohort, stops, returns, checks };
+  return { cohort, stops, returns, checks: loadChecks(queries, issues) };
 }
 
 const median = (values: number[]) => {
@@ -239,6 +259,22 @@ const stopEntry = (stop: Stop): DeliveryEntry => ({
 /** The figures a drill-down id names, or null for an id that names none. */
 export const DRILLDOWN_FIGURES = ["cohort", "stop-free", "without-person", "comparison", "cause-items", "cause-stops", "actor-stops"] as const;
 
+type ByTime = (a: DeliveryEntry, b: DeliveryEntry) => number;
+
+function causeDrilldown(figure: "cause-items" | "cause-stops", value: string | null, stops: Stop[], byTime: ByTime): DeliveryDrilldown | null {
+  if (value === null) return null;
+  const rows = stops.filter((stop) => stop.cause === value);
+  if (figure === "cause-stops") return { figure, title: `Stops: ${value}`, entries: rows.map(stopEntry).sort(byTime) };
+  const latest = new Map<string, Stop>();
+  for (const stop of rows) if ((latest.get(stop.issue.id)?.at ?? -1) < stop.at) latest.set(stop.issue.id, stop);
+  return { figure, title: `Items stopped: ${value}`, entries: [...latest.values()].map(stopEntry).sort(byTime) };
+}
+
+function actorDrilldown(value: string | null, stops: Stop[], byTime: ByTime): DeliveryDrilldown | null {
+  if (value === null || !(ACTORS as readonly string[]).includes(value)) return null;
+  return { figure: "actor-stops", title: `Stops cleared by ${value}`, entries: stops.filter((stop) => stop.clearedBy === value).map(stopEntry).sort(byTime) };
+}
+
 /** The items or stops behind one figure of {@link buildDelivery} for the same scope. */
 export function buildDrilldown(input: DeliveryInput, figure: string, value: string | null): DeliveryDrilldown | null {
   const { selected, previous, stops } = compute(input);
@@ -251,18 +287,8 @@ export function buildDrilldown(input: DeliveryInput, figure: string, value: stri
       figure, title: "Merges of this and the preceding period",
       entries: [...selected.map((item) => itemEntry(item, "selected")), ...(previous ?? []).map((item) => itemEntry(item, "preceding"))].sort(byTime),
     };
-    case "cause-items": case "cause-stops": {
-      if (value === null) return null;
-      const rows = stops.filter((stop) => stop.cause === value);
-      if (figure === "cause-stops") return { figure, title: `Stops: ${value}`, entries: rows.map(stopEntry).sort(byTime) };
-      const latest = new Map<string, Stop>();
-      for (const stop of rows) if ((latest.get(stop.issue.id)?.at ?? -1) < stop.at) latest.set(stop.issue.id, stop);
-      return { figure, title: `Items stopped: ${value}`, entries: [...latest.values()].map(stopEntry).sort(byTime) };
-    }
-    case "actor-stops": {
-      if (value === null || !(ACTORS as readonly string[]).includes(value)) return null;
-      return { figure, title: `Stops cleared by ${value}`, entries: stops.filter((stop) => stop.clearedBy === value).map(stopEntry).sort(byTime) };
-    }
+    case "cause-items": case "cause-stops": return causeDrilldown(figure, value, stops, byTime);
+    case "actor-stops": return actorDrilldown(value, stops, byTime);
     default: return null;
   }
 }

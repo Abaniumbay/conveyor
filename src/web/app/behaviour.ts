@@ -542,6 +542,31 @@ function formFields(form: HTMLFormElement, csrfToken: string): URLSearchParams {
   return fields;
 }
 
+/** The promotion forms and the stop-cause correction form. */
+function submitItemCommandForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> | boolean {
+  return form.matches("[data-stop-cause-form]") ? submitStopCauseForm(form, csrfToken) : submitPromotionForm(form, csrfToken);
+}
+
+/** Corrects the cause of a stop and shows the outcome in the form's status line. */
+async function submitStopCauseForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
+  const url = form.getAttribute("data-stop-cause-url");
+  const select = form.querySelector("select[name='cause']");
+  const button = form.querySelector("[data-stop-cause-submit]");
+  const status = form.querySelector("[data-stop-cause-status]");
+  if (!url || !(select instanceof HTMLSelectElement) || !(button instanceof HTMLButtonElement)) return true;
+  button.disabled = true;
+  if (status) status.textContent = "Saving…";
+  try {
+    await post(url, new URLSearchParams({ cause: select.value, csrf: csrfToken }));
+    if (status) status.textContent = "Cause corrected. Reload the report to see it counted.";
+  } catch (error) {
+    if (status) status.textContent = `Correction failed${error instanceof Error ? `: ${error.message}` : "."}`;
+  } finally {
+    button.disabled = false;
+  }
+  return true;
+}
+
 /** The forms the application sends itself; any other form posts to the server as it always did. */
 const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-resume-form], [data-pause-form], [data-stop-cause-form], [data-promote-form], [data-unpromote-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-worker-drain], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
 
@@ -729,25 +754,7 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     }
     return true;
   }
-  if (form.matches("[data-stop-cause-form]")) {
-    const url = form.getAttribute("data-stop-cause-url");
-    const select = form.querySelector("select[name='cause']");
-    const button = form.querySelector("[data-stop-cause-submit]");
-    const status = form.querySelector("[data-stop-cause-status]");
-    if (!url || !(select instanceof HTMLSelectElement) || !(button instanceof HTMLButtonElement)) return true;
-    button.disabled = true;
-    if (status) status.textContent = "Saving…";
-    try {
-      await post(url, new URLSearchParams({ cause: select.value, csrf: csrfToken }));
-      if (status) status.textContent = "Cause corrected. Reload the report to see it counted.";
-    } catch (error) {
-      if (status) status.textContent = `Correction failed${error instanceof Error ? `: ${error.message}` : "."}`;
-    } finally {
-      button.disabled = false;
-    }
-    return true;
-  }
-  if (form.matches("[data-promote-form], [data-unpromote-form]")) return submitPromotionForm(form, csrfToken);
+  if (form.matches("[data-promote-form], [data-unpromote-form], [data-stop-cause-form]")) return submitItemCommandForm(form, csrfToken);
   if (form.matches("[data-retry-form], [data-resume-form], [data-pause-form], [data-resume-rollup-form]")) {
     const retry = form.matches("[data-retry-form]");
     const rollup = form.matches("[data-resume-rollup-form]");

@@ -403,6 +403,16 @@ describe("issue type and fields", () => {
   });
 });
 
+const delivery = (over: Partial<ReportViewModel["delivery"]> = {}): ReportViewModel["delivery"] => ({
+  ...EMPTY_DELIVERY,
+  stopFree: { count: 3, of: 4, share: 0.75 }, previous: { count: 1, of: 4, share: 0.5 }, changePoints: 25,
+  withoutPerson: { count: 2, of: 4, share: 0.5 },
+  causes: [{ cause: "Deploy", stops: 2, items: 1, medianMs: 3_600_000 }, { cause: "Not recorded", stops: 1, items: 1, medianMs: null }],
+  clearedBy: [{ actor: "Conveyor", stops: 3 }, { actor: "Operator", stops: 2 }, { actor: "Person", stops: 1 }, { actor: "Not recorded", stops: 0 }],
+  rework: [{ stage: "review", reason: "ci.passed", returns: 2 }],
+  ...over,
+});
+
 describe("renderDashboard", () => {
   test("shows that a view's own data is loading instead of the Board", () => {
     const html = renderDashboard({ ...dashboard, view: "reports", viewStatus: "loading" });
@@ -1067,16 +1077,6 @@ describe("renderDashboard", () => {
       byWeek: [{ key: "2026-W43", count: 3 }, { key: "2026-W42", count: 1 }],
     },
     ...overrides,
-  });
-
-  const delivery = (over: Partial<ReportViewModel["delivery"]> = {}): ReportViewModel["delivery"] => ({
-    ...EMPTY_DELIVERY,
-    stopFree: { count: 3, of: 4, share: 0.75 }, previous: { count: 1, of: 4, share: 0.5 }, changePoints: 25,
-    withoutPerson: { count: 2, of: 4, share: 0.5 },
-    causes: [{ cause: "Deploy", stops: 2, items: 1, medianMs: 3_600_000 }, { cause: "Not recorded", stops: 1, items: 1, medianMs: null }],
-    clearedBy: [{ actor: "Conveyor", stops: 3 }, { actor: "Operator", stops: 2 }, { actor: "Person", stops: 1 }, { actor: "Not recorded", stops: 0 }],
-    rework: [{ stage: "review", reason: "ci.passed", returns: 2 }],
-    ...over,
   });
 
   test("AC-9.1 AC-17.1 AC-20.1 AC-58.1 the delivery section shows the stop-free share with its counts, the target, the change in points and who cleared the stops", () => {

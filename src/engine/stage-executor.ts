@@ -112,6 +112,16 @@ function causeOfTask(task: string, stageId: string): StopCause {
   return MISSING_EVIDENCE_TASKS.has(task) ? "Missing evidence" : "Other";
 }
 
+/** The gate or step that fails an item: a script step by its own id, any other task by its name. */
+function gateOf(task: CompiledTask): string {
+  return task.task === "script.run" ? `${task.task}:${task.id}` : task.task;
+}
+
+const returnGate = (failure: { gate?: string | undefined }, task: CompiledTask): string => failure.gate ?? task.task;
+
+const stopCause = (named: StopCause | undefined, failure: { cause?: StopCause | undefined }, task: CompiledTask, stage: CompiledStage): StopCause =>
+  named ?? failure.cause ?? causeOfTask(task.task, stage.id);
+
 type List = "actions" | "exit-gate";
 type Step =
   | { kind: "pass" }
@@ -362,7 +372,7 @@ export class StageExecutor {
         captureOutput(run.context, task, produced);
         this.#persist(run, task.id);
       }
-      return { kind: "fail", message: result.message, details: result.details, route: result.route, cause: result.cause, gate: task.task === "script.run" ? `${task.task}:${task.id}` : task.task };
+      return { kind: "fail", message: result.message, details: result.details, route: result.route, cause: result.cause, gate: gateOf(task) };
     }
     if (result.approval) {
       // Waiting for a person has no wake time and no deadline: the receipt's event wakes the item.
@@ -420,13 +430,13 @@ export class StageExecutor {
         ...(failure.details === undefined ? {} : { details: failure.details }),
       } satisfies Feedback,
     };
-    const stop = (state: string, reason: string, note: string, cause: StopCause = failure.cause ?? causeOfTask(task.task, stage.id)) => {
+    const stop = (state: string, reason: string, note: string, cause?: StopCause) => {
       // A human unblock after a stop starts with a fresh loop budget.
       engineState(run.context).returns = 0;
       this.#persist(run, task.id);
       return finish(
         {
-          kind: "stopped", stageId: stage.id, state, reason, requiredFixes, feedbackCycles: cursor.attempt - 1, result, cause,
+          kind: "stopped", stageId: stage.id, state, reason, requiredFixes, feedbackCycles: cursor.attempt - 1, result, cause: stopCause(cause, failure, task, stage),
           ...(retry === null ? {} : { retryTargetStage: retry.targetStage, retryFeedback: retry.feedback }),
         },
         note,
@@ -459,7 +469,7 @@ export class StageExecutor {
     return finish(
       {
         kind: "correction", stageId: stage.id, targetStageId: route.return, reason: failure.message,
-        requiredFixes, evidence, result, gate: failure.gate ?? task.task,
+        requiredFixes, evidence, result, gate: returnGate(failure, task),
       },
       `${where}, returning to ${route.return}: ${failure.message}`,
     );
