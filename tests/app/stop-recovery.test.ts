@@ -298,8 +298,11 @@ describe("scope and fences of a recovery run", () => {
     const held = w.holdRuns();
     const results: Attempted[] = [];
     let secondRun = 0;
+    let reached!: () => void;
+    const first = new Promise<void>((resolve) => { reached = resolve; });
     w.setBody(async ({ attempt, index }) => {
       if (index === 0) {
+        reached();
         await held.gate;
         results.push(await attempt("operator.retryStoppedItem", { itemId: "item", note: "n", evidence: "x".repeat(20), observation: { kind: "ci-green", reference: "head-0001" } }));
         results.push(await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" }));
@@ -307,7 +310,7 @@ describe("scope and fences of a recovery run", () => {
       } else secondRun += 1;
     });
     w.stop("stop-1", "item");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await first;
     w.store.recordJourneyEvent({ issueId: "item", stage: "implementation", kind: "resumed", reason: "a person retried" });
     w.stop("stop-2", "item", "CI failed: test");
     await new Promise((resolve) => setTimeout(resolve, 40));
