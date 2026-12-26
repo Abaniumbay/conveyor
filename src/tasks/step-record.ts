@@ -3,8 +3,9 @@
 
 import type { StepExecutionStart, ExecutionOutcome } from "../db/step-executions";
 import type { ConveyorStore } from "../db/store";
+import { MEMORY_KILL_CAUSE } from "../execution/memory-kill";
 import { placementReported } from "../execution/recorded";
-import { ExecutionLostError, type ExecutionBackend } from "../execution/types";
+import { ExecutionLostError, type ExecutionBackend, type ExecutionProcess } from "../execution/types";
 import { log } from "../log/logger";
 
 export type StepRecordStore = Pick<ConveyorStore, "stepExecutions">;
@@ -18,6 +19,11 @@ export interface StepRecord {
   waitForWorker(): void;
   /** The backend to run the step with: it tells the record where the job was placed. */
   readonly backend: ExecutionBackend;
+  /**
+   * Whether a process of the step's container was killed for exceeding its memory limit (asked once the processes ended). The
+   * first time it is true the warning is recorded in the item's history; asking again records nothing more.
+   */
+  killedForMemory(): { memory: number | null } | null;
   /** Ends the record, once. `error` says how a failed step failed; a step without one is done. */
   end(how: { error?: unknown; signal?: AbortSignal | undefined; interrupted?: boolean }): void;
 }
@@ -51,9 +57,18 @@ export function recordStep(store: StepRecordStore, backend: ExecutionBackend | u
   } catch (error) {
     log.warn("The start of a step could not be recorded", { item: start.itemId, stage: start.stageId }, error);
   }
+  const processes: { process: ExecutionProcess; memory: number | undefined }[] = [];
+  const killedForMemory = (): { memory: number | null } | null => {
+    const killed = processes.find(({ process }) => process.memoryKilled === true);
+    if (!killed) return null;
+    const memory = killed.memory ?? null;
+    guarded("memory warning", (execution) => store.stepExecutions().memoryKilled(execution, memory));
+    return { memory };
+  };
   return {
     id,
-    backend: placementReported(backend, (machine) => guarded("machine", (execution) => store.stepExecutions().setMachine(execution, machine))),
+    backend: placementReported(backend, (machine) => guarded("machine", (execution) => store.stepExecutions().setMachine(execution, machine)), (process, memory) => { processes.push({ process, memory }); }),
+    killedForMemory,
     discard: () => guarded("removal", (execution) => { store.stepExecutions().discard(execution); }),
     waitForWorker: () => {
       if (start.stepId === null || !start.attemptKey) return;
@@ -64,6 +79,10 @@ export function recordStep(store: StepRecordStore, backend: ExecutionBackend | u
         log.warn("The wait of a step for a worker could not be recorded", { item: start.itemId, stage: start.stageId }, error);
       }
     },
-    end: (how) => guarded("end", (execution) => { store.stepExecutions().finish(execution, outcomeOfStep(how)); }),
+    end: (how) => {
+      // A step that ends after a memory kill leaves its warning whichever way it ended, and a failure says what the kill was.
+      if (killedForMemory() && how.error instanceof Error) how.error.message += MEMORY_KILL_CAUSE;
+      guarded("end", (execution) => { store.stepExecutions().finish(execution, outcomeOfStep(how)); });
+    },
   };
 }

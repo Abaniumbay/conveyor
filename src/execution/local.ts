@@ -99,7 +99,7 @@ async function prepareAgent(job: AgentJob): Promise<PreparedExecution> {
     ...(network?.execute ? { execute: network.execute } : {}),
     close,
     start(input) {
-      const started = spawnContainerClient(job.container, () => startProcess(launch, job.filesystem.workspace, input, job.stopDescendants === true));
+      const started = spawnContainerClient(job.container, () => startProcess(launch, job.container ? job.directory : job.filesystem.workspace, input, job.stopDescendants === true));
       // Release the run's network whenever the process ends, even if the caller fails meanwhile; it reports a failed release where it closes the job.
       void started.exited.finally(close).catch(() => undefined);
       return started;
@@ -117,7 +117,8 @@ async function prepareScript(job: ScriptJob): Promise<PreparedExecution> {
   const launch = await startScriptConfinement(job);
   return {
     container: launch.container,
-    start: (input) => startProcess({ argv: launch.argv, env: resolvePathEnvironment(launch.env) }, job.folder, input, true),
+    // The engine client's working directory is never the worktree: what the engine's monitor writes there (an empty `oom` file) would end up in the item's code.
+    start: (input) => startProcess({ argv: launch.argv, env: resolvePathEnvironment(launch.env) }, job.confinement === "container" ? job.directories.directory : job.folder, input, true),
     close: launch.close,
   };
 }

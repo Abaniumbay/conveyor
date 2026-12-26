@@ -218,6 +218,20 @@ describe("run, conversation and review events", () => {
     expect(during(() => { steps.reuse({ ...step, attemptKey: "key-3" }, original); }).map(({ type }) => type)).toEqual(["step.reused"]);
     expect(steps.keptResult(step)).toMatchObject({ executionId: original, fingerprint: "f", result: { passed: true } });
   });
+  test("AC-9.2: a memory kill is recorded once per execution, with the limit and no text", async () => {
+    const { store, during } = await world();
+    const steps = store.stepExecutions();
+    const first = steps.start({ itemId: ISSUE, stageId: "review", stepId: "check", kind: "script", machine: { kind: "coordinator" } });
+    expect(during(() => steps.memoryKilled(first, 64 * 1024 ** 2)).map(({ type, payload }) => ({ type, payload }))).toEqual([
+      { type: "step.memoryKilled", payload: { executionId: first, kind: "script", stage: "review", runId: null, memory: 64 * 1024 ** 2 } },
+    ]);
+    expect(during(() => steps.memoryKilled(first, 64 * 1024 ** 2))).toEqual([]);
+    expect(during(() => steps.memoryKilled("unknown", null))).toEqual([]);
+    const run = steps.start({ itemId: ISSUE, stageId: "review", stepId: null, kind: "agent", runId: "run-1", machine: { kind: "coordinator" } });
+    expect(during(() => steps.memoryKilled(run, 0)).map(({ payload }) => payload)).toEqual([{ executionId: run, kind: "agent", stage: "review", runId: "run-1", memory: null }]);
+    expect(steps.previousRunKilledForMemory(ISSUE, "run-2")).toBe(true);
+    expect(steps.previousRunKilledForMemory(ISSUE, "run-1")).toBe(false);
+  });
   test("a question is asked and answered", async () => {
     const { store, types } = await world();
     let questionId = "";

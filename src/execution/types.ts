@@ -22,10 +22,12 @@ export class NoWorkerError extends Error {
   }
 }
 
-/** Watches a container's own pids accounting while it runs, since `--rm` removes the container and its cgroup with it. */
+/** Watches a container's own pids and memory accounting while it runs, since `--rm` removes the container and its cgroup with it. */
 export interface ProcessLimitWatch {
   /** Stops watching; the limit the container reached while it ran, or null when it never rejected a fork. */
   finish(): Promise<number | null>;
+  /** Whether the container's memory controller killed a process of it during the run; known once `finish` returned. */
+  readonly killedForMemory: boolean;
 }
 
 /** A started process: its output as it is written, its end, and the two ways to stop it. */
@@ -36,6 +38,8 @@ export interface ExecutionProcess {
   readonly exited: Promise<number>;
   /** Once it exited non-zero: the process limit its container reached during the run; null or absent when it never reached it. */
   readonly processLimit?: number | null | undefined;
+  /** Once it exited: whether its container killed a process of it for exceeding the container's memory limit, whatever the exit code. */
+  readonly memoryKilled?: boolean | undefined;
   /** Asks the process to stop; safe after it ended. */
   terminate(): void;
   /** Ends the process at once; safe after it ended. */
@@ -47,7 +51,7 @@ export interface PreparedExecution {
   /** The worker that runs the job; absent when it runs here, on the coordinator. */
   readonly worker?: { id: string; name: string } | undefined;
   /** Present when the process starts in a container: the engine whose start failures are infrastructure errors. */
-  readonly container?: { engine: string; watchProcessLimit?: (() => ProcessLimitWatch) | undefined } | undefined;
+  readonly container?: { engine: string; watchProcessLimit?: (() => ProcessLimitWatch) | undefined; /** The memory limit in bytes the container got; absent when it has none or it is not known. */ memory?: number | undefined } | undefined;
   /** Runs another command in the running container of an agent run; absent without one. */
   execute?(command: readonly string[]): Promise<void>;
   /** Starts the process with `input` on its stdin, closed after it. Called at most once. */

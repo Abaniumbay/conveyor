@@ -3,7 +3,8 @@
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { watch, type FSWatcher } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ProcessLimitWatch } from "../execution/types";
@@ -43,6 +44,8 @@ export interface ContainerLaunchSpec {
   name: string;
   /** The Podman pod the container runs in; the pod brings no network of its own (see `createPod`). */
   pod?: string | undefined;
+  /** Podman writes the container's id to this file when it creates the container: the memory watch finds the container's cgroup by it, long before the engine could be asked. */
+  cidfile?: string | undefined;
   /** Who started it: a worker finds the containers its last process left behind by this. */
   owner?: string | undefined;
   image: string;
@@ -117,7 +120,7 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   const userns = spec.engine === "podman" ? [...(spec.pod ? [] : ["--userns=keep-id"]), "--http-proxy=false"] : [];
   return [
     ...global,
-    "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
+    "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.engine === "podman" && spec.cidfile ? ["--cidfile", spec.cidfile] : []), ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
     ...runtime,
     ...userns, "--user", `${spec.user.uid}:${spec.user.gid}`,
     "--security-opt", "no-new-privileges",
@@ -272,45 +275,128 @@ export async function removeOwnedContainers(executable: string, owner: string, e
 
 /** Where the kernel mounts the control groups; the engine reports a container's cgroup relative to it. */
 const CGROUP_ROOT = "/sys/fs/cgroup";
-const WATCH_MS = 100;
+const FIND_MS = 5;
 const INSPECT_MS = 5_000;
+const ASK_MS = 100;
+const SEARCH_DEPTH = 8;
+const SEARCH_LIMIT = 4_000;
+/** Where the last container's cgroup was found: the next one is most likely beside it. */
+let lastParent: string | null = null;
+
+/** The cgroup folder of a Podman container by its id (`libpod-<id>.scope` under systemd, `libpod-<id>` otherwise), or null while it does not exist. */
+async function findContainerCgroup(id: string): Promise<string | null> {
+  const names = new Set([`libpod-${id}.scope`, `libpod-${id}`]);
+  if (lastParent !== null) {
+    for (const name of names) {
+      const folder = path.join(lastParent, name);
+      if (await readFile(path.join(folder, "memory.events")).then(() => true, () => false)) return folder;
+    }
+  }
+  let visited = 0;
+  let level = [CGROUP_ROOT];
+  for (let depth = 0; depth < SEARCH_DEPTH && level.length > 0 && visited < SEARCH_LIMIT; depth++) {
+    const next: string[] = [];
+    for (const folder of level) {
+      const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        visited++;
+        if (names.has(entry.name)) {
+          lastParent = folder;
+          return path.join(folder, entry.name);
+        }
+        next.push(path.join(folder, entry.name));
+      }
+    }
+    level = next;
+  }
+  return null;
+}
+
+/** Whether a cgroup's `memory.events` says the cgroup itself reached its limit (`oom`) and the kernel then killed a process of it (`oom_kill`); a kill by an OOM of the host or an ancestor does not count. */
+export const killedForOwnLimit = (events: string): boolean => Number(/^oom (\d+)$/m.exec(events)?.[1] ?? 0) > 0 && Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0;
 
 /**
- * Watches a Podman container's own pids accounting. The kernel counts the forks its pids controller rejected in the
- * cgroup's `pids.events` (`max N`) and the limit is its `pids.max`. `--rm` removes the container and its cgroup the moment
- * the command ends, so they are sampled while it runs, and once more when the watch is finished. A rejection that happens and ends the container between two samples is not seen. A watch never fails the run.
+ * Watches a Podman container's own kernel accounting: the forks its pids controller rejected (`pids.events`, `max N`, against
+ * the limit in `pids.max`) and the processes its memory controller killed because the container reached its own limit
+ * (`memory.events`, `oom` and `oom_kill`). `--rm` removes the container and its cgroup the moment the command ends, so they are
+ * sampled while it runs, on every change the kernel reports of the memory events, and once more when the watch is finished. The
+ * container's cgroup is found by its id from `cidfile` (a file system search, so it is there almost at once) and by asking the
+ * engine; a container that ends before either found it is not seen. A watch never fails the run.
  */
-export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>): ProcessLimitWatch {
+export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, cidfile?: string): ProcessLimitWatch {
   const stopped = new AbortController();
   let folder: string | null = null;
+  let scope: string | null = null;
   let limit: number | null = null;
   let rejected = false;
+  let killed = false;
+  const watchers: FSWatcher[] = [];
   const sample = async (): Promise<void> => {
-    if (folder === null) return;
-    const [events, max] = await Promise.all([readFile(path.join(folder, "pids.events"), "utf8").catch(() => null), readFile(path.join(folder, "pids.max"), "utf8").catch(() => null)]);
+    const memoryFolders = [...new Set([folder, scope].filter((entry): entry is string => entry !== null))];
+    const [events, max, ...memory] = await Promise.all([
+      folder === null ? null : readFile(path.join(folder, "pids.events"), "utf8").catch(() => null),
+      folder === null ? null : readFile(path.join(folder, "pids.max"), "utf8").catch(() => null),
+      ...memoryFolders.map((entry) => readFile(path.join(entry, "memory.events"), "utf8").catch(() => null)),
+    ]);
     // The limit is kept from the last time it could be read.
     const value = max === null ? NaN : Number(max.trim());
     if (Number.isInteger(value) && value > 0) limit = value;
     const count = events === null ? 0 : Number(/^max (\d+)$/m.exec(events)?.[1] ?? 0);
     if (count > 0) rejected = true;
+    if (memory.some((text) => text !== null && killedForOwnLimit(text))) killed = true;
+  };
+  // The kernel reports a change of the memory events at once, so a kill right before the container ends is still read.
+  const follow = (cgroup: string): void => {
+    try {
+      const watcher = watch(path.join(cgroup, "memory.events"), () => void sample().catch(() => undefined));
+      watcher.on("error", () => undefined);
+      watchers.push(watcher);
+    } catch {
+      // The sampling goes on without it.
+    }
+  };
+  let asking = false;
+  let askedAt = 0;
+  const ask = async (): Promise<void> => {
+    asking = true;
+    askedAt = Date.now();
+    try {
+      const found = await runEngine(executable, ["inspect", "--type", "container", "--format", "{{.State.CgroupPath}}", name], env, INSPECT_MS, stopped.signal);
+      const cgroup = found.code === 0 ? found.stdout.trim() : "";
+      if (cgroup && folder === null) {
+        folder = path.join(CGROUP_ROOT, cgroup);
+        follow(folder);
+      }
+    } finally {
+      asking = false;
+    }
+  };
+  const find = async (): Promise<void> => {
+    const id = cidfile === undefined ? "" : (await readFile(cidfile, "utf8").catch(() => "")).trim();
+    if (!/^[0-9a-f]{12,}$/.test(id)) return;
+    scope = await findContainerCgroup(id);
+    if (scope !== null) follow(scope);
   };
   const watching = engine !== "podman" ? Promise.resolve() : (async () => {
     while (!stopped.signal.aborted) {
-      if (folder === null) {
-        const found = await runEngine(executable, ["inspect", "--type", "container", "--format", "{{.State.CgroupPath}}", name], env, INSPECT_MS, stopped.signal);
-        const cgroup = found.code === 0 ? found.stdout.trim() : "";
-        if (cgroup) folder = path.join(CGROUP_ROOT, cgroup);
-      }
+      if (scope === null && cidfile !== undefined) await find();
+      if (folder === null && !asking && Date.now() - askedAt >= ASK_MS) void ask().catch(() => undefined);
       await sample();
-      await Bun.sleep(WATCH_MS);
+      // The container's cgroup goes with the container, a few milliseconds after a command that ends right after its kill: the sampling is as tight as the search.
+      await Bun.sleep(FIND_MS);
     }
   })().catch(() => undefined);
   return {
     async finish() {
       stopped.abort();
       await watching;
+      for (const watcher of watchers) watcher.close();
       await sample().catch(() => undefined);
       return rejected ? limit : null;
+    },
+    get killedForMemory() {
+      return killed;
     },
   };
 }

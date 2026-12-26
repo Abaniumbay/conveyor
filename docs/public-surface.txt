@@ -568,6 +568,7 @@ event source.mutationStarted
 event stage.stateChanged
 event step.discarded
 event step.finished
+event step.memoryKilled
 event step.placed
 event step.reused
 event step.started
@@ -735,6 +736,11 @@ event-field stage.stateChanged status
 event-field step.discarded executionId
 event-field step.finished executionId
 event-field step.finished outcome
+event-field step.memoryKilled executionId
+event-field step.memoryKilled kind
+event-field step.memoryKilled memory
+event-field step.memoryKilled runId
+event-field step.memoryKilled stage
 event-field step.placed executionId
 event-field step.placed machine
 event-field step.reused executionId

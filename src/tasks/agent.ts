@@ -31,10 +31,12 @@ import {
   AGENT_STOP_STATUSES, RETURN_TO_PLANNING, RETURN_TO_REFINEMENT, agentActor, agentMessage, conversationForPrompt, conveyorMessage, failedEnvelope, finishRun,
   producerConversationMessage, prompt, startRun, warnOnTokenUsage } from "./agent-support";
 import { agentContainer, workerMcpCommand, workerMcpServers } from "./agent-placement";
-import type { AgentContext } from "./context";
+import type { AgentContext, Feedback } from "./context";
 import { buildHandover, type HandoverDeps } from "./handover";
 import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
-import type { TaskDeps } from "./deps";
+import type { TaskDeps, TaskStore } from "./deps";
+import { MEMORY_KILL_NOTE } from "../execution/memory-kill";
+import { log } from "../log/logger";
 import { waitForWorker } from "./worker-wait";
 import { ensureGitExcludes } from "../workspace/git";
 import { ensureWorkspace } from "../workspace/lifecycle";
@@ -305,7 +307,7 @@ async function runAgent(
     }
     throw error;
   }
-  const runId = startRun(store, { issueId: issue.id, stageId, kind: KIND, configHash: deps.config.hash });
+  const runId = startRun(store, { issueId: issue.id, stageId, kind: KIND, configHash: deps.config.hash }), memoryNote = previousRunMemoryNote(store, issue.id, runId);
   store.appendRunEvent(runId, "execution", { idempotencyKey: instance.idempotencyKey, agentId });
   // A run placed on a worker learns where it runs once its job is prepared; any other runs on the coordinator.
   const record = recordStep(store, deps.execution, {
@@ -371,7 +373,7 @@ async function runAgent(
           ...shared,
           prompt: prompt(
             { handover },
-            `Your result was rejected: ${correction.message}\nReturn the required structured result again, corrected.`,
+            `Your result was rejected: ${correction.message}\nReturn the required structured result again, corrected.${memoryNote}`,
             { progressReporting: agent.tasks.includes("agent.reportProgress"), grantedTools: agent.tasks, toolNameGuidance: harness.profile.toolNameGuidance },
           ),
           resumeSessionId: resumed,
@@ -399,7 +401,7 @@ async function runAgent(
               repository: deps.repository,
               stageId,
               attempt: context.run?.attempt,
-              feedback: context.run?.feedback ?? null,
+              feedback: withMemoryNote(context.run?.feedback ?? null, memoryNote, stageId, runId),
               handover,
               ...(answered ? { answeredQuestion: { question: answered.question, answer: answered.answer } } : {}),
               conversation: conversationForPrompt(store, issue.id),
@@ -427,17 +429,33 @@ async function runAgent(
     agentMessage(store, deps.config, issue.id, stageId, runId, agentId, producerConversationMessage(stageId, result));
     return interrupted ? fail(result.stageResult.summary, { route: { stop: "interrupted" } }) : withReviewedHead(outcomeOf(deps, runIds, agentId, result), reviewedHead, deps);
   } catch (error) {
+    // A run that no worker could take did not run: it is tried again, and has no record. Any other run's record names a memory kill in the error first, so the stored failure says it too.
+    if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
+    else record.end({ error, signal: deps.signal });
     finishRun(
       store,
       runId,
       deps.signal?.aborted ? "interrupted" : "failed",
       failedEnvelope(error, Math.max(0, Math.round(performance.now() - started))),
     );
-    // A run that no worker could take did not run: it is tried again, and has no record.
-    if (error instanceof NoWorkerError) { record.discard(); record.waitForWorker(); }
-    else record.end({ error, signal: deps.signal });
     throw error;
   }
+}
+
+/** What the next run is told when a command of the item's previous run was killed for memory; empty when it was not, and when that cannot be looked up. */
+function previousRunMemoryNote(store: Pick<TaskStore, "stepExecutions">, itemId: string, runId: string): string {
+  try {
+    return store.stepExecutions().previousRunKilledForMemory(itemId, runId) ? `\n\n${MEMORY_KILL_NOTE}` : "";
+  } catch (error) {
+    log.warn("The memory kill of an earlier run could not be looked up", { item: itemId }, error);
+    return "";
+  }
+}
+
+/** The feedback with the note added; a run that had no feedback (an ordinary retry) gets the note alone. */
+function withMemoryNote(feedback: Feedback | null, note: string, stage: string, runId: string): Feedback | null {
+  if (!note) return feedback;
+  return feedback ? { ...feedback, message: `${feedback.message}${note}` } : { from: { stage, taskInstanceId: runId }, message: note.trim() };
 }
 
 // Tools. Each runs under an MCP grant, which supplies `deps.run` (the run and who is calling).

@@ -131,6 +131,24 @@ export class StepExecutions {
     })();
   }
 
+  /** Records the warning that a process of the step's container was killed for memory; once per execution. `memory` is the container's limit in bytes. */
+  memoryKilled(id: string, memory: number | null): void {
+    this.#db.transaction(() => {
+      const row = this.#db.query("SELECT item_id, stage_id, kind, run_id FROM step_executions WHERE id = ?").get(id) as { item_id: string; stage_id: string; kind: "agent" | "script"; run_id: string | null } | null;
+      if (!row) return;
+      const recorded = this.#db.query("SELECT 1 FROM events WHERE type = 'step.memoryKilled' AND issue_id = ? AND json_extract(payload_json, '$.executionId') = ?").get(row.item_id, id);
+      if (recorded) return;
+      eventLog(this.#db).append("step.memoryKilled", { executionId: id, kind: row.kind, stage: row.stage_id, runId: row.run_id, memory: memory !== null && memory > 0 ? memory : null }, { issueId: row.item_id });
+    })();
+  }
+
+  /** Whether the item's latest agent run before `exceptRunId` had a process of its container killed for memory. */
+  previousRunKilledForMemory(itemId: string, exceptRunId: string): boolean {
+    const previous = this.#db.query("SELECT id FROM step_executions WHERE item_id = ? AND kind = 'agent' AND run_id IS NOT ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(itemId, exceptRunId) as { id: string } | null;
+    if (!previous) return false;
+    return this.#db.query("SELECT 1 FROM events WHERE type = 'step.memoryKilled' AND issue_id = ? AND json_extract(payload_json, '$.executionId') = ?").get(itemId, previous.id) !== null;
+  }
+
   /** Drops a step that did not end and never ran; nothing else is touched. */
   discard(id: string): void {
     this.#db.transaction(() => {

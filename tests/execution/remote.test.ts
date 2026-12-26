@@ -1141,3 +1141,196 @@ describe("a step on a worker that reuses its result", () => {
     expect(w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "step.reused")).toEqual([]);
   });
 });
+
+describe("a step on a worker whose container was killed for memory", () => {
+  const FAILED = `cat > /dev/null; printf '{"outcome":"failure","summary":"bad","reason":"two tests failed"}'`;
+  const CRASH = "cat > /dev/null; echo broken >&2; exit 3";
+  const STOPPED = { status: "fail", route: { stop: "needs-intervention" } };
+  const killed = async (options: RemoteWorldOptions = { root: { resources: { memory: "64MiB" } } }, kills: { count?: number; only?: string[] } = {}) => {
+    const w = await world(options);
+    await w.podman.killsForMemory(kills);
+    return w;
+  };
+  const warnings = (w: Awaited<ReturnType<typeof world>>) => w.store.events().read({ issueId: "i1" }).filter((event) => event.type === "step.memoryKilled");
+  const ended = (w: Awaited<ReturnType<typeof world>>, body: string) => w.run(body).then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message.replaceAll(w.base, "") }));
+
+  test("AC-1.1: a command that exits non-zero stops for intervention instead of an infrastructure error, with no second container", async () => {
+    const w = await killed();
+    const outcome = await w.run(CRASH);
+    expect(outcome).toMatchObject(STOPPED);
+    expect(await w.runs()).toHaveLength(1);
+    expect(w.startedHere).toEqual([]);
+    expect(await w.leftovers()).toEqual(NOTHING);
+    // The step's execution keeps what really happened to its process.
+    expect(w.executions()).toMatchObject([{ outcome: "failed" }]);
+  });
+
+  test("AC-2.1: a resumed observation that reports a failure, or none that can be read, stops for intervention too", async () => {
+    const observed = (reply: string) => `if grep -q '"phase":"observe"'; then printf '${reply}'; exit; fi; ${OK}`;
+    for (const reply of [`{"state":"already-applied","operationId":"op-1","result":{"outcome":"failure","summary":"bad","reason":"two tests failed"}}`, "not json"]) {
+      const w = await killed();
+      expect(await w.run(observed(reply), { recovery: "reconcile", resumed: true })).toMatchObject(STOPPED);
+    }
+    // An observation that cannot tell stops too, and says what the kill was.
+    const undecided = await (await killed()).run(observed(`{"state":"indeterminate","reason":"cannot tell"}`), { recovery: "reconcile", resumed: true }) as { message: string };
+    expect(undecided).toMatchObject(STOPPED);
+    expect(undecided.message).toMatch(/out of memory/i);
+    expect(undecided.message).toContain("settings.resources.memory");
+    // Without a kill, and with a valid success, the observation keeps its ways.
+    const clean = await world({});
+    expect(resultOf(await clean.run(observed(`{"state":"already-applied","operationId":"op-1","result":{"outcome":"success","summary":"was applied"}}`), { recovery: "reconcile", resumed: true }))).toMatchObject({ summary: "was applied" });
+    const withKill = await killed();
+    expect(resultOf(await withKill.run(observed(`{"state":"already-applied","operationId":"op-1","result":{"outcome":"success","summary":"was applied"}}`), { recovery: "reconcile", resumed: true }))).toMatchObject({ passed: true });
+  });
+
+  test("AC-2.1: a reported failure stops for intervention instead of a failed result", async () => {
+    const w = await killed();
+    expect(await w.run(FAILED)).toMatchObject(STOPPED);
+  });
+
+  test("AC-3.1, AC-6.1: the reason says that an out-of-memory kill was the cause and which setting to raise, for a crash and a reported failure", async () => {
+    for (const body of [CRASH, FAILED]) {
+      const w = await killed();
+      const { message } = await w.run(body) as { message: string };
+      expect(message).toMatch(/out of memory/i);
+      expect(message).toMatch(/killed/i);
+      expect(message).toContain("settings.resources.memory");
+      expect(message).not.toMatch(/process exited with code 3/);
+      expect(message).not.toMatch(/uncommitted changes/);
+    }
+  });
+
+  test("AC-4.1: the reason names the step", async () => {
+    const w = await killed();
+    expect(((await w.run(CRASH, { key: "build-check" })) as { message: string }).message).toContain("build-check");
+    const other = ((await w.run(CRASH, { key: "other-step" })) as { message: string }).message;
+    expect(other).toContain("other-step");
+    expect(other).not.toContain("build-check");
+  });
+
+  test("AC-5.1: the reason names the most specific limit as a whole", async () => {
+    const w = await killed({ root: { resources: { memory: "4GiB" } } });
+    const own = ((await w.run(CRASH, { settings: { resources: { memory: "64MiB" } } })) as { message: string }).message;
+    expect(own).toContain("64MiB");
+    expect(own).not.toContain("4GiB");
+    expect(((await w.run(CRASH, { key: "key-2" })) as { message: string }).message).toContain("4GiB");
+  });
+
+  test("AC-5.2: without a limit of the step, the reason names the limit the machine gave the container", async () => {
+    const w = await killed({ connection: { machines: { pi: { publicRepositories: false, memory: 1024 ** 3 } } } });
+    expect(((await w.run(CRASH)) as { message: string }).message).toContain("1GiB");
+    const [run] = await w.runs();
+    // The `--memory` argument itself is the figure the reason names (`--memory-swap` repeats it).
+    expect(run![run!.indexOf("--memory") + 1]).toBe("1073741824b");
+  });
+
+  test("AC-8.1: a script that reports success still passes, with its result unchanged, and the gate passes", async () => {
+    const w = await killed();
+    const outcome = await w.run(`cat > /dev/null; ${OK}`);
+    expect(outcome).toMatchObject({ status: "pass", output: { passed: true, outputTail: `{"outcome":"success","summary":"ok"}` } });
+    const gate = await runTask(registry.require("script.succeeded"), { config: { run: "check" }, context: { script: { results: { check: (outcome as { output: unknown }).output } } } as never, deps: {} as never, instance: { id: "gate", stage: "implementation", idempotencyKey: "k", resumed: false } });
+    expect(gate).toMatchObject({ status: "pass" });
+  });
+
+  test("AC-9.1: a success after kills leaves one warning of the step in the history and the execution stays done", async () => {
+    const w = await killed({ root: { resources: { memory: "64MiB" } } }, { count: 3 });
+    await w.run(`cat > /dev/null; ${OK}`);
+    const events = warnings(w);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.payload).toMatchObject({ kind: "script", stage: "implementation", memory: 64 * 1024 ** 2 });
+    const [execution] = w.executions();
+    expect(events[0]?.payload).toMatchObject({ executionId: execution?.id });
+    expect(execution?.outcome).toBe("done");
+  });
+
+  test("AC-14.2, AC-16.2: a kill leaves no file of the engine in the worktree and a tracked oom keeps its content", async () => {
+    for (const body of [`cat > /dev/null; ${OK}`, CRASH]) {
+      const w = await killed();
+      await w.run(body);
+      expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
+      expect(git(w.workspace, "status", "--porcelain")).not.toContain("oom");
+    }
+    const w = await killed();
+    await writeFile(path.join(w.workspace, "oom"), "tracked original\n");
+    git(w.workspace, "add", "oom");
+    git(w.workspace, "commit", "-qm", "oom");
+    await w.run(`cat > /dev/null; ${OK}`);
+    await w.run(CRASH, { key: "key-2" });
+    expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("tracked original\n");
+    expect(git(w.workspace, "status", "--porcelain")).toBe("");
+  });
+
+  test("AC-17.2, AC-25.1: an untracked oom stays visible to Git with its content", async () => {
+    for (const body of [`cat > /dev/null; ${OK}`, CRASH]) {
+      const w = await killed();
+      await writeFile(path.join(w.workspace, "oom"), "precious contents\n");
+      await w.run(body);
+      expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("precious contents\n");
+      expect(git(w.workspace, "status", "--porcelain")).toBe("?? oom");
+    }
+  });
+
+  test("AC-19.1: ordinary exit code 1 without a kill keeps the infrastructure error", async () => {
+    const w = await world({});
+    expect(await ended(w, "cat > /dev/null; echo broken >&2; exit 1")).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 1: broken" } as never);
+    expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-20.1: a SIGKILL without a kill for memory is not diagnosed", async () => {
+    const w = await world({});
+    const end = await ended(w, "cat > /dev/null; kill -9 $$") as { kind: string; message: string };
+    expect(end.kind).toBe("InfrastructureError");
+    expect(end.message).toContain("process exited with code 137");
+    expect(end.message).not.toMatch(/memory/i);
+    expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-26.1: a tracked oom file of the repository is never taken for a kill", async () => {
+    const w = await world({});
+    await writeFile(path.join(w.workspace, "oom"), "tracked original\n");
+    git(w.workspace, "add", "oom");
+    git(w.workspace, "commit", "-qm", "oom");
+    expect(await ended(w, CRASH)).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as never);
+    expect(await ended(w, `cat > /dev/null; ${OK}`)).toMatchObject({ passed: true });
+    expect(warnings(w)).toEqual([]);
+    expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("tracked original\n");
+  });
+
+  test("AC-26.1: an oom file of the repository is never taken for a kill", async () => {
+    const w = await world({});
+    await writeFile(path.join(w.workspace, "oom"), "precious contents\n");
+    expect(await ended(w, CRASH)).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as never);
+    expect(await ended(w, `cat > /dev/null; ${OK}`)).toMatchObject({ passed: true });
+    expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-21.1: of two steps at the same time only the one whose container was killed is diagnosed", async () => {
+    const w = await killed(undefined, { only: ["step-a.sh"] });
+    const script = async (name: string) => {
+      const file = path.join(w.scripts, `${name}.sh`);
+      await writeFile(file, `cat > /dev/null; echo here > ${w.seen}/${name}; while [ ! -e ${w.seen}/step-a ] || [ ! -e ${w.seen}/step-b ]; do sleep 0.05; done; exit 3\n`);
+      return { path: file };
+    };
+    const [a, b] = await Promise.all([script("step-a"), script("step-b")]);
+    const [first, second] = await Promise.all([
+      w.run(a, { key: "step-a" }),
+      w.run(b, { key: "step-b" }).then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message })),
+    ]);
+    expect(first).toMatchObject(STOPPED);
+    expect((first as { message: string }).message).toContain("step-a");
+    expect(second).toMatchObject({ kind: "InfrastructureError", message: expect.stringContaining("process exited with code 3") });
+    expect((second as { message: string }).message).not.toMatch(/memory/i);
+    expect(warnings(w)).toHaveLength(1);
+  });
+
+  test("AC-22.1: a step after a killed one on the same worker is not diagnosed", async () => {
+    const w = await killed();
+    expect(await w.run(CRASH)).toMatchObject(STOPPED);
+    await w.podman.staysWithinMemory();
+    const next = await ended(w, CRASH) as { kind: string; message: string };
+    expect(next.kind).toBe("InfrastructureError");
+    expect(next.message).not.toMatch(/memory/i);
+    expect(await ended(w, `cat > /dev/null; ${OK}`)).toMatchObject({ passed: true });
+    expect(warnings(w)).toHaveLength(1);
+  });
+});
