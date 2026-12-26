@@ -2,7 +2,7 @@
 // cannot conclude (a worker that does not answer, a time limit) is inconclusive: it opens and resolves nothing.
 
 import type { ConveyorConfig } from "../config/load";
-import type { CheckResult, EnvironmentChecks, PrerequisiteOutcome } from "../db/environment-checks";
+import type { CheckResult, EnvironmentChecks, EnvironmentKind, PrerequisiteOutcome } from "../db/environment-checks";
 import type { ExecutionBackend, ProbeWorker } from "../execution/types";
 import { log } from "../log/logger";
 import type { PreflightAnswer } from "../worker/job-protocol";
@@ -71,6 +71,17 @@ export class EnvironmentChecker {
       }
     }
     await Promise.all(work);
+  }
+
+  /**
+   * Resolves once the checks under way for an environment ended: a job that is first to use an environment waits for its
+   * (bounded) check, and several jobs share it. An environment never checked is checked first.
+   */
+  async settled(repositoryId: string, environment: EnvironmentKind): Promise<void> {
+    const prefix = `${repositoryId}\0${environment}\0`;
+    const running = [...this.#running].filter(([id]) => id.startsWith(prefix)).map(([, check]) => check);
+    if (running.length === 0 && this.#options.checks().checkedWorkers(repositoryId, environment).length === 0) await this.pass();
+    else await Promise.all(running);
   }
 
   /** Checks one environment on one worker; a check already under way for it is the one waited for. */
