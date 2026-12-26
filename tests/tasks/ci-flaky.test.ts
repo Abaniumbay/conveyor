@@ -33,7 +33,7 @@ function check(world: CiWorld, name: string, outcomes: Outcome[], options: { hea
     const state = outcome === "pass" ? "passed" : "failed";
     if (Array.isArray(outcome)) reports.push(report(group, outcome, { attempt: String(made) }));
     if (outcome === "unnamed") world.provider.logs[id] = "##[error]Process completed with exit code 1.";
-    return ciRun(name, state, { id, group, attempt: String(made), canRerun: options.rerunnable ?? true });
+    return ciRun(name, state, { id, group, attempt: String(made), canRerun: options.rerunnable ?? true, startedAt: `2026-01-01T00:0${made}:00Z` });
   };
   const first = make(outcomes[0]!);
   world.provider.runs = [...world.provider.runs.filter((run) => run.name !== name), first];
@@ -131,16 +131,18 @@ describe("detecting flaky tests at the gate", () => {
     check(w, "Tests", [[{ classname: "Cart", name: "totals" }, { classname: "Cart", name: "tax", outcome: "error" }, { classname: "Cart", name: "skip", outcome: "skipped" }, { classname: "Cart", name: "fine", outcome: "passed" }], "pass"]);
     w.provider.logs["id-1"] = "(fail) other > misleading name";
     await visit(w); await visit(w);
-    expect(w.provider.reportCalls[0]).toEqual({ commit: "head1", locator: { artifact: "junit", path: "reports/*.xml" } });
+    expect(w.provider.reportCalls[0]).toMatchObject({ commit: "head1", locator: { artifact: "junit", path: "reports/*.xml" } });
     expect(namesOf(w)).toEqual(["Cart#tax", "Cart#totals"]);
   });
 
   test("AC-10.1 AC-10.2: without a usable report the runner log names the failed test", async () => {
-    for (const mode of ["none", "error", "malformed", "unconfigured"] as const) {
+    for (const mode of ["none", "error", "malformed", "misnested", "unconfigured"] as const) {
       const w = await ciWorld(mode === "unconfigured" ? {} : { ci: JUNIT });
       check(w, "Tests", ["unnamed", "pass"]);
       w.provider.logs["id-1"] = mode === "unconfigured" ? "not ok 3 - totals adds tax" : "(fail) Cart > totals [2ms]";
       if (mode === "error") w.provider.reportsByCommit.head1 = [{ runId: "g-Tests", artifactId: "a", path: "r.xml", content: "", error: "unreadable" }];
+      // Balanced but misnested tags: every count matches and the structure is still broken.
+      if (mode === "misnested") w.provider.reportsByCommit.head1 = [{ runId: "g-Tests", artifactId: "a", path: "r.xml", content: '<testsuite><testcase classname="X" name="bad"><failure message="m"/></testsuite></testcase>' }];
       if (mode === "malformed") w.provider.reportsByCommit.head1 = [{ runId: "g-Tests", artifactId: "a", path: "r.xml", content: "<html>not junit</html>" }];
       await visit(w); await visit(w);
       expect(namesOf(w)).toEqual([mode === "unconfigured" ? "totals adds tax" : "Cart > totals"]);
@@ -630,5 +632,85 @@ describe("the evidence a detection rests on", () => {
     const epoch = w.store.executions().stageEpoch("i1");
     await expect(visit(w, { epoch })).rejects.toThrow();
     expect(namesOf(w)).toEqual([]);
+  });
+});
+
+describe("judging a failure against its history and the base branch", () => {
+  const seed = (w: CiWorld, error: string) => w.store.flakyTests().detect({
+    repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name: "totals" }, commit: "x", at: "2026-01-01T00:00:00Z",
+    evidence: [{ executionKey: "ci:old", role: "failing", commit: "x", runRef: "https://ci/old", error }],
+  });
+
+  test("AC-7.1 AC-21.1 AC-25.1: a known flake that now fails with another error is looked up at the base and routed normally when the base passes", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    seed(w, "old error X");
+    check(w, "Tests", [[cart("totals", "new error Y")], [cart("totals", "new error Y")]]);
+    w.provider.baseCommits.head1 = "base1";
+    w.provider.byCommit.base1 = [ciRun("Tests", "passed", { id: "base-run", group: "gb" })];
+    w.provider.reportsByCommit.base1 = [report("gb", [{ classname: "Cart", name: "totals", outcome: "passed" }])];
+    await visit(w);
+    const result = await visit(w) as Fail;
+    expect(w.provider.calls).toContain("list@base1");
+    expect(w.provider.calls).toContain("reports@base1");
+    expect(result.status).toBe("fail");
+    expect(result.route).toBeUndefined();
+    expect(result.details).toMatchObject({ requiredFixes: [expect.stringContaining("Cart#totals")] });
+  });
+
+  test("AC-8.1: equal labels from different workflows are not the same check, so the base failure is no evidence", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals", "same")], [cart("totals", "same")]]);
+    w.provider.baseCommits.head1 = "base1";
+    w.provider.workflows = { "id-1": "ci.yml", "id-Tests-2": "ci.yml", "base-run": "nightly.yml" };
+    w.provider.byCommit.base1 = [ciRun("Tests", "failed", { id: "base-run", group: "gb", attempt: "1" })];
+    w.provider.reportsByCommit.base1 = [report("gb", [cart("totals", "same")], { attempt: "1" })];
+    await visit(w);
+    const result = await visit(w) as Fail;
+    expect(result.route).toBeUndefined();
+    expect(flakyOf(w)).toEqual([]);
+    // The same workflow on the base is the same check.
+    w.provider.workflows["base-run"] = "ci.yml";
+    expect(((await visit(w)) as Fail).route).toEqual({ stop: "needs-intervention" });
+    expect(flakyOf(w)).toHaveLength(1);
+  });
+
+  test("AC-7.1: a base result that cannot be read yet is not remembered; evidence that arrives later on the same head is used", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals", "same")], [cart("totals", "same")]]);
+    w.provider.baseCommits.head1 = "base1";
+    w.provider.byCommit.base1 = [ciRun("Tests", "failed", { id: "base-run", group: "gb", attempt: "1" })];
+    await visit(w);
+    const early = await visit(w) as Fail;
+    expect(early.route).toBeUndefined();
+    expect(flakyOf(w)).toEqual([]);
+    w.provider.reportsByCommit.base1 = [report("gb", [cart("totals", "same")], { attempt: "1" })];
+    const late = await visit(w) as Fail;
+    expect(late.route).toEqual({ stop: "needs-intervention" });
+    expect(flakyOf(w).map((entry) => entry.evidence.filter((item) => item.role === "base").map((item) => item.commit))).toEqual([["base1"]]);
+  });
+
+  test("AC-1.1 AC-13.1: the gate hands the provider each run's start time, so a rerun's report can be attributed to its attempt", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals")], "pass"]);
+    await visit(w); await visit(w);
+    const calls = w.provider.reportCalls.filter((call) => call.commit === "head1");
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call.runs.length).toBeGreaterThan(0);
+    for (const call of calls) for (const run of call.runs) expect(run.startedAt).toMatch(/^2026-01-01T00:0\d:00Z$/);
+  });
+
+  test("AC-15.2: the gate of another repository does not take a test known in the first for known", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    w.store.upsertRepository({ id: "other", configName: "other", source: "github", address: "o/other", folder: "/f", configHash: "h" });
+    w.store.flakyTests().detect({ repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name: "totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
+    const ci = (w.deps.config as unknown as { repositories: { repo: { ci: unknown } } }).repositories.repo.ci;
+    w.deps = { ...w.deps, repository: { id: "other", address: "o/other", folder: "/f", baseBranch: "main" }, config: { repositories: { other: { ci } } } as never };
+    check(w, "Tests", [[cart("totals")], [cart("totals")]]);
+    await visit(w);
+    const result = await visit(w) as Fail;
+    // Known in `repo`, this would stop for intervention; unknown here, the failure goes the normal way.
+    expect(result.status).toBe("fail");
+    expect(result.route).toBeUndefined();
+    expect(w.store.flakyTests().detections("other")).toEqual([]);
   });
 });

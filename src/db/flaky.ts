@@ -179,13 +179,22 @@ export class FlakyTests {
 
   /** Records the intent to file a repair issue with the evidence it will carry, before the source is written. */
   beginTracking(repositoryId: string, key: string, previousUrl: string | null, submittedKeys: readonly string[], at: string): FlakyTracking {
-    const id = Number(this.#db.query("INSERT INTO flaky_tracking(repository_id, test_key, previous_url, pending_keys, created_at) VALUES (?, ?, ?, ?, ?)").run(repositoryId, key, previousUrl, JSON.stringify(submittedKeys), at).lastInsertRowid);
-    return toTracking(this.#db.query("SELECT * FROM flaky_tracking WHERE id = ?").get(id) as TrackingRow);
+    return this.#db.transaction(() => {
+      const id = Number(this.#db.query("INSERT INTO flaky_tracking(repository_id, test_key, previous_url, pending_keys, created_at) VALUES (?, ?, ?, ?, ?)").run(repositoryId, key, previousUrl, JSON.stringify(submittedKeys), at).lastInsertRowid);
+      this.#events.append("ci.flakyRepair", { trackingId: id, stage: "planned", issueNumber: null }, { repositoryId });
+      return toTracking(this.#db.query("SELECT * FROM flaky_tracking WHERE id = ?").get(id) as TrackingRow);
+    })();
   }
 
   /** Records the intent to tell an existing issue about these failing executions, before the source is written. */
   beginReport(id: number, keys: readonly string[]): void {
-    this.#db.query("UPDATE flaky_tracking SET pending_keys = ? WHERE id = ?").run(JSON.stringify(keys), id);
+    this.#db.transaction(() => {
+      const row = this.#db.query("SELECT * FROM flaky_tracking WHERE id = ?").get(id) as TrackingRow;
+      const next = JSON.stringify(keys);
+      if (row.pending_keys === next) return;
+      this.#db.query("UPDATE flaky_tracking SET pending_keys = ? WHERE id = ?").run(next, id);
+      this.#events.append("ci.flakyRepair", { trackingId: id, stage: "planned", issueNumber: row.issue_number }, { repositoryId: row.repository_id });
+    })();
   }
 
   /** The source took the pending evidence: it is reported, and the issue (when this is its creation) is noted, in one transaction. */
@@ -193,8 +202,11 @@ export class FlakyTests {
     this.#db.transaction(() => {
       const row = this.#db.query("SELECT * FROM flaky_tracking WHERE id = ?").get(id) as TrackingRow;
       const reported = [...new Set([...JSON.parse(row.reported_keys) as string[], ...JSON.parse(row.pending_keys ?? "[]") as string[]])];
+      const changed = issue !== undefined && row.issue_number !== issue.number || row.pending_keys !== null;
       this.#db.query("UPDATE flaky_tracking SET reported_keys = ?, pending_keys = NULL, issue_number = COALESCE(?, issue_number), issue_url = COALESCE(?, issue_url) WHERE id = ?")
         .run(JSON.stringify(reported), issue?.number ?? null, issue?.url ?? null, id);
+      // One event per changed write: an unchanged replay appends nothing.
+      if (changed) this.#events.append("ci.flakyRepair", { trackingId: id, stage: issue !== undefined && row.issue_number === null ? "filed" : "reported", issueNumber: issue?.number ?? row.issue_number }, { repositoryId: row.repository_id });
     })();
   }
 }

@@ -38,8 +38,10 @@ export class FakeCi implements CiProvider {
   rerunErrors: Array<Error | null> = [];
   lostResponses: Error[] = [];
   reportsByCommit: Record<string, CiTestReport[]> = {};
-  reportCalls: Array<{ commit: string; locator: CiTestReportLocator }> = [];
+  reportCalls: Array<{ commit: string; locator: CiTestReportLocator; runs: readonly CiRun[] }> = [];
   baseCommits: Record<string, string | null> = {};
+  /** The workflow each run belongs to; a run not listed has the identity of its name alone. */
+  workflows: Record<string, string> = {};
   listFails = new Set<string>();
   async start() { return [] as string[]; }
   async list(_change: CiChange, commit: string) {
@@ -61,12 +63,13 @@ export class FakeCi implements CiProvider {
   async log(_change: CiChange, runId: string) { return this.logs[runId] ?? ""; }
   /** Runs while a report is read: a stage that moves on in the middle of a visit. */
   onReports: () => void = () => {};
-  async reports(_change: CiChange, commit: string, _runs: readonly CiRun[], locator: CiTestReportLocator) {
+  async reports(_change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator) {
     this.calls.push(`reports@${commit}`);
     this.onReports();
-    this.reportCalls.push({ commit, locator });
+    this.reportCalls.push({ commit, locator, runs });
     return this.reportsByCommit[commit] ?? [];
   }
+  async checkIdentity(_change: CiChange, run: CiRun) { return `${this.workflows[run.id] ?? ""}\u0000${run.name}`; }
   async baseCommit(_change: CiChange, head: string) {
     this.calls.push(`baseCommit@${head}`);
     return this.baseCommits[head] ?? null;

@@ -1,11 +1,14 @@
 // Repair issues for flaky tests: a real RepositorySync and a real store over a fake item source that remembers the issues it was
 // given, with their bodies and comments.
 
+import path from "node:path";
+
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { FlakyIssueFiler } from "../../src/app/flaky-issues";
 import { RepositorySync } from "../../src/app/repository-sync";
 import { flakyTestKey, type FlakyTest } from "../../src/db/flaky";
+import { ConveyorStore } from "../../src/db/store";
 import { parseManagedSections } from "../../src/source/managed-sections";
 import type { SourceIssue } from "../../src/source/types";
 import { ciRun, ciWorld, cleanDirectories, report, visit } from "../support/ci-world";
@@ -29,7 +32,7 @@ async function setup(options: { ci?: Record<string, unknown> } = {}) {
   const issues = new Map<string, SourceIssue>();
   const calls = { created: [] as Array<{ address: string; title: string; body: string; labels: readonly string[] }>, comments: [] as Array<{ number: number; markdown: string }>, forbidden: 0 };
   let createDelay: Promise<void> = Promise.resolve();
-  const hooks = { entered: null as (() => void) | null, loseNext: false, listed: [] as string[] };
+  const hooks = { entered: null as (() => void) | null, loseNext: false, loseNextComment: false, rejectNextComment: false, listed: [] as string[] };
   const source = {
     ...world.items.client,
     listIssues: async (address: string) => { hooks.listed.push(`list ${calls.created.length}`); return [...issues.values()].filter((issue) => issue.url.includes(`/${address}/`)); },
@@ -47,7 +50,14 @@ async function setup(options: { ci?: Record<string, unknown> } = {}) {
       if (hooks.loseNext) { hooks.loseNext = false; throw new Error("response lost"); }
       return issue;
     },
-    addComment: async (_address: string, number: number, markdown: string) => { calls.comments.push({ number, markdown }); return calls.comments.length; },
+    addComment: async (_address: string, number: number, markdown: string) => {
+      if (hooks.rejectNextComment) { hooks.rejectNextComment = false; throw new Error("comment refused"); }
+      calls.comments.push({ number, markdown });
+      // The source kept the comment but the answer never reached Conveyor.
+      if (hooks.loseNextComment) { hooks.loseNextComment = false; throw new Error("response lost"); }
+      return calls.comments.length;
+    },
+    hasCommentWithMarker: async (_address: string, number: number, marker: string) => calls.comments.some((comment) => comment.number === number && comment.markdown.includes(marker)),
     repositoryVisibility: async () => "private" as const,
     getIssueFieldValues: async () => ({}),
     forgetRepository: () => {},
@@ -64,8 +74,8 @@ async function setup(options: { ci?: Record<string, unknown> } = {}) {
   });
   const filer = (sync = makeSync(), store: ItemWorld["store"] = world.store) => new FlakyIssueFiler({ config: world.config, store, sync, source: () => source });
   const store = world.store.flakyTests();
-  const detect = (repositoryId: string, run: number, extra: { error?: string; commit?: string; check?: string; test?: FlakyTest | null } = {}) => store.detect({
-    repositoryId, check: extra.check ?? "Tests", test: extra.test === undefined ? TEST : extra.test, commit: extra.commit ?? "a".repeat(40), at: `2026-01-01T00:00:0${run % 10}Z`,
+  const detect = (repositoryId: string, run: number, extra: { error?: string; commit?: string; check?: string; test?: FlakyTest | null; at?: string } = {}) => store.detect({
+    repositoryId, check: extra.check ?? "Tests", test: extra.test === undefined ? TEST : extra.test, commit: extra.commit ?? "a".repeat(40), at: extra.at ?? `2026-01-01T00:00:0${run % 10}Z`,
     evidence: [
       { executionKey: `ci:${run}`, role: "failing", commit: extra.commit ?? "a".repeat(40), runRef: `https://ci.example.com/runs/${run}`, error: extra.error ?? "expected 3 got 4\n  at totals (cart.test.ts:9)" },
       { executionKey: `ci:${run}p`, role: "passing", commit: "b".repeat(40), runRef: `https://ci.example.com/runs/${run}p`, error: null },
@@ -191,7 +201,8 @@ describe("filing a repair issue", () => {
     const old = t.issues.get("owner/my-app#1")!;
     old.state = "closed";
     old.stateReason = "completed";
-    t.detect("repo", 120);
+    old.closedAt = "2026-03-01T00:00:00Z";
+    t.detect("repo", 120, { at: "2026-04-01T00:00:00Z" });
     await filer.file("repo", [key]);
     expect(t.calls.created).toHaveLength(2);
     expect(t.calls.comments).toEqual([]);
@@ -199,6 +210,93 @@ describe("filing a repair issue", () => {
     expect(t.calls.created[1]!.body).toContain(old.url);
     expect(t.store.trackingHistory("repo", key).map((row) => row.issueNumber)).toEqual([1, 2]);
     expect(t.store.tracking("repo", key)?.previousUrl).toBe(old.url);
+  });
+
+  test("AC-49.1: evidence recorded before the repair was completed is not a recurrence, however late it is reported", async () => {
+    const t = await setup();
+    const { key } = t.detect("repo", 101);
+    const filer = t.filer();
+    await filer.file("repo", [key]);
+    // A failure Conveyor recorded before the repair was completed; its comment is only now due.
+    t.detect("repo", 109, { at: "2026-02-01T00:00:00Z", commit: "e".repeat(40) });
+    const old = t.issues.get("owner/my-app#1")!;
+    old.state = "closed";
+    old.stateReason = "completed";
+    old.closedAt = "2026-03-01T00:00:00Z";
+    await filer.file("repo", [key]);
+    expect(t.calls.created).toHaveLength(1);
+    // A real recurrence after the completion still opens a new issue.
+    t.detect("repo", 120, { at: "2026-04-01T00:00:00Z", commit: "f".repeat(40) });
+    await filer.file("repo", [key]);
+    expect(t.calls.created).toHaveLength(2);
+  });
+
+  test("AC-46.1: a comment the source saved but whose answer was lost is not posted again; a refused one is", async () => {
+    const t = await setup();
+    const { key } = t.detect("repo", 101);
+    const filer = t.filer();
+    await filer.file("repo", [key]);
+    t.detect("repo", 109, { commit: "e".repeat(40) });
+    t.hooks.loseNextComment = true;
+    await expect(filer.file("repo", [key])).rejects.toThrow("response lost");
+    expect(t.calls.comments).toHaveLength(1);
+    await filer.file("repo", [key]);
+    expect(t.calls.comments).toHaveLength(1);
+    expect(t.store.tracking("repo", key)?.pendingKeys).toBeNull();
+    t.detect("repo", 110, { commit: "d".repeat(40) });
+    t.hooks.rejectNextComment = true;
+    await expect(filer.file("repo", [key])).rejects.toThrow("comment refused");
+    await filer.file("repo", [key]);
+    expect(t.calls.comments).toHaveLength(2);
+  });
+
+  test("a filing that failed is finished by resume, whichever gate recorded it", async () => {
+    const t = await setup();
+    const { key } = t.detect("repo", 101);
+    t.hooks.loseNext = true;
+    await expect(t.filer().file("repo", [key])).rejects.toThrow("response lost");
+    await t.filer().resume();
+    expect(t.calls.created).toHaveLength(1);
+    expect(t.store.tracking("repo", key)).toMatchObject({ issueNumber: 1 });
+    // Nothing is owed any more: a second pass asks nothing of the source.
+    t.hooks.listed.length = 0;
+    await t.filer().resume();
+    expect(t.hooks.listed).toEqual([]);
+  });
+
+  test("every change of a repair issue's state is in the history, and an unchanged replay adds none", async () => {
+    const t = await setup();
+    const { key } = t.detect("repo", 101);
+    const filer = t.filer();
+    const stages = () => t.world.store.events().read({ type: "ci.flakyRepair" }).map((event) => (event.payload as { stage: string }).stage);
+    await filer.file("repo", [key]);
+    expect(stages()).toEqual(["planned", "filed"]);
+    await filer.file("repo", [key]);
+    expect(stages()).toEqual(["planned", "filed"]);
+    t.detect("repo", 109, { commit: "e".repeat(40) });
+    await filer.file("repo", [key]);
+    expect(stages()).toEqual(["planned", "filed", "planned", "reported"]);
+    const payloads = JSON.stringify(t.world.store.events().read({ type: "ci.flakyRepair" }).map((event) => event.payload));
+    expect(payloads).not.toContain("expected 3 got 4");
+  });
+
+  test("AC-48.1: after a real restart on the same database file the original issue stays the only one", async () => {
+    const t = await setup();
+    const { key } = t.detect("repo", 101);
+    t.hooks.loseNext = true;
+    await expect(t.filer().file("repo", [key])).rejects.toThrow("response lost");
+    t.world.store.close();
+    const reopened = await ConveyorStore.open(path.join(t.world.root, "conveyor.sqlite"));
+    try {
+      t.hooks.listed.length = 0;
+      await t.filer(t.makeSync(reopened), reopened).file("repo", [key]);
+      expect(t.hooks.listed).toEqual(["list 1"]);
+      expect(t.calls.created).toHaveLength(1);
+      expect(reopened.flakyTests().tracking("repo", key)).toMatchObject({ issueNumber: 1 });
+      expect([...t.issues.values()].filter((issue) => issue.state === "open")).toHaveLength(1);
+    } finally {
+      reopened.close();
+    }
   });
 
   test("AC-51.1 AC-53.1: no issue is filed when filing is off or the test is unknown", async () => {

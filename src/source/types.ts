@@ -13,6 +13,8 @@ export interface SourceIssue {
   /** The issue type GitHub reports, when the owner defines types; null when none is set. */
   type?: string | null;
   updatedAt: string;
+  /** When the issue was closed, when the source says; a failure before it is not a recurrence of the repair. */
+  closedAt?: string | null;
 }
 
 /** The actor GitHub attributes to a source event. A missing actor is deliberately untrusted. */

@@ -47,6 +47,8 @@ export interface CiTestReportLocator {
 export interface CiReportReadOptions {
   /** Decoded bytes an entry may have; a larger entry is returned with `error` and no content. Unset reads any size. */
   maxBytes?: number;
+  /** Apply `maxBytes` as a size limit only: every matching entry is still read, as without a limit (multi-file JUnit). */
+  boundOnly?: boolean;
 }
 
 /** Whether CI is defined for a commit. `provable: false` means the provider could not tell. */
@@ -79,6 +81,11 @@ export interface CiProvider {
    * branch can be read with `list`. Optional: without it there is no base comparison.
    */
   baseCommit?(change: CiChange, headCommit: string): Promise<string | null>;
+  /**
+   * A stable identity of the check a run belongs to (its workflow and job), so that equal labels from different workflows are not
+   * compared across commits; null when the provider cannot establish it. Optional: without it the check name is the identity.
+   */
+  checkIdentity?(change: CiChange, run: CiRun): Promise<string | null>;
   rerun(change: CiChange, runId: string): Promise<void>;
   definitions(change: CiChange, commit: string): Promise<CiDefinition>;
   log(change: CiChange, runId: string, lines?: number): Promise<string>;

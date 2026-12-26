@@ -739,6 +739,8 @@ export class ConveyorService {
         await this.recoverClosedItems();
       });
       await this.runDueRetries();
+      // A repair-issue filing that failed when its gate advanced is finished here, whichever gate recorded it.
+      await this.#flakyIssues().resume().catch((error) => log.warn("Resuming flaky-test issue filing failed", {}, error));
       this.#waitListener?.sync();
       this.schedule();
       // Stops recovery does not own now (a restart, a lifted pause) are picked up here, whether or not a periodic check is configured.

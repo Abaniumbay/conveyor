@@ -170,6 +170,7 @@ export interface GitHubIssue {
   state_reason?: string | null;
   labels: Array<GitHubLabel | string>;
   updated_at: string;
+  closed_at?: string | null;
   type?: { name: string } | null;
   pull_request?: unknown;
 }
@@ -198,6 +199,7 @@ export function sourceIssue(address: string, issue: GitHubIssue): SourceIssue {
     stateReason: issue.state_reason ?? null,
     labels: issue.labels.map(labelName).sort((left, right) => left.localeCompare(right)),
     updatedAt: issue.updated_at,
+    ...(issue.closed_at !== undefined ? { closedAt: issue.closed_at } : {}),
     ...(issue.type !== undefined ? { type: issue.type?.name ?? null } : {}),
   };
 }
@@ -252,6 +254,8 @@ export interface GitHubActionsJob {
   steps?: Array<{ status?: string | null }> | null;
   run_id?: number;
   run_attempt?: number;
+  /** The name of the workflow the job belongs to. */
+  workflow_name?: string | null;
 }
 
 export interface GitHubActionsWorkflowRun {

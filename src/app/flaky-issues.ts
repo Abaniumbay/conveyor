@@ -32,7 +32,10 @@ export interface FlakyIssueDeps {
   store: { flakyTests(): FlakyTests };
   sync: Pick<RepositorySync, "createIssue">;
   /** The item source for a repository, fenced at its pause. */
-  source: (repositoryId: string) => Pick<ItemReader, "getIssue"> & Pick<IssueSourceAdapter, "listIssues"> & Pick<ItemComments, "addComment">;
+  source: (repositoryId: string) => Pick<ItemReader, "getIssue"> & Pick<IssueSourceAdapter, "listIssues"> & Pick<ItemComments, "addComment"> & {
+    /** Whether the issue already carries a comment with the marker; lets a lost response be told from a refused write. */
+    hasCommentWithMarker?: (address: string, issueNumber: number, marker: string) => Promise<boolean>;
+  };
   clock?: () => Date;
 }
 
@@ -118,7 +121,23 @@ export class FlakyIssueFiler implements FlakyIssueFiling {
 
   async file(repositoryId: string, testKeys: readonly string[]): Promise<void> {
     if (!ciFlakyPolicy(this.#deps.config.repositories[repositoryId]?.ci).fileIssues) return;
-    for (const key of new Set(testKeys)) await this.#serial(`${repositoryId}\u0000${key}`, () => this.#fileOne(repositoryId, key));
+    let failure: unknown;
+    // One test's failed filing does not hold up the others; the first error is raised once all were tried.
+    for (const key of new Set(testKeys)) {
+      try { await this.#serial(`${repositoryId}\u0000${key}`, () => this.#fileOne(repositoryId, key)); }
+      catch (error) { failure ??= error; }
+    }
+    if (failure !== undefined) throw failure;
+  }
+
+  /** Files whatever is still owed for every detection of every repository: a filing that failed when its gate moved on is finished here. */
+  async resume(): Promise<void> {
+    for (const repositoryId of Object.keys(this.#deps.config.repositories)) {
+      if (!ciFlakyPolicy(this.#deps.config.repositories[repositoryId]?.ci).fileIssues) continue;
+      const keys = this.#deps.store.flakyTests().detections(repositoryId).filter((detection) => detection.test !== null).map((detection) => detection.key);
+      try { await this.file(repositoryId, keys); }
+      catch (error) { log.warn("Resuming flaky-test issue filing failed", { repository: repositoryId }, error); }
+    }
   }
 
   /** Overlapping filings of one test run one after the other, so the second sees the first's issue. */
@@ -140,14 +159,26 @@ export class FlakyIssueFiler implements FlakyIssueFiling {
     const issue = await source.getIssue(address, tracking.issueNumber!);
     if (issue.state === "open") {
       // An earlier attempt that did not complete is repeated with the evidence it set out to tell.
-      store.beginReport(tracking.id, tracking.pendingKeys ?? unreported);
-      await source.addComment(address, tracking.issueNumber!, evidenceComment(detection));
+      const keys = tracking.pendingKeys ?? unreported;
+      store.beginReport(tracking.id, keys);
+      // The source may have saved that comment and lost the response: look for its marker before writing it again.
+      const mark = `<!-- conveyor:flaky-evidence:${digest(`${tracking.id}:${[...keys].sort().join(",")}`)} -->`;
+      const told = typeof source.hasCommentWithMarker === "function" && await source.hasCommentWithMarker(address, tracking.issueNumber!, mark);
+      if (!told) await source.addComment(address, tracking.issueNumber!, `${mark}\n${evidenceComment(detection)}`);
       store.confirmPending(tracking.id);
       return "done";
     }
     // Closed as declined: the owner decided; only a completed repair that did not hold, shown by a failing execution
     // it was never told about, opens a new issue. The old snapshot replayed changes nothing.
-    if (issue.stateReason !== "completed" || unreported.length === 0) return "done";
+    if (issue.stateReason !== "completed") return "done";
+    // Only a failure after the repair was completed is a recurrence; evidence that merely reached Conveyor late is not.
+    const completed = Date.parse(issue.closedAt ?? issue.updatedAt);
+    const after = unreported.filter((entry) => detection.evidence.some((item) => item.executionKey === entry && (Number.isNaN(completed) || Date.parse(item.at) > completed)));
+    if (after.length === 0) {
+      store.beginReport(tracking.id, unreported);
+      store.confirmPending(tracking.id);
+      return "done";
+    }
     return { previous: tracking.issueUrl };
   }
 

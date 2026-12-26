@@ -14,7 +14,9 @@ const ERROR_LINES = 3;
 const ERROR_CHARS = 2_000;
 /** What one failed test of a report keeps, and the size of a report that is read at all: evidence is bounded like the logs are. */
 const TEST_ERROR_CHARS = 1_000;
-const MAX_REPORT_CHARS = 5_000_000;
+export const MAX_REPORT_CHARS = 5_000_000;
+/** How the gate reads JUnit: no entry larger than the limit is inflated, and every matching file is still read. */
+export const REPORT_READ = { maxBytes: MAX_REPORT_CHARS, boundOnly: true } as const;
 
 /** The same error twice, whatever differs only in timestamps, paths, ids, durations or hashes. */
 export function errorSignature(error: string): string {
@@ -49,13 +51,18 @@ export function failuresFromLog(log: string | null | undefined): FailedTest[] | 
   return [...named.keys()].map((name) => ({ suite: null, file: null, name, error }));
 }
 
-/** A report cut off or malformed is no evidence: every testcase and testsuite it opens is closed. */
+/** A report cut off or malformed is no evidence: its tags nest and close properly, and every testcase was counted. */
 function wellFormed(xml: string, cases: number): boolean {
-  const count = (pattern: RegExp) => [...xml.matchAll(pattern)].length;
-  const opened = count(/<testsuite\b[^>]*?(?<!\/)>/g);
-  const closed = count(/<\/testsuite>/g);
-  const wrappers = count(/<testsuites\b[^>]*?(?<!\/)>/g) === count(/<\/testsuites>/g);
-  return opened === closed && wrappers && count(/<testcase\b/g) === cases;
+  const bare = xml.replace(/<!--[\s\S]*?-->/g, "").replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "").replace(/<\?[\s\S]*?\?>/g, "").replace(/<!DOCTYPE[^>]*>/gi, "");
+  const stack: string[] = [];
+  let testcases = 0;
+  for (const tag of bare.matchAll(/<(\/?)([A-Za-z_][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/g)) {
+    const [, closing, name = "", , selfClosing] = tag;
+    if (closing) { if (stack.pop() !== name) return false; continue; }
+    if (name === "testcase") testcases += 1;
+    if (!selfClosing) stack.push(name);
+  }
+  return stack.length === 0 && testcases === cases;
 }
 
 const failedCase = (test: JunitCase) => test.outcome === "failed" || test.outcome === "errored";
@@ -130,7 +137,7 @@ export async function nameFailedRuns(input: {
   const settled = (run: CiRun) => input.stored?.(run) ?? null;
   let reports: CiTestReport[] = [];
   if (input.locator && input.provider.reports && input.failed.some((run) => settled(run) === null)) {
-    try { reports = await input.provider.reports(input.change, input.commit, input.listed, input.locator); }
+    try { reports = await input.provider.reports(input.change, input.commit, input.listed, input.locator, REPORT_READ); }
     catch { reports = []; }
   }
   for (const run of input.failed) {

@@ -157,6 +157,7 @@ export const EVENT_CATALOGUE = {
   "indicator.cleared": define("Changes and CI", "A board indicator was removed.", z.object({ indicatorId: id }).strict()),
   "ci.flakyFailure": define("Changes and CI", "Required CI passed for a head after one automatic rerun of the checks that had failed on it: the first failure was random. `checkNames` are the checks that originally failed.", z.object({ checkNames: z.array(z.string()) }).strict()),
   "ci.flakyTest": define("Changes and CI", "Conveyor concluded that a test is flaky: it failed and passed in comparable executions, or failed on the base branch too. `test` is null when only the check is known to be flaky; `basis` says whether the base branch gave the evidence.", z.object({ check: z.string(), test: z.string().nullable(), commit: sha, basis: z.enum(["executions", "base"]) }).strict()),
+  "ci.flakyRepair": define("Changes and CI", "A repair issue for a flaky test moved on: its filing was `planned` before the source was written, `filed` once the source took the issue (`issueNumber`), or its new evidence `reported` to the issue. Identifiers only.", z.object({ trackingId: z.number(), stage: z.enum(["planned", "filed", "reported"]), issueNumber: z.number().nullable() }).strict()),
   "advisoryCi.watchStarted": define("Changes and CI", "An advisory CI watch started for a head.", z.object({ watchId: id, headSha: sha }).strict()),
   "advisoryCi.finished": define("Changes and CI", "An advisory CI watch posted its result.", z.object({ watchId: id, state: z.string() }).strict()),
 
