@@ -819,12 +819,15 @@ describe("renderDashboard", () => {
   test("Needs you shows the what-happened sentence, or the headline when none exists, instead of the raw reason", () => {
     const withSummary = { ...parent, reason: FULL_REASON, stopExplanation: explanation("Fix the flaky refresh test."), stopHeadline: "headline text" };
     const html = renderDashboard({ ...dashboard, needsYou: [withSummary] });
+    // The reason is only in the dialog the card's "View full result" button opens, never in the card text.
+    const withoutDialogs = (markup: string) => markup.replace(/<dialog[\s\S]*?<\/dialog>/g, "");
     expect(needsYouList(html)).toContain("<p>Fix the flaky refresh test.</p>");
-    expect(needsYouList(html)).not.toContain("The same required CI failure");
+    expect(withoutDialogs(needsYouList(html))).not.toContain("The same required CI failure");
+    expect(needsYouList(html)).toContain('data-full-result-open="needs-you-result-');
     const headlineOnly = { ...parent, reason: FULL_REASON, stopExplanation: null, stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
     const second = needsYouList(renderDashboard({ ...dashboard, needsYou: [headlineOnly] }));
     expect(second).toContain("<p>The same required CI failure repeated. Another automatic retry will not fix it.</p>");
-    expect(second).not.toContain("keeps Recent usable");
+    expect(withoutDialogs(second)).not.toContain("keeps Recent usable");
   });
 
   test("the About view shows the running build and the project's details", () => {

@@ -2107,7 +2107,7 @@ describe("dashboard stop summary and full result", () => {
       expect(before).toContain("CI failed; fix the check.");
       expect(before).not.toContain("First failure");
 
-      await page.getByRole("button", { name: "View full result" }).click();
+      await page.getByRole("tabpanel", { name: "Summary" }).getByRole("button", { name: "View full result" }).click();
       const full = page.locator("dialog.full-result[open]");
       await full.waitFor();
       expect(await full.evaluate((element) => element.closest(".blocked-summary") === null)).toBe(true);
@@ -2140,7 +2140,7 @@ describe("dashboard stop summary and full result", () => {
       await box.waitFor();
       expect(await fits()).toBe(true);
       expect(await box.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-      await page.getByRole("button", { name: "View full result" }).click();
+      await page.getByRole("tabpanel", { name: "Summary" }).getByRole("button", { name: "View full result" }).click();
       const full = page.locator("dialog.full-result[open]");
       await full.waitFor();
       expect(await full.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
