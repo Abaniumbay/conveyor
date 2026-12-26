@@ -7,6 +7,7 @@ import type { ExecutionBackend, ProbeWorker } from "../execution/types";
 import { log } from "../log/logger";
 import type { PreflightAnswer } from "../worker/job-protocol";
 import { evaluateBuiltIns, evaluateRequirements, redact, resultOf } from "./evaluate";
+import type { LoginProbe, LoginState } from "./login";
 import { checkDue, CHECK_TIME_LIMIT_MS } from "./schedule";
 import { environmentTargets, type EnvironmentTarget } from "./targets";
 
@@ -16,18 +17,20 @@ export interface CheckerOptions {
   execution: ExecutionBackend;
   /** How long a check may take before it ends inconclusive. */
   timeLimitMs?: number | undefined;
+  /** Asks a harness's login whether it works; without it no login is claimed either way. */
+  login?: LoginProbe | undefined;
   now?: (() => number) | undefined;
 }
 
 /** What a check's answer says about the environment, one outcome per prerequisite. */
-export function outcomesOf(target: EnvironmentTarget, answer: PreflightAnswer, worker: Pick<ProbeWorker, "memory">): PrerequisiteOutcome[] {
+export function outcomesOf(target: EnvironmentTarget, answer: PreflightAnswer, worker: Pick<ProbeWorker, "memory">, login: LoginState = "unknown"): PrerequisiteOutcome[] {
   const { environment } = target;
   const image = target.probe.spec.image.reference;
   const built = {
     image: answer.image.ok ? { ok: true as const } : { ok: false as const, reference: image, message: answer.image.message },
     sandbox: answer.sandbox,
     git: answer.git,
-    ...(target.harness && answer.harness ? { harness: { name: target.harness, startable: answer.harness.startable, login: "unknown" as const } } : {}),
+    ...(target.harness && answer.harness ? { harness: { name: target.harness, startable: answer.harness.startable, login } } : {}),
   };
   const all = evaluateBuiltIns(environment, built);
   // What a failed image or sandbox did not let the probe see is not reported as missing.
@@ -117,6 +120,14 @@ export class EnvironmentChecker {
     return running;
   }
 
+  /** The login's state; no answer within the limit claims nothing. */
+  async #login(harness: string, signal: AbortSignal): Promise<LoginState> {
+    const probe = this.#options.login;
+    if (!probe) return "unknown";
+    const silent = new Promise<LoginState>((resolve) => signal.addEventListener("abort", () => resolve("unknown"), { once: true }));
+    return Promise.race([probe(harness).catch((): LoginState => "unknown"), silent]);
+  }
+
   async #run(target: EnvironmentTarget, worker: ProbeWorker): Promise<CheckResult | null> {
     const { execution, checks } = this.#options;
     const startedAt = new Date().toISOString();
@@ -130,7 +141,8 @@ export class EnvironmentChecker {
       const answer = await execution.probe!(target.probe, worker.id, abort.signal);
       imageId = answer.imageId ?? "";
       if (!answer.image.ok && answer.image.unbuilt) execution.markUnbuilt?.(worker.id, target.probe.spec.image.reference);
-      prerequisites = outcomesOf(target, answer, worker).map((outcome) => ({ ...outcome, detail: redact(outcome.detail, target.secrets) }));
+      const login = target.harness && answer.harness?.startable ? await this.#login(target.harness, abort.signal) : "unknown";
+      prerequisites = outcomesOf(target, answer, worker, login).map((outcome) => ({ ...outcome, detail: redact(outcome.detail, target.secrets) }));
       result = resultOf(prerequisites);
     } catch (error) {
       // No answer, a worker that predates the check, or the time limit: nothing is known.

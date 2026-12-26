@@ -265,7 +265,7 @@ describe("the digest a worker selects", () => {
     const selected = { id: "sha256:aaa" as string | null };
     let served = "sha256:aaa";
     let dart = true;
-    const { execution } = withDigest(["w1"], selected, () => answer({ imageId: served, commands: { dart: { found: dart } } }));
+    const { execution } = withDigest(["w1"], selected, () => answer({ imageId: served, commands: { dart: dart ? { found: true, version: "3.4.0" } : { found: false } } }));
     const checker = checkerOf(w, execution, () => Date.now());
     await checker.settled("repo", "script");
     selected.id = "sha256:bbb";

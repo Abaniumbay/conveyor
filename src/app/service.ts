@@ -53,6 +53,7 @@ import type { ManualGateApprovals } from "../db/manual-gates";
 import { CommandBus, CommandForbiddenError, CommandInputError, type CommandActor } from "../commands/bus";
 import { EventBus } from "../events/bus";
 import { EnvironmentChecker } from "../environment/checker";
+import { defaultLoginProbe } from "../environment/login";
 import { ENVIRONMENT_PASS_MS } from "../environment/schedule";
 import { JsonlEventSink, SinkRunner, type EventSink } from "../events/sinks";
 import { isEventOf, type EventPayload, type EventType, type StoredEvent } from "../events/catalogue";
@@ -373,7 +374,7 @@ export class ConveyorService {
     this.workspaceManager = new WorkspaceManager(config.settings.workspaces);
     this.#harnesses = implementations.harnesses ?? this.#plugins.harnesses();
     this.#execution = implementations.execution ?? localBackend;
-    this.#environment = new EnvironmentChecker({ config: () => this.config, checks: () => this.store.environmentChecks(), execution: this.#execution });
+    this.#environment = new EnvironmentChecker({ config: () => this.config, checks: () => this.store.environmentChecks(), execution: this.#execution, login: defaultLoginProbe() });
     this.#manualGateApprovals = store.manualGates();
     this.#sync = new RepositorySync({
       config,
