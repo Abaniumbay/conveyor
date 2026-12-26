@@ -15,7 +15,7 @@ import { log } from "../log/logger";
 import type { WorkerClient } from "./client";
 import { serveCode } from "./code-exchange";
 import { prepareAgentRun } from "./agent-launch";
-import { agentSpecSchema, MAX_AGENT_OUTPUT_BYTES, MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_AGENT, PREPARE_JOB, IMAGE_ID, imageRequestSchema, RETURN_FILES, returnFilesSchema, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec, type SentFile } from "./job-protocol";
+import { agentSpecSchema, MAX_AGENT_OUTPUT_BYTES, MAX_OUTPUT_BYTES, OPEN_JOB, openSchema, OUTPUT_CHUNK, PREPARE_AGENT, PREPARE_JOB, IMAGE_ID, imageRequestSchema, PREFLIGHT, preflightRequestSchema, type PreflightAnswer, type PreflightRequest, RETURN_FILES, returnFilesSchema, RUN_JOB, runSchema, scriptSpecSchema, stopSchema, type ScriptSpec, type SentFile } from "./job-protocol";
 import { answer, say, type Incoming } from "./messages";
 import type { MultiplexedStream } from "./multiplexer";
 import { receivePrivateFiles, sendPrivateFiles, type PrivateRoots } from "./private-files";
@@ -117,6 +117,42 @@ export interface WorkerJobsOptions {
   user: { uid: number; gid: number };
 }
 
+const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+
+/** The probe: what the image has of Git, each command and its version, and which hosts accept a connection under the container's network policy. */
+export function probeScript(spec: Pick<PreflightRequest, "commands" | "hosts">): string {
+  const lines = ["#!/bin/sh", 'if command -v git >/dev/null 2>&1; then echo "git ok"; else echo "git missing"; fi'];
+  for (const name of spec.commands) {
+    lines.push(`if command -v ${quote(name)} >/dev/null 2>&1; then v=$( (${quote(name)} --version </dev/null 2>&1 || true) | head -n 1 ); echo "command ${name} found $v"; else echo "command ${name} missing"; fi`);
+  }
+  if (spec.hosts.length > 0) {
+    lines.push(
+      'if command -v curl >/dev/null 2>&1; then try() { curl -sS -m 5 -o /dev/null "https://$1/" >/dev/null 2>&1; }',
+      'elif command -v wget >/dev/null 2>&1; then try() { wget -q -T 5 -O /dev/null "https://$1/" >/dev/null 2>&1; r=$?; [ "$r" = 0 ] || [ "$r" = 8 ]; }',
+      'else try() { return 2; }; echo "tool none"; fi',
+      ...spec.hosts.map((host) => `if try ${quote(host)}; then echo "host ${host} ok"; else echo "host ${host} fail"; fi`),
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** What the probe printed, as observations; a line it did not print is an observation it could not make. */
+function readProbe(output: string, spec: Pick<PreflightRequest, "commands" | "hosts">): Pick<PreflightAnswer, "git" | "commands" | "hosts"> {
+  const lines = output.split("\n");
+  const commands: PreflightAnswer["commands"] = {};
+  const hosts: Record<string, boolean> = {};
+  let tool = true;
+  for (const line of lines) {
+    const command = /^command (\S+) (missing|found)(?: (.*))?$/.exec(line);
+    if (command && spec.commands.includes(command[1]!)) commands[command[1]!] = command[2] === "missing" ? { found: false } : { found: true, version: (command[3] ?? "").slice(0, 500) };
+    const host = /^host (\S+) (ok|fail)$/.exec(line);
+    if (host && spec.hosts.includes(host[1]!)) hosts[host[1]!] = host[2] === "ok";
+    if (line === "tool none") tool = false;
+  }
+  for (const name of spec.commands) commands[name] ??= { found: false };
+  return { git: lines.includes("git ok"), commands, hosts: spec.hosts.length === 0 ? {} : tool ? Object.fromEntries(spec.hosts.map((host) => [host, hosts[host] ?? false])) : null };
+}
+
 /** A job's folder has a short name: the run network puts sockets in it, and their paths are limited to about a hundred bytes. */
 const folderName = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 12);
 
@@ -159,6 +195,7 @@ export class WorkerJobs {
       [RUN_JOB]: (incoming) => this.#run(stream, incoming, claim),
       [RETURN_FILES]: (incoming) => this.#returnFiles(stream, incoming, claim),
       [IMAGE_ID]: (incoming) => this.#imageId(stream, incoming),
+      [PREFLIGHT]: (incoming) => this.#preflight(stream, incoming),
     };
     try {
       const step = steps[stream.label];
@@ -205,6 +242,73 @@ export class WorkerJobs {
     // Only a policy that pulls changes the image (as a job's own preparation would); otherwise the image held is reported and nothing is fetched.
     if (pull === "always") await prepareImage({ engine: "podman", reference, ...(pull ? { pull } : {}), ...(platform ? { platform } : {}) });
     await say(stream, { id: await this.#options.storage.imageId(reference) });
+  }
+
+  /**
+   * Checks an environment outside any job: a probe container of the job's image, started through the same launch as a script
+   * (its sandbox, resources, network policy and services) over an empty folder. Everything it started is gone when this ends.
+   */
+  async #preflight(stream: MultiplexedStream, incoming: Incoming): Promise<void> {
+    const spec = await incoming.line(preflightRequestSchema);
+    const stopped = new AbortController();
+    const timer = setTimeout(() => stopped.abort(), spec.timeoutMs);
+    const directory = this.#folder(`preflight-${spec.key}-${randomBytes(4).toString("hex")}`);
+    let prepared: PreparedExecution | null = null;
+    let outcome: PreflightAnswer | Error;
+    try {
+      outcome = await this.#probe(spec, directory, stopped.signal, (value) => { prepared = value; });
+      if (stopped.signal.aborted) outcome = new Error("the check reached its time limit");
+    } catch (error) {
+      outcome = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      clearTimeout(timer);
+      stopped.abort();
+    }
+    // Nothing of the probe is left when the coordinator hears of it.
+    await (prepared as PreparedExecution | null)?.close().catch((error: unknown) => log.warn("A preflight container could not be removed", {}, error));
+    await removeTree(directory);
+    if (outcome instanceof Error) throw outcome;
+    await say(stream, outcome);
+  }
+
+  async #probe(spec: PreflightRequest, directory: string, signal: AbortSignal, keep: (prepared: PreparedExecution) => void): Promise<PreflightAnswer> {
+    const { owner, user, harnesses } = this.#options;
+    const harness = spec.harness === null ? null : { startable: Object.hasOwn(harnesses, spec.harness) && Bun.which(harnesses[spec.harness]!, { PATH: process.env.PATH ?? "" }) !== null };
+    const answer: PreflightAnswer = { imageId: null, image: { ok: true }, sandbox: { ok: true }, servicesFailed: [], git: false, commands: {}, hosts: null, harness };
+    const image = { reference: spec.image.reference, pull: spec.image.pull, ...(spec.image.platform ? { platform: spec.image.platform } : {}) };
+    try {
+      await prepareImage({ engine: "podman", ...image });
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
+      return { ...answer, image: { ok: false, message, unbuilt: /no image found in (?:image index|manifest list) for architecture|no matching manifest for /i.test(message) } };
+    }
+    answer.imageId = await this.#options.storage.imageId(spec.image.reference);
+    const folder = path.join(directory, "folder");
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    const scratch = path.join(directory, "run");
+    await Bun.write(path.join(folder, "probe.sh"), probeScript(spec), { mode: 0o700 });
+    const real = await realpath(folder);
+    const job: ContainerScriptJob = {
+      confinement: "container", pod: podName(spec.key, randomBytes(4).toString("hex")), services: spec.services, key: spec.key, folder: real, script: path.join(real, "probe.sh"), interpreter: ["sh"], grants: [], hidden: [], user, signal,
+      directories: { directory: scratch, network: path.join(directory, "net"), home: path.join(scratch, "home"), scratch: path.join(scratch, "scratch") },
+      egress: spec.httpsHosts ? { httpsHosts: spec.httpsHosts } : undefined,
+      runtime: { engine: "podman", owner }, image: spec.image, environment: {}, cache: undefined, resources: spec.resources, graceMs: spec.graceMs,
+    };
+    let run: PreparedExecution;
+    try {
+      run = await this.#options.backend.script(job);
+      keep(run);
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
+      const service = /the service (\S+) was not ready/.exec(message)?.[1];
+      if (service) return { ...answer, servicesFailed: [service, ...spec.services.map((one) => one.name).filter((name) => name !== service)] };
+      return { ...answer, sandbox: { ok: false, message } };
+    }
+    const started = run.start("");
+    signal.addEventListener("abort", () => started.kill(), { once: true });
+    const read = async (name: "stdout" | "stderr") => { let text = ""; for await (const bytes of started[name]) text += new TextDecoder().decode(bytes); return text; };
+    const [out] = await Promise.all([read("stdout"), read("stderr"), started.exited.catch(() => 1)]);
+    return { ...answer, ...readProbe(out, spec) };
   }
 
   async #prepareAgent(stream: MultiplexedStream, incoming: Incoming, claim: (id: string) => Job): Promise<void> {

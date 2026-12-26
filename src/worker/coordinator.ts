@@ -6,7 +6,7 @@ import type { Server, ServerWebSocket } from "bun";
 import type { JobOrigin, WorkerLease, WorkerPresence, Workers } from "../db/workers";
 import { NoWorkerError } from "../execution/types";
 import { log } from "../log/logger";
-import { IMAGE_ID, imageAnswerSchema } from "./job-protocol";
+import { IMAGE_ID, imageAnswerSchema, PREFLIGHT, preflightAnswerSchema, type PreflightAnswer, type PreflightRequestInput } from "./job-protocol";
 import { Incoming, say } from "./messages";
 import { hashEnrollmentToken, newNonce, verifyProof } from "./identity";
 import { ConnectionLostError, Multiplexer, type MultiplexedStream } from "./multiplexer";
@@ -115,6 +115,9 @@ interface Running {
   /** Called when the worker connected again or the job ended. */
   changed: Set<() => void>;
 }
+
+/** What a worker may take beyond a check's own limit to answer. */
+const PREFLIGHT_SLACK_MS = 15_000;
 
 export class WorkerCoordinator {
   readonly #options: WorkerCoordinatorOptions;
@@ -386,6 +389,49 @@ export class WorkerCoordinator {
       return id === undefined ? null : { worker, image: id, limits };
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      stream.reset();
+    }
+  }
+
+  /** The connected workers that could take a job like this one now (no memory or CPUs asked for), with what each offers of memory. */
+  eligibleWorkers(request: JobRequest): { id: string; name: string; memory: { total: number; limit?: number | undefined } | undefined }[] {
+    const { candidates, names } = this.#candidates(request.origin.repositoryId);
+    const needs = this.#needs(request);
+    return candidates.filter((candidate) => "workers" in selectWorkers([candidate], needs)).map((candidate) => ({
+      id: candidate.id, name: names.get(candidate.id)!,
+      memory: candidate.facts.memory === undefined ? undefined : { total: candidate.facts.memory, limit: candidate.machine?.memory },
+    }));
+  }
+
+  /** Remembers that a pull of the image failed on the worker for want of a build for its architecture, so the choice skips it. */
+  markUnbuilt(workerId: string, image: string): void {
+    const images = this.#unbuilt.get(workerId) ?? new Set<string>();
+    this.#unbuilt.set(workerId, images.add(image));
+  }
+
+  /**
+   * Has a connected worker check an environment, outside any job: no lease is granted. Rejects when the worker is not connected, does not
+   * answer within the limit (plus a little for the answer to arrive), or predates the question and resets the stream.
+   */
+  async preflight(workerId: string, spec: PreflightRequestInput, signal?: AbortSignal): Promise<PreflightAnswer> {
+    const stream = this.open(workerId, PREFLIGHT);
+    if (!stream) throw new Error("the worker is not connected");
+    const late = Promise.withResolvers<never>();
+    const timer = setTimeout(() => late.reject(new Error("the worker did not answer within the time limit")), (spec.timeoutMs ?? 0) + PREFLIGHT_SLACK_MS);
+    const aborted = () => late.reject(new Error("the check was interrupted"));
+    signal?.addEventListener("abort", aborted, { once: true });
+    try {
+      const exchange = (async () => {
+        await say(stream, spec);
+        await stream.end();
+        return new Incoming(stream).line(preflightAnswerSchema);
+      })();
+      exchange.catch(() => undefined);
+      late.promise.catch(() => undefined);
+      return await Promise.race([exchange, late.promise]);
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", aborted);

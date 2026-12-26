@@ -52,6 +52,8 @@ import { conversationQuestionAnswer } from "../questions";
 import type { ManualGateApprovals } from "../db/manual-gates";
 import { CommandBus, CommandForbiddenError, CommandInputError, type CommandActor } from "../commands/bus";
 import { EventBus } from "../events/bus";
+import { EnvironmentChecker } from "../environment/checker";
+import { ENVIRONMENT_PASS_MS } from "../environment/schedule";
 import { JsonlEventSink, SinkRunner, type EventSink } from "../events/sinks";
 import { isEventOf, type EventPayload, type EventType, type StoredEvent } from "../events/catalogue";
 import { withEventContext } from "../events/context";
@@ -208,6 +210,10 @@ export class ConveyorService {
   /** Relationships, roll-up stages and completion. */
   readonly #rollups: Rollups;
   #retentionTimer: ReturnType<typeof setInterval> | null = null;
+  #environmentTimer: ReturnType<typeof setInterval> | null = null;
+  readonly #environment: EnvironmentChecker;
+  /** The environment checks under way, so that closing waits for them. */
+  #environmentChecks = new Set<Promise<void>>();
   #retentionActive = 0;
   #githubCallTimer: ReturnType<typeof setInterval> | null = null;
   /** Counts every GitHub request this service makes, by why it was made. */
@@ -355,6 +361,7 @@ export class ConveyorService {
     this.workspaceManager = new WorkspaceManager(config.settings.workspaces);
     this.#harnesses = implementations.harnesses ?? this.#plugins.harnesses();
     this.#execution = implementations.execution ?? localBackend;
+    this.#environment = new EnvironmentChecker({ config: () => this.config, checks: () => this.store.environmentChecks(), execution: this.#execution });
     this.#manualGateApprovals = store.manualGates();
     this.#sync = new RepositorySync({
       config,
@@ -568,12 +575,22 @@ export class ConveyorService {
     prune();
     this.#retentionTimer = setInterval(() => { this.#timerFired("retention"); prune(); }, 24 * 60 * 60_000);
     this.#githubCallTimer = setInterval(() => { this.#timerFired("github-calls"); void this.logGitHubCalls(); }, GITHUB_CALL_SUMMARY_MS);
+    // Every environment is checked at start, even with nothing queued; then what is due, and again when a worker connects.
+    this.checkEnvironments();
+    this.#environmentTimer = setInterval(() => this.checkEnvironments(), ENVIRONMENT_PASS_MS);
     for (const sink of this.#sinks) sink.start(this.events);
     // The server listens from here on: ask for the deliveries GitHub could not make while Conveyor was
     // starting or stopped, and ping each webhook so its arrival shows deliveries work.
     this.#webhooks.start();
     this.#waitListener?.start();
     this.#diskSnapshot?.start();
+  }
+
+  /** Checks the environments that are due; a pass already under way is not repeated. Resolves when the checks it started ended. */
+  checkEnvironments(): Promise<void> {
+    const pass = this.#environment.pass().catch((error: unknown) => log.error("An environment check pass failed", {}, error)).finally(() => this.#environmentChecks.delete(pass));
+    this.#environmentChecks.add(pass);
+    return pass;
   }
 
   /** A trace of a timer firing: the activity no request or event started. */
@@ -669,6 +686,8 @@ export class ConveyorService {
     this.#timer = null;
     if (this.#periodicOperatorTimer) clearInterval(this.#periodicOperatorTimer);
     this.#periodicOperatorTimer = null;
+    if (this.#environmentTimer) clearInterval(this.#environmentTimer);
+    this.#environmentTimer = null;
     if (this.#retentionTimer) clearInterval(this.#retentionTimer);
     this.#retentionTimer = null;
     this.#scheduler.close();
@@ -709,6 +728,7 @@ export class ConveyorService {
       ["tick", this.#tickRunning],
       ["advisory polling", this.#advisoryPolling],
       ["retention", this.#retentionActive > 0],
+      ["environment checks", this.#environmentChecks.size > 0],
     ];
     return busy.filter(([, set]) => set).map(([name]) => name);
   }
@@ -1106,6 +1126,10 @@ export class ConveyorService {
       if (event.issueId && event.payload.kind === "stopped" && event.payload.status === "completed") {
         this.#steering.startStopSummary(event.issueId, event.payload.transitionId);
       }
+    });
+    // A worker that connects is checked before work uses it.
+    this.events.subscribe("worker.presenceChanged", "check the environment on the connected worker", (event) => {
+      if (event.payload.presence === "connected") void this.checkEnvironments();
     });
     for (const type of SCHEDULING_EVENTS) this.events.subscribe(type, "schedule", () => this.#scheduler.requestSchedule());
     // A blocker's stage or state can release a dependent held at selection, whatever made the change.
