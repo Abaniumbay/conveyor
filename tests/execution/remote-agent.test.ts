@@ -206,7 +206,7 @@ describe("an agent run on a worker", () => {
     expect(await podCalls(w, "rm")).toHaveLength(1);
     expect(w.executions()).toEqual([{
       id: expect.any(String), itemId: "i1", stageId: "implementation", stepId: "implement", kind: "agent", runId: w.runsOf()[0]!.id,
-      machine: { kind: "worker", workerId: w.identity.workerId, name: "pi" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done",
+      machine: { kind: "worker", workerId: w.identity.workerId, name: "pi" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done", reusedFrom: null,
     }]);
     const [recorded] = w.executions();
     expect(Date.parse(recorded!.finishedAt!)).toBeGreaterThanOrEqual(Date.parse(recorded!.startedAt));

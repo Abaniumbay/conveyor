@@ -19,6 +19,7 @@ export function placementReported(backend: ExecutionBackend | undefined, placed:
     script: async (job) => report(await inner.script(job)),
     // Spread copies the methods without their `this`: the ones that need the backend are bound to it.
     ...(inner.assertWorker ? { assertWorker: inner.assertWorker.bind(inner) } : {}),
+    ...(inner.imageOf ? { imageOf: inner.imageOf.bind(inner) } : {}),
     ...(inner.copyOf ? { copyOf: inner.copyOf.bind(inner) } : {}),
     ...(inner.close ? { close: inner.close.bind(inner) } : {}),
   };

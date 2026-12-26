@@ -200,6 +200,24 @@ describe("run, conversation and review events", () => {
     expect(during(() => store.stepExecutions().finish(id, "failed"))).toEqual([]);
     expect(store.stepExecutions().get(id)?.outcome).toBe("done");
   });
+  test("a reuse records one event naming the original execution, a launch none [AC-25.2]", async () => {
+    const { store, during } = await world();
+    const steps = store.stepExecutions();
+    const step = { itemId: ISSUE, stageId: "review", stepId: "check" };
+    const original = steps.start({ ...step, kind: "script", machine: { kind: "coordinator" } });
+    steps.finish(original, "done");
+    expect(during(() => steps.keepResult(step, { executionId: original, fingerprint: "f", worker: null, result: { passed: true } }))).toEqual([]);
+    let reused = "";
+    expect(during(() => { reused = steps.reuse({ ...step, attemptKey: "key-2" }, original); }).map(({ type, payload }) => ({ type, payload }))).toEqual([
+      { type: "step.reused", payload: { executionId: original, stage: "review" } },
+    ]);
+    expect(steps.get(reused)).toMatchObject({ reusedFrom: original, outcome: "done", stepId: "check", kind: "script" });
+    // The same attempt replayed (a crash after this write, before the task settled) records neither a second row nor a second event.
+    expect(during(() => { expect(steps.reuse({ ...step, attemptKey: "key-2" }, original)).toBe(reused); })).toEqual([]);
+    expect(steps.ofItem(ISSUE).filter((execution) => execution.reusedFrom !== null)).toHaveLength(1);
+    expect(during(() => { steps.reuse({ ...step, attemptKey: "key-3" }, original); }).map(({ type }) => type)).toEqual(["step.reused"]);
+    expect(steps.keptResult(step)).toMatchObject({ executionId: original, fingerprint: "f", result: { passed: true } });
+  });
   test("a question is asked and answered", async () => {
     const { store, types } = await world();
     let questionId = "";

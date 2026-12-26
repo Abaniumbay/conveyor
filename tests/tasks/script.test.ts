@@ -276,6 +276,14 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
     expect(result).toMatchObject({ passed: true, recovery: "reconcile", externalOperationId: "op-9", summary: "earlier run did it" });
   });
 
+  test("a reconcile step without the reuse setting still observes when it resumes [AC-22.1]", async () => {
+    const w = await world({ observe: { state: "already-applied", operationId: "op-9", result: success("observed") }, apply: success("applied") });
+    expect(output(await w.run("reconcile", false)).summary).toBe("applied");
+    const result = output(await w.run("reconcile", true));
+    expect((await w.calls()).map((c) => c.phase)).toEqual(["apply", "observe"]);
+    expect(result).toMatchObject({ summary: "observed", externalOperationId: "op-9" });
+  });
+
   test("reconcile resumed with not-applied applies exactly once", async () => {
     const w = await world({ observe: { state: "not-applied" }, apply: success() });
     const result = output(await w.run("reconcile", true));
@@ -368,7 +376,7 @@ describe("where a script.run step is recorded as run", () => {
       await w.run("replay-safe", false);
       expect(w.executions()).toEqual([{
         id: expect.any(String), itemId: "i1", stageId: "deploy", stepId: "deploy", kind: "script", runId: null,
-        machine: { kind: "coordinator" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done",
+        machine: { kind: "coordinator" }, startedAt: expect.any(String), finishedAt: expect.any(String), outcome: "done", reusedFrom: null,
       }]);
       w.close();
     }

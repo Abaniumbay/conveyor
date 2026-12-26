@@ -64,6 +64,7 @@ Each event has:
 | `step.discarded` | fact | A started step was withdrawn because it never ran (no worker could take it); it is tried again. | `executionId`: string |
 | `step.finished` | fact | An agent run or a script step ended; `outcome` is done, failed, interrupted or lost. | `executionId`: string<br>`outcome`: string |
 | `step.placed` | fact | A started agent run or script step was placed on a machine; `machine` is coordinator or worker. | `executionId`: string<br>`machine`: string |
+| `step.reused` | fact | A script step that opted in to reuse took the result of an earlier successful execution instead of running again; `executionId` is that original execution. | `executionId`: string<br>`stage`: string \| null |
 | `step.started` | fact | An agent run or a script step started; `kind` says which. | `executionId`: string<br>`kind`: string<br>`stage`: string \| null |
 | `step.waiting` | fact | A step found no worker to take it and waits for one; recorded once, when the wait begins. | `stage`: string \| null |
 

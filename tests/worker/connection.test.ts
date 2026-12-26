@@ -977,3 +977,35 @@ describe("a promoted job gets a freed slot first", () => {
     expect(w.coordinator.take(promotedJob).worker).toMatch(/^[ab]$/);
   });
 });
+
+describe("asking which image a step would start from", () => {
+  const REQUEST = (item: string) => ({ repositoryId: "repo", itemId: item, stageId: "verify", stepId: "check" });
+  const IMAGE = { reference: "example.com/tools:1" };
+
+  test("the question goes to the worker the job would be placed on, with the slot a promoted waiter keeps for itself left out", async () => {
+    const promoted = new Map<string, number>([["repo:2", 1]]);
+    const w = await workerWorld(cleanups, { promotion: (item) => promoted.get(item) ?? null });
+    const asked: string[] = [];
+    const join = async (name: string, facts: typeof FACTS) => {
+      const identity = await joinCoordinator(w.url, w.enroll(name));
+      const worker = w.start(identity, { facts, onStream: (stream) => { asked.push(`${name}:${stream.label}`); stream.reset(); } });
+      await worker.connected();
+      return identity;
+    };
+    await join("pi", { ...FACTS, slots: 1, harnesses: {} });
+    await join("arm", { ...FACTS, slots: 1 });
+    // Both slots are held; a promoted agent job, which only the worker with a harness fits, waits for its slot.
+    const holders = [w.coordinator.take(jobRequest("holder-1", { origin: REQUEST("repo:9"), harness: "claude-code" })), w.coordinator.take(jobRequest("holder-2", { origin: REQUEST("repo:9"), image: IMAGE.reference }))];
+    expect(() => w.coordinator.take(jobRequest("waiter", { origin: REQUEST("repo:2"), harness: "claude-code" }))).toThrow("every worker that fits is busy");
+    for (const holder of holders) { holder.stop(); await holder.ended; }
+    const job = jobRequest("job", { origin: REQUEST("repo:3"), image: IMAGE.reference });
+    expect(await w.coordinator.imageFor(job, IMAGE)).toBeNull();
+    // Nothing was granted or queued for the question, and it went where the job itself is placed.
+    expect(w.store.workers().activeLeases()).toEqual([]);
+    const asking = asked.filter((entry) => entry.endsWith(":image.id"));
+    expect(asking).toHaveLength(1);
+    const placed = w.coordinator.take(job);
+    expect(asking[0]!.split(":")[0]).toBe(placed.worker);
+    expect(placed.worker).toBe("pi");
+  });
+});

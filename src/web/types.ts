@@ -209,6 +209,8 @@ export interface IssueRunViewModel {
   result: unknown | null;
   events: readonly IssueRunEventViewModel[];
   nextEventBefore: number | null;
+  /** The successful execution whose result this script step reused instead of running; null for everything that ran. */
+  reusedFrom: string | null;
 }
 
 export interface IssueActivityViewModel {

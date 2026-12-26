@@ -10,6 +10,8 @@ import { log } from "../log/logger";
 export type StepRecordStore = Pick<ConveyorStore, "stepExecutions">;
 
 export interface StepRecord {
+  /** The execution's id; null when the store could not record its start. */
+  readonly id: string | null;
   /** Drops the record of a step that never ran. */
   discard(): void;
   /** Notes that no worker could take the step: it waits for one from now on, until it starts. */
@@ -50,6 +52,7 @@ export function recordStep(store: StepRecordStore, backend: ExecutionBackend | u
     log.warn("The start of a step could not be recorded", { item: start.itemId, stage: start.stageId }, error);
   }
   return {
+    id,
     backend: placementReported(backend, (machine) => guarded("machine", (execution) => store.stepExecutions().setMachine(execution, machine))),
     discard: () => guarded("removal", (execution) => { store.stepExecutions().discard(execution); }),
     waitForWorker: () => {

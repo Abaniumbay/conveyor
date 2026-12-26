@@ -334,6 +334,7 @@ export function ActivityPanel({ issueId, active, revision }: { issueId: string; 
           <article class="activity-run" data-run-id={run.id} key={run.id}>
             <header><h3>{script ? `${run.stageId || "unknown"} · script · ${run.stepId ?? "step"}` : `${run.stageId || "unknown"} · ${run.kind || "run"} · attempt ${run.attempt || 1}`}</h3><span class={`run-status run-status--${status.replace(/[^a-z0-9_-]/gi, "")}`}>{status}</span></header>
             {run.machine && <p class="activity-machine" data-run-machine>{run.machine.kind === "worker" ? run.machine.name : "Coordinator"}{run.outcome === "lost" && run.machine.kind === "worker" && " · lost with the worker"}</p>}
+            {run.reusedFrom && <p class="activity-reused" data-run-reused>Reused the result of execution <code>{run.reusedFrom}</code></p>}
             <p class="activity-run-time"><Time value={run.startedAt} /> → {run.finishedAt ? <Time value={run.finishedAt} /> : "now"}</p>
             {run.result !== null && run.result !== undefined && <details><summary>Final result</summary><pre>{payloadText(run.result)}</pre></details>}
             {!script && <RunEvents issueId={issueId} run={run} />}

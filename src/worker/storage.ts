@@ -54,6 +54,11 @@ export class WorkerStorage {
     return new WorkerStorage(file, used);
   }
 
+  /** The id of the image the engine holds under a reference; null when it holds none or does not answer. */
+  imageId(reference: string): Promise<string | null> {
+    return this.#serial(() => this.#ask(["image", "inspect", "--format", "{{.Id}}", reference]));
+  }
+
   /** A job uses them until `done`. Called before the image is prepared and again after, when a pull may have replaced it. */
   use(job: string, { image, volume }: { image: string; volume?: string | undefined }): Promise<void> {
     return this.#serial(async () => {

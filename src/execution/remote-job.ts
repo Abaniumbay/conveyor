@@ -17,7 +17,7 @@ import { ExecutionLostError, type ExecutionProcess } from "./types";
 
 /** How long a connected worker may take to confirm that a job ended. */
 const CONFIRM_MS = 10_000;
-export type RemoteWorkers = Pick<WorkerCoordinator, "take" | "check" | "close">;
+export type RemoteWorkers = Pick<WorkerCoordinator, "take" | "check" | "close" | "imageFor">;
 
 export const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 

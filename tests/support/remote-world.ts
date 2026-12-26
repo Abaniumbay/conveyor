@@ -46,6 +46,8 @@ export interface RemoteWorldOptions {
   deepWorker?: boolean;
   /** Sees, without taking any of it from the worker's own consumer, the bytes of each stream the coordinator opens to the worker. */
   onStream?: (label: string, bytes: Promise<Buffer>) => void;
+  /** The labels of the streams that the worker does not know and resets, as a worker of an earlier release does. */
+  unsupported?: string[];
 }
 
 /** The stream, with its incoming bytes also handed to a watcher. */
@@ -92,7 +94,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
       leases: { hold: (lease, stop) => client.hold(lease, stop), open: (label, signal) => client.open(label, signal) }, harnesses: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))),
       launches: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.workerLaunch ? [[plugin.type, plugin.workerLaunch.bind(plugin)]] : []))),
     });
-    const started = connection.start(identity, { facts: { ...WORKER_FACTS, ...(options.harnesses ? { harnesses: options.harnesses } : {}), architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onConnected: ({ repositories: configured }) => void repositories.keepOnly(configured), onStream: (stream) => void jobs.serve(options.onStream ? observed(stream, options.onStream) : stream) });
+    const started = connection.start(identity, { facts: { ...WORKER_FACTS, ...(options.harnesses ? { harnesses: options.harnesses } : {}), architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onConnected: ({ repositories: configured }) => void repositories.keepOnly(configured), onStream: (stream) => (options.unsupported?.includes(stream.label) ? stream.reset() : void jobs.serve(options.onStream ? observed(stream, options.onStream) : stream)) });
     const client: WorkerClient = started.client;
     await started.connected();
     return started;

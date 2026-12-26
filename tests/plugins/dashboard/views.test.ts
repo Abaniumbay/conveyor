@@ -3168,6 +3168,26 @@ describe("the machine of each run and step in an item's activity", () => {
     w.store.close();
   });
 
+  test("a script step that reused a result is marked, with the original execution, on the model and on the route [AC-27.1]", async () => {
+    const w = await world({ workers: true });
+    const original = w.step("2026-12-20T10:00:00Z", { kind: "coordinator" });
+    w.run("run-1", "2026-12-20T10:30:00Z", { kind: "coordinator" });
+    const reused = w.store.stepExecutions().reuse({ itemId: ITEM, stageId: "verify", stepId: "check", attemptKey: "key-2" }, original);
+    w.startAt(reused, "2026-12-20T11:00:00Z");
+    const runs: ReturnType<typeof w.activity>["runs"][number][] = [];
+    for (let page = w.activity(); ; page = w.activity(page.nextRunBefore!)) {
+      runs.push(...page.runs);
+      if (!page.nextRunBefore) break;
+    }
+    expect(runs.find((entry) => entry.id === reused)).toMatchObject({ kind: "script", stepId: "check", stageId: "verify", outcome: "done", reusedFrom: original });
+    expect(runs.filter((entry) => entry.reusedFrom !== null).map((entry) => entry.id)).toEqual([reused]);
+    expect(runs.find((entry) => entry.id === original)?.reusedFrom).toBeNull();
+    expect(runs.find((entry) => entry.id === "run-1")?.reusedFrom).toBeNull();
+    const { body } = await w.route();
+    expect(body.runs[0]).toMatchObject({ id: reused, reusedFrom: original });
+    w.store.close();
+  });
+
   test("an agent run on the coordinator is shown as run there", async () => {
     const w = await world({ workers: true });
     w.run("run-1", "2026-12-20T10:00:00Z", { kind: "coordinator" });

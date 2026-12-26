@@ -104,6 +104,7 @@ export function placedBackend(local: ExecutionBackend, workers: () => RemoteWork
     assertWorker({ remote, image, resources }) {
       if (remote) available().check(agentRequest(remote, image, resources));
     },
+    imageOf: async (job, onWorker) => (isRemote(job) ? workers()?.imageFor(jobRequest(job.remote, job.image, job.resources ?? {}), job.image, job.signal, onWorker) ?? null : null),
     copyOf: (folder) => copies.get(resolveFilesystemPath(folder)),
     async close() {
       await local.close?.();

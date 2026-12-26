@@ -56,6 +56,12 @@ const PODS = `if (command === "pod") {
   process.exit(2);
 }
 `;
+const PULLS = `// A pull that selects another image than the one kept: it replaces the id of the kept image of its reference.
+if (command === "pull" && kept && existsSync(directory + "/pulls.json")) {
+  const selected = JSON.parse(readFileSync(directory + "/pulls.json", "utf8"))[rest.at(-1)];
+  if (selected) writeFileSync(directory + "/kept.json", JSON.stringify({ ...kept, image: kept.image.map((entry) => (entry.name === rest.at(-1) ? { ...entry, Id: selected } : entry)) }));
+}
+`;
 const KEPT = `// What the engine keeps, by kind and name; without a list, every image exists.
 const kept = existsSync(directory + "/kept.json") ? JSON.parse(readFileSync(directory + "/kept.json", "utf8")) : null;
 if ((command === "image" || command === "volume") && kept) {
@@ -188,7 +194,7 @@ const [command, ...rest] = argv;
 ${FAILING}
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
 const killed = (file) => { try { const { pid } = read(file); if (pid) process.kill(-pid, "SIGKILL"); } catch {} };
-${PODS}${KEPT}if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); } if (command === "pull") process.exit(0);
+${PODS}${KEPT}${PULLS}if (command === "image") { console.log(${JSON.stringify(hostPlatform())}); process.exit(0); } if (command === "pull") process.exit(0);
 if (command === "--version") { console.log("podman version " + (existsSync(directory + "/version") ? readFileSync(directory + "/version", "utf8").trim() : "5.0.0")); process.exit(0); }
 if (command === "info") { console.log(readFileSync(directory + "/info.json", "utf8")); process.exit(0); }
 if (command === "ps") {
@@ -271,6 +277,12 @@ export async function fakePodman(directory: string) {
   return {
     /** What the engine keeps from now on; `busy` is used by something else, and a broken engine answers nothing. */
     keeps: (kept: { image: { name: string; Id: string; Size: number; busy?: boolean }[]; volume: { name: string; Mountpoint: string }[]; broken?: boolean }) => writeFile(keptFile, JSON.stringify(kept)),
+    /** From now on a pull of `reference` leaves the engine holding the image `Id` under it (what a registry that moved a tag does). */
+    pullGives: async (reference: string, Id: string) => {
+      const file = path.join(directory, "pulls.json");
+      const given = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+      await writeFile(file, JSON.stringify({ ...given, [reference]: Id }));
+    },
     kept: async () => { const { image, volume } = JSON.parse(await readFile(keptFile, "utf8")) as Record<"image" | "volume", { name: string }[]>; return [...image, ...volume].map(({ name }) => name); },
     /** The commands the image has, beside its shell. */
     imageHas: (...commands: string[]) => writeFile(path.join(directory, "image-commands"), commands.join("\n")),

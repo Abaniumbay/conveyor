@@ -116,6 +116,12 @@ export interface ExecutionBackend {
   script(job: ScriptJob): Promise<PreparedExecution>;
   /** Throws a `NoWorkerError` when no worker can take a run placed on one; a run placed here always can start. */
   assertWorker?(container: Pick<AgentContainer, "remote" | "image" | "resources">): void;
+  /**
+   * The worker that would take the job now, the limits it would run under there and the id of the image its engine selects for
+   * it (null while it holds none; `pull: always` pulls first, any other policy fetches nothing); null when that is unknown or the
+   * job does not run on a worker. `onWorker` asks that worker instead of the one the job would be placed on. Asking grants no lease and starts nothing.
+   */
+  imageOf?(job: ScriptJob, onWorker?: string): Promise<{ worker: string; image: string | null; limits: { memory?: number | undefined; cpus?: number | undefined } } | null>;
   /** The run that works on a copy of this folder on another machine; undefined when there is none. */
   copyOf?(folder: string): WorkingCopy | undefined;
   /** Releases what the backend itself holds, once no job runs any more. */
