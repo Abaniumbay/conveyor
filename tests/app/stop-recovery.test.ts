@@ -1230,33 +1230,29 @@ describe("the Operator's availability", () => {
 });
 
 describe("what a recovery run may never do", () => {
-  const forbidden: Array<[string, string, Record<string, unknown>]> = [
-    ["AC-54.1 merge", "change.merge", { headSha: "head-0001" }],
-    ["AC-55.1 deploy", "release.deploy", {}],
-    ["AC-56.1 change configuration", "config.update", { key: "value" }],
-    ["AC-57.1 close an item", "item.close", { itemId: "item" }],
-    ["AC-58.1 pause an item", "item.pause", { itemId: "item" }],
-    ["AC-59.1 approve a criterion", "change.checkCriterion", { criterionId: "AC-1" }],
-    ["AC-60.1 dismiss a finding", "change.dismissFinding", { findingId: "f" }],
-  ];
-  for (const [name, tool, input] of forbidden) {
-    test(`${name} is refused and changes nothing`, async () => {
-      const w = await make();
-      w.seed("item", 1);
-      let result: Attempted | undefined;
-      let tools: string[] = [];
-      w.setBody(async ({ attempt, allowedTools }) => { tools = allowedTools; result = await attempt(tool, input); });
-      w.stop("stop-1", "item");
-      await w.settle();
-      expect(result?.ok).toBe(false);
-      expect([...tools].sort()).toEqual([
-        "operator.answerItemQuestion", "operator.getFailureLog", "operator.getItemHistory", "operator.handOver", "operator.reportStoppedItemOutcome",
-        "operator.requestCiRerun", "operator.retryStoppedItem", "operator.returnToStage", "operator.trackExternalCause",
-      ]);
-      expect(w.labelWrites).toEqual([]);
-      expect(w.sourceIssues.get(1)!.state).toBe("open");
-    });
-  }
+  const refused = (tool: string, input: Record<string, unknown>) => async () => {
+    const w = await make();
+    w.seed("item", 1);
+    let result: Attempted | undefined;
+    let tools: string[] = [];
+    w.setBody(async ({ attempt, allowedTools }) => { tools = allowedTools; result = await attempt(tool, input); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(result?.ok).toBe(false);
+    expect([...tools].sort()).toEqual([
+      "operator.answerItemQuestion", "operator.getFailureLog", "operator.getItemHistory", "operator.handOver", "operator.reportStoppedItemOutcome",
+      "operator.requestCiRerun", "operator.retryStoppedItem", "operator.returnToStage", "operator.trackExternalCause",
+    ]);
+    expect(w.labelWrites).toEqual([]);
+    expect(w.sourceIssues.get(1)!.state).toBe("open");
+  };
+  test("AC-54.1 merge is refused and changes nothing", refused("change.merge", { headSha: "head-0001" }));
+  test("AC-55.1 deploy is refused and changes nothing", refused("release.deploy", {}));
+  test("AC-56.1 change configuration is refused and changes nothing", refused("config.update", { key: "value" }));
+  test("AC-57.1 close an item is refused and changes nothing", refused("item.close", { itemId: "item" }));
+  test("AC-58.1 pause an item is refused and changes nothing", refused("item.pause", { itemId: "item" }));
+  test("AC-59.1 approve a criterion is refused and changes nothing", refused("change.checkCriterion", { criterionId: "AC-1" }));
+  test("AC-60.1 dismiss a finding is refused and changes nothing", refused("change.dismissFinding", { findingId: "f" }));
 });
 
 describe("audit and notifications", () => {
