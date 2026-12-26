@@ -189,6 +189,8 @@ export async function applyStageTransition(
       toStage: target.stageId,
       kind: input.result.kind,
       detail,
+      ...(input.result.kind === "stopped" && input.result.cause !== undefined ? { cause: input.result.cause } : {}),
+      ...(input.result.kind === "correction" && input.result.gate !== undefined ? { gate: input.result.gate } : {}),
     },
     mutation: {
       idempotencyKey: `transition:${input.transitionId}`,

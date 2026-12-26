@@ -9,6 +9,7 @@ import { EventThrottle } from "../events/throttle";
 import type { SourceMirrorStorage } from "../source/client";
 import { AdvisoryCiWatchStore } from "./advisory-ci";
 import { vacuumInto } from "./backup";
+import { isStopCause, type StopCause } from "../core/stop-cause";
 import { eventLog, type EventLog } from "./event-log";
 import { ExecutionStore, type ExecutionStoreOptions } from "./journal";
 import { ManualGateApprovals } from "./manual-gates";
@@ -2282,13 +2283,19 @@ export class ConveyorStore {
     kind: string;
     sourceMutationId: string | null;
     detail: StageTransitionDetail;
+    /** Why a stop happened; a stop without one is recorded as Other. Only a stop has a cause. */
+    cause?: StopCause | undefined;
+    /** The gate or step that sent the item back; only a return has one. */
+    gate?: string | undefined;
   }): void {
+    if (input.cause !== undefined && !isStopCause(input.cause)) throw new Error(`"${String(input.cause)}" is not a stop cause`);
+    const cause = input.kind === "stopped" ? input.cause ?? "Other" : null;
     this.#database
       .query(
         `INSERT INTO stage_transitions(
            id, issue_id, from_stage, to_stage, status, source_mutation_id,
-           created_at, completed_at, kind, detail_json
-         ) VALUES (?, ?, ?, ?, 'pending', ?, ?, NULL, ?, ?)
+           created_at, completed_at, kind, detail_json, cause, gate
+         ) VALUES (?, ?, ?, ?, 'pending', ?, ?, NULL, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       )
       .run(
@@ -2300,6 +2307,8 @@ export class ConveyorStore {
         now(),
         input.kind,
         json(input.detail),
+        cause,
+        input.kind === "correction" ? input.gate ?? null : null,
       );
   }
 
@@ -2312,6 +2321,8 @@ export class ConveyorStore {
       toStage: string | null;
       kind: string;
       detail: StageTransitionDetail;
+      cause?: StopCause | undefined;
+      gate?: string | undefined;
     };
     mutation: {
       idempotencyKey: string;
@@ -2393,10 +2404,53 @@ export class ConveyorStore {
 
   #appendJourney(id: string, status: "completed" | "failed"): void {
     const row = this.#database
-      .query("SELECT issue_id, kind, from_stage, to_stage FROM stage_transitions WHERE id = ?")
-      .get(id) as { issue_id: string; kind: string; from_stage: string | null; to_stage: string | null } | null;
+      .query("SELECT issue_id, kind, from_stage, to_stage, cause FROM stage_transitions WHERE id = ?")
+      .get(id) as { issue_id: string; kind: string; from_stage: string | null; to_stage: string | null; cause: string | null } | null;
     if (!row) return;
-    this.#events.append("journey.recorded", { transitionId: id, kind: row.kind, fromStage: row.from_stage, toStage: row.to_stage, status }, { issueId: row.issue_id });
+    this.#events.append("journey.recorded", {
+      transitionId: id, kind: row.kind, fromStage: row.from_stage, toStage: row.to_stage, status,
+      ...(row.cause !== null && isStopCause(row.cause) ? { cause: row.cause } : {}),
+    }, { issueId: row.issue_id });
+  }
+
+  /** The cause recorded with a stop; null for a stop recorded before causes existed, and for a transition that is no stop. */
+  stopCause(stopId: string): StopCause | null {
+    const row = this.#database.query("SELECT cause FROM stage_transitions WHERE id = ? AND kind = 'stopped'").get(stopId) as { cause: string | null } | null;
+    return row !== null && isStopCause(row.cause) ? row.cause : null;
+  }
+
+  /**
+   * Corrects the cause of a completed stop of `issueId`. Only a value of the fixed list is accepted ("Not recorded" is a report
+   * label, not a cause). Returns whether the cause changed; the same value again changes and records nothing.
+   */
+  correctStopCause(input: { issueId: string; stopId: string; cause: string }): boolean {
+    if (!isStopCause(input.cause)) throw new Error(`"${input.cause}" is not a stop cause`);
+    const cause = input.cause;
+    return this.#database.transaction(() => {
+      const row = this.#database
+        .query("SELECT cause FROM stage_transitions WHERE id = ? AND issue_id = ? AND kind = 'stopped' AND status = 'completed'")
+        .get(input.stopId, input.issueId) as { cause: string | null } | null;
+      if (!row) throw new Error("No such stop for this item");
+      if (row.cause === cause) return false;
+      this.#database.query("UPDATE stage_transitions SET cause = ? WHERE id = ?").run(cause, input.stopId);
+      this.#events.append("stop.causeCorrected", { stopId: input.stopId, cause }, { issueId: input.issueId });
+      return true;
+    })();
+  }
+
+  /** Records that a person changed an item's stage or state labels on the source. */
+  recordWorkflowLabelsEdited(input: { issueId: string; repositoryId: string; number: number }): void {
+    this.#events.append("item.workflowLabelsEdited", { number: input.number }, { repositoryId: input.repositoryId, issueId: input.issueId });
+  }
+
+  /** The workflow labels Conveyor last wrote for an item (a stage move or a retry), or null when it never wrote any. */
+  lastConveyorLabelWrite(issueId: string): string[] | null {
+    const row = this.#database
+      .query("SELECT request_json FROM source_mutations WHERE substr(operation, 1, 13) = 'issue.labels.' AND json_extract(request_json, '$.issueId') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+      .get(issueId) as { request_json: string } | null;
+    if (!row) return null;
+    const labels = parseJson<{ labels?: unknown }>(row.request_json)?.labels;
+    return Array.isArray(labels) && labels.every((label) => typeof label === "string") ? labels as string[] : null;
   }
 
   /** The id of the item's current stop: its latest completed transition, when that one is a stop. */

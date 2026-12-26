@@ -444,6 +444,20 @@ export class ExecutionStore {
     })();
   }
 
+  /** The checks that have a recorded flaky failure on the item, on any head. */
+  flakyChecks(issueId: string): string[] {
+    const rows = this.#db.query("SELECT payload_json FROM events WHERE issue_id = ? AND type = 'ci.flakyFailure'").all(issueId) as Array<{ payload_json: string }>;
+    return [...new Set(rows.flatMap((row) => (JSON.parse(row.payload_json) as { checkNames?: string[] }).checkNames ?? []))];
+  }
+
+  /** Records the finished check runs of a head once each, by the provider's run id: a run observed again changes nothing. */
+  recordCheckRuns(issueId: string, headSha: string, runs: ReadonlyArray<{ id: string; name: string; startedAt?: string | null | undefined; completedAt?: string | null | undefined }>): void {
+    const insert = this.#db.query("INSERT OR IGNORE INTO check_executions(item_id, run_id, name, head_sha, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?)");
+    this.#db.transaction(() => {
+      for (const run of runs) insert.run(issueId, run.id, run.name, headSha, run.startedAt ?? null, run.completedAt ?? null);
+    })();
+  }
+
   /** Starts a new comparison window after an authorized retry of a stopped item. */
   resetCiFailureWindow(issueId: string): number {
     const row = this.#db

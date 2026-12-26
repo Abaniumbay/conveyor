@@ -806,8 +806,65 @@ export interface ReportFindingTypeRow { type: string; findings: number; rounds: 
 /** Durable review findings in scope of the report's repository and period. */
 export interface ReportFindings { total: number; reviewRounds: number; byType: readonly ReportFindingTypeRow[]; byRepository: readonly ReportFindingCountRow[]; byAuthor: readonly ReportFindingCountRow[]; byWeek: readonly ReportFindingCountRow[] }
 
+/** Who cleared a stop: Conveyor by itself, the Operator, a person, or no record says. */
+export type ClearanceActor = "Conveyor" | "Operator" | "Person" | "Not recorded";
+
+/** A share of merged items with the items it counts; `share` is null when there are no merged items to share over. */
+export interface DeliveryShare { count: number; of: number; share: number | null }
+
+/** The delivery autonomy figures of a scope and a period. Items are those with a recorded merge in the period. */
+export interface DeliveryReport {
+  /** The merges counted: from this instant (null for all time) up to, but not including, `to`. */
+  from: string | null;
+  to: string;
+  /** The same share of the immediately preceding period of equal length; null for all time and when it has no merges. */
+  previous: DeliveryShare | null;
+  /** Merged items that reached their merge without a stop, over all merged items. */
+  stopFree: DeliveryShare;
+  /** The stop-free share's percentage points above the previous period's; null when either share is unavailable. */
+  changePoints: number | null;
+  /** The target share in percent. */
+  target: number;
+  /** Merged items no person had to restart, answer, retry or relabel. */
+  withoutPerson: DeliveryShare;
+  /** True when a merged item's retained events do not reach back to its enrolment, so `withoutPerson` rests on available records. */
+  withoutPersonPartial: boolean;
+  /** Stops that began in the period, by cause (causes with none are left out). */
+  causes: readonly { cause: string; stops: number; items: number; medianMs: number | null }[];
+  /** The stops of `causes` by who cleared them; every actor is listed. */
+  clearedBy: readonly { actor: ClearanceActor; stops: number }[];
+  /** Completed returns in the period by the stage they left and the gate or step that sent the item back. */
+  rework: readonly { stage: string; reason: string; returns: number }[];
+  /** The run time of checks that completed in the period on code unchanged since their preceding execution. */
+  unchangedCodeCheckMs: number;
+}
+
+/** What a drill-down lists: merged items, or individual stops. */
+export interface DeliveryEntry {
+  repository: string;
+  number: number;
+  title: string;
+  /** For an item: when it merged; for a stop: when it began. */
+  at: string;
+  /** Items only: which of the compared periods the merge belongs to. */
+  period?: "selected" | "preceding";
+  /** Stops only. */
+  stopId?: string;
+  cause?: string;
+  open?: boolean;
+  clearedAt?: string | null;
+  clearedBy?: ClearanceActor | null;
+}
+
+export interface DeliveryDrilldown { figure: string; title: string; entries: readonly DeliveryEntry[] }
+
 export interface ReportViewModel {
   period: ReportPeriod;
+  /** The dates chosen on the page (`YYYY-MM-DD`, both inclusive), or null when a preset period is. */
+  range: { from: string; to: string } | null;
+  delivery: DeliveryReport;
+  /** The items or stops behind the delivery figure the address names, when it names one. */
+  drilldown?: DeliveryDrilldown;
   /** Start of the period (ISO), null for all time. */
   since: string | null;
   /** The drilled-into repository, or null for every repository. */

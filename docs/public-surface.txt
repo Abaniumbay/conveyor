@@ -43,6 +43,7 @@ cli conveyor mcp token list
 cli conveyor mcp token revoke
 cli conveyor questions answer
 cli conveyor questions list
+cli conveyor report delivery
 cli conveyor report findings
 cli conveyor rollback
 cli conveyor serve
@@ -102,6 +103,10 @@ cli-option conveyor logs --level
 cli-option conveyor logs --lines
 cli-option conveyor logs --since
 cli-option conveyor logs --stage
+cli-option conveyor report delivery --from
+cli-option conveyor report delivery --period
+cli-option conveyor report delivery --repository
+cli-option conveyor report delivery --to
 cli-option conveyor report findings --repository
 cli-option conveyor report findings --since
 cli-option conveyor rollback --drain-timeout
@@ -401,6 +406,7 @@ config settings.reviewPriorities.blockEarly
 config settings.reviewPriorities.blockLater
 config settings.reviewPriorities.earlyRounds
 config settings.runners
+config settings.stopFreeTarget
 config settings.taskDefaults
 config settings.taskDefaults.wait
 config settings.taskDefaults.wait.poll
@@ -536,6 +542,7 @@ event item.stageChanged
 event item.stopSummaryRecorded
 event item.unpromoted
 event item.updated
+event item.workflowLabelsEdited
 event itemSource.itemChanged
 event itemSource.pinged
 event itemSource.relationsChanged
@@ -574,6 +581,7 @@ event step.placed
 event step.reused
 event step.started
 event step.waiting
+event stop.causeCorrected
 event task.failed
 event task.moved
 event task.passed
@@ -665,6 +673,7 @@ event-field item.stageChanged toState
 event-field item.stopSummaryRecorded stopId
 event-field item.updated changed
 event-field item.updated number
+event-field item.workflowLabelsEdited number
 event-field itemSource.itemChanged action
 event-field itemSource.itemChanged actors
 event-field itemSource.itemChanged actors.body
@@ -690,6 +699,7 @@ event-field itemSource.itemChanged repository
 event-field itemSource.pinged repository
 event-field itemSource.relationsChanged numbers
 event-field itemSource.relationsChanged repository
+event-field journey.recorded cause
 event-field journey.recorded fromStage
 event-field journey.recorded kind
 event-field journey.recorded status
@@ -750,6 +760,8 @@ event-field step.started executionId
 event-field step.started kind
 event-field step.started stage
 event-field step.waiting stage
+event-field stop.causeCorrected cause
+event-field stop.causeCorrected stopId
 event-field task.failed executionId
 event-field task.failed taskInstanceId
 event-field task.passed executionId
@@ -883,6 +895,7 @@ task legacy.exitCheck
 task legacy.produce
 task legacy.succeeded
 task operator.answerItemQuestion
+task operator.correctStopCause
 task operator.findItem
 task operator.getBoard
 task operator.getItemHistory
@@ -1063,6 +1076,9 @@ task-input item.setType type
 task-input operator.answerItemQuestion answer
 task-input operator.answerItemQuestion evidence
 task-input operator.answerItemQuestion questionId
+task-input operator.correctStopCause cause
+task-input operator.correctStopCause itemId
+task-input operator.correctStopCause stopId
 task-input operator.findItem reference
 task-input operator.getItemHistory beforeEventSequence
 task-input operator.getItemHistory beforeRunId

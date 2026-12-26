@@ -12,6 +12,7 @@ import { COMMANDS, type CommandInput, type CommandName, type CommandRole } from 
 export interface CommandResults {
   "item.retry": { status: "started" | "queued"; stageId: string };
   "item.resumeRollup": { stageId: string };
+  "stop.correctCause": { changed: boolean };
   "item.pause": { stageId: string | null };
   "item.resume": { status: "started" | "queued"; stageId: string | null };
   "item.promote": { promoted: boolean };

@@ -298,6 +298,17 @@ Show how many review findings exist by type and how often each type appears in a
 | `--repository <id>` | only this configured repository |
 | `--since <date>` | only findings and review rounds from this ISO 8601 date or timestamp on (inclusive) |
 
+### `conveyor report delivery`
+
+Show how many merged items got through without a stop or a person, why items stopped, who cleared them and what was sent back.
+
+| Option | Description |
+| --- | --- |
+| `--repository <id>` | only this configured repository |
+| `--from <date>` | first day of the merges counted, YYYY-MM-DD (UTC); needs --to |
+| `--to <date>` | last day of the merges counted, YYYY-MM-DD (UTC, included); needs --from |
+| `--period <period>` | a preset period instead of dates: 7d, 30d (default), 90d, 12m or all |
+
 ### `conveyor upgrade`
 
 Download, verify and switch to another release, draining running work first.

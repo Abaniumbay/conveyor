@@ -22,6 +22,7 @@ settings:
   artifacts: /var/lib/conveyor/artifacts
   reconcileInterval: 5m
   maxReturns: 5
+  stopFreeTarget: 90
   history:
     contextSummaryBytes: 65536
   retries:

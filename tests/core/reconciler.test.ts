@@ -627,6 +627,34 @@ describe("reconcileRepository", () => {
     store.close();
   });
 
+  test("AC-28.1 a person's edit of the stage or state labels is recorded once; Conveyor's own label write, an unrelated label and an unchanged read are not", async () => {
+    const store = await openStore();
+    const common = {
+      store, configHash: "hash-1",
+      repository: { id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: "repository" },
+      stages: ["refinement", "implementation", "review"], labels,
+    };
+    let current: SourceIssue[] = [1, 2, 3, 4].map((n) => issue(n, ["conveyor", "conveyor:review"]));
+    const source = { async listIssues() { return current; } };
+    await reconcileRepository({ ...common, source });
+    const edits = () => store.sqlite().query("SELECT issue_id FROM events WHERE type = 'item.workflowLabelsEdited' ORDER BY seq").all().map((row) => (row as { issue_id: string }).issue_id);
+    expect(edits()).toEqual([]);
+    // Conveyor moves item 3 itself: the label write is recorded as a source mutation, then GitHub echoes it back.
+    store.beginSourceMutation({ idempotencyKey: "own-write", source: "github", operation: "issue.labels.replace", request: { issueId: "github:owner/repo#3", labels: ["conveyor", "conveyor:implementation"] } });
+    current = [
+      issue(1, ["conveyor", "conveyor:implementation"]),
+      issue(2, ["conveyor", "conveyor:review", "conveyor:blocked"]),
+      issue(3, ["conveyor", "conveyor:implementation"]),
+      issue(4, ["conveyor", "conveyor:review", "bug"]),
+    ];
+    await reconcileRepository({ ...common, source });
+    expect(edits()).toEqual(["github:owner/repo#1", "github:owner/repo#2"]);
+    // The same read again changes nothing and records nothing.
+    await reconcileRepository({ ...common, source });
+    expect(edits()).toEqual(["github:owner/repo#1", "github:owner/repo#2"]);
+    store.close();
+  });
+
   test("records an onboarded journey entry once, when an item is first enrolled", async () => {
     const store = await openStore();
     const common = {

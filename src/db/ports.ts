@@ -26,7 +26,7 @@ export type ItemStore = Pick<ConveyorStore,
 export type JournalStore = Pick<ConveyorStore,
   | "executions"
   | "setStageState" | "claimStageExecution" | "releaseFencedStageExecution" | "getStageState" | "listStageStates"
-  | "recordJourneyEvent" | "currentStopId" | "recordStopSummary" | "clearStopSummary" | "currentStopSummary"
+  | "recordJourneyEvent" | "currentStopId" | "stopCause" | "correctStopCause" | "lastConveyorLabelWrite" | "recordWorkflowLabelsEdited" | "recordStopSummary" | "clearStopSummary" | "currentStopSummary"
   | "beginStageTransition" | "beginStageTransitionWithMutation" | "completeStageTransition" | "failStageTransition"
   | "listStageTransitions" | "listPendingStageTransitions"
   | "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation"

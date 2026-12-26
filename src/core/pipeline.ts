@@ -1,3 +1,4 @@
+import type { StopCause } from "./stop-cause";
 import type { RunEnvelope } from "../runner/result";
 import type { Feedback } from "../tasks/context";
 
@@ -91,6 +92,8 @@ export type StageExecutionResult =
       retryTargetStage?: string;
       /** The failure report to give the retry destination's first run. */
       retryFeedback?: Feedback;
+      /** Why the item stopped; a stop that says nothing is recorded as Other. */
+      cause?: StopCause;
     }
   | {
       kind: "correction";
@@ -100,6 +103,8 @@ export type StageExecutionResult =
       requiredFixes: string[];
       evidence: string[];
       result: RunEnvelope | null;
+      /** The gate or step that sent the item back. */
+      gate?: string;
     };
 
 export class PipelineExecutionError extends Error {

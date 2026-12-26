@@ -2041,3 +2041,30 @@ describe("the one automatic rerun through the stage executor", () => {
     expect(probe.previous).toBeNull();
   });
 });
+
+describe("ci.passed stop causes and recorded check runs", () => {
+  const finished = (name: string, state: "passed" | "failed", over: Partial<CiContext["runs"][number]> = {}) =>
+    crun(name, state, { startedAt: "2026-01-01T00:00:00.000Z", completedAt: "2026-01-01T00:05:00.000Z", ...over });
+
+  test("AC-37.1 AC-37.2 AC-38.1 a failing gate names Flaky test only when every failing check has failed flakily before, otherwise CI failure", async () => {
+    const w = await world();
+    w.store.executions().recordFlakyCi("i1", "head0", ["Tests"], "2026-01-01T00:00:00.000Z");
+    const flaky = await run("ci.passed", { deps: w.deps, context: gateCtx(ci({ runs: [finished("Tests", "failed")] })) }) as Fail;
+    expect(flaky.status).toBe("fail");
+    expect(flaky.cause).toBe("Flaky test");
+    const mixed = await run("ci.passed", { deps: w.deps, context: gateCtx(ci({ headSha: "head2", runs: [finished("Tests", "failed"), finished("Lint", "failed")] })) }) as Fail;
+    expect(mixed.cause).toBe("CI failure");
+    const fresh = await world();
+    const plain = await run("ci.passed", { deps: fresh.deps, context: gateCtx(ci({ runs: [finished("Tests", "failed")] })) }) as Fail;
+    expect(plain.cause).toBe("CI failure");
+  });
+
+  test("AC-61.1 AC-65.1 finished runs are kept once by run id however often the gate observes them, and unfinished runs are not kept", async () => {
+    const w = await world();
+    const context = gateCtx(ci({ runs: [finished("Tests", "passed"), crun("Lint", "running", { startedAt: "2026-01-01T00:00:00.000Z" })] }));
+    await run("ci.passed", { deps: w.deps, context });
+    await run("ci.passed", { deps: w.deps, context });
+    const rows = w.store.sqlite().query("SELECT item_id, run_id, name, head_sha, started_at, completed_at FROM check_executions").all();
+    expect(rows).toEqual([{ item_id: "i1", run_id: "id-Tests", name: "Tests", head_sha: "head1", started_at: "2026-01-01T00:00:00.000Z", completed_at: "2026-01-01T00:05:00.000Z" }]);
+  });
+});

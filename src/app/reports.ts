@@ -6,6 +6,7 @@
 import type { ConveyorConfig } from "../config/load";
 import type { ReportStore } from "../db/ports";
 import type { ReportIssueRow, ReportMachineStepRow, ReportRunRow } from "../db/reports";
+import { buildDelivery } from "./delivery-report";
 import { buildFindingReport, isoWeek } from "./finding-report";
 import { displayName } from "../tasks/agent-support";
 import type {
@@ -272,11 +273,18 @@ export function buildReport(input: {
   config: ConveyorConfig;
   period: ReportPeriod;
   repository: string | null;
+  /** Chosen dates (`YYYY-MM-DD`, both inclusive) instead of a preset period; the other figures then start at the first date. */
+  range?: { from: string; to: string } | null;
   now?: Date;
 }): ReportViewModel {
   const nowDate = input.now ?? new Date();
   const now = nowDate.getTime();
-  const since = reportSince(input.period, nowDate);
+  const range = input.range ?? null;
+  const delivery = buildDelivery({
+    store: input.store, config: input.config, repository: input.repository, now: nowDate,
+    scope: range ? { kind: "dates", from: range.from, to: range.to } : { kind: "period", period: input.period },
+  });
+  const since = range ? delivery.from : reportSince(input.period, nowDate);
   const repositories = Object.keys(input.config.repositories);
   const facts = loadFacts(input.store, now).filter((item) => repositories.includes(item.issue.repository_id));
   const imported = (item: ItemFacts) => item.issue.projected_state === "done" && item.finishedAt === null;
@@ -285,6 +293,8 @@ export function buildReport(input: {
   const scopeRepositories = input.repository ? [input.repository] : repositories;
   return {
     period: input.period,
+    range,
+    delivery,
     since,
     repository: input.repository,
     repositories,

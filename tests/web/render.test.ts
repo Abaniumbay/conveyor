@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { EMPTY_DELIVERY } from "../support/delivery-fixture";
 import { renderDashboard } from "../support/render-dashboard";
 import { viewTitle } from "../../src/web/render";
 import { BUILD } from "../../src/version";
@@ -1047,7 +1048,7 @@ describe("renderDashboard", () => {
 
   const noFindings = { total: 0, reviewRounds: 0, byType: [], byRepository: [], byAuthor: [], byWeek: [] };
   const findingsReport = (overrides: Partial<ReportViewModel> = {}): ReportViewModel => ({
-    period: "30d", since: "2026-09-03T00:00:00.000Z", repository: null, repositories: ["alpha", "beta"],
+    period: "30d", range: null, delivery: EMPTY_DELIVERY, since: "2026-09-03T00:00:00.000Z", repository: null, repositories: ["alpha", "beta"],
     totals: {
       delivered: 0, inProgress: 0, runs: 0, failedRuns: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, agentMs: 0,
       avgTokensPerItem: null, avgRunsPerItem: null, avgLeadMs: null, avgAgentMs: null, avgChecksWaitMs: null, avgWaitingForYouMs: null, avgQueuedMs: null,
@@ -1066,6 +1067,70 @@ describe("renderDashboard", () => {
       byWeek: [{ key: "2026-W43", count: 3 }, { key: "2026-W42", count: 1 }],
     },
     ...overrides,
+  });
+
+  const delivery = (over: Partial<ReportViewModel["delivery"]> = {}): ReportViewModel["delivery"] => ({
+    ...EMPTY_DELIVERY,
+    stopFree: { count: 3, of: 4, share: 0.75 }, previous: { count: 1, of: 4, share: 0.5 }, changePoints: 25,
+    withoutPerson: { count: 2, of: 4, share: 0.5 },
+    causes: [{ cause: "Deploy", stops: 2, items: 1, medianMs: 3_600_000 }, { cause: "Not recorded", stops: 1, items: 1, medianMs: null }],
+    clearedBy: [{ actor: "Conveyor", stops: 3 }, { actor: "Operator", stops: 2 }, { actor: "Person", stops: 1 }, { actor: "Not recorded", stops: 0 }],
+    rework: [{ stage: "review", reason: "ci.passed", returns: 2 }],
+    ...over,
+  });
+
+  test("AC-9.1 AC-17.1 AC-20.1 AC-58.1 the delivery section shows the stop-free share with its counts, the target, the change in points and who cleared the stops", () => {
+    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery() }) });
+    const section = html.slice(html.indexOf('id="report-delivery"'), html.indexOf('id="report-weeks"') > 0 ? html.indexOf("Review findings") : undefined);
+    expect(section).toContain("75%");
+    expect(section).toContain(">3</a> of <a");
+    expect(section).toContain(">4</a> merged items");
+    expect(section).toContain("90%");
+    expect(section).toContain("+25 pp");
+    expect(section).not.toContain("Unavailable");
+    expect(section).toContain('<th scope="row">Operator</th><td><a href="/reports?period=30d&amp;figure=actor-stops&amp;value=Operator">2</a></td>');
+    expect(section).toContain('<th scope="row">Not recorded</th><td><a href="/reports?period=30d&amp;figure=actor-stops&amp;value=Not%20recorded">0</a></td>');
+    expect(section).toContain('<th scope="row">Not recorded</th><td><a');
+    expect(section).toContain("<td>review</td>".replace("<td>review</td>", "<th scope=\"row\">review</th><td>ci.passed</td><td>2</td>"));
+  });
+
+  test("AC-16.1 with no eligible merge the share reads Unavailable, never 0%, and the target stays", () => {
+    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
+    const section = html.slice(html.indexOf('id="report-delivery"'), html.indexOf("Review findings"));
+    expect(section).toContain('<span class="report-tile-value">Unavailable</span>');
+    expect(section).not.toContain('report-tile-value">0%');
+    expect(section).toContain("90%");
+    expect(section).toContain("No stops began in this period");
+  });
+
+  test("AC-3.2 AC-31.1 chosen dates fill the two date inputs, leave every preset unmarked, and the without-a-person figure says it rests on available records", () => {
+    const report = findingsReport({ range: { from: "2026-12-12", to: "2026-12-26" }, delivery: delivery({ withoutPersonPartial: true }) });
+    const html = renderDashboard({ ...dashboard, view: "reports", report });
+    expect(html).toContain('<input type="date" name="from" value="2026-12-12" required/>');
+    expect(html).toContain('<input type="date" name="to" value="2026-12-26" required/>');
+    expect(html).not.toContain('class="report-chip report-chip--active" aria-current="page">30 days');
+    expect(html).toContain("Based on available records");
+    expect(html).toContain('href="/reports?from=2026-12-12&amp;to=2026-12-26&amp;figure=cohort"');
+    const complete = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery() }) });
+    expect(complete).not.toContain("Based on available records");
+  });
+
+  test("AC-53.1 AC-67.1 a drill-down lists its entries, marks an open stop Open and links each item", () => {
+    const drilldown = {
+      figure: "cause-stops", title: "Deploy stops",
+      entries: [
+        { repository: "alpha", number: 7, title: "<b>Seven</b>", at: "2026-12-20T10:00:00.000Z", stopId: "s1", cause: "Deploy", open: true, clearedAt: null, clearedBy: null },
+        { repository: "alpha", number: 8, title: "Eight", at: "2026-12-19T10:00:00.000Z", stopId: "s2", cause: "Deploy", open: false, clearedAt: "2026-12-19T12:00:00.000Z", clearedBy: "Person" as const },
+      ],
+    };
+    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery(), drilldown }) });
+    expect(html).toContain("Deploy stops (2)");
+    expect(html).toContain('<a href="/issues/alpha/7">#7</a>');
+    expect(html).toContain("&lt;b>Seven");
+    expect(html).not.toContain("<b>Seven");
+    expect(html).toContain("Deploy; Open");
+    expect(html).toContain("Deploy; cleared by Person");
+    expect(html.match(/; Open/g)).toHaveLength(1);
   });
 
   test("renders the finding section: count and share of rounds per type, and counts by repository, author and UTC ISO week", () => {
@@ -1144,7 +1209,7 @@ describe("renderDashboard", () => {
       ...dashboard,
       view: "reports",
       report: {
-        period: "30d", since: "2026-09-03T00:00:00.000Z", repository: "sample", repositories: ["other", "sample"],
+        period: "30d", range: null, delivery: EMPTY_DELIVERY, since: "2026-09-03T00:00:00.000Z", repository: "sample", repositories: ["other", "sample"],
         totals,
         byRepository: [{ id: "sample", ...totals }],
         byMonth: [{ month: "2026-10", delivered: 2, runs: 5, tokens: 5_000_000, agentMs: 9 * 3_600_000, avgTokensPerItem: 2_500_000, avgLeadMs: 8 * 3_600_000 }],

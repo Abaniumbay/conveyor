@@ -89,7 +89,7 @@ function failures(f: Fixture) {
 const SUMMARY = "CI is failing: test `runs the string` in `tests/a.test.ts` expects `ok` and gets nothing.";
 
 describe("stop-summary Operator run", () => {
-  test("starts exactly one run per stop on a Claude Code runner, grants only read-only tools plus the recorder, and changes nothing else", async () => {
+  test("starts exactly one run per stop on a Claude Code runner, grants only read-only tools plus the summary and stop-cause recorders, and changes nothing else", async () => {
     let tokenValue = "";
     let allowed: string[] = [];
     const rejected: string[] = [];
@@ -115,7 +115,7 @@ describe("stop-summary Operator run", () => {
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0]!.sandbox).toBe("read-only");
     expect(f.calls[0]!.shell).toBe(false);
-    expect(allowed.sort()).toEqual(["operator.findItem", "operator.getBoard", "operator.getItemHistory", "operator.recordStopSummary"]);
+    expect(allowed.sort()).toEqual(["operator.correctStopCause", "operator.findItem", "operator.getBoard", "operator.getItemHistory", "operator.recordStopSummary"]);
     expect(rejected).toEqual([]);
     expect(tokenValue).not.toBe("");
     expect(f.store.currentStopSummary("item")).toBe(SUMMARY);

@@ -2,7 +2,7 @@
 // HTML bars (one series, one hue each) with a focusable tooltip; every chart sits beside a table of
 // the same numbers.
 
-import type { ReportFindingCountRow, ReportItemRow, ReportPeriod, ReportTotals, ReportViewModel } from "./types";
+import type { DeliveryDrilldown, DeliveryEntry, DeliveryShare, ReportFindingCountRow, ReportItemRow, ReportPeriod, ReportTotals, ReportViewModel } from "./types";
 
 export const REPORT_PERIOD_VALUES: readonly ReportPeriod[] = ["7d", "30d", "90d", "12m", "all"];
 
@@ -11,6 +11,23 @@ const PERIOD_LABELS: Record<ReportPeriod, string> = { "7d": "7 days", "30d": "30
 export function reportHref(repository: string | null, period: ReportPeriod): string {
   const base = repository ? `/reports/${encodeURIComponent(repository)}` : "/reports";
   return `${base}?period=${period}`;
+}
+
+/** The address of the Reports page for chosen dates (`YYYY-MM-DD`, both included). */
+export function reportDatesHref(repository: string | null, from: string, to: string): string {
+  const base = repository ? `/reports/${encodeURIComponent(repository)}` : "/reports";
+  return `${base}?from=${from}&to=${to}`;
+}
+
+/** The scope of the page as query parameters, for links that keep it. */
+function scopeQuery(report: ReportViewModel): string {
+  return report.range ? `from=${report.range.from}&to=${report.range.to}` : `period=${report.period}`;
+}
+
+/** The address that opens the items or stops behind a delivery figure, in the page's scope. */
+export function drilldownHref(report: ReportViewModel, figure: string, value?: string): string {
+  const base = report.repository ? `/reports/${encodeURIComponent(report.repository)}` : "/reports";
+  return `${base}?${scopeQuery(report)}&figure=${encodeURIComponent(figure)}${value === undefined ? "" : `&value=${encodeURIComponent(value)}`}`;
 }
 
 function issueHref(repository: string, number: number): string {
@@ -130,13 +147,19 @@ function monthLabel(month: string): string {
 }
 
 function Filters({ report }: { report: ReportViewModel }) {
+  const preset = (period: ReportPeriod) => report.range === null && period === report.period;
   return (
     <div class="report-filters">
       <nav aria-label="Period">
         {(Object.keys(PERIOD_LABELS) as ReportPeriod[]).map((period) => (
-          <a key={period} href={reportHref(report.repository, period)} class={period === report.period ? "report-chip report-chip--active" : "report-chip"} aria-current={period === report.period ? "page" : undefined}>{PERIOD_LABELS[period]}</a>
+          <a key={period} href={reportHref(report.repository, period)} class={preset(period) ? "report-chip report-chip--active" : "report-chip"} aria-current={preset(period) ? "page" : undefined}>{PERIOD_LABELS[period]}</a>
         ))}
       </nav>
+      <form class="report-dates" method="get" action={report.repository ? `/reports/${encodeURIComponent(report.repository)}` : "/reports"} aria-label="Dates">
+        <label>From <input type="date" name="from" value={report.range?.from ?? ""} required /></label>
+        <label>To <input type="date" name="to" value={report.range?.to ?? ""} required /></label>
+        <button type="submit" class={report.range ? "report-chip report-chip--active" : "report-chip"}>Show dates</button>
+      </form>
       <nav aria-label="Repository">
         <a href={reportHref(null, report.period)} class={report.repository === null ? "report-chip report-chip--active" : "report-chip"} aria-current={report.repository === null ? "page" : undefined}>All repositories</a>
         {report.repositories.map((repository) => (
@@ -356,16 +379,117 @@ function Findings({ report }: { report: ReportViewModel }) {
   );
 }
 
+const UNAVAILABLE = "Unavailable";
+const sharePercent = (value: DeliveryShare) => (value.share === null ? UNAVAILABLE : percent(value.share));
+
+function Delivery({ report }: { report: ReportViewModel }) {
+  const delivery = report.delivery;
+  const change = delivery.changePoints;
+  const href = (figure: string, value?: string) => drilldownHref(report, figure, value);
+  return (
+    <section class="report-section" aria-labelledby="report-delivery">
+      <h3 id="report-delivery">Delivery without help</h3>
+      <dl class="report-kpis" aria-label="Delivery without help">
+        <div class="report-tile">
+          <dt>Merged without a stop</dt>
+          <dd>
+            <span class="report-tile-value">{sharePercent(delivery.stopFree)}</span>
+            <span class="report-tile-detail"><a href={href("stop-free")}>{delivery.stopFree.count}</a> of <a href={href("cohort")}>{delivery.stopFree.of}</a> merged items</span>
+          </dd>
+        </div>
+        <Tile label="Target" value={`${delivery.target}%`} />
+        <div class="report-tile">
+          <dt>Change from the previous period</dt>
+          <dd>
+            <span class="report-tile-value">{change === null ? UNAVAILABLE : `${change > 0 ? "+" : ""}${change} pp`}</span>
+            {delivery.previous !== null && <span class="report-tile-detail"><a href={href("comparison")}>Previous period: {sharePercent(delivery.previous)}</a></span>}
+          </dd>
+        </div>
+        <div class="report-tile">
+          <dt>Merged without a person</dt>
+          <dd>
+            <span class="report-tile-value">{sharePercent(delivery.withoutPerson)}</span>
+            <span class="report-tile-detail"><a href={href("without-person")}>{delivery.withoutPerson.count}</a> of {delivery.withoutPerson.of} merged items</span>
+            {delivery.withoutPersonPartial && <span class="report-tile-detail">Based on available records: some items' history does not reach back to their enrolment.</span>}
+          </dd>
+        </div>
+      </dl>
+      <div class="report-table-wrap" role="group" aria-labelledby="report-causes" tabIndex={0}>
+        <table class="report-table">
+          <caption id="report-causes">Stops by cause</caption>
+          <thead><tr><th scope="col">Cause</th><th scope="col">Stops</th><th scope="col">Items</th><th scope="col">Median time stopped</th></tr></thead>
+          <tbody>
+            {delivery.causes.length === 0 && <tr><th scope="row">No stops began in this period</th><td /><td /><td /></tr>}
+            {delivery.causes.map((row) => (
+              <tr key={row.cause}>
+                <th scope="row">{row.cause}</th>
+                <td><a href={href("cause-stops", row.cause)}>{row.stops}</a></td>
+                <td><a href={href("cause-items", row.cause)}>{row.items}</a></td>
+                <td>{orDash(row.medianMs, formatSpan)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div class="report-table-wrap" role="group" aria-labelledby="report-cleared" tabIndex={0}>
+        <table class="report-table">
+          <caption id="report-cleared">Who cleared the stops</caption>
+          <thead><tr><th scope="col">Cleared by</th><th scope="col">Stops</th></tr></thead>
+          <tbody>{delivery.clearedBy.map((row) => <tr key={row.actor}><th scope="row">{row.actor}</th><td><a href={href("actor-stops", row.actor)}>{row.stops}</a></td></tr>)}</tbody>
+        </table>
+      </div>
+      <div class="report-table-wrap" role="group" aria-labelledby="report-rework" tabIndex={0}>
+        <table class="report-table">
+          <caption id="report-rework">Rework: items sent back</caption>
+          <thead><tr><th scope="col">Stage</th><th scope="col">Sent back by</th><th scope="col">Returns</th></tr></thead>
+          <tbody>
+            {delivery.rework.length === 0 && <tr><th scope="row">No item was sent back in this period</th><td /><td /></tr>}
+            {delivery.rework.map((row) => <tr key={`${row.stage}/${row.reason}`}><th scope="row">{row.stage}</th><td>{row.reason}</td><td>{row.returns}</td></tr>)}
+          </tbody>
+        </table>
+      </div>
+      <p class="report-notes">Time on checks that ran again on unchanged code: {formatSpan(delivery.unchangedCodeCheckMs)}.</p>
+      {report.drilldown && <Drilldown drilldown={report.drilldown} />}
+    </section>
+  );
+}
+
+function Drilldown({ drilldown }: { drilldown: DeliveryDrilldown }) {
+  return (
+    <div class="report-drilldown" role="group" aria-labelledby="report-drilldown-title" tabIndex={0}>
+      <table class="report-table">
+        <caption id="report-drilldown-title">{drilldown.title} ({drilldown.entries.length})</caption>
+        <thead><tr><th scope="col">Item</th><th scope="col">When</th><th scope="col">Details</th></tr></thead>
+        <tbody>
+          {drilldown.entries.length === 0 && <tr><th scope="row">Nothing behind this figure</th><td /><td /></tr>}
+          {drilldown.entries.map((entry, index) => <tr key={`${entry.stopId ?? entry.number}/${index}`}>
+            <th scope="row"><a href={issueHref(entry.repository, entry.number)}>#{entry.number}</a> <span class="report-item-title">{entry.title}</span></th>
+            <td>{entry.at.slice(0, 16).replace("T", " ")}</td>
+            <td>{entryDetails(entry)}</td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function entryDetails(entry: DeliveryEntry): string {
+  if (entry.period !== undefined) return entry.period === "selected" ? "Selected period" : "Preceding period";
+  if (entry.stopId === undefined) return "Merged";
+  return entry.open ? `${entry.cause}; Open` : `${entry.cause}; cleared by ${entry.clearedBy ?? "Not recorded"}`;
+}
+
 export function Reports({ report }: { report: ReportViewModel }) {
   return (
     <section class="report" aria-labelledby="report-heading">
       <header class="section-heading report-heading">
         <div>
           <h2 id="report-heading">{report.repository ? `Reports · ${report.repository}` : "Reports"}</h2>
-          <p>Delivery, usage and time{report.since ? ` over the last ${PERIOD_LABELS[report.period]}` : ""}. An item counts as delivered when it finishes its last stage; per-item figures cover its whole life.</p>
+          <p>Delivery, usage and time{report.range ? ` for ${report.range.from} to ${report.range.to}; the figures below the delivery section start at the first date` : report.since ? ` over the last ${PERIOD_LABELS[report.period]}` : ""}. An item counts as delivered when it finishes its last stage; per-item figures cover its whole life.</p>
         </div>
       </header>
       <Filters report={report} />
+      <Delivery report={report} />
       <Kpis totals={report.totals} />
       {report.repository === null && <RepositoryTable report={report} />}
       {report.repository !== null && <Items report={report} />}

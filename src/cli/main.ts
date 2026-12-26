@@ -15,7 +15,7 @@ import { mcpTokenCreate, mcpTokenList, mcpTokenRevoke } from "./commands/mcp";
 import { worker, workerDrain, workerEnroll, workerJoin, workerList, workerResume, workerShow, workerRevoke } from "./commands/worker";
 import { workerDoctor } from "./commands/worker-doctor";
 import { workerInstall } from "./commands/worker-service";
-import { reportFindings } from "./commands/report";
+import { reportDelivery, reportFindings } from "./commands/report";
 import { rollback, upgrade } from "./commands/release";
 import { serve } from "./commands/serve";
 import { serviceAutoUpgradeInstall, serviceAutoUpgradeStatus, serviceAutoUpgradeUninstall, serviceInstall, serviceRestart, serviceStart, serviceStatus, serviceStop, serviceUninstall } from "./commands/service";
@@ -82,6 +82,7 @@ export const COMMANDS: Command[] = [
   logs,
   events,
   reportFindings,
+  reportDelivery,
   upgrade,
   rollback,
   cleanup,

@@ -13,6 +13,7 @@ import { PROFILE_AVATARS } from "./account-pages";
 import { createWebAuth, hashPassword, verifyPassword, type WebAccountIdentity } from "./auth";
 import { agentHref } from "./agent-pages";
 import { REPORT_PERIOD_VALUES } from "./report-page";
+import { parseReportDate } from "../app/delivery-report";
 import { isFindingType } from "../engine/finding-types";
 import { pwaIcons, pwaManifest, serviceWorker } from "./pwa";
 import { notificationClient } from "./notifications-client";
@@ -20,7 +21,7 @@ import { themeInitScript } from "./styles";
 import { SUPERUSER_ENTITIES, type DashboardFeedListener, type DashboardFeedSubscription, type DashboardItem, type DashboardModel, type DashboardPatch } from "./model";
 import { dashboardAppBundle } from "./app-bundle";
 import { dashboardAppShell } from "./app-shell";
-import type { AgentProfileViewModel, DashboardPageSelection, RecentActivityViewModel, SteeringViewModel, DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRunEventsViewModel, ReportPeriod, ReportViewModel, SystemStatusViewModel, WorkerPageViewModel } from "./types";
+import type { AgentProfileViewModel, DeliveryDrilldown, DashboardPageSelection, RecentActivityViewModel, SteeringViewModel, DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRunEventsViewModel, ReportPeriod, ReportViewModel, SystemStatusViewModel, WorkerPageViewModel } from "./types";
 
 export type WebAuthApi = ReturnType<typeof createWebAuth>;
 export type BacklogDirection = "up" | "down";
@@ -75,7 +76,9 @@ export interface WebHandlerDependencies {
   /** Read-only profiles of the configured agents. */
   getAgentProfiles: () => readonly AgentProfileViewModel[] | Promise<readonly AgentProfileViewModel[]>;
   /** The Reports view for a period, across every repository or drilled into one; null for an unknown repository. */
-  getReport?: (input: { period: ReportPeriod; repository: string | null }) => ReportViewModel | null | Promise<ReportViewModel | null>;
+  getReport?: (input: { period: ReportPeriod; repository: string | null; range: { from: string; to: string } | null }) => ReportViewModel | null | Promise<ReportViewModel | null>;
+  /** The items or stops behind one delivery figure of the Reports view; null for a repository or figure that does not exist. */
+  getReportDrilldown?: (input: { period: ReportPeriod; repository: string | null; range: { from: string; to: string } | null; figure: string; value: string | null }) => DeliveryDrilldown | null | Promise<DeliveryDrilldown | null>;
   getAgentProfile: (agentId: string) => AgentProfileViewModel | null | Promise<AgentProfileViewModel | null>;
   maxBodyBytes?: number;
   /** Aborted when the service shuts down: open event streams end, and new ones end at once. */
@@ -378,6 +381,17 @@ function paginationSuffix(url: URL): string {
   }
   const query = pagination.toString();
   return query ? `?${query}` : "";
+}
+
+/** The dates a report request chose, or the error that names the parameter that is wrong; null when it chose none. */
+function reportRange(params: URLSearchParams): { from: string; to: string } | string | null {
+  const from = params.get("from");
+  const to = params.get("to");
+  if (from === null && to === null) return null;
+  if (from === null || parseReportDate(from) === null) return "from must be a date as YYYY-MM-DD";
+  if (to === null || parseReportDate(to) === null) return "to must be a date as YYYY-MM-DD";
+  if (parseReportDate(to)! < parseReportDate(from)!) return "to must not be before from";
+  return { from, to };
 }
 
 const DASHBOARD_PATHS = new Set(["/", "/board", "/graph", "/recent", "/attention", "/repositories", "/team", "/reports", "/operator", "/accounts", "/profile", "/settings/notifications", "/about"]);
@@ -975,6 +989,22 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       }
     }
 
+    if (path === "/api/v1/reports/drilldown") {
+      const methodError = requireMethod(request, "GET");
+      if (methodError) return methodError;
+      if (!session(request)) return json({ error: "unauthorized" }, 401);
+      if (!dependencies.getReportDrilldown) return json({ error: "unavailable" }, 503);
+      const period = url.searchParams.get("period") ?? "30d";
+      if (!(REPORT_PERIOD_VALUES as readonly string[]).includes(period)) return json({ error: "Unknown report period" }, 400);
+      const range = reportRange(url.searchParams);
+      if (typeof range === "string") return json({ error: range }, 400);
+      const repository = url.searchParams.get("repository") || null;
+      const figure = url.searchParams.get("figure") ?? "";
+      const drilldown = await dependencies.getReportDrilldown({ period: period as ReportPeriod, repository, range, figure, value: url.searchParams.get("value") });
+      if (drilldown === null) return json({ error: repository !== null && figure ? "Repository or figure not found" : "Figure not found" }, 404);
+      return response(JSON.stringify({ drilldown }), 200, "application/json; charset=utf-8", { "cache-control": "no-store" });
+    }
+
     const viewData = /^\/api\/v1\/views\/([a-z]+)$/.exec(path);
     if (viewData) {
       const methodError = requireMethod(request, "GET");
@@ -989,8 +1019,15 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
           if (!dependencies.getReport) return json({ error: "unavailable" }, 503);
           const period = url.searchParams.get("period") ?? "30d";
           if (!(REPORT_PERIOD_VALUES as readonly string[]).includes(period)) return json({ error: "Unknown report period" }, 400);
-          const report = await dependencies.getReport({ period: period as ReportPeriod, repository: url.searchParams.get("repository") || null });
-          return report ? send({ report }) : json({ error: "Repository not found" }, 404);
+          const range = reportRange(url.searchParams);
+          if (typeof range === "string") return json({ error: range }, 400);
+          const repository = url.searchParams.get("repository") || null;
+          const report = await dependencies.getReport({ period: period as ReportPeriod, repository, range });
+          if (!report) return json({ error: "Repository not found" }, 404);
+          const figure = url.searchParams.get("figure");
+          if (figure === null || !dependencies.getReportDrilldown) return send({ report });
+          const drilldown = await dependencies.getReportDrilldown({ period: period as ReportPeriod, repository, range, figure, value: url.searchParams.get("value") });
+          return drilldown ? send({ report: { ...report, drilldown } }) : json({ error: "Figure not found" }, 404);
         }
         case "operator": {
           if (!dependencies.getSteeringView) return json({ error: "unavailable" }, 503);
@@ -1200,6 +1237,31 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
         if (handled) return handled;
         const message = error instanceof Error ? error.message : "Unable to resume item";
         return text(message, message === "issue not found" ? 404 : 409);
+      }
+    }
+
+    const stopCause = /^\/api\/issues\/([^/]{1,1000})\/stops\/([^/]{1,1000})\/cause$/.exec(path);
+    if (stopCause) {
+      if (request.method !== "POST") return response(null, 405, "text/plain; charset=utf-8", { allow: "POST" });
+      const currentSession = session(request);
+      if (!currentSession) return json({ error: "unauthorized" }, 401);
+      if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
+      let issueId: string;
+      let stopId: string;
+      try { issueId = decodeURIComponent(stopCause[1]!); stopId = decodeURIComponent(stopCause[2]!); } catch { return text("Invalid id", 400); }
+      const form = await readForm(request, maxBodyBytes);
+      if (form instanceof Response) return form;
+      if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+      const causes = form.getAll("cause");
+      if (causes.length !== 1) return text("Invalid stop cause", 400);
+      try {
+        const { result, correlationId } = await dependencies.dispatch("stop.correctCause", { issueId, stopId, cause: causes[0] as never }, actorOf(currentSession));
+        return json({ accepted: true, result: result ?? null, correlationId }, 202);
+      } catch (error) {
+        const handled = commandError(error);
+        if (handled) return handled;
+        const message = error instanceof Error ? error.message : "Unable to correct the stop cause";
+        return text(message, message === "No such stop for this item" ? 404 : 409);
       }
     }
 

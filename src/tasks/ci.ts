@@ -16,7 +16,7 @@ import type { CodeHost } from "../codehost/types";
 import { changeTopic, ciTopic } from "../events/topics";
 import { StaleEpochError, type CiGateObservation, type CiMarkKind, type ExecutionStore } from "../db/journal";
 import type { ChangeContext, CiContext } from "./context";
-import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition } from "./contract";
+import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { EvidenceStore, JournalStore } from "../db/ports";
 import type { TaskDeps, TaskStore } from "./deps";
 
@@ -124,6 +124,8 @@ const load: TaskDefinition<unknown, unknown, Deps> = {
         hasLog: run.hasLog,
         ...(run.neverStarted === undefined ? {} : { neverStarted: run.neverStarted }),
         ...(run.group === undefined ? {} : { group: run.group }),
+        ...(run.startedAt === undefined ? {} : { startedAt: run.startedAt }),
+        ...(run.completedAt === undefined ? {} : { completedAt: run.completedAt }),
         log,
       });
     }
@@ -242,7 +244,23 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
   config: passedConfig,
   checkpoint: { name: "ciPassed", scope: "task" },
   defaultWait: { timeoutMs: 3 * 3_600_000, pollMs: 60_000 },
-  async run({ context, config, instance, issueId, journal, deps }) {
+  async run(args) {
+    const snapshot = args.context.ci;
+    const marks = args.deps.store.executions();
+    if (snapshot) {
+      // Every finished run is kept once, for the Reports' time spent on checks that reran on unchanged code.
+      marks.recordCheckRuns(args.deps.issueId, snapshot.headSha, snapshot.runs.filter((run) => run.completedAt && (run.state === "passed" || run.state === "failed")));
+    }
+    const result = await evaluate(args);
+    if (result.status !== "fail" || !snapshot) return result;
+    // A stop for failing CI is a flaky test when every failing check already has a recorded flaky failure.
+    const names = snapshot.runs.filter((run) => run.state === "failed").map((run) => run.name);
+    const flaky = new Set(marks.flakyChecks(args.deps.issueId));
+    return { ...result, cause: names.length > 0 && names.every((name) => flaky.has(name)) ? "Flaky test" : "CI failure" };
+  },
+};
+
+async function evaluate({ context, config, instance, issueId, journal, deps }: Parameters<TaskDefinition<z.output<typeof passedConfig>, unknown, Deps>["run"]>[0]): Promise<TaskResult> {
     const change = context.change;
     const snapshot = context.ci;
     if (!change || !snapshot) return fail(NO_CHANGE);
@@ -299,8 +317,7 @@ const passed: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
     }
     await recordFlakyPass(scope, requests);
     return pass();
-  },
-};
+}
 
 interface OriginalFailure { id: string; name: string; url: string | null; group?: string }
 type FailedRun = CiContext["runs"][number];

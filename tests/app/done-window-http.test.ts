@@ -194,6 +194,8 @@ describe("historical Reports", () => {
     expect(report.totals.delivered).toBe(60);
     expect(report.items.some((item) => item.number === 1)).toBe(true);
     const direct = buildReport({ store: w.store, config: w.config, period: "all", repository: "alpha" });
-    expect({ ...report, generatedAt: "" }).toEqual({ ...JSON.parse(JSON.stringify(direct)), generatedAt: "" });
+    // The two reports are built a moment apart: the clock-dependent fields are blanked.
+    const stamped = (value: typeof report & { delivery?: { to: string } }) => ({ ...value, generatedAt: "", delivery: { ...value.delivery, to: "" } });
+    expect(stamped(report)).toEqual(stamped(JSON.parse(JSON.stringify(direct))));
   });
 });

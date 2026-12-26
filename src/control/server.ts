@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { longSourceWait } from "../app/awaiting-source";
+import { buildDelivery, parseReportDate } from "../app/delivery-report";
 import { buildFindingReport, parseSince } from "../app/finding-report";
+import type { ReportPeriod } from "../web/types";
 import { workerSteps, workerView } from "../app/worker-page";
 import { workerProblems } from "../app/worker-problems";
 import { itemTransitions } from "../app/item-history";
@@ -327,6 +329,22 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         return json(buildFindingReport(sources.store, {
           ...(repository !== null ? { repositoryId: repository } : {}),
           ...(since !== null ? { since } : {}),
+        }));
+      }
+      if (route === "GET /v1/reports/delivery") {
+        const repository = url.searchParams.get("repository");
+        if (repository !== null && !sources.config.repositories[repository]) throw new ControlError(`no configured repository ${repository}`, 400);
+        const from = url.searchParams.get("from");
+        const to = url.searchParams.get("to");
+        const period = url.searchParams.get("period") ?? "30d";
+        if ((from === null) !== (to === null)) throw new ControlError("from and to go together", 400);
+        if (from !== null && (parseReportDate(from) === null || parseReportDate(to!) === null || parseReportDate(to!)! < parseReportDate(from)!)) {
+          throw new ControlError("from and to must be dates as YYYY-MM-DD, from not after to", 400);
+        }
+        if (!(["7d", "30d", "90d", "12m", "all"] as const).includes(period as never)) throw new ControlError(`period must be 7d, 30d, 90d, 12m or all, not ${period}`, 400);
+        return json(buildDelivery({
+          store: sources.store, config: sources.config, repository, now: new Date(),
+          scope: from !== null ? { kind: "dates", from, to: to! } : { kind: "period", period: period as ReportPeriod },
         }));
       }
       if (route === "GET /v1/questions") {
