@@ -1783,6 +1783,85 @@ describe("choosing among a stopped item's options", () => {
     }
   });
 
+
+  test("AC-49.1 AC-44.2 a stale choice keeps a pending retry untouched, an older retry does not touch a later stop, and an active item has moved on", async () => {
+    const context = await running();
+    const { store, cli, issues, service } = context;
+    stop(store, "issue-1");
+    const later = await optionId(cli, "Try again later");
+    const run = await optionId(cli, "Run it again");
+    await cli("item", "choose", "app:1", later);
+    const scheduled = store.stopExplanations().nextRunAt();
+    // A choice of another stop's option is refused and leaves the pending retry in place.
+    stop(store, "issue-2");
+    const other = await cli("item", "choose", "app:2", run);
+    expect(other.code).not.toBe(0);
+    expect(store.stopExplanations().nextRunAt()).toBe(scheduled);
+    expect(store.sqlite().query("SELECT COUNT(*) AS n FROM item_scheduled_retries").get()).toEqual({ n: 1 });
+    // The item stops again, in the same stage and state, before the delay passes: the older retry must not act on it.
+    const second = stop(store, "issue-1");
+    const labels = [...issues[0]!.labels];
+    const written = store.listConversationMessages("issue-1").length;
+    setSystemTime(new Date(Date.now() + 31 * 60_000));
+    try { await service.runDueRetries(); } finally { setSystemTime(); }
+    expect(store.currentStopId("issue-1")).toBe(second);
+    expect(store.getIssue("issue-1")!.projectedState).toBe("blocked");
+    expect(issues[0]!.labels).toEqual(labels);
+    expect(store.listConversationMessages("issue-1")).toHaveLength(written);
+    expect(store.stopExplanations().nextRunAt()).toBeNull();
+    // An item that is no longer stopped has moved on.
+    store.setIssueProjection("issue-1", { stage: "implementation", state: "active", warning: null });
+    const active = await cli("item", "choose", "app:1", run);
+    expect(active.err).toContain("moved on");
+    expect((await web(context).post("issue-1", "choose", { optionId: run })).status).toBe(409);
+  });
+
+  test("AC-50.1 the answer endpoint has the same permission, session and token rules as the choose endpoint", async () => {
+    const context = await running();
+    const { store } = context;
+    stop(store, "issue-1");
+    const superuser = web(context);
+    const reader = web(context, "user");
+    const before = store.listConversationMessages("issue-1").length;
+    expect((await reader.post("issue-1", "answer", { text: "Try it" })).status).toBe(403);
+    expect((await superuser.post("issue-1", "answer", { text: "Try it" }, { cookie: null })).status).toBe(401);
+    expect((await superuser.post("issue-1", "answer", { text: "Try it" }, { csrf: "wrong" })).status).toBe(403);
+    expect((await superuser.post("issue-1", "answer", { text: "x".repeat(4_001) })).status).toBe(400);
+    expect(store.getIssue("issue-1")!.projectedState).toBe("blocked");
+    expect(store.listConversationMessages("issue-1")).toHaveLength(before);
+    expect((await superuser.post("issue-1", "answer", { text: "Try it" })).status).toBe(202);
+  });
+
+  test("AC-51.1 AC-46.1 a choice is one message naming who chose which option, and a pause choice does what item pause does and nothing more", async () => {
+    const context = await running();
+    const { store, cli, issues } = context;
+    stop(store, "issue-1");
+    stop(store, "issue-2");
+    const twin = await running();
+    stop(twin.store, "issue-1");
+    expect((await twin.cli("item", "pause", "app:1")).code).toBe(0);
+
+    const stopLabels = [...issues[0]!.labels];
+    expect((await cli("item", "choose", "app:1", await optionId(cli, "Pause the item"))).code).toBe(0);
+    const row = store.listConversationMessages("issue-1").find((message) => message.message.includes("chose"))!;
+    expect(row.actorName).toMatch(/ \(CLI\)$/);
+    expect(row.message).toContain('chose "Pause the item"');
+    expect(issues[0]!.labels).toEqual(twin.issues[0]!.labels);
+    expect(issues[0]!.labels).toContain("conveyor:paused");
+    expect(issues[0]!.labels.filter((label) => !label.endsWith(":paused"))).toEqual(stopLabels);
+    expect(store.getIssue("issue-1")).toMatchObject({ projectedStage: "implementation", projectedState: twin.store.getIssue("issue-1")!.projectedState, sourceState: "open" });
+    expect(store.listConversationMessages("issue-1").some((message) => message.message.startsWith("Paused by"))).toBe(true);
+    expect(store.listStageTransitions("issue-1").some((transition) => transition.kind === "stopped")).toBe(true);
+
+    const id = await optionId(cli, "Pause the item", "app:2");
+    expect((await web(context).post("issue-2", "choose", { optionId: id })).status).toBe(202);
+    const chosen = store.listConversationMessages("issue-2").find((message) => message.message.includes("chose"))!;
+    expect(chosen.actorName).toBe("superuser");
+    expect(chosen.message).toContain('chose "Pause the item"');
+    expect(context.issues[1]!.labels).toContain("conveyor:paused");
+    expect(context.issues[1]!.state).toBe("open");
+  });
+
 });
 
 function fallbackSentenceFor(state: Parameters<typeof fallbackSentence>[0]): string {
