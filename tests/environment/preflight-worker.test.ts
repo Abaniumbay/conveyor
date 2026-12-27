@@ -246,18 +246,55 @@ describe("two workers", () => {
 });
 
 describe("placing a job away from a worker with the problem", () => {
-  test("AC-38.1 a job goes to the worker free of the problem it needs, and the check itself still goes to the failing one", async () => {
-    let failing = "";
+  const success = `cat > /dev/null; printf '{"outcome":"success","summary":"ok"}'`;
+  const ownersOf = async (world: Awaited<ReturnType<typeof remoteWorld>>) => (await world.runs()).map((call) => call.find((argument) => argument.startsWith("conveyor.owner="))?.slice("conveyor.owner=".length));
+
+  test("AC-38.1 AC-38.2 with the production placement policy a job waits when every worker failed its check and goes to the one that passed", async () => {
+    const { workerHasProblem } = await import("../../src/tasks/environment-wait");
+    let store: Awaited<ReturnType<typeof remoteWorld>>["store"] | undefined;
     const world = await remoteWorld(cleanups, {
-      connection: { machines: { pi: { publicRepositories: true }, large: { publicRepositories: true } }, avoids: (workerId, request) => workerId === failing && !request.id.startsWith("environment-check:") },
+      extra: { requires: { commands: { "no-such-tool-xyz": "any" } } },
+      connection: { machines: { pi: { publicRepositories: true }, large: { publicRepositories: true } }, avoids: (workerId, request) => workerHasProblem(store!, request.origin.repositoryId, workerId, { environment: request.harness === undefined ? "script" : "agent", services: request.services?.names ?? [] }) },
     });
-    failing = world.identity.workerId;
+    store = world.store;
     const { joinCoordinator } = await import("../../src/worker/client");
     const other = await joinCoordinator(world.url, world.enroll("large"));
     await world.startWorker(other, path.join(world.base, "second"));
-    expect(await world.run(`cat > /dev/null; printf '{"outcome":"success","summary":"ok"}'`)).toMatchObject({ status: "pass" });
-    const owners = (await world.runs()).map((call) => call.find((argument) => argument.startsWith("conveyor.owner="))?.slice("conveyor.owner=".length));
-    expect(owners).toEqual([other.workerId]);
+    await checkerOf(world).pass();
+    // Both workers were checked, and both lack the command: the problems are visible and the job does not start anywhere.
+    expect(world.store.environmentChecks().checkedWorkers("repo", "script").sort()).toEqual([world.identity.workerId, other.workerId].sort());
+    expect(problems(world).filter((problem) => problem.prerequisite === "command:no-such-tool-xyz").map((problem) => problem.workerId).sort()).toEqual([world.identity.workerId, other.workerId].sort());
+    expect(await world.run(success)).toMatchObject({ status: "pending", message: expect.stringContaining("no-such-tool-xyz") });
+    expect(await world.runs()).toEqual([]);
+    // The command appears on one worker: its next check passes, the other's problem stays visible, and the job goes to the clear one.
+    const checks = world.store.environmentChecks();
+    const clear = other.workerId;
+    for (const environment of ["script", "agent"] as const) {
+      const last = checks.latest({ repositoryId: "repo", environment, workerId: clear });
+      if (last) checks.record({ repositoryId: "repo", environment, workerId: clear, fingerprint: last.fingerprint, imageId: last.imageId, startedAt: new Date().toISOString(), result: "healthy", prerequisites: last.prerequisites.map((one) => ({ ...one, status: "passed" as const })) });
+    }
+    expect(problems(world).filter((problem) => problem.prerequisite === "command:no-such-tool-xyz").map((problem) => problem.workerId)).toEqual([world.identity.workerId]);
+    expect(await world.run(success)).toMatchObject({ status: "pass" });
+    expect(await ownersOf(world)).toEqual([clear]);
+  });
+
+  test("AC-34 AC-38 the placement never falls back to a worker with a problem the job needs, even when it is the only one that fits", async () => {
+    const world = await remoteWorld(cleanups, { connection: { avoids: (_workerId, request) => !request.id.startsWith("environment-check:") } });
+    const blocked = await world.run(success);
+    expect(JSON.stringify(blocked)).toContain("open environment problem");
+    expect(await world.runs()).toEqual([]);
+    expect(world.startedHere).toEqual([]);
+  });
+
+  test("AC-34 AC-38 a service that failed its readiness on a worker only turns away the jobs that use it", async () => {
+    const { workerHasProblem } = await import("../../src/tasks/environment-wait");
+    const world = await remoteWorld(cleanups, { extra: {}, connection: { avoids: () => false } });
+    const checks = world.store.environmentChecks();
+    const key = { repositoryId: "repo", environment: "script" as const, workerId: world.identity.workerId };
+    checks.setCurrent({ ...key, fingerprint: "f", imageId: "" });
+    checks.record({ ...key, fingerprint: "f", imageId: "", startedAt: new Date().toISOString(), result: "failed", prerequisites: [{ id: "service:postgres", status: "failed", detail: "the service postgres did not become ready" }] });
+    expect(workerHasProblem(world.store, "repo", key.workerId, { environment: "script", services: ["postgres"] })).toBe(true);
+    expect(workerHasProblem(world.store, "repo", key.workerId, { environment: "script", services: [] })).toBe(false);
   });
 });
 
