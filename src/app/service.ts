@@ -35,9 +35,10 @@ import { IssueExecutor } from "./issue-executor";
 import { infrastructureRetry, isUsageLimitError } from "./retry-policy";
 import { causeOfFailure } from "./stop-cause";
 import type { StopCause } from "../core/stop-cause";
+import type { StopFacts } from "../core/stop-facts";
 import { classifyUpstreamError } from "../tasks/upstream-error";
 import { createTaskRegistry } from "../tasks/catalogue";
-import { TransientScriptError } from "../tasks/contract";
+import { ScriptFailedError, TransientScriptError } from "../tasks/contract";
 import type { TaskDeps } from "../tasks/deps";
 import { criteriaOf, ISSUE_LEFT_OPEN_MARKER } from "../tasks/item";
 import { isCriterionApprovedAt } from "../db/review-records";
@@ -166,6 +167,15 @@ function hasTransientScriptCause(error: unknown): boolean {
     error = error.cause;
   }
   return false;
+}
+
+/** The script failure in an error's causes, or null: the stage does not retry it. */
+function scriptFailureCause(error: unknown): ScriptFailedError | null {
+  for (let depth = 0; depth < 4 && error instanceof Error; depth += 1) {
+    if (error instanceof ScriptFailedError) return error;
+    error = error.cause;
+  }
+  return null;
 }
 
 export class ConveyorService {
@@ -1174,6 +1184,11 @@ export class ConveyorService {
         if (event.issueId) void this.updateStatusComment(event.issueId).catch((error: unknown) => log.warn("Could not refresh the status comment", { item: event.issueId ?? undefined }, error));
       });
     }
+    // An Operator run that failed before recording anything leaves no explanation event, yet the comment says the Operator could not write one.
+    this.events.subscribe("run.finished", "refresh the status comment of a stop whose Operator run failed", (event) => {
+      if (!event.issueId || event.payload.status !== "failed" || this.store.getRun(event.payload.runId)?.kind !== "steering") return;
+      void this.updateStatusComment(event.issueId).catch((error: unknown) => log.warn("Could not refresh the status comment", { item: event.issueId ?? undefined }, error));
+    });
     this.events.subscribe("ci.runUpdated", "look again at a stop waiting for a rerun", () => {
       for (const issue of this.store.listIssues()) this.#recovery.onCi(issue.id);
     });
@@ -1647,6 +1662,23 @@ export class ConveyorService {
     this.releaseOutageItem(issue.id);
   }
 
+  /** Stops at once for a failure that another attempt would only repeat; false for any other. */
+  private async stopWithoutRetry(issue: StoredIssue, stageId: string, error: unknown, message: string): Promise<boolean> {
+    if (error instanceof ContextSizeError) {
+      // The same context is rebuilt on every retry, so retrying only delays the stop.
+      this.releaseOutageItem(issue.id);
+      log.error("Stage context is over its byte limit; stopping as error", { ...this.itemFields(issue.id), stage: stageId }, error);
+      await this.stopAfterContextSize(issue.id, stageId, `${displayName(stageId)} stopped: ${message}`, 0);
+      return true;
+    }
+    const script = scriptFailureCause(error);
+    if (!script) return false;
+    this.releaseOutageItem(issue.id);
+    log.error("A stage script failed; stopping", { ...this.itemFields(issue.id), stage: stageId }, error);
+    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped: ${script.message}`, causeOfFailure(error), { kind: "script-failed", output: script.message });
+    return true;
+  }
+
   /**
    * A stage that failed outside its own tasks (runner crash, provider outage, a bug in Conveyor) is
    * retried with exponential backoff and, once `settings.retries` is used up, stopped as `error` with
@@ -1657,13 +1689,7 @@ export class ConveyorService {
     const stageId = this.store.getStageState(issue.id)?.stageId ?? issue.projectedStage ?? "";
     const previous = this.#infrastructureFailures.get(issue.id);
     const failures = previous?.stageId === stageId ? previous.count + 1 : 1;
-    if (error instanceof ContextSizeError) {
-      // The same context is rebuilt on every retry, so retrying only delays the stop.
-      this.releaseOutageItem(issue.id);
-      log.error("Stage context is over its byte limit; stopping as error", { ...this.itemFields(issue.id), stage: stageId }, error);
-      await this.stopAfterContextSize(issue.id, stageId, `${displayName(stageId)} stopped: ${message}`, 0);
-      return;
-    }
+    if (await this.stopWithoutRetry(issue, stageId, error, message)) return;
     const upstream = classifyUpstreamError(error);
     if (hasTransientScriptCause(error)) {
       await this.waitOutGithubOutage(issue, stageId, failures, message, previous?.stageId === stageId ? previous.waiting?.since : undefined, "script");
@@ -1700,7 +1726,7 @@ export class ConveyorService {
       return;
     }
     log.error("Stage stopped as error after repeated failures", { ...this.itemFields(issue.id), stage: stageId, attempts: failures }, error);
-    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped after ${failures} failed attempts: ${message}`, causeOfFailure(error));
+    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped after ${failures} failed attempts: ${message}`, causeOfFailure(error), { kind: "repeated-failures", attempts: failures, lastError: message });
   }
 
   /** The running GitHub outage, for the status and dashboard views. */
@@ -1729,6 +1755,7 @@ export class ConveyorService {
         cause === "script"
           ? `A stage script has reported a temporary failure since ${since}; waited ${formatDuration(this.config.github.outageWaitLimit)} (github.outageWaitLimit) without recovery. Last error: ${message}`
           : `GitHub has been unavailable since ${since}; waited ${formatDuration(this.config.github.outageWaitLimit)} (github.outageWaitLimit) without recovery. Last error: ${message}`,
+        "Other", { kind: cause === "script" ? "script-temporary" : "github-outage", since, lastError: message },
       );
       // The stop needs GitHub too: when it failed, keep the recovery work and try again later.
       if (stopped) return;
@@ -1806,7 +1833,7 @@ export class ConveyorService {
     this.#retryTimers.add(timer);
   }
 
-  private async stopStage(issue: StoredIssue, stageId: string, state: string, reason: string, cause: StopCause = "Other"): Promise<boolean> {
+  private async stopStage(issue: StoredIssue, stageId: string, state: string, reason: string, cause: StopCause = "Other", facts?: StopFacts): Promise<boolean> {
     let stopped = true;
     this.#infrastructureFailures.delete(issue.id);
     this.releaseOutageItem(issue.id);
@@ -1826,7 +1853,7 @@ export class ConveyorService {
       issue,
       stages: pipeline.stages.map((stage) => stage.id),
       labels: this.config.labels,
-      result: { kind: "stopped", stageId, state, reason, requiredFixes: [], feedbackCycles: 0, result: null, cause },
+      result: { kind: "stopped", stageId, state, reason, requiredFixes: [], feedbackCycles: 0, result: null, cause, ...(facts ? { facts } : {}) },
       actor: { name: "Conveyor", title: "Orchestrator" },
     }).catch((transitionError) => {
       stopped = false;

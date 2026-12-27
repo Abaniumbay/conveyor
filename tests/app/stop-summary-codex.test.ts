@@ -190,7 +190,11 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     f.stop("stop-1");
     const before = snapshot(f);
     await f.finish();
-    expect(snapshot(f)).toEqual(before);
+    // The failed run is reported, so the status comment on the issue is written again; nothing else moves.
+    const { mutation: _before, ...held } = before;
+    const { mutation: after, ...now } = snapshot(f);
+    expect(now).toEqual(held);
+    expect(after?.operation ?? "comment.status.upsert").toBe("comment.status.upsert");
     expect(f.store.listStageTransitions("item").at(-1)!.reason).toBe(MULTI_LINE_REASON);
 
     const model = dashboardViews(f.service).dashboard("csrf", { view: "board", repositoryId: null, column: null, page: 1, doneLimit: 20, runId: null, issueId: "item", repositoryIds: [], q: "", state: null, recentTypes: [], recentCursor: null });

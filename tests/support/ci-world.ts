@@ -126,7 +126,7 @@ export async function ciWorld(options: WorldOptions = {}) {
       return { change, checks: [], pullRequest: { number: change.number, url: change.url, state: change.state, merged: false, mergedAt: null, mergeCommitSha: null, draft: false, mergeState: null, headBranch: "conveyor/7", headSha: change.headSha, baseBranch: "main" } };
     },
   } as unknown as CodeHost;
-  const parsed = repositoryCiSchema.parse({ mode: "required", ...options.ci });
+  const parsed = repositoryCiSchema.parse({ mode: "required", ...options.ci, flaky: { maxReruns: 1, ...(options.ci?.flaky as object | undefined) } });
   const config = options.config ?? { repositories: { repo: { ci: parsed } } } as never;
   const deps: TaskDeps = {
     store, config, items: {} as never, repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },

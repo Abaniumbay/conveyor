@@ -22,7 +22,7 @@ import { CLAUDE_CREDENTIAL_FILE, claudeCommandUnset, claudeCredentials, claudeJo
 import type { AgentFilesystemOptions } from "../../isolation/sandbox";
 import { acquireScratch, assertNoHostTmpWritableRoots } from "../../isolation/scratch";
 import { log } from "../../log/logger";
-import { EMPTY_USAGE, UNAVAILABLE_COST, producerResultSchema, type Artifact, type RunEnvelope } from "../../runner/result";
+import { EMPTY_USAGE, UNAVAILABLE_COST, producerResultSchema, type Artifact, type RunEnvelope, stopExplanationField } from "../../runner/result";
 import type { HarnessRunInput } from "../../harness/types";
 import { sandboxSetupError } from "../../runner/sandbox-failure";
 import { OUTPUT_SCHEMAS } from "../../runner/output-schemas";
@@ -461,7 +461,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     const artifacts = await preserveClaudeCodeHomeArtifacts(artifactsDirectory, preparedHome, value.artifacts);
     const cleanupError = await clearPrivateHome();
     return {
-      stageResult: { outcome: value.outcome, status: value.status, summary: value.summary, reason: value.reason, metrics: value.metrics },
+      stageResult: { outcome: value.outcome, status: value.status, summary: value.summary, reason: value.reason, metrics: value.metrics, ...stopExplanationField(value) },
       sessionId,
       usage,
       cost: { ...UNAVAILABLE_COST },

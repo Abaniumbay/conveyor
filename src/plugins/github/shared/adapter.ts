@@ -113,7 +113,7 @@ export class GhCliTransport implements GitHubTransport {
     if (exitCode !== 0) {
       if (/rate limit/i.test(stderr)) await this.pauseForRateLimit();
       throw new GitHubTransportError(
-        `GitHub API ${request.method} ${request.path} failed: ${stderr.trim() || `exit ${exitCode}`}`,
+        `GitHub API ${request.method} ${request.path} failed: ${stderr.trim() || `exit ${exitCode}`}${refusalReasons(stdout)}`,
         exitCode,
         stderr,
       );
@@ -431,6 +431,28 @@ interface CachingTransport extends GitHubTransport {
 
 const caching = (transport: GitHubTransport): transport is CachingTransport =>
   "applyDelivery" in transport && "forgetRepository" in transport && "forgetChange" in transport && "forgetIssue" in transport;
+
+/**
+ * The reasons GitHub gives in the body of a refused request, which `gh` writes to stdout; its own line says only
+ * "Validation Failed". Nothing when the body is not such a reply.
+ */
+export function refusalReasons(body: string | ArrayBuffer): string {
+  if (typeof body !== "string") return "";
+  let reply: unknown;
+  try {
+    reply = JSON.parse(body);
+  } catch {
+    return "";
+  }
+  const errors = (reply as { errors?: unknown } | null)?.errors;
+  if (!Array.isArray(errors)) return "";
+  const reasons = errors.flatMap((error: unknown) => {
+    if (typeof error === "string") return [error];
+    const { message, field, code } = (error ?? {}) as { message?: string; field?: string; code?: string };
+    return message ? [message] : code ? [field ? `${field}: ${code}` : code] : [];
+  });
+  return reasons.length > 0 ? `: ${reasons.join("; ").slice(0, 1_000)}` : "";
+}
 
 export class GitHubAdapter implements ItemSourceClient {
   constructor(

@@ -4,6 +4,7 @@ import type { StageExecutionResult } from "./pipeline";
 import type { LabelConfiguration } from "./issue-state";
 import { RepositoryPausedError } from "./repository-pause";
 import type { StopCause } from "./stop-cause";
+import type { StopFacts } from "./stop-facts";
 
 export interface TransitionSource {
   replaceConveyorLabels(
@@ -172,6 +173,7 @@ export async function applyStageTransition(
         ...(input.result.kind === "stopped"
           ? { sourceSnapshot: { title: input.issue.title, body: input.issue.body } }
           : {}),
+        ...stopFactsOf(input.result),
         ...(input.result.kind === "stopped" && input.result.retryTargetStage !== undefined
           ? {
               retryTargetStage: input.result.retryTargetStage,
@@ -361,6 +363,13 @@ export async function applyRollupTransition(
     configHash: input.configHash,
   });
   return true;
+}
+
+/** What is known about a stop: the facts its maker gave, else its own reason as the failure that stopped it. */
+function stopFactsOf(result: StageExecutionResult): { stopFacts?: StopFacts } {
+  if (result.kind !== "stopped") return {};
+  if (result.facts !== undefined) return { stopFacts: result.facts };
+  return result.reason.trim() === "" ? {} : { stopFacts: { kind: "failure", message: result.reason } };
 }
 
 /** The cause of a stop and the gate that sent an item back, kept with the transition for the Reports. */

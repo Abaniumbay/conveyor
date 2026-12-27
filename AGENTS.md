@@ -10,6 +10,8 @@ Background reading, only when the task needs it:
 - [SPEC.md](SPEC.md) — the detailed product contract. A change to behaviour it describes must update it.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — what a pull request needs.
 
+Before a release, run the staging scenarios in [docs/release-testing.md](docs/release-testing.md). Do not invent new ones without adding them there.
+
 ## 1. What Conveyor is
 
 Conveyor is a TypeScript service on **Bun 1.5** that moves GitHub issues through a configured

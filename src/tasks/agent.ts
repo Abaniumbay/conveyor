@@ -8,6 +8,7 @@
 // the session when the harness can resume and otherwise starts a fresh attempt that carries the
 // question and answer. Both paths end in the same captured result.
 
+import type { StopFacts } from "../core/stop-facts";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -26,7 +27,7 @@ import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { ContainerSetupError, hostWorkspacePath } from "../isolation/agent-container";
 import { agentEgressFor } from "../isolation/agent-egress";
 import { checkWritableFolder, writableFolderExcludes, writableFoldersOption } from "../isolation/writable-folders";
-import type { RunEnvelope } from "../runner/result";
+import type { RunEnvelope, StopExplanationResult } from "../runner/result";
 import {
   AGENT_STOP_STATUSES, RETURN_TO_PLANNING, RETURN_TO_REFINEMENT, agentActor, agentMessage, conversationForPrompt, conveyorMessage, failedEnvelope, finishRun,
   producerConversationMessage, prompt, startRun, warnOnTokenUsage } from "./agent-support";
@@ -137,7 +138,7 @@ function outcomeOf(deps: Deps, runIds: string[], agentId: string, result: RunEnv
     }
     return fail(reason.trim(), { route: { return: returnStage } });
   }
-  if ((AGENT_STOP_STATUSES as readonly string[]).includes(status)) return stopOrContinue(deps, context, status, summary, reason);
+  if ((AGENT_STOP_STATUSES as readonly string[]).includes(status)) return stopOrContinue(deps, context, status, summary, reason, result.stageResult.stopExplanation);
   if (outcome === "success") return pass(captured);
   return fail(`Agent returned an invalid result: unexpected failure status "${status}" (${reason ?? summary})`, { route: { stop: "error" } });
 }
@@ -167,10 +168,23 @@ function continueBlocked(deps: Deps, context: Partial<TaskContext>, summary: str
   });
 }
 
+/** What is recorded about an agent's stop: its words, its options with only the actions Conveyor can carry out. */
+function agentFacts(deps: Deps, context: Partial<TaskContext>, reason: string, explanation: StopExplanationResult | null | undefined): StopFacts {
+  const sentBack = context.run?.feedback ? { sentBack: context.run.feedback.message } : {};
+  if (!explanation) return { kind: "agent-reason", cause: reason, ...sentBack };
+  const stages = deps.config.pipelines?.[deps.config.repositories?.[deps.repository.id]?.pipeline ?? ""]?.stages ?? [];
+  const earlier = new Set(stages.slice(0, Math.max(0, stages.findIndex((entry) => entry.id === context.run?.stage))).map((entry) => entry.id));
+  const options = explanation.options.map((option) => option.action === "return" && !earlier.has(option.stage ?? "") ? { ...option, action: "retry" as const, stage: null } : option);
+  return { kind: "agent", cause: explanation.cause, options, ...sentBack };
+}
+
 /** The stop a result with a stop status records; a continuable `blocked` result returns for correction instead. */
-function stopOrContinue(deps: Deps, context: Partial<TaskContext>, status: string, summary: string, reason: string | null | undefined) {
+function stopOrContinue(deps: Deps, context: Partial<TaskContext>, status: string, summary: string, reason: string | null | undefined, explanation?: StopExplanationResult | null) {
   const continued = status === "blocked" ? continueBlocked(deps, context, summary, reason) : null;
-  return continued ?? fail(reason ?? summary, { route: { stop: status as (typeof AGENT_STOP_STATUSES)[number] } });
+  return continued ?? fail(reason ?? summary, {
+    route: { stop: status as (typeof AGENT_STOP_STATUSES)[number] },
+    facts: agentFacts(deps, context, reason ?? summary, explanation),
+  });
 }
 
 /** A shutdown abort is authoritative evidence that the control channel was deliberately torn down.
@@ -188,7 +202,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "agent.run",
   kind: "act",
   description:
-    "Runs a configured agent (`agent`, or `agents` in order of preference: the next runs when one's harness cannot) through its harness in the item's workspace (creating or re-attaching it when needed) and captures `{ agentId, status, summary, reason, sessionId, runId }` in `agent`. `needs-input` parks the action until the question is answered, then continues the agent's session when the harness supports resuming and otherwise starts a fresh attempt that carries the question and answer. `blocked` and `rejected` stop with the agent's reason, except that with `settings.continueBlockedWork` on and `web.steering` configured a `blocked` result whose reason names only findings, failing tests or unsatisfied acceptance criteria that the item's recorded evidence (open findings, failed CI runs of the current head, criteria not approved for it) still shows, with no external prerequisite or decision reserved for a person, returns to the stage that corrects them (the `onFail` return of the matching exit gate, else this stage) as a correction carrying that evidence, using one return of `settings.maxReturns`, `return-to-planning` (with a non-empty reason) returns the item to the `planning` stage as a correction carrying the reason (refused when there is no reason or the stages have no `planning` stage), `return-to-refinement` (a planning agent whose criteria must change; with a non-empty reason) returns the item to the `refinement` stage as a correction carrying the reason (refused when there is no reason or the stages have no `refinement` stage), `changes-requested` passes (the exit gate decides) when the item has an open finding, including imported findings or findings from earlier runs, and otherwise stops as an error. An invalid structured result is returned to the same agent once, in the same session, with the validation message; a second one ends the attempt as an infrastructure error retried with the executor's backoff. Only a harness that cannot run (usage limit, process failure or missing CLI) falls back to the next agent; workspace, MCP and protocol errors do not.",
+    "Runs a configured agent (`agent`, or `agents` in order of preference: the next runs when one's harness cannot) through its harness in the item's workspace (creating or re-attaching it when needed) and captures `{ agentId, status, summary, reason, sessionId, runId }` in `agent`. `needs-input` parks the action until the question is answered, then continues the agent's session when the harness supports resuming and otherwise starts a fresh attempt that carries the question and answer. `blocked` and `rejected` stop with the agent's reason, except that with `settings.continueBlockedWork` on and `web.steering` configured a `blocked` result whose reason names only findings, failing tests or unsatisfied acceptance criteria that the item's recorded evidence (open findings, failed CI runs of the current head, criteria not approved for it) still shows, with no external prerequisite or decision reserved for a person, returns to the stage that corrects them (the `onFail` return of the matching exit gate, else this stage) as a correction carrying that evidence, using one return of `settings.maxReturns`, `return-to-planning` (with a non-empty reason) returns the item to the `planning` stage as a correction carrying the reason (refused when there is no reason or the stages have no `planning` stage), `return-to-refinement` (a planning agent whose criteria must change; with a non-empty reason) returns the item to the `refinement` stage as a correction carrying the reason (refused when there is no reason or the stages have no `refinement` stage), a stopping `blocked` or `rejected` result may carry `stopExplanation` (`cause` and two to four `options`, each with `label`, `description`, `recommended` and `recommendedReason`, exactly one recommended with a reason; a result that breaks these rules is an invalid result): the cause and the options, in the agent's order, become the stop's explanation and its choices, and the chosen option's label and description go to the next run; `changes-requested` passes (the exit gate decides) when the item has an open finding, including imported findings or findings from earlier runs, and otherwise stops as an error. An invalid structured result is returned to the same agent once, in the same session, with the validation message; a second one ends the attempt as an infrastructure error retried with the executor's backoff. Only a harness that cannot run (usage limit, process failure or missing CLI) falls back to the next agent; workspace, MCP and protocol errors do not.",
   reads: ["run"],
   continuationReads: ["item", "change", "ci"],
   writes: ["agent"],

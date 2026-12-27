@@ -5,6 +5,7 @@
 
 import type { ConveyorConfig } from "../config/load";
 import type { ItemStore, JournalStore } from "../db/ports";
+import type { StopFacts, AgentStopOption } from "./stop-facts";
 
 export const STOPPED_STATES = ["blocked", "error", "needs-intervention", "rejected"] as const;
 export type StoppedState = (typeof STOPPED_STATES)[number];
@@ -14,6 +15,8 @@ export type OptionKind = (typeof OPTION_KINDS)[number];
 
 export const CERTAINTIES = ["certain", "likely", "unknown"] as const;
 export type Certainty = (typeof CERTAINTIES)[number];
+/** `reported`: the words of the agent that stopped, which Conveyor has not checked. */
+export type ViewCertainty = Certainty | "reported";
 
 export const MAX_RETRY_LATER_MINUTES = 24 * 60;
 
@@ -57,7 +60,7 @@ export interface StopExplanationView {
   whatHappened: string;
   /** The whole why part, as a sentence a reader can take as it is. */
   why: string;
-  certainty: Certainty;
+  certainty: ViewCertainty;
   /** The cause as recorded; null when it is not known (an unknown cause is never presented as one). */
   cause: string | null;
   holdsUp: { waiting: string[]; summary: string };
@@ -84,7 +87,9 @@ export function fallbackSentence(state: StoppedState): string {
 }
 
 /** The why part: the cause with how sure Conveyor is, or the statement that it is not known. */
-export function whyText(cause: string, certainty: Certainty): string {
+export function whyText(cause: string, certainty: ViewCertainty): string {
+  if (certainty === "reported") return `The agent says: ${cause.trim()}`;
+  // Recorded explanations are written by the Operator: its words, with how sure it says it is.
   if (certainty === "unknown") return "The cause is not known. Open the technical reason for the details.";
   return `${certainty === "certain" ? "Cause (certain)" : "Likely cause"}: ${cause.trim()}`;
 }
@@ -191,7 +196,7 @@ function textError(input: RecordedExplanation, context: RecordContext): string |
 }
 
 /** Why the set of options is not one to choose from, or null: two to four, exactly one recommended with its reason. */
-function optionCountError(options: RecordedExplanation["options"]): string | null {
+export function optionCountError(options: ReadonlyArray<{ recommended: boolean; recommendedReason?: string | null | undefined }>): string | null {
   if (options.length < 2) return "Give at least two options";
   if (options.length > 4) return "Give at most four options";
   const recommended = options.filter((option) => option.recommended);
@@ -257,9 +262,47 @@ function viewOptions(recorded: RecordedExplanation | null, stopId: string, stage
   }));
 }
 
+/** Who has to act: nobody while a retry is scheduled, else the recorded or built sentence; a failed Operator is said either way. */
+function actsText(recorded: RecordedExplanation | null, built: Built | null, scheduled: { runAt: string } | null | undefined, operatorFailed: boolean): string {
+  const unwritten = operatorFailed ? " The Operator could not write its explanation for this stop, so this is Conveyor's own wording." : "";
+  if (scheduled) return `Nobody needs to act: Conveyor will retry at ${scheduled.runAt} unless the item has moved on by then.${unwritten}`;
+  const acts = recorded ? recorded.whoActs : (built?.whoActs ?? "You: choose an option below, or answer in your own words.");
+  return `${acts}${unwritten}`;
+}
+
+/** What happened and why, from the facts when Conveyor built them, else from the recorded explanation or the fixed sentences. */
+function headline(built: Built | null, recorded: RecordedExplanation | null, state: Parameters<typeof fallbackSentence>[0], facts: StopFacts | null, sentBack: string | null) {
+  const texts = built ? { whatHappened: built.whatHappened, why: whyText(built.cause, built.certainty), certainty: built.certainty, cause: built.cause } : viewTexts(recorded, state);
+  return { ...texts, why: withSentBack(texts.why, facts, recorded !== null, sentBack) };
+}
+
+/** The Operator's explanation is its account of the stop, said as such, never as something Conveyor checked. */
+function operatorWhy(cause: string, certainty: Certainty): string {
+  if (certainty === "unknown") return whyText(cause, certainty);
+  return `The Operator says${certainty === "likely" ? " this is likely" : ""}: ${cause.trim()}`;
+}
+
+/**
+ * What the stopped stage was last sent back with, while it has not passed since: the failure itself (a CI log's error
+ * lines, a finding), shown beside whatever the agent or the Operator made of it.
+ */
+function sentBackWith(transitions: ReadonlyArray<{ id: string; kind: string; toStage: string | null; fromStage: string | null; reason: string | null }>, stopId: string, stage: string | null): string | null {
+  const before = transitions.slice(0, Math.max(0, transitions.findIndex((entry) => entry.id === stopId)));
+  const last = before.findLast((entry) => (entry.kind === "correction" && entry.toStage === stage) || (entry.kind === "advance" && entry.fromStage === stage));
+  return last?.kind === "correction" ? last.reason : null;
+}
+
+/** The why with the recorded send-back under it, for a stop whose words are an agent's or the Operator's. */
+function withSentBack(why: string, facts: StopFacts | null, recorded: boolean, sentBack: string | null): string {
+  const agent = facts?.kind === "agent" || facts?.kind === "agent-reason";
+  const failure = (agent ? facts.sentBack : undefined) ?? sentBack;
+  return (recorded || agent) && failure ? `${why}\nIt had been sent back with:\n${exact(failure)}` : why;
+}
+
 /**
  * The explanation of the item's current stop as an owner reads it; null when the item is not stopped in one
  * of the four stopped states or has no recorded current stop (an item waiting on an agent's question has none).
+ * The Operator's recorded explanation wins; otherwise the words are built from the facts journaled with the stop.
  */
 export function explainStop(store: ExplainStore, issueId: string): StopExplanationView | null {
   const issue = store.getIssue(issueId);
@@ -267,23 +310,26 @@ export function explainStop(store: ExplainStore, issueId: string): StopExplanati
   const stopId = store.currentStopId(issueId);
   if (stopId === null) return null;
   const stops = store.stopExplanations();
-  const transition = store.listStageTransitions(issueId).find((candidate) => candidate.id === stopId);
+  const transitions = store.listStageTransitions(issueId);
+  const transition = transitions.find((candidate) => candidate.id === stopId);
   const stoppedStage = transition?.toStage ?? issue.projectedStage;
   // Retry now and retry later go where a retry of the item goes: a stopped CI gate with a recorded handoff retries the stage the handoff names.
-  const stage = transition?.retryTargetStage && transition.retryFeedback ? transition.retryTargetStage : stoppedStage;
+  const handoff = Boolean(transition?.retryTargetStage && transition.retryFeedback);
+  const stage = handoff ? transition!.retryTargetStage! : stoppedStage;
   const recorded = stops.get(issueId, stopId);
+  const facts = transition?.stopFacts ?? null;
   const waiting = waitingTitles(store, issueId);
   const waitsText = waiting.length === 0 ? "Nothing waits for it." : `Waiting for it: ${waiting.join("; ")}.`;
   const scheduled = stops.pendingRetry(issueId, stopId);
-  const options = viewOptions(recorded, stopId, stage, () => stops.repeated(issueId, stopId));
+  const built = recorded || !facts ? null : factsView(facts, stopId, stage, issue.projectedState, handoff, () => stops.repeated(issueId, stopId));
+  const operatorFailed = !recorded && stops.summaryFailed(issueId, stopId);
+  const options = built ? built.options : viewOptions(recorded, stopId, stage, () => stops.repeated(issueId, stopId));
   return {
     stopId,
     source: recorded ? "operator" : "fallback",
-    ...viewTexts(recorded, issue.projectedState),
+    ...headline(built, recorded, issue.projectedState, facts, sentBackWith(transitions, stopId, stoppedStage)),
     holdsUp: { waiting, summary: holdsUpText(recorded, waitsText) },
-    whoActs: scheduled
-      ? `Nobody needs to act: Conveyor will retry at ${scheduled.runAt} unless the item has moved on by then.`
-      : recorded ? recorded.whoActs : "You: choose an option below, or answer in your own words.",
+    whoActs: actsText(recorded, built, scheduled, operatorFailed),
     retryAt: scheduled?.runAt ?? null,
     options,
   };
@@ -302,9 +348,150 @@ function viewTexts(recorded: RecordedExplanation | null, state: Parameters<typeo
     };
   }
   return {
-    whatHappened: recorded.whatHappened, why: whyText(recorded.cause, recorded.certainty), certainty: recorded.certainty,
+    whatHappened: recorded.whatHappened, why: operatorWhy(recorded.cause, recorded.certainty), certainty: recorded.certainty === "unknown" ? "unknown" as const : "reported" as const,
     cause: recorded.certainty !== "unknown" ? recorded.cause.trim() : null,
   };
+}
+
+// --- Conveyor's own words for the stops it makes and the stops agents explain --------------------
+
+interface Built { whatHappened: string; cause: string; certainty: ViewCertainty; whoActs?: string; options: ExplanationOption[] }
+interface OptionSpec { label: string; kind: OptionKind; cost: string; recommended?: string; delayMinutes?: number }
+
+const RETRY_COST = "Uses another agent run, and the same stop may come back.";
+const PAUSE_COST = "Nothing moves until you resume the item.";
+const OUTAGE_RETRY_MINUTES = 15;
+
+/** The options of a Conveyor-made stop: the one with a `recommended` reason is the recommendation. */
+function specOptions(stopId: string, revision: string, stage: string | null, specs: OptionSpec[]): ExplanationOption[] {
+  return specs.map((spec, index): ExplanationOption => ({
+    id: optionId(stopId, index, revision), label: spec.label, kind: spec.kind, action: actionText({ kind: spec.kind, delayMinutes: spec.delayMinutes ?? null }, stage),
+    cost: spec.cost, recommended: spec.recommended !== undefined, recommendedReason: spec.recommended ?? null, delayMinutes: spec.delayMinutes ?? null, stage: null,
+  }));
+}
+
+const list = (items: readonly string[]) => items.join(", ");
+/** An error as it was written, line by line. A long one keeps its first line, which says what failed, and its end, where the error usually is. */
+function exact(text: string): string {
+  const lines = text.split("\n").map((entry) => entry.trimEnd()).filter((entry) => entry.trim() !== "");
+  const whole = lines.join("\n");
+  if (whole.length <= 2_000) return whole;
+  return `${lines[0]!.slice(0, 300)}\n…\n${whole.slice(-1_600)}`;
+}
+const sentence = (text: string) => { const trimmed = text.trim(); return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`; };
+
+/** An agent's options, each with the action Conveyor really carries out for it. */
+function agentOptions(options: readonly AgentStopOption[], stopId: string, stage: string | null): ExplanationOption[] {
+  const revision = `agent:${JSON.stringify(options)}`;
+  return options.map((option, index): ExplanationOption => {
+    const kind = option.action === "pause" || option.action === "return" ? option.action : "retry-now";
+    return {
+      id: optionId(stopId, index, revision), label: option.label, kind,
+      action: `${option.description.trim()} ${actionText({ kind, stage: option.stage }, stage)}`, cost: kind === "pause" ? PAUSE_COST : "Uses another agent run.",
+      recommended: option.recommended, recommendedReason: option.recommended ? option.recommendedReason : null, delayMinutes: null, stage: kind === "return" ? option.stage ?? null : null,
+    };
+  });
+}
+
+/** A stop whose words come from whoever failed or stopped it: a task's message, or an agent's own account. */
+function toldView(facts: Extract<StopFacts, { kind: "failure" | "agent" | "agent-reason" }>, stopId: string, stage: string | null, state: StoppedState, repeated: () => boolean): Built {
+  const whatHappened = fallbackSentence(state);
+  if (facts.kind === "failure") return { whatHappened, cause: exact(facts.message), certainty: "certain", options: fallbackOptions(stopId, { stage, repeated: repeated() }) };
+  const options = facts.kind === "agent" ? agentOptions(facts.options, stopId, stage) : fallbackOptions(stopId, { stage, repeated: repeated() });
+  return { whatHappened, cause: exact(facts.cause), certainty: "reported", options };
+}
+
+/** The words and options of a stop from its facts. */
+function factsView(facts: StopFacts, stopId: string, stage: string | null, state: StoppedState, handoff: boolean, repeated: () => boolean): Built {
+  const revision = (extra = "") => `facts:${JSON.stringify(facts)}:${extra}`;
+  const again = "The same stop came back after a retry with nothing changed, so another retry is unlikely to help.";
+  switch (facts.kind) {
+    case "return-limit":
+      return {
+        whatHappened: `The item was sent back the maximum number of times (${facts.maxReturns}) and still did not pass, so it stopped.`,
+        cause: exact(facts.lastFailure), certainty: "certain",
+        options: specOptions(stopId, revision(), stage, [
+          { label: "Pause", kind: "pause", cost: PAUSE_COST, recommended: `Sending it back ${facts.maxReturns === 1 ? "once" : `${facts.maxReturns} times`} did not fix the last failure, so a plain retry would likely end the same way. Read the failure first.` },
+          { label: "Retry now", kind: "retry-now", cost: RETRY_COST },
+        ]),
+      };
+    case "ci-rerun-failed":
+      return {
+        whatHappened: "Required CI failed again after Conveyor had rerun it, so the item stopped.",
+        cause: `The required check${facts.checks.length === 1 ? "" : "s"} ${list(facts.checks)} failed again after being rerun automatically.`, certainty: "certain",
+        options: ciOptions(stopId, revision(), stage, handoff, repeated()),
+      };
+    case "flaky-tests":
+      return {
+        whatHappened: "Required CI still fails in tests that are known to be flaky, and the automatic reruns are used up, so the item stopped.",
+        cause: `${list(facts.tests)} ${facts.tests.length === 1 ? "is a known flaky test" : "are known flaky tests"}, and failed again after the reruns were spent.`, certainty: "certain",
+        options: ciOptions(stopId, revision(), stage, handoff, repeated()),
+      };
+    case "out-of-memory":
+      return {
+        whatHappened: "A script step stopped because its container ran out of memory.",
+        cause: `A process in the step's container was killed because the container ran out of memory${facts.memory ? ` (limit ${facts.memory})` : ""}.`, certainty: "certain",
+        whoActs: "You: raise settings.resources.memory for the step, its stage, the repository or the root, then retry the item.",
+        options: specOptions(stopId, revision(), stage, [
+          { label: "Pause", kind: "pause", cost: PAUSE_COST, recommended: "The step would be killed again until the memory limit is raised; pause, raise it, then retry." },
+          { label: "Retry now", kind: "retry-now", cost: "Fails the same way unless the memory limit was raised first." },
+        ]),
+      };
+    case "script-failed":
+      return {
+        whatHappened: "A script of this stage failed, so the item stopped. Its error is below, as it was written.",
+        cause: exact(facts.output), certainty: "certain",
+        options: specOptions(stopId, revision(), stage, [
+          { label: "Pause", kind: "pause", cost: PAUSE_COST, recommended: "Running it again without changing anything would fail the same way. Fix what the error names, then retry." },
+          { label: "Retry now", kind: "retry-now", cost: RETRY_COST },
+        ]),
+      };
+    case "repeated-failures":
+      return {
+        whatHappened: "The stage failed outside its own tasks several times in a row, and Conveyor stopped retrying it.",
+        cause: `${facts.attempts} attempts failed; the last error was:\n${exact(facts.lastError)}`, certainty: "certain",
+        options: repeatedOptions(stopId, revision(), stage, repeated()),
+      };
+    case "github-outage":
+      return {
+        whatHappened: "GitHub stayed unavailable for longer than Conveyor waits for it, so the item stopped.",
+        cause: `GitHub was unavailable since ${facts.since}. The last error was: ${sentence(exact(facts.lastError))}`, certainty: "certain",
+        options: outageOptions(stopId, revision(), stage, "GitHub usually recovers on its own; a later attempt costs nothing while it is down."),
+      };
+    case "script-temporary":
+      return {
+        whatHappened: "A stage script kept reporting a temporary failure for longer than Conveyor waits, so the item stopped.",
+        cause: `A stage script reported a temporary failure since ${facts.since}. The last error was: ${sentence(exact(facts.lastError))}`, certainty: "certain",
+        options: outageOptions(stopId, revision(), stage, "A temporary failure may clear by itself; a later attempt costs nothing while it lasts."),
+      };
+    default:
+      return toldView(facts, stopId, stage, state, repeated);
+    }
+
+  function ciOptions(id: string, rev: string, at: string | null, handedOff: boolean, isRepeated: boolean): ExplanationOption[] {
+    const retry: OptionSpec = { label: "Retry now", kind: "retry-now", cost: RETRY_COST };
+    const pause: OptionSpec = { label: "Pause", kind: "pause", cost: PAUSE_COST };
+    if (handedOff && !isRepeated) {
+      return specOptions(id, rev + "ci", at, [
+        { ...retry, label: `Retry: hand the failure to ${at ? `the ${at} stage` : "its stage"}`, recommended: "The failure is handed to the stage that can fix it, together with the failing checks." }, pause,
+      ]);
+    }
+    return specOptions(id, rev + "ci", at, [retry, { ...pause, recommended: isRepeated ? again : "Nothing tells the stage what to fix, so a retry would only meet the same failure." }]);
+  }
+}
+
+function repeatedOptions(stopId: string, revision: string, stage: string | null, isRepeated: boolean): ExplanationOption[] {
+  return specOptions(stopId, `${revision}:${isRepeated}`, stage, isRepeated
+    ? [{ label: "Retry now", kind: "retry-now", cost: RETRY_COST }, { label: "Pause", kind: "pause", cost: PAUSE_COST, recommended: "The same stop came back after a retry with nothing changed, so another retry is unlikely to help." }]
+    : [{ label: "Retry now", kind: "retry-now", cost: RETRY_COST, recommended: "The failures were outside the work itself, and finished work is kept if it stops again." }, { label: "Pause", kind: "pause", cost: PAUSE_COST }]);
+}
+
+function outageOptions(stopId: string, revision: string, stage: string | null, reason: string): ExplanationOption[] {
+  return specOptions(stopId, revision, stage, [
+    { label: `Retry in ${formatDelay(OUTAGE_RETRY_MINUTES)}`, kind: "retry-later", delayMinutes: OUTAGE_RETRY_MINUTES, cost: "The item stays stopped until then.", recommended: reason },
+    { label: "Retry now", kind: "retry-now", cost: RETRY_COST },
+    { label: "Pause", kind: "pause", cost: PAUSE_COST },
+  ]);
 }
 
 /** The earlier stages of the item's pipeline before `stageId`. */

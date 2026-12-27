@@ -1,3 +1,4 @@
+import { NoChangesError } from "../../src/codehost/types";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -189,6 +190,16 @@ describe("change.load", () => {
 });
 
 describe("change.ensure", () => {
+  test("a branch with nothing of its own stops and says what the last agent found", async () => {
+    const w = await world();
+    w.store.appendConversationMessage({ issueId: "i1", runId: "run1", stageId: "implementation", actorType: "agent", actorId: "kaveh", actorName: "Kaveh", actorTitle: null, message: "The command already exists on main." });
+    w.deps.codeHost!.ensureChange = async () => { throw new NoChangesError("conveyor/7-r1-x", "main"); };
+    const result = await run("change.ensure", { context: repository(), deps: w.deps });
+    expect(result).toMatchObject({ status: "fail", route: { stop: "blocked" } });
+    expect((result as { message: string }).message).toContain("nothing to open a pull request for");
+    expect((result as { message: string }).message).toContain("The command already exists on main.");
+  });
+
   test("pushes, ensures with the closing reference, stores the change and invalidates change and workspace", async () => {
     const w = await world({}, false);
     const result = await run("change.ensure", { context: repository(), deps: w.deps });

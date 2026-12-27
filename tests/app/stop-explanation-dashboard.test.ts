@@ -93,7 +93,7 @@ describe("a stop's explanation on the dashboard", () => {
     const stopId = transition("item", "stopped", REASON);
     store.stopExplanations().record("item", stopId, V);
     const html = page("item");
-    for (const text of [V.whatHappened, V.cause, "Likely cause", "Build search UI", "Add export", V.holdsUp, V.whoActs, "Run it again", "Pause the item",
+    for (const text of [V.whatHappened, V.cause, "The Operator says this is likely", "Build search UI", "Add export", V.holdsUp, V.whoActs, "Run it again", "Pause the item",
       "Uses another agent run.", "Nothing moves until you resume it.", "Runs the implementation stage again", "Pauses the item and keeps its branch"]) {
       expect(html).toContain(text);
     }

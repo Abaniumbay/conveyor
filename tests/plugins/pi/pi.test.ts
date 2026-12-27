@@ -217,6 +217,17 @@ describe("pi runner", () => {
     }
   });
 
+  test("AC-14.5: the run envelope carries the stop explanation", async () => {
+    const f = await fixture();
+    const explanation = { cause: "The database migration needs a decision.", options: [
+  { label: "Use the old table", description: "Keeps the old schema.", recommended: true, recommendedReason: "Smallest change." },
+  { label: "Rename it", description: "Renames the table.", recommended: false, recommendedReason: null },
+  { label: "Split it", description: "Two tables.", recommended: false, recommendedReason: null },
+] };
+    await writeFile(f.events, piEvents("sess-1", [assistant(result({ ...VALID_RESULT, outcome: "failure", status: "blocked", reason: "r", stopExplanation: explanation }))]));
+    expect((await f.run()).stageResult.stopExplanation).toEqual(explanation);
+  });
+
   test("a failed or aborted model response fails the run although pi exits 0", async () => {
     const f = await fixture();
     await writeFile(f.events, [

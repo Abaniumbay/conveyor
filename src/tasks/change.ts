@@ -2,6 +2,7 @@
 // `change.load` reads the stored change live. `change.merge` squashes only the head that
 // review (and, when CI is required, CI) passed: the code host refuses if the head moved.
 
+import { NoChangesError } from "../codehost/types";
 import { z } from "zod";
 
 import { pushAndEnsureChange } from "../codehost/actions";
@@ -21,7 +22,7 @@ import { reviewScopeOf, unknownScope } from "./review-scope";
  * workspace, the delivery state and the whole code host (opening a change pushes the branch too).
  */
 export type ChangeTaskDeps = ChangeCriteriaDeps & ChangeFindingsDeps & Pick<TaskDeps, "delivery"> & {
-  store: Pick<TaskStore, "getActiveWorkspace" | "getIssue" | "getCurrentPullRequest" | "reviewThreads" | "reviewRounds" | "upsertPullRequest">;
+  store: Pick<TaskStore, "getActiveWorkspace" | "getIssue" | "getCurrentPullRequest" | "reviewThreads" | "reviewRounds" | "upsertPullRequest" | "listConversationMessages">;
   codeHost?: CodeHost | null;
 };
 
@@ -112,7 +113,11 @@ const ensure: TaskDefinition<z.output<typeof ensureConfig>, unknown, Deps> = {
     const ensured = await pushAndEnsureChange({
       codeHost: codeHostOf(deps), store: deps.store, address: deps.repository.address, issue, workspace,
       base: deps.repository.baseBranch, closes: config.closingReference !== false,
+    }).catch((error: unknown) => {
+      if (error instanceof NoChangesError) return error;
+      throw error;
     });
+    if (ensured instanceof NoChangesError) return nothingToChange(deps, ensured);
     if (!ensured.pushed) return fail(ensured.reason, { route: { retry: true } });
     if (config.criteriaChecklist) {
       const stored = deps.store.getCurrentPullRequest(deps.issueId);
@@ -122,6 +127,12 @@ const ensure: TaskDefinition<z.output<typeof ensureConfig>, unknown, Deps> = {
     return pass();
   },
 };
+
+/** Another run would find the same, so the item stops with what the last agent said it found. */
+function nothingToChange(deps: Deps, error: NoChangesError) {
+  const said = deps.store.listConversationMessages(deps.issueId, 100).findLast((message) => message.actorType === "agent")?.message;
+  return blocked(said ? `${error.message}\nThe last agent reported:\n${said}` : error.message);
+}
 
 const merge: TaskDefinition<z.output<typeof mergeConfig>, unknown, Deps> = {
   name: "change.merge",

@@ -63,6 +63,21 @@ describe("Codex output schema validation", () => {
     }
   });
 
+  test("AC-20.1: the producer schema describes the stop explanation fields, required and nullable", () => {
+    const schema = JSON.parse(OUTPUT_SCHEMAS.producer) as JsonSchema;
+    const explanation = schema.properties!.stopExplanation!;
+    expect(schema.required).toContain("stopExplanation");
+    expect(explanation.type).toEqual(["object", "null"]);
+    const { cause, options } = explanation.properties!;
+    expect(cause!.type).toBe("string");
+    expect(options).toMatchObject({ type: "array", minItems: 2, maxItems: 4 });
+    const item = options!.items as JsonSchema;
+    expect(Object.keys(item.properties!)).toEqual(["label", "description", "recommended", "recommendedReason", "action", "stage"]);
+    expect(item.properties!.recommended!.type).toBe("boolean");
+    for (const field of [cause!, ...Object.values(item.properties!)]) expect(String(field.description ?? "").length).toBeGreaterThan(0);
+    expect(findStrictObjectSchemaViolations(schema, "producer")).toEqual([]);
+  });
+
   test("reports every strict object-schema violation", () => {
     const fixtures: Array<[string, JsonSchema, string]> = [
       ["missing-required", { type: "object", properties: {}, additionalProperties: false }, "missing required array"],

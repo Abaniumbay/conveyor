@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+import { optionCountError } from "../core/stop-explanation";
+import { agentStopOptionSchema } from "../core/stop-facts";
+
 const usageSchema = z
   .object({
     inputTokens: z.number().int().nonnegative().default(0),
@@ -24,6 +27,20 @@ const artifactSchema = z
   })
   .strict();
 
+/** A failing agent's account of why it stopped and the choices the owner has; the options follow the rules the Operator's explanation follows. */
+const stopExplanationSchema = z
+  .object({
+    cause: z.string().trim().min(1),
+    options: z.array(agentStopOptionSchema),
+  })
+  .strict()
+  .superRefine((explanation, context) => {
+    const problem = optionCountError(explanation.options);
+    if (problem !== null) context.addIssue({ code: "custom", path: ["options"], message: problem });
+  });
+
+export type StopExplanationResult = z.output<typeof stopExplanationSchema>;
+
 export const producerResultSchema = z
   .object({
     version: z.literal(1),
@@ -36,6 +53,7 @@ export const producerResultSchema = z
     usage: usageSchema.optional(),
     cost: costSchema.optional(),
     artifacts: z.array(artifactSchema).default([]),
+    stopExplanation: stopExplanationSchema.nullable().optional(),
   })
   .strict()
   .superRefine((result, context) => {
@@ -58,6 +76,8 @@ export interface RunEnvelope {
     summary: string;
     reason: string | null;
     metrics: Record<string, unknown>;
+    /** A failing agent's cause and options for the owner; absent when it gave none. */
+    stopExplanation?: StopExplanationResult | null;
   };
   sessionId: string | null;
   usage: z.output<typeof usageSchema>;
@@ -81,3 +101,8 @@ export const UNAVAILABLE_COST: RunEnvelope["cost"] = {
   currency: "USD",
   source: "unavailable",
 };
+
+/** The stop explanation of a result as a field to spread into a stage result: absent when the agent gave none. */
+export function stopExplanationField<T>(value: { stopExplanation?: T }): { stopExplanation?: NonNullable<T> } {
+  return value.stopExplanation ? { stopExplanation: value.stopExplanation as NonNullable<T> } : {};
+}

@@ -11,8 +11,7 @@ import {
   isStatusComment,
   verifyGitHubSignature,
   type GitHubTransport,
-  type GitHubTransportRequest,
-} from "../../../../src/plugins/github/shared/adapter";
+  type GitHubTransportRequest, refusalReasons } from "../../../../src/plugins/github/shared/adapter";
 import { GitHubReadCache } from "../../../../src/plugins/github/shared/read-cache";
 import { isSourceAccessDenied } from "../../../../src/source/client";
 
@@ -1109,4 +1108,11 @@ describe("webhook deliveries", () => {
     await new GitHubAdapter(transport, "conveyor").redeliverHookDelivery("owner/my-app", 7, LARGE_ID);
     expect(transport.requests[0]).toMatchObject({ method: "POST", path: `repos/owner/my-app/hooks/7/deliveries/${LARGE_ID}/attempts` });
   });
+});
+
+test("a refused request says GitHub's own reasons", () => {
+  const body = JSON.stringify({ message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: "No commits between main and topic" }, { field: "head", code: "invalid" }] });
+  expect(refusalReasons(body)).toBe(": No commits between main and topic; head: invalid");
+  expect(refusalReasons("not json")).toBe("");
+  expect(refusalReasons(JSON.stringify({ message: "Not Found" }))).toBe("");
 });

@@ -9,6 +9,7 @@ import { defaultRunVariables } from "../../src/isolation/run-environment";
 import { CodexRunnerError, runCodex } from "../../src/plugins/codex/codex";
 import { bwrapUnavailableReason } from "../support/bwrap";
 import { InfrastructureError } from "../../src/tasks/contract";
+import { explainStop } from "../../src/core/stop-explanation";
 import { IssueExecutor } from "../../src/app/issue-executor";
 import { ConveyorService } from "../../src/app/service";
 import { deliveryWorld } from "../support/delivery-world";
@@ -20,7 +21,7 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-async function setup() {
+async function setup(attempts = 2) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-infra-retry-"));
   directories.push(root);
   const repositoryPath = path.join(root, "repo");
@@ -32,7 +33,7 @@ settings:
   logs: ${root}/logs
   workspaces: ${root}/workspaces
   artifacts: ${root}/artifacts
-  retries: { infrastructureAttempts: 2, usageLimitAttempts: unlimited, minBackoff: 1s, maxBackoff: 4s }
+  retries: { infrastructureAttempts: ${attempts}, usageLimitAttempts: unlimited, minBackoff: 1s, maxBackoff: 4s }
 web: {}
 sources: { github: { type: github } }
 runners: { codex: { type: codex } }
@@ -103,6 +104,36 @@ describe("infrastructure failures", () => {
     }
   });
 
+  test("AC-10.1 AC-10.2: with no Operator the explanation gives the number of failed attempts and the last attempt's error, whatever the attempts setting is", async () => {
+    for (const attempts of [1, 2]) {
+      // The runner fails differently on every run; the deterministic retry advancement is the world putting the stage back to ready.
+      const world = await deliveryWorld({
+        failAgent: ({ count }) => new Error(`boom ${count}`),
+        settings: { retries: { infrastructureAttempts: attempts, usageLimitAttempts: "unlimited", minBackoff: "1s", maxBackoff: "4s" } },
+      });
+      try {
+        for (let run = 0; run < attempts; run += 1) {
+          await world.step();
+          expect(world.labelWrites).toEqual([]);
+          world.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+        }
+        await world.step();
+        expect(world.labelWrites.at(-1)).toContain("conveyor:error");
+        // The world's reconciler is stubbed: set the projection the labels it just wrote would give.
+        world.store.setIssueProjection("issue", { stage: "refinement", state: "error", warning: null });
+        const view = explainStop(world.store, "issue")!;
+        expect(view.certainty).toBe("certain");
+        expect(view.why).not.toMatch(/not known/i);
+        expect(view.why).toContain(`${attempts + 1} attempts`);
+        expect(view.why).toContain(`boom ${attempts + 1}`);
+        expect(view.why).not.toContain("boom 1");
+        expect(view.options.filter((option) => option.recommended)).toHaveLength(1);
+      } finally {
+        await world.close();
+      }
+    }
+  });
+
   test("an item whose context cannot fit stops as error on the first failed save, without retry, and the note names the key and the setting", async () => {
     // Same limit, two different largest keys: the base context's "repository", and an oversized agent summary's "agent".
     for (const [summary, key] of [[undefined, "repository"], ["x".repeat(3_000), "agent"]] as const) {
@@ -123,6 +154,20 @@ describe("infrastructure failures", () => {
       } finally {
         await world.close();
       }
+    }
+  });
+
+  test("AC-13.3: a stop for a context over its byte limit has a known cause that names the limit", async () => {
+    const world = await deliveryWorld({ settings: { history: { contextSummaryBytes: 1_000 } } });
+    try {
+      await world.step();
+      world.store.setIssueProjection("issue", { stage: world.store.getStageState("issue")!.stageId, state: "error", warning: null });
+      const view = explainStop(world.store, "issue")!;
+      expect(view.certainty).not.toBe("unknown");
+      expect(view.why).not.toMatch(/not known/i);
+      expect(view.why).toMatch(/over the 1000 byte limit/);
+    } finally {
+      await world.close();
     }
   });
 

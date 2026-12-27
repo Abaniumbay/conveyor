@@ -11,6 +11,7 @@ import { systemd } from "../../src/cli/commands/service";
 import { runCli } from "../../src/cli/main";
 import type { ConveyorConfig } from "../../src/config/load";
 import { createControlHandler, serveControlSocket } from "../../src/control/server";
+import { applyStageTransition } from "../../src/core/transition";
 import { ConveyorStore } from "../../src/db/store";
 import { fallbackSentence, type RecordedExplanation } from "../../src/core/stop-explanation";
 import { ReviewFindings } from "../../src/db/review-findings";
@@ -1550,7 +1551,7 @@ describe("choosing among a stopped item's options", () => {
     expect(shown).toContain("Item 2");
     expect(shown).toContain(EXPLANATION.whoActs);
     expect(shown).toContain(EXPLANATION.holdsUp);
-    for (const text of ["What happened", EXPLANATION.whatHappened, "Why", "Likely cause: The build ran out of memory.", "What it holds up", "Who has to act", "Options", "Run it again", "Try again later", "Pause the item", "Uses another agent run.", "The item waits half an hour.", "recommended", "The limit was hit once."]) {
+    for (const text of ["What happened", EXPLANATION.whatHappened, "Why", "The Operator says this is likely: The build ran out of memory.", "What it holds up", "Who has to act", "Options", "Run it again", "Try again later", "Pause the item", "Uses another agent run.", "The item waits half an hour.", "recommended", "The limit was hit once."]) {
       expect(shown).toContain(text);
     }
     const ids = [...shown.matchAll(/conveyor item choose app:1 (\S+)/g)].map((match) => match[1]);
@@ -1657,6 +1658,36 @@ describe("choosing among a stopped item's options", () => {
     expect(conversation).toContain("Run it again");
     expect(conversation).toContain("Use the smaller build");
     expect(conversation).toContain("(CLI)");
+  });
+
+  test("AC-24.2: choosing an agent's option with `item choose` retries the stage, and the conversation the agent reads names the option, its description and the note", async () => {
+    const { store, cli, config } = await running();
+    // The stop is journaled by the function the executor uses, with the agent's stop explanation as its facts.
+    await applyStageTransition({
+      store, source: { replaceConveyorLabels: async () => {} } as never, sourceName: "github", address: "owner/repo", configHash: config.hash, transitionId: "stop-agent",
+      issue: store.getIssue("issue-1")!, stages: ["implementation"], labels: config.labels,
+      result: {
+        kind: "stopped", stageId: "implementation", state: "blocked", reason: "The agent could not go on.", requiredFixes: [], feedbackCycles: 0, result: null,
+        facts: { kind: "agent", cause: "The migration needs a decision.", options: [
+          { label: "Option D", description: "Drops the old table (D).", recommended: false, recommendedReason: null },
+          { label: "Option A", description: "Keeps the old table and adds a view (A).", recommended: true, recommendedReason: "Least risky." },
+        ] },
+      },
+    });
+    const shown = (await cli("item", "show", "app:1")).out;
+    expect(shown).toContain("The migration needs a decision.");
+    expect(shown).toContain("Option A");
+    const chosen = await cli("item", "choose", "app:1", await optionId(cli, "Option A"), "--note", "Go on with A");
+    expect(chosen.code).toBe(0);
+    expect(store.getIssue("issue-1")!.projectedState).toBe("active");
+    const conversation = messages(store);
+    expect(conversation).toContain('chose "Option A"');
+    expect(conversation).toContain("Keeps the old table and adds a view (A).");
+    // The agent's next run reads the item's conversation: the choice is a user message in it, with the note after it.
+    const delivered = store.listConversationMessages("issue-1").filter((message) => message.actorType === "user");
+    expect(delivered.map((message) => message.message).join("\n")).toMatch(/chose "Option A"[\s\S]*Keeps the old table and adds a view \(A\)[\s\S]*Go on with A/);
+    expect(conversation).toContain("Go on with A");
+    expect(conversation).not.toContain("Drops the old table (D).");
   });
 
   test("AC-39.1 AC-40.1 in the CI-return setup the dashboard and the CLI choose retry-now with the same result as item retry", async () => {

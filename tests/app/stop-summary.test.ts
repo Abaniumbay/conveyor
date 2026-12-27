@@ -60,10 +60,10 @@ async function fixture(options: { runner?: "codex" | "claude-code"; steering?: b
   });
   const service = new ConveyorService(config, store, {} as never, { harnesses: { [runnerType]: harness() }, ...(options.stopSummaryTimeoutMs ? { stopSummaryTimeoutMs: options.stopSummaryTimeoutMs } : {}) });
   const current = { root, store, config, service, calls, stop };
-  function stop(id: string) {
+  function stop(id: string, stopFacts?: Record<string, unknown>) {
     store.beginStageTransition({
       id, issueId: "item", fromStage: "implementation", toStage: "implementation", kind: "stopped", sourceMutationId: null,
-      detail: { reason: "CI failed", requiredFixes: [], resultStatus: "blocked", sourceSnapshot: { title: "Item", body: "" } },
+      detail: { reason: "CI failed", requiredFixes: [], resultStatus: "blocked", sourceSnapshot: { title: "Item", body: "" }, ...(stopFacts ? { stopFacts } : {}) } as never,
     });
     store.completeStageTransition(id);
   }
@@ -406,6 +406,156 @@ describe("the stop-explanation run's prompt", () => {
     }
     expect(prompt).not.toContain("300");
     expect(prompt).not.toContain("one or two short plain sentences");
+    await f.service.close();
+  });
+});
+
+// --- Conveyor's own explanation beside the Operator's (#1091) ------------------------------------------------------
+
+const RETURN_LIMIT = { kind: "return-limit", maxReturns: 3, lastFailure: "2 review findings are still open." };
+const INFRASTRUCTURE = { kind: "repeated-failures", attempts: 3, lastError: "runner crashed" };
+const AGENT = { kind: "agent", cause: "The database migration needs a decision.", options: [
+  { label: "Option D", description: "Drops the old table.", recommended: false, recommendedReason: null },
+  { label: "Option B", description: "Renames the table.", recommended: true, recommendedReason: "Least risky." },
+] };
+const crash = async () => { throw new Error("agent crashed"); };
+const texts = (view: NonNullable<ReturnType<typeof explainStop>>) => [view.whatHappened, view.why, view.holdsUp.summary, view.whoActs].join("\n");
+
+describe("the explanation of a stop beside the Operator's run", () => {
+  test("AC-26.1: the Operator's recorded explanation replaces the one Conveyor built, and none of Conveyor's wording stays", async () => {
+    const f = await fixture({ async run(input, get) { await record(input, get()); return ENVELOPE; } });
+    f.stop("stop-1", RETURN_LIMIT);
+    await finish(f);
+    const view = explainStop(f.store, "item")!;
+    expect(view.source).toBe("operator");
+    expect(view.whatHappened).toBe(EXPLANATION.whatHappened as string);
+    expect(view.options.map((option) => option.label)).toEqual(["Run it again", "Pause the item"]);
+    expect(dashboardViews(f.service).issueDetails("csrf", "item")?.stopExplanation?.whatHappened).toBe(EXPLANATION.whatHappened as string);
+    for (const text of [view.whatHappened, view.why, ...view.options.map((option) => `${option.label} ${option.action} ${option.cost}`)]) {
+      expect(text).not.toContain("sent back");
+      expect(text).not.toContain("2 review findings are still open");
+    }
+    await f.service.close();
+  });
+
+  test("AC-27.1 AC-28.1: when the Operator's run failed the cause Conveyor recorded still shows, and the explanation says the Operator could not write its own", async () => {
+    const f = await fixture({ run: crash });
+    f.stop("stop-1", RETURN_LIMIT);
+    await finish(f);
+    const view = explainStop(f.store, "item")!;
+    expect(view.source).not.toBe("operator");
+    expect(view.why).toContain("2 review findings are still open.");
+    expect(view.whatHappened).toContain("sent back");
+    const recommended = view.options.filter((option) => option.recommended);
+    expect(recommended).toHaveLength(1);
+    expect(recommended[0]!.kind).not.toBe("retry-now");
+    expect(texts(view)).toMatch(/Operator.*could not write/s);
+    await f.service.close();
+  });
+
+  test("AC-27.2 AC-28.2: a timed-out run leaves the agent's cause and options, in order, and says the Operator could not write", async () => {
+    const f = await fixture({ stopSummaryTimeoutMs: 50, run: (input) => new Promise((_resolve, reject) => { input.signal!.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); }) });
+    f.stop("stop-1", AGENT);
+    await finish(f);
+    const view = explainStop(f.store, "item")!;
+    expect(view.why).toContain("The database migration needs a decision.");
+    expect(view.options.map((option) => option.label)).toEqual(["Option D", "Option B"]);
+    expect(texts(view)).toMatch(/Operator.*could not write/s);
+    await f.service.close();
+  });
+
+  test("AC-28.3: while the run has not failed, the explanation does not claim it did", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const f = await fixture({ run: async () => { entered(); await gate; return ENVELOPE; } });
+    f.stop("stop-1", RETURN_LIMIT);
+    await started;
+    const view = explainStop(f.store, "item")!;
+    expect(texts(view)).not.toMatch(/Operator/i);
+    expect(view.why).toContain("2 review findings are still open.");
+    release();
+    await finish(f);
+    await f.service.close();
+  });
+
+  test("AC-28.4: a failure of an earlier stop's run is not shown for the current stop", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let runs = 0;
+    let secondEntered!: () => void;
+    const second_ = new Promise<void>((resolve) => { secondEntered = resolve; });
+    const f = await fixture({ run: async () => { runs += 1; if (runs === 1) throw new Error("agent crashed"); secondEntered(); await gate; throw new Error("agent crashed"); } });
+    f.stop("stop-1", RETURN_LIMIT);
+    await finish(f);
+    expect(texts(explainStop(f.store, "item")!)).toMatch(/Operator.*could not write/s);
+    f.stop("stop-2", RETURN_LIMIT);
+    await second_;
+    const second = explainStop(f.store, "item")!;
+    expect(second.stopId).toBe("stop-2");
+    expect(texts(second)).not.toMatch(/Operator/i);
+    release();
+    await finish(f);
+    expect(texts(explainStop(f.store, "item")!)).toMatch(/Operator.*could not write/s);
+    await f.service.close();
+  });
+
+  test("AC-29.1: with no Operator configured nothing says the Operator failed, for a stop with facts and one without", async () => {
+    const f = await fixture({ steering: false, run: async () => ENVELOPE });
+    f.stop("stop-1", RETURN_LIMIT);
+    await finish(f);
+    expect(texts(explainStop(f.store, "item")!)).not.toMatch(/Operator/i);
+    f.stop("stop-2");
+    await finish(f);
+    expect(texts(explainStop(f.store, "item")!)).not.toMatch(/Operator/i);
+    expect(f.calls).toHaveLength(0);
+    await f.service.close();
+  });
+
+  test("a legacy stop with no facts still says the Operator could not write, and so does a stop whose retry is scheduled", async () => {
+    const f = await fixture({ run: crash });
+    f.stop("stop-1");
+    await finish(f);
+    const legacy = explainStop(f.store, "item")!;
+    expect(legacy.certainty).toBe("unknown");
+    expect(legacy.why).toBe("The cause is not known. Open the technical reason for the details.");
+    expect(legacy.whoActs).toMatch(/Operator.*could not write/s);
+    f.store.stopExplanations().schedule({ issueId: "item", stopId: "stop-1", note: "", actor: "owner", runAt: "2099-01-01T00:00:00.000Z" });
+    expect(explainStop(f.store, "item")!.whoActs).toMatch(/Nobody needs to act.*Operator.*could not write/s);
+    await f.service.close();
+  });
+
+  test("a multiline failure keeps the line that holds the real error, not only its heading or warning", async () => {
+    const f = await fixture({ steering: false, run: async () => ENVELOPE });
+    f.stop("stop-1", { kind: "failure", message: "WARN approval needed\nYou've hit your usage limit. It resets at 17:00." });
+    expect(explainStop(f.store, "item")!.why).toContain("usage limit. It resets at 17:00.");
+    f.stop("stop-2", { kind: "repeated-failures", attempts: 3, lastError: "Codex warning\nQuota exceeded until tomorrow" });
+    expect(explainStop(f.store, "item")!.why).toContain("Quota exceeded until tomorrow");
+    await f.service.close();
+  });
+
+  test("reopening a stopped item with the Operator removed from the configuration no longer reports its failure", async () => {
+    const f = await fixture({ run: crash });
+    f.stop("stop-1", RETURN_LIMIT);
+    await finish(f);
+    expect(texts(explainStop(f.store, "item")!)).toMatch(/Operator.*could not write/s);
+    const { steering: _removed, ...web } = f.config.web as { steering?: unknown };
+    const reopened = new ConveyorService({ ...f.config, web } as ConveyorConfig, f.store, {} as never, { harnesses: {} });
+    expect(texts(explainStop(f.store, "item")!)).not.toMatch(/Operator/i);
+    await reopened.close();
+  });
+
+  test("AC-13.5: with the Operator's run failed, a return-limit stop and an infrastructure stop still have a known cause", async () => {
+    const f = await fixture({ run: crash });
+    for (const [id, facts] of [["stop-1", RETURN_LIMIT], ["stop-2", INFRASTRUCTURE]] as const) {
+      f.stop(id, facts);
+      await finish(f);
+      const view = explainStop(f.store, "item")!;
+      expect(view.stopId).toBe(id);
+      expect(view.certainty).not.toBe("unknown");
+      expect(view.why).not.toMatch(/not known/i);
+    }
     await f.service.close();
   });
 });

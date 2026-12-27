@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { explainStop } from "../../src/core/stop-explanation";
 import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
@@ -10,6 +11,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 
 const directories: string[] = [];
 afterEach(async () => {
+  setSystemTime();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -178,14 +180,18 @@ describe("stage script temporary failure", () => {
     }
   });
 
-  test("a script exiting with another non-zero code still stops as before", async () => {
-    const { service, store, fake, setMode } = await setup();
+  test("a script exiting with another non-zero code stops at once, shows its error and is not run again", async () => {
+    const { service, store, fake, setMode, runs } = await setup();
     fake.labelFailure = null;
     await setMode("exit1");
     try {
       await service.tick();
-      await until(() => store.listConversationMessages("issue").some((entry) => entry.message.includes("failed attempts")), "the item to stop");
-      expect(store.listConversationMessages("issue").some((entry) => entry.message.includes("temporary failure"))).toBe(false);
+      await until(() => store.listStageTransitions("issue").some((entry) => entry.kind === "stopped"), "the item to stop");
+      await service.tick();
+      const messages = store.listConversationMessages("issue").map((entry) => entry.message);
+      expect(messages.some((message) => message.includes("failed attempts") || message.includes("temporary failure"))).toBe(false);
+      expect(messages.some((message) => message.includes("process exited with code 1: boom"))).toBe(true);
+      expect(await runs()).toBe(1);
     } finally {
       await service.close();
     }
@@ -211,6 +217,29 @@ describe("stage script temporary failure", () => {
     try {
       await service.tick();
       await until(() => fake.labelWrites.some((labels) => labels.includes("conveyor:needs-intervention")), "needs-intervention");
+    } finally {
+      await service.close();
+    }
+  });
+
+  test("AC-13.4: the explanation of that stop names the script's temporary failure and its first failure time, not a GitHub outage", async () => {
+    const { service, fake, runs } = await setup();
+    fake.labelFailure = null;
+    try {
+      await service.tick();
+      // The second run means the first failure was recorded; move the clock past the wait limit and wait for the completed stop.
+      await until(async () => (await runs()) >= 2, "the script to run twice");
+      setSystemTime(new Date(Date.now() + 10_000));
+      await until(() => service.store.listStageTransitions("issue").some((transition) => transition.kind === "stopped" && transition.status === "completed"), "the completed stop");
+      const note = service.store.listConversationMessages("issue").map((entry) => entry.message).find((message) => message.includes("github.outageWaitLimit"))!;
+      const since = /since (\S+?);/.exec(note)![1]!;
+      service.store.setIssueProjection("issue", { stage: "implementation", state: "needs-intervention", warning: null });
+      const view = explainStop(service.store, "issue")!;
+      expect(view.certainty).not.toBe("unknown");
+      expect(view.why).not.toMatch(/not known/i);
+      expect(view.why).toContain("temporary failure");
+      expect(view.why).toContain(since);
+      expect(view.why).not.toContain("GitHub was unavailable");
     } finally {
       await service.close();
     }

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse, stringify } from "yaml";
 
-import type { CiChange, CiProvider, CiRun, CiTestReportLocator } from "../../src/app/ci-provider";
+import type { CiChange, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "../../src/app/ci-provider";
 import { ConveyorService } from "../../src/app/service";
 import { CodeHostRegistry } from "../../src/codehost/registry";
 import type { ChangeDelivery, ChangeRequest, CodeHost, ReviewArtifact, ReviewThreadState } from "../../src/codehost/types";
@@ -329,13 +329,35 @@ function fireRetryTimer(store: ConveyorStore, stageId: string, configHash: strin
   store.setStageState({ issueId: "issue", stageId, status: "ready", feedbackCycle: 0, configHash });
 }
 
-export async function deliveryWorld(options: {
+/** darya: criteria, a system label, the type, Effort and the Refinement section, as the item.set* tools would write them. */
+function recordRefinement(store: ConveyorStore): void {
+  const issue = store.getIssue("issue")!;
+  let body = `${CRITERIA_BODY}\n<!-- conveyor:refinement:start -->\n## Refinement\n\nA small feature.\n<!-- conveyor:refinement:end -->\n`;
+  body = upsertManagedSection(body, "breakdown", renderBreakdownPlan({ decision: "no-split", review: "proposed" }), parseManagedSections(body).revision);
+  store.upsertIssue({ ...issue, body, labels: [...issue.labels, "backend"], sourceUpdatedAt: new Date().toISOString() });
+  // item.setType / item.setFields keep the type and Effort in the store as well as on GitHub.
+  store.setIssueMetadata(issue.id, { type: "Feature", fields: { Effort: "Low" } });
+}
+
+/** The refinement review approves the breakdown. */
+function approveBreakdown(store: ConveyorStore): void {
+  const issue = store.getIssue("issue")!;
+  const body = upsertManagedSection(issue.body, "breakdown", renderBreakdownPlan({ decision: "no-split", review: "approved" }), parseManagedSections(issue.body).revision);
+  store.upsertIssue({ ...issue, body, sourceUpdatedAt: new Date().toISOString() });
+}
+
+/** What a stage records on the item before its own work. */
+const RECORDS: Record<string, (store: ConveyorStore) => void> = { refinement: recordRefinement, "refinement-review": approveBreakdown };
+
+export interface DeliveryWorldOptions {
   requireDescription?: boolean;
   pauseBeforeChangeEnsure?: boolean;
   pauseBeforeCiStart?: boolean;
   /** CI fails the first head with this log; the implementation attempt that follows pushes a new head, which passes. */
   ciFailsFirstHead?: string;
   deployScript?: string;
+  /** Automatic reruns of a failed check (`ci.flaky.maxReruns`). Default none, as for a repository. */
+  ciReruns?: number;
   /** Leave the deploy and verify steps on the default sandbox instead of `sandbox: false`. */
   sandboxedScripts?: boolean;
   interruptGrace?: string;
@@ -351,6 +373,8 @@ export async function deliveryWorld(options: {
   afterLabelWrite?: (labels: readonly string[]) => void | Promise<void>;
   /** Puts a check-only stage `before-<stage>`, whose gate passes at once, directly before each of these stages. */
   checkOnlyStageBefore?: readonly string[];
+  /** The route the implementation stage's `ciGate` takes when CI fails, as a pipeline that hands a CI failure to an earlier stage has it. */
+  ciGateOnFail?: { return: string };
   /** Adds a check-only `ci-gate` stage before review, as a repository that gates on CI in its own stage does. */
   ciGateStage?: boolean;
   /** Every agent invocation fails with this error before doing any work, as a crashed runner does. */
@@ -371,19 +395,25 @@ export async function deliveryWorld(options: {
   ci?: { mode?: "required" | "advisory"; quality?: CiTestReportLocator };
   /** The runs CI lists for a head, in place of `world.ci.runs`; `heads` is every head so far, oldest first. */
   ciRunsFor?: (head: string, heads: readonly string[]) => CiRun[] | undefined;
+  /** The JUnit reports the provider serves for a head and its runs, in place of `junitReport`'s single one. */
+  ciReports?: (head: string, runs: readonly CiRun[]) => CiTestReport[];
   /** The quality report the provider serves for a head (`null`: none; `heads` as above). */
   qualityReport?: (head: string, heads: readonly string[]) => string | null;
   /** The JUnit report the provider serves for a head, in place of the one with the linked test. */
   junitReport?: (head: string) => string;
   /** Implementation runs after the first push a new head, as a fix after a return does: all of them, or those the function accepts (by run number). */
   pushOnReturn?: boolean | ((run: number) => boolean);
+  /** The result an agent run reports in place of the ordinary one, when it returns one (`count` as for `onAgent`). */
+  agentResult?: (event: { stage: string; count: number }) => RunEnvelope["stageResult"] | undefined;
   /** Called as an agent for `stage` starts, `count` being how many times that stage has run its agent. */
   onAgent?: (event: HookEvent) => void | Promise<void>;
   /** Whether the review agent approves the item's criteria, as the packaged reviewer does. Default true. */
   reviewApproves?: boolean;
   /** Called as the driver executes `stage`, `count` being how many times it has executed it. */
   onExecute?: (event: HookEvent) => void | Promise<void>;
-} = {}): Promise<DeliveryWorld> {
+}
+
+export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise<DeliveryWorld> {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-delivery-world-"));
   const directory = path.join(root, "config");
   await mkdir(directory, { recursive: true });
@@ -411,9 +441,11 @@ export async function deliveryWorld(options: {
   const scriptMode = options.sandboxedScripts ? {} : { sandbox: false };
   const example = parse(await readFile(path.join(EXAMPLES, "local/repositories.example.yaml"), "utf8")) as { repositories: Record<string, any> };
   const repository = { ...example.repositories.service, address: "owner/conveyor", folder, ...(options.baseTests ? { settings: await baseTestsSetting(root, example.repositories.service.settings) } : {}) };
+  repository.ci = { ...repository.ci, flaky: { maxReruns: options.ciReruns ?? 0, fileIssues: true } };
   if (options.ci) repository.ci = { ...repository.ci, ...(options.ci.mode ? { mode: options.ci.mode } : {}), ...(options.ci.quality ? { quality: options.ci.quality } : {}) };
   repository.overrides = {
     stages: {
+      ...(options.ciGateOnFail ? { implementation: { "exit-gate": { ciGate: { onFail: options.ciGateOnFail } } } } : {}),
       deploy: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe", ...scriptMode } } } },
       verify: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
     },
@@ -443,12 +475,13 @@ export async function deliveryWorld(options: {
     async rerun() { ci.reruns += 1; },
     async definitions() { return { defined: true, provable: true, summary: "Tests workflow" }; },
     async log() { return options.ciFailsFirstHead ?? ""; },
-    async reports(_change: CiChange, commit: string, _runs: readonly CiRun[], locator: CiTestReportLocator) {
+    async reports(_change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator) {
       if (options.ci?.quality && locator.artifact === options.ci.quality.artifact) {
         qualityReads.push(commit);
         const content = options.qualityReport?.(commit, heads) ?? null;
         return content === null ? [] : [{ runId: "1", artifactId: "2", path: "quality-report.json", content }];
       }
+      if (options.ciReports) return options.ciReports(commit, runs);
       return [{ runId: "1", artifactId: "1", path: locator.path, content: options.junitReport?.(commit) ?? '<testsuite><testcase name="feature"/></testsuite>' }];
     },
   };
@@ -557,19 +590,10 @@ export async function deliveryWorld(options: {
       prompts.push({ stage, prompt: input.prompt });
       await options.onAgent?.({ stage, count: agentRuns.filter((entry) => entry === stage).length, host, pushCommit });
       failIfAsked(options, stage, agentRuns, input.signal);
-      if (stage === "refinement") {
-        // darya: criteria, a system label, the type, Effort and the Refinement section, as the item.set* tools would write them.
-        const issue = store.getIssue("issue")!;
-        let body = `${CRITERIA_BODY}\n<!-- conveyor:refinement:start -->\n## Refinement\n\nA small feature.\n<!-- conveyor:refinement:end -->\n`;
-        body = upsertManagedSection(body, "breakdown", renderBreakdownPlan({ decision: "no-split", review: "proposed" }), parseManagedSections(body).revision);
-        store.upsertIssue({ ...issue, body, labels: [...issue.labels, "backend"], sourceUpdatedAt: new Date().toISOString() });
-        // item.setType / item.setFields keep the type and Effort in the store as well as on GitHub.
-        store.setIssueMetadata(issue.id, { type: "Feature", fields: { Effort: "Low" } });
-      } else if (stage === "refinement-review") {
-        const issue = store.getIssue("issue")!;
-        const body = upsertManagedSection(issue.body, "breakdown", renderBreakdownPlan({ decision: "no-split", review: "approved" }), parseManagedSections(issue.body).revision);
-        store.upsertIssue({ ...issue, body, sourceUpdatedAt: new Date().toISOString() });
-      } else if (stage === "planning") {
+      const reported = options.agentResult?.({ stage, count: agentRuns.filter((entry) => entry === stage).length });
+      if (reported) return { ...envelope(`${stage} done`), stageResult: reported };
+      RECORDS[stage]?.(store);
+      if (stage === "planning") {
         // tara: the plan item.setTestPlan would record, one case for the criterion.
         const issue = store.getIssue("issue")!;
         const plan = renderTestPlanSection({

@@ -471,6 +471,49 @@ describeSandbox("runCodex", () => {
     });
   });
 
+  describe("a failure's stop explanation", () => {
+    const explanation = { cause: "The database migration needs a decision.", options: [
+  { label: "Use the old table", description: "Keeps the old schema.", recommended: true, recommendedReason: "Smallest change." },
+  { label: "Rename it", description: "Renames the table.", recommended: false, recommendedReason: null },
+  { label: "Split it", description: "Two tables.", recommended: false, recommendedReason: null },
+] };
+    const option = (label: string, recommended: boolean) => ({ label, description: `${label} does this.`, recommended, recommendedReason: recommended ? "Why." : null });
+    const resultFile = (extra: Record<string, unknown>) => `
+      const args = process.argv.slice(2);
+      await new Response(Bun.stdin.stream()).text();
+      await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({
+        version: 1, outcome: "failure", status: "blocked", summary: "s", reason: "r", metrics: {}, artifacts: [], ...${JSON.stringify(extra)}
+      }));
+      console.log(JSON.stringify({ type: "thread.started", thread_id: "thread-x" }));
+    `;
+
+    test("AC-14.3: the run envelope carries the stop explanation", async () => {
+      const envelope = await runCodex(runInput(await fixture(resultFile({ stopExplanation: explanation }))));
+      expect(envelope.stageResult.stopExplanation).toEqual(explanation);
+    });
+
+    test("AC-19.2: a failure with a null stop explanation still produces an envelope", async () => {
+      const envelope = await runCodex(runInput(await fixture(resultFile({ stopExplanation: null }))));
+      expect(envelope.stageResult).toMatchObject({ outcome: "failure", status: "blocked", reason: "r" });
+      expect(envelope.stageResult.stopExplanation ?? null).toBeNull();
+    });
+
+    /** The run of a result whose stop explanation is refused: an invalid-result error with the session id and the validation message. */
+    const refused = async (options: unknown[], expected: string) => {
+      const files = await fixture(resultFile({ stopExplanation: { cause: "c", options } }));
+      const error = await runCodex(runInput(files)).then(() => null, (thrown: unknown) => thrown);
+      expect(error).toMatchObject({ kind: "invalid-result", sessionId: "thread-x" });
+      expect((error as Error).message).toMatch(/structured output failed validation.*stopExplanation\.options/s);
+      expect((error as Error).message).toContain(expected);
+    };
+
+    test("AC-15.2: one option is an invalid-result error carrying the validation message", () => refused([option("A", true)], "at least two"));
+    test("AC-16.2: five options are an invalid-result error carrying the validation message", () =>
+      refused([option("A", true), option("B", false), option("C", false), option("D", false), option("E", false)], "at most four"));
+    test("AC-17.2: no recommended option is an invalid-result error carrying the validation message", () => refused([option("A", false), option("B", false)], "recommend"));
+    test("AC-18.2: two recommended options are an invalid-result error carrying the validation message", () => refused([option("A", true), option("B", true)], "recommend"));
+  });
+
   test("a malformed JSONL stream stays a protocol error", async () => {
     const files = await fixture(`
       await new Response(Bun.stdin.stream()).text();

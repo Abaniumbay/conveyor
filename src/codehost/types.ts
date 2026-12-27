@@ -236,3 +236,11 @@ export type FindingVerdict = "fixed" | "invalid";
 export type ChangedPathsResult =
   | { available: true; paths: string[] }
   | { available: false; reason: "head-moved" | "incomplete" | "failed" };
+
+/** A change request cannot be opened because the branch has no commits of its own. */
+export class NoChangesError extends Error {
+  constructor(branch: string, base: string) {
+    super(`The branch ${branch} has no commits of its own beyond ${base}, so there is nothing to open a pull request for.`);
+    this.name = "NoChangesError";
+  }
+}

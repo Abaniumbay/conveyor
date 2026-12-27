@@ -38,6 +38,8 @@ The sections below do the same from a terminal.
 
 ## Every release
 
+First run the [staging scenarios](release-testing.md) on the commit you will release. Release only when they pass.
+
 ### 0. Keep changelog fragments current
 
 Every pull request that changes behaviour adds its own Markdown file in `changes/`, named

@@ -132,7 +132,7 @@ describe("status comments", () => {
     const { comments, upserts } = await stopped("The review found a blocking problem.", true);
     await comments.update("issue");
     const markdown = upserts[0]!.markdown;
-    for (const text of ["The builder stopped before finishing.", "Likely cause: The build ran out of memory.", "Nothing finished is at risk.", "Build search UI", "Add export",
+    for (const text of ["The builder stopped before finishing.", "The Operator says this is likely: The build ran out of memory.", "Nothing finished is at risk.", "Build search UI", "Add export",
       "You: pick an option below.", "Run it again", "Pause the item", "recommended", "The limit was hit only once.", "Runs the build stage again", "Pauses the item", "Nothing moves until you resume it."]) {
       expect(markdown).toContain(text.replace("build stage", "build stage"));
     }

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { localBackend } from "../execution/local";
 import { ExecutionLostError, NoWorkerError, type PreparedExecution } from "../execution/types";
 import { collectProcess, resolveProcessInput, RunnerProcessError } from "../runner/json-process";
-import { memoryStopReason } from "../execution/memory-kill";
+import { memoryLimitText, memoryStopReason } from "../execution/memory-kill";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { accessSettingsShape } from "../config/access-settings";
 import { serviceListSchema } from "../config/service-settings";
@@ -33,7 +33,7 @@ import { displayFlakyTest, flakyTestKey, type FlakyTest } from "../db/flaky";
 import { transferGit } from "../workspace/transfer";
 import { ciFlakyPolicy } from "../config/schema";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
-import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskResult, type TaskDefinition } from "./contract";
+import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskResult, type TaskDefinition, ScriptFailedError } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 import { environmentWait } from "./environment-wait";
 import { waitForWorker } from "./worker-wait";
@@ -110,6 +110,41 @@ function tail(text: string): string {
   let out = text.trim().slice(-OUTPUT_TAIL_BYTES);
   while (Buffer.byteLength(out) > OUTPUT_TAIL_BYTES) out = out.slice(1);
   return out;
+}
+
+/** What a process wrote, as the end of a message about it; nothing when it wrote nothing. */
+const written = (text: string): string => text.trim() ? `: ${tail(text)}` : "";
+
+/**
+ * The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
+ * start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
+ */
+function engineExit(error: RunnerProcessError, code: number, at: { step: string; script: string; engine: string; couldNot: string }): Error {
+  const wrote = written(error.stderr);
+  // 125 is the engine's own failure and may pass next time. 126 and 127 mean a command was not found or could not be run,
+  // by the script or by the engine starting it: the output says which, and another run would not change it.
+  if (code === 125) return new InfrastructureError(`${at.step}: ${at.couldNot} (exit 125)${wrote}`, { cause: error });
+  return new ScriptFailedError(`${at.step}: ${at.script} exited ${code} in the ${at.engine} container: a command was not found or could not be run, or the container could not start${wrote}`, { cause: error });
+}
+
+/** What a script step's failed process means: a temporary failure, a fault to try again, or the script's own failure. */
+function scriptProcessError(error: unknown, { phase, script, engine }: { phase: string; script: string; engine: string | null }): unknown {
+  const step = `script.run ${phase}`;
+  const options = { cause: error };
+  const couldNot = `the ${engine} container for ${script} could not start`;
+  if (error instanceof ExecutionLostError) return new InfrastructureError(`${step}: ${error.message}`, options);
+  if (!(error instanceof RunnerProcessError)) {
+    // The engine client could not even be spawned.
+    return engine ? new InfrastructureError(`${step}: ${couldNot}: ${error instanceof Error ? error.message : String(error)}`, options) : error;
+  }
+  const code = error.exitCode;
+  if (code === EX_TEMPFAIL) return new TransientScriptError(`${step}: ${script} exited ${EX_TEMPFAIL} (temporary failure)${written(error.stderr)}`, options);
+  if (engine && code !== null && ENGINE_FAILURES.includes(code) && error.stdout.trim() === "") return engineExit(error, code, { step, script, engine, couldNot });
+  // 128 and above is a signal: something outside the script may have ended it, so it is tried again.
+  if (code === null || code === 0 || code >= 128) return new InfrastructureError(`${step} failed: ${error.message}`, options);
+  // A script that wrote its error to stdout only still shows it.
+  const printed = !error.stderr.trim() && error.stdout.trim() ? `\n${tail(error.stdout)}` : "";
+  return new ScriptFailedError(`${step} failed: ${error.message}${printed}`, options);
 }
 
 /** A result with `transient: true` is a temporary failure, whatever else it contains. */
@@ -418,19 +453,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         });
       } catch (error) {
         failed = true;
-        if (error instanceof RunnerProcessError && error.exitCode === EX_TEMPFAIL) {
-          throw new TransientScriptError(`script.run ${phase}: ${config.script} exited ${EX_TEMPFAIL} (temporary failure)${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
-        }
-        if (error instanceof ExecutionLostError) throw new InfrastructureError(`script.run ${phase}: ${error.message}`, { cause: error });
-        // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
-        // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
-        if (container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
-          throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start (exit ${error.exitCode})${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
-        }
-        if (error instanceof RunnerProcessError) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
-        // The engine client could not even be spawned.
-        if (container) throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-        throw error;
+        throw scriptProcessError(error, { phase, script: config.script, engine: container?.engine ?? null });
       } finally {
         try {
           await prepared.close();
@@ -480,7 +503,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         log.warn("The result of a script step could not be kept for reuse", { item: step.itemId, stage: step.stageId }, error);
       }
     };
-    const stopForMemory = (killed: { memory: number | null } | null) => fail(memoryStopReason(instance.id, killed?.memory), { route: { stop: "needs-intervention" } });
+    const stopForMemory = (killed: { memory: number | null } | null) => fail(memoryStopReason(instance.id, killed?.memory), { route: { stop: "needs-intervention" }, facts: { kind: "out-of-memory", memory: killed?.memory ? memoryLimitText(killed.memory) : null } });
     const launch = async (keepResult = true): Promise<{ stop: TaskResult } | { result: ScriptResult }> => {
       const { stdout, killed, stopped } = await call("apply");
       if (stopped) return { stop: stopForMemory(killed) };

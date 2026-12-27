@@ -1,4 +1,5 @@
 import type { FindingPriority, FindingType } from "../../../engine/finding-types";
+import { NoChangesError } from "../../../codehost/types";
 import { InfrastructureError } from "../../../tasks/contract";
 import type {
   BranchPushResult,
@@ -223,6 +224,10 @@ export class GitHubCodeHost implements CodeHost {
     const ref = await this.github.ensurePullRequest({
       address: input.address, issueNumber: input.issueNumber, branch: input.branch,
       baseBranch: input.base, title: input.title, closingReference: input.closes,
+    }).catch((error: unknown) => {
+      // GitHub's reason for a branch that has nothing of its own.
+      if (error instanceof Error && error.message.includes("No commits between")) throw new NoChangesError(input.branch, input.base);
+      throw error;
     });
     return this.getChange({ address: input.address, id: `github:${input.address}#pr-${ref.number}` });
   }

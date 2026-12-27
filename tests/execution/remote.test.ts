@@ -51,7 +51,7 @@ describe("a step on a worker", () => {
   for (const [name, body, expected] of [
         ["a reported failure", `cat > /dev/null; printf '{"outcome":"failure","summary":"bad","reason":"two tests failed"}'`, { ...passed, passed: false, summary: "bad", reason: "two tests failed", outputTail: `{"outcome":"failure","summary":"bad","reason":"two tests failed"}` }],
     ["a temporary failure", "cat > /dev/null; echo later >&2; exit 75", { kind: "TransientScriptError", message: "script.run apply: /scripts/job.sh exited 75 (temporary failure): later" }],
-    ["a crash", "cat > /dev/null; echo broken >&2; exit 3", { kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" }],
+    ["a crash", "cat > /dev/null; echo broken >&2; exit 3", { kind: "ScriptFailedError", message: "script.run apply failed: process exited with code 3: broken" }],
     ["output that is not a result", "cat > /dev/null; echo hello", { kind: "InfrastructureError", message: 'script.run apply output is not JSON: JSON Parse error: Unexpected identifier "hello"' }],
   ] as const) {
     test(`AC-5.1 ${name} ends on the worker and starts nothing on the coordinator`, async () => {
@@ -107,7 +107,7 @@ describe("a step on a worker", () => {
   test("AC-2.2: a crashed script step is still an InfrastructureError, its container started with the init process and nothing is left", async () => {
     const w = await world({});
     const end = await w.run("cat > /dev/null; echo broken >&2; exit 3").then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message.replaceAll(w.base, "") }));
-    expect(end).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as typeof end);
+    expect(end).toEqual({ kind: "ScriptFailedError", message: "script.run apply failed: process exited with code 3: broken" } as typeof end);
     const runs = await w.runs();
     expect(runs.length).toBeGreaterThan(0);
     for (const argv of runs) expect(argv.filter((argument) => argument === "--init")).toHaveLength(1);
@@ -956,7 +956,7 @@ describe("a step on a worker whose container reached its process limit", () => {
 
   test("AC-5.1: a command that exits non-zero on a container that never reached it keeps today's error", async () => {
     const w = await world({});
-    expect(await ended(w, "cat > /dev/null; echo broken >&2; exit 3")).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as never);
+    expect(await ended(w, "cat > /dev/null; echo broken >&2; exit 3")).toEqual({ kind: "ScriptFailedError", message: "script.run apply failed: process exited with code 3: broken" } as never);
   });
 });
 
@@ -1272,7 +1272,7 @@ describe("a step on a worker whose container was killed for memory", () => {
 
   test("AC-19.1: ordinary exit code 1 without a kill keeps the infrastructure error", async () => {
     const w = await world({});
-    expect(await ended(w, "cat > /dev/null; echo broken >&2; exit 1")).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 1: broken" } as never);
+    expect(await ended(w, "cat > /dev/null; echo broken >&2; exit 1")).toEqual({ kind: "ScriptFailedError", message: "script.run apply failed: process exited with code 1: broken" } as never);
     expect(warnings(w)).toEqual([]);
   });
 
@@ -1290,7 +1290,7 @@ describe("a step on a worker whose container was killed for memory", () => {
     await writeFile(path.join(w.workspace, "oom"), "tracked original\n");
     git(w.workspace, "add", "oom");
     git(w.workspace, "commit", "-qm", "oom");
-    expect(await ended(w, CRASH)).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as never);
+    expect(await ended(w, CRASH)).toEqual({ kind: "ScriptFailedError", message: "script.run apply failed: process exited with code 3: broken" } as never);
     expect(await ended(w, `cat > /dev/null; ${OK}`)).toMatchObject({ passed: true });
     expect(warnings(w)).toEqual([]);
     expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("tracked original\n");
@@ -1299,7 +1299,7 @@ describe("a step on a worker whose container was killed for memory", () => {
   test("AC-26.1: an oom file of the repository is never taken for a kill", async () => {
     const w = await world({});
     await writeFile(path.join(w.workspace, "oom"), "precious contents\n");
-    expect(await ended(w, CRASH)).toEqual({ kind: "InfrastructureError", message: "script.run apply failed: process exited with code 3: broken" } as never);
+    expect(await ended(w, CRASH)).toEqual({ kind: "ScriptFailedError", message: "script.run apply failed: process exited with code 3: broken" } as never);
     expect(await ended(w, `cat > /dev/null; ${OK}`)).toMatchObject({ passed: true });
     expect(warnings(w)).toEqual([]);
   });
@@ -1318,7 +1318,7 @@ describe("a step on a worker whose container was killed for memory", () => {
     ]);
     expect(first).toMatchObject(STOPPED);
     expect((first as { message: string }).message).toContain("step-a");
-    expect(second).toMatchObject({ kind: "InfrastructureError", message: expect.stringContaining("process exited with code 3") });
+    expect(second).toMatchObject({ kind: "ScriptFailedError", message: expect.stringContaining("process exited with code 3") });
     expect((second as { message: string }).message).not.toMatch(/memory/i);
     expect(warnings(w)).toHaveLength(1);
   });
@@ -1328,7 +1328,7 @@ describe("a step on a worker whose container was killed for memory", () => {
     expect(await w.run(CRASH)).toMatchObject(STOPPED);
     await w.podman.staysWithinMemory();
     const next = await ended(w, CRASH) as { kind: string; message: string };
-    expect(next.kind).toBe("InfrastructureError");
+    expect(next.kind).toBe("ScriptFailedError");
     expect(next.message).not.toMatch(/memory/i);
     expect(await ended(w, `cat > /dev/null; ${OK}`)).toMatchObject({ passed: true });
     expect(warnings(w)).toHaveLength(1);

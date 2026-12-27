@@ -11,6 +11,7 @@
 
 import type { StageExecutionResult } from "../core/pipeline";
 import type { StopCause } from "../core/stop-cause";
+import type { StopFacts } from "../core/stop-facts";
 import type { CompiledPipeline, CompiledStage, CompiledTask } from "../tasks/plan";
 import type { Feedback, TaskContext } from "../tasks/context";
 import { pass, pending, runTask, type Route, type TaskDefinition, type TaskRegistry, type TaskResult } from "../tasks/contract";
@@ -127,7 +128,7 @@ type Step =
   | { kind: "pass" }
   | { kind: "aborted" }
   | { kind: "pending"; wakeAt: string | null }
-  | { kind: "fail"; message: string; details?: unknown; route?: Route | undefined; cause?: StopCause | undefined; gate?: string | undefined };
+  | { kind: "fail"; message: string; details?: unknown; route?: Route | undefined; cause?: StopCause | undefined; gate?: string | undefined; facts?: StopFacts | undefined };
 
 interface Run {
   input: ExecuteInput;
@@ -372,7 +373,7 @@ export class StageExecutor {
         captureOutput(run.context, task, produced);
         this.#persist(run, task.id);
       }
-      return { kind: "fail", message: result.message, details: result.details, route: result.route, cause: result.cause, gate: gateOf(task) };
+      return { kind: "fail", message: result.message, details: result.details, route: result.route, cause: result.cause, gate: gateOf(task), facts: result.facts };
     }
     if (result.approval) {
       // Waiting for a person has no wake time and no deadline: the receipt's event wakes the item.
@@ -430,13 +431,14 @@ export class StageExecutor {
         ...(failure.details === undefined ? {} : { details: failure.details }),
       } satisfies Feedback,
     };
-    const stop = (state: string, reason: string, note: string, cause?: StopCause) => {
+    const stop = (state: string, reason: string, note: string, cause?: StopCause, facts?: StopFacts) => {
       // A human unblock after a stop starts with a fresh loop budget.
       engineState(run.context).returns = 0;
       this.#persist(run, task.id);
       return finish(
         {
           kind: "stopped", stageId: stage.id, state, reason, requiredFixes, feedbackCycles: cursor.attempt - 1, result, cause: stopCause(cause, failure, task, stage),
+          ...(facts ?? failure.facts ? { facts: (facts ?? failure.facts)! } : {}),
           ...(retry === null ? {} : { retryTargetStage: retry.targetStage, retryFeedback: retry.feedback }),
         },
         note,
@@ -462,7 +464,7 @@ export class StageExecutor {
 
     if (cursor.returns >= settings.maxReturns) {
       const reason = `Return loop guard tripped: ${stage.id} already returned ${cursor.returns} times (maxReturns ${settings.maxReturns}); last failure: ${failure.message}`;
-      return stop("blocked", reason, `${where}; ${reason}`, "Return limit");
+      return stop("blocked", reason, `${where}; ${reason}`, "Return limit", { kind: "return-limit", maxReturns: settings.maxReturns, lastFailure: failure.message });
     }
     engineState(run.context).returns = cursor.returns + 1;
     this.#persist(run, task.id);

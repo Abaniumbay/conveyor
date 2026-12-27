@@ -1,5 +1,6 @@
 import type { ZodType } from "zod";
 import type { StopCause } from "../core/stop-cause";
+import type { StopFacts } from "../core/stop-facts";
 import type { ExecutionStore } from "../db/journal";
 import type { WaitFor } from "../events/topics";
 import { ToolRequestError } from "./errors";
@@ -19,7 +20,7 @@ export type Route = { retry: true } | { return: string } | { stop: string };
 export type TaskResult =
   | { status: "pass"; output?: unknown; /** A completed review: the head it covered, recorded as the item's review baseline when the journal accepts the result. */ reviewedHead?: string }
   | { status: "pending"; message: string; after?: number; waitFor?: WaitFor; approval?: { headSha: string }; unlimited?: true }
-  | { status: "fail"; message: string; details?: unknown; route?: Route; /** What a stop for this failure is recorded as; a failure that says nothing is Other. */ cause?: StopCause };
+  | { status: "fail"; message: string; details?: unknown; route?: Route; /** What a stop for this failure is recorded as; a failure that says nothing is Other. */ cause?: StopCause; /** What a stop for this failure is explained from, when the task knows more than its message. */ facts?: StopFacts };
 
 export function pass(output?: unknown): TaskResult {
   return output === undefined ? { status: "pass" } : { status: "pass", output };
@@ -42,10 +43,11 @@ export function pending(message: string, options: { after?: number; waitFor?: Wa
   };
 }
 
-export function fail(message: string, options: { details?: unknown; route?: Route } = {}): TaskResult {
+export function fail(message: string, options: { details?: unknown; route?: Route; facts?: StopFacts } = {}): TaskResult {
   const result: TaskResult = { status: "fail", message };
   if (options.details !== undefined) result.details = options.details;
   if (options.route !== undefined) result.route = options.route;
+  if (options.facts !== undefined) result.facts = options.facts;
   return result;
 }
 
@@ -64,6 +66,18 @@ export class InfrastructureError extends Error {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = "InfrastructureError";
     if (options.usageLimit !== undefined) this.usageLimit = options.usageLimit;
+  }
+}
+
+/**
+ * A stage script ran and failed: it exited non-zero, not with the temporary-failure status. Running it again unchanged
+ * would fail the same way, so the stage stops at once and shows what the script wrote. A script asks for another run
+ * with exit 75 or `transient: true`.
+ */
+export class ScriptFailedError extends InfrastructureError {
+  constructor(message: string, options: { cause?: unknown } = {}) {
+    super(message, options);
+    this.name = "ScriptFailedError";
   }
 }
 

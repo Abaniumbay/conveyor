@@ -323,6 +323,8 @@ async function gate({ context, config, instance, issueId, journal, deps }: Passe
     // A cancelled run is not a failure of the work: with nothing else wrong it never routes back to the agent.
     const cancelledOnly = ordinaryFailures.length > 0 && ordinaryFailures.every((run) => run.state === "cancelled");
     const scope: GateScope = { deps, context, change, snapshot, running, sha, instance, issueId, journal, logLines: config.logLines };
+    const unchanged = unchangedFailure(scope, failed);
+    if (unchanged) return unchanged;
     if (requests.length > 0) {
       const followed = await followRerun({ ...scope, requests, failures: ordinaryFailures });
       if (followed) return followed;
@@ -350,6 +352,34 @@ function waitForCi(scope: GateScope, rerun: FailedRun[], settleSeconds: number):
   const elapsedMs = Date.parse(snapshot.observedAt) - Date.parse(snapshot.firstSeenAt);
   if (waitingOn.length === 0 && elapsedMs >= settleSeconds * 1_000) return null;
   return pending(`Waiting for CI at ${sha}: ${waitingOn.join(", ") || "checks to register"}.`, ciWait(context.repository!.address, change, snapshot.headSha, waitingOn.length, settleSeconds * 1_000 - elapsedMs));
+}
+
+/** A failed run's log at its error: the lines up to the last `##[error]`, else its last lines. The whole log stays in the evidence. */
+function errorLines(run: FailedRun): string {
+  const lines = (run.log ?? "").split("\n").filter((line) => line.trim() !== "");
+  const at = lines.findLastIndex((line) => line.includes("##[error]"));
+  const end = at < 0 ? lines.length : at + 1;
+  return [`${run.name}${run.url ? ` (${run.url})` : ""}:`, ...lines.slice(Math.max(0, end - 12), end)].join("\n");
+}
+
+/**
+ * With no automatic rerun, a later visit that finds the same head with the very same failed runs can only fail again:
+ * the item came back without a new commit. It stops at once, showing what CI wrote, instead of being sent round until
+ * the return limit.
+ */
+function unchangedFailure({ deps, change, snapshot, sha, instance, logLines }: GateScope, failed: FailedRun[]): TaskResult | null {
+  const failures = failed.filter((run) => run.state === "failed" && run.neverStarted === undefined);
+  if (flakyPolicy(deps).maxReruns > 0 || failures.length === 0) return null;
+  const marks = deps.store.executions();
+  const runs = `${failures.map((run) => run.id).sort().join(",")}|`;
+  const earlier = marks.ciMarks(deps.issueId, snapshot.headSha, "failed-seen").some((entry) => entry.startsWith(runs) && entry !== `${runs}${instance.idempotencyKey}`);
+  marks.markCi(deps.issueId, snapshot.headSha, "failed-seen", `${runs}${instance.idempotencyKey}`, now(deps).toISOString());
+  if (!earlier) return null;
+  const report = describeCiFailure(change.url, sha, boundedFailureRuns(failures, logLines));
+  return fail(
+    [`${report.reason} No new commit was made since, so the same code would fail the same way.`, ...failures.map(errorLines)].join("\n"),
+    { route: { stop: "needs-intervention" }, details: { requiredFixes: report.requiredFixes, evidence: report.sections } },
+  );
 }
 
 /** Records that the gate saw every check of the head pass. */
@@ -532,7 +562,7 @@ async function firstRerunOrFail(scope: GateScope, failures: FailedRun[]) {
     marks.markCi(deps.issueId, head, "failed-visit", instance.idempotencyKey, at);
   }
   // No route of its own: the gate's configured `onFail` (normally a return to implementation) decides.
-  return fail(report.reason, { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
+  return fail([report.reason, ...candidates.map(errorLines)].join("\n"), { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
 }
 
 /** A current failure that no requested rerun answers, on a head whose one automatic rerun is spent. */
@@ -575,7 +605,10 @@ function failedAgain(again: Array<{ request: OriginalFailure; run: FailedRun }>,
   });
   return fail(
     [`Required CI failed again after its one automatic rerun at ${sha}: ${again.map(({ request }) => request.name).join(", ")}. It is not a random failure, and another automatic retry will not fix it.`, ...lines].join("\n"),
-    { route: { stop: "needs-intervention" }, details: { requiredFixes: again.map(({ request }) => `Fix the failing CI check ${request.name}.`), evidence: lines } },
+    {
+      route: { stop: "needs-intervention" }, details: { requiredFixes: again.map(({ request }) => `Fix the failing CI check ${request.name}.`), evidence: lines },
+      facts: { kind: "ci-rerun-failed", checks: again.map(({ request }) => request.name) },
+    },
   );
 }
 
@@ -1030,7 +1063,10 @@ function knownFlakyStop(scope: GateScope, rows: Row[], limit: number) {
   // The gate has already judged every failing test known flaky, so the stop's cause is the flaky test, not a general CI failure.
   return flakyCause(fail(
     [`Required CI still fails at ${sha} in known flaky tests, and ${spent}:`, ...lines].join("\n"),
-    { route: { stop: "needs-intervention" }, details: { requiredFixes: rows.map((row) => `Repair the flaky tests of the CI check ${row.run.name}.`), evidence: lines } },
+    {
+      route: { stop: "needs-intervention" }, details: { requiredFixes: rows.map((row) => `Repair the flaky tests of the CI check ${row.run.name}.`), evidence: lines },
+      facts: { kind: "flaky-tests", tests: [...new Set(rows.flatMap((row) => row.tests.map(displayFlakyTest)))] },
+    },
   ));
 }
 

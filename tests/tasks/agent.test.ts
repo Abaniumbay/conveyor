@@ -1208,7 +1208,7 @@ describe("agent.run", () => {
   ])("%s stops with the agent's reason", async (status, reason) => {
     const w = await world();
     w.setBehaviour(() => ({ outcome: "failure", status, summary: "No go", reason }));
-    expect(await w.run(false)).toEqual({ status: "fail", message: reason, route: { stop: status } });
+    expect(await w.run(false)).toMatchObject({ status: "fail", message: reason, route: { stop: status } });
     expect(w.calls[0]!.prompt).toContain("name the concrete blocker, the evidence that established it, and the exact action");
     expect(w.store.listConversationMessages("i1").at(-1)?.message).toBe(
       `Implementation stopped as ${status}.\n\n**Why:** ${reason}.\n\n**Summary:** No go.`,
@@ -1225,7 +1225,7 @@ describe("agent.run", () => {
     const substantive = await world();
     substantive.controller.abort();
     substantive.setBehaviour(() => ({ outcome: "failure", status: "blocked", summary: "Socket connection was closed unexpectedly", reason: "Permission denied while publishing after the socket connection was closed unexpectedly" }));
-    expect(await substantive.run(false)).toEqual({ status: "fail", message: "Permission denied while publishing after the socket connection was closed unexpectedly", route: { stop: "blocked" } });
+    expect(await substantive.run(false)).toMatchObject({ status: "fail", message: "Permission denied while publishing after the socket connection was closed unexpectedly", route: { stop: "blocked" } });
   });
 
   test("changes-requested with a finding recorded in the run passes so the gates decide", async () => {
@@ -1531,7 +1531,7 @@ describe("agent.run continues blocked work the pipeline can address", () => {
   ])("a block that also names %s keeps the blocked stop", async (_name, reason) => {
     const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"] });
     w.setBehaviour(() => blocked(reason.replace("FID", id)));
-    expect(await run(w)).toEqual({ ...STOP, message: reason.replace("FID", id) });
+    expect(await run(w)).toMatchObject({ ...STOP, message: reason.replace("FID", id) });
   });
 
   test.each([
@@ -1541,7 +1541,7 @@ describe("agent.run continues blocked work the pipeline can address", () => {
   ])("a block that also names %s keeps the blocked stop", async (_name, reason) => {
     const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"] });
     w.setBehaviour(() => blocked(reason.replace("FID", id)));
-    expect(await run(w)).toEqual({ ...STOP, message: reason.replace("FID", id) });
+    expect(await run(w)).toMatchObject({ ...STOP, message: reason.replace("FID", id) });
   });
 
   test.each([
@@ -1557,7 +1557,7 @@ describe("agent.run continues blocked work the pipeline can address", () => {
     const { w, id } = await ready({ stage: "review", finding: name !== "no findings" });
     close(new ReviewFindings(w.store.sqlite()), "i1", id, w);
     w.setBehaviour(() => blocked(reason));
-    expect(await run(w, "review")).toEqual({ ...STOP, message: reason });
+    expect(await run(w, "review")).toMatchObject({ ...STOP, message: reason });
   });
 
   test.each([
@@ -1568,7 +1568,7 @@ describe("agent.run continues blocked work the pipeline can address", () => {
     const { w } = await ready({ failedCi: _name !== "every run passed" });
     mutate(w.context as Record<string, unknown>);
     w.setBehaviour(() => blocked("The unit tests fail."));
-    expect(await run(w)).toEqual({ ...STOP, message: "The unit tests fail." });
+    expect(await run(w)).toMatchObject({ ...STOP, message: "The unit tests fail." });
   });
 
   test.each([
@@ -1579,17 +1579,17 @@ describe("agent.run continues blocked work the pipeline can address", () => {
     const { w } = await ready(setup);
     if ((setup as { manualAc2?: boolean }).manualAc2) (w.context.item!.criteria[1] as { manual: boolean }).manual = true;
     w.setBehaviour(() => blocked(reason));
-    expect(await run(w)).toEqual({ ...STOP, message: reason });
+    expect(await run(w)).toMatchObject({ ...STOP, message: reason });
   });
 
   test("one corroborated kind plus one uncorroborated kind, and a block naming no unfinished work, keep the blocked stop", async () => {
     const mixed = await ready({ finding: true });
     const reason = `Open finding ${mixed.id} is unresolved and the unit tests fail.`;
     mixed.w.setBehaviour(() => blocked(reason));
-    expect(await run(mixed.w)).toEqual({ ...STOP, message: reason });
+    expect(await run(mixed.w)).toMatchObject({ ...STOP, message: reason });
     const vague = await ready({ finding: true, failedCi: true, approved: [] });
     vague.w.setBehaviour(() => blocked("Cannot continue; I could not complete this stage."));
-    expect(await run(vague.w)).toEqual({ ...STOP, message: "Cannot continue; I could not complete this stage." });
+    expect(await run(vague.w)).toMatchObject({ ...STOP, message: "Cannot continue; I could not complete this stage." });
   });
 
   test("with the switch off or no Operator, an otherwise eligible block stays a stop", async () => {
@@ -1597,7 +1597,7 @@ describe("agent.run continues blocked work the pipeline can address", () => {
       const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"], ...setup });
       const reason = `Remaining work: open finding ${id} is unresolved; the unit tests fail; AC-2 is not satisfied.`;
       w.setBehaviour(() => blocked(reason));
-      expect(await run(w)).toEqual({ ...STOP, message: reason });
+      expect(await run(w)).toMatchObject({ ...STOP, message: reason });
     }
   });
 
@@ -1605,6 +1605,6 @@ describe("agent.run continues blocked work the pipeline can address", () => {
     const { w, id } = await ready({ finding: true, failedCi: true, approved: ["AC-1"] });
     const reason = `Remaining work: open finding ${id} is unresolved; the unit tests fail; AC-2 is not satisfied.`;
     w.setBehaviour(() => ({ outcome: "failure", status: "rejected", summary: "No", reason }));
-    expect(await run(w)).toEqual({ status: "fail", message: reason, route: { stop: "rejected" } });
+    expect(await run(w)).toMatchObject({ status: "fail", message: reason, route: { stop: "rejected" } });
   });
 });
