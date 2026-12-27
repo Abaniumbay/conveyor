@@ -492,11 +492,17 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
   });
 }
 
+function environmentsOf(sources: ControlSources): unknown[] {
+  const found: unknown[] = [];
+  for (const id of Object.keys(sources.config.repositories)) found.push({ id, ...environmentSummary(sources.store, id) });
+  return found;
+}
+
 /** Serves every repository's environment check state, even before a conclusive result, and everything else through `handle`. */
 function withEnvironments(sources: ControlSources, handle: (request: Request) => Promise<Response>): (request: Request) => Promise<Response> {
   async function answer(request: Request): Promise<Response> {
     return request.method === "GET" && new URL(request.url).pathname === "/v1/environments"
-      ? json(Object.keys(sources.config.repositories).map((id) => ({ id, ...environmentSummary(sources.store, id) })))
+      ? json(environmentsOf(sources))
       : handle(request);
   }
   return answer;
