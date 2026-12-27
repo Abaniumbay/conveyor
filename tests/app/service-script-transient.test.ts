@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { explainStop } from "../../src/core/stop-explanation";
 import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
@@ -211,6 +212,26 @@ describe("stage script temporary failure", () => {
     try {
       await service.tick();
       await until(() => fake.labelWrites.some((labels) => labels.includes("conveyor:needs-intervention")), "needs-intervention");
+    } finally {
+      await service.close();
+    }
+  });
+
+  test("AC-13.4: the explanation of that stop names the script's temporary failure and its first failure time, not a GitHub outage", async () => {
+    const { service, fake } = await setup("github: { outageWaitLimit: 150ms }\n");
+    fake.labelFailure = null;
+    try {
+      await service.tick();
+      await until(() => fake.labelWrites.some((labels) => labels.includes("conveyor:needs-intervention")), "needs-intervention");
+      const note = service.store.listConversationMessages("issue").map((entry) => entry.message).find((message) => message.includes("github.outageWaitLimit"))!;
+      const since = /since (\S+?);/.exec(note)![1]!;
+      service.store.setIssueProjection("issue", { stage: "implementation", state: "needs-intervention", warning: null });
+      const view = explainStop(service.store, "issue")!;
+      expect(view.certainty).not.toBe("unknown");
+      expect(view.why).not.toMatch(/not known/i);
+      expect(view.why).toContain("temporary failure");
+      expect(view.why).toContain(since);
+      expect(view.why).not.toContain("GitHub was unavailable");
     } finally {
       await service.close();
     }

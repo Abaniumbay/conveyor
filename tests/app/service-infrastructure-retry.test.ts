@@ -150,6 +150,20 @@ describe("infrastructure failures", () => {
     }
   });
 
+  test("AC-13.3: a stop for a context over its byte limit has a known cause that names the limit", async () => {
+    const world = await deliveryWorld({ settings: { history: { contextSummaryBytes: 1_000 } } });
+    try {
+      await world.step();
+      world.store.setIssueProjection("issue", { stage: world.store.getStageState("issue")!.stageId, state: "error", warning: null });
+      const view = explainStop(world.store, "issue")!;
+      expect(view.certainty).not.toBe("unknown");
+      expect(view.why).not.toMatch(/not known/i);
+      expect(view.why).toMatch(/over the 1000 byte limit/);
+    } finally {
+      await world.close();
+    }
+  });
+
   test("a failed label write of the context-size stop is retried without running the stage again", async () => {
     let failures = 1;
     const world = await deliveryWorld({
