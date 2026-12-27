@@ -1659,6 +1659,33 @@ describe("choosing among a stopped item's options", () => {
     expect(conversation).toContain("(CLI)");
   });
 
+  test("AC-24.2: choosing an agent's option with `item choose` retries the stage, and the conversation the agent reads names the option, its description and the note", async () => {
+    const { store, cli } = await running();
+    const stopId = "stop-agent";
+    store.beginStageTransition({
+      id: stopId, issueId: "issue-1", fromStage: "implementation", toStage: "implementation", kind: "stopped", sourceMutationId: null,
+      detail: {
+        reason: "The agent could not go on.", requiredFixes: [], resultStatus: "blocked",
+        stopFacts: { kind: "agent", cause: "The migration needs a decision.", options: [
+          { label: "Option D", description: "Drops the old table (D).", recommended: false, recommendedReason: null },
+          { label: "Option A", description: "Keeps the old table and adds a view (A).", recommended: true, recommendedReason: "Least risky." },
+        ] },
+      } as never,
+    });
+    store.completeStageTransition(stopId);
+    const shown = (await cli("item", "show", "app:1")).out;
+    expect(shown).toContain("The migration needs a decision.");
+    expect(shown).toContain("Option A");
+    const chosen = await cli("item", "choose", "app:1", await optionId(cli, "Option A"), "--note", "Go on with A");
+    expect(chosen.code).toBe(0);
+    expect(store.getIssue("issue-1")!.projectedState).toBe("active");
+    const conversation = messages(store);
+    expect(conversation).toContain('chose "Option A"');
+    expect(conversation).toContain("Keeps the old table and adds a view (A).");
+    expect(conversation).toContain("Go on with A");
+    expect(conversation).not.toContain("Drops the old table (D).");
+  });
+
   test("AC-39.1 AC-40.1 in the CI-return setup the dashboard and the CLI choose retry-now with the same result as item retry", async () => {
     const twin = await running({ ciRetryRoute: true });
     await twin.cli("item", "retry", "app:1");
