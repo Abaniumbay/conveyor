@@ -112,12 +112,15 @@ function tail(text: string): string {
   return out;
 }
 
+/** What a process wrote, as the end of a message about it; nothing when it wrote nothing. */
+const written = (text: string): string => text.trim() ? `: ${tail(text)}` : "";
+
 /**
  * The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
  * start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
  */
 function engineExit(error: RunnerProcessError, code: number, at: { step: string; script: string; engine: string; couldNot: string }): Error {
-  const wrote = error.stderr.trim() ? `: ${tail(error.stderr)}` : "";
+  const wrote = written(error.stderr);
   // 125 is the engine's own failure and may pass next time. 126 and 127 mean a command was not found or could not be run,
   // by the script or by the engine starting it: the output says which, and another run would not change it.
   if (code === 125) return new InfrastructureError(`${at.step}: ${at.couldNot} (exit 125)${wrote}`, { cause: error });
@@ -135,7 +138,7 @@ function scriptProcessError(error: unknown, { phase, script, engine }: { phase: 
     return engine ? new InfrastructureError(`${step}: ${couldNot}: ${error instanceof Error ? error.message : String(error)}`, options) : error;
   }
   const code = error.exitCode;
-  if (code === EX_TEMPFAIL) return new TransientScriptError(`${step}: ${script} exited ${EX_TEMPFAIL} (temporary failure)${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, options);
+  if (code === EX_TEMPFAIL) return new TransientScriptError(`${step}: ${script} exited ${EX_TEMPFAIL} (temporary failure)${written(error.stderr)}`, options);
   if (engine && code !== null && ENGINE_FAILURES.includes(code) && error.stdout.trim() === "") return engineExit(error, code, { step, script, engine, couldNot });
   // 128 and above is a signal: something outside the script may have ended it, so it is tried again.
   if (code === null || code === 0 || code >= 128) return new InfrastructureError(`${step} failed: ${error.message}`, options);
