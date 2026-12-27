@@ -14,6 +14,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  statuses: read
 
 concurrency:
   group: release-start
@@ -33,6 +34,16 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
+      - name: Require the staging gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse "HEAD")
+          state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$commit/status" --jq '[.statuses[] | select(.context == "staging-gate")][0].state // "missing"')
+          if [ "$state" != success ]; then
+            echo "::error::The staging gate is $state for $commit. A release needs a pass: see docs/release-testing.md."
+            exit 1
+          fi
       - name: Open the release pull request
         env:
           GH_TOKEN: ${{ github.token }}
