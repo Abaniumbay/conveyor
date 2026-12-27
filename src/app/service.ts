@@ -1808,7 +1808,7 @@ export class ConveyorService {
     this.#retryTimers.add(timer);
   }
 
-  private async stopStage(issue: StoredIssue, stageId: string, state: string, reason: string, cause: StopCause = "Other", facts: StopFacts = { kind: "failure", message: reason }): Promise<boolean> {
+  private async stopStage(issue: StoredIssue, stageId: string, state: string, reason: string, cause: StopCause = "Other", facts?: StopFacts): Promise<boolean> {
     let stopped = true;
     this.#infrastructureFailures.delete(issue.id);
     this.releaseOutageItem(issue.id);
@@ -1828,7 +1828,7 @@ export class ConveyorService {
       issue,
       stages: pipeline.stages.map((stage) => stage.id),
       labels: this.config.labels,
-      result: { kind: "stopped", stageId, state, reason, requiredFixes: [], feedbackCycles: 0, result: null, cause, facts },
+      result: { kind: "stopped", stageId, state, reason, requiredFixes: [], feedbackCycles: 0, result: null, cause, ...(facts ? { facts } : {}) },
       actor: { name: "Conveyor", title: "Orchestrator" },
     }).catch((transitionError) => {
       stopped = false;

@@ -332,6 +332,11 @@ function specOptions(stopId: string, revision: string, stage: string | null, spe
 }
 
 const list = (items: readonly string[]) => items.join(", ");
+/** A failure message as the cause line: its first line, bounded; the whole text stays in the technical reason. */
+function brief(text: string): string {
+  const line = text.split("\n").map((entry) => entry.trim()).find((entry) => entry !== "") ?? "";
+  return line.length > 300 ? `${line.slice(0, 299)}…` : line;
+}
 const sentence = (text: string) => { const trimmed = text.trim(); return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`; };
 
 /** The words and options of a stop from its facts. */
@@ -342,7 +347,7 @@ function factsView(facts: StopFacts, stopId: string, stage: string | null, state
     case "return-limit":
       return {
         whatHappened: `The item was sent back the maximum number of times (${facts.maxReturns}) and still did not pass, so it stopped.`,
-        cause: facts.lastFailure, certainty: "certain",
+        cause: brief(facts.lastFailure), certainty: "certain",
         options: specOptions(stopId, revision(), stage, [
           { label: "Pause", kind: "pause", cost: PAUSE_COST, recommended: `Sending it back ${facts.maxReturns === 1 ? "once" : `${facts.maxReturns} times`} did not fix the last failure, so a plain retry would likely end the same way. Read the failure first.` },
           { label: "Retry now", kind: "retry-now", cost: RETRY_COST },
@@ -373,23 +378,23 @@ function factsView(facts: StopFacts, stopId: string, stage: string | null, state
     case "repeated-failures":
       return {
         whatHappened: "The stage failed outside its own tasks several times in a row, and Conveyor stopped retrying it.",
-        cause: `${facts.attempts} attempts failed; the last error was: ${sentence(facts.lastError)}`, certainty: "certain",
+        cause: `${facts.attempts} attempts failed; the last error was: ${sentence(brief(facts.lastError))}`, certainty: "certain",
         options: repeatedOptions(stopId, revision(), stage, repeated()),
       };
     case "github-outage":
       return {
         whatHappened: "GitHub stayed unavailable for longer than Conveyor waits for it, so the item stopped.",
-        cause: `GitHub was unavailable since ${facts.since}. The last error was: ${sentence(facts.lastError)}`, certainty: "certain",
+        cause: `GitHub was unavailable since ${facts.since}. The last error was: ${sentence(brief(facts.lastError))}`, certainty: "certain",
         options: outageOptions(stopId, revision(), stage, "GitHub usually recovers on its own; a later attempt costs nothing while it is down."),
       };
     case "script-temporary":
       return {
         whatHappened: "A stage script kept reporting a temporary failure for longer than Conveyor waits, so the item stopped.",
-        cause: `A stage script reported a temporary failure since ${facts.since}. The last error was: ${sentence(facts.lastError)}`, certainty: "certain",
+        cause: `A stage script reported a temporary failure since ${facts.since}. The last error was: ${sentence(brief(facts.lastError))}`, certainty: "certain",
         options: outageOptions(stopId, revision(), stage, "A temporary failure may clear by itself; a later attempt costs nothing while it lasts."),
       };
     case "failure":
-      return { whatHappened: fallbackSentence(state), cause: facts.message.trim(), certainty: "certain", options: fallbackOptions(stopId, { stage, repeated: repeated() }) };
+      return { whatHappened: fallbackSentence(state), cause: brief(facts.message), certainty: "certain", options: fallbackOptions(stopId, { stage, repeated: repeated() }) };
     case "agent": {
       const options = facts.options.map((option, index): ExplanationOption => ({
         id: optionId(stopId, index, `agent:${JSON.stringify(facts.options)}`), label: option.label, kind: "retry-now",

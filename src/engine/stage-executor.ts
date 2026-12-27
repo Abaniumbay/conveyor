@@ -438,7 +438,7 @@ export class StageExecutor {
       return finish(
         {
           kind: "stopped", stageId: stage.id, state, reason, requiredFixes, feedbackCycles: cursor.attempt - 1, result, cause: stopCause(cause, failure, task, stage),
-          facts: facts ?? failure.facts ?? { kind: "failure", message: failure.message },
+          ...(facts ?? failure.facts ? { facts: (facts ?? failure.facts)! } : {}),
           ...(retry === null ? {} : { retryTargetStage: retry.targetStage, retryFeedback: retry.feedback }),
         },
         note,
