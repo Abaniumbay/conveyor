@@ -10,9 +10,9 @@ const outcome = (over: Partial<Outcome>): Outcome => ({ stage: "implementation",
 describe("staging gate scenarios", () => {
   test("a missing command passes only when its error is shown and the item stopped once", () => {
     const check = scenario("missing-command").check;
-    expect(check(outcome({ state: "error", why: "exited 127: npm: command not found" }))).toEqual([]);
-    expect(check(outcome({ state: "error", why: "The cause is not known." }))).toHaveLength(2);
-    expect(check(outcome({ state: "error", why: "127 command not found", transitions: [stopped, stopped] }))).toEqual(["it stopped 2 times"]);
+    expect(check(outcome({ state: "stopped", why: "exited 127: npm: command not found" }))).toEqual([]);
+    expect(check(outcome({ state: "stopped", why: "The cause is not known." }))).toHaveLength(2);
+    expect(check(outcome({ state: "stopped", why: "127 command not found", transitions: [stopped, stopped] }))).toEqual(["it stopped 2 times"]);
   });
 
   test("an ordinary item passes only when it is done and never stopped", () => {
