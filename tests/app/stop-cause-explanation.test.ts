@@ -488,16 +488,18 @@ test("the Operator's words never replace the error: it follows them word for wor
   expect(view.why).toContain("The error, as it was recorded:\nprobe.sh exited 127\nnpm: command not found");
 });
 
-test.each([
+for (const [stopFacts, error] of [
   [{ kind: "failure", message: "the step said no" }, "the step said no"],
   [{ kind: "repeated-failures", attempts: 3, lastError: "socket closed" }, "socket closed"],
   [{ kind: "github-outage", since: "2026-01-01T00:00:00Z", lastError: "HTTP 502" }, "HTTP 502"],
   [{ kind: "script-temporary", since: "2026-01-01T00:00:00Z", lastError: "exit 75: busy" }, "exit 75: busy"],
-])("the recorded error follows the Operator's account for %o", async (stopFacts, error) => {
+] as const) {
+  test(`the recorded error follows the Operator's account for ${stopFacts.kind}`, async () => {
   const recorded = { whatHappened: "It stopped.", cause: "Something failed.", certainty: "likely", holdsUp: "Nothing finished is at risk.", whoActs: "You.", options: [{ label: "Pause", kind: "pause", cost: "None.", recommended: true, recommendedReason: "Read it first." }, { label: "Retry", kind: "retry-now", cost: "A run.", recommended: false }] };
   const view = explainStop({
     getIssue: () => ({ projectedState: "error", projectedStage: "implementation" }), listDependents: () => [], currentStopId: () => "s",
     listStageTransitions: () => [{ id: "s", kind: "stopped", fromStage: "implementation", toStage: "implementation", reason: "x", stopFacts }], stopExplanations: () => ({ get: () => recorded, pendingRetry: () => null, summaryFailed: () => false, repeated: () => false }),
   } as never, "issue")!;
   expect(view.why).toContain(`The error, as it was recorded:\n${error}`);
-});
+  });
+}
