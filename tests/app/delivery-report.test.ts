@@ -454,6 +454,19 @@ describe("stops by cause, clearance and rework", () => {
     expect(cleared.find((entry) => entry.title === "Item 1")).toMatchObject({ open: false, clearedBy: "Operator" });
   });
 
+  test("AC-55.1 AC-56.1 a label edit that leaves the item stopped, followed within a minute by an Operator retry, is cleared by the Operator at the retry's time", async () => {
+    const w = await world();
+    w.item("rapid", "alpha", D1, []);
+    const start = "2026-12-15T00:00:00.000Z";
+    w.stop("rapid", start, "Environment");
+    w.event("rapid", "item.workflowLabelsEdited", at(start, 30_000), "webhook", { number: 1 });
+    w.requeued("rapid", at(start, MIN), "agent");
+    w.transition("rapid", "resumed", at(start, MIN));
+    const entry = entries(w, "cause-stops", "Environment")[0]!;
+    expect(entry).toMatchObject({ open: false, clearedBy: "Operator" });
+    expect(entry.clearedAt).toBe(at(start, MIN));
+  });
+
   test("AC-59.1 AC-60.1 rework is counted per stage and gate; an unrecorded gate is Not recorded", async () => {
     const w = await world();
     w.item("a", "alpha", D1, []);
