@@ -5,6 +5,11 @@ import { isEventOf, type StoredEvent } from "../events/catalogue";
 import { changeTopic, ciTopic, ENVIRONMENT_TOPIC, issueTopic, WORKERS_TOPIC } from "../events/topics";
 import type { ExecutionStore } from "../db/journal";
 
+/** A worker that frees capacity or connects wakes the waits for a worker. */
+const wakesWorkers = (event: StoredEvent): boolean =>
+  isEventOf(event, "worker.leaseEnded") || (isEventOf(event, "worker.presenceChanged") && event.payload.presence === "connected")
+  || (isEventOf(event, "worker.drainChanged") && !event.payload.drained);
+
 /** A conclusive check can free one environment of a problem that another still has open (no problem resolves then), so every one wakes the waiters to look again. */
 const wakesEnvironment = (event: StoredEvent): boolean =>
   isEventOf(event, "environment.problemResolved") || (isEventOf(event, "environment.checked") && event.payload.result !== "inconclusive");
@@ -44,8 +49,7 @@ export class WaitDispatcher {
       const number = event.issueId ? this.dependencies.numberOf(event.issueId) : null;
       return address && number !== null ? [issueTopic(address, number)] : [];
     }
-    if (isEventOf(event, "worker.leaseEnded") || (isEventOf(event, "worker.presenceChanged") && event.payload.presence === "connected")
-      || (isEventOf(event, "worker.drainChanged") && !event.payload.drained)) return [WORKERS_TOPIC];
+    if (wakesWorkers(event)) return [WORKERS_TOPIC];
     return wakesEnvironment(event) ? [ENVIRONMENT_TOPIC] : [];
   }
 

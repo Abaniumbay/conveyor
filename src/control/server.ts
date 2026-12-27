@@ -328,7 +328,7 @@ function registerControlCommands(sources: ControlSources, info: ControlInfo, hoo
 
 export function createControlHandler(sources: ControlSources, info: ControlInfo, hooks: ControlHooks = {}) {
   registerControlCommands(sources, info, hooks);
-  const handle = async (request: Request): Promise<Response> => {
+  return withEnvironments(sources, async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname}`;
     try {
@@ -489,12 +489,14 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
       // Service preconditions (already running, state changed, not paused, ...) are refusals, not crashes.
       return json({ error: error instanceof Error ? error.message : String(error) }, 409);
     }
-  };
-  // Every repository's environment check state, even before a conclusive result.
-  return async (request: Request): Promise<Response> =>
-    request.method === "GET" && new URL(request.url).pathname === "/v1/environments"
-      ? json(Object.keys(sources.config.repositories).map((id) => ({ id, ...environmentSummary(sources.store, id) })))
-      : handle(request);
+  });
+}
+
+/** Serves every repository's environment check state, even before a conclusive result, and everything else through `handle`. */
+function withEnvironments(sources: ControlSources, handle: (request: Request) => Promise<Response>): (request: Request) => Promise<Response> {
+  return async (request) => request.method === "GET" && new URL(request.url).pathname === "/v1/environments"
+    ? json(Object.keys(sources.config.repositories).map((id) => ({ id, ...environmentSummary(sources.store, id) })))
+    : handle(request);
 }
 
 /** Serves the control API on `socket`; refuses to start when another live process holds it. */
