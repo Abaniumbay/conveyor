@@ -223,7 +223,12 @@ export class ConveyorService {
   readonly #rollups: Rollups;
   #retentionTimer: ReturnType<typeof setInterval> | null = null;
   #environmentTimer: ReturnType<typeof setInterval> | null = null;
-  readonly #environment: EnvironmentChecker;
+  #checker: EnvironmentChecker | null = null;
+
+  /** The environment checks, made when first needed. */
+  get #environment(): EnvironmentChecker {
+    return this.#checker ??= new EnvironmentChecker({ config: () => this.config, checks: () => this.store.environmentChecks(), execution: this.#execution, login: (harness) => this.#plugins.loginState(harness) });
+  }
   /** The environment checks under way, so that closing waits for them. */
   #environmentChecks = new Set<Promise<void>>();
   #retentionActive = 0;
@@ -373,7 +378,6 @@ export class ConveyorService {
     this.workspaceManager = new WorkspaceManager(config.settings.workspaces);
     this.#harnesses = implementations.harnesses ?? this.#plugins.harnesses();
     this.#execution = implementations.execution ?? localBackend;
-    this.#environment = new EnvironmentChecker({ config: () => this.config, checks: () => this.store.environmentChecks(), execution: this.#execution, login: (harness) => this.#plugins.loginState(harness) });
     this.#manualGateApprovals = store.manualGates();
     this.#sync = new RepositorySync({
       config,
