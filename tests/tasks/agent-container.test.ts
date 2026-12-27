@@ -18,6 +18,7 @@ import type { TaskDeps } from "../../src/tasks/deps";
 import type { ItemTracker } from "../../src/source/types";
 import type { GitOps } from "../../src/workspace/git";
 import { load } from "../config/run-access-fixture";
+import { commandOf } from "../support/container-command";
 import { fakeEngines, HOST, IMAGE, mountsOf, valueOf, variableArguments } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
@@ -331,7 +332,7 @@ describe("an imaged agent run gets the image's PATH, not the service's (#992)", 
     const executable = resolveFilesystemPath(w.claude);
     const [argv] = await w.fake.runs();
     expect(mountsOf(argv!)).toContainEqual({ source: executable, target: executable, readOnly: true });
-    expect(argv![argv!.indexOf(IMAGE) + 1]).toBe(executable);
+    expect(commandOf("podman", argv!.slice(argv!.indexOf(IMAGE) + 1))[0]).toBe(executable);
     expect(await environmentOf(w)).not.toHaveProperty("PATH");
   });
 
