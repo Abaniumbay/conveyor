@@ -1998,7 +1998,7 @@ describe("view data for the dashboard application", () => {
     expect(await (await get("/api/v1/views/reports?period=30d&repository=repo")).json()).toEqual({
       report: { period: "30d", byMachine: [{ key: "worker:w-pi", kind: "worker", name: "pi", steps: 4, runMs: 10_800_000, failedShare: 0.25, lostShare: 0, avgWaitMs: 180_000 }] },
     });
-    expect(reports).toEqual([{ period: "30d", repository: "repo" }]);
+    expect(reports).toEqual([{ period: "30d", repository: "repo", range: null }]);
     expect((await get("/api/v1/views/reports?period=forever")).status).toBe(400);
     expect((await get("/api/v1/views/reports?repository=missing")).status).toBe(404);
   });
@@ -2010,8 +2010,8 @@ describe("view data for the dashboard application", () => {
     expect((await get("/api/v1/views/reports?period=all")).status).toBe(200);
     expect((await get("/api/v1/views/reports?period=7d")).status).toBe(200);
     expect(reports).toEqual([
-      { period: "30d", repository: null }, { period: "30d", repository: "repo" },
-      { period: "all", repository: null }, { period: "7d", repository: null },
+      { period: "30d", repository: null, range: null }, { period: "30d", repository: "repo", range: null },
+      { period: "all", repository: null, range: null }, { period: "7d", repository: null, range: null },
     ]);
     for (const bad of ["forever", "", "ALL"]) expect((await get(`/api/v1/views/reports?period=${bad}`)).status).toBe(400);
     expect(reports).toHaveLength(4);

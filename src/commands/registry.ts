@@ -3,6 +3,7 @@
 
 import { z } from "zod";
 
+import { STOP_CAUSES } from "../core/stop-cause";
 import { FINDING_TYPES } from "../engine/finding-types";
 import { WORKER_NAME } from "../worker/protocol";
 
@@ -27,6 +28,7 @@ export const COMMANDS = {
   "item.choose": define("superuser", "Choose one of the options of an item's current stop (retry now, retry later, return to an earlier stage or pause), with an optional note for the agent.", z.object({ issueId: id, optionId: id, note: text(4_000) }).strict()),
   "item.answer": define("superuser", "Answer an item's stop in your own words: its stopped stage is retried with the text as the agent's note.", z.object({ issueId: id, text: z.string().trim().min(1).max(4_000) }).strict()),
   "item.resumeRollup": define("superuser", "Resume a stopped roll-up parent waiting for its children without starting a parent stage run.", z.object({ issueId: id }).strict()),
+  "stop.correctCause": define("superuser", "Correct the recorded cause of one of an item's stops to one of the fixed causes; Reports count the stop under the new cause.", z.object({ issueId: id, stopId: id, cause: z.enum(STOP_CAUSES) }).strict()),
   "item.pause": define("superuser", "Pause an item by adding the conveyor:paused label; its running agent is stopped.", z.object({ issueId: id }).strict()),
   "item.resume": define("superuser", "Resume a paused item by removing the conveyor:paused label.", z.object({ issueId: id }).strict()),
   "item.promote": define("superuser", "Promote an unfinished enrolled leaf item so that it goes first wherever items wait for a slot, behind the items promoted before it; promoting a promoted item changes nothing.", z.object({ issueId: id }).strict()),

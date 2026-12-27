@@ -33,6 +33,8 @@ import type { IssueJourneyViewModel, IssueWaitingViewModel } from "../web/types"
 import { ConfiguredStageRuntime, ensureRuntimeDirectories, type RuntimeIssueContext, type ScopedMcpFactory, type ScopedMcpLease, type SourceActionHandler } from "./runtime";
 import { IssueExecutor } from "./issue-executor";
 import { infrastructureRetry, isUsageLimitError } from "./retry-policy";
+import { causeOfFailure } from "./stop-cause";
+import type { StopCause } from "../core/stop-cause";
 import { classifyUpstreamError } from "../tasks/upstream-error";
 import { createTaskRegistry } from "../tasks/catalogue";
 import { TransientScriptError } from "../tasks/contract";
@@ -1073,6 +1075,7 @@ export class ConveyorService {
     commands.handle("item.choose", (input, actor) => this.#stopChoices.choose(input.issueId, input.optionId, input.note, actor.name));
     commands.handle("item.answer", (input, actor) => this.#stopChoices.answer(input.issueId, input.text, actor.name));
     commands.handle("item.resumeRollup", (input) => this.resumeRollupParent(input.issueId));
+    commands.handle("stop.correctCause", (input) => ({ changed: this.store.correctStopCause(input) }));
     commands.handle("item.pause", (input, actor) => this.pauseIssue(input.issueId, actor.name));
     commands.handle("item.resume", (input, actor) => this.resumeIssue(input.issueId, actor.name));
     commands.handle("item.promote", (input) => this.promoteIssue(input.issueId));
@@ -1693,7 +1696,7 @@ export class ConveyorService {
       return;
     }
     log.error("Stage stopped as error after repeated failures", { ...this.itemFields(issue.id), stage: stageId, attempts: failures }, error);
-    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped after ${failures} failed attempts: ${message}`);
+    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped after ${failures} failed attempts: ${message}`, causeOfFailure(error));
   }
 
   /** The running GitHub outage, for the status and dashboard views. */
@@ -1799,7 +1802,7 @@ export class ConveyorService {
     this.#retryTimers.add(timer);
   }
 
-  private async stopStage(issue: StoredIssue, stageId: string, state: string, reason: string): Promise<boolean> {
+  private async stopStage(issue: StoredIssue, stageId: string, state: string, reason: string, cause: StopCause = "Other"): Promise<boolean> {
     let stopped = true;
     this.#infrastructureFailures.delete(issue.id);
     this.releaseOutageItem(issue.id);
@@ -1819,7 +1822,7 @@ export class ConveyorService {
       issue,
       stages: pipeline.stages.map((stage) => stage.id),
       labels: this.config.labels,
-      result: { kind: "stopped", stageId, state, reason, requiredFixes: [], feedbackCycles: 0, result: null },
+      result: { kind: "stopped", stageId, state, reason, requiredFixes: [], feedbackCycles: 0, result: null, cause },
       actor: { name: "Conveyor", title: "Orchestrator" },
     }).catch((transitionError) => {
       stopped = false;
@@ -2633,6 +2636,23 @@ export class ConveyorService {
     });
   }
 
+  /** Writes the labels of a conversation resume to the source, recording the outcome on its mutation. */
+  async #writeResumeLabels(issue: StoredIssue, address: string, mutationId: string, labels: string[]): Promise<void> {
+    try {
+      await this.executionSource(issue.repositoryId).replaceConveyorLabels(
+        address,
+        issue.sourceNumber,
+        labels,
+        [this.config.labels.metadata.noSplit, this.config.labels.metadata.paused],
+      );
+      this.store.completeSourceMutation(mutationId, { labels });
+    } catch (error) {
+      if (error instanceof RepositoryPausedError) throw error;
+      this.store.failSourceMutation(mutationId, error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  }
+
   async postIssueMessage(
     issueId: string,
     message: string,
@@ -2658,6 +2678,7 @@ export class ConveyorService {
     }
     const stageId = issue.projectedStage ?? this.store.getStageState(issueId)?.stageId ?? activeRun?.stageId ?? null;
     if (!stageId) throw new Error("issue has no unambiguous configured stage to resume");
+    const stopId = this.store.openStopId(issueId);
     // Reject an invalid choice before it becomes a misleading conversation
     // entry. Human replies may use the label rendered by the form.
     const answer = question ? conversationQuestionAnswer(question, message) : null;
@@ -2695,28 +2716,11 @@ export class ConveyorService {
         operation: "issue.labels.resume",
         request: { issueId, issueNumber: issue.sourceNumber, labels },
       });
-      if (mutation.status !== "succeeded") {
-        try {
-          await this.executionSource(issue.repositoryId).replaceConveyorLabels(
-            repository.address,
-            issue.sourceNumber,
-            labels,
-            [this.config.labels.metadata.noSplit, this.config.labels.metadata.paused],
-          );
-          this.store.completeSourceMutation(mutation.id, { labels });
-        } catch (error) {
-          if (error instanceof RepositoryPausedError) throw error;
-          this.store.failSourceMutation(
-            mutation.id,
-            error instanceof Error ? error.message : String(error),
-          );
-          throw error;
-        }
-      }
+      if (mutation.status !== "succeeded") await this.#writeResumeLabels(issue, repository.address, mutation.id, labels);
       await this.reconcileRepository(issue.repositoryId, { only: [issue.sourceNumber] });
       const refreshed = this.store.getIssue(issueId);
       if (refreshed?.queueRank === null) this.store.setQueueRank(issueId, this.store.nextQueueRank());
-      this.store.events().append("item.requeued", { reason: "message" }, { issueId });
+      this.store.recordRequeue({ issueId, reason: "message", stopId });
       await this.eventsSettled();
       await this.updateStatusComment(issueId).catch((error) => {
         log.error("Status comment update failed after conversation resume", this.itemFields(issueId), error);

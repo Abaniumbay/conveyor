@@ -10,6 +10,7 @@
 // implementation -> review -> implementation loop defeat the guard).
 
 import type { StageExecutionResult } from "../core/pipeline";
+import type { StopCause } from "../core/stop-cause";
 import type { CompiledPipeline, CompiledStage, CompiledTask } from "../tasks/plan";
 import type { Feedback, TaskContext } from "../tasks/context";
 import { pass, pending, runTask, type Route, type TaskDefinition, type TaskRegistry, type TaskResult } from "../tasks/contract";
@@ -101,12 +102,32 @@ export interface ExecuteInput {
   gateOnly?: boolean;
 }
 
+/** The gates that stop an item for want of acceptance-criterion evidence. */
+const MISSING_EVIDENCE_TASKS = new Set(["change.criterionTestsVerified", "change.criterionTestsPassed", "change.criteriaChecked"]);
+
+/** What a stop is recorded as when its task names no cause: a stop in the deploy stage is a deploy stop, missing evidence is its own. */
+function causeOfTask(task: string, stageId: string): StopCause {
+  if (task === "item.dependenciesMet") return "Dependency";
+  if (stageId === "deploy") return "Deploy";
+  return MISSING_EVIDENCE_TASKS.has(task) ? "Missing evidence" : "Other";
+}
+
+/** The gate or step that fails an item: a script step by its own id, any other task by its name. */
+function gateOf(task: CompiledTask): string {
+  return task.task === "script.run" ? `${task.task}:${task.id}` : task.task;
+}
+
+const returnGate = (failure: { gate?: string | undefined }, task: CompiledTask): string => failure.gate ?? task.task;
+
+const stopCause = (named: StopCause | undefined, failure: { cause?: StopCause | undefined }, task: CompiledTask, stage: CompiledStage): StopCause =>
+  named ?? failure.cause ?? causeOfTask(task.task, stage.id);
+
 type List = "actions" | "exit-gate";
 type Step =
   | { kind: "pass" }
   | { kind: "aborted" }
   | { kind: "pending"; wakeAt: string | null }
-  | { kind: "fail"; message: string; details?: unknown; route?: Route | undefined };
+  | { kind: "fail"; message: string; details?: unknown; route?: Route | undefined; cause?: StopCause | undefined; gate?: string | undefined };
 
 interface Run {
   input: ExecuteInput;
@@ -351,7 +372,7 @@ export class StageExecutor {
         captureOutput(run.context, task, produced);
         this.#persist(run, task.id);
       }
-      return { kind: "fail", message: result.message, details: result.details, route: result.route };
+      return { kind: "fail", message: result.message, details: result.details, route: result.route, cause: result.cause, gate: gateOf(task) };
     }
     if (result.approval) {
       // Waiting for a person has no wake time and no deadline: the receipt's event wakes the item.
@@ -409,13 +430,13 @@ export class StageExecutor {
         ...(failure.details === undefined ? {} : { details: failure.details }),
       } satisfies Feedback,
     };
-    const stop = (state: string, reason: string, note: string) => {
+    const stop = (state: string, reason: string, note: string, cause?: StopCause) => {
       // A human unblock after a stop starts with a fresh loop budget.
       engineState(run.context).returns = 0;
       this.#persist(run, task.id);
       return finish(
         {
-          kind: "stopped", stageId: stage.id, state, reason, requiredFixes, feedbackCycles: cursor.attempt - 1, result,
+          kind: "stopped", stageId: stage.id, state, reason, requiredFixes, feedbackCycles: cursor.attempt - 1, result, cause: stopCause(cause, failure, task, stage),
           ...(retry === null ? {} : { retryTargetStage: retry.targetStage, retryFeedback: retry.feedback }),
         },
         note,
@@ -441,14 +462,14 @@ export class StageExecutor {
 
     if (cursor.returns >= settings.maxReturns) {
       const reason = `Return loop guard tripped: ${stage.id} already returned ${cursor.returns} times (maxReturns ${settings.maxReturns}); last failure: ${failure.message}`;
-      return stop("blocked", reason, `${where}; ${reason}`);
+      return stop("blocked", reason, `${where}; ${reason}`, "Return limit");
     }
     engineState(run.context).returns = cursor.returns + 1;
     this.#persist(run, task.id);
     return finish(
       {
         kind: "correction", stageId: stage.id, targetStageId: route.return, reason: failure.message,
-        requiredFixes, evidence, result,
+        requiredFixes, evidence, result, gate: returnGate(failure, task),
       },
       `${where}, returning to ${route.return}: ${failure.message}`,
     );

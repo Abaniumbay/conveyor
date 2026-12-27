@@ -105,8 +105,11 @@ export function viewDataUrl(selection: BoardSelection, search: string): string |
   if (!name) return null;
   const query = new URLSearchParams();
   if (selection.view === "reports") {
-    const period = new URLSearchParams(search).get("period");
-    if (period) query.set("period", period);
+    const params = new URLSearchParams(search);
+    for (const name of ["period", "from", "to", "figure", "value"]) {
+      const value = params.get(name);
+      if (value) query.set(name, value);
+    }
     if (selection.repositoryId) query.set("repository", selection.repositoryId);
   }
   if (selection.view === "agent" && selection.runId) query.set("run", selection.runId);
