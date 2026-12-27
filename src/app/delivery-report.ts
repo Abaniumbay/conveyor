@@ -15,8 +15,6 @@ const ACTORS: readonly ClearanceActor[] = ["Conveyor", "Operator", "Person", "No
 const PERSON_KINDS = new Set(["user", "cli"]);
 /** An event that shows the clearing of a stop may come just after the journey entry the reconcile wrote for it. */
 const CLEARING_SLACK_MS = 60_000;
-/** A retry, resume or message records its requeue just after the reconcile that records the move it caused. */
-const REQUEUE_SETTLE_MS = 5_000;
 
 /** The chosen period: preset windows end at the request; chosen dates are whole UTC days, the last one included. */
 export type DeliveryScope =
@@ -103,9 +101,14 @@ function clearanceOf(rows: Journey[], index: number, events: ActorEvent[]): { cl
   // a requeue or answer well after the item moved on belongs to a later wait, not to this stop.
   // A question opened after the move means an answer to it belongs to that question, not to this stop.
   const askedAfterMove = movedAt === null ? Number.POSITIVE_INFINITY : (inStop.find((event) => event.type === "question.asked" && event.at >= movedAt)?.at ?? Number.POSITIVE_INFINITY);
-  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && event.type !== "question.asked" && (movedAt === null || (event.at <= movedAt + REQUEUE_SETTLE_MS && event.at < askedAfterMove)))
+  // A retry, resume or message records its requeue after the reconcile that records the move it caused, however long that takes;
+  // it belongs to this stop until the item's journey records anything further.
+  const afterMove = moved ? rows.slice(rows.indexOf(moved) + 1).find((later) => at(later.created_at) < limit) : undefined;
+  const settledBy = afterMove ? at(afterMove.created_at) : Number.POSITIVE_INFINITY;
+  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && event.type !== "question.asked" && (movedAt === null || (event.at <= movedAt || (event.at < settledBy && event.at < askedAfterMove))))
     ?? inStop.find((event) => event.type === "item.workflowLabelsEdited" && movedAt !== null && event.at >= movedAt - CLEARING_SLACK_MS && event.at <= movedAt + CLEARING_SLACK_MS);
-  if (clearing) return { clearedAt: clearing.at, clearedBy: actorOf(clearing.type, clearing.kind) };
+  // The stop ended when the item moved on; a requeue recorded after that does not lengthen it.
+  if (clearing) return { clearedAt: movedAt === null ? clearing.at : Math.min(clearing.at, movedAt), clearedBy: actorOf(clearing.type, clearing.kind) };
   if (moved) return { clearedAt: movedAt, clearedBy: "Not recorded" };
   if (next) return { clearedAt: limit, clearedBy: "Not recorded" };
   return { clearedAt: null, clearedBy: null };

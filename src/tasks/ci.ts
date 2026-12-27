@@ -421,7 +421,10 @@ function withCiCause(definition: PassedDefinition): PassedDefinition {
         const known = (run: { name: string; tests?: unknown[] }) => (run.tests?.length ?? 0) > 0 || flaky.has(run.name);
         return result.cause === "Flaky test" && !snapshot.runs.filter((run) => run.state === "failed").every(known) ? { ...result, cause: "CI failure" } : result;
       }
-      return { ...result, cause: names.length > 0 && names.every((name) => flaky.has(name)) ? "Flaky test" : "CI failure" };
+      // A rerun stop never reaches the named gate: judge every failing run by its check's recorded flaky failure or by its failing tests being known flaky.
+      const tests = args.deps.store.flakyTests();
+      const judged = snapshot.runs.filter((run) => run.state === "failed").every((run) => flaky.has(run.name) || (run.tests !== undefined && run.tests.length > 0 && run.tests.every((test) => tests.isKnown(args.deps.repository.id, test))));
+      return { ...result, cause: names.length > 0 && judged ? "Flaky test" : "CI failure" };
     },
   };
 }

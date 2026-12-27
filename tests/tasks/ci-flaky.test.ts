@@ -472,6 +472,24 @@ describe("the rerun budget", () => {
     expect(((await visit(w)) as Fail).cause).toBe("Flaky test");
   });
 
+  test("AC-38.1: a stop after the automatic rerun is a Flaky test when every failing check has a recorded flaky failure by name or by test, and CI failure beside an unrelated one", async () => {
+    const run = async (extra: boolean) => {
+      const w = await ciWorld({ ci: { ...JUNIT, flaky: { maxReruns: 1, fileIssues: false } } });
+      w.store.flakyTests().detect({ repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name: "totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
+      w.store.executions().recordFlakyCi("i1", "older-head", ["Lint"], "2026-01-01T00:00:00Z");
+      check(w, "Tests", [[cart("totals")], [cart("totals")]]);
+      check(w, "Lint", ["unnamed", "unnamed"]);
+      if (extra) check(w, "Build", ["unnamed", "unnamed"]);
+      let last = await visit(w);
+      for (let i = 0; i < 6 && last.status !== "fail"; i += 1) last = await visit(w);
+      return last as Fail;
+    };
+    const flaky = await run(false);
+    expect(flaky.status).toBe("fail");
+    expect(flaky.cause).toBe("Flaky test");
+    expect((await run(true)).cause).toBe("CI failure");
+  });
+
   test("AC-33.1: the default is one rerun per failed check per head", async () => {
     const w = await ciWorld({ ci: JUNIT });
     expect((w.deps.config as unknown as { repositories: { repo: { ci: { flaky: unknown } } } }).repositories.repo.ci.flaky).toEqual({ maxReruns: 1, fileIssues: true });

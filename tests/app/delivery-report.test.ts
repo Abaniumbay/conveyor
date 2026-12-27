@@ -477,7 +477,19 @@ describe("stops by cause, clearance and rework", () => {
     w.requeued("late", at(start, MIN + 46), "user", "retry");
     const entry = entries(w, "cause-stops", "Environment")[0]!;
     expect(entry).toMatchObject({ open: false, clearedBy: "Person" });
-    expect(entry.clearedAt).toBe(at(start, MIN + 46));
+    expect(entry.clearedAt).toBe(at(start, MIN));
+  });
+
+  test("AC-56.1 a person's retry whose requeue is recorded many seconds after the move it caused still clears the stop, and the stop ends at the move", async () => {
+    const w = await world();
+    w.item("slow", "alpha", D1, []);
+    const start = "2026-12-15T00:00:00.000Z";
+    w.stop("slow", start, "Environment");
+    w.transition("slow", "resumed", at(start, MIN));
+    w.requeued("slow", at(start, MIN + 5_500), "user", "retry");
+    const entry = entries(w, "cause-stops", "Environment")[0]!;
+    expect(entry).toMatchObject({ open: false, clearedBy: "Person" });
+    expect(entry.clearedAt).toBe(at(start, MIN));
   });
 
   test("AC-56.1 AC-55.1 a stop a person cleared stays the person's when the Operator answers a later question within a minute", async () => {
@@ -487,6 +499,7 @@ describe("stops by cause, clearance and rework", () => {
     w.stop("later", start, "Environment");
     w.event("later", "item.workflowLabelsEdited", at(start, H), "webhook", { number: 1 });
     w.transition("later", "resumed", at(start, H));
+    w.event("later", "question.asked", at(start, H + 20_000), "agent", { questionId: "q3" });
     w.requeued("later", at(start, H + 30_000), "agent", "answer");
     const entry = entries(w, "cause-stops", "Environment")[0]!;
     expect(entry).toMatchObject({ open: false, clearedBy: "Person" });
