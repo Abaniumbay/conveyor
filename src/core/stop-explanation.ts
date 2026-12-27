@@ -338,6 +338,13 @@ function brief(text: string): string {
   const line = text.split("\n").map((entry) => entry.trim()).filter((entry) => entry !== "").join(" ");
   return line.length > 600 ? `${line.slice(0, 599)}…` : line;
 }
+/** An error as it was written, line by line. A long one keeps its first line, which says what failed, and its end, where the error usually is. */
+function exact(text: string): string {
+  const lines = text.split("\n").map((entry) => entry.trimEnd()).filter((entry) => entry.trim() !== "");
+  const whole = lines.join("\n");
+  if (whole.length <= 2_000) return whole;
+  return `${lines[0]!.slice(0, 300)}\n…\n${whole.slice(-1_600)}`;
+}
 const sentence = (text: string) => { const trimmed = text.trim(); return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`; };
 
 /** The words and options of a stop from its facts. */
@@ -376,10 +383,19 @@ function factsView(facts: StopFacts, stopId: string, stage: string | null, state
           { label: "Retry now", kind: "retry-now", cost: "Fails the same way unless the memory limit was raised first." },
         ]),
       };
+    case "script-failed":
+      return {
+        whatHappened: "A script of this stage failed, so the item stopped. Its error is below, as it was written.",
+        cause: exact(facts.output), certainty: "certain",
+        options: specOptions(stopId, revision(), stage, [
+          { label: "Pause", kind: "pause", cost: PAUSE_COST, recommended: "Running it again without changing anything would fail the same way. Fix what the error names, then retry." },
+          { label: "Retry now", kind: "retry-now", cost: RETRY_COST },
+        ]),
+      };
     case "repeated-failures":
       return {
         whatHappened: "The stage failed outside its own tasks several times in a row, and Conveyor stopped retrying it.",
-        cause: `${facts.attempts} attempts failed; the last error was: ${sentence(brief(facts.lastError))}`, certainty: "certain",
+        cause: `${facts.attempts} attempts failed; the last error was:\n${exact(facts.lastError)}`, certainty: "certain",
         options: repeatedOptions(stopId, revision(), stage, repeated()),
       };
     case "github-outage":

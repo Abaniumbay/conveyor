@@ -143,6 +143,7 @@ const failedRun = (id: string, name: string): CiRun => ({ id, name, url: `https:
 async function ciStopWorld(names: string[], handoff = true): Promise<DeliveryWorld> {
   let w!: DeliveryWorld;
   w = await deliveryWorld({
+    ciReruns: 1,
     ...(handoff ? { ciGateOnFail: { return: "planning" } } : {}),
     ciRunsFor: () => w.ci.reruns === 0 ? names.map((name, index) => failedRun(String(index + 1), name)) : names.map((name, index) => failedRun(String(index + 1 + 10 * w.ci.reruns), name)),
   });

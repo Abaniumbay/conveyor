@@ -69,6 +69,18 @@ export class InfrastructureError extends Error {
   }
 }
 
+/**
+ * A stage script ran and failed: it exited non-zero, not with the temporary-failure status. Running it again unchanged
+ * would fail the same way, so the stage stops at once and shows what the script wrote. A script asks for another run
+ * with exit 75 or `transient: true`.
+ */
+export class ScriptFailedError extends InfrastructureError {
+  constructor(message: string, options: { cause?: unknown } = {}) {
+    super(message, options);
+    this.name = "ScriptFailedError";
+  }
+}
+
 export class TaskConfigError extends Error {
   constructor(readonly task: string, message: string) {
     super(`Invalid configuration for task ${task}: ${message}`);

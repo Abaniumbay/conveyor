@@ -864,10 +864,10 @@ const ciReportLocatorSchema = z.object({
  * reruns count; 0 issues none) and `fileIssues` says whether a named flaky test gets a repair issue.
  */
 const ciFlakySchema = z.object({
-  maxReruns: z.number().min(0, "maxReruns must not be negative").refine(Number.isInteger, "maxReruns must be a whole number").default(1),
+  maxReruns: z.number().min(0, "maxReruns must not be negative").refine(Number.isInteger, "maxReruns must be a whole number").default(0),
   fileIssues: z.boolean().default(true),
 }).strict();
-const DEFAULT_CI_FLAKY = { maxReruns: 1, fileIssues: true };
+const DEFAULT_CI_FLAKY = { maxReruns: 0, fileIssues: true };
 /** The flaky policy a repository's `ci` setting names; `flaky` is always set by loading and optional only for hand-built values. */
 export type CiFlakyPolicy = z.output<typeof ciFlakySchema>;
 export const ciFlakyPolicy = (ci: { flaky?: CiFlakyPolicy | undefined } | undefined): CiFlakyPolicy => ci?.flaky ?? DEFAULT_CI_FLAKY;

@@ -33,7 +33,7 @@ import { displayFlakyTest, flakyTestKey, type FlakyTest } from "../db/flaky";
 import { transferGit } from "../workspace/transfer";
 import { ciFlakyPolicy } from "../config/schema";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
-import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskResult, type TaskDefinition } from "./contract";
+import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskResult, type TaskDefinition, ScriptFailedError } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 import { environmentWait } from "./environment-wait";
 import { waitForWorker } from "./worker-wait";
@@ -425,9 +425,18 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
         // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
         if (container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
-          throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start (exit ${error.exitCode})${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
+          const wrote = error.stderr.trim() ? `: ${tail(error.stderr)}` : "";
+          // 125 is the engine's own failure and may pass next time. 126 and 127 mean a command was not found or could not be run,
+          // by the script or by the engine starting it: the output says which, and another run would not change it.
+          if (error.exitCode === 125) throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start (exit 125)${wrote}`, { cause: error });
+          throw new ScriptFailedError(`script.run ${phase}: ${config.script} exited ${error.exitCode} in the ${container.engine} container: a command was not found or could not be run, or the container could not start${wrote}`, { cause: error });
         }
-        if (error instanceof RunnerProcessError) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
+        if (error instanceof RunnerProcessError) {
+          if (error.exitCode === null || error.exitCode === 0) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
+          // A script that wrote its error to stdout only still shows it.
+          const printed = !error.stderr.trim() && error.stdout.trim() ? `\n${tail(error.stdout)}` : "";
+          throw new ScriptFailedError(`script.run ${phase} failed: ${error.message}${printed}`, { cause: error });
+        }
         // The engine client could not even be spawned.
         if (container) throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         throw error;

@@ -65,7 +65,7 @@ async function world(options: { ci?: Record<string, unknown>; modes: string[] })
   const notes: Array<[string, string]> = [];
   const deps = {
     store,
-    config: { settings: { interruptGraceMs: 100 }, repositories: { repo: { ci: repositoryCiSchema.parse({ mode: "required", ...options.ci }) } } },
+    config: { settings: { interruptGraceMs: 100 }, repositories: { repo: { ci: repositoryCiSchema.parse({ mode: "required", ...options.ci, flaky: { maxReruns: 1, ...(options.ci?.flaky as object | undefined) } }) } } },
     repository: { id: "repo", address: "o/r", folder: path.join(root, "repo-folder"), baseBranch: "main" },
     issueId: "i1",
     notify: (message: string, stage: string) => { notes.push([stage, message]); },

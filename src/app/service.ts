@@ -38,7 +38,7 @@ import type { StopCause } from "../core/stop-cause";
 import type { StopFacts } from "../core/stop-facts";
 import { classifyUpstreamError } from "../tasks/upstream-error";
 import { createTaskRegistry } from "../tasks/catalogue";
-import { TransientScriptError } from "../tasks/contract";
+import { ScriptFailedError, TransientScriptError } from "../tasks/contract";
 import type { TaskDeps } from "../tasks/deps";
 import { criteriaOf, ISSUE_LEFT_OPEN_MARKER } from "../tasks/item";
 import { isCriterionApprovedAt } from "../db/review-records";
@@ -167,6 +167,15 @@ function hasTransientScriptCause(error: unknown): boolean {
     error = error.cause;
   }
   return false;
+}
+
+/** The script failure in an error's causes, or null: the stage does not retry it. */
+function scriptFailureCause(error: unknown): ScriptFailedError | null {
+  for (let depth = 0; depth < 4 && error instanceof Error; depth += 1) {
+    if (error instanceof ScriptFailedError) return error;
+    error = error.cause;
+  }
+  return null;
 }
 
 export class ConveyorService {
@@ -1668,6 +1677,13 @@ export class ConveyorService {
       this.releaseOutageItem(issue.id);
       log.error("Stage context is over its byte limit; stopping as error", { ...this.itemFields(issue.id), stage: stageId }, error);
       await this.stopAfterContextSize(issue.id, stageId, `${displayName(stageId)} stopped: ${message}`, 0);
+      return;
+    }
+    const scriptFailure = scriptFailureCause(error);
+    if (scriptFailure) {
+      this.releaseOutageItem(issue.id);
+      log.error("A stage script failed; stopping", { ...this.itemFields(issue.id), stage: stageId }, error);
+      await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped: ${scriptFailure.message}`, causeOfFailure(error), { kind: "script-failed", output: scriptFailure.message });
       return;
     }
     const upstream = classifyUpstreamError(error);

@@ -118,7 +118,7 @@ async function world(options: { ignoreChecks?: string[]; withChange?: boolean } 
   const watches: unknown[] = [];
   const clock = { now: T0 };
   const deps: TaskDeps = {
-    store, config: { repositories: { repo: { ci: { ignoreChecks: options.ignoreChecks ?? [] } } } } as never, items: {} as never,
+    store, config: { repositories: { repo: { ci: { ignoreChecks: options.ignoreChecks ?? [], flaky: { maxReruns: 1, fileIssues: true } } } } } as never, items: {} as never,
     repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
     issueId: "i1", sourceGuidance: "", git: {} as never, workspaces: {} as never,
     codeHost: host(changeState),
@@ -712,7 +712,7 @@ const baseConfig = (mode: "required" | "advisory" | "disabled") => configSchema.
       }],
     },
   },
-  repositories: { sample: { source: "github", address: "o/r", folder: "/r", pipeline: "delivery", ci: { mode } } },
+  repositories: { sample: { source: "github", address: "o/r", folder: "/r", pipeline: "delivery", ci: { mode, flaky: { maxReruns: 1, fileIssues: true } } } },
 });
 
 describe("ci modes", () => {
@@ -1034,7 +1034,7 @@ describe("the first required-CI failure follows the gate's route through the sta
         ],
       },
     },
-    repositories: { sample: { source: "github", address: "o/r", folder: "/r", pipeline: "delivery", ci: { mode: "required" } } },
+    repositories: { sample: { source: "github", address: "o/r", folder: "/r", pipeline: "delivery", ci: { mode: "required", flaky: { maxReruns: 1, fileIssues: true } } } },
   });
 
   const runGate = async (onFail?: Record<string, string>) => {
@@ -1927,7 +1927,7 @@ describe("the one automatic rerun through the stage executor", () => {
         ],
       },
     },
-    repositories: { sample: { source: "github", address: "o/r", folder: "/r", pipeline: "delivery", ci: { mode: "required" } } },
+    repositories: { sample: { source: "github", address: "o/r", folder: "/r", pipeline: "delivery", ci: { mode: "required", flaky: { maxReruns: 1, fileIssues: true } } } },
   });
 
   async function gate(options: { ignoreChecks?: string[]; running?: boolean } = {}) {

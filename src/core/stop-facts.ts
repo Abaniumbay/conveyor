@@ -29,6 +29,8 @@ export const stopFactsSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("github-outage"), since: z.string(), lastError: z.string() }).strict(),
   /** A stage script kept reporting a temporary failure since `since` for longer than the wait limit. */
   z.object({ kind: z.literal("script-temporary"), since: z.string(), lastError: z.string() }).strict(),
+  /** A stage script ran and failed: its error with what it wrote. */
+  z.object({ kind: z.literal("script-failed"), output: z.string() }).strict(),
   /** A task, an exhausted retry or a stop route failed with this message. */
   z.object({ kind: z.literal("failure"), message: z.string() }).strict(),
   /** The agent that stopped the item said why and what could be done. */

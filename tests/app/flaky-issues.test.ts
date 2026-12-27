@@ -23,8 +23,8 @@ const KEY = flakyTestKey("Tests", TEST);
 async function setup(options: { ci?: Record<string, unknown> } = {}) {
   const world = await itemWorld((root) => ({
     repositories: {
-      repo: { source: "github", address: "owner/my-app", folder: root, pipeline: "default", ci: { mode: "required", ...options.ci } },
-      other: { source: "github", address: "owner/other", folder: root, pipeline: "default", ci: { mode: "required", ...options.ci } },
+      repo: { source: "github", address: "owner/my-app", folder: root, pipeline: "default", ci: { mode: "required", ...options.ci, flaky: { maxReruns: 1, ...(options.ci?.flaky as object | undefined) } } },
+      other: { source: "github", address: "owner/other", folder: root, pipeline: "default", ci: { mode: "required", ...options.ci, flaky: { maxReruns: 1, ...(options.ci?.flaky as object | undefined) } } },
     },
   }));
   opened = world;

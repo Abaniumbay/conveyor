@@ -336,6 +336,8 @@ export async function deliveryWorld(options: {
   /** CI fails the first head with this log; the implementation attempt that follows pushes a new head, which passes. */
   ciFailsFirstHead?: string;
   deployScript?: string;
+  /** Automatic reruns of a failed check (`ci.flaky.maxReruns`). Default none, as for a repository. */
+  ciReruns?: number;
   /** Leave the deploy and verify steps on the default sandbox instead of `sandbox: false`. */
   sandboxedScripts?: boolean;
   interruptGrace?: string;
@@ -417,6 +419,7 @@ export async function deliveryWorld(options: {
   const scriptMode = options.sandboxedScripts ? {} : { sandbox: false };
   const example = parse(await readFile(path.join(EXAMPLES, "local/repositories.example.yaml"), "utf8")) as { repositories: Record<string, any> };
   const repository = { ...example.repositories.service, address: "owner/conveyor", folder, ...(options.baseTests ? { settings: await baseTestsSetting(root, example.repositories.service.settings) } : {}) };
+  repository.ci = { ...repository.ci, flaky: { maxReruns: options.ciReruns ?? 0, fileIssues: true } };
   if (options.ci) repository.ci = { ...repository.ci, ...(options.ci.mode ? { mode: options.ci.mode } : {}), ...(options.ci.quality ? { quality: options.ci.quality } : {}) };
   repository.overrides = {
     stages: {

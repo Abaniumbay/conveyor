@@ -1,3 +1,4 @@
+import { repositoryCiSchema } from "../../src/config/schema";
 // The flaky-test policy at the required-CI gate (`ci.passed`): how a check's failing tests are named, compared and recorded, and what
 // the gate does about them. A real SQLite store and the real tasks; only the CI provider is fake.
 
@@ -490,13 +491,8 @@ describe("the rerun budget", () => {
     expect((await run(true)).cause).toBe("CI failure");
   });
 
-  test("AC-33.1: the default is one rerun per failed check per head", async () => {
-    const w = await ciWorld({ ci: JUNIT });
-    expect((w.deps.config as unknown as { repositories: { repo: { ci: { flaky: unknown } } } }).repositories.repo.ci.flaky).toEqual({ maxReruns: 1, fileIssues: true });
-    check(w, "Tests", [[cart("totals")], [cart("totals")]]);
-    check(w, "Web", [[{ classname: "Web", name: "renders" }], [{ classname: "Web", name: "renders" }]]);
-    for (let i = 0; i < 6; i += 1) await visit(w);
-    expect(w.provider.reruns().sort()).toEqual(["rerun id-1", "rerun id-Web-1"]);
+  test("AC-33.1: by default nothing is rerun: a failed check is a failure", () => {
+    expect(repositoryCiSchema.parse({ mode: "required" }).flaky).toEqual({ maxReruns: 0, fileIssues: true });
   });
 
   test("AC-34.1 AC-34.2: a rerun the provider accepted before a restart counts against the head's budget", async () => {
