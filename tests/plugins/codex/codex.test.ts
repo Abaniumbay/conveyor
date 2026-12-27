@@ -498,19 +498,21 @@ describeSandbox("runCodex", () => {
       expect(envelope.stageResult.stopExplanation ?? null).toBeNull();
     });
 
-    test.each([
-      ["AC-15.2: one option", [option("A", true)], "stopExplanation.options"],
-      ["AC-16.2: five options", [option("A", true), option("B", false), option("C", false), option("D", false), option("E", false)], "stopExplanation.options"],
-      ["AC-17.2: no recommended option", [option("A", false), option("B", false)], "recommend"],
-      ["AC-18.2: two recommended options", [option("A", true), option("B", true)], "recommend"],
-    ])("%s is an invalid-result error carrying the validation message and the session id", async (_name, options, expected) => {
+    /** The run of a result whose stop explanation is refused: an invalid-result error with the session id and the validation message. */
+    const refused = async (options: unknown[], expected: string) => {
       const files = await fixture(resultFile({ stopExplanation: { cause: "c", options } }));
       await expect(runCodex(runInput(files))).rejects.toMatchObject({
         kind: "invalid-result", sessionId: "thread-x",
-        message: expect.stringMatching(new RegExp(`structured output failed validation.*stopExplanation\\.options.*`, "s")),
+        message: expect.stringMatching(/structured output failed validation.*stopExplanation\.options/s),
       });
       await expect(runCodex(runInput(files))).rejects.toMatchObject({ message: expect.stringContaining(expected) });
-    });
+    };
+
+    test("AC-15.2: one option is an invalid-result error carrying the validation message", () => refused([option("A", true)], "at least two"));
+    test("AC-16.2: five options are an invalid-result error carrying the validation message", () =>
+      refused([option("A", true), option("B", false), option("C", false), option("D", false), option("E", false)], "at most four"));
+    test("AC-17.2: no recommended option is an invalid-result error carrying the validation message", () => refused([option("A", false), option("B", false)], "recommend"));
+    test("AC-18.2: two recommended options are an invalid-result error carrying the validation message", () => refused([option("A", true), option("B", true)], "recommend"));
   });
 
   test("a malformed JSONL stream stays a protocol error", async () => {
