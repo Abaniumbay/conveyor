@@ -189,6 +189,8 @@ export const preflightRequestSchema = z.object({
   harness: z.string().min(1).max(40).nullable(),
   /** The launch the probe runs through: an agent environment's own, or (absent) a script step's. A worker that predates it resets the stream. */
   launch: z.literal("agent").optional(),
+  /** Whether the agent run this stands for may write its working folder. */
+  writable: z.boolean().optional(),
   services,
   timeoutMs: z.number().int().positive().max(10 * 60_000),
   graceMs,

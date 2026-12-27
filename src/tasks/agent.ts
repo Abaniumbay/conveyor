@@ -198,7 +198,8 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   async run({ context, config, deps, instance }: TaskArgs<RunConfig, unknown, Deps>) {
     // An agent waits, before anything starts, for a prerequisite of its environment that is confirmed failed.
     await deps.environment?.settled(deps.repository.id, "agent");
-    const wait = environmentWait(deps.store, { repositoryId: deps.repository.id, issueId: deps.issueId, needs: { environment: "agent", services: resolveStepServices(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, undefined) } });
+    const harnesses = [...new Set((config.agents ?? [config.agent!]).flatMap((id) => { const runner = deps.config.runners[deps.config.agents[id]?.runner ?? ""]; return runner && isHarnessRunner(runner) ? [runner.type] : []; }))];
+    const wait = environmentWait(deps.store, { repositoryId: deps.repository.id, issueId: deps.issueId, needs: { environment: "agent", harnesses, services: resolveStepServices(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, undefined) } });
     if (wait) return wait;
     let answered: Answered | null = null;
     if (instance.resumed) {

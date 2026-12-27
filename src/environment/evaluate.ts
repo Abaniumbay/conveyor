@@ -71,7 +71,7 @@ export interface BuiltIns {
 
 /** What an engine's message may contribute to a result: only these phrases, never the message itself, which can carry a credential (a registry URL with a login, a token in an error). */
 const SAFE_DIAGNOSTICS: readonly RegExp[] = [
-  /no image found in image index for architecture [\w/.-]+/i,
+  /no image found in (?:image index|manifest list) for architecture/i,
   /cannot create user namespace/i,
   /manifest unknown/i,
   /name unknown/i,

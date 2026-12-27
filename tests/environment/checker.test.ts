@@ -315,3 +315,73 @@ describe("the window of a recheck and a late pass", () => {
     expect(checks.history("repo")).toHaveLength(1);
   });
 });
+
+describe("a problem of a requirement the configuration replaced", () => {
+  const dartMissing = (probe: EnvironmentProbe) => answer({ commands: Object.fromEntries(probe.spec.commands.map((name) => [name, { found: false as const }])) });
+
+  test("AC-2.1 AC-39.1 a removed requirement's problem is retired by the first conclusive check of the replacement, and its waiters let go", async () => {
+    const w = await world({ requires: { commands: { dart: "any" } } });
+    const { execution } = backend(["w1"], dartMissing);
+    let now = Date.now();
+    await checkerOf(w, execution, () => now).pass();
+    const [open] = w.store.environmentChecks().openProblems("repo");
+    expect(open?.prerequisite).toBe("command:dart");
+    w.store.environmentChecks().wait("issue-1", open!.id);
+    // The operator removes the requirement and restarts.
+    const replaced = await world({});
+    w.config = replaced.config;
+    now += 1_000;
+    await checkerOf(w, execution, () => now).pass();
+    expect(w.store.environmentChecks().openProblems("repo")).toEqual([]);
+    expect(w.store.environmentChecks().waiters(open!.id)).toEqual([]);
+    expect(w.store.events().read({ type: "environment.problemResolved" })).toHaveLength(1);
+  });
+
+  test("AC-33.1 AC-41.1 an inconclusive replacement keeps the problem open but no longer blocks a job: only a failure of the current configuration does", async () => {
+    const { blockingProblems } = await import("../../src/tasks/environment-wait");
+    const w = await world({ requires: { commands: { dart: "any" } } });
+    let respond: (probe: EnvironmentProbe) => PreflightAnswer = dartMissing;
+    const { execution } = backend(["w1"], (probe) => { if (respond === undefined) throw new Error("no answer"); return respond(probe); });
+    let now = Date.now();
+    await checkerOf(w, execution, () => now).pass();
+    const needs = { environment: "script" as const, services: [] };
+    expect(blockingProblems(w.store, "repo", needs).map((problem) => problem.prerequisite)).toEqual(["command:dart"]);
+    // The same configuration rechecked and not answered: the confirmed failure stands.
+    respond = () => { throw new Error("worker did not answer"); };
+    now += RETRY_PROBLEM_MS + 5_000;
+    await checkerOf(w, execution, () => now).pass();
+    expect(scripts(w)[0]!.result).toBe("inconclusive");
+    expect(blockingProblems(w.store, "repo", needs).map((problem) => problem.prerequisite)).toEqual(["command:dart"]);
+    // Another configuration, not answered either: nothing is confirmed for it, so the earlier failure does not hold the job.
+    w.config = (await world({ requires: { commands: { dart: "any", npm: "any" } } })).config;
+    now += RETRY_PROBLEM_MS + 5_000;
+    await checkerOf(w, execution, () => now).pass();
+    expect(w.store.environmentChecks().openProblems("repo").map((problem) => problem.prerequisite)).toEqual(["command:dart"]);
+    expect(blockingProblems(w.store, "repo", needs)).toEqual([]);
+  });
+});
+
+describe("an agent environment of several harnesses", () => {
+  test("AC-7.1 AC-22.1 AC-27.1 each harness the stage's `agents` can start gets its own probe and verdict, and a job meets only the verdicts of the harnesses it may start", async () => {
+    const { blockingProblems } = await import("../../src/tasks/environment-wait");
+    const config = await load({
+      root: { image: { reference: "example.com/app:1" }, containerRuntime: { engine: "podman" } },
+      agents: { first: { harness: "claude" }, second: { harness: "codex" } },
+      actions: [{ id: "work", task: "agent.run", with: { agents: ["first", "second"] } }],
+    });
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-checker-"));
+    directories.push(directory);
+    const w = { config, store: await ConveyorStore.open(path.join(directory, "db.sqlite")) };
+    const harnesses: string[] = [];
+    const { execution } = backend(["w1"], (probe) => { harnesses.push(probe.harness ?? "-"); return answer({ harness: probe.harness === null ? null : { startable: probe.harness !== "codex" } }); });
+    await checkerOf(w, execution, () => Date.now()).pass();
+    expect(harnesses.filter((name) => name !== "-").sort()).toEqual(["claude-code", "codex"]);
+    const open = w.store.environmentChecks().openProblems("repo").map((problem) => problem.prerequisite).sort();
+    expect(open).toEqual(["harness:codex"]);
+    const agent = (names: string[]) => blockingProblems(w.store, "repo", { environment: "agent", services: [], harnesses: names }).map((problem) => problem.prerequisite);
+    expect(agent(["claude-code"])).toEqual([]);
+    expect(agent(["codex"])).toEqual(["harness:codex"]);
+    // The next agent takes over when the first one's harness cannot run: a usable one leaves the job eligible.
+    expect(agent(["codex", "claude-code"])).toEqual([]);
+  });
+});

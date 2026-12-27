@@ -309,7 +309,8 @@ export class WorkerJobs {
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
       const service = /the service (\S+) was not ready/.exec(message)?.[1];
-      if (service) return { ...answer, servicesFailed: [service, ...spec.services.map((one) => one.name).filter((name) => name !== service)] };
+      // Only the service that failed is a finding; the others were not observed. The rest of the environment is checked without services, so that what does not use them is still known.
+      if (service) return { ...(await this.#probe({ ...spec, services: [] }, path.join(directory, "without-services"), signal, keep)), servicesFailed: [service] };
       return { ...answer, sandbox: { ok: false, message } };
     }
     const started = run.start("");
@@ -363,7 +364,7 @@ export class WorkerJobs {
       await Bun.write(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     }
     const agentSpec: AgentSpec = {
-      job: spec.key, image: spec.image, harness: spec.harness ?? "sh", releaseManifest: null, arguments: start ? ["--version"] : [], environment: {}, writable: false,
+      job: spec.key, image: spec.image, harness: spec.harness ?? "sh", releaseManifest: null, arguments: start ? ["--version"] : [], environment: {}, writable: spec.writable ?? false,
       home, scratch, result: null, emptyFolders: [], writableFolders: [], files: [], programs: {}, httpsHosts: spec.httpsHosts ?? [], controlPlaneHosts: [],
       mcpPort: null, relay: null, resources: spec.resources, services: spec.services, graceMs: spec.graceMs,
     };

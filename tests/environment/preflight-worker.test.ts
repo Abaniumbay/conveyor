@@ -77,6 +77,17 @@ describe("what a worker can and cannot check", () => {
     expect(JSON.stringify(reported)).not.toContain(secret);
   });
 
+  test("AC-52.1 a token placed after `for architecture` in the engine's message is not copied into the problem, the check record or the events", async () => {
+    const secret = "tok-after-architecture-77c1";
+    const world = await remoteWorld(cleanups, { root: { image: { reference: "example.com/app:1", pull: "always" } } });
+    await world.podman.failing("pull example.com/app:1", { code: 1, message: `no image found in image index for architecture ${secret}, variant v8` });
+    await checkerOf(world).pass();
+    const found = problems(world).find((problem) => problem.prerequisite === "script:image");
+    expect(found?.detail).toContain("architecture");
+    const everything = JSON.stringify([problems(world), scriptCheck(world), world.store.environmentChecks().history("repo"), world.store.events().read({ type: "environment.problemReported" })]);
+    expect(everything).not.toContain(secret);
+  });
+
   test("AC-21.1 a worker with less memory than the declared minimum reports the unmet minimum", async () => {
     const world = await remoteWorld(cleanups, { extra: { requires: { memory: "16GiB" } } });
     await checkerOf(world).pass();
@@ -216,9 +227,27 @@ describe("more of what a worker checks", () => {
     const created = calls.filter((call) => call[0] === "pod" && call[1] === "create");
     expect(created.length).toBeGreaterThanOrEqual(1);
     const members = calls.filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-service-")));
-    expect(members.length).toBe(created.length);
+    expect(members.length).toBeGreaterThanOrEqual(1);
     for (const member of members) expect(created.some((call) => call.includes(member[member.indexOf("--pod") + 1]!))).toBe(true);
     expect(await world.leftovers()).toEqual({ containers: [], pods: [], folders: [], leases: 0 });
+  });
+
+  test("AC-20.1 AC-37.1 only the service that was observed failing is a problem: a healthy service, the sandbox and the commands are still checked", async () => {
+    const world = await remoteWorld(cleanups, {
+      services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }), redis: service({ ports: [6379], readiness: { command: ["true"], interval: "50ms", timeout: "300ms" } }) },
+      extra: { requires: { services: ["postgres", "redis"], commands: { sh: "any", "no-such-dart": "any" } } },
+    });
+    await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+    await checkerOf(world).pass();
+    const ids = problems(world).map((problem) => problem.prerequisite).filter((id) => !id.startsWith("harness:"));
+    expect(ids).toContain("service:postgres");
+    expect(ids).not.toContain("service:redis");
+    // What does not use the services was checked on its own: the missing command is named, the present one passes, the sandbox started.
+    expect(ids).toContain("command:no-such-dart");
+    const record = scriptCheck(world)!;
+    expect(record.prerequisites.find((one) => one.id === "command:sh")?.status).toBe("passed");
+    expect(record.prerequisites.find((one) => one.id === "script:sandbox")?.status).toBe("passed");
+    expect(record.prerequisites.some((one) => one.id === "service:redis")).toBe(false);
   });
 
   test("AC-20.2 a service that becomes ready on the third attempt passes", async () => {

@@ -30,6 +30,18 @@ describe("the preflight of an agent run", () => {
     expect(w.startedHere).toEqual([]);
   });
 
+  test("AC-11.1 the agent preflight mounts the working folder as the agent run does: writable for a workspace-write agent", async () => {
+    const w = await agentWorld(cleanups, { environment: true });
+    expect(await w.run(`cat > /dev/null; printf '%s\\n' '${result}'`)).toMatchObject({ status: "pass" });
+    const calls = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+    const workspace = (call: string[]) => call.filter((argument, at) => call[at - 1] === "--volume" && argument.split(":")[1] === "/workspace").map((argument) => (argument.endsWith(":ro") ? "read-only" : "writable"));
+    const isProbe = (call: string[]) => call.some((argument) => /^conveyor-pod-agentcheck-/.test(argument));
+    const probe = calls.find(isProbe)!;
+    const run = calls.find((call) => !isProbe(call))!;
+    expect(workspace(run)).toEqual(["writable"]);
+    expect(workspace(probe)).toEqual(workspace(run));
+  });
+
   test("AC-7.1 with two workers only the one that has the run's harness is checked, and no run container starts on either until its check ends", async () => {
     const w = await agentWorld(cleanups, { environment: true });
     // A second worker that has no harness at all: it cannot take the run, so it must never be asked to check it.

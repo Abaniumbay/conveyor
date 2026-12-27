@@ -99,29 +99,29 @@ describe("environment checks at the service's start", () => {
   });
 });
 
-describe("a restart that changes one environment's image", () => {
-  test("AC-2.3 over the same database only the script environment is checked again, at its new image, and the agent's record stays", async () => {
+describe("a restart that changes one environment's configuration", () => {
+  test("AC-2.3 over the same database a setting only the agents use rechecks only the agent environment, and the script's record stays", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-env-"));
     directories.push(root);
-    const configured = async (scriptImage: string) => {
-      const config = await load({ root: { containerRuntime: { engine: "podman" } }, repositories: { repo: { settings: { image: { reference: scriptImage, pull: "missing" } } } }, stages: { implementation: { image: { reference: "example.com/agent:1", pull: "missing" } } } });
+    const configured = async (workspaceAccess: string) => {
+      const config = await load({ root: { containerRuntime: { engine: "podman" } }, repositories: { repo: { settings: { image: { reference: "example.com/tools:1", pull: "missing" } } } }, agents: { worker: { extra: { workspaceAccess } } } });
       Object.assign(config.settings, { database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"), artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces") });
       return config;
     };
     const first = backend(["w1"]);
-    const one = await start(root, await configured("example.com/tools:1"), first.execution);
+    const one = await start(root, await configured("workspace-write"), first.execution);
     await one.checkEnvironments();
-    expect(first.probed.map((probe) => `${probe.environment} ${probe.spec.image.reference}`).sort()).toEqual(["agent example.com/agent:1", "script example.com/tools:1"]);
+    expect(first.probed.map((probe) => `${probe.environment} ${probe.spec.image.reference}`).sort()).toEqual(["agent example.com/tools:1", "script example.com/tools:1"]);
     const checks = one.store.environmentChecks();
-    const agentBefore = checks.latest({ repositoryId: "repo", environment: "agent", workerId: "w1" });
-    expect(agentBefore).not.toBeNull();
+    const scriptBefore = checks.latest({ repositoryId: "repo", environment: "script", workerId: "w1" });
+    expect(scriptBefore).not.toBeNull();
     await one.close();
     services.splice(0);
     const second = backend(["w1"]);
-    const two = await start(root, await configured("example.com/tools:2"), second.execution);
+    const two = await start(root, await configured("read-only"), second.execution);
     await two.checkEnvironments();
-    expect(second.probed.map((probe) => `${probe.environment} ${probe.spec.image.reference}`)).toEqual(["script example.com/tools:2"]);
-    expect(two.store.environmentChecks().latest({ repositoryId: "repo", environment: "agent", workerId: "w1" })).toEqual(agentBefore);
-    expect(two.store.environmentChecks().history("repo").filter((check) => check.environment === "script")).toHaveLength(2);
+    expect(second.probed.map((probe) => `${probe.environment} writable=${String(probe.spec.writable)}`)).toEqual(["agent writable=false"]);
+    expect(two.store.environmentChecks().latest({ repositoryId: "repo", environment: "script", workerId: "w1" })).toEqual(scriptBefore);
+    expect(two.store.environmentChecks().history("repo").filter((check) => check.environment === "agent")).toHaveLength(2);
   });
 });

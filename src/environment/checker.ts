@@ -22,30 +22,39 @@ export interface CheckerOptions {
   now?: (() => number) | undefined;
 }
 
-/** What a check's answer says about the environment, one outcome per prerequisite. */
-export function outcomesOf(target: EnvironmentTarget, answer: PreflightAnswer, worker: Pick<ProbeWorker, "memory">, login: LoginState = "unknown"): PrerequisiteOutcome[] {
+/** What a check's answer says about the environment, one outcome per prerequisite. `harness` is the harness whose probe gave the answer. */
+export function outcomesOf(target: EnvironmentTarget, answer: PreflightAnswer, worker: Pick<ProbeWorker, "memory">, login: LoginState = "unknown", harness: string | null = target.harnesses[0] ?? null): PrerequisiteOutcome[] {
   const { environment } = target;
   const image = target.probe.spec.image.reference;
   const built = {
     image: answer.image.ok ? { ok: true as const } : { ok: false as const, reference: image, message: answer.image.message },
     sandbox: answer.sandbox,
     git: answer.git,
-    ...(target.harness && answer.harness ? { harness: { name: target.harness, startable: answer.harness.startable, login } } : {}),
+    ...(harness && answer.harness ? { harness: { name: harness, startable: answer.harness.startable, login } } : {}),
   };
   const all = evaluateBuiltIns(environment, built);
   // What a failed image or sandbox did not let the probe see is not reported as missing.
   if (!answer.image.ok) return all.filter((outcome) => outcome.id === `${environment}:image`);
   if (!answer.sandbox.ok) return all.filter((outcome) => outcome.id === `${environment}:image` || outcome.id === `${environment}:sandbox`);
-  // A service that failed its readiness ended the check before the probe's container started: what only that container sees (commands, the image's Git) is not observed.
-  const probed = answer.servicesFailed.length === 0;
+  // Only a service that was observed not ready is a finding: after the first failure the others were not observed.
   const required = evaluateRequirements(target.requires, {
     commands: answer.commands,
     hosts: answer.hosts ?? {},
     services: Object.fromEntries(target.requires.services.map((name) => [name, !answer.servicesFailed.includes(name)])),
     memory: worker.memory,
-  }).filter((outcome) => (answer.hosts !== null || !outcome.id.startsWith("host:")) && (probed || !outcome.id.startsWith("command:")));
-  return [...all.filter((outcome) => probed || environment === "script" || !outcome.id.endsWith(":git")), ...required];
+  }).filter((outcome) => (answer.hosts !== null || !outcome.id.startsWith("host:"))
+    && (answer.servicesFailed.length === 0 || !outcome.id.startsWith("service:") || answer.servicesFailed.includes(outcome.id.slice("service:".length))));
+  return [...all, ...required];
 }
+
+/** Every prerequisite the configuration declares for an environment, beyond what is built in. */
+const declaredBy = (target: EnvironmentTarget): string[] => [
+  ...Object.keys(target.requires.commands).map((name) => `command:${name}`),
+  ...target.requires.hosts.map((host) => `host:${host}`),
+  ...target.requires.services.map((name) => `service:${name}`),
+  ...(target.requires.memory === undefined ? [] : ["memory"]),
+  ...target.harnesses.flatMap((name) => [`harness:${name}`, `login:${name}`]),
+];
 
 export class EnvironmentChecker {
   readonly #options: CheckerOptions;
@@ -140,11 +149,16 @@ export class EnvironmentChecker {
     let prerequisites: PrerequisiteOutcome[] = [];
     let imageId = "";
     try {
-      const answer = await execution.probe!(target.probe, worker.id, abort.signal);
-      imageId = answer.imageId ?? "";
-      if (!answer.image.ok && answer.image.unbuilt) execution.markUnbuilt?.(worker.id, target.probe.spec.image.reference);
-      const login = target.harness && answer.harness?.startable ? await this.#login(target.harness, abort.signal) : "unknown";
-      prerequisites = outcomesOf(target, answer, worker, login).map((outcome) => ({ ...outcome, detail: redact(outcome.detail, target.secrets) }));
+      // One probe per harness an agent environment starts: the first gives everything the environment shares, each one its harness's own prerequisites.
+      for (const [index, probe] of target.probes.entries()) {
+        const answer = await execution.probe!(probe, worker.id, abort.signal);
+        if (index === 0) imageId = answer.imageId ?? "";
+        if (!answer.image.ok && answer.image.unbuilt) execution.markUnbuilt?.(worker.id, probe.spec.image.reference);
+        const login = probe.harness && answer.harness?.startable ? await this.#login(probe.harness, abort.signal) : "unknown";
+        const own = outcomesOf(target, answer, worker, login, probe.harness).filter((outcome) => index === 0 || outcome.id.startsWith("harness:") || outcome.id.startsWith("login:"));
+        prerequisites.push(...own.map((outcome) => ({ ...outcome, detail: redact(outcome.detail, target.secrets) })));
+        if (!answer.image.ok || !answer.sandbox.ok) break;
+      }
       result = resultOf(prerequisites);
     } catch (error) {
       // No answer, a worker that predates the check, or the time limit: nothing is known.
@@ -153,7 +167,7 @@ export class EnvironmentChecker {
     } finally {
       clearTimeout(timer);
     }
-    const recorded = checks().record({ repositoryId: target.repositoryId, environment: target.environment, workerId: worker.id, fingerprint: target.fingerprint, imageId, startedAt, result, prerequisites });
+    const recorded = checks().record({ repositoryId: target.repositoryId, environment: target.environment, workerId: worker.id, fingerprint: target.fingerprint, imageId, startedAt, result, prerequisites, declared: declaredBy(target) });
     return recorded.recorded ? result : null;
   }
 }

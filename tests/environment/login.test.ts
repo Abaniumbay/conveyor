@@ -48,7 +48,7 @@ describe("the login of a harness", () => {
     expect(await codexLogin(expired)).toBe("expired");
 
     const config = await load({ repositories: { repo: {} }, root: { image: { reference: "example.com/app:1" }, containerRuntime: { engine: "podman" } } });
-    const harness = environmentTargets(config).find((target) => target.environment === "agent")!.harness!;
+    const harness = environmentTargets(config).find((target) => target.environment === "agent")!.harnesses[0]!;
     const store = await ConveyorStore.open(path.join(await temporary(), "db.sqlite"));
     const execution: ExecutionBackend = {
       ...localBackend,

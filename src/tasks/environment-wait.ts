@@ -14,20 +14,30 @@ export interface EnvironmentNeeds {
   environment: EnvironmentKind;
   /** The repository services its steps list. */
   services: readonly string[];
+  /** The harness types the job may start, in order of preference; absent: any. */
+  harnesses?: readonly string[] | undefined;
 }
 
 /** Whether a prerequisite concerns a job with these needs. */
 export function needed(prerequisite: string, needs: EnvironmentNeeds): boolean {
   if (prerequisite.startsWith("agent:") || prerequisite.startsWith("script:")) return prerequisite.startsWith(`${needs.environment}:`);
-  if (prerequisite.startsWith("harness:") || prerequisite.startsWith("login:")) return needs.environment === "agent";
+  if (prerequisite.startsWith("harness:") || prerequisite.startsWith("login:")) return needs.environment === "agent" && (needs.harnesses === undefined || needs.harnesses.includes(prerequisite.slice(prerequisite.indexOf(":") + 1)));
   if (prerequisite.startsWith("service:")) return needs.services.includes(prerequisite.slice("service:".length));
   return true;
 }
 
-/** The open problems a job with these needs would meet on one worker: the ones it needs, and for a neutral prerequisite only where its own environment last failed it there. */
+/**
+ * The open problems a job with these needs would meet on one worker: the ones it needs that its own environment, at its current
+ * configuration and image, last confirmed failing there. A job that may start one of several harnesses meets a harness problem
+ * only when every one of them has one.
+ */
 function problemsOn(checks: ReturnType<ConveyorStore["environmentChecks"]>, repositoryId: string, workerId: string, needs: EnvironmentNeeds): EnvironmentProblem[] {
-  return checks.openProblems(repositoryId).filter((problem) => problem.workerId === workerId && needed(problem.prerequisite, needs)
-    && (/^(agent|script):/.test(problem.prerequisite) || checks.failsIn({ repositoryId, environment: needs.environment, workerId }, problem.prerequisite) !== false));
+  const found = checks.openProblems(repositoryId).filter((problem) => problem.workerId === workerId && needed(problem.prerequisite, needs)
+    && checks.failsIn({ repositoryId, environment: needs.environment, workerId }, problem.prerequisite) === true);
+  const harnessOf = (prerequisite: string) => (/^(harness|login):/.test(prerequisite) ? prerequisite.slice(prerequisite.indexOf(":") + 1) : null);
+  if (!needs.harnesses || needs.harnesses.length === 0) return found;
+  const broken = new Set(found.flatMap((problem) => harnessOf(problem.prerequisite) ?? []));
+  return needs.harnesses.some((name) => !broken.has(name)) ? found.filter((problem) => harnessOf(problem.prerequisite) === null) : found;
 }
 
 /**
@@ -68,4 +78,4 @@ export function workerProblems(store: Pick<ConveyorStore, "environmentChecks">, 
 
 /** What the coordinator asks of a placement: whether a job would meet an open problem of its environment on a worker, and which. */
 export const environmentAvoidance = (store: Pick<ConveyorStore, "environmentChecks">) => (workerId: string, request: { origin: { repositoryId: string }; harness?: string | undefined; services?: { names?: readonly string[] | undefined } | undefined }): string | false =>
-  workerProblems(store, request.origin.repositoryId, workerId, { environment: request.harness === undefined ? "script" : "agent", services: request.services?.names ?? [] });
+  workerProblems(store, request.origin.repositoryId, workerId, { environment: request.harness === undefined ? "script" : "agent", services: request.services?.names ?? [], ...(request.harness === undefined ? {} : { harnesses: [request.harness] }) });

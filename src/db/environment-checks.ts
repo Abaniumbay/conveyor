@@ -37,6 +37,8 @@ export interface CheckInput extends EnvironmentState {
   startedAt: string;
   result: CheckResult;
   prerequisites: PrerequisiteOutcome[];
+  /** The prerequisites the configuration declares for this environment (`command:dart`, `harness:codex`, ...). A conclusive check retires the open problems of a requirement that is no longer declared. */
+  declared?: readonly string[] | undefined;
 }
 
 export interface EnvironmentCheckRecord extends EnvironmentState {
@@ -131,6 +133,18 @@ export class EnvironmentChecks {
         } else if (open) {
           // An environment-neutral prerequisite (a command, a host, a service) stays open while another environment's latest conclusive check on this worker still fails it.
           if (!/^(agent|script):/.test(prerequisite.id) && this.#failsElsewhere(input, prerequisite.id)) continue;
+          this.database.query("UPDATE environment_problems SET resolved_at = ?, last_confirmed_at = ? WHERE id = ?").run(completedAt, completedAt, open.id);
+          this.database.query("DELETE FROM environment_waits WHERE problem_id = ?").run(open.id);
+          eventLog(this.database).append("environment.problemResolved", { problemId: open.id, prerequisite: open.prerequisite, workerId: open.worker_id }, scope);
+          resolved.push(toProblem({ ...open, resolved_at: completedAt }));
+        }
+      }
+      // A requirement the configuration no longer declares cannot be passed by a later check: its problem is retired by the first conclusive check of the replacement.
+      if (input.declared) {
+        const declared = new Set(input.declared);
+        const retired = (id: string) => (/^(command|host|service):/.test(id) || id === "memory" || (input.environment === "agent" && /^(harness|login):/.test(id))) && !declared.has(id);
+        for (const open of this.database.query("SELECT * FROM environment_problems WHERE repository_id = ? AND worker_id = ? AND resolved_at IS NULL").all(input.repositoryId, input.workerId) as ProblemRow[]) {
+          if (!retired(open.prerequisite)) continue;
           this.database.query("UPDATE environment_problems SET resolved_at = ?, last_confirmed_at = ? WHERE id = ?").run(completedAt, completedAt, open.id);
           this.database.query("DELETE FROM environment_waits WHERE problem_id = ?").run(open.id);
           eventLog(this.database).append("environment.problemResolved", { problemId: open.id, prerequisite: open.prerequisite, workerId: open.worker_id }, scope);

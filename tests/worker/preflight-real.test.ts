@@ -37,11 +37,10 @@ const idOf = (tag: string) => Bun.spawnSync(["podman", "image", "inspect", "--fo
 
 const reason = unusableReason(REAL_ENGINES[0]);
 (reason ? describe.skip : describe)("the environment preflight in a real podman container", () => {
-  /** `image` is the repository's (the script steps'), `agentImage` the one the agent's stage selects for agent runs. */
-  const check = async (options: { requires?: Record<string, unknown>; image?: string; agentImage?: string; root?: Record<string, unknown> }) => {
+  /** `image` is the repository's: the image both of its environments resolve. */
+  const check = async (options: { requires?: Record<string, unknown>; image?: string; root?: Record<string, unknown> }) => {
     const world = await remoteWorld(cleanups, {
       realEngine: true,
-      ...(options.agentImage ? { stage: { image: { reference: options.agentImage } } } : {}),
       root: { image: { reference: TEST_IMAGE }, ...options.root },
       extra: { ...(options.requires ? { requires: options.requires } : {}), ...(options.image ? { settings: { image: { reference: options.image } } } : {}) },
     });
@@ -63,26 +62,25 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(await world.leftovers()).toMatchObject({ containers: [], pods: [] });
   });
 
-  test("AC-9.1 the agent environment checks the image its stage selects, and the script environment the repository's, each with its own digest", async () => {
+  test("AC-9.1 the agent environment checks the image the repository's settings select, recording its digest; another selection fails the same requirement", async () => {
     await derived(IMAGE_B, { "only-in-b": "echo only-in-b 1.0.0" });
-    const { agent, script, missing } = await check({ agentImage: IMAGE_B, requires: { commands: { "only-in-b": "any" } } });
-    expect(agent?.imageId).toBe(idOf(IMAGE_B));
-    expect(missing("agent")).toEqual([]);
-    expect(script?.imageId).toBe(idOf(TEST_IMAGE));
-    expect(missing("script")).toEqual(["command:only-in-b"]);
+    const selected = await check({ image: IMAGE_B, requires: { commands: { "only-in-b": "any" } } });
+    expect(selected.agent?.imageId).toBe(idOf(IMAGE_B));
+    expect(selected.missing("agent")).toEqual([]);
+    // Control: a repository that selects the test image does not hold the program.
+    const control = await check({ requires: { commands: { "only-in-b": "any" } } });
+    expect(control.agent?.imageId).toBe(idOf(TEST_IMAGE));
+    expect(control.missing("agent")).toEqual(["command:only-in-b"]);
   });
 
-  test("AC-10.1 the script environment checks the repository's image, and the agent environment the image its stage selects: swapped, the verdicts and digests swap", async () => {
+  test("AC-10.1 the script environment checks the image the repository's settings select, recording its digest; another selection fails the same requirement", async () => {
     await derived(IMAGE_B, { "only-in-b": "echo only-in-b 1.0.0" });
-    const { agent, script, missing } = await check({ image: IMAGE_B, requires: { commands: { "only-in-b": "any" } } });
-    expect(script?.imageId).toBe(idOf(IMAGE_B));
-    expect(missing("script")).toEqual([]);
-    expect(agent?.imageId).toBe(idOf(IMAGE_B));
-    const swapped = await check({ image: IMAGE_B, agentImage: TEST_IMAGE, requires: { commands: { "only-in-b": "any" } } });
-    expect(swapped.script?.imageId).toBe(idOf(IMAGE_B));
-    expect(swapped.missing("script")).toEqual([]);
-    expect(swapped.agent?.imageId).toBe(idOf(TEST_IMAGE));
-    expect(swapped.missing("agent")).toEqual(["command:only-in-b"]);
+    const selected = await check({ image: IMAGE_B, requires: { commands: { "only-in-b": "any" } } });
+    expect(selected.script?.imageId).toBe(idOf(IMAGE_B));
+    expect(selected.missing("script")).toEqual([]);
+    const control = await check({ requires: { commands: { "only-in-b": "any" } } });
+    expect(control.script?.imageId).toBe(idOf(TEST_IMAGE));
+    expect(control.missing("script")).toEqual(["command:only-in-b"]);
   });
 
   test("AC-9.2 the digest selected at check time is the one recorded, when a reference is retagged on the same worker", async () => {
