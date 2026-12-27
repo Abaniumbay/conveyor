@@ -15,6 +15,8 @@ const ACTORS: readonly ClearanceActor[] = ["Conveyor", "Operator", "Person", "No
 const PERSON_KINDS = new Set(["user", "cli"]);
 /** An event that shows the clearing of a stop may come just after the journey entry the reconcile wrote for it. */
 const CLEARING_SLACK_MS = 60_000;
+/** A retry, resume or message records its requeue just after the reconcile that records the move it caused. */
+const REQUEUE_SETTLE_MS = 5_000;
 
 /** The chosen period: preset windows end at the request; chosen dates are whole UTC days, the last one included. */
 export type DeliveryScope =
@@ -98,8 +100,8 @@ function clearanceOf(rows: Journey[], index: number, events: ActorEvent[]): { cl
   // an earlier edit that left the item stopped is not the end of the stop, whatever ended it later.
   const inStop = events.filter((event) => event.at >= start && event.at < limit);
   // An action that really requeues or answers the item outranks a label edit that landed within a minute of the move, but only when it came before the move it caused:
-  // a requeue or answer after the item moved on belongs to a later wait, not to this stop.
-  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && (movedAt === null || event.at <= movedAt))
+  // a requeue or answer well after the item moved on belongs to a later wait, not to this stop.
+  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && (movedAt === null || event.at <= movedAt + REQUEUE_SETTLE_MS))
     ?? inStop.find((event) => event.type === "item.workflowLabelsEdited" && movedAt !== null && event.at >= movedAt - CLEARING_SLACK_MS && event.at <= movedAt + CLEARING_SLACK_MS);
   if (clearing) return { clearedAt: clearing.at, clearedBy: actorOf(clearing.type, clearing.kind) };
   if (moved) return { clearedAt: movedAt, clearedBy: "Not recorded" };

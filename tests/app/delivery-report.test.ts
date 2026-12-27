@@ -467,6 +467,19 @@ describe("stops by cause, clearance and rework", () => {
     expect(entry.clearedAt).toBe(at(start, MIN));
   });
 
+  test("AC-56.1 a person's retry whose requeue is recorded just after the move it caused clears the stop, even beside an earlier label edit", async () => {
+    const w = await world();
+    w.item("late", "alpha", D1, []);
+    const start = "2026-12-15T00:00:00.000Z";
+    w.stop("late", start, "Environment");
+    w.event("late", "item.workflowLabelsEdited", at(start, 30_000), "webhook", { number: 1 });
+    w.transition("late", "resumed", at(start, MIN));
+    w.requeued("late", at(start, MIN + 46), "user", "retry");
+    const entry = entries(w, "cause-stops", "Environment")[0]!;
+    expect(entry).toMatchObject({ open: false, clearedBy: "Person" });
+    expect(entry.clearedAt).toBe(at(start, MIN + 46));
+  });
+
   test("AC-56.1 AC-55.1 a stop a person cleared stays the person's when the Operator answers a later question within a minute", async () => {
     const w = await world();
     w.item("later", "alpha", D1, []);
