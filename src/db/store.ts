@@ -173,6 +173,41 @@ export interface PushEvent {
   target: string;
   /** For a stop: the stop it announces; null when it is not bound to one. */
   stopId?: string | null;
+  /** Held back, not delivered, until released (a stop under autonomous recovery). */
+  withheld?: boolean;
+}
+
+/** The owner of a completed stop under autonomous recovery. */
+export interface RecoveryStop {
+  stopId: string;
+  issueId: string;
+  status: "owned" | "handed-over" | "cleared";
+  runId: string | null;
+  runs: number;
+  /** The base ref's head when recovery first saw the stop; null when it could not be read. */
+  baseSha: string | null;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface RecoveryAttempt {
+  id: string;
+  issueId: string;
+  cause: string;
+  stopId: string;
+  action: string;
+  evidence: string;
+  outcome: "pending" | "resolved";
+  /** What the action acted on (a CI rerun: the check and the run that had failed); null for other actions. */
+  ref: string | null;
+  createdAt: string;
+}
+
+export interface RecoveryCause {
+  causeKey: string;
+  repositoryId: string;
+  issueNumber: number | null;
+  issueUrl: string | null;
 }
 
 export interface SourceMutation {
@@ -750,10 +785,14 @@ export class ConveyorStore {
     return rows.map((row) => ({ id: row.id, accountId: row.account_id, endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } }));
   }
 
+  /** Whether a stop's notification is withheld while the Operator recovers the stop (set from the configuration). */
+  withholdStoppedNotifications = false;
+
   recordPushEvent(event: PushEvent): void {
     this.#database.transaction(() => {
       const inserted = this.#database.query("INSERT INTO push_events(id, category, target, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING")
         .run(event.id, event.category, event.target, now());
+      if (inserted.changes > 0 && event.withheld) this.#database.query("INSERT INTO push_withheld(event_id) VALUES (?)").run(event.id);
       if (inserted.changes === 0) return;
       this.#database.query(`INSERT INTO push_event_subscriptions(event_id, subscription_id)
         SELECT ?, s.id FROM push_subscriptions s JOIN push_preferences p ON p.account_id = s.account_id WHERE p.${event.category} = 1`)
@@ -768,7 +807,7 @@ export class ConveyorStore {
     const lapsed = new Date(Date.now() - 15 * 60_000).toISOString();
     return (this.#database.query(`SELECT e.id, e.category, e.target, s.stop_id AS stopId FROM push_events e
       LEFT JOIN push_event_stops s ON s.event_id = e.id
-      WHERE EXISTS (SELECT 1 FROM push_event_subscriptions es WHERE es.event_id = e.id
+      WHERE NOT EXISTS (SELECT 1 FROM push_withheld w WHERE w.event_id = e.id) AND EXISTS (SELECT 1 FROM push_event_subscriptions es WHERE es.event_id = e.id
         AND NOT EXISTS (SELECT 1 FROM push_deliveries d WHERE d.event_id = es.event_id AND d.subscription_id = es.subscription_id))
         AND NOT (e.category = 'stopped' AND COALESCE(s.held, 0) = 1 AND e.created_at > ?)
       ORDER BY e.created_at, e.id`).all(lapsed) as Array<PushEvent & { stopId: string | null }>)
@@ -780,6 +819,31 @@ export class ConveyorStore {
       JOIN push_subscriptions s ON s.id = es.subscription_id WHERE es.event_id = ?`).all(eventId) as Array<{ id: string; account_id: string; endpoint: string; p256dh: string; auth: string }>;
     return rows.map((row) => ({ id: row.id, accountId: row.account_id, endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } }));
   }
+
+  /**
+   * Releases the withheld stopped notification of one stop of an item for delivery (the stop was handed to the owner).
+   * `stopId` null names a stop that came from the source's labels, which no completed transition announces.
+   */
+  releaseWithheldStoppedNotifications(issueId: string, stopId: string | null): void {
+    this.#database.query(`DELETE FROM push_withheld WHERE event_id IN (${this.#withheldOfStop})`).run(issueId, stopId, stopId);
+  }
+
+  /** Drops the withheld stopped notification of one stop of an item (recovery cleared that stop). */
+  dropWithheldStoppedNotifications(issueId: string, stopId: string): void {
+    this.#database.transaction(() => {
+      const ids = this.#database.query(this.#withheldOfStop).all(issueId, stopId, stopId) as Array<{ id: string }>;
+      for (const { id } of ids) {
+        this.#database.query("DELETE FROM push_withheld WHERE event_id = ?").run(id);
+        this.#database.query("DELETE FROM push_event_subscriptions WHERE event_id = ?").run(id);
+        this.#database.query("DELETE FROM push_events WHERE id = ?").run(id);
+      }
+    })();
+  }
+
+  /** The withheld stopped events an item has for one stop (null: those no stop announces). */
+  readonly #withheldOfStop = `SELECT e.id FROM push_events e JOIN push_withheld w ON w.event_id = e.id
+    LEFT JOIN push_event_stops s ON s.event_id = e.id
+    WHERE e.target = ? AND e.category = 'stopped' AND ((? IS NULL AND s.stop_id IS NULL) OR s.stop_id = ?)`;
 
   claimPushDelivery(eventId: string, subscriptionId: string): boolean {
     const result = this.#database.query("INSERT INTO push_deliveries(event_id, subscription_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(eventId, subscriptionId);
@@ -1309,6 +1373,15 @@ export class ConveyorStore {
     if (state === "done") this.unpromoteIssue(issueId);
   }
 
+  /** The notification a change of state owes the owner: done, or stopped (held back while the Operator recovers the stop). */
+  #recordProjectionPush(issueId: string, from: string | null, state: string | null): void {
+    if (state === "done" && from !== "done") {
+      this.recordPushEvent({ id: randomUUID(), category: "done", target: issueId });
+    } else if (["blocked", "error", "needs-intervention", "rejected"].includes(state ?? "") && from !== state) {
+      this.recordPushEvent({ id: randomUUID(), category: "stopped", target: issueId, ...(this.withholdStoppedNotifications ? { withheld: true } : {}) });
+    }
+  }
+
   /** A change of projected stage or state fences the item; a warning-only change does not. */
   setIssueProjection(
     issueId: string,
@@ -1337,12 +1410,7 @@ export class ConveyorStore {
         cursor?.state === "pending" && cursor.stage === projection.stage;
       if (changed && !questionPause) {
         this.#executions.onStageChange(issueId);
-        const state = projection.state;
-        if (state === "done" && before!.projected_state !== "done") {
-          this.recordPushEvent({ id: randomUUID(), category: "done", target: issueId });
-        } else if (["blocked", "error", "needs-intervention", "rejected"].includes(state ?? "") && before!.projected_state !== state) {
-          this.recordPushEvent({ id: randomUUID(), category: "stopped", target: issueId });
-        }
+        this.#recordProjectionPush(issueId, before!.projected_state, projection.state);
       }
     })();
   }
@@ -2418,6 +2486,83 @@ export class ConveyorStore {
       return `source:${issueId}:${issue.projection_changed_at ?? issue.updated_at}`;
     }
     return null;
+  }
+
+  // ---- Autonomous recovery of completed stops ----
+
+  recoveryStop(stopId: string): RecoveryStop | null {
+    const row = this.#database.query("SELECT stop_id, issue_id, status, run_id, runs, base_sha, started_at, updated_at FROM recovery_stops WHERE stop_id = ?").get(stopId) as
+      { stop_id: string; issue_id: string; status: RecoveryStop["status"]; run_id: string | null; runs: number; base_sha: string | null; started_at: string; updated_at: string } | null;
+    return row ? { stopId: row.stop_id, issueId: row.issue_id, status: row.status, runId: row.run_id, runs: row.runs, baseSha: row.base_sha, startedAt: row.started_at, updatedAt: row.updated_at } : null;
+  }
+
+  /** Takes ownership of a stop for one recovery run; false when the stop already has an owner row. */
+  claimRecoveryStop(input: { stopId: string; issueId: string; runId: string; baseSha: string | null }): boolean {
+    const at = now();
+    return this.#database.query("INSERT INTO recovery_stops(stop_id, issue_id, status, run_id, runs, base_sha, started_at, updated_at) VALUES (?, ?, 'owned', ?, 1, ?, ?, ?) ON CONFLICT(stop_id) DO NOTHING")
+      .run(input.stopId, input.issueId, input.runId, input.baseSha, at, at).changes > 0;
+  }
+
+  /** Records a replacement run for an owned stop. */
+  assignRecoveryRun(stopId: string, runId: string): void {
+    this.#database.query("UPDATE recovery_stops SET run_id = ?, runs = runs + 1, updated_at = ? WHERE stop_id = ? AND status = 'owned'").run(runId, now(), stopId);
+  }
+
+  /** Ends a stop's recovery; false when it was already ended. */
+  closeRecoveryStop(stopId: string, status: "handed-over" | "cleared"): boolean {
+    return this.#database.query("UPDATE recovery_stops SET status = ?, updated_at = ? WHERE stop_id = ? AND status = 'owned'").run(status, now(), stopId).changes > 0;
+  }
+
+  /** Records one attempt unless the item already has `limit` unresolved attempts for the cause; null when refused. */
+  recordRecoveryAttempt(input: { issueId: string; cause: string; stopId: string; action: string; evidence: string; limit: number; ref?: string }): string | null {
+    return this.#database.transaction(() => {
+      if (this.recoveryAttemptCount(input.issueId, input.cause) >= input.limit) return null;
+      const id = randomUUID();
+      this.#database.query("INSERT INTO recovery_attempts(id, issue_id, cause, stop_id, action, evidence, ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, input.issueId, input.cause, input.stopId, input.action, input.evidence, input.ref ?? null, now());
+      return id;
+    })();
+  }
+
+  /** Removes an attempt whose action did not apply (refused, stale or failed): it spent nothing. */
+  discardRecoveryAttempt(id: string): void {
+    this.#database.query("DELETE FROM recovery_attempts WHERE id = ?").run(id);
+  }
+
+  recoveryAttemptCount(issueId: string, cause: string): number {
+    return (this.#database.query("SELECT COUNT(*) AS n FROM recovery_attempts WHERE issue_id = ? AND cause = ? AND outcome = 'pending'").get(issueId, cause) as { n: number }).n;
+  }
+
+  listRecoveryAttempts(issueId: string, stopId?: string): RecoveryAttempt[] {
+    const rows = this.#database.query(`SELECT id, issue_id, cause, stop_id, action, evidence, outcome, ref, created_at FROM recovery_attempts
+      WHERE issue_id = ? AND (? IS NULL OR stop_id = ?) ORDER BY created_at, rowid`).all(issueId, stopId ?? null, stopId ?? null) as Array<{
+      id: string; issue_id: string; cause: string; stop_id: string; action: string; evidence: string; outcome: RecoveryAttempt["outcome"]; ref: string | null; created_at: string }>;
+    return rows.map((row) => ({ id: row.id, issueId: row.issue_id, cause: row.cause, stopId: row.stop_id, action: row.action, evidence: row.evidence, outcome: row.outcome, ref: row.ref, createdAt: row.created_at }));
+  }
+
+  /** The attempts against a cause no longer count: recovery resolved it. */
+  resolveRecoveryAttempts(issueId: string, cause: string): void {
+    this.#database.query("UPDATE recovery_attempts SET outcome = 'resolved' WHERE issue_id = ? AND cause = ?").run(issueId, cause);
+  }
+
+  recoveryCause(causeKey: string): RecoveryCause | null {
+    const row = this.#database.query("SELECT cause_key, repository_id, issue_number, issue_url FROM recovery_causes WHERE cause_key = ?").get(causeKey) as
+      { cause_key: string; repository_id: string; issue_number: number | null; issue_url: string | null } | null;
+    return row ? { causeKey: row.cause_key, repositoryId: row.repository_id, issueNumber: row.issue_number, issueUrl: row.issue_url } : null;
+  }
+
+  /** Reserves a cause for filing; false when it already has a row. */
+  claimRecoveryCause(causeKey: string, repositoryId: string): boolean {
+    return this.#database.query("INSERT INTO recovery_causes(cause_key, repository_id, created_at) VALUES (?, ?, ?) ON CONFLICT(cause_key) DO NOTHING").run(causeKey, repositoryId, now()).changes > 0;
+  }
+
+  completeRecoveryCause(causeKey: string, issueNumber: number, issueUrl: string): void {
+    this.#database.query("UPDATE recovery_causes SET issue_number = ?, issue_url = ? WHERE cause_key = ?").run(issueNumber, issueUrl, causeKey);
+  }
+
+  /** Links an item to a cause's tracking issue; false when it was linked already. */
+  linkRecoveryCauseItem(causeKey: string, issueId: string): boolean {
+    return this.#database.query("INSERT INTO recovery_cause_items(cause_key, issue_id, linked_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(causeKey, issueId, now()).changes > 0;
   }
 
   listStageTransitions(issueId: string): StoredStageTransition[] {

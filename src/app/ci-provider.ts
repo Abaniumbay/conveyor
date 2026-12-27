@@ -71,6 +71,8 @@ export interface CiProvider {
   rerun(change: CiChange, runId: string): Promise<void>;
   definitions(change: CiChange, commit: string): Promise<CiDefinition>;
   log(change: CiChange, runId: string, lines?: number): Promise<string>;
+  /** The complete log of a run, with no limit on its length; optional so a provider that cannot supply it keeps the bounded `log`. */
+  fullLog?(change: CiChange, runId: string): Promise<string>;
   /** Reports are optional so non-GitHub and older providers retain the source-link fallback. */
   reports?(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options?: CiReportReadOptions): Promise<CiTestReport[]>;
 }

@@ -56,6 +56,8 @@ export interface StatusComments {
 export interface ItemLifecycle {
   createIssue(input: { address: string; title: string; body: string; labels: readonly string[] }): Promise<SourceIssue>;
   closeIssue(address: string, issueNumber: number): Promise<SourceIssue>;
+  /** An item whose text carries `marker`, or null; optional so a source that cannot search leaves an interrupted filing unresolved. */
+  findIssueByMarker?(address: string, marker: string): Promise<SourceIssue | null>;
   /** The items blocking this one. */
   listDependencies(address: string, issueNumber: number): Promise<SourceIssue[]>;
 }

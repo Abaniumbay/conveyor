@@ -20,6 +20,7 @@ import { environmentSettingsSchema } from "../isolation/run-environment";
 import { scriptCommand } from "../self";
 import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { log } from "../log/logger";
+import { keepStepOutput } from "./script-log";
 import { StaleEpochError } from "../db/journal";
 import { createHash } from "node:crypto";
 import type { ScriptConfinement } from "../isolation/script-launch";
@@ -132,6 +133,16 @@ function parseOutput<T>(task: string, phase: string, schema: z.ZodType<T>, stdou
   }
   return parsed.data;
 }
+
+/** The process a failed step ran, whose output the failure carries. */
+function processOf(error: unknown): RunnerProcessError | null {
+  const cause = error instanceof InfrastructureError ? error.cause : error;
+  return cause instanceof RunnerProcessError ? cause : null;
+}
+
+/** Keeps the complete output of a step for the recovery of its stop. */
+const keepOutput = (deps: { config?: { settings?: { artifacts?: string } } }, itemId: unknown, executionId: string | null, output: { stdout: string; stderr: string } | null) =>
+  keepStepOutput(deps.config?.settings?.artifacts, String(itemId), executionId, output);
 
 /** The nonzero exit of a script's process that a failed step carries as the cause of its error. */
 function failedExit(error: unknown): RunnerProcessError | null {
@@ -323,8 +334,10 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         const output = await runStep();
         const killed = record.killedForMemory();
         record.end({});
+        await keepOutput(deps, issue.id, record.id, output);
         return { ...output, killed, stopped: false as const };
       } catch (error) {
+        await keepOutput(deps, issue.id, record.id, processOf(error));
         // A script that failed after the container killed one of its processes for memory is stopped for intervention, whatever its exit code says; its execution stays failed.
         const exited = failedExit(error);
         const killed = exited ? record.killedForMemory() : null;

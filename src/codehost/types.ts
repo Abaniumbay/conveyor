@@ -112,6 +112,8 @@ export interface CodeHost {
    * prereleases, a single one is the release the host marks as latest. Reads the host afresh.
    */
   listReleases?(input: { repository: string; includePrereleases: boolean; count: number }): Promise<ReleasesResult>;
+  /** The commit a branch of the repository points at now, or null when it has none; optional so a host without it offers no base observation. */
+  baseSha?(input: { address: string; branch: string }): Promise<string | null>;
   /** Finds the currently open change for a branch without creating another one. */
   findOpenChange?(input: { address: string; branch: string }): Promise<ChangeRequest | null>;
   /** Pushes the workspace branch; with `base`, first brings it up to date with that base branch. */

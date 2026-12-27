@@ -358,6 +358,20 @@ const steeringSchema = z
       .strict()
       .transform(({ interval }) => ({ intervalMs: interval }))
       .optional(),
+    /** Autonomous recovery of completed stops by the Operator before the owner is notified. */
+    recovery: z
+      .object({
+        enabled: z.boolean().default(false),
+        /** How long temporary Operator failures may delay recovery before the stop is handed to the owner. */
+        window: durationSchema.default(30 * 60_000),
+        /** Another configured agent the recovery run uses when the Operator is unavailable. */
+        fallbackAgent: identifierSchema.optional(),
+        /** The configured repository external-cause tracking issues are filed in; the affected item's repository by default. */
+        trackingRepository: identifierSchema.optional(),
+      })
+      .strict()
+      .transform(({ window, ...recovery }) => ({ ...recovery, windowMs: window }))
+      .optional(),
   })
   .strict();
 

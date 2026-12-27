@@ -84,9 +84,18 @@ export interface TaskDeps {
       eventLimit: number;
     }) => unknown | Promise<unknown>;
     retry: (itemId: string, note: string) => Promise<{ status: "started" | "queued"; stageId: string }>;
-    scheduledRetry?: (itemId: string, note: string, evidence: string) => Promise<{ status: "started" | "queued"; stageId: string }>;
+    scheduledRetry?: (itemId: string, note: string, evidence: string, observation?: { kind: string; reference?: string | undefined }) => Promise<{ status: "started" | "queued"; stageId: string }>;
     answerQuestion?: (questionId: string, answer: string, evidence: string) => Promise<void>;
     scheduledOutcome?: (itemId: string, reason: string) => void;
     moveBacklog: (input: { itemId: string; position: "up" | "down" | "before" | "end"; beforeItemId?: string }) => unknown;
+    /** Set only for an autonomous stop-recovery run: its scoped recovery actions. */
+    recovery?: {
+      getFailureLog: (input: { itemId: string; checkName?: string | undefined; stepId?: string | undefined; headSha?: string | undefined; checkRunId?: string | undefined }) => Promise<
+        { status: "available"; complete: boolean; content: string; source: string } | { status: "unavailable"; reason: string }>;
+      requestCiRerun: (input: { itemId: string; checkName: string; headSha: string }) => Promise<{ status: string; reason?: string }>;
+      returnToStage: (input: { itemId: string; stage: string; evidence: string; note?: string | undefined }) => Promise<{ status: "started" | "queued"; stageId: string }>;
+      trackExternalCause: (input: { itemId: string; kind: string; fingerprint: string; evidence: string; observation?: { kind: string; reference?: string | undefined } | undefined; title?: string | undefined }) => Promise<{ status: string; issueNumber: number; url: string }>;
+      handOver: (input: { itemId: string; reason: string; choices?: string | undefined }) => Promise<{ status: string; stopId: string }>;
+    };
   };
 }

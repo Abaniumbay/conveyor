@@ -485,6 +485,11 @@ config web.steering
 config web.steering.agent
 config web.steering.periodic
 config web.steering.periodic.interval
+config web.steering.recovery
+config web.steering.recovery.enabled
+config web.steering.recovery.fallbackAgent
+config web.steering.recovery.trackingRepository
+config web.steering.recovery.window
 config web.steering.workspace
 config workers
 config workers.heartbeat
@@ -901,12 +906,17 @@ task legacy.succeeded
 task operator.answerItemQuestion
 task operator.findItem
 task operator.getBoard
+task operator.getFailureLog
 task operator.getItemHistory
+task operator.handOver
 task operator.moveBacklogItem
 task operator.recordStopExplanation
 task operator.reportStoppedItemOutcome
+task operator.requestCiRerun
 task operator.retryItem
 task operator.retryStoppedItem
+task operator.returnToStage
+task operator.trackExternalCause
 task release.latest
 task release.listLookups
 task script.run
@@ -1080,12 +1090,20 @@ task-input operator.answerItemQuestion answer
 task-input operator.answerItemQuestion evidence
 task-input operator.answerItemQuestion questionId
 task-input operator.findItem reference
+task-input operator.getFailureLog checkName
+task-input operator.getFailureLog checkRunId
+task-input operator.getFailureLog headSha
+task-input operator.getFailureLog itemId
+task-input operator.getFailureLog stepId
 task-input operator.getItemHistory beforeEventSequence
 task-input operator.getItemHistory beforeRunId
 task-input operator.getItemHistory eventLimit
 task-input operator.getItemHistory eventRunId
 task-input operator.getItemHistory itemId
 task-input operator.getItemHistory runLimit
+task-input operator.handOver choices
+task-input operator.handOver itemId
+task-input operator.handOver reason
 task-input operator.moveBacklogItem beforeItemId
 task-input operator.moveBacklogItem itemId
 task-input operator.moveBacklogItem position
@@ -1106,11 +1124,29 @@ task-input operator.recordStopExplanation whatHappened
 task-input operator.recordStopExplanation whoActs
 task-input operator.reportStoppedItemOutcome itemId
 task-input operator.reportStoppedItemOutcome reason
+task-input operator.requestCiRerun checkName
+task-input operator.requestCiRerun headSha
+task-input operator.requestCiRerun itemId
 task-input operator.retryItem itemId
 task-input operator.retryItem note
 task-input operator.retryStoppedItem evidence
 task-input operator.retryStoppedItem itemId
 task-input operator.retryStoppedItem note
+task-input operator.retryStoppedItem observation
+task-input operator.retryStoppedItem observation.kind
+task-input operator.retryStoppedItem observation.reference
+task-input operator.returnToStage evidence
+task-input operator.returnToStage itemId
+task-input operator.returnToStage note
+task-input operator.returnToStage stage
+task-input operator.trackExternalCause evidence
+task-input operator.trackExternalCause fingerprint
+task-input operator.trackExternalCause itemId
+task-input operator.trackExternalCause kind
+task-input operator.trackExternalCause observation
+task-input operator.trackExternalCause observation.kind
+task-input operator.trackExternalCause observation.reference
+task-input operator.trackExternalCause title
 task-input release.latest count
 task-input release.latest includePrereleases
 task-input release.latest source
