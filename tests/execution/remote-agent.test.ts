@@ -1255,8 +1255,8 @@ describe("an agent run whose container had a process killed for memory", () => {
 
   test("AC-4.3: the harness runs through the memory-capture wrapper with a capture folder of its own, and a kill seen only there is still reported", async () => {
     const w = await world();
-    // The engine's cgroup is never found: only the file the container wrote itself tells of the kill.
-    await w.podman.killsForMemory({ capture: true, cgroup: false });
+    // No cgroup is made: only the record the container wrote itself tells of the kill.
+    await w.podman.killsForMemory();
     const outcome = await w.run(`cat > /dev/null; ${claudeResult()}`);
     expect(outcome.status).toBe("pass");
     expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: w.runsOf()[0]!.id }]);

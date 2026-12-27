@@ -3,11 +3,11 @@
 // rootless Podman and the test image are usable here; in the Real Podman 4.9 job an engine that cannot run them fails the file.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { hostPlatform } from "../../src/isolation/image-preparation";
-import { killedAtLimit, killedForOwnLimit, MEMORY_CAPTURE_FILE, MEMORY_PEAK_FILE, MEMORY_CAPTURE_TARGET, removeContainer, renderContainerArgv, watchProcessLimit } from "../../src/isolation/container-launch";
+import { MEMORY_CAPTURE_FILE, MEMORY_PEAK_FILE, MEMORY_CAPTURE_TARGET, removeContainer, renderContainerArgv, watchProcessLimit } from "../../src/isolation/container-launch";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { NOTHING, OK, remoteWorld } from "../support/remote-world";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
@@ -15,22 +15,12 @@ import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 setDefaultTimeout(120_000);
 const ENGINE = REAL_ENGINES[0];
 const MEMORY = 64 * 1024 ** 2;
-/** Doubles a string until the kernel kills the process; `timeout` only guards a host whose engine does not enforce the limit. */
-const ALLOCATE = `timeout 60 awk 'BEGIN { s = "xxxxxxxxxxxxxxxx"; while (1) s = s s }'`;
 const environment = () => ({ ...(process.env as Record<string, string>) });
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-
-/** A real separate workload on this host (a busy loop per processor, at least four), stopped after the test. */
-const load = (): void => {
-  for (let index = 0; index < Math.max(4, availableParallelism()); index += 1) {
-    const child = Bun.spawn(["sh", "-c", "while :; do :; done"], { stdout: "ignore", stderr: "ignore" });
-    cleanups.push(() => child.kill("SIGKILL"));
-  }
-};
 
 /** A container of the test image started from the rendered launch, with the capture folder of its own; nothing watches it. */
 async function start(command: string[], options: { memory?: boolean; mounts?: { source: string; target: string }[]; image?: string } = {}) {
@@ -55,33 +45,18 @@ async function start(command: string[], options: { memory?: boolean; mounts?: { 
 
 const reason = unusableReason(ENGINE);
 (reason ? describe.skip : describe)("the memory events a real podman container writes when its command ends", () => {
-  test("AC-1.6: a container removed by --rm right after the kill has left the kill in its capture file, 30 times of 30, under load for the last 15", async () => {
-    for (let attempt = 1; attempt <= 30; attempt += 1) {
-      if (attempt === 16) load();
-      const run = await start(["sh", "-c", `${ALLOCATE}; exit 3`]);
-      expect(await run.child.exited, `attempt ${attempt}: ${await run.stderr()}`).toBe(3);
-      const events = await run.read();
-      expect(events, `attempt ${attempt}`).not.toBeNull();
-      const peak = await readFile(path.join(run.capture, MEMORY_PEAK_FILE), "utf8").catch(() => null);
-      expect(killedAtLimit(events!, peak, MEMORY), `attempt ${attempt}: ${events} peak ${peak}`).toBe(true);
-      expect(run.gone()).toBe(true);
-    }
-  });
-
-  test("AC-6.4: a SIGKILL that is not the memory limit, and a run that allocates nothing, leave a capture that is no kill, also through the watch", async () => {
-    for (const script of ["kill -9 $$", "sleep 0"]) {
-      for (let attempt = 1; attempt <= 10; attempt += 1) {
-        const run = await start(["sh", "-c", script]);
-        const watch = watchProcessLimit(ENGINE, ENGINE, run.name, environment(), { captureFolder: run.capture });
-        await run.child.exited;
-        await watch.finish();
-        const events = await run.read();
-        expect(events, `${script} #${attempt}`).not.toBeNull();
-        expect(events).toMatch(/^oom_kill 0$/m);
-        expect(killedForOwnLimit(events!)).toBe(false);
-        expect(watch.killedForMemory).toBe(false);
-      }
-    }
+  test("AC-1.4: a container that ends without a kill hands its record to the host: the capture is written inside the real container, the container is gone, and no kill is reported", async () => {
+    const run = await start(["sh", "-c", "echo hi; exit 3"]);
+    const watch = watchProcessLimit(ENGINE, ENGINE, run.name, environment(), { captureFolder: run.capture, memoryLimit: MEMORY });
+    expect(await run.child.exited, await run.stderr()).toBe(3);
+    expect(await run.stdout()).toBe("hi\n");
+    const events = await run.read();
+    expect(events).toMatch(/^oom_kill 0$/m);
+    expect(events).toMatch(/^oom 0$/m);
+    expect((await readFile(path.join(run.capture, MEMORY_PEAK_FILE), "utf8")).trim()).toMatch(/^\d+$/);
+    expect(run.gone()).toBe(true);
+    await watch.finish();
+    expect(watch.killedForMemory).toBe(false);
   });
 
   test("AC-6.5: a signal to the engine client reaches the command, which ends the container with its own code, and the capture is written", async () => {

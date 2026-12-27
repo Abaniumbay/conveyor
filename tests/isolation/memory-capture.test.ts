@@ -152,9 +152,9 @@ describe("the memory-capture wrapper", () => {
 
 describe("the memory events of a capture, as the watch reads them", () => {
   /** Starts the watch of a Podman container that cannot be asked, and finishes it after `events` were written to the capture folder. */
-  async function watched(write: (folder: string) => Promise<void>) {
+  async function watched(write: (folder: string) => Promise<void>, memoryLimit?: number) {
     const f = await fixture(null);
-    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, { captureFolder: f.capture });
+    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, { captureFolder: f.capture, memoryLimit });
     await write(f.capture);
     await watch.finish();
     return watch.killedForMemory;
@@ -169,6 +169,27 @@ describe("the memory events of a capture, as the watch reads them", () => {
     expect(await watched(async () => undefined)).toBe(false);
     expect(await watched(put(""))).toBe(false);
     expect(await watched(put("oom_kill 1\n"))).toBe(false);
+  });
+
+  test("AC-6.1: a record that is not a kill for the container's own limit gives no warning; a kill at the limit, seen through the peak of use, does", async () => {
+    const LIMIT = 64 * 1024 ** 2;
+    const peak = (use: number) => async (folder: string) => { await writeFile(path.join(folder, MEMORY_PEAK_FILE), `${use}\n`); };
+    const both = (events: string, use: number) => async (folder: string) => { await put(events)(folder); await peak(use)(folder); };
+    expect(await watched(put("oom 1\noom_kill 1\n"), LIMIT)).toBe(true);
+    expect(await watched(both("oom 0\noom_kill 1\n", Math.ceil(LIMIT * 0.9)), LIMIT)).toBe(true);
+    expect(await watched(both("oom 0\noom_kill 1\n", 1024 ** 2), LIMIT)).toBe(false);
+    expect(await watched(both("oom 0\noom_kill 1\n", Math.floor(LIMIT * 0.7)), LIMIT)).toBe(false);
+    expect(await watched(put("oom 0\noom_kill 1\n"), LIMIT)).toBe(false);
+    expect(await watched(put("garbled text, not a record"), LIMIT)).toBe(false);
+  });
+
+  test("AC-12.2: nothing is decided while the container runs: the record is read once the watch is finished, with no waiting between", async () => {
+    const f = await fixture(null);
+    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, { captureFolder: f.capture });
+    await put("oom 1\noom_kill 1\n")(f.capture);
+    expect(watch.killedForMemory).toBe(false);
+    await watch.finish();
+    expect(watch.killedForMemory).toBe(true);
   });
 
   test("AC-2.5: only a small regular file of the capture folder is read, never a link", async () => {

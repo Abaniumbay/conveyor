@@ -1333,4 +1333,44 @@ describe("a step on a worker whose container was killed for memory", () => {
     expect(await ended(w, `cat > /dev/null; ${OK}`)).toMatchObject({ passed: true });
     expect(warnings(w)).toHaveLength(1);
   });
+
+  test("AC-2.1: the exit 137 of the killed process itself, with a recorded kill, stops for intervention with one container and one warning", async () => {
+    const w = await killed();
+    const { message } = await w.run("cat > /dev/null; kill -9 $$") as { message: string };
+    expect(await w.runs()).toHaveLength(1);
+    expect(message).toMatch(/out of memory/i);
+    expect(message).toContain("64MiB");
+    expect(message).toContain("settings.resources.memory");
+    expect(warnings(w)).toHaveLength(1);
+  });
+
+  test("AC-12.1: a kill that only the container's cgroup shows is not reported, and the result stays as the script gave it", async () => {
+    const w = await world({ root: { resources: { memory: "64MiB" } } });
+    await w.podman.killsForMemory({ record: false, cgroup: true });
+    expect(await w.run(`cat > /dev/null; ${OK}`)).toMatchObject({ status: "pass", output: { passed: true } });
+    expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-12.4: a container that hit its process limit still reports the limit, and a memory kill in its cgroup does not make it look like a memory failure", async () => {
+    const w = await world({ root: { resources: { memory: "64MiB" } } });
+    await w.podman.reachesProcessLimit({ limit: 512 });
+    await w.podman.killsForMemory({ record: false, cgroup: true });
+    const end = await ended(w, CRASH) as { message: string };
+    expect(end.message).toMatch(/process limit/i);
+    expect(end.message).toContain("512");
+    expect(end.message).not.toMatch(/memory/i);
+    expect(warnings(w)).toEqual([]);
+  });
+
+  test("AC-6.4: a step stopped from outside is not reported as a memory kill, whatever the record says of the container", async () => {
+    const w = await killed(undefined, { count: 0 });
+    const stop = new AbortController();
+    const step = failure(w.run(`cat > /dev/null; echo started >> ${w.seen}/starts; sleep 60`, { signal: stop.signal }));
+    await until(() => existsSync(`${w.seen}/starts`));
+    stop.abort();
+    const error = await step;
+    expect(error.message).toMatch(/interrupt/i);
+    expect(error.message).not.toMatch(/memory/i);
+    expect(warnings(w)).toEqual([]);
+  });
 });

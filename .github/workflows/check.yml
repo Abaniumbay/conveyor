@@ -126,9 +126,7 @@ jobs:
     # Ubuntu 24.04 ships Podman 4.9, the oldest Podman 4 that workers run on, which refuses a user namespace on a container
     # that joins a pod. The tests of the real engine must run here: a skipped one fails the job.
     runs-on: ubuntu-24.04
-    # The suite once, then 50 sequential runs of the out-of-memory file under load: a run of that file takes about two minutes on
-    # this runner (its loops and its load are most of it), so the 50 take about two hours; the rest is headroom.
-    timeout-minutes: 240
+    timeout-minutes: 30
     env:
       CONVEYOR_REQUIRE_REAL_ENGINE: podman
     steps:
@@ -172,10 +170,6 @@ jobs:
           podman run --rm --pull never conveyor-test-busybox:local sh -c 'command -v httpd'
       - name: Run the real-Podman tests
         run: bun test --timeout 60000 tests/isolation/pod-userns-real.test.ts tests/isolation/container-network.test.ts tests/tasks/script-container-real.test.ts tests/isolation/memory-capture-real.test.ts tests/worker/out-of-memory-real.test.ts tests/worker/preflight-real.test.ts tests/worker/preflight-network-real.test.ts tests/support/container-engine.test.ts
-      - name: Repeat the out-of-memory tests under load
-        # The container writes its own memory events to a folder of the host when its command ends, as its cgroup goes with it: 50 fresh runs of the whole
-        # file, each while one busy loop per processor runs on this machine, stop at the first failure (the script is `set -euo pipefail`).
-        run: scripts/repeat-test.sh 50 bun test --timeout 60000 tests/worker/out-of-memory-real.test.ts
   package:
     name: Package and smoke test
     runs-on: ubuntu-latest

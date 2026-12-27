@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser, CONTAINER_WORKSPACE, MEMORY_CAPTURE_FILE, MEMORY_CAPTURE_TARGET, containerCgroupFolder, createPod, dockerIdentityProblem, killedForOwnLimit, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, MEMORY_CAPTURE_FILE, MEMORY_CAPTURE_TARGET, createPod, dockerIdentityProblem, killedForOwnLimit, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
 import { commandOf } from "../support/container-command";
 import { ENGINES, fakeEngines, type Engine } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
@@ -43,35 +43,7 @@ describe("killedForOwnLimit", () => {
   });
 });
 
-describe("containerCgroupFolder", () => {
-  const id = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12";
-
-  test("the folder is the one named for the container, also when the init runs in a folder below it, and not one of another container", () => {
-    expect(containerCgroupFolder(`0::/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-${id}.scope/container\n`, id)).toBe(`/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-${id}.scope`);
-    expect(containerCgroupFolder(`0::/libpod_parent/libpod-${id}\n`, id)).toBe(`/sys/fs/cgroup/libpod_parent/libpod-${id}`);
-    expect(containerCgroupFolder(`0::/user.slice/libpod-${"0".repeat(64)}.scope/container\n`, id)).toBeNull();
-  });
-
-  test("a process outside any container, or a line of a control group of the first version only, has none", () => {
-    expect(containerCgroupFolder("0::/\n", id)).toBeNull();
-    expect(containerCgroupFolder(`4:memory:/libpod-${id}.scope\n`, id)).toBeNull();
-    expect(containerCgroupFolder("", id)).toBeNull();
-  });
-});
-
 describe("renderContainerArgv", () => {
-  test("a Podman container writes its init's process id to the file asked for, a Docker container is not given the option", () => {
-    expect(renderContainerArgv({ ...base("podman"), pidfile: "/host/c1.pid" }).join(" ")).toContain("--name c1 --pidfile /host/c1.pid");
-    expect(renderContainerArgv({ ...base("docker"), pidfile: "/host/c1.pid" })).not.toContain("--pidfile");
-    expect(renderContainerArgv(base("podman"))).not.toContain("--pidfile");
-  });
-
-  test("a Podman container writes its id to the file asked for, a Docker container is not given the option", () => {
-    expect(renderContainerArgv({ ...base("podman"), cidfile: "/host/c1.cid" }).join(" ")).toContain("--name c1 --cidfile /host/c1.cid");
-    expect(renderContainerArgv({ ...base("docker"), cidfile: "/host/c1.cid" })).not.toContain("--cidfile");
-    expect(renderContainerArgv(base("podman"))).not.toContain("--cidfile");
-  });
-
   for (const engine of ["docker", "podman"] as const) {
     test(`AC-1.6: ${engine}: the specification renders to argv and a sibling's additions to the specification alone appear in it`, () => {
       const plain = renderContainerArgv(base(engine));

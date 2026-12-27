@@ -239,8 +239,6 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     const environmentFile = path.join(job.directories.directory, "environment");
     await writeFile(environmentFile, renderEnvironmentFile(environment), { mode: 0o600 });
     const name = `conveyor-script-${job.key}-${suffix}`;
-    const cidfile = path.join(job.directories.directory, `${name}.cid`);
-    const pidfile = path.join(job.directories.directory, `${name}.pid`);
     // Podman removes the container's cgroup with the container: the container writes its own memory events to a folder of its own for the host to read.
     const memoryCapture = await makeMemoryCapture(runtime.engine, path.join(job.directories.directory, `${name}.capture`));
     const argv = [executable, ...renderContainerArgv({
@@ -248,8 +246,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
       ociRuntime: runtime.ociRuntime,
       owner: runtime.owner,
       name,
-      cidfile,
-      pidfile, memoryCapture,
+      memoryCapture,
       pod,
       image: image.reference,
       platform: hostPlatform(),
@@ -263,7 +260,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
       command: [...job.interpreter, scriptTarget],
     })];
     return {
-      argv, env, container: { engine: runtime.engine, watchProcessLimit: () => watchProcessLimit(runtime.engine, executable, name, env, { cidfile, pidfile, captureFolder: memoryCapture, memoryLimit: job.resources?.memory }) },
+      argv, env, container: { engine: runtime.engine, watchProcessLimit: () => watchProcessLimit(runtime.engine, executable, name, env, { captureFolder: memoryCapture, memoryLimit: job.resources?.memory }) },
       close: async () => {
         // The pod goes first, with what is in it: the holder cannot be removed while a container uses its network.
         // A removal that fails throws before the holder and the run folders are touched, so the leftover stays visible.
