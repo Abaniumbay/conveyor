@@ -381,6 +381,8 @@ export async function deliveryWorld(options: {
   junitReport?: (head: string) => string;
   /** Implementation runs after the first push a new head, as a fix after a return does: all of them, or those the function accepts (by run number). */
   pushOnReturn?: boolean | ((run: number) => boolean);
+  /** The result an agent run reports in place of the ordinary one, when it returns one (`count` as for `onAgent`). */
+  agentResult?: (event: { stage: string; count: number }) => RunEnvelope["stageResult"] | undefined;
   /** Called as an agent for `stage` starts, `count` being how many times that stage has run its agent. */
   onAgent?: (event: HookEvent) => void | Promise<void>;
   /** Whether the review agent approves the item's criteria, as the packaged reviewer does. Default true. */
@@ -563,6 +565,8 @@ export async function deliveryWorld(options: {
       prompts.push({ stage, prompt: input.prompt });
       await options.onAgent?.({ stage, count: agentRuns.filter((entry) => entry === stage).length, host, pushCommit });
       failIfAsked(options, stage, agentRuns, input.signal);
+      const reported = options.agentResult?.({ stage, count: agentRuns.filter((entry) => entry === stage).length });
+      if (reported) return { ...envelope(`${stage} done`), stageResult: reported };
       if (stage === "refinement") {
         // darya: criteria, a system label, the type, Effort and the Refinement section, as the item.set* tools would write them.
         const issue = store.getIssue("issue")!;

@@ -12,6 +12,7 @@ import { MAX_RETRY_LATER_MINUTES } from "../../src/core/stop-explanation";
 import { deliveryWorld, type DeliveryWorld, type HookEvent } from "../support/delivery-world";
 import { ciRun, report } from "../support/ci-world";
 import { dashboardViews } from "../support/dashboard";
+import { renderDashboard } from "../support/render-dashboard";
 
 const test = (name: string, body: () => Promise<void>) => bunTest(name, body, 120_000);
 
@@ -247,5 +248,110 @@ describe("a stop for known flaky tests", () => {
     expect(view.why).toContain("Cart#tax");
     expect(view.why).toContain("known flaky");
     expect(view.why).not.toContain("not known");
+  });
+});
+
+// --- An agent that stops the item ------------------------------------------------------------------------------
+
+const AGENT_CAUSE = "The database migration needs a decision.";
+const agentOptions = [
+  { label: "Option D", description: "Drops the old table (D).", recommended: false, recommendedReason: null },
+  { label: "Option A", description: "Keeps the old table and adds a view (A).", recommended: false, recommendedReason: null },
+  { label: "Option C", description: "Copies the rows to a new table (C).", recommended: false, recommendedReason: null },
+  { label: "Option B", description: "Renames the table in place (B).", recommended: true, recommendedReason: "Least risky." },
+];
+const blockedResult = (extra: Record<string, unknown>) => ({ outcome: "failure" as const, status: "blocked", summary: "Stopped", reason: "The agent could not go on.", metrics: {}, ...extra });
+
+/** A delivery whose implementation agent stops the item with the result `result`. */
+async function agentStopWorld(result: ReturnType<typeof blockedResult>): Promise<DeliveryWorld> {
+  const w = await deliveryWorld({ agentResult: ({ stage, count }) => stage === "implementation" && count === 1 ? result : undefined });
+  try {
+    await w.drive(300, () => w.store.getStageState("issue")?.status === "blocked");
+  } catch (error) {
+    await w.close();
+    throw error;
+  }
+  return settled(w);
+}
+const withOptions = () => agentStopWorld(blockedResult({ stopExplanation: { cause: AGENT_CAUSE, options: agentOptions } }));
+
+describe("a stop an agent explains", () => {
+  test("AC-21.1: the why shows the agent's cause", async () => {
+    const view = explain(await once("agent-options", withOptions));
+    expect(view.why).toContain(AGENT_CAUSE);
+    expect(view.cause).toBe(AGENT_CAUSE);
+    expect(view.source).not.toBe("operator");
+    expect(view.why).not.toContain("not known");
+    expect(view.certainty).not.toBe("unknown");
+  });
+
+  test("AC-22.1: the options are the agent's, in its order, with its recommendation and reason", async () => {
+    const view = explain(await once("agent-options", withOptions));
+    expect(view.options.map((option) => option.label)).toEqual(["Option D", "Option A", "Option C", "Option B"]);
+    expect(view.options.filter((option) => option.recommended).map((option) => [option.label, option.recommendedReason])).toEqual([["Option B", "Least risky."]]);
+    for (const [index, option] of view.options.entries()) expect(option.action).toContain(agentOptions[index]!.description);
+    expect(view.options.map((option) => option.label)).not.toContain("Retry now");
+    expect(view.options.map((option) => option.label)).not.toContain("Pause");
+    expect(new Set(view.options.map((option) => option.id)).size).toBe(4);
+  });
+
+  test("AC-23.1: the item page shows each option as a choosable option, outside the technical reason", async () => {
+    const w = await once("agent-options", withOptions);
+    const view = explain(w);
+    const views = dashboardViews(w.service);
+    const html = renderDashboard({ ...views.dashboard("csrf"), selectedIssue: views.issueDetails("csrf", "issue")! });
+    const page = html.slice(html.indexOf("data-selected-issue"));
+    for (const [index, option] of view.options.entries()) {
+      const block = page.split("data-stop-option=").slice(1).find((candidate) => candidate.startsWith(`"${option.id}"`)) ?? "";
+      expect(block).toContain(`<strong>${option.label}</strong>`);
+      expect(block).toContain(agentOptions[index]!.description);
+      expect(block).toContain(option.id);
+      expect(block.includes("data-stop-recommended")).toBe(option.recommended);
+    }
+    expect(page.split("data-stop-option=")[view.options.findIndex((option) => option.recommended) + 1]).toContain("Least risky.");
+    const technical = page.indexOf("Technical reason");
+    const outside = technical < 0 ? page : page.slice(0, technical);
+    for (const option of agentOptions) expect(outside).toContain(option.label);
+  });
+
+  test("AC-31.2: the cause and options survive a restart, and an option chosen with its old id still reaches the agent", async () => {
+    const w = await agentStopWorld(blockedResult({ stopExplanation: { cause: AGENT_CAUSE, options: agentOptions } }));
+    world = w;
+    const before = explain(w);
+    await w.restart();
+    const after = explain(w);
+    expect(after).toEqual(before);
+    const before2 = prompts(w, "implementation").length;
+    await choose(w, before.options[1]!.id);
+    await w.drive(50, () => prompts(w, "implementation").length > before2);
+    const prompt = prompts(w, "implementation")[before2]!;
+    expect(prompt).toContain("Option A");
+    expect(prompt).toContain(agentOptions[1]!.description);
+  });
+
+  test("AC-24.1: choosing an option runs the stage again with the option's label, description and the note, and no other option's text", async () => {
+    const w = await withOptions();
+    world = w;
+    const view = explain(w);
+    const before = prompts(w, "implementation").length;
+    await choose(w, view.options.find((option) => option.label === "Option A")!.id, "Go on with A");
+    expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: "implementation", projectedState: "active" });
+    expect(w.sourceLabels()).not.toContain("conveyor:blocked");
+    await w.drive(50, () => prompts(w, "implementation").length > before);
+    const fresh = prompts(w, "implementation").slice(before);
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).toContain("Option A");
+    expect(fresh[0]).toContain(agentOptions[1]!.description);
+    expect(fresh[0]).toContain("Go on with A");
+    for (const other of [0, 2, 3]) expect(fresh[0]).not.toContain(agentOptions[other]!.description);
+  });
+
+  test("AC-25.1: a stop with no stop explanation shows the agent's reason, with a valid choice list", async () => {
+    const w = await agentStopWorld(blockedResult({ reason: "The staging database password was rejected." }));
+    world = w;
+    const view = explain(w);
+    expect(view.why).toContain("The staging database password was rejected.");
+    hasNoUnknown(view);
+    expectValidChoices(view);
   });
 });
