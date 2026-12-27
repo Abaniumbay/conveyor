@@ -293,6 +293,10 @@ config repositories.<name>.services.<name>.resources.cpus
 config repositories.<name>.services.<name>.resources.memory
 config repositories.<name>.services.<name>.values
 config repositories.<name>.settings
+config repositories.<name>.settings.agentImage
+config repositories.<name>.settings.agentImage.platform
+config repositories.<name>.settings.agentImage.pull
+config repositories.<name>.settings.agentImage.reference
 config repositories.<name>.settings.baseTests
 config repositories.<name>.settings.baseTests.command
 config repositories.<name>.settings.baseTests.interpreter
@@ -334,6 +338,10 @@ config runners.<name>.provider
 config runners.<name>.sandbox
 config runners.<name>.type
 config settings
+config settings.agentImage
+config settings.agentImage.platform
+config settings.agentImage.pull
+config settings.agentImage.reference
 config settings.agentRunTokenWarning
 config settings.artifacts
 config settings.containerRuntime
