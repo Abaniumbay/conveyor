@@ -10,6 +10,20 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.36.0] - 2026-12-27
+
+Stopped items show the real error. A failed script stops at once and shows what it wrote, instead of being retried. A failed CI check is no longer rerun by default, and a return with no new commit stops with the log. An agent's options do what they say, its account and the Operator's are labelled as accounts, and a branch with nothing to change stops instead of retrying a refused pull request. GitHub's own reasons appear in errors. A release test plan for staging is documented.
+
+### Changed
+
+- **Breaking:** A script step that exits with its own error (1 to 127) stops the item at once and shows what the script wrote, instead of being retried as an infrastructure fault. A process ended by a signal is still retried. A script that wants another attempt exits 75 or returns `transient: true`. Exit 126 and 127 with no output are no longer reported only as a container that could not start: the message says a command may be missing and shows the output.
+
+  A failed CI check is no longer rerun by default: `ci.flaky.maxReruns` now defaults to `0`. Set it to `1` to keep one automatic rerun. Repair items for flaky tests are still filed.
+
+### Fixed
+
+- A stopped item now says its real cause and offers options that fit it, without the Operator: the return limit, a required CI check or known flaky tests that failed again after their rerun, an out-of-memory script step, repeated infrastructure failures, a GitHub or script outage and every other stop Conveyor makes name what happened, and a plain retry is no longer recommended where it cannot help. An agent that stops an item can return its cause and two to four options (one recommended); the owner chooses among them on the dashboard or with `conveyor item choose`, and the chosen option goes to the next run. When the Operator could not write its explanation, the item says so.
+
 ## [0.35.0] - 2026-12-27
 
 Merged since v0.34.0:
