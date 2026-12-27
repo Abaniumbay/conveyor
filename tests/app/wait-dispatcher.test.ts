@@ -117,3 +117,15 @@ describe("WaitDispatcher wakes on a blocker's stage change", () => {
     expect(woken).toEqual(["dependent"]);
   });
 });
+
+describe("WaitDispatcher and the environment", () => {
+  const { instance } = dispatcher({});
+  const checked = (result: "healthy" | "failed" | "inconclusive") => event("environment.checked", { environment: "script", workerId: "w1", result, failed: result === "failed" ? ["host:x"] : [] });
+  test("AC-39.1 a conclusive check wakes the environment waits even when no problem resolved, because the other environment still has the problem open", () => {
+    expect(instance.topicsFor(checked("healthy"))).toEqual(["environment"]);
+    expect(instance.topicsFor(checked("failed"))).toEqual(["environment"]);
+  });
+  test("AC-33.1 an inconclusive check wakes nothing", () => {
+    expect(instance.topicsFor(checked("inconclusive"))).toEqual([]);
+  });
+});
