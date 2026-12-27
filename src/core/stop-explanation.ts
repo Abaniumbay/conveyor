@@ -280,17 +280,18 @@ export function explainStop(store: ExplainStore, issueId: string): StopExplanati
   const waitsText = waiting.length === 0 ? "Nothing waits for it." : `Waiting for it: ${waiting.join("; ")}.`;
   const scheduled = stops.pendingRetry(issueId, stopId);
   const built = recorded || !facts ? null : factsView(facts, stopId, stage, issue.projectedState, handoff, () => stops.repeated(issueId, stopId));
-  const operatorFailed = !recorded && built !== null && stops.summaryFailed(issueId, stopId);
+  const operatorFailed = !recorded && stops.summaryFailed(issueId, stopId);
   const options = built ? built.options : viewOptions(recorded, stopId, stage, () => stops.repeated(issueId, stopId));
   const unwritten = operatorFailed ? " The Operator could not write its explanation for this stop, so this is Conveyor's own wording." : "";
+  const acts = scheduled
+    ? `Nobody needs to act: Conveyor will retry at ${scheduled.runAt} unless the item has moved on by then.`
+    : recorded ? recorded.whoActs : (built?.whoActs ?? "You: choose an option below, or answer in your own words.");
   return {
     stopId,
     source: recorded ? "operator" : "fallback",
     ...(built ? { whatHappened: built.whatHappened, why: whyText(built.cause, built.certainty), certainty: built.certainty, cause: built.cause } : viewTexts(recorded, issue.projectedState)),
     holdsUp: { waiting, summary: holdsUpText(recorded, waitsText) },
-    whoActs: scheduled
-      ? `Nobody needs to act: Conveyor will retry at ${scheduled.runAt} unless the item has moved on by then.`
-      : recorded ? recorded.whoActs : `${built?.whoActs ?? "You: choose an option below, or answer in your own words."}${unwritten}`,
+    whoActs: `${acts}${unwritten}`,
     retryAt: scheduled?.runAt ?? null,
     options,
   };
@@ -332,10 +333,10 @@ function specOptions(stopId: string, revision: string, stage: string | null, spe
 }
 
 const list = (items: readonly string[]) => items.join(", ");
-/** A failure message as the cause line: its first line, bounded; the whole text stays in the technical reason. */
+/** A failure message as the cause line: its lines joined (a heading or warning may come before the error), bounded; the whole text stays in the technical reason. */
 function brief(text: string): string {
-  const line = text.split("\n").map((entry) => entry.trim()).find((entry) => entry !== "") ?? "";
-  return line.length > 300 ? `${line.slice(0, 299)}…` : line;
+  const line = text.split("\n").map((entry) => entry.trim()).filter((entry) => entry !== "").join(" ");
+  return line.length > 600 ? `${line.slice(0, 599)}…` : line;
 }
 const sentence = (text: string) => { const trimmed = text.trim(); return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`; };
 
@@ -356,7 +357,7 @@ function factsView(facts: StopFacts, stopId: string, stage: string | null, state
     case "ci-rerun-failed":
       return {
         whatHappened: "Required CI failed again after Conveyor had rerun it, so the item stopped.",
-        cause: `The required check${facts.checks.length === 1 ? "" : "s"} ${list(facts.checks)} failed again after being rerun automatically, so it is not a random failure.`, certainty: "certain",
+        cause: `The required check${facts.checks.length === 1 ? "" : "s"} ${list(facts.checks)} failed again after being rerun automatically.`, certainty: "certain",
         options: ciOptions(stopId, revision(), stage, handoff, repeated()),
       };
     case "flaky-tests":

@@ -6,8 +6,9 @@ import { z } from "zod";
 
 /** One option an agent offers for its stop: what it is and what it does, the choice the owner makes. */
 export const agentStopOptionSchema = z.object({
-  label: z.string().trim().min(1),
-  description: z.string().trim().min(1),
+  // Bounded so the owner's choice, which is written out as one conversation message, always fits it.
+  label: z.string().trim().min(1).max(200),
+  description: z.string().trim().min(1).max(2_500),
   recommended: z.boolean(),
   recommendedReason: z.string().nullable().default(null),
 }).strict();

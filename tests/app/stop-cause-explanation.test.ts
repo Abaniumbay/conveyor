@@ -297,7 +297,9 @@ describe("a stop an agent explains", () => {
       const block = page.split("data-stop-option=").slice(1).find((candidate) => candidate.startsWith(`"${option.id}"`)) ?? "";
       expect(block).toContain(`<strong>${option.label}</strong>`);
       expect(block).toContain(agentOptions[index]!.description);
-      expect(block).toContain(option.id);
+      const form = block.match(/<form[^>]*data-choose-form[^>]*>[\s\S]*?<\/form>/)?.[0] ?? "";
+      expect(form).toContain("data-choose-url=");
+      expect(form).toContain(`<input type="hidden" name="optionId" value="${option.id}"`);
       expect(block.includes("data-stop-recommended")).toBe(option.recommended);
     }
     expect(page.split("data-stop-option=")[view.options.findIndex((option) => option.recommended) + 1]).toContain("Least risky.");
@@ -362,13 +364,6 @@ async function journaled(detail: Record<string, unknown>): Promise<DeliveryWorld
 }
 
 describe("stops that carry few or no facts", () => {
-  test("AC-7.2: when the kill did not report the limit the why still says the container ran out of memory, with no placeholder", async () => {
-    const view = explain(await journaled({ reason: "killed", stopFacts: { kind: "out-of-memory", memory: null } }));
-    expect(view.why).toContain("ran out of memory");
-    expect(view.why).not.toMatch(/undefined|null|NaN/);
-    expect(view.certainty).not.toBe("unknown");
-  });
-
   test("AC-30.1: a stop with no recorded facts keeps saying the cause is not known, with the fallback options", async () => {
     const w = await journaled({ reason: "CI failed" });
     const view = explain(w);

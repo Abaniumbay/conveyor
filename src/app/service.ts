@@ -1175,6 +1175,11 @@ export class ConveyorService {
         if (event.issueId) void this.updateStatusComment(event.issueId).catch((error: unknown) => log.warn("Could not refresh the status comment", { item: event.issueId ?? undefined }, error));
       });
     }
+    // An Operator run that failed before recording anything leaves no explanation event, yet the comment says the Operator could not write one.
+    this.events.subscribe("run.finished", "refresh the status comment of a stop whose Operator run failed", (event) => {
+      if (!event.issueId || event.payload.status !== "failed" || this.store.getRun(event.payload.runId)?.kind !== "steering") return;
+      void this.updateStatusComment(event.issueId).catch((error: unknown) => log.warn("Could not refresh the status comment", { item: event.issueId ?? undefined }, error));
+    });
     this.events.subscribe("ci.runUpdated", "look again at a stop waiting for a rerun", () => {
       for (const issue of this.store.listIssues()) this.#recovery.onCi(issue.id);
     });

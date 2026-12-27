@@ -39,15 +39,14 @@ export const STAGES = {
             exit-gate: [{ task: item.criteriaDefined }]${check("verify", ", onFail: { return: implementation }")}`,
 };
 
-const configuration = (root: string, repository: string, stages: string, image: string) => `
+const configuration = (root: string, repository: string, stages: string, image: string, memory: string | null) => `
 settings:
   database: ${root}/state/db.sqlite
   logs: ${root}/state/logs
   workspaces: ${root}/state/workspaces
   artifacts: ${root}/state/artifacts
   image: { reference: ${image} }
-  resources: { memory: 64MiB }
-  retries: { infrastructureAttempts: 2, usageLimitAttempts: unlimited, minBackoff: 20ms, maxBackoff: 40ms }
+${memory === null ? "" : `  resources: { memory: ${memory} }\n`}  retries: { infrastructureAttempts: 2, usageLimitAttempts: unlimited, minBackoff: 20ms, maxBackoff: 40ms }
 web: {}
 sources: { github: { type: github } }
 runners: { codex: { type: codex } }
@@ -110,7 +109,7 @@ function harnessOf(runs: string[]): Harness {
  * `remoteWorld`: only the container engine (the fake podman, which reports a memory kill when asked) and the agent's
  * harness are stand-ins.
  */
-export async function setup(script: string, killed: boolean, stages: keyof typeof STAGES, scope: { cleanups: (() => unknown)[]; directories: string[]; world?: RemoteWorldOptions; image?: string }) {
+export async function setup(script: string, killed: boolean, stages: keyof typeof STAGES, scope: { cleanups: (() => unknown)[]; directories: string[]; world?: RemoteWorldOptions; image?: string; memory?: string | null }) {
   const { directories, image = "example.com/app:1" } = scope;
   const w = await remoteWorld(scope.cleanups, { harnesses: { codex: "0.50.0" }, ...scope.world });
   // The worker says it has the harness, so its executable is there: an environment check looks for it.
@@ -125,7 +124,7 @@ export async function setup(script: string, killed: boolean, stages: keyof typeo
   await mkdir(path.join(root, "config"));
   await writeFile(path.join(root, "config", "worker.md"), "Work.");
   await writeFile(path.join(root, "config", "check.sh"), `${script.replaceAll("MARK", path.join(w.seen, "returned"))}\n`);
-  await writeFile(path.join(root, "config", "config.yml"), configuration(root, w.repository, STAGES[stages](), image));
+  await writeFile(path.join(root, "config", "config.yml"), configuration(root, w.repository, STAGES[stages](), image, scope.memory === undefined ? "64MiB" : scope.memory));
   const config = await loadConfig(path.join(root, "config", "config.yml"), createTaskRegistry());
   config.workers = w.config.workers;
   const store = await ConveyorStore.open(config.settings.database);

@@ -153,8 +153,10 @@ const produce: TaskDefinition<LegacyWith, unknown, LegacyRuntime> = {
     if (stageResult.outcome === "success") return pass(result);
     const reason = stageResult.reason ?? stageResult.summary;
     const route = failureRoute(config, stageResult.status);
+    const explanation = stageResult.stopExplanation;
     return fail(reason, {
       route,
+      ...(explanation && "stop" in route ? { facts: { kind: "agent" as const, cause: explanation.cause, options: explanation.options } } : {}),
       details: { requiredFixes: "return" in route ? [reason] : [], evidence: [], legacy: result },
     });
   },

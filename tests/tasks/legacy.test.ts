@@ -103,3 +103,27 @@ describe("legacy.produce captured envelope", () => {
     }
   });
 });
+
+describe("legacy.produce stop explanation", () => {
+  test("a stopping failure that carries the agent's cause and options hands them on as the stop's facts", async () => {
+    const { runTask } = await import("../../src/tasks/contract");
+    const produce = createTaskRegistry().require("legacy.produce");
+    const stage = { id: "work", run: { type: "agent", agent: "kaveh" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] };
+    const options = [
+      { label: "Use A", description: "Does A.", recommended: true, recommendedReason: "Smallest." },
+      { label: "Use B", description: "Does B.", recommended: false, recommendedReason: null },
+    ];
+    const envelope = {
+      stageResult: { outcome: "failure", status: "blocked", summary: "s", reason: "r", metrics: {}, stopExplanation: { cause: "A decision is needed.", options } },
+      sessionId: null, usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }, cost: { amount: 0, currency: "USD", source: "unavailable" },
+      durationMs: 1, exitCode: 0, artifacts: [], stderr: "",
+    };
+    const result = await runTask(produce, {
+      context: { run: { stage: "work", stageEpoch: 1, attempt: 1, maxAttempts: 1, taskInstanceId: "legacy.produce", enteredAt: "", feedback: null } } as never,
+      config: { stage, stageIds: ["work"], successStatuses: ["done"], failureStatuses: ["blocked"] },
+      deps: { input: {}, runProducer: async () => envelope } as never,
+      instance: { id: "legacy.produce", stage: "work", idempotencyKey: "k", resumed: false },
+    });
+    expect((result as { facts?: unknown }).facts).toEqual({ kind: "agent", cause: "A decision is needed.", options });
+  });
+});

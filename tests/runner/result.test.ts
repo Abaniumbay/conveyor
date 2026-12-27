@@ -69,3 +69,12 @@ describe("a failure result's stop explanation", () => {
     }
   });
 });
+
+describe("a stop option the owner can always choose", () => {
+  test("refuses an option whose description would not fit the conversation message the choice becomes", () => {
+    const long = { label: "Long", description: "x".repeat(2_501), recommended: true, recommendedReason: "Why." };
+    expect(issues(failure({ stopExplanation: stopExplanation([long, option("B")]) })).some((path) => path.startsWith("stopExplanation.options"))).toBe(true);
+    const fits = { ...long, description: "x".repeat(2_500) };
+    expect(producerResultSchema.safeParse(failure({ stopExplanation: stopExplanation([fits, option("B")]) })).success).toBe(true);
+  });
+});

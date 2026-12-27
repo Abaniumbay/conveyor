@@ -11,7 +11,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-const setup = (script: string, killed: boolean, stages: Parameters<typeof build>[2]) => build(script, killed, stages, { cleanups, directories });
+const setup = (script: string, killed: boolean, stages: Parameters<typeof build>[2], memory?: string | null) => build(script, killed, stages, { cleanups, directories, ...(memory === undefined ? {} : { memory }) });
 
 describe("a script step whose container was killed for memory, in a real stage", () => {
   test("AC-1.2, AC-3.1, AC-4.1, AC-5.1, AC-6.1: a failed step stops the item for intervention with no retry, and says why", async () => {
@@ -30,6 +30,20 @@ describe("a script step whose container was killed for memory, in a real stage",
       expect(reason).toContain("64MiB");
       expect(reason).toContain("settings.resources.memory");
       expect(reason).not.toMatch(/uncommitted changes/);
+    } finally {
+      await service.close();
+    }
+  });
+
+  test("AC-7.2: when the kill reports no limit the why still says the container ran out of memory, with no placeholder", async () => {
+    const { service, store, execute } = await setup(CRASH, true, "alone", null);
+    try {
+      await execute();
+      const view = explainStop(store, "issue")!;
+      expect(view.why).toContain("ran out of memory");
+      expect(view.why).not.toMatch(/undefined|null|NaN|unknown/);
+      expect(view.certainty).toBe("certain");
+      expect(view.options.filter((option) => option.recommended)[0]!.kind).not.toBe("retry-now");
     } finally {
       await service.close();
     }
