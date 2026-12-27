@@ -329,7 +329,17 @@ function fireRetryTimer(store: ConveyorStore, stageId: string, configHash: strin
   store.setStageState({ issueId: "issue", stageId, status: "ready", feedbackCycle: 0, configHash });
 }
 
-export async function deliveryWorld(options: {
+/** darya: criteria, a system label, the type, Effort and the Refinement section, as the item.set* tools would write them. */
+function recordRefinement(store: ConveyorStore): void {
+  const issue = store.getIssue("issue")!;
+  let body = `${CRITERIA_BODY}\n<!-- conveyor:refinement:start -->\n## Refinement\n\nA small feature.\n<!-- conveyor:refinement:end -->\n`;
+  body = upsertManagedSection(body, "breakdown", renderBreakdownPlan({ decision: "no-split", review: "proposed" }), parseManagedSections(body).revision);
+  store.upsertIssue({ ...issue, body, labels: [...issue.labels, "backend"], sourceUpdatedAt: new Date().toISOString() });
+  // item.setType / item.setFields keep the type and Effort in the store as well as on GitHub.
+  store.setIssueMetadata(issue.id, { type: "Feature", fields: { Effort: "Low" } });
+}
+
+export interface DeliveryWorldOptions {
   requireDescription?: boolean;
   pauseBeforeChangeEnsure?: boolean;
   pauseBeforeCiStart?: boolean;
@@ -391,7 +401,9 @@ export async function deliveryWorld(options: {
   reviewApproves?: boolean;
   /** Called as the driver executes `stage`, `count` being how many times it has executed it. */
   onExecute?: (event: HookEvent) => void | Promise<void>;
-} = {}): Promise<DeliveryWorld> {
+}
+
+export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise<DeliveryWorld> {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-delivery-world-"));
   const directory = path.join(root, "config");
   await mkdir(directory, { recursive: true });
@@ -571,13 +583,7 @@ export async function deliveryWorld(options: {
       const reported = options.agentResult?.({ stage, count: agentRuns.filter((entry) => entry === stage).length });
       if (reported) return { ...envelope(`${stage} done`), stageResult: reported };
       if (stage === "refinement") {
-        // darya: criteria, a system label, the type, Effort and the Refinement section, as the item.set* tools would write them.
-        const issue = store.getIssue("issue")!;
-        let body = `${CRITERIA_BODY}\n<!-- conveyor:refinement:start -->\n## Refinement\n\nA small feature.\n<!-- conveyor:refinement:end -->\n`;
-        body = upsertManagedSection(body, "breakdown", renderBreakdownPlan({ decision: "no-split", review: "proposed" }), parseManagedSections(body).revision);
-        store.upsertIssue({ ...issue, body, labels: [...issue.labels, "backend"], sourceUpdatedAt: new Date().toISOString() });
-        // item.setType / item.setFields keep the type and Effort in the store as well as on GitHub.
-        store.setIssueMetadata(issue.id, { type: "Feature", fields: { Effort: "Low" } });
+        recordRefinement(store);
       } else if (stage === "refinement-review") {
         const issue = store.getIssue("issue")!;
         const body = upsertManagedSection(issue.body, "breakdown", renderBreakdownPlan({ decision: "no-split", review: "approved" }), parseManagedSections(issue.body).revision);

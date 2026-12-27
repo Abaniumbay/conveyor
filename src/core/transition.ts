@@ -173,7 +173,7 @@ export async function applyStageTransition(
         ...(input.result.kind === "stopped"
           ? { sourceSnapshot: { title: input.issue.title, body: input.issue.body } }
           : {}),
-        ...(input.result.kind === "stopped" ? stopFactsOf(input.result) : {}),
+        ...stopFactsOf(input.result),
         ...(input.result.kind === "stopped" && input.result.retryTargetStage !== undefined
           ? {
               retryTargetStage: input.result.retryTargetStage,
@@ -366,7 +366,8 @@ export async function applyRollupTransition(
 }
 
 /** What is known about a stop: the facts its maker gave, else its own reason as the failure that stopped it. */
-function stopFactsOf(result: Extract<StageExecutionResult, { kind: "stopped" }>): { stopFacts?: StopFacts } {
+function stopFactsOf(result: StageExecutionResult): { stopFacts?: StopFacts } {
+  if (result.kind !== "stopped") return {};
   if (result.facts !== undefined) return { stopFacts: result.facts };
   return result.reason.trim() === "" ? {} : { stopFacts: { kind: "failure", message: result.reason } };
 }

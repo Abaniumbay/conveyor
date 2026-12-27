@@ -101,3 +101,8 @@ export const UNAVAILABLE_COST: RunEnvelope["cost"] = {
   currency: "USD",
   source: "unavailable",
 };
+
+/** The stop explanation of a result as a field to spread into a stage result: absent when the agent gave none. */
+export function stopExplanationField<T>(value: { stopExplanation?: T }): { stopExplanation?: NonNullable<T> } {
+  return value.stopExplanation ? { stopExplanation: value.stopExplanation as NonNullable<T> } : {};
+}

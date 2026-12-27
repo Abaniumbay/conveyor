@@ -22,8 +22,7 @@ import {
   EMPTY_USAGE,
   UNAVAILABLE_COST,
   producerResultSchema,
-  type RunEnvelope,
-} from "../../runner/result";
+  type RunEnvelope, stopExplanationField } from "../../runner/result";
 import { writeOutputSchema } from "../../runner/output-schemas";
 import { sandboxSetupError } from "../../runner/sandbox-failure";
 import type { HarnessMcpConfiguration } from "../../harness/types";
@@ -508,7 +507,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
       summary: result.summary,
       reason: result.reason,
       metrics: result.metrics,
-      ...(result.stopExplanation ? { stopExplanation: result.stopExplanation } : {}),
+      ...stopExplanationField(result),
     },
     sessionId,
     usage,

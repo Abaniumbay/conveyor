@@ -258,6 +258,20 @@ function viewOptions(recorded: RecordedExplanation | null, stopId: string, stage
   }));
 }
 
+/** Who has to act: nobody while a retry is scheduled, else the recorded or built sentence; a failed Operator is said either way. */
+function actsText(recorded: RecordedExplanation | null, built: Built | null, scheduled: { runAt: string } | null | undefined, operatorFailed: boolean): string {
+  const unwritten = operatorFailed ? " The Operator could not write its explanation for this stop, so this is Conveyor's own wording." : "";
+  if (scheduled) return `Nobody needs to act: Conveyor will retry at ${scheduled.runAt} unless the item has moved on by then.${unwritten}`;
+  const acts = recorded ? recorded.whoActs : (built?.whoActs ?? "You: choose an option below, or answer in your own words.");
+  return `${acts}${unwritten}`;
+}
+
+/** What happened and why, from the facts when Conveyor built them, else from the recorded explanation or the fixed sentences. */
+function headline(built: Built | null, recorded: RecordedExplanation | null, state: Parameters<typeof fallbackSentence>[0]) {
+  if (!built) return viewTexts(recorded, state);
+  return { whatHappened: built.whatHappened, why: whyText(built.cause, built.certainty), certainty: built.certainty, cause: built.cause };
+}
+
 /**
  * The explanation of the item's current stop as an owner reads it; null when the item is not stopped in one
  * of the four stopped states or has no recorded current stop (an item waiting on an agent's question has none).
@@ -282,16 +296,12 @@ export function explainStop(store: ExplainStore, issueId: string): StopExplanati
   const built = recorded || !facts ? null : factsView(facts, stopId, stage, issue.projectedState, handoff, () => stops.repeated(issueId, stopId));
   const operatorFailed = !recorded && stops.summaryFailed(issueId, stopId);
   const options = built ? built.options : viewOptions(recorded, stopId, stage, () => stops.repeated(issueId, stopId));
-  const unwritten = operatorFailed ? " The Operator could not write its explanation for this stop, so this is Conveyor's own wording." : "";
-  const acts = scheduled
-    ? `Nobody needs to act: Conveyor will retry at ${scheduled.runAt} unless the item has moved on by then.`
-    : recorded ? recorded.whoActs : (built?.whoActs ?? "You: choose an option below, or answer in your own words.");
   return {
     stopId,
     source: recorded ? "operator" : "fallback",
-    ...(built ? { whatHappened: built.whatHappened, why: whyText(built.cause, built.certainty), certainty: built.certainty, cause: built.cause } : viewTexts(recorded, issue.projectedState)),
+    ...headline(built, recorded, issue.projectedState),
     holdsUp: { waiting, summary: holdsUpText(recorded, waitsText) },
-    whoActs: `${acts}${unwritten}`,
+    whoActs: actsText(recorded, built, scheduled, operatorFailed),
     retryAt: scheduled?.runAt ?? null,
     options,
   };

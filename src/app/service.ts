@@ -1662,6 +1662,23 @@ export class ConveyorService {
     this.releaseOutageItem(issue.id);
   }
 
+  /** Stops at once for a failure that another attempt would only repeat; false for any other. */
+  private async stopWithoutRetry(issue: StoredIssue, stageId: string, error: unknown, message: string): Promise<boolean> {
+    if (error instanceof ContextSizeError) {
+      // The same context is rebuilt on every retry, so retrying only delays the stop.
+      this.releaseOutageItem(issue.id);
+      log.error("Stage context is over its byte limit; stopping as error", { ...this.itemFields(issue.id), stage: stageId }, error);
+      await this.stopAfterContextSize(issue.id, stageId, `${displayName(stageId)} stopped: ${message}`, 0);
+      return true;
+    }
+    const script = scriptFailureCause(error);
+    if (!script) return false;
+    this.releaseOutageItem(issue.id);
+    log.error("A stage script failed; stopping", { ...this.itemFields(issue.id), stage: stageId }, error);
+    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped: ${script.message}`, causeOfFailure(error), { kind: "script-failed", output: script.message });
+    return true;
+  }
+
   /**
    * A stage that failed outside its own tasks (runner crash, provider outage, a bug in Conveyor) is
    * retried with exponential backoff and, once `settings.retries` is used up, stopped as `error` with
@@ -1672,20 +1689,7 @@ export class ConveyorService {
     const stageId = this.store.getStageState(issue.id)?.stageId ?? issue.projectedStage ?? "";
     const previous = this.#infrastructureFailures.get(issue.id);
     const failures = previous?.stageId === stageId ? previous.count + 1 : 1;
-    if (error instanceof ContextSizeError) {
-      // The same context is rebuilt on every retry, so retrying only delays the stop.
-      this.releaseOutageItem(issue.id);
-      log.error("Stage context is over its byte limit; stopping as error", { ...this.itemFields(issue.id), stage: stageId }, error);
-      await this.stopAfterContextSize(issue.id, stageId, `${displayName(stageId)} stopped: ${message}`, 0);
-      return;
-    }
-    const scriptFailure = scriptFailureCause(error);
-    if (scriptFailure) {
-      this.releaseOutageItem(issue.id);
-      log.error("A stage script failed; stopping", { ...this.itemFields(issue.id), stage: stageId }, error);
-      await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped: ${scriptFailure.message}`, causeOfFailure(error), { kind: "script-failed", output: scriptFailure.message });
-      return;
-    }
+    if (await this.stopWithoutRetry(issue, stageId, error, message)) return;
     const upstream = classifyUpstreamError(error);
     if (hasTransientScriptCause(error)) {
       await this.waitOutGithubOutage(issue, stageId, failures, message, previous?.stageId === stageId ? previous.waiting?.since : undefined, "script");

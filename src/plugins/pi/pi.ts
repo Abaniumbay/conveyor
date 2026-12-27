@@ -30,7 +30,7 @@ import { overlaps } from "../../isolation/toolchain-paths";
 import { log } from "../../log/logger";
 import type { HarnessRunInput } from "../../harness/types";
 import { OUTPUT_SCHEMAS } from "../../runner/output-schemas";
-import { EMPTY_USAGE, UNAVAILABLE_COST, producerResultSchema, type RunEnvelope } from "../../runner/result";
+import { EMPTY_USAGE, UNAVAILABLE_COST, producerResultSchema, type RunEnvelope, stopExplanationField } from "../../runner/result";
 import { sandboxSetupError } from "../../runner/sandbox-failure";
 import { PI_AGENT_DIRECTORY, preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory, writeRoutedPiLogin } from "./agent-directory";
 import { piRunnerSchema, type PiRunnerConfig } from "./config";
@@ -527,7 +527,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     }
     const value = parsed.data;
     return {
-      stageResult: { outcome: value.outcome, status: value.status, summary: value.summary, reason: value.reason, metrics: value.metrics, ...(value.stopExplanation ? { stopExplanation: value.stopExplanation } : {}) },
+      stageResult: { outcome: value.outcome, status: value.status, summary: value.summary, reason: value.reason, metrics: value.metrics, ...stopExplanationField(value) },
       sessionId,
       // Input counts everything sent, as Codex reports it; cached is the part served from the prompt cache.
       usage: { ...EMPTY_USAGE, inputTokens: reported.input + reported.cacheRead + reported.cacheWrite, cachedTokens: reported.cacheRead, outputTokens: reported.output },
