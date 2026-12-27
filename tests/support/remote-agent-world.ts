@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Harness } from "../../src/harness/types";
+import { EnvironmentChecker } from "../../src/environment/checker";
 import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { runClaudeCode } from "../../src/plugins/claude-code/claude-code";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
@@ -24,10 +25,12 @@ export interface AgentWorldOptions extends RemoteWorldOptions {
   mcpServers?: Record<string, unknown>;
   /** The harness's own timeout. */
   timeoutMs?: number;
+  /** The run waits, before it starts, for the check of its environment on the worker it is placed on, as in the service. */
+  environment?: boolean;
 }
 
 /** The item's `agent.run` with the real runners, whose executables run a shell script each test gives. */
-export async function agentWorld(cleanups: (() => unknown)[], { mcpServers, timeoutMs, ...options }: AgentWorldOptions = {}) {
+export async function agentWorld(cleanups: (() => unknown)[], { mcpServers, timeoutMs, environment, ...options }: AgentWorldOptions = {}) {
   const w = await remoteWorld(cleanups, {
     harnesses: { "claude-code": "2.1.0", codex: "0.50.0" },
     ...options,
@@ -69,7 +72,8 @@ export async function agentWorld(cleanups: (() => unknown)[], { mcpServers, time
     codex: { id: "codex", capabilities: { sessionResume: true }, profile: codexProfile, sessionProblem: ({ sessionId }) => codexSessionProblem({ sessionId, env: { CODEX_HOME: codexHome } }), run: (input) => runCodex({ ...input, env: { ...input.env, CODEX_HOME: codexHome } }) },
   };
   const deps = {
-    store, config: w.config, items: {}, git: cliGit, execution: w.execution, harnesses, issueId: "i1", sourceGuidance: "",
+    store, config: w.config, items: {}, git: cliGit, execution: w.execution,
+    ...(environment ? { environment: new EnvironmentChecker({ config: () => w.config, checks: () => w.store.environmentChecks(), execution: w.execution }) } : {}), harnesses, issueId: "i1", sourceGuidance: "",
     workspaces: { create: async () => ({ path: w.workspace, branch: BRANCH, baseRevision: "0".repeat(40) }), restore: async () => undefined, ensureScratch: async (folder: string) => { await mkdir(`${folder}.tmp`, { recursive: true }); }, remove: async () => undefined },
     repository: { id: "repo", address: "owner/repo", folder: w.repository, baseBranch: "main" },
     delivery: async () => ({ pullRequest: null, checks: [] }),

@@ -70,12 +70,21 @@ describe("what a worker can and cannot check", () => {
     expect(found?.detail).toContain("8 GiB");
   });
 
-  test("AC-22.1 AC-22.2 an agent whose harness cannot start names it; a script needs no harness", async () => {
-    // The worker says it has the harness, but it cannot start in the environment.
-    const world = await remoteWorld(cleanups, { harnesses: { "claude-code": "no-such-claude-binary" } });
-    await checkerOf(world).pass();
-    expect(problems(world).map((problem) => problem.prerequisite)).toContain("harness:claude-code");
-    expect(scriptCheck(world)?.prerequisites.some((one) => one.id.startsWith("harness:"))).toBe(false);
+  test("AC-22.1 AC-22.2 an agent whose advertised harness has no executable on the worker names it; with one it passes, and a script needs none", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "cv-harness-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const present = path.join(dir, "claude");
+    await writeFile(present, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    // The worker says it has the harness; only the executable it would start differs.
+    const absent = await remoteWorld(cleanups, { executables: { "claude-code": path.join(dir, "no-such-claude") } });
+    await checkerOf(absent).pass();
+    const named = problems(absent).find((problem) => problem.prerequisite === "harness:claude-code");
+    expect(named?.detail).toContain("claude-code");
+    expect(scriptCheck(absent)?.prerequisites.some((one) => one.id.startsWith("harness:"))).toBe(false);
+    const installed = await remoteWorld(cleanups, { executables: { "claude-code": present } });
+    await checkerOf(installed).pass();
+    expect(problems(installed).some((problem) => problem.prerequisite.startsWith("harness:"))).toBe(false);
+    expect(installed.store.environmentChecks().latest({ repositoryId: "repo", environment: "agent", workerId: installed.identity.workerId })?.prerequisites.find((one) => one.id === "harness:claude-code")?.status).toBe("passed");
   });
 
   test("AC-7.1 AC-4.2 a worker that has no such harness is not asked to check the agent environment, and no problem is opened for it", async () => {
