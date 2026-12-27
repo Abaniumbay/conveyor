@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import net from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { ControlSources } from "../../src/app/control-sources";
@@ -19,7 +21,7 @@ import { fakeRelease } from "../support/fake-release";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { dashboardViews } from "../support/dashboard";
 import { cleanFixtures, fixture } from "../support/machines-fixture";
-import { WORKER_FACTS } from "../support/worker-world";
+import { WORKER_FACTS, workerWorld } from "../support/worker-world";
 import { ConveyorService } from "../../src/app/service";
 
 cleanFixtures();
@@ -43,13 +45,14 @@ function freePort(): number {
   return port;
 }
 
-async function world(options: { endpoint?: boolean; version?: string; machines?: string[] } = {}) {
+async function world(options: { endpoint?: boolean; version?: string; machines?: string[]; publicUrl?: string } = {}) {
   const root = await shortTemporaryDirectory("conveyor-worker-", { socketPath: "main/run/control.sock" });
   const [home, machine] = [path.join(root, "main"), path.join(root, "pi")];
   await mkdir(path.join(home, "state"), { recursive: true });
   const store = await ConveyorStore.open(path.join(home, "state/conveyor.sqlite"));
   const port = freePort();
-  const url = `ws://127.0.0.1:${port}/worker`;
+  const listener = `ws://127.0.0.1:${port}/worker`;
+  const url = options.publicUrl ?? listener;
   const workers = options.endpoint === false ? undefined : new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: {}, repositories: () => ["repo"], visibility: () => "private", version: options.version ?? BUILD.version });
   workers?.listen({ hostname: "127.0.0.1", port });
   const commands = new CommandBus(store.events());
@@ -69,7 +72,7 @@ async function world(options: { endpoint?: boolean; version?: string; machines?:
     await writeFile(tokenFile, `${enrollment.token}\n`);
     return enrollment;
   };
-  return { home, machine, store, workers, url, tokenFile, enroll };
+  return { home, machine, store, workers, url, listener, tokenFile, enroll };
 }
 
 describe("conveyor worker", () => {
@@ -498,5 +501,60 @@ describe("conveyor worker show", () => {
     expect(await cli(w.home, "worker", "show")).toMatchObject({ code: EXIT.usage, err: expect.stringContaining("missing name") });
     const none = await world({ endpoint: false });
     expect(await cli(none.home, "worker", "show", "pi")).toMatchObject({ code: EXIT.rejected, err: expect.stringContaining("no worker endpoint is configured") });
+  });
+
+  test("AC-1.2 a machine joins through the loopback listener while workers.url is another public address", async () => {
+    const w = await world({ publicUrl: "wss://workers.example.com/worker" });
+    expect((await w.enroll("pi")).url).toBe("wss://workers.example.com/worker");
+    expect(await cli(w.machine, "worker", "join", w.listener, "--token-file", w.tokenFile)).toMatchObject({ code: EXIT.ok, out: "Joined. Start the worker with: conveyor worker" });
+    expect(JSON.parse(await readFile(path.join(w.machine, "worker.json"), "utf8"))).toMatchObject({ coordinator: w.listener });
+    expect((await cli(w.home, "worker", "list")).out).toContain("pi");
+  });
+
+  test("AC-3.2 a machine joins through the public wss address of a coordinator that also takes direct connections", async () => {
+    const cleanups: (() => unknown)[] = [];
+    const tls = await workerWorld(cleanups, { publicTls: true });
+    const machine = await mkdtemp(path.join(tmpdir(), "conveyor-worker-cli-"));
+    cleanups.push(() => rm(machine, { recursive: true, force: true }));
+    const tokenFile = path.join(machine, "token");
+    await writeFile(tokenFile, `${tls.enroll("pi")}\n`);
+    try {
+      expect(await cli(machine, "worker", "join", tls.url, "--token-file", tokenFile)).toMatchObject({ code: EXIT.ok, out: "Joined. Start the worker with: conveyor worker" });
+      expect(JSON.parse(await readFile(path.join(machine, "worker.json"), "utf8"))).toMatchObject({ coordinator: tls.url });
+    } finally {
+      for (const cleanup of cleanups.reverse()) await cleanup();
+    }
+  });
+
+  test("AC-9.1 a join whose proof the coordinator cannot verify is reported as a signature problem", async () => {
+    const w = await world({ publicUrl: "wss://workers.example.com/worker" });
+    await w.enroll("pi");
+    // A forwarder on another port: the worker signs for it, the coordinator knows only its own address.
+    const forwarder = net.createServer((client) => {
+      const upstream = net.connect(Number(new URL(w.listener).port), "127.0.0.1");
+      client.on("error", () => upstream.destroy()).pipe(upstream).on("error", () => client.destroy()).pipe(client);
+    });
+    await new Promise<void>((resolve) => forwarder.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => forwarder.close());
+    const address = `ws://127.0.0.1:${(forwarder.address() as net.AddressInfo).port}/worker`;
+    const result = await cli(w.machine, "worker", "join", address, "--token-file", w.tokenFile);
+    expect(result.code).toBe(EXIT.rejected);
+    expect(result.err).toContain("could not join:");
+    expect(result.err).toContain("signature");
+    expect(result.err).not.toContain("unknown, expired or already used");
+    expect(await Bun.file(path.join(w.machine, "worker.json")).exists()).toBe(false);
+  });
+
+  test("AC-14.1 a ws:// address that is not this machine is rejected before the token is asked for", async () => {
+    const w = await world();
+    for (const address of ["ws://workers.example.com:7789/worker", "ws://192.0.2.10:7789/worker", "ws://0.0.0.0:7789/worker", "ws://127.0.0.1.example.com/worker"]) {
+      expect(await cli(w.machine, "worker", "join", address)).toMatchObject({ code: EXIT.usage, err: expect.stringContaining("wss://") });
+    }
+    expect(await Bun.file(path.join(w.machine, "worker.json")).exists()).toBe(false);
+    expect(w.store.workers().list()).toEqual([]);
+    // The loopback forms pass the address check: with no token to read, the command goes on to ask for it.
+    for (const address of [w.listener, `ws://[::1]:${new URL(w.listener).port}/worker`]) {
+      expect((await cli(w.machine, "worker", "join", address)).err).not.toContain("wss://");
+    }
   });
 });
