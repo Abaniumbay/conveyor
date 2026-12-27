@@ -423,6 +423,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
           log.warn("The code a script step ran on could not be recorded", { item: step.itemId, stage: step.stageId }, error);
         }
       }
+      let imageReference: string | undefined;
       const prepare = async (): Promise<PreparedExecution> => {
       let prepared: PreparedExecution;
       if (config.sandbox === false) {
@@ -432,7 +433,9 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         });
       } else {
         try {
-          prepared = await backend.script(await confined());
+          const job = await confined();
+          if (job.confinement === "container") imageReference = job.image.reference;
+          prepared = await backend.script(job);
         } catch (error) {
           if (error instanceof NoWorkerError) throw error;
           // A setup failure is infrastructure: it never runs the script on the host and records no result.
@@ -453,7 +456,22 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         });
       } catch (error) {
         failed = true;
-        throw scriptProcessError(error, { phase, script: config.script, engine: container?.engine ?? null });
+        if (error instanceof RunnerProcessError && error.exitCode === EX_TEMPFAIL) {
+          throw new TransientScriptError(`script.run ${phase}: ${config.script} exited ${EX_TEMPFAIL} (temporary failure)${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
+        }
+        if (error instanceof ExecutionLostError) throw new InfrastructureError(`script.run ${phase}: ${error.message}`, { cause: error });
+        // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
+        // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
+        if (container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
+          // A Podman container's command runs through `/bin/sh` (the memory-kill capture), which an image without a shell cannot start.
+          const noShell = container.engine === "podman" && /\/bin\/sh/.test(error.stderr) && /not found|no such file/i.test(error.stderr);
+          const hint = noShell ? `: the image${imageReference ? ` ${imageReference}` : ""} has no shell (/bin/sh), which the memory-kill capture of a container step needs: use an image that has /bin/sh` : "";
+          throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start (exit ${error.exitCode})${hint || (error.stderr.trim() ? `: ${tail(error.stderr)}` : "")}`, { cause: error });
+        }
+        if (error instanceof RunnerProcessError) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
+        // The engine client could not even be spawned.
+        if (container) throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        throw error;
       } finally {
         try {
           await prepared.close();

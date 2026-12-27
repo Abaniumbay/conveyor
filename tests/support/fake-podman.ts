@@ -109,14 +109,18 @@ const isRun = name.startsWith("conveyor-agent-") || name.startsWith("conveyor-sc
 const pids = isRun && existsSync(directory + "/pids.json") ? read(directory + "/pids.json") : null;
 // A run container of a test that made the kernel kill processes of it for memory (every one, or those whose name, arguments or environment contain each of \`only\`): its cgroup counts the kills, and the engine's monitor writes an empty \`oom\` file into its own working directory.
 const memory = isRun && existsSync(directory + "/memory.json") && read(directory + "/memory.json").only.every((part) => [name, ...argv, variables].join("\\n").includes(part)) ? read(directory + "/memory.json") : null;
-const watched = pids || memory;
+const watched = pids || (memory && memory.cgroup !== false);
 if (watched) mkdirSync(cgroup, { recursive: true });
 if (pids) {
   writeFileSync(cgroup + "/pids.events", "max " + pids.count + "\\n");
   writeFileSync(cgroup + "/pids.max", pids.limit + "\\n");
 }
 if (memory) {
-  writeFileSync(cgroup + "/memory.events", "low 0\\nhigh 0\\nmax 0\\noom " + memory.count + "\\noom_kill " + memory.count + "\\n");
+  const events = "low 0\\nhigh 0\\nmax 0\\noom " + memory.count + "\\noom_kill " + memory.count + "\\n";
+  if (memory.cgroup !== false) writeFileSync(cgroup + "/memory.events", events);
+  // What the wrapper of a Podman container does when the command ends: its own memory events go into the capture folder it was given.
+  const capture = mounts.find(([, target]) => target === "/conveyor/memory-capture");
+  if (memory.capture && capture) writeFileSync(capture[0] + "/memory.events", events);
   writeFileSync("oom", "");
 }
 `;
@@ -326,8 +330,8 @@ export async function fakePodman(directory: string) {
     },
     /** From now on the run containers (not the holders and probes) report that their pids controller rejected `count` forks and that their limit is `limit`; a count of zero is a limit never reached. */
     reachesProcessLimit: (reached: { limit: number; count?: number }) => writeFile(path.join(directory, "pids.json"), JSON.stringify({ limit: reached.limit, count: reached.count ?? 1 })),
-    /** From now on the kernel kills \`count\` processes of the run containers (only those whose name, arguments or environment contain each of \`only\`) for memory, and the engine's monitor writes an empty \`oom\` file into the working directory of its client. */
-    killsForMemory: (killed: { count?: number; only?: string[] } = {}) => writeFile(path.join(directory, "memory.json"), JSON.stringify({ count: killed.count ?? 1, only: killed.only ?? [] })),
+    /** From now on the kernel kills \`count\` processes of the run containers (only those whose name, arguments or environment contain each of \`only\`) for memory, and the engine's monitor writes an empty \`oom\` file into the working directory of its client. With `capture` the container also writes the events into its capture folder, as the wrapper does; without `cgroup` it has no cgroup to read. */
+    killsForMemory: (killed: { count?: number; only?: string[]; capture?: boolean; cgroup?: boolean } = {}) => writeFile(path.join(directory, "memory.json"), JSON.stringify({ count: killed.count ?? 1, only: killed.only ?? [], capture: killed.capture ?? false, cgroup: killed.cgroup ?? true })),
     /** The run containers are not killed for memory again. */
     staysWithinMemory: () => rm(path.join(directory, "memory.json"), { force: true }),
     /** The run containers report nothing about a process limit again. */

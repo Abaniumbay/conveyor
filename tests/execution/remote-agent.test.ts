@@ -4,12 +4,13 @@ import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { log, type LogRecord } from "../../src/log/logger";
-import { jobPodKey, podName } from "../../src/isolation/container-launch";
+import { jobPodKey, MEMORY_CAPTURE_TARGET, podName } from "../../src/isolation/container-launch";
 import { remoteJobId } from "../../src/tasks/agent-placement";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError } from "../../src/tasks/contract";
 import { buildReport } from "../../src/app/reports";
 import { joinCoordinator } from "../../src/worker/client";
+import { commandOf } from "../support/container-command";
 import { forwardsOf, mountsOf, variableArguments } from "../support/fake-container-engine";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
 import { agentWorld, SECRET, type AgentWorldOptions } from "../support/remote-agent-world";
@@ -1251,6 +1252,27 @@ describe("an agent run whose container had a process killed for memory", () => {
     expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
     expect(git(w.workspace, "status", "--porcelain")).toBe("");
   };
+
+  test("AC-4.3: the harness runs through the memory-capture wrapper with a capture folder of its own, and a kill seen only there is still reported", async () => {
+    const w = await world();
+    // The engine's cgroup is never found: only the file the container wrote itself tells of the kill.
+    await w.podman.killsForMemory({ capture: true, cgroup: false });
+    const outcome = await w.run(`cat > /dev/null; ${claudeResult()}`);
+    expect(outcome.status).toBe("pass");
+    expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: w.runsOf()[0]!.id }]);
+    const [run] = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+    const tail = run!.slice(run!.indexOf("example.com/app:1") + 1);
+    expect(commandOf("podman", tail)).toContain("--output-format");
+    const sources = run!.flatMap((argument, index) => (run![index - 1] === "--volume" ? [argument.split(":")[0]!] : []));
+    const capture = run!.find((argument) => argument.endsWith(`:${MEMORY_CAPTURE_TARGET}`))!.split(":")[0]!;
+    // Only a folder made for the capture is mounted: neither the run's private folder (it holds the environment file) nor a parent of it.
+    expect(path.basename(capture)).toMatch(/^conveyor-agent-.*\.capture$/);
+    for (const source of sources) {
+      if (source !== capture) expect(path.resolve(capture).startsWith(`${path.resolve(source)}/`)).toBe(false);
+    }
+    expect(existsSync(capture)).toBe(false);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
 
   test("AC-10.1: a successful run passes the agent step for Claude Code and for Codex", async () => {
     await successfulRun("kaveh", scenarios[0][1]);

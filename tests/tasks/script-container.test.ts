@@ -13,6 +13,8 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import { load } from "../config/run-access-fixture";
+import { MEMORY_CAPTURE_TARGET } from "../../src/isolation/container-launch";
+import { commandOf } from "../support/container-command";
 import { variableArguments } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { NO_ENVIRONMENT } from "../support/environment-checks";
@@ -219,8 +221,27 @@ describe("a step with an effective image runs in a container", () => {
       expect(output(await w.run({ interpreter: ["no-such-interpreter-on-host"] })).passed).toBe(true);
     }
     expect(existsSync(marker)).toBe(false);
-    for (const argv of await fake.runs()) expect(argv.slice(-2)).toEqual(["no-such-interpreter-on-host", `/conveyor/script/job.ts`]);
+    for (const argv of await fake.runs()) expect(commandOf("podman", argv.slice(argv.indexOf(IMAGE) + 1))).toEqual(["no-such-interpreter-on-host", `/conveyor/script/job.ts`]);
     expect((await fake.runs())[0]!.indexOf("no-such-interpreter-on-host")).toBeGreaterThan((await fake.runs())[0]!.indexOf(IMAGE));
+  });
+
+  test("AC-1.7: a Podman step's command runs through the memory-capture wrapper and only a folder made for it is mounted", async () => {
+    for (const engine of ["podman"] as const) {
+      const fake = await fakes();
+      const w = await world({ engine });
+      expect(output(await w.run()).passed).toBe(true);
+      const [argv] = await fake.runs();
+      expect(commandOf(engine, argv!.slice(argv!.indexOf(IMAGE) + 1))).toEqual(["bun", "run", "/conveyor/script/job.ts"]);
+      const mounts = mountsOf(argv!);
+      const capture = mounts.filter((mount) => mount.target === MEMORY_CAPTURE_TARGET);
+      expect(capture).toHaveLength(1);
+      expect(capture[0]!.readOnly).toBe(false);
+      expect(path.basename(capture[0]!.source)).toMatch(/^conveyor-script-.*\.capture$/);
+      // The run's private folder (environment file, id and pid files) is not mounted, and neither is a folder above the capture folder.
+      for (const mount of mounts) expect(path.resolve(capture[0]!.source).startsWith(`${path.resolve(mount.source)}/`)).toBe(false);
+      // The folder goes with the job.
+      expect(existsSync(capture[0]!.source)).toBe(false);
+    }
   });
 
   test("AC-1.4: the container never joins the host network, has no extra privileges, and is gone when the step ends", async () => {
@@ -736,7 +757,7 @@ describe("the run network of a container", () => {
     const checkout = path.resolve(import.meta.dir, "../..");
     const targets = mountsOf(script!).map((mount) => mount.target);
     expect(mountsOf(script!).some((mount) => mount.source === resolveFilesystemPath(process.execPath) || mount.source.startsWith(`${checkout}/`))).toBe(false);
-    expect(targets.sort()).toEqual(["/conveyor/home", "/conveyor/scratch", "/conveyor/script/job.ts", "/workspace"]);
+    expect(targets.sort()).toEqual(["/conveyor/home", MEMORY_CAPTURE_TARGET, "/conveyor/scratch", "/conveyor/script/job.ts", "/workspace"].sort());
     const held = mountsOf(holder!);
     expect(held).toContainEqual({ source: resolveFilesystemPath(process.execPath), target: "/conveyor-bridge", readOnly: true });
     expect(held.every((mount) => mount.readOnly)).toBe(true);
@@ -817,6 +838,22 @@ describe("the run network of a container", () => {
     }
   });
 
+  test("AC-6.6: an image without /bin/sh is a setup failure that names the shell, the image and the capture that needs it; a missing program is not mistaken for it", async () => {
+    const fake = await fakes();
+    await fake.behave("echo 'Error: crun: executable file `/bin/sh` not found: No such file or directory' >&2; status=127");
+    const w = await world();
+    const error = await rejection(w.run());
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect(error!.message).toContain(`the image ${IMAGE} has no shell (/bin/sh)`);
+    expect(error!.message).toContain("memory-kill capture");
+    expect(error!.message).not.toMatch(/out of memory/i);
+    expect(fake.containers()).toEqual([]);
+    await fake.behave("echo 'Error: crun: executable file `bun` not found in $PATH' >&2; status=127");
+    const other = await rejection(w.run());
+    expect(other!.message).toMatch(/could not start \(exit 127\): .*bun/);
+    expect(other!.message).not.toContain("has no shell");
+  });
+
   test("AC-6.4: a script container that cannot start releases the holder and the run network, and the error is an infrastructure error", async () => {
     const fake = await fakes();
     await fake.behave(`echo "cannot start container" >&2; status=125`);
@@ -849,7 +886,7 @@ describe("package cache volume of a repository (#856)", () => {
       expect(volumes[0]!.source).toMatch(NAME);
       expect(volumes[0]!.target).toBe("/cache/npm");
       expect(volumes[0]!.readOnly).toBe(false);
-      expect(mounts.filter((mount) => mount.source.startsWith("/")).map((mount) => mount.target)).toEqual(["/workspace", "/conveyor/script/job.ts", "/conveyor/home", "/conveyor/scratch"]);
+      expect(mounts.filter((mount) => mount.source.startsWith("/")).map((mount) => mount.target)).toEqual(["/workspace", "/conveyor/script/job.ts", "/conveyor/home", "/conveyor/scratch", ...(engine === "podman" ? [MEMORY_CAPTURE_TARGET] : [])]);
     }
   });
 
@@ -916,7 +953,7 @@ describe("package cache volume of a repository (#856)", () => {
       await (await world({ engine, repositoryId: "beta", repositories: { alpha: { packageCache: { target: "/cache" } }, beta: {} } })).run({}, { key: "k2" });
       for (const argv of await fake.runs()) {
         expect(named(argv)).toEqual([]);
-        expect(mountsOf(argv).map((mount) => mount.target)).toEqual(["/workspace", "/conveyor/script/job.ts", "/conveyor/home", "/conveyor/scratch"]);
+        expect(mountsOf(argv).map((mount) => mount.target)).toEqual(["/workspace", "/conveyor/script/job.ts", "/conveyor/home", "/conveyor/scratch", ...(engine === "podman" ? [MEMORY_CAPTURE_TARGET] : [])]);
       }
       expect((await fake.calls()).filter((call) => / volume |--user 0:0/.test(call))).toEqual([]);
     }

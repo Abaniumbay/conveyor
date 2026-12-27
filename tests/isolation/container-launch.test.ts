@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser, CONTAINER_WORKSPACE, containerCgroupFolder, createPod, dockerIdentityProblem, killedForOwnLimit, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, MEMORY_CAPTURE_FILE, MEMORY_CAPTURE_TARGET, containerCgroupFolder, createPod, dockerIdentityProblem, killedForOwnLimit, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { commandOf } from "../support/container-command";
 import { ENGINES, fakeEngines, type Engine } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
 import { packageCacheMount, packageCacheVolumeName } from "../../src/isolation/package-cache";
@@ -96,6 +97,24 @@ describe("renderContainerArgv", () => {
       }
     });
   }
+
+  test("AC-1.8: a Podman container's command runs through the memory-capture wrapper as separate words, and a Docker container's command line is as it was", () => {
+    const tail = (argv: string[]) => argv.slice(argv.indexOf("example.com/app:1") + 1);
+    const plainDocker = renderContainerArgv(base("docker"));
+    const withFolder = { ...base("podman"), memoryCapture: "/host/capture" };
+    const podman = renderContainerArgv(withFolder);
+    expect(commandOf("podman", tail(podman))).toEqual(["bun", "run", "/conveyor/script/job.ts"]);
+    expect(podman).toContain(`/host/capture:${MEMORY_CAPTURE_TARGET}`);
+    expect(tail(podman)[2]).toContain(`'/sys/fs/cgroup/memory.events'`);
+    expect(tail(podman)[2]).toContain(`'${MEMORY_CAPTURE_TARGET}/${MEMORY_CAPTURE_FILE}'`);
+    // The capture is Podman's: a Docker specification that names a folder renders as it did without one.
+    expect(renderContainerArgv({ ...base("docker"), memoryCapture: "/host/capture" })).toEqual(plainDocker);
+    expect(tail(plainDocker)).toEqual(["bun", "run", "/conveyor/script/job.ts"]);
+    expect(plainDocker.join(" ")).not.toContain("capture");
+    // A Podman specification without a folder renders as before.
+    expect(tail(renderContainerArgv(base("podman")))).toEqual(["bun", "run", "/conveyor/script/job.ts"]);
+    expect(renderContainerArgv(base("podman")).join(" ")).not.toContain("capture");
+  });
 
   test("a container gets the memory and CPUs it may use at most, and no extra swap; without limits it has none", () => {
     for (const engine of ["docker", "podman"] as const) {

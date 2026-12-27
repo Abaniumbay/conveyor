@@ -3,7 +3,7 @@
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
 import { createHash } from "node:crypto";
-import { readFileSync, watch, type FSWatcher } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, watch, type FSWatcher } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -66,8 +66,68 @@ export interface ContainerLaunchSpec {
   user: { uid: number; gid: number };
   /** What the container gets at most: bytes of memory and CPUs. */
   resources?: { memory?: number | undefined; cpus?: number | undefined } | undefined;
+  /**
+   * A dedicated host folder (Podman only) that the container writes its own `memory.events` to when its command ends, so a kill for memory
+   * is known even when `--rm` has removed the container's cgroup before the host could read it. Nothing else of the run is in it.
+   */
+  memoryCapture?: string | undefined;
   /** The interpreter and its arguments, then the script's container path; resolved inside the image. */
   command: readonly string[];
+}
+
+/** Where the capture folder is mounted in the container. */
+export const MEMORY_CAPTURE_TARGET = "/conveyor/memory-capture";
+/** The name of the capture file in the capture folder. */
+export const MEMORY_CAPTURE_FILE = "memory.events";
+/** Where a container sees its own memory accounting. */
+export const MEMORY_EVENTS_SOURCE = "/sys/fs/cgroup/memory.events";
+
+/**
+ * The command a Podman container runs so that its own memory events are copied to `file` once `command` ended, whatever its exit: `/bin/sh` runs
+ * the command with its stdin, forwards the signals it gets, and ends with the command's own exit code. Only `sh` built-ins are used, the
+ * command stays separate words of the argument list, and a copy that fails changes nothing (the wrapper prints nothing of its own).
+ */
+export function memoryCaptureCommand(command: readonly string[], file: string, source: string = MEMORY_EVENTS_SOURCE): string[] {
+  for (const entry of [file, source]) {
+    if (!/^[A-Za-z0-9_.\/-]+$/.test(entry)) throw new Error(`the memory capture path cannot be passed to a shell: ${entry}`);
+  }
+  // The command runs in the background so the wrapper can trap signals while it waits; stdin is moved to fd 3 first because a background
+  // command otherwise gets /dev/null. A shell starts a background command with INT and QUIT ignored, and nothing built in undoes that,
+  // so those two reach the command as TERM, which ends it as well. The script is one line: a line break in an argument would not survive every tool that lists a command line.
+  const script = [
+    "exec 3<&0",
+    '( exec "$@" ) <&3 3<&- & pid=$!',
+    "exec 3<&-",
+    ...[["TERM", "TERM"], ["INT", "TERM"], ["QUIT", "TERM"], ["HUP", "HUP"]].map(([received, sent]) => `trap 'kill -s ${sent} "$pid" 2>/dev/null' ${received}`),
+    'wait "$pid" 2>/dev/null; code=$?',
+    'while kill -0 "$pid" 2>/dev/null; do wait "$pid" 2>/dev/null; code=$?; done',
+    `( while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done < '${source}' > '${file}' ) 2>/dev/null`,
+    'exit "$code"',
+  ].join("; ");
+  return [SHELL, "-c", script, "sh", ...command];
+}
+
+/** The shell the wrapper runs in, by its path: the container's own PATH may name none of the image's folders. */
+const SHELL = "/bin/sh";
+
+/** The most of the capture file that is read: a real `memory.events` is a few hundred bytes. */
+const CAPTURE_LIMIT = 4096;
+
+/** The text of the capture file in `folder`, or null when there is none, it is not a small regular file of that folder, or it cannot be read. Never follows a link. */
+export function readMemoryCapture(folder: string): string | null {
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(path.join(folder, MEMORY_CAPTURE_FILE), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile() || stat.size > CAPTURE_LIMIT) return null;
+    const buffer = Buffer.alloc(stat.size);
+    const length = readSync(descriptor, buffer, 0, stat.size, 0);
+    return buffer.toString("utf8", 0, length);
+  } catch {
+    return null;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
 }
 
 export const OWNER_LABEL = "conveyor.owner";
@@ -121,6 +181,7 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   // Rootless Podman maps the service uid to root in the container unless told to keep it; Docker takes the uid as given.
   // Podman 4 accepts the user namespace only on the pod (see `createPod`), so a container that joins one leaves it out.
   const userns = spec.engine === "podman" ? [...(spec.pod ? [] : ["--userns=keep-id"]), "--http-proxy=false"] : [];
+  const capture = spec.engine === "podman" && spec.memoryCapture !== undefined;
   return [
     ...global,
     "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.engine === "podman" && spec.cidfile ? ["--cidfile", spec.cidfile] : []), ...(spec.engine === "podman" && spec.pidfile ? ["--pidfile", spec.pidfile] : []), ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
@@ -136,10 +197,10 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
     "--entrypoint", "",
     ...networkArguments(spec.network),
     "--workdir", spec.workdir,
-    ...spec.mounts.flatMap((mount) => ["--volume", mountArgument(mount)]),
+    ...[...spec.mounts, ...(capture ? [{ source: spec.memoryCapture!, target: MEMORY_CAPTURE_TARGET, readOnly: false }] : [])].flatMap((mount) => ["--volume", mountArgument(mount)]),
     "--env-file", spec.environmentFile,
     spec.image,
-    ...spec.command,
+    ...(capture ? memoryCaptureCommand(spec.command, `${MEMORY_CAPTURE_TARGET}/${MEMORY_CAPTURE_FILE}`) : spec.command),
   ];
 }
 
@@ -357,7 +418,7 @@ export const killedForOwnLimit = (events: string): boolean => Number(/^oom (\d+)
  * container's cgroup is found from `pidfile` (the init's own cgroup, written when the engine creates the container, so before the command
  * runs), else by its id from `cidfile` (a file system search) and by asking the engine; a container that ends before either found it is not seen. A watch never fails the run.
  */
-export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, cidfile?: string, pidfile?: string): ProcessLimitWatch {
+export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, cidfile?: string, pidfile?: string, captureFolder?: string): ProcessLimitWatch {
   const stopped = new AbortController();
   let folder: string | null = null;
   let scope: string | null = null;
@@ -476,6 +537,12 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
       await watching;
       for (const watcher of watchers) watcher.close();
       await sample().catch(() => undefined);
+      // The container wrote its own events when its command ended, before the engine removed it: the kill is in that file even when the cgroup never was read.
+      const captured = engine === "podman" && captureFolder !== undefined ? readMemoryCapture(captureFolder) : null;
+      if (captured !== null) {
+        read = true;
+        if (killedForOwnLimit(captured)) killed = true;
+      }
       if (engine === "podman" && !read) log.warn("The memory watch of a container never read its memory events, so a kill for memory would not have been seen", { container: name, cgroupFound: scope !== null || folder !== null });
       return rejected ? limit : null;
     },

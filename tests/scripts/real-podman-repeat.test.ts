@@ -46,7 +46,8 @@ test("AC-7.1, AC-10.1, AC-11.2: the Real Podman job repeats the whole out-of-mem
   expect(run).toBe(`scripts/repeat-test.sh 50 bun test --timeout 60000 ${FILE}`);
   expect(run.match(/50/g)).toHaveLength(1);
   for (const forbidden of [" -t ", "--test-name-pattern", "--only", "--rerun-each", "--bail", "|| true", "set +e"]) expect(run).not.toContain(forbidden);
-  // The other real-Podman files keep their own step.
+  // The other real-Podman files keep their own step, the capture file of the container among them.
+  expect(job.steps.find((other) => other.name === "Run the real-Podman tests")?.run).toContain("tests/isolation/memory-capture-real.test.ts");
   expect(job.steps.some((other) => other !== step && (other.run ?? "").includes("tests/isolation/pod-userns-real.test.ts"))).toBe(true);
   const script = await readFile(SCRIPT, "utf8");
   expect(script).toContain("set -euo pipefail");

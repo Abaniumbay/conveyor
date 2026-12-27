@@ -7,6 +7,7 @@ import { ContainerSetupError, type AgentContainer } from "../../../src/isolation
 import { resolveFilesystemPath } from "../../../src/core/paths";
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { ClaudeCodeRunnerError, runClaudeCode, type ClaudeCodeRunInput } from "../../../src/plugins/claude-code/claude-code";
+import { commandOf } from "../../support/container-command";
 import { ENGINES, fakeEngines, forwardsOf, HOST, IMAGE, mountsOf, valueOf, values, type Engine } from "../../support/fake-container-engine";
 import { git } from "../../support/delivery-world";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
@@ -73,8 +74,9 @@ describe("a Claude Code run with an image starts in a container", () => {
       expect(valueOf(argv, "--user")).toBe(`${process.getuid!()}:${process.getgid!()}`);
       expect(argv.includes("--userns=keep-id")).toBe(engine === "podman");
       const image = argv.indexOf(IMAGE);
-      expect(argv[image + 1]).toBe(w.claude);
-      expect(argv.slice(image + 2)).toContain("--output-format");
+      const command = commandOf(engine, argv.slice(image + 1));
+      expect(command[0]).toBe(w.claude);
+      expect(command.slice(1)).toContain("--output-format");
       expect(await w.fake.stdin()).toBe("do it");
       expect(await w.fake.bwrap()).toBe("");
       expect(existsSync(w.marker)).toBe(false);
