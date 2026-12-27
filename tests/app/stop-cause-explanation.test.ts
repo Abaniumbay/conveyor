@@ -355,3 +355,35 @@ describe("a stop an agent explains", () => {
     expectValidChoices(view);
   });
 });
+
+// --- Facts journaled directly: what the service cannot be made to produce, and the stops of before ---------------
+
+/** Journals a stop of the item the way the executor does, with the detail given. */
+async function journaled(detail: Record<string, unknown>): Promise<DeliveryWorld> {
+  const w = await deliveryWorld({ publicLifecycle: true });
+  world = w;
+  w.store.setIssueProjection("issue", { stage: "implementation", state: "needs-intervention", warning: null });
+  w.store.setStageState({ issueId: "issue", stageId: "implementation", status: "needs-intervention", feedbackCycle: 0, configHash: w.config.hash });
+  w.store.beginStageTransition({ id: "s1", issueId: "issue", fromStage: "implementation", toStage: "implementation", kind: "stopped", sourceMutationId: null, detail: { requiredFixes: [], resultStatus: "needs-intervention", ...detail } as never });
+  w.store.completeStageTransition("s1");
+  return w;
+}
+
+describe("stops that carry few or no facts", () => {
+  test("AC-7.2: when the kill did not report the limit the why still says the container ran out of memory, with no placeholder", async () => {
+    const view = explain(await journaled({ reason: "killed", stopFacts: { kind: "out-of-memory", memory: null } }));
+    expect(view.why).toContain("ran out of memory");
+    expect(view.why).not.toMatch(/undefined|null|NaN/);
+    expect(view.certainty).not.toBe("unknown");
+  });
+
+  test("AC-30.1: a stop with no recorded facts keeps saying the cause is not known, with the fallback options", async () => {
+    const w = await journaled({ reason: "CI failed" });
+    const view = explain(w);
+    expect(view.certainty).toBe("unknown");
+    expect(view.why).toBe("The cause is not known. Open the technical reason for the details.");
+    expect(view.whatHappened).toBe(fallbackSentence("needs-intervention"));
+    expect(view.options.map((option) => [option.kind, option.recommended])).toEqual([["retry-now", true], ["pause", false]]);
+    expect(dashboardViews(w.service).issueDetails("csrf", "issue")?.stopExplanation?.why).toBe(view.why);
+  });
+});
