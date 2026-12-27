@@ -9,6 +9,7 @@ import { defaultRunVariables } from "../../src/isolation/run-environment";
 import { CodexRunnerError, runCodex } from "../../src/plugins/codex/codex";
 import { bwrapUnavailableReason } from "../support/bwrap";
 import { InfrastructureError } from "../../src/tasks/contract";
+import { explainStop } from "../../src/core/stop-explanation";
 import { IssueExecutor } from "../../src/app/issue-executor";
 import { ConveyorService } from "../../src/app/service";
 import { deliveryWorld } from "../support/delivery-world";
@@ -20,7 +21,7 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-async function setup() {
+async function setup(attempts = 2) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-infra-retry-"));
   directories.push(root);
   const repositoryPath = path.join(root, "repo");
@@ -32,7 +33,7 @@ settings:
   logs: ${root}/logs
   workspaces: ${root}/workspaces
   artifacts: ${root}/artifacts
-  retries: { infrastructureAttempts: 2, usageLimitAttempts: unlimited, minBackoff: 1s, maxBackoff: 4s }
+  retries: { infrastructureAttempts: ${attempts}, usageLimitAttempts: unlimited, minBackoff: 1s, maxBackoff: 4s }
 web: {}
 sources: { github: { type: github } }
 runners: { codex: { type: codex } }
@@ -100,6 +101,29 @@ describe("infrastructure failures", () => {
     } finally {
       spy.mockRestore();
       await service.close();
+    }
+  });
+
+  test("AC-10.1 AC-10.2: with no Operator the explanation gives the number of failed attempts and the last attempt's error, whatever the attempts setting is", async () => {
+    for (const attempts of [1, 2]) {
+      const { service, store, execute, internals } = await setup(attempts);
+      internals.retryLater = () => {};
+      let call = 0;
+      const spy = spyOn(IssueExecutor.prototype, "execute").mockImplementation(async () => { throw new Error(`boom ${++call}`); });
+      try {
+        for (let run = 0; run <= attempts; run += 1) await execute(store.getIssue("issue")!);
+        store.setIssueProjection("issue", { stage: "implementation", state: "error", warning: null });
+        const view = explainStop(store, "issue")!;
+        expect(view.certainty).toBe("certain");
+        expect(view.why).not.toMatch(/not known/i);
+        expect(view.why).toContain(`${attempts + 1} attempts`);
+        expect(view.why).toContain(`boom ${attempts + 1}`);
+        expect(view.why).not.toContain("boom 1");
+        expect(view.options.filter((option) => option.recommended)).toHaveLength(1);
+      } finally {
+        spy.mockRestore();
+        await service.close();
+      }
     }
   });
 
