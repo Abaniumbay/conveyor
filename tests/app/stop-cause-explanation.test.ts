@@ -476,3 +476,14 @@ test("a send-back from a later stage is read from the history, until the stage p
   expect(why([sent, stopped])).toContain("ERROR: expected greeting hello, got bye");
   expect(why([sent, passed, stopped])).not.toContain("sent back");
 });
+
+test("the Operator's words never replace the error: it follows them word for word", async () => {
+  const stopped = { id: "s", kind: "stopped", fromStage: "refinement", toStage: "refinement", reason: "x", stopFacts: { kind: "script-failed", output: "probe.sh exited 127\nnpm: command not found" } };
+  const recorded = { whatHappened: "A check could not run.", cause: "A program is missing.", certainty: "certain", holdsUp: "Nothing finished is at risk.", whoActs: "You.", options: [{ label: "Pause", kind: "pause", cost: "None.", recommended: true, recommendedReason: "Fix it first." }, { label: "Retry", kind: "retry-now", cost: "A run.", recommended: false }] };
+  const view = explainStop({
+    getIssue: () => ({ projectedState: "error", projectedStage: "refinement" }), listDependents: () => [], currentStopId: () => "s",
+    listStageTransitions: () => [stopped], stopExplanations: () => ({ get: () => recorded, pendingRetry: () => null, summaryFailed: () => false, repeated: () => false }),
+  } as never, "issue")!;
+  expect(view.why).toStartWith("The Operator says: A program is missing.");
+  expect(view.why).toContain("The error, as it was recorded:\nprobe.sh exited 127\nnpm: command not found");
+});

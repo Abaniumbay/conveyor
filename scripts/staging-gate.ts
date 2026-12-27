@@ -35,7 +35,7 @@ const isDone = (outcome: Outcome) => outcome.state === "done";
 const stops = (outcome: Outcome) => outcome.transitions.filter((transition) => transition.kind === "stopped").length;
 const expectThat = (problems: Array<[boolean, string]>) => problems.filter(([holds]) => !holds).map(([, problem]) => problem);
 const probeFailure = (words: string[]) => (outcome: Outcome) => expectThat([
-  [outcome.state === "error", `the item is ${outcome.state}, not stopped with an error`],
+  [outcome.state === "stopped", `the item is ${outcome.state}, not stopped`],
   [stops(outcome) === 1, `it stopped ${stops(outcome)} times`],
   ...words.map((word): [boolean, string] => [outcome.why.includes(word), `why does not show "${word}"`]),
 ]);

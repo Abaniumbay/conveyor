@@ -273,7 +273,7 @@ function actsText(recorded: RecordedExplanation | null, built: Built | null, sch
 /** What happened and why, from the facts when Conveyor built them, else from the recorded explanation or the fixed sentences. */
 function headline(built: Built | null, recorded: RecordedExplanation | null, state: Parameters<typeof fallbackSentence>[0], facts: StopFacts | null, sentBack: string | null) {
   const texts = built ? { whatHappened: built.whatHappened, why: whyText(built.cause, built.certainty), certainty: built.certainty, cause: built.cause } : viewTexts(recorded, state);
-  return { ...texts, why: withSentBack(texts.why, facts, recorded !== null, sentBack) };
+  return { ...texts, why: withRecorded(texts.why, facts, recorded !== null, sentBack) };
 }
 
 /** The Operator's explanation is its account of the stop, said as such, never as something Conveyor checked. */
@@ -292,11 +292,28 @@ function sentBackWith(transitions: ReadonlyArray<{ id: string; kind: string; toS
   return last?.kind === "correction" ? last.reason : null;
 }
 
-/** The why with the recorded send-back under it, for a stop whose words are an agent's or the Operator's. */
-function withSentBack(why: string, facts: StopFacts | null, recorded: boolean, sentBack: string | null): string {
+/** The raw error a stop was made with, word for word; null when its facts carry none (a return limit is Conveyor's own summary). */
+function recordedError(facts: StopFacts | null): string | null {
+  switch (facts?.kind) {
+    case "script-failed": return facts.output;
+    case "failure": return facts.message;
+    case "repeated-failures":
+    case "github-outage":
+    case "script-temporary": return facts.lastError;
+    default: return null;
+  }
+}
+
+/**
+ * The why with what was really recorded under it. An agent's or the Operator's words are an account, so the failure
+ * itself always follows: what the stage was sent back with, and, when the Operator wrote the why, the stop's own error.
+ */
+function withRecorded(why: string, facts: StopFacts | null, recorded: boolean, sentBack: string | null): string {
   const agent = facts?.kind === "agent" || facts?.kind === "agent-reason";
+  if (!recorded && !agent) return why;
   const failure = (agent ? facts.sentBack : undefined) ?? sentBack;
-  return (recorded || agent) && failure ? `${why}\nIt had been sent back with:\n${exact(failure)}` : why;
+  const error = recorded ? recordedError(facts) : null;
+  return [why, ...(error ? [`The error, as it was recorded:\n${exact(error)}`] : []), ...(failure ? [`It had been sent back with:\n${exact(failure)}`] : [])].join("\n");
 }
 
 /**
