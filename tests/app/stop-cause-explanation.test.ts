@@ -166,18 +166,13 @@ describe("a stop after required CI failed again on its rerun", () => {
 });
 
 const prompts = (w: DeliveryWorld, stage: string) => w.prompts.filter((entry) => entry.stage === stage).map((entry) => entry.prompt);
-/** The reconciler's part after an owner's retry: the item's projection and stage follow the labels GitHub now carries. */
-function followLabels(w: DeliveryWorld): void {
-  Object.assign(w.service as object, {
-    reconcileRepository: async () => {
-      const stage = w.sourceLabels().find((label) => label.startsWith("conveyor:") && !label.startsWith("conveyor:blocked"))!.slice("conveyor:".length);
-      w.store.setIssueProjection("issue", { stage, state: "active", warning: null });
-      w.store.setStageState({ issueId: "issue", stageId: stage, status: "ready", feedbackCycle: 0, configHash: w.config.hash });
-    },
-  });
+/** Runs an owner's command with the service's real reconciler (the world stubs it between stages), so the item is requeued from the source as it is in service. */
+async function withRealReconcile<T>(w: DeliveryWorld, command: () => Promise<T>): Promise<T> {
+  const stub = Object.getOwnPropertyDescriptor(w.service, "reconcileRepository");
+  if (stub) delete (w.service as unknown as Record<string, unknown>).reconcileRepository;
+  try { return await command(); } finally { if (stub) Object.defineProperty(w.service, "reconcileRepository", stub); }
 }
-const choose = (w: DeliveryWorld, optionId: string, note = "") => (followLabels(w), w.service.webSources().commands.dispatch("item.choose", { issueId: "issue", optionId, note }, OWNER));
-
+const choose = (w: DeliveryWorld, optionId: string, note = "") => withRealReconcile(w, () => w.service.webSources().commands.dispatch("item.choose", { issueId: "issue", optionId, note }, OWNER));
 
 describe("the options of a CI stop", () => {
   test("AC-4.2: every check that failed again is named", async () => {
@@ -194,19 +189,23 @@ describe("the options of a CI stop", () => {
     expect(recommendedOf(view)[0]).toMatchObject({ kind: "retry-now" });
     expect(recommendedOf(view)[0]!.action).toContain("the planning stage");
     expect(recommendedOf(view)[0]!.action).not.toContain("the quality stage");
+    const stop = w.store.listStageTransitions("issue").find((transition) => transition.id === view.stopId)!;
+    expect(JSON.stringify(stop.retryFeedback)).toContain("Fix the failing CI check unit-tests.");
     const before = prompts(w, "planning").length;
     await choose(w, recommendedOf(view)[0]!.id);
     expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: "planning", projectedState: "active" });
     await w.drive(50, () => prompts(w, "planning").length > before);
-    expect(prompts(w, "planning")[before]).toContain("unit-tests");
+    // The prompt carries the handoff's own required fix, which only the CI handoff holds (the failure also sits in the conversation).
+    expect(prompts(w, "planning")[before]).toContain("Fix the failing CI check unit-tests.");
   });
 
   test("AC-5.2: on a repeated stop at the same head the recommendation is not that retry", async () => {
     const w = await ciStopWorld(["unit-tests"]);
     world = w;
     const first = explain(w);
-    await choose(w, recommendedOf(first)[0]!.id);
-    await w.drive(40, () => w.store.listStageTransitions("issue").filter((transition) => transition.kind === "stopped").length >= 2);
+    const stops = () => w.store.listStageTransitions("issue").filter((transition) => transition.kind === "stopped").length;
+    await withRealReconcile(w, () => w.service.webSources().commands.dispatch("item.retry", { issueId: "issue", note: "" }, OWNER));
+    await w.drive(40, () => stops() >= 2);
     settled(w);
     const second = explain(w);
     expect(second.stopId).not.toBe(first.stopId);
