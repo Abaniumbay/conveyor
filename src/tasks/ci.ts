@@ -323,6 +323,8 @@ async function gate({ context, config, instance, issueId, journal, deps }: Passe
     // A cancelled run is not a failure of the work: with nothing else wrong it never routes back to the agent.
     const cancelledOnly = ordinaryFailures.length > 0 && ordinaryFailures.every((run) => run.state === "cancelled");
     const scope: GateScope = { deps, context, change, snapshot, running, sha, instance, issueId, journal, logLines: config.logLines };
+    const unchanged = unchangedFailure(scope, failed);
+    if (unchanged) return unchanged;
     if (requests.length > 0) {
       const followed = await followRerun({ ...scope, requests, failures: ordinaryFailures });
       if (followed) return followed;
@@ -350,6 +352,26 @@ function waitForCi(scope: GateScope, rerun: FailedRun[], settleSeconds: number):
   const elapsedMs = Date.parse(snapshot.observedAt) - Date.parse(snapshot.firstSeenAt);
   if (waitingOn.length === 0 && elapsedMs >= settleSeconds * 1_000) return null;
   return pending(`Waiting for CI at ${sha}: ${waitingOn.join(", ") || "checks to register"}.`, ciWait(context.repository!.address, change, snapshot.headSha, waitingOn.length, settleSeconds * 1_000 - elapsedMs));
+}
+
+/**
+ * With no automatic rerun, a later visit that finds the same head with the very same failed runs can only fail again:
+ * the item came back without a new commit. It stops at once, showing what CI wrote, instead of being sent round until
+ * the return limit.
+ */
+function unchangedFailure({ deps, change, snapshot, sha, instance, logLines }: GateScope, failed: FailedRun[]): TaskResult | null {
+  const failures = failed.filter((run) => run.state === "failed" && run.neverStarted === undefined);
+  if (flakyPolicy(deps).maxReruns > 0 || failures.length === 0) return null;
+  const marks = deps.store.executions();
+  const runs = `${failures.map((run) => run.id).sort().join(",")}|`;
+  const earlier = marks.ciMarks(deps.issueId, snapshot.headSha, "failed-seen").some((entry) => entry.startsWith(runs) && entry !== `${runs}${instance.idempotencyKey}`);
+  marks.markCi(deps.issueId, snapshot.headSha, "failed-seen", `${runs}${instance.idempotencyKey}`, now(deps).toISOString());
+  if (!earlier) return null;
+  const report = describeCiFailure(change.url, sha, boundedFailureRuns(failures, logLines));
+  return fail(
+    [`${report.reason} No new commit was made since, so the same code would fail the same way.`, ...report.sections].join("\n"),
+    { route: { stop: "needs-intervention" }, details: { requiredFixes: report.requiredFixes, evidence: report.sections } },
+  );
 }
 
 /** Records that the gate saw every check of the head pass. */

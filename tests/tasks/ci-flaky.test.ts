@@ -491,6 +491,19 @@ describe("the rerun budget", () => {
     expect((await run(true)).cause).toBe("CI failure");
   });
 
+  test("with no rerun, a return without a new commit stops at once and shows what CI wrote", async () => {
+    const w = await ciWorld({ ci: { flaky: { maxReruns: 0 } } });
+    w.provider.runs = [ciRun("test", "failed", { id: "run-1" })];
+    w.provider.logs["run-1"] = "ERROR: expected greeting hello, got bye";
+    const first = await visit(w);
+    expect(first.status).toBe("fail");
+    expect(first).not.toHaveProperty("route");
+    const again = await visit(w);
+    expect(again).toMatchObject({ status: "fail", route: { stop: "needs-intervention" } });
+    expect(JSON.stringify(again)).toContain("expected greeting hello, got bye");
+    expect(w.provider.reruns()).toEqual([]);
+  });
+
   test("AC-33.1: by default nothing is rerun: a failed check is a failure", () => {
     expect(repositoryCiSchema.parse({ mode: "required" }).flaky).toEqual({ maxReruns: 0, fileIssues: true });
   });
