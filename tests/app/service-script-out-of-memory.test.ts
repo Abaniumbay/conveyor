@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 
+import { explainStop } from "../../src/core/stop-explanation";
 import { CRASH, EXIT_ONE, PROTOCOL_FAILURE, RETURNED, setup as build } from "../support/service-script-world";
 
 const directories: string[] = [];
@@ -29,6 +30,30 @@ describe("a script step whose container was killed for memory, in a real stage",
       expect(reason).toContain("64MiB");
       expect(reason).toContain("settings.resources.memory");
       expect(reason).not.toMatch(/uncommitted changes/);
+    } finally {
+      await service.close();
+    }
+  });
+
+  test("AC-7.1 AC-8.1 AC-9.1: with no Operator the explanation says the container ran out of memory and its limit, tells the owner to raise it before retrying, and does not recommend retrying now", async () => {
+    const { service, store, execute } = await setup(CRASH, true, "alone");
+    try {
+      await execute();
+      const view = explainStop(store, "issue")!;
+      expect(view.certainty).toBe("certain");
+      expect(view.why).toContain("ran out of memory");
+      expect(view.why).toContain("64MiB");
+      expect(view.why).not.toContain("not known");
+      expect(view.whoActs).toContain("settings.resources.memory");
+      expect(view.whoActs.toLowerCase().indexOf("raise")).toBeGreaterThanOrEqual(0);
+      expect(view.whoActs.toLowerCase().indexOf("raise")).toBeLessThan(view.whoActs.toLowerCase().indexOf("retry"));
+      expect(view.whoActs).not.toBe("You: choose an option below, or answer in your own words.");
+      const recommended = view.options.filter((option) => option.recommended);
+      expect(view.options.length).toBeGreaterThanOrEqual(2);
+      expect(view.options.length).toBeLessThanOrEqual(4);
+      expect(recommended).toHaveLength(1);
+      expect(recommended[0]!.recommendedReason?.trim()).toBeTruthy();
+      expect(recommended[0]!.kind).not.toBe("retry-now");
     } finally {
       await service.close();
     }
