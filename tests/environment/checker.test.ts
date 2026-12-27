@@ -96,7 +96,7 @@ describe("when environments are checked", () => {
     expect(records[0]!.fingerprint).not.toBe(records[1]!.fingerprint);
   });
 
-  test("AC-2.3 only the environment whose image changed is checked again", async () => {
+  test("AC-2.3 a changed repository image is checked in the environments that use it (both share the repository image), on the new image only", async () => {
     const w = await world();
     const { execution, probed } = backend(["w1"], () => answer());
     const now = () => Date.now();

@@ -68,6 +68,19 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(onRoot.agent?.imageId).toBe(idOf(TEST_IMAGE));
   });
 
+  test("AC-9.2 the digest selected at check time is the one recorded, when a reference is retagged on the same worker", async () => {
+    await derived(IMAGE_B, { "only-in-b": "echo only-in-b 1.0.0" });
+    const first = await check({ image: IMAGE_B });
+    expect(first.script?.imageId).toBe(idOf(IMAGE_B));
+    expect(first.agent?.imageId).toBe(idOf(IMAGE_B));
+    // The same name now selects the test image.
+    expect(Bun.spawnSync(["podman", "tag", TEST_IMAGE, IMAGE_B]).exitCode).toBe(0);
+    const second = await check({ image: IMAGE_B });
+    expect(second.script?.imageId).toBe(idOf(TEST_IMAGE));
+    expect(second.script?.imageId).not.toBe(first.script?.imageId);
+    expect(second.agent?.imageId).toBe(idOf(TEST_IMAGE));
+  });
+
   test("AC-25.1 AC-27.2 a script image without Git does not open a Git problem: a script's Git is the worker host's", async () => {
     const { problems, script } = await check({});
     expect(script?.prerequisites.find((one) => one.id === "script:git")?.status).toBe("passed");

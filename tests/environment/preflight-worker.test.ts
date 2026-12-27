@@ -320,3 +320,22 @@ describe("a repository that asks nothing more", () => {
   });
 });
 
+
+describe("a change that selects only one environment", () => {
+  test("AC-2.3 a change of the agent's own network policy rechecks the agent environment and leaves the script environment's record untouched", async () => {
+    const world = await remoteWorld(cleanups, { agentEgress: { httpsHosts: ["allowed.example.com"] } });
+    const checker = checkerOf(world);
+    await checker.pass();
+    const history = (environment: "agent" | "script") => world.store.environmentChecks().history("repo").filter((check) => check.environment === environment);
+    expect(history("agent")).toHaveLength(1);
+    expect(history("script")).toHaveLength(1);
+    const scriptBefore = history("script")[0]!;
+    const agent = Object.values(world.config.agents).find((one) => one.runner !== undefined)!;
+    (agent as { httpsHosts?: string[] }).httpsHosts = ["agent-only.example.com"];
+    await checker.pass();
+    expect(history("agent")).toHaveLength(2);
+    expect(history("agent")[0]!.fingerprint).not.toBe(history("agent")[1]!.fingerprint);
+    expect(history("script")).toHaveLength(1);
+    expect(history("script")[0]).toEqual(scriptBefore);
+  });
+});
