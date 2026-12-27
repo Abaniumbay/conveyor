@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 
-import { explainStop } from "../../src/core/stop-explanation";
-import { CRASH, EXIT_ONE, PROTOCOL_FAILURE, RETURNED, setup as build } from "../support/service-script-world";
+import { CRASH, EXIT_ONE, PROTOCOL_FAILURE, RETURNED, SUCCESS, setup as build } from "../support/service-script-world";
 
 const directories: string[] = [];
 const cleanups: (() => unknown)[] = [];
@@ -14,6 +13,18 @@ afterEach(async () => {
 const setup = (script: string, killed: boolean, stages: Parameters<typeof build>[2], memory?: string | null) => build(script, killed, stages, { cleanups, directories, ...(memory === undefined ? {} : { memory }) });
 
 describe("a script step whose container was killed for memory, in a real stage", () => {
+  test("AC-1.2: a step that succeeds after the kill does not stop the item and leaves one warning of the script kind", async () => {
+    const { service, store, execute } = await setup(`cat > /dev/null; printf '${SUCCESS}'`, true, "alone");
+    try {
+      await execute();
+      expect(store.getIssue("issue")?.projectedState).not.toBe("needs-intervention");
+      const events = store.events().read({ issueId: "issue" }).filter((event) => event.type === "step.memoryKilled");
+      expect(events.map(({ payload }) => payload)).toMatchObject([{ kind: "script", memory: 64 * 1024 ** 2 }]);
+    } finally {
+      await service.close();
+    }
+  });
+
   test("AC-1.2, AC-3.1, AC-4.1, AC-5.1, AC-6.1: a failed step stops the item for intervention with no retry, and says why", async () => {
     const { service, store, labelWrites, delays, execute, started } = await setup(CRASH, true, "alone");
     try {
