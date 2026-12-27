@@ -28,6 +28,8 @@ const describeSandbox = unavailable ? describe.skip : describe;
 
 const REAL_TOKEN = "real-login-access-token-1090";
 const STOP = "stop-1";
+// The fake `claude` is itself a file a run can read: it never holds the token as one contiguous string.
+const SPLIT_TOKEN = `${REAL_TOKEN.slice(0, 10)}" + "${REAL_TOKEN.slice(10)}`;
 const RUN_PATH = "artifacts/00000000-0000-0000-0000-000000000000/net/control.sock";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -95,7 +97,8 @@ async function sealed(real) {
   const reply = await fetch(process.env.ANTHROPIC_BASE_URL + "/v1/messages", { method: "POST", headers: { authorization: "Bearer " + process.env.CLAUDE_CODE_OAUTH_TOKEN, "content-type": "application/json" }, body: "{}" });
   out("sealed.json", {
     hits, prefixLeak: new TextDecoder().decode(prefix.stdout).includes(real),
-    credentialsRead: attempt(() => fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, ".credentials.json"))),
+    // The login file is masked with an empty file (or absent): what it reads back is never the login.
+    credentialsRead: (() => { try { return fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, ".credentials.json"), "utf8"); } catch (error) { return "ERR:" + error.code; } })(),
     model: { status: reply.status, text: await reply.text() },
   });
   out("env.json", process.env);
@@ -128,7 +131,7 @@ async function fixture(options: Options) {
   cleanups.push(() => new Promise<void>((resolve) => hostServer.close(() => resolve())));
   const hostPort = (hostServer.address() as net.AddressInfo).port;
   const executable = path.join(root, "bin", "claude");
-  const body = options.body.replaceAll("__WS__", workspace).replaceAll("__OUTSIDE__", outside).replaceAll("__HOST_PORT__", String(hostPort)).replaceAll("__REAL__", REAL_TOKEN).replaceAll("__STOP__", STOP);
+  const body = options.body.replaceAll("__WS__", workspace).replaceAll("__OUTSIDE__", outside).replaceAll("__HOST_PORT__", String(hostPort)).replaceAll("__REAL__", SPLIT_TOKEN).replaceAll("__STOP__", STOP);
   await writeFile(executable, `${PRELUDE}${body}\n`);
   await chmod(executable, 0o755);
   const certificate = await throwawayCertificate();
@@ -219,7 +222,7 @@ async function sealedOk(f: Fixture, runId: string) {
   if (env.CONVEYOR_RELAY_PLACEHOLDER) expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(env.CONVEYOR_RELAY_PLACEHOLDER);
   expect(sealed.hits).toEqual([]);
   expect(sealed.prefixLeak).toBe(false);
-  expect(sealed.credentialsRead).not.toBe("ok");
+  expect(sealed.credentialsRead === "" || sealed.credentialsRead.startsWith("ERR:")).toBe(true);
   expect(sealed.model).toEqual({ status: 200, text: "upstream-ok" });
   expect(f.upstream.requests.some((request) => request.headers.authorization === `Bearer ${REAL_TOKEN}`)).toBe(true);
 }
@@ -491,7 +494,7 @@ describeSandbox("a recovery run on Claude Code in the real network namespace", (
     await writeFile(path.join(login, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: REAL_TOKEN, refreshToken: "refresh-1090", expiresAt: Date.now() + 3_600_000, scopes: ["user:inference"], subscriptionType: "max" } }), { mode: 0o600 });
     await mkdir(path.join(root, "bin"), { recursive: true });
     const executable = path.join(root, "bin", "claude");
-    await writeFile(executable, `${PRELUDE}${body.replaceAll("__REAL__", REAL_TOKEN)}\n`);
+    await writeFile(executable, `${PRELUDE}${body.replaceAll("__REAL__", SPLIT_TOKEN)}\n`);
     await chmod(executable, 0o755);
     const certificate = await throwawayCertificate();
     const upstream = await startRelayUpstream(certificate);
