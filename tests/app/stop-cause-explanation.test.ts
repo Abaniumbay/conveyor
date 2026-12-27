@@ -52,9 +52,10 @@ async function comment(w: DeliveryWorld, body: string): Promise<void> {
 }
 
 /** A delivery whose review sends the item back every round, with a failure text per round, until the return limit stops it. */
-async function returnLimitWorld(maxReturns: number): Promise<DeliveryWorld> {
+async function returnLimitWorld(maxReturns: number, extra: Parameters<typeof deliveryWorld>[0] = {}): Promise<DeliveryWorld> {
   let w!: DeliveryWorld;
   w = await deliveryWorld({
+    ...extra,
     pushOnReturn: true, settings: { maxReturns },
     onAgent: async (event: HookEvent) => {
       if (event.stage === "review") await comment(w, `round ${event.count} problem`);
@@ -254,8 +255,8 @@ const agentOptions = [
 const blockedResult = (extra: Record<string, unknown>) => ({ outcome: "failure" as const, status: "blocked", summary: "Stopped", reason: "The agent could not go on.", metrics: {}, ...extra });
 
 /** A delivery whose implementation agent stops the item with the result `result`. */
-async function agentStopWorld(result: ReturnType<typeof blockedResult>): Promise<DeliveryWorld> {
-  const w = await deliveryWorld({ agentResult: ({ stage, count }) => stage === "implementation" && count === 1 ? result : undefined });
+async function agentStopWorld(result: ReturnType<typeof blockedResult>, extra: Parameters<typeof deliveryWorld>[0] = {}): Promise<DeliveryWorld> {
+  const w = await deliveryWorld({ ...extra, agentResult: ({ stage, count }) => stage === "implementation" && count === 1 ? result : undefined });
   try {
     await w.drive(300, () => w.store.getStageState("issue")?.status === "blocked");
   } catch (error) {
@@ -371,5 +372,58 @@ describe("stops that carry few or no facts", () => {
     expect(view.whatHappened).toBe(fallbackSentence("needs-intervention"));
     expect(view.options.map((option) => [option.kind, option.recommended])).toEqual([["retry-now", true], ["pause", false]]);
     expect(dashboardViews(w.service).issueDetails("csrf", "issue")?.stopExplanation?.why).toBe(view.why);
+  });
+});
+
+// --- With the Operator configured and its run crashing, every stop keeps its real cause, through the real service ----------
+
+/** The Operator's run is the agent run whose prompt names no stage: it crashes, every other agent run goes on. */
+const operatorCrashes = (other?: (event: { stage: string; count: number }) => Error | undefined) =>
+  ({ steering: true, failAgent: (event: { stage: string; count: number }) => event.stage === "unknown" ? new Error("agent crashed") : other?.(event) });
+const operatorRuns = (w: DeliveryWorld) => w.prompts.filter((entry) => entry.stage === "unknown").length;
+async function afterOperator(w: DeliveryWorld): Promise<StopExplanationView> {
+  await w.store.events().settled();
+  await w.service.waitForStopSummaryRuns();
+  expect(operatorRuns(w)).toBeGreaterThan(0);
+  return explain(w);
+}
+const operatorNotice = (view: StopExplanationView) => [view.whatHappened, view.why, view.holdsUp.summary, view.whoActs].join("\n");
+
+describe("a stop whose Operator run crashed", () => {
+  test("AC-13.5 AC-27.1 AC-28.1: a return-limit stop keeps its last failure, its options, and says the Operator could not write", async () => {
+    const w = await returnLimitWorld(2, operatorCrashes());
+    world = w;
+    const view = await afterOperator(w);
+    expect(view.source).not.toBe("operator");
+    hasNoUnknown(view);
+    expect(view.why).toContain("3 review findings are still open");
+    expect(view.whatHappened).toContain("sent back");
+    expect(recommendedOf(view)[0]!.kind).not.toBe("retry-now");
+    expect(operatorNotice(view)).toMatch(/Operator.*could not write/s);
+  });
+
+  test("AC-13.5 AC-27.2: an infrastructure stop keeps the attempts and the last error, and says the Operator could not write", async () => {
+    const w = await deliveryWorld({ ...operatorCrashes(({ stage, count }) => stage === "refinement" ? new Error(`boom ${count}`) : undefined), settings: { retries: { infrastructureAttempts: 1, usageLimitAttempts: "unlimited", minBackoff: "1s", maxBackoff: "4s" } } });
+    world = w;
+    for (let run = 0; run < 1; run += 1) {
+      await w.step();
+      w.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: w.config.hash });
+    }
+    await w.step();
+    w.store.setIssueProjection("issue", { stage: "refinement", state: "error", warning: null });
+    const view = await afterOperator(w);
+    hasNoUnknown(view);
+    expect(view.why).toContain("2 attempts");
+    expect(view.why).toContain("boom 2");
+    expect(operatorNotice(view)).toMatch(/Operator.*could not write/s);
+  });
+
+  test("AC-27.2 AC-28.2: an agent's stop keeps its cause and options, in order, and says the Operator could not write", async () => {
+    const w = await agentStopWorld(blockedResult({ stopExplanation: { cause: AGENT_CAUSE, options: agentOptions } }), operatorCrashes());
+    world = w;
+    const view = await afterOperator(w);
+    expect(view.why).toContain(AGENT_CAUSE);
+    expect(view.options.map((option) => option.label)).toEqual(["Option D", "Option A", "Option C", "Option B"]);
+    expect(operatorNotice(view)).toMatch(/Operator.*could not write/s);
   });
 });
