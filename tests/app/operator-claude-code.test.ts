@@ -216,6 +216,13 @@ finish("recorded");`;
 async function sealedOk(f: Fixture, runId: string) {
   const sealed = await f.read<{ hits: string[]; prefixLeak: boolean; credentialsRead: string; model: { status: number; text: string } }>(runId, "sealed.json");
   const env = await f.read<Record<string, string>>(runId, "env.json");
+  // CI keeps only stack tails of a failed assertion, so say what was found where it can be read.
+  console.log(`SEALED-DIAGNOSTIC ${JSON.stringify({
+    hits: sealed.hits, prefixLeak: sealed.prefixLeak, credentialsRead: sealed.credentialsRead.slice(0, 40), model: sealed.model,
+    envLeaks: Object.entries(env).filter(([, value]) => value.includes(REAL_TOKEN)).map(([name]) => name),
+    oauthIsPlaceholder: env.CLAUDE_CODE_OAUTH_TOKEN === env.CONVEYOR_RELAY_PLACEHOLDER, oauthSet: Boolean(env.CLAUDE_CODE_OAUTH_TOKEN),
+    upstreamAuthorizations: f.upstream.requests.map((request) => String(request.headers.authorization ?? "").replace(REAL_TOKEN, "<REAL>")),
+  })}`);
   expect(Object.entries(env).filter(([, value]) => value.includes(REAL_TOKEN)).map(([name]) => name)).toEqual([]);
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeTruthy();
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).not.toBe(REAL_TOKEN);
