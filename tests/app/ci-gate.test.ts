@@ -79,6 +79,19 @@ describe("provider-neutral CI gate", () => {
     expect(timedOut).toMatchObject({ outcome: "failure", status: "blocked" });
   });
 
+  test("AC-8.1 AC-8.2: a cancelled check whose run is still open is waited for without a rerun, and rerun once after the run completed", async () => {
+    const provider = new FakeProvider();
+    provider.runs = [run("1", "Tests", "cancelled", { canRerun: true, invocationOpen: true })];
+    const memory = createCiGateMemory();
+    await expect(gate(provider, memory)).rejects.toBeInstanceOf(ExternalWaitError);
+    expect(provider.reruns).toEqual([]);
+    expect(memory.reruns).toEqual(new Set());
+    provider.runs = [run("1", "Tests", "cancelled", { canRerun: true })];
+    await expect(gate(provider, memory)).rejects.toBeInstanceOf(ExternalWaitError);
+    expect(provider.reruns).toEqual(["1"]);
+    await gate(provider, memory).catch(() => {});
+    expect(provider.reruns).toEqual(["1"]);
+  });
   test("keeps a cancelled run eligible when its rerun is deferred by a repository pause", async () => {
     const provider = new FakeProvider();
     provider.runs = [run("1", "Tests", "cancelled", { canRerun: true })];

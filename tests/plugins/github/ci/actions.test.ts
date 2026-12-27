@@ -232,6 +232,53 @@ describe("GitHub Actions CiProvider contract", () => {
     transport.rerunFailure = bad;
     expect(await provider(transport).rerun(change, "12").catch((caught) => caught)).toBe(bad);
   });
+  test("AC-1.2 reports whether a failed check's own workflow run is still open, from the workflow run's status", async () => {
+    const withRun = (status: string) => {
+      const transport = new FakeTransport();
+      transport.runs = [{ ...check(11, "Tests", "completed", "failure"), details_url: "https://github.com/owner/repo/actions/runs/900/job/11" }];
+      transport.jobs[11] = { runner_name: "r", steps: [{ status: "completed" }] };
+      transport.workflowRuns = [{ id: 900, head_sha: "commit-1", status }];
+      return transport;
+    };
+    for (const status of ["queued", "in_progress", "waiting", "requested", "pending"]) {
+      const [run] = await provider(withRun(status)).list(change, "commit-1");
+      expect(run).toMatchObject({ name: "Tests", state: "failed", invocationOpen: true });
+    }
+    const [done] = await provider(withRun("completed")).list(change, "commit-1");
+    expect(done).toMatchObject({ state: "failed" });
+    expect(done!.invocationOpen).toBeFalsy();
+    // Another app's job and a job without a workflow run link are never open and need no workflow-run read.
+    const other = new FakeTransport();
+    other.runs = [{ ...check(8, "External", "completed", "failure", "third-party"), details_url: "https://github.com/owner/repo/actions/runs/900/job/8" }, check(12, "Plain", "completed", "failure")];
+    other.jobs[12] = { runner_name: "r", steps: [{ status: "completed" }] };
+    other.workflowRuns = [{ id: 900, head_sha: "commit-1", status: "in_progress" }];
+    const listed = await provider(other).list(change, "commit-1");
+    expect(listed.some((run) => run.invocationOpen)).toBe(false);
+    expect(other.requests.some((request) => request.path.includes("/actions/runs"))).toBe(false);
+  });
+  test("AC-9.1 a 403 saying the workflow run is still going is a deferred refusal, not a missing permission", async () => {
+    const refusal = (status: number, text: string) => new GitHubTransportError(`GitHub API POST repos/owner/repo/actions/jobs/12/rerun failed: ${text} (HTTP ${status})`, 1, `gh: ${text} (HTTP ${status})`);
+    for (const text of ["The workflow run containing this job is already running", "Workflow run is still in progress", "The workflow run is still in progress token ghp_secret"]) {
+      const transport = new FakeTransport();
+      transport.rerunFailure = refusal(403, text);
+      const error = await provider(transport).rerun(change, "12").catch((caught) => caught);
+      expect(error).toBeInstanceOf(CiRerunDeferredError);
+      expect(error).not.toBeInstanceOf(CiRerunRejectedError);
+      expect((error as Error).message).not.toMatch(/Actions write permission|grant/i);
+      expect((error as Error).message).not.toContain("ghp_secret");
+    }
+  });
+  test("AC-10.1 any other 403 stays a permanent rejection naming the Actions write permission", async () => {
+    const refusal = (status: number, text: string) => new GitHubTransportError(`GitHub API POST repos/owner/repo/actions/jobs/12/rerun failed: ${text} (HTTP ${status})`, 1, `gh: ${text} (HTTP ${status})`);
+    for (const text of ["Resource not accessible by integration", "Must have admin rights to Repository", ""]) {
+      const transport = new FakeTransport();
+      transport.rerunFailure = refusal(403, text);
+      const error = await provider(transport).rerun(change, "12").catch((caught) => caught);
+      expect(error).toBeInstanceOf(CiRerunRejectedError);
+      expect((error as Error).message).toStartWith("GitHub refused the rerun (HTTP 403): ");
+      expect((error as Error).message).toContain("Actions write permission");
+    }
+  });
   test("lists the workflow run a check belongs to, so a rerun can be told from an unrelated run, without reading its job", async () => {
     const transport = new FakeTransport(); transport.runs = [{ ...check(12, "Tests", "completed", "success"), details_url: "https://github.com/owner/repo/actions/runs/900/job/12" }];
     expect((await provider(transport).list(change, "commit-1"))[0]).toMatchObject({ group: "900" });

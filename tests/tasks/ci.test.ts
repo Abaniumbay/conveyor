@@ -11,7 +11,7 @@ import { RepositoryPausedError } from "../../src/core/repository-pause";
 import { StaleEpochError } from "../../src/db/journal";
 import { AdvisoryCiWatches } from "../../src/app/advisory-ci";
 import { GitHubActionsCiProvider } from "../../src/plugins/github/ci/actions";
-import { GitHubAdapter, type GitHubTransport, type GitHubTransportRequest } from "../../src/plugins/github/shared/adapter";
+import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubTransportRequest } from "../../src/plugins/github/shared/adapter";
 import { ConveyorStore } from "../../src/db/store";
 import { StageExecutor } from "../../src/engine/stage-executor";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
@@ -1499,6 +1499,7 @@ describe("the one automatic rerun of failed required checks on an unchanged head
       async request<T>(request: GitHubTransportRequest): Promise<T> {
         if (request.method === "POST") { this.posts.push(request.path); return {} as T; }
         if (request.path.includes("/check-runs?")) return [{ check_runs: this.runs }] as T;
+        if (request.path.includes("/actions/runs?")) return { workflow_runs: [] } as T;
         if (request.path.endsWith("/logs")) return "##[error] Tests broke" as T;
         if (request.path.includes("/actions/jobs/")) return { runner_name: "runner", steps: [{ status: "completed" }] } as T;
         throw new Error(`unexpected ${request.path}`);
@@ -1540,6 +1541,7 @@ describe("the one automatic rerun of failed required checks on an unchanged head
       async request<T>(request: GitHubTransportRequest): Promise<T> {
         if (request.method === "POST") { this.posts.push(request.path); return {} as T; }
         if (request.path.includes("/check-runs?")) return [{ check_runs: this.runs }] as T;
+        if (request.path.includes("/actions/runs?")) return { workflow_runs: [] } as T;
         if (request.path.endsWith("/logs")) return "##[error] Tests broke" as T;
         if (request.path.includes("/actions/jobs/")) return { runner_name: "runner", steps: [{ status: "completed" }] } as T;
         throw new Error(`unexpected ${request.path}`);
@@ -1732,6 +1734,180 @@ describe("the one automatic rerun of failed required checks on an unchanged head
     expect(stopped.message).toContain("https://ci/Tests/orig");
     expect(stopped.message).toContain("https://ci/Tests/rerun");
     final.store.close();
+  });
+});
+
+describe("a failed or cancelled check whose workflow run has not finished", () => {
+  type W = Awaited<ReturnType<typeof world>>;
+  /** GitHub as the real provider sees it: check runs, the workflow runs of the commit and by id, and job rerun requests. */
+  class Sim implements GitHubTransport {
+    runs: unknown[] = [];
+    workflowStatus: Record<number, string> = {};
+    posts: string[] = [];
+    refusal: GitHubTransportError | null = null;
+    async request<T>(request: GitHubTransportRequest): Promise<T> {
+      if (request.method === "POST") {
+        this.posts.push(request.path);
+        if (this.refusal && request.path.endsWith("/rerun")) throw this.refusal;
+        return {} as T;
+      }
+      const workflow = (id: number) => ({ id, head_sha: "head1", status: this.workflowStatus[id] ?? "completed" });
+      if (request.path.includes("/check-runs?")) return [{ check_runs: this.runs }] as T;
+      if (request.path.includes("/actions/runs?")) return { workflow_runs: Object.keys(this.workflowStatus).map((id) => workflow(Number(id))) } as T;
+      const byId = /\/actions\/runs\/(\d+)$/.exec(request.path);
+      if (byId) return workflow(Number(byId[1])) as T;
+      if (request.path.endsWith("/logs")) return "##[error] Tests broke" as T;
+      if (request.path.includes("/actions/jobs/")) return { runner_name: "runner", steps: [{ status: "completed" }] } as T;
+      throw new Error(`unexpected ${request.path}`);
+    }
+  }
+  const at = (id: number, name: string, workflow: number, status: string, conclusion: string | null) => ({
+    id, name, status, conclusion, app: { slug: "github-actions" },
+    details_url: `https://example.com/o/r/actions/runs/${workflow}/job/${id}`, started_at: null, completed_at: null,
+  });
+  const alreadyRunning = () => new GitHubTransportError("GitHub API POST repos/o/r/actions/jobs/11/rerun failed: The workflow run containing this job is already running (HTTP 403)", 1, "gh: The workflow run containing this job is already running (HTTP 403)");
+  async function setup() {
+    const w = await world();
+    const sim = new Sim();
+    (w.deps as { ci: unknown }).ci = { provider: () => new GitHubActionsCiProvider(new GitHubAdapter(sim, "conveyor")), watchAdvisory: () => {} };
+    return { w, sim };
+  }
+  const load = async (w: W) => (await run("ci.load", { context: { change: change() }, deps: w.deps }) as Pass).output as CiContext;
+  const visit = async (w: W, key: string) => run("ci.passed", {
+    context: gateCtx(await load(w), {
+      run: { stage: "implementation", stageEpoch: w.store.executions().stageEpoch("i1"), attempt: 1, maxAttempts: 3, taskInstanceId: "ciPassed", enteredAt: new Date(T0).toISOString(), feedback: null },
+    }),
+    issueId: "i1", journal: w.store.executions(), deps: w.deps,
+    instance: { id: "ciPassed", stage: "implementation", idempotencyKey: key, resumed: false },
+  }) as Promise<Pass | Fail | Pending>;
+  const marks = (w: W, kind: Parameters<ReturnType<ConveyorStore["executions"]>["ciMarks"]>[2]) => w.store.executions().ciMarks("i1", "head1", kind);
+  const lastObservation = (w: W) => w.store.executions().recordCiGateObservation({
+    issueId: "i1", stage: "implementation", expectedEpoch: w.store.executions().stageEpoch("i1"), taskKey: "probe",
+    headSha: "probe", outcome: "passed", fingerprint: null, checkNames: [], evidence: [], changeUrl: PR_URL,
+  }).previous;
+  const rerunPosts = (sim: Sim) => sim.posts.filter((path) => path.endsWith("/rerun"));
+
+  test("AC-1.1: the first visit waits, and records nothing that would later count as the first failure", async () => {
+    const { w, sim } = await setup();
+    sim.runs = [at(11, "Tests", 900, "completed", "failure"), at(12, "Build", 900, "in_progress", null)];
+    sim.workflowStatus = { 900: "in_progress" };
+    const result = await visit(w, "first") as Pending;
+    expect(result.status).toBe("pending");
+    expect((result as { route?: unknown }).route).toBeUndefined();
+    expect(sim.posts).toEqual([]);
+    expect(marks(w, "failed-first")).toEqual([]);
+    expect(marks(w, "failed-visit")).toEqual([]);
+    expect(lastObservation(w)).toBeNull();
+  });
+
+  test("AC-2.1: a failed check whose own workflow run is complete still fails on first sight beside a running check of another run", async () => {
+    const { w, sim } = await setup();
+    sim.runs = [at(11, "Tests", 900, "completed", "failure"), at(20, "Other", 901, "in_progress", null)];
+    sim.workflowStatus = { 900: "completed", 901: "in_progress" };
+    const result = await visit(w, "first") as Fail;
+    expect(result.status).toBe("fail");
+    expect(result.route).toBeUndefined();
+    expect(result.message).toContain("Tests");
+    expect(JSON.stringify(result)).toContain("Tests broke");
+    expect(sim.posts).toEqual([]);
+    expect(marks(w, "failed-first")).toHaveLength(1);
+  });
+
+  test("AC-3.1: once the run has completed, the first visit fails the gate; the rerun follows on the visit after", async () => {
+    const { w, sim } = await setup();
+    sim.runs = [at(11, "Tests", 900, "completed", "failure"), at(12, "Build", 900, "in_progress", null)];
+    sim.workflowStatus = { 900: "in_progress" };
+    expect((await visit(w, "first")).status).toBe("pending");
+    sim.runs = [at(11, "Tests", 900, "completed", "failure"), at(12, "Build", 900, "completed", "success")];
+    sim.workflowStatus = { 900: "completed" };
+    const second = await visit(w, "second") as Fail;
+    expect(second.status).toBe("fail");
+    expect(second.route).toBeUndefined();
+    expect(second.message).toContain("Tests");
+    expect(JSON.stringify(second)).toContain("Tests broke");
+    expect(sim.posts).toEqual([]);
+    expect(marks(w, "failed-first")).toHaveLength(1);
+    const third = await visit(w, "third") as Pending;
+    expect(third.status).toBe("pending");
+    expect(third.message).toContain("Tests (rerun requested)");
+    expect(rerunPosts(sim)).toEqual(["repos/o/r/actions/jobs/11/rerun"]);
+  });
+
+  test("AC-4.1 AC-6.1: a rerun due while the run is open is held back, then sent once after the run completed", async () => {
+    const { w, sim } = await setup();
+    sim.runs = [at(11, "Tests", 900, "completed", "failure")];
+    sim.workflowStatus = { 900: "completed" };
+    expect((await visit(w, "first")).status).toBe("fail");
+    sim.workflowStatus = { 900: "in_progress" };
+    const held = await visit(w, "second") as Pending;
+    expect(held.status).toBe("pending");
+    expect((held as { route?: unknown }).route).toBeUndefined();
+    expect(sim.posts).toEqual([]);
+    expect(marks(w, "failed-rerun")).toEqual([]);
+    expect(marks(w, "failed-rejected")).toEqual([]);
+    sim.workflowStatus = { 900: "completed" };
+    const sent = await visit(w, "third") as Pending;
+    expect(sent.status).toBe("pending");
+    expect(sent.message).toContain("Tests (rerun requested)");
+    expect(rerunPosts(sim)).toHaveLength(1);
+    await visit(w, "fourth");
+    expect(rerunPosts(sim)).toHaveLength(1);
+  });
+
+  test("AC-7.1 AC-7.2: a cancelled check is not rerun while its run is open, and the one rerun is still sent once it completed", async () => {
+    const { w, sim } = await setup();
+    sim.runs = [at(11, "Tests", 900, "completed", "cancelled"), at(12, "Build", 900, "in_progress", null)];
+    sim.workflowStatus = { 900: "in_progress" };
+    await run("ci.start", { context: gateCtx(await load(w)), deps: w.deps });
+    expect(rerunPosts(sim)).toEqual([]);
+    const held = await visit(w, "first") as Pending;
+    expect(held.status).toBe("pending");
+    expect((held as { route?: unknown }).route).toBeUndefined();
+    expect(rerunPosts(sim)).toEqual([]);
+    expect(marks(w, "rerun")).toEqual([]);
+    expect(marks(w, "rerun-id")).toEqual([]);
+    sim.runs = [at(11, "Tests", 900, "completed", "cancelled"), at(12, "Build", 900, "completed", "success")];
+    sim.workflowStatus = { 900: "completed" };
+    await run("ci.start", { context: gateCtx(await load(w)), deps: w.deps });
+    expect(rerunPosts(sim)).toHaveLength(1);
+    expect((await visit(w, "second")).status).toBe("pending");
+    expect((await visit(w, "third")).status).toBe("pending");
+    expect(rerunPosts(sim)).toHaveLength(1);
+  });
+
+  test("AC-11.1 AC-12.1: a rerun refused because the run is still going leaves the gate pending with no record, and is sent again later", async () => {
+    const { w, sim } = await setup();
+    sim.runs = [at(11, "Tests", 900, "completed", "failure")];
+    sim.workflowStatus = { 900: "completed" };
+    expect((await visit(w, "first")).status).toBe("fail");
+    sim.refusal = alreadyRunning();
+    const refused = await visit(w, "second") as Pending;
+    expect(refused.status).toBe("pending");
+    expect((refused as { route?: unknown }).route).toBeUndefined();
+    expect(refused.message).not.toContain("Actions write permission");
+    expect(rerunPosts(sim)).toHaveLength(1);
+    expect(marks(w, "failed-rejected")).toEqual([]);
+    expect(marks(w, "failed-rerun")).toEqual([]);
+    sim.refusal = null;
+    const sent = await visit(w, "third") as Pending;
+    expect(sent.status).toBe("pending");
+    expect(sent.message).toContain("Tests (rerun requested)");
+    expect(rerunPosts(sim)).toHaveLength(2);
+    await visit(w, "fourth");
+    expect(rerunPosts(sim)).toHaveLength(2);
+    expect(marks(w, "failed-rejected")).toEqual([]);
+  });
+
+  test("AC-11.2: the same refusal of a cancelled check's rerun leaves the gate pending and releases the marks", async () => {
+    const { w, sim } = await setup();
+    sim.runs = [at(11, "Tests", 900, "completed", "cancelled")];
+    sim.workflowStatus = { 900: "completed" };
+    sim.refusal = alreadyRunning();
+    const result = await visit(w, "first");
+    expect(result.status).toBe("pending");
+    expect(rerunPosts(sim)).toHaveLength(1);
+    expect(marks(w, "rerun")).toEqual([]);
+    expect(marks(w, "rerun-id")).toEqual([]);
   });
 });
 

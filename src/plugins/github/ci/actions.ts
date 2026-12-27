@@ -234,7 +234,7 @@ export class GitHubActionsCiProvider implements CiProvider {
         latest.set(run.name, { raw, run, skipped: isSkipped, order });
       }
     }
-    const selected = await this.#markNeverStarted(change, [...latest.values()]);
+    const selected = await this.#markOpen(change, commit, await this.#markNeverStarted(change, [...latest.values()]));
     return selected.sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -248,7 +248,15 @@ export class GitHubActionsCiProvider implements CiProvider {
         .sort((a, b) => b.id - a.id)[0];
       if (newest) found.push({ raw: newest, run: this.#toRun(newest) });
     }
-    return this.#markNeverStarted(change, found);
+    return this.#markOpen(change, commit, await this.#markNeverStarted(change, found));
+  }
+
+  /** Flags the failed or cancelled runs whose workflow run has not completed; the workflow runs are read only when there is one to ask about. */
+  async #markOpen(change: CiChange, commit: string, runs: CiRun[]): Promise<CiRun[]> {
+    const asked = runs.filter((run) => (run.state === "failed" || run.state === "cancelled") && run.hasLog && run.group !== undefined);
+    if (asked.length === 0) return runs;
+    const open = new Set((await this.github.listWorkflowRuns(change.repository, commit)).filter((candidate) => candidate.status !== "completed").map((candidate) => String(candidate.id)));
+    return runs.map((run) => asked.includes(run) && open.has(run.group!) ? { ...run, invocationOpen: true } : run);
   }
 
   #toRun(raw: GitHubCheckRun): CiRun {
@@ -290,6 +298,10 @@ export class GitHubActionsCiProvider implements CiProvider {
         const status = /\(HTTP (\d{3})\)/.exec(text)?.[1];
         if (status === "429" || (status === "403" && /rate limit/i.test(text)) || (status === undefined && /skipped: GitHub rate limit, paused/.test(error.message))) {
           throw new CiRerunDeferredError("GitHub rate-limited the rerun request");
+        }
+        // A job cannot be rerun while its workflow run is going: that is a matter of time, not of permission.
+        if (status === "403" && /already running|in progress|still running/i.test(text)) {
+          throw new CiRerunDeferredError("GitHub refused the rerun because the workflow run is still in progress", true);
         }
         if (status === "401" || status === "403" || status === "404" || status === "422") {
           throw new CiRerunRejectedError(`GitHub refused the rerun (HTTP ${status}): ${REJECTION_REASON[status]}`);

@@ -740,3 +740,32 @@ describe("judging a failure against its history and the base branch", () => {
     expect(w.store.flakyTests().detections("other")).toEqual([]);
   });
 });
+
+describe("a named failure whose workflow run has not finished", () => {
+  const open = (world: CiWorld, state: boolean) => { world.provider.runs = world.provider.runs.map((run) => ({ ...run, invocationOpen: state })); };
+
+  test("AC-5.1: the diagnostic rerun is held back while the check's run is open", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals")], "pass"]);
+    open(w, true);
+    const result = await visit(w) as Pending;
+    expect(result.status).toBe("pending");
+    expect((result as { route?: unknown }).route).toBeUndefined();
+    expect(w.provider.reruns()).toEqual([]);
+    expect(w.store.executions().ciMarks("i1", "head1", "failed-rerun")).toEqual([]);
+    expect(flakyOf(w)).toEqual([]);
+  });
+
+  test("AC-6.2: the held-back diagnostic rerun is sent once, on the first visit after the run completed", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals")], "pass"]);
+    open(w, true);
+    expect((await visit(w)).status).toBe("pending");
+    open(w, false);
+    const second = await visit(w) as Pending;
+    expect(second.status).toBe("pending");
+    expect(w.provider.reruns()).toEqual(["rerun id-1"]);
+    await visit(w);
+    expect(w.provider.reruns()).toEqual(["rerun id-1"]);
+  });
+});

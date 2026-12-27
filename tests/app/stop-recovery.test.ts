@@ -658,6 +658,30 @@ describe("CI evidence, reruns and logs", () => {
     expect(w.store.listRecoveryAttempts("item")).toEqual([]);
   });
 
+  test("AC-13.1 a rerun of a check whose run is still open is deferred without a request or a record, and sent once it has completed", async () => {
+    const results: Attempted[] = [];
+    const w = await make();
+    w.seed("item", 1);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed", { invocationOpen: true })];
+    w.setBody(async ({ attempt }) => {
+      results.push(await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" }));
+      expect(w.ci.reruns).toEqual([]);
+      expect(w.store.listRecoveryAttempts("item")).toEqual([]);
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(results[0]).toMatchObject({ ok: true, value: { status: "deferred" } });
+    expect(messages(w).join("\n")).not.toMatch(/permanently|unavailable/);
+    // The run has completed: the next request is sent.
+    w.ci.runs = [ciRun("build", "failed")];
+    w.setBody(async ({ attempt }) => { results.push(await attempt("operator.requestCiRerun", { itemId: "item", checkName: "build", headSha: "head-0001" })); });
+    w.stop("stop-2", "item");
+    await w.settle();
+    expect(results[1]).toMatchObject({ ok: true, value: { status: "requested" } });
+    expect(w.ci.reruns).toEqual(["id-build"]);
+  });
+
   test("AC-19.1 the complete failed-check log is read without a tail limit", async () => {
     const lines = Array.from({ length: 5000 }, (_, index) => index === 11 ? "FAIL tests/a.test.ts > parses the string" : `line ${index + 1}`);
     let result: Attempted | undefined;

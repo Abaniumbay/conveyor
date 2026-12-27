@@ -141,6 +141,7 @@ function rerunRefusal(run: CiRun): { status: string; reason: string } | null {
   if (run.state === "passed" || run.state === "skipped") throw new Error(`${run.name} already passed; a rerun is refused`);
   if (run.state === "queued" || run.state === "running") return { status: "already-requested", reason: "a rerun is still pending" };
   if (!run.canRerun) throw new Error(`${run.name} cannot be rerun`);
+  if (run.invocationOpen) return { status: "deferred", reason: "the run that produced this check has not finished; try again once it has" };
   return null;
 }
 
