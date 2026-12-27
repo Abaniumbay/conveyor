@@ -1,6 +1,7 @@
 // conveyor worker install: the systemd system unit that runs `conveyor worker` under a non-root account.
 
-import { chmod, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, chmod, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { CliError, EXIT } from "../args";
@@ -10,6 +11,24 @@ import { DEFAULT_SERVICE_PATH, installedUnit, quote, requireRoot, systemctl, sys
 import { workerSlots } from "./worker";
 
 const UNIT = "conveyor-worker";
+
+/** Whether `account` may execute the regular file at `file`, judged by the permission class that applies to it. */
+async function executableBy(file: string, account: Account): Promise<boolean> {
+  const info = await stat(file).catch(() => null);
+  if (!info?.isFile()) return false;
+  const shift = info.uid === account.uid ? 6 : info.gid === account.gid ? 3 : 0;
+  return ((info.mode >> shift) & 0o1) !== 0;
+}
+
+async function podmanDirectory(searchPath: string, canRun: (file: string) => Promise<boolean>): Promise<string | undefined> {
+  for (const directory of searchPath.split(":")) {
+    if (directory && (await canRun(path.join(directory, "podman")))) return directory;
+  }
+  return undefined;
+}
+
+const invokerCanRun = async (file: string): Promise<boolean> => (await stat(file).catch(() => null))?.isFile() === true && (await access(file, constants.X_OK).then(() => true, () => false));
+
 
 export function renderWorkerUnit({ account, home, executable, path: searchPath, slots }: { account: Account; home: string; executable: string; path: string; slots: number }): string {
   return `# Written by conveyor worker install. Reinstall rather than editing by hand.
@@ -87,6 +106,10 @@ export const workerInstall: Command = {
     const file = path.join(systemd.unitDirectory, `${UNIT}.service`);
     await writeFile(file, renderWorkerUnit({ account, home: homePaths(home).home, executable: path.join(prefix, "current/conveyor"), path: searchPath, slots }), { mode: 0o644 });
     await chmod(file, 0o644);
+    if (!(await podmanDirectory(searchPath, (candidate) => executableBy(candidate, account)))) {
+      const known = await podmanDirectory(process.env.PATH ?? "", invokerCanRun);
+      context.err(`warning: no executable podman on --path (${searchPath}): the worker would advertise no container engine and take no jobs. Include ${known ? `${known}, where podman is,` : "the directory that holds podman"} in --path.`);
+    }
     await systemctl("daemon-reload");
     await systemctl("enable", `${UNIT}.service`);
     await systemctl("restart", `${UNIT}.service`);

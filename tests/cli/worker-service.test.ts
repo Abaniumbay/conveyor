@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -42,11 +42,126 @@ async function machine() {
   return { accountHome, home, prefix, units, uid };
 }
 
+async function installSplit(...argv: string[]) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runCli(["worker", "install", ...argv], { out: (text) => out.push(text), err: (text) => err.push(text), environment: {}, interactive: false });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+async function podmanAt(directory: string, mode: number | "dir") {
+  await mkdir(directory, { recursive: true });
+  const file = path.join(directory, "podman");
+  if (mode === "dir") { await mkdir(file); return; }
+  await writeFile(file, "#!/bin/sh\n");
+  await chmod(file, mode);
+}
+
 async function install(...argv: string[]) {
   const out: string[] = [];
   const code = await runCli(["worker", "install", ...argv], { out: (text) => out.push(text), err: (text) => out.push(text), environment: {}, interactive: false });
   return { code, text: out.join("\n") };
 }
+
+describe("conveyor worker install podman warning", () => {
+  const originalPath = process.env.PATH;
+  afterEach(() => { process.env.PATH = originalPath; });
+  const warning = /warning:.*podman.*--path/;
+  const asRoot = process.getuid!() === 0;
+
+  async function withInvoker() {
+    const m = await machine();
+    const root = path.dirname(m.units);
+    await podmanAt(path.join(root, "invoker-bin"), 0o755);
+    process.env.PATH = path.join(root, "invoker-bin");
+    return { root, service: path.join(root, "service-bin") };
+  }
+
+  test("warns on stderr naming the directory to add", async () => {
+    const { root, service } = await withInvoker();
+    await mkdir(service);
+    const result = await installSplit("--account", "pi", "--path", `${service}:/nonexistent-dir`);
+    expect(result.code).toBe(EXIT.ok);
+    expect(result.err).toMatch(warning);
+    expect(result.err).toContain(path.join(root, "invoker-bin"));
+    expect(result.out).not.toMatch(/podman/i);
+  });
+
+  test("a directory named podman is not Podman", async () => {
+    const { service } = await withInvoker();
+    await podmanAt(service, "dir");
+    const result = await installSplit("--account", "pi", "--path", service);
+    expect(result.code).toBe(EXIT.ok);
+    expect(result.err).toMatch(warning);
+  });
+
+  test("keeps stdout JSON with --json", async () => {
+    const { service } = await withInvoker();
+    await mkdir(service);
+    const result = await installSplit("--account", "pi", "--json", "--path", service);
+    expect(result.err).toMatch(warning);
+    expect(JSON.parse(result.out)).toMatchObject({ path: service });
+    expect(result.out).not.toMatch(/podman/i);
+  });
+
+  test("a podman without execute permission counts as missing, and the unit still installs", async () => {
+    const { service } = await withInvoker();
+    await podmanAt(service, 0o644);
+    const result = await installSplit("--account", "pi", "--path", service);
+    expect(result.code).toBe(EXIT.ok);
+    expect(result.err).toMatch(warning);
+    expect(await readFile(path.join(systemd.unitDirectory, "conveyor-worker.service"), "utf8")).toContain(`Environment=PATH=${service}`);
+    expect(calls).toContainEqual(["systemctl", "restart", "conveyor-worker.service"]);
+  });
+
+  test.skipIf(asRoot)("the owner's own permission decides, not any execute bit", async () => {
+    const { service } = await withInvoker();
+    await podmanAt(service, 0o011);
+    const result = await installSplit("--account", "pi", "--path", service);
+    expect(result.code).toBe(EXIT.ok);
+    expect(result.err).toMatch(warning);
+  });
+
+  test("a missing podman does not block the installation", async () => {
+    const { service } = await withInvoker();
+    await mkdir(service);
+    const result = await installSplit("--account", "pi", "--slots", "2", "--path", service);
+    expect(result.code).toBe(EXIT.ok);
+    expect(await readFile(path.join(systemd.unitDirectory, "conveyor-worker.service"), "utf8")).toContain(`Environment=PATH=${service}`);
+    expect(calls).toEqual([["enable-linger", "pi"], ["systemctl", "daemon-reload"], ["systemctl", "enable", "conveyor-worker.service"], ["systemctl", "restart", "conveyor-worker.service"]]);
+    expect(result.out).toContain("Installed, enabled and started");
+  });
+
+  test("no warning when the supplied path has an executable podman", async () => {
+    const { service } = await withInvoker();
+    await podmanAt(service, 0o755);
+    const result = await installSplit("--account", "pi", "--path", `${service}:/nonexistent-dir`);
+    expect(result.code).toBe(EXIT.ok);
+    expect(result.err).not.toMatch(/podman/i);
+    expect(result.out).toContain("Installed");
+  });
+
+  test("the invoking PATH does not matter", async () => {
+    const { service } = await withInvoker();
+    process.env.PATH = "/nonexistent-dir";
+    await podmanAt(service, 0o755);
+    expect((await installSplit("--account", "pi", "--path", service)).err).not.toMatch(/podman/i);
+  });
+
+  test("a non-executable podman earlier does not hide an executable one later", async () => {
+    const { root } = await withInvoker();
+    await podmanAt(path.join(root, "first"), 0o644);
+    await podmanAt(path.join(root, "second"), 0o755);
+    const result = await installSplit("--account", "pi", "--path", `${path.join(root, "first")}:${path.join(root, "second")}`);
+    expect(result.err).not.toMatch(/podman/i);
+  });
+
+  test("an owner-only executable podman is enough for its owner", async () => {
+    const { service } = await withInvoker();
+    await podmanAt(service, 0o700);
+    expect((await installSplit("--account", "pi", "--path", service)).err).not.toMatch(/podman/i);
+  });
+});
 
 describe("conveyor worker install", () => {
   test("writes a unit for the account, keeps its services running without a login, and starts it", async () => {
