@@ -664,6 +664,7 @@ async function submitStopForm(form: HTMLFormElement, csrfToken: string): Promise
 
 /** The promotion forms and the stop explanation's forms: the ones that leave the page where it is. */
 function submitPromotionOrStopForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
+  if (form.matches("[data-stop-cause-form]")) return submitStopCauseForm(form, csrfToken);
   return form.matches("[data-choose-form], [data-stop-answer-form]") ? submitStopForm(form, csrfToken) : submitPromotionForm(form, csrfToken);
 }
 
@@ -781,8 +782,7 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     }
     return true;
   }
-  if (form.matches("[data-stop-cause-form]")) return submitStopCauseForm(form, csrfToken);
-  if (form.matches("[data-promote-form], [data-unpromote-form], [data-choose-form], [data-stop-answer-form]")) return submitPromotionOrStopForm(form, csrfToken);
+  if (form.matches("[data-promote-form], [data-unpromote-form], [data-choose-form], [data-stop-answer-form], [data-stop-cause-form]")) return submitPromotionOrStopForm(form, csrfToken);
   if (form.matches("[data-retry-form], [data-resume-form], [data-pause-form], [data-resume-rollup-form]")) {
     const retry = form.matches("[data-retry-form]");
     const rollup = form.matches("[data-resume-rollup-form]");

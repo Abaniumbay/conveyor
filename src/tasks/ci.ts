@@ -416,6 +416,7 @@ function withCiCause(definition: PassedDefinition): PassedDefinition {
       // A stop for failing CI is a flaky test when every failing check already has a recorded flaky failure.
       const names = snapshot.runs.filter((run) => run.state === "failed").map((run) => run.name);
       const flaky = new Set(marks.flakyChecks(args.deps.issueId));
+      if (result.cause) return result;
       return { ...result, cause: names.length > 0 && names.every((name) => flaky.has(name)) ? "Flaky test" : "CI failure" };
     },
   };
@@ -1006,10 +1007,15 @@ function knownFlakyStop(scope: GateScope, rows: Row[], limit: number) {
     ];
   });
   const spent = limit === 0 ? "automatic reruns are off for this repository" : `the rerun budget of ${limit} per check is used up`;
-  return fail(
+  // The gate has already judged every failing test known flaky, so the stop's cause is the flaky test, not a general CI failure.
+  return flakyCause(fail(
     [`Required CI still fails at ${sha} in known flaky tests, and ${spent}:`, ...lines].join("\n"),
     { route: { stop: "needs-intervention" }, details: { requiredFixes: rows.map((row) => `Repair the flaky tests of the CI check ${row.run.name}.`), evidence: lines } },
-  );
+  ));
+}
+
+function flakyCause(result: TaskResult): TaskResult {
+  return result.status === "fail" ? { ...result, cause: "Flaky test" } : result;
 }
 
 function rejectedRerunReason(rejected: Array<{ name: string; reason: string }>, sha: string): string {

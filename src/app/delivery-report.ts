@@ -97,8 +97,9 @@ function clearanceOf(rows: Journey[], index: number, events: ActorEvent[]): { cl
   // A label edit clears a stop only when the item moved on right after it (the reconcile that saw the edit records the move);
   // an earlier edit that left the item stopped is not the end of the stop, whatever ended it later.
   const inStop = events.filter((event) => event.at >= start && event.at < limit);
-  // An action that really requeues or answers the item outranks a label edit that happened to land within a minute of the move.
-  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && (movedAt === null || event.at <= movedAt + CLEARING_SLACK_MS))
+  // An action that really requeues or answers the item outranks a label edit that landed within a minute of the move, but only when it came before the move it caused:
+  // a requeue or answer after the item moved on belongs to a later wait, not to this stop.
+  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && (movedAt === null || event.at <= movedAt))
     ?? inStop.find((event) => event.type === "item.workflowLabelsEdited" && movedAt !== null && event.at >= movedAt - CLEARING_SLACK_MS && event.at <= movedAt + CLEARING_SLACK_MS);
   if (clearing) return { clearedAt: clearing.at, clearedBy: actorOf(clearing.type, clearing.kind) };
   if (moved) return { clearedAt: movedAt, clearedBy: "Not recorded" };
