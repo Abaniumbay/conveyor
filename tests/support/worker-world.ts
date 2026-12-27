@@ -1,7 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 
 import { ConveyorStore } from "../../src/db/store";
 import { WorkerClient, type WorkerClientOptions, type WorkerIdentity } from "../../src/worker/client";
@@ -28,29 +30,46 @@ export async function until(condition: () => boolean): Promise<void> {
  * A coordinator behind a proxy that can be cut, as a reverse proxy or the network would. A cut is noticed at once; the
  * heartbeat is slow, so that a busy machine never looks like a lost one.
  */
-export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "repositories" | "visibility" | "version" | "promotion">> = {}) {
+export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "repositories" | "visibility" | "version" | "promotion">> & { publicTls?: boolean; listenHost?: string } = {}) {
+  const publicTls = options.publicTls ?? false;
+  const host = options.listenHost ?? "127.0.0.1";
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-worker-"));
   const store = await ConveyorStore.open(path.join(directory, "db.sqlite"));
   let up = true;
   let target = 0;
   const pipes = new Set<net.Socket>();
-  const proxy = net.createServer((client) => {
+  const forward = (client: net.Socket) => {
     if (!up) return void client.destroy();
-    const upstream = net.connect(target, "127.0.0.1");
+    const upstream = net.connect(target, host);
     for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
       pipes.add(from);
       from.on("error", () => to.destroy()).on("close", () => { pipes.delete(from); to.destroy(); }).pipe(to);
     }
-  });
-  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-  const url = `ws://127.0.0.1:${(proxy.address() as net.AddressInfo).port}${WORKER_PATH}`;
+  };
+  let proxy: net.Server | tls.Server;
+  let url: string;
+  if (publicTls) {
+    // A public address as a reverse proxy gives it: TLS in front, the listener behind, on another port.
+    const [key, cert] = [path.join(directory, "key.pem"), path.join(directory, "cert.pem")];
+    execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"], { stdio: "ignore" });
+    proxy = tls.createServer({ key: await readFile(key), cert: await readFile(cert) }, forward);
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    url = `wss://localhost:${(proxy.address() as net.AddressInfo).port}${WORKER_PATH}`;
+    const previous = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+    cleanups.push(() => { if (previous === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previous; });
+  } else {
+    proxy = net.createServer(forward);
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    url = `ws://127.0.0.1:${(proxy.address() as net.AddressInfo).port}${WORKER_PATH}`;
+  }
   let current: WorkerCoordinator;
-  const coordinate = () => {
-    current = new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: MACHINES, repositories: () => ["repo"], visibility: () => "private", version: WORKER_FACTS.version, ...options });
-    target = Number(new URL(current.listen({ hostname: "127.0.0.1", port: 0 }).url).port);
+  const coordinate = (port = 0) => {
+    current = new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: MACHINES, repositories: () => ["repo"], visibility: () => "private", version: WORKER_FACTS.version, ...options, publicTls: undefined, listenHost: undefined } as WorkerCoordinatorOptions);
+    target = Number(new URL(current.listen({ hostname: host, port }).url).port);
     return current;
   };
-  const coordinator = coordinate();
+  coordinate();
   cleanups.push(async () => {
     await current.close();
     for (const pipe of pipes) pipe.destroy();
@@ -76,7 +95,11 @@ export async function workerWorld(cleanups: (() => unknown)[], options: Partial<
   };
   const presence = (id: string) => store.workers().get(id)?.presence;
   return {
-    store, coordinator, url, enroll, start, presence, coordinate,
+    store, get coordinator() { return current; }, url, enroll, start, presence, coordinate,
+    /** The listener's own address, as the guide has an operator on the coordinator's machine dial it. */
+    get listener() { return `ws://${host.includes(":") ? `[${host}]` : host}:${target}${WORKER_PATH}`; },
+    /** The listener drops every connection, as a restart of the service would, and is back on its address. */
+    async relisten() { const port = target; await current.close(); coordinate(port); },
     direct: () => `http://127.0.0.1:${target}`,
     cut: () => { up = false; for (const pipe of pipes) pipe.destroy(); },
     restore: () => { up = true; },

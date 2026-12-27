@@ -205,7 +205,7 @@ export class StepExecutions {
   /** Keeps the successful result of a script step with the digest of its inputs, replacing the step's earlier one. */
   keepResult(step: { itemId: string; stageId: string; stepId: string; expectedEpoch?: number | undefined }, kept: ReusableResult): void {
     this.#db.transaction(() => {
-      this.#fence(step.itemId, step.expectedEpoch);
+      this.fence(step.itemId, step.expectedEpoch);
       this.#db.query(`INSERT OR REPLACE INTO step_results (item_id, stage_id, step_id, execution_id, fingerprint, worker_id, image_id, result, recorded_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(step.itemId, step.stageId, step.stepId, kept.executionId, kept.fingerprint, kept.worker?.id ?? null, kept.worker?.imageId ?? null, JSON.stringify(kept.result), now());
@@ -213,7 +213,8 @@ export class StepExecutions {
   }
 
   /** Throws when the item's stage was fenced since the attempt that writes began (`expected`, when it is known). */
-  #fence(itemId: string, expected: number | undefined): void {
+  /** Throws StaleEpochError when the item's stage moved on. */
+  fence(itemId: string, expected: number | undefined): void {
     if (expected === undefined) return;
     const row = this.#db.query("SELECT stage_epoch FROM item_contexts WHERE issue_id = ?").get(itemId) as { stage_epoch: number } | null;
     const actual = row?.stage_epoch ?? 0;
@@ -240,7 +241,7 @@ export class StepExecutions {
   reuse(step: { itemId: string; stageId: string; stepId: string; attemptKey: string; expectedEpoch?: number | undefined }, original: string): string {
     const id = `reuse-${createHash("sha256").update([step.itemId, step.stageId, step.stepId, step.attemptKey].join("\0")).digest("hex").slice(0, 32)}`;
     this.#db.transaction(() => {
-      this.#fence(step.itemId, step.expectedEpoch);
+      this.fence(step.itemId, step.expectedEpoch);
       const at = now();
       const inserted = this.#db.query(`INSERT OR IGNORE INTO step_executions (id, item_id, stage_id, step_id, kind, started_at, finished_at, outcome, reused_from)
         VALUES (?, ?, ?, ?, 'script', ?, ?, 'done', ?)`).run(id, step.itemId, step.stageId, step.stepId, at, at, original);

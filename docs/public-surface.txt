@@ -232,6 +232,9 @@ config repositories.<name>.agentToolchainPaths
 config repositories.<name>.agentToolchainPaths.paths
 config repositories.<name>.baseBranch
 config repositories.<name>.ci
+config repositories.<name>.ci.flaky
+config repositories.<name>.ci.flaky.fileIssues
+config repositories.<name>.ci.flaky.maxReruns
 config repositories.<name>.ci.ignoreChecks
 config repositories.<name>.ci.junit
 config repositories.<name>.ci.junit.artifact
@@ -522,6 +525,8 @@ event change.headObserved
 event change.opened
 event change.stateChanged
 event ci.flakyFailure
+event ci.flakyRepair
+event ci.flakyTest
 event ci.runUpdated
 event code.changeUpdated
 event command.accepted
@@ -632,6 +637,13 @@ event-field change.opened state
 event-field change.stateChanged number
 event-field change.stateChanged state
 event-field ci.flakyFailure checkNames
+event-field ci.flakyRepair issueNumber
+event-field ci.flakyRepair stage
+event-field ci.flakyRepair trackingId
+event-field ci.flakyTest basis
+event-field ci.flakyTest check
+event-field ci.flakyTest commit
+event-field ci.flakyTest test
 event-field ci.runUpdated changes
 event-field ci.runUpdated completed
 event-field ci.runUpdated repository

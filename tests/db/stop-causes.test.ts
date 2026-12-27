@@ -117,10 +117,10 @@ describe("stop causes", () => {
     store.sqlite().query("INSERT INTO pull_requests(id, enrollment_id, source_number, url, state, merged_at, updated_at) VALUES ('pr', 'e1', 5, 'u', 'merged', '2026-12-20T00:00:00.000Z', 'now')").run();
     store.sqlite().query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES ('old-stop', ?, 'implementation', 'implementation', 'completed', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', 'stopped')").run(ISSUE);
     // The database as schema 73 left it: no cause, gate, code reference or check executions.
-    store.sqlite().exec("DROP INDEX stage_transitions_kind_idx; ALTER TABLE stage_transitions DROP COLUMN cause; ALTER TABLE stage_transitions DROP COLUMN gate; ALTER TABLE step_executions DROP COLUMN code_ref; DROP TABLE check_executions; DELETE FROM schema_migrations WHERE version >= 75;");
+    store.sqlite().exec("DROP INDEX stage_transitions_kind_idx; ALTER TABLE stage_transitions DROP COLUMN cause; ALTER TABLE stage_transitions DROP COLUMN gate; ALTER TABLE step_executions DROP COLUMN code_ref; DROP TABLE check_executions; DELETE FROM schema_migrations WHERE version >= 76;");
     store.close();
     const migrated = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
-    expect(migrated.schemaVersion()).toBe(75);
+    expect(migrated.schemaVersion()).toBe(76);
     const config = { settings: { stopFreeTarget: 90 }, repositories: { repo: { pipeline: "p" } }, pipelines: { p: { stages: [] } } } as unknown as ConveyorConfig;
     const { delivery } = buildReport({ store: migrated, config, period: "30d", repository: null, now: new Date("2026-12-26T00:00:00.000Z") });
     expect(delivery.stopFree).toEqual({ count: 0, of: 1, share: 0 });

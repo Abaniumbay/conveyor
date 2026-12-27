@@ -134,8 +134,8 @@ export function boundSnapshotLogs<T extends { runs: Array<{ log: string | null }
 
 export interface FailedRun { name: string; state: CiRunState; url: string | null; log: string | null }
 
-const TEST_FAILURE_LINE = /^(?:(?:# Subtest:\s*|not ok \d+\s*-\s*|✖\s*|❌\s*|FAIL\s+|--- FAIL:\s*)(.+)|\(fail\)\s+(.+?)(?:\s+\[[^\]]+\])?)$/i;
-const ERROR_LINE = /##\[error\]|\b(?:error|exception|assertion|expected|actual|fatal|failed)\b/i;
+export const TEST_FAILURE_LINE = /^(?:(?:# Subtest:\s*|not ok \d+\s*-\s*|✖\s*|❌\s*|FAIL\s+|--- FAIL:\s*)(.+)|\(fail\)\s+(.+?)(?:\s+\[[^\]]+\])?)$/i;
+export const ERROR_LINE = /##\[error\]|\b(?:error|exception|assertion|expected|actual|fatal|failed)\b/i;
 
 /**
  * A stable identifier for a CI failure's checks and useful diagnostics. A check without either a
@@ -173,7 +173,7 @@ function normalizeCiCheckName(value: string): string {
   return value.trim().replace(/\s+/g, " ");
 }
 
-function normalizeCiDiagnostic(value: string): string {
+export function normalizeCiDiagnostic(value: string): string {
   return value
     .trim()
     .replace(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+/, "")

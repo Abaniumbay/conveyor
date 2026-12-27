@@ -170,6 +170,7 @@ export interface GitHubIssue {
   state_reason?: string | null;
   labels: Array<GitHubLabel | string>;
   updated_at: string;
+  closed_at?: string | null;
   type?: { name: string } | null;
   pull_request?: unknown;
 }
@@ -198,6 +199,7 @@ export function sourceIssue(address: string, issue: GitHubIssue): SourceIssue {
     stateReason: issue.state_reason ?? null,
     labels: issue.labels.map(labelName).sort((left, right) => left.localeCompare(right)),
     updatedAt: issue.updated_at,
+    ...(issue.closed_at !== undefined ? { closedAt: issue.closed_at } : {}),
     ...(issue.type !== undefined ? { type: issue.type?.name ?? null } : {}),
   };
 }
@@ -251,18 +253,23 @@ export interface GitHubActionsJob {
   runner_name?: string | null;
   steps?: Array<{ status?: string | null }> | null;
   run_id?: number;
+  run_attempt?: number;
+  /** The name of the workflow the job belongs to. */
+  workflow_name?: string | null;
 }
 
 export interface GitHubActionsWorkflowRun {
   id: number;
   head_sha: string;
   status: string;
+  run_attempt?: number;
 }
 
 export interface GitHubActionsArtifact {
   id: number;
   name: string;
   expired: boolean;
+  created_at?: string | null;
 }
 
 export interface GitHubCheckRunAnnotation {
@@ -1607,6 +1614,18 @@ export class GitHubAdapter implements ItemSourceClient {
       path: `repos/${address}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`,
     });
     return (response.workflow_runs ?? []).filter((run) => run.head_sha === sha);
+  }
+
+  /** The commit where the pull request's head left its base branch, or null when GitHub does not say. */
+  async pullRequestMergeBase(address: string, pullRequestNumber: number, headSha: string): Promise<string | null> {
+    const pull = await this.transport.request<{ base?: { ref?: string } }>({ method: "GET", path: `repos/${address}/pulls/${pullRequestNumber}` });
+    const base = pull.base?.ref;
+    if (!base) return null;
+    const comparison = await this.transport.request<{ merge_base_commit?: { sha?: string } }>({
+      method: "GET",
+      path: `repos/${address}/compare/${encodeURIComponent(base)}...${encodeURIComponent(headSha)}`,
+    });
+    return comparison.merge_base_commit?.sha ?? null;
   }
 
   async listWorkflowArtifacts(address: string, runId: number): Promise<GitHubActionsArtifact[]> {

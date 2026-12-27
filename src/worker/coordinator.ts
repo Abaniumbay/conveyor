@@ -16,6 +16,11 @@ import { selectWorkers, slotsOf, type Candidate, type MachineSettings, type Work
 
 /** A connection that has not proven a key within this time is closed. */
 const HANDSHAKE_MS = 10_000;
+/** Hosts a worker on the coordinator's machine dials a loopback listener by. */
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+const WILDCARD_HOSTS = ["0.0.0.0", "::", "[::]"];
+/** The listen address may carry an IPv6 host without its brackets. */
+const bracketed = (host: string): string => (host.includes(":") && !host.startsWith("[") ? `[${host}]` : host);
 /** Connections that have not proven a key yet, at once. */
 const MAX_UNPROVEN = 32;
 const MAX_FRAME_BYTES = 128 * 1024;
@@ -134,6 +139,8 @@ export class WorkerCoordinator {
   readonly #sweep: ReturnType<typeof setInterval>;
   #unproven = 0;
   #server: Server<Connection> | null = null;
+  /** The addresses a worker dials on the listener itself; a proof for one of them is as good as one for the public address. */
+  #direct: string[] = [];
 
   constructor(options: WorkerCoordinatorOptions) {
     this.#options = options;
@@ -163,6 +170,9 @@ export class WorkerCoordinator {
       },
     });
     this.#server = server;
+    const host = bracketed(address.hostname);
+    const hosts = LOOPBACK_HOSTS.includes(host) || WILDCARD_HOSTS.includes(host) ? LOOPBACK_HOSTS : [host];
+    this.#direct = hosts.map((host) => `ws://${host}:${server.port}${WORKER_PATH}`);
     return { url: server.url.href };
   }
 
@@ -491,9 +501,15 @@ export class WorkerCoordinator {
     else if (logged.lines === MAX_LOG_LINES + 1) log.warn("A worker logs too much: its next lines are dropped for a minute", { worker });
   }
 
+  /** Whether the proof covers the public address or the listener's own: no other host, port included, is accepted. */
+  #proves(check: (coordinator: string) => boolean): boolean {
+    return [this.#options.url, ...this.#direct].some(check);
+  }
+
   #join(socket: Socket, message: Extract<WorkerMessage, { type: "join" }>): void {
-    const proven = verifyProof(message.publicKey, message.signature, this.#options.url, socket.data.nonce, { join: { token: message.token } });
-    const worker = proven ? this.#options.workers.join(hashEnrollmentToken(message.token), message.publicKey) : null;
+    const proven = this.#proves((coordinator) => verifyProof(message.publicKey, message.signature, coordinator, socket.data.nonce, { join: { token: message.token } }));
+    if (!proven) return this.#refuse(socket, "identity", "the signature of the join could not be verified for this coordinator's address: dial the address `conveyor worker enroll` printed or the local `ws://` form of `workers.listen`");
+    const worker = this.#options.workers.join(hashEnrollmentToken(message.token), message.publicKey);
     if (!worker) return this.#refuse(socket, "token", "the enrollment token is unknown, expired or already used: create a new one with `conveyor worker enroll`");
     log.info("A worker joined", { worker: worker.name });
     this.#send(socket, { type: "joined", workerId: worker.id });
@@ -501,10 +517,10 @@ export class WorkerCoordinator {
   }
 
   #hello(socket: Socket, message: Extract<WorkerMessage, { type: "hello" }>): void {
-    const { workers, url, heartbeatMs, leaseMs, version } = this.#options;
+    const { workers, heartbeatMs, leaseMs, version } = this.#options;
     const worker = workers.get(message.workerId);
     // An unknown worker and a wrong key get the same answer.
-    if (!worker || !verifyProof(worker.publicKey, message.signature, url, socket.data.nonce, { hello: { workerId: message.workerId } })) {
+    if (!worker || !this.#proves((coordinator) => verifyProof(worker.publicKey, message.signature, coordinator, socket.data.nonce, { hello: { workerId: message.workerId } }))) {
       return this.#refuse(socket, "identity", "the coordinator does not know this worker's key");
     }
     if (worker.revokedAt) return this.#refuse(socket, "revoked", "this worker was revoked on the coordinator");
