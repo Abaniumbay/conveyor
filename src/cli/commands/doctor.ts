@@ -351,9 +351,7 @@ export async function doctorReport(
       const check = harnessPlugin(runner.type)?.doctor?.({ runnerName: name, runner, findTool: find });
       if (check) checks.push(check);
     }
-    const operator = operatorCheck(config);
-    if (operator) checks.push(operator);
-    checks.push(...runAccessPathChecks(config));
+    checks.push(...operatorChecks(config), ...runAccessPathChecks(config));
     checks.push(...await mcpServerChecks(config, runtime.probeMcp));
     for (const command of scriptInterpreters(config)) {
       const missing = tool(`script interpreter ${command}`, command, command === "bun"
@@ -527,6 +525,12 @@ async function containerRuntimeCheck(engine: "docker" | "podman", timeoutMs: num
   return stdout.trim() === "true"
     ? { name, status: "ok", detail: "podman runs rootless" }
     : { name, status: "fail", detail: "podman is not running rootless", fix: "run podman as a non-root user so it is rootless" };
+}
+
+/** The Operator check as a list: empty when no Operator is configured. */
+function operatorChecks(config: ConveyorConfig): DoctorCheck[] {
+  const check = operatorCheck(config);
+  return check ? [check] : [];
 }
 
 /** Whether the configured steering agent can run the Operator; nothing when no Operator is configured. */

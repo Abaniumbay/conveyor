@@ -281,6 +281,38 @@ export async function clearClaudeCodeHome(artifactsDirectory: string, home: stri
   await rm(privateHome, { recursive: true, force: true });
 }
 
+/** The directory the run works in: its own scratch for a confined Operator run, else the given workspace. */
+function runWorkspace(input: ClaudeCodeRunInput, scratch: string): string {
+  return input.confined ? scratch : resolveFilesystemPath(input.workspace);
+}
+
+function withCleanup(cleanupError: string | undefined): { cleanupError?: string } {
+  return cleanupError ? { cleanupError } : {};
+}
+
+/** The run's token usage: input counts everything sent, as Codex reports it; cached is the part served from the prompt cache. */
+function runUsage(final: ClaudeEvent, messageUsage: MessageUsage): RunEnvelope["usage"] {
+  const usage = { ...EMPTY_USAGE };
+  const reported = final.usage ?? {};
+  usage.cachedTokens = reported.cache_read_input_tokens ?? 0;
+  usage.inputTokens = (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + usage.cachedTokens;
+  usage.outputTokens = reported.output_tokens ?? 0;
+  if (messageUsage.seen) Object.assign(usage, messageUsage.totals());
+  return usage;
+}
+
+/** An Operator run's envelope: its final message is the report; a missing one is a protocol error. */
+function reportEnvelope(
+  final: ClaudeEvent, messageUsage: MessageUsage, run: Pick<RunEnvelope, "sessionId" | "durationMs" | "exitCode" | "stderr">,
+): RunEnvelope {
+  const summary = final.result?.trim();
+  if (!summary) throw new ClaudeCodeRunnerError("Claude Code finished without a final report", "protocol", run.exitCode, run.stderr);
+  return {
+    stageResult: { outcome: "success", status: "done", summary, reason: null, metrics: {} },
+    ...run, usage: runUsage(final, messageUsage), cost: { ...UNAVAILABLE_COST }, artifacts: [],
+  };
+}
+
 export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvelope> {
   if (input.sandbox === "danger-full-access") {
     throw new ClaudeCodeRunnerError("Claude Code agents run read-only or workspace-write, never with full access", "process", null, "");
@@ -290,7 +322,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
   assertNoHostTmpWritableRoots(input.writableRoots);
   const writableRoots = (input.writableRoots ?? []).filter(existsSync).map(resolveFilesystemPath);
   const scratch = await acquireScratch(input.temporaryDirectory);
-  const workspace = input.confined ? scratch.path : resolveFilesystemPath(input.workspace);
+  const workspace = runWorkspace(input, scratch.path);
   const startedAt = performance.now();
   let privateHome: string | undefined;
   let privateHomeClearAttempted = false;
@@ -413,20 +445,8 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     if (!final) throw new ClaudeCodeRunnerError("Claude Code finished without a result event", "protocol", exitCode, stderr);
 
     if (input.report) {
-      const report = final.result?.trim();
-      if (!report) throw new ClaudeCodeRunnerError("Claude Code finished without a final report", "protocol", exitCode, stderr);
-      const usage = { ...EMPTY_USAGE };
-      const reported = final.usage ?? {};
-      usage.cachedTokens = reported.cache_read_input_tokens ?? 0;
-      usage.inputTokens = (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + usage.cachedTokens;
-      usage.outputTokens = reported.output_tokens ?? 0;
-      if (messageUsage.seen) Object.assign(usage, messageUsage.totals());
-      const cleanupError = await clearPrivateHome();
-      return {
-        stageResult: { outcome: "success", status: "done", summary: report, reason: null, metrics: {} },
-        sessionId, usage, cost: { ...UNAVAILABLE_COST }, durationMs, exitCode, artifacts: [], stderr,
-        ...(cleanupError ? { cleanupError } : {}),
-      };
+      const reported = reportEnvelope(final, messageUsage, { sessionId, durationMs, exitCode, stderr });
+      return { ...reported, ...withCleanup(await clearPrivateHome()) };
     }
 
     const parsed = producerResultSchema.safeParse(final.structured_output);
@@ -436,13 +456,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
         "invalid-result", exitCode, stderr,
       ), { sessionId: sessionId ?? undefined });
     }
-    const usage = { ...EMPTY_USAGE };
-    const reported = final.usage ?? {};
-    // Input counts everything sent, as Codex reports it; cached is the part served from the prompt cache.
-    usage.cachedTokens = reported.cache_read_input_tokens ?? 0;
-    usage.inputTokens = (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + usage.cachedTokens;
-    usage.outputTokens = reported.output_tokens ?? 0;
-    if (messageUsage.seen) Object.assign(usage, messageUsage.totals());
+    const usage = runUsage(final, messageUsage);
     const value = parsed.data;
     const artifacts = await preserveClaudeCodeHomeArtifacts(artifactsDirectory, preparedHome, value.artifacts);
     const cleanupError = await clearPrivateHome();
@@ -455,7 +469,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       exitCode,
       artifacts,
       stderr,
-      ...(cleanupError ? { cleanupError } : {}),
+      ...withCleanup(cleanupError),
     };
   } catch (error) {
     // A failed removal of the container was already thrown; it must not hide the error that ended the run.
