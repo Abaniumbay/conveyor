@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser, CONTAINER_WORKSPACE, createPod, dockerIdentityProblem, killedForOwnLimit, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, containerCgroupFolder, createPod, dockerIdentityProblem, killedForOwnLimit, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
 import { ENGINES, fakeEngines, type Engine } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
 import { packageCacheMount, packageCacheVolumeName } from "../../src/isolation/package-cache";
@@ -39,6 +39,22 @@ describe("killedForOwnLimit", () => {
     expect(killedForOwnLimit("low 0\nhigh 0\nmax 0\noom 0\noom_kill 1\n")).toBe(false);
     expect(killedForOwnLimit("low 0\nhigh 0\nmax 3\noom 1\noom_kill 0\n")).toBe(false);
     expect(killedForOwnLimit("")).toBe(false);
+  });
+});
+
+describe("containerCgroupFolder", () => {
+  const id = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12";
+
+  test("the folder is the one named for the container, also when the init runs in a folder below it, and not one of another container", () => {
+    expect(containerCgroupFolder(`0::/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-${id}.scope/container\n`, id)).toBe(`/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-${id}.scope`);
+    expect(containerCgroupFolder(`0::/libpod_parent/libpod-${id}\n`, id)).toBe(`/sys/fs/cgroup/libpod_parent/libpod-${id}`);
+    expect(containerCgroupFolder(`0::/user.slice/libpod-${"0".repeat(64)}.scope/container\n`, id)).toBeNull();
+  });
+
+  test("a process outside any container, or a line of a control group of the first version only, has none", () => {
+    expect(containerCgroupFolder("0::/\n", id)).toBeNull();
+    expect(containerCgroupFolder(`4:memory:/libpod-${id}.scope\n`, id)).toBeNull();
+    expect(containerCgroupFolder("", id)).toBeNull();
   });
 });
 

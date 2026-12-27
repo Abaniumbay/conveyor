@@ -8,6 +8,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ProcessLimitWatch } from "../execution/types";
+import { log } from "../log/logger";
 import type { ContainerEngine } from "./image-preparation";
 import { PROXY_VARIABLES } from "./sandbox";
 
@@ -331,7 +332,12 @@ function cgroupOfPid(pidfile: string, id: string): string | null {
   };
   const pid = read(pidfile).trim();
   if (!/^[1-9][0-9]*$/.test(pid)) return null;
-  const line = (read(`/proc/${pid}/cgroup`).split("\n").find((entry) => entry.startsWith("0::")) ?? "").slice(3);
+  return containerCgroupFolder(read(`/proc/${pid}/cgroup`), id);
+}
+
+/** The container's cgroup folder from the text of a process's `/proc/<pid>/cgroup`: the nearest folder, from the process's own up, that is named for the container's id; null when none is. */
+export function containerCgroupFolder(procCgroup: string, id: string): string | null {
+  const line = (procCgroup.split("\n").find((entry) => entry.startsWith("0::")) ?? "").slice(3);
   const names = new Set([`libpod-${id}.scope`, `libpod-${id}`]);
   const parts = line.split("/").filter(Boolean);
   for (let length = parts.length; length > 0; length--) {
@@ -358,6 +364,8 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
   let limit: number | null = null;
   let rejected = false;
   let killed = false;
+  /** Whether the memory events of the container could be read even once: a watch that never read them cannot have seen a kill. */
+  let read = false;
   const watchers: FSWatcher[] = [];
   const sample = async (): Promise<void> => {
     const memoryFolders = [...new Set([folder, scope].filter((entry): entry is string => entry !== null))];
@@ -371,13 +379,16 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
     if (Number.isInteger(value) && value > 0) limit = value;
     const count = events === null ? 0 : Number(/^max (\d+)$/m.exec(events)?.[1] ?? 0);
     if (count > 0) rejected = true;
+    if (memory.some((text) => text !== null)) read = true;
     if (memory.some((text) => text !== null && killedForOwnLimit(text))) killed = true;
   };
   const readMemoryNow = (): void => {
     for (const entry of new Set([folder, scope])) {
       if (entry === null) continue;
       try {
-        if (killedForOwnLimit(readFileSync(path.join(entry, "memory.events"), "utf8"))) killed = true;
+        const events = readFileSync(path.join(entry, "memory.events"), "utf8");
+        read = true;
+        if (killedForOwnLimit(events)) killed = true;
       } catch {
         // The cgroup is gone or not readable: the samples of the loop decide.
       }
@@ -465,6 +476,7 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
       await watching;
       for (const watcher of watchers) watcher.close();
       await sample().catch(() => undefined);
+      if (engine === "podman" && !read) log.warn("The memory watch of a container never read its memory events, so a kill for memory would not have been seen", { container: name, cgroupFound: scope !== null || folder !== null });
       return rejected ? limit : null;
     },
     get killedForMemory() {
