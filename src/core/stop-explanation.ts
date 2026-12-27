@@ -371,6 +371,14 @@ function agentOptions(options: readonly AgentStopOption[], stopId: string, stage
   });
 }
 
+/** A stop whose words come from whoever failed or stopped it: a task's message, or an agent's own account. */
+function toldView(facts: Extract<StopFacts, { kind: "failure" | "agent" | "agent-reason" }>, stopId: string, stage: string | null, state: StoppedState, repeated: () => boolean): Built {
+  const whatHappened = fallbackSentence(state);
+  if (facts.kind === "failure") return { whatHappened, cause: exact(facts.message), certainty: "certain", options: fallbackOptions(stopId, { stage, repeated: repeated() }) };
+  const options = facts.kind === "agent" ? agentOptions(facts.options, stopId, stage) : fallbackOptions(stopId, { stage, repeated: repeated() });
+  return { whatHappened, cause: agentCause(facts.cause, facts.sentBack), certainty: "reported", options };
+}
+
 /** The words and options of a stop from its facts. */
 function factsView(facts: StopFacts, stopId: string, stage: string | null, state: StoppedState, handoff: boolean, repeated: () => boolean): Built {
   const revision = (extra = "") => `facts:${JSON.stringify(facts)}:${extra}`;
@@ -434,12 +442,8 @@ function factsView(facts: StopFacts, stopId: string, stage: string | null, state
         cause: `A stage script reported a temporary failure since ${facts.since}. The last error was: ${sentence(exact(facts.lastError))}`, certainty: "certain",
         options: outageOptions(stopId, revision(), stage, "A temporary failure may clear by itself; a later attempt costs nothing while it lasts."),
       };
-    case "failure":
-      return { whatHappened: fallbackSentence(state), cause: exact(facts.message), certainty: "certain", options: fallbackOptions(stopId, { stage, repeated: repeated() }) };
-    case "agent-reason":
-      return { whatHappened: fallbackSentence(state), cause: agentCause(facts.cause, facts.sentBack), certainty: "reported", options: fallbackOptions(stopId, { stage, repeated: repeated() }) };
-    case "agent":
-      return { whatHappened: fallbackSentence(state), cause: agentCause(facts.cause, facts.sentBack), certainty: "reported", options: agentOptions(facts.options, stopId, stage) };
+    default:
+      return toldView(facts, stopId, stage, state, repeated);
     }
 
   function ciOptions(id: string, rev: string, at: string | null, handedOff: boolean, isRepeated: boolean): ExplanationOption[] {
