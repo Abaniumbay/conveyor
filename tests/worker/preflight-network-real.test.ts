@@ -81,7 +81,8 @@ async function probeHosts(kind: "agent" | "script", hosts: Named[]) {
       network: { httpsHosts, controlPlaneHosts: [], resolve, dial },
       container: { engine: "podman", image: { reference: TEST_IMAGE, pull: "missing" }, graceMs: 30_000, stateLocations: [], owner: "preflight-network-test", pod, services: [] },
       stopDescendants: true,
-      launch: () => ({ argv: ["/bin/sh", "/workspace/probe.sh"], environment: {} }),
+      // As the worker's agent probe does: the proxy variables of the run's network reach the probe through its environment.
+      launch: ({ commandEnvironment }) => ({ argv: ["/bin/sh", "/workspace/probe.sh"], environment: { ...commandEnvironment } }),
     });
   }
   cleanups.push(() => prepared.close());

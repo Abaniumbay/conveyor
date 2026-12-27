@@ -111,7 +111,9 @@ const reason = unusableReason(REAL_ENGINES[0]);
   const claudeResult = `printf '%s\\n' '${JSON.stringify({ type: "result", session_id: "s1", structured_output: { version: 1, outcome: "success", status: "done", summary: "done", reason: null, metrics: {}, artifacts: [] }, usage: {} })}'`;
 
   test("AC-11.1 the agent preflight container carries the restrictions of the agent run's own container, started through the agent's launch", async () => {
-    const w = await agentWorld(cleanups, { realEngine: true, root: { image: { reference: TEST_IMAGE } }, extra: { settings: { resources: { memory: "256MiB", cpus: 1 } } } });
+    // The agent preflight requires Git in the image (a script's Git is the worker host's), so the image of this run holds a Git.
+    const gitImage = await derived("conveyor-test-git:local", { git: 'echo "git version 2.43.0"' });
+    const w = await agentWorld(cleanups, { realEngine: true, root: { image: { reference: gitImage } }, extra: { settings: { resources: { memory: "256MiB", cpus: 1 } } } });
     await writeFile(path.join(w.dir("harness-bin"), "claude"), `#!/bin/sh\ncat > /dev/null\n${claudeResult}\n`, { mode: 0o755 });
     await new EnvironmentChecker({ config: () => w.config, checks: () => w.store.environmentChecks(), execution: w.execution }).pass();
     expect(await w.run("", { key: "key-1" })).toMatchObject({ status: "pass" });
@@ -127,6 +129,11 @@ const reason = unusableReason(REAL_ENGINES[0]);
     // Every writable mount of the probe (a mount without `:ro`) is a writable mount of the agent run too.
     const writable = (call: string[]) => call.flatMap((argument, at) => (call[at - 1] === "--volume" && !argument.endsWith(":ro") ? [argument.split(":")[1]!] : []));
     for (const target of writable(probe)) expect(writable(agent)).toContain(target);
+    // A mount that both have is read-only for the probe exactly when it is for the agent, and both run in a pod of their own network.
+    const mounts = (call: string[]) => new Map(call.flatMap((argument, at) => (call[at - 1] === "--volume" ? [[argument.split(":")[1]!, argument.endsWith(":ro")] as const] : [])));
+    for (const [target, readOnly] of mounts(probe)) if (mounts(agent).has(target)) expect(mounts(agent).get(target)).toBe(readOnly);
+    expect(probe.includes("--pod")).toBe(agent.includes("--pod"));
+    expect(probe.includes("--network")).toBe(agent.includes("--network"));
   });
 
   test("AC-11.2 the agent preflight meets the read-only root the agent run would meet, and does not work around it", async () => {
