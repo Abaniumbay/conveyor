@@ -339,6 +339,16 @@ function recordRefinement(store: ConveyorStore): void {
   store.setIssueMetadata(issue.id, { type: "Feature", fields: { Effort: "Low" } });
 }
 
+/** The refinement review approves the breakdown. */
+function approveBreakdown(store: ConveyorStore): void {
+  const issue = store.getIssue("issue")!;
+  const body = upsertManagedSection(issue.body, "breakdown", renderBreakdownPlan({ decision: "no-split", review: "approved" }), parseManagedSections(issue.body).revision);
+  store.upsertIssue({ ...issue, body, sourceUpdatedAt: new Date().toISOString() });
+}
+
+/** What a stage records on the item before its own work. */
+const RECORDS: Record<string, (store: ConveyorStore) => void> = { refinement: recordRefinement, "refinement-review": approveBreakdown };
+
 export interface DeliveryWorldOptions {
   requireDescription?: boolean;
   pauseBeforeChangeEnsure?: boolean;
@@ -582,13 +592,8 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
       failIfAsked(options, stage, agentRuns, input.signal);
       const reported = options.agentResult?.({ stage, count: agentRuns.filter((entry) => entry === stage).length });
       if (reported) return { ...envelope(`${stage} done`), stageResult: reported };
-      if (stage === "refinement") {
-        recordRefinement(store);
-      } else if (stage === "refinement-review") {
-        const issue = store.getIssue("issue")!;
-        const body = upsertManagedSection(issue.body, "breakdown", renderBreakdownPlan({ decision: "no-split", review: "approved" }), parseManagedSections(issue.body).revision);
-        store.upsertIssue({ ...issue, body, sourceUpdatedAt: new Date().toISOString() });
-      } else if (stage === "planning") {
+      RECORDS[stage]?.(store);
+      if (stage === "planning") {
         // tara: the plan item.setTestPlan would record, one case for the criterion.
         const issue = store.getIssue("issue")!;
         const plan = renderTestPlanSection({

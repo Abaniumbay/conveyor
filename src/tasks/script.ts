@@ -112,6 +112,18 @@ function tail(text: string): string {
   return out;
 }
 
+/**
+ * The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
+ * start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
+ */
+function engineExit(error: RunnerProcessError, code: number, at: { step: string; script: string; engine: string; couldNot: string }): Error {
+  const wrote = error.stderr.trim() ? `: ${tail(error.stderr)}` : "";
+  // 125 is the engine's own failure and may pass next time. 126 and 127 mean a command was not found or could not be run,
+  // by the script or by the engine starting it: the output says which, and another run would not change it.
+  if (code === 125) return new InfrastructureError(`${at.step}: ${at.couldNot} (exit 125)${wrote}`, { cause: error });
+  return new ScriptFailedError(`${at.step}: ${at.script} exited ${code} in the ${at.engine} container: a command was not found or could not be run, or the container could not start${wrote}`, { cause: error });
+}
+
 /** What a script step's failed process means: a temporary failure, a fault to try again, or the script's own failure. */
 function scriptProcessError(error: unknown, { phase, script, engine }: { phase: string; script: string; engine: string | null }): unknown {
   const step = `script.run ${phase}`;
@@ -124,15 +136,7 @@ function scriptProcessError(error: unknown, { phase, script, engine }: { phase: 
   }
   const code = error.exitCode;
   if (code === EX_TEMPFAIL) return new TransientScriptError(`${step}: ${script} exited ${EX_TEMPFAIL} (temporary failure)${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, options);
-  // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
-  // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
-  if (engine && code !== null && ENGINE_FAILURES.includes(code) && error.stdout.trim() === "") {
-    const wrote = error.stderr.trim() ? `: ${tail(error.stderr)}` : "";
-    // 125 is the engine's own failure and may pass next time. 126 and 127 mean a command was not found or could not be run,
-    // by the script or by the engine starting it: the output says which, and another run would not change it.
-    if (code === 125) return new InfrastructureError(`${step}: ${couldNot} (exit 125)${wrote}`, options);
-    return new ScriptFailedError(`${step}: ${script} exited ${code} in the ${engine} container: a command was not found or could not be run, or the container could not start${wrote}`, options);
-  }
+  if (engine && code !== null && ENGINE_FAILURES.includes(code) && error.stdout.trim() === "") return engineExit(error, code, { step, script, engine, couldNot });
   // 128 and above is a signal: something outside the script may have ended it, so it is tried again.
   if (code === null || code === 0 || code >= 128) return new InfrastructureError(`${step} failed: ${error.message}`, options);
   // A script that wrote its error to stdout only still shows it.
