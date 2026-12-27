@@ -6,7 +6,7 @@ export interface EnvironmentSummary {
   /** Failed while a problem is open; unchecked until a check completed. */
   status: "healthy" | "failed" | "unchecked";
   problems: Array<{ prerequisite: string; detail: string; workerId: string; openedAt: string }>;
-  /** When the last check completed; null when none did. */
+  /** When the last conclusive check completed; null when none did. */
   checkedAt: string | null;
 }
 
@@ -14,6 +14,6 @@ export function environmentSummary(store: Partial<EnvironmentStore>, repositoryI
   const checks = store.environmentChecks?.();
   if (!checks) return { status: "unchecked", problems: [], checkedAt: null };
   const problems = checks.openProblems(repositoryId).map(({ prerequisite, detail, workerId, openedAt }) => ({ prerequisite, detail, workerId, openedAt }));
-  const checkedAt = checks.history(repositoryId).at(0)?.completedAt ?? null;
+  const checkedAt = checks.lastConclusiveAt(repositoryId);
   return { status: problems.length > 0 ? "failed" : checkedAt === null ? "unchecked" : "healthy", problems, checkedAt };
 }

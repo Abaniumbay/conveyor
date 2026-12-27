@@ -178,6 +178,12 @@ export class EnvironmentChecks {
     return (this.database.query("SELECT DISTINCT worker_id FROM environment_checks WHERE repository_id = ? AND environment = ? ORDER BY worker_id").all(repositoryId, environment) as { worker_id: string }[]).map((row) => row.worker_id);
   }
 
+  /** When the newest conclusive check of a repository completed; null when none did (inconclusive ones say nothing of its health). */
+  lastConclusiveAt(repositoryId: string): string | null {
+    const row = this.database.query("SELECT completed_at FROM environment_checks WHERE repository_id = ? AND result != 'inconclusive' ORDER BY completed_at DESC, rowid DESC LIMIT 1").get(repositoryId) as { completed_at: string } | null;
+    return row?.completed_at ?? null;
+  }
+
   /** Every check of a repository, newest first. */
   history(repositoryId: string): EnvironmentCheckRecord[] {
     return (this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? ORDER BY completed_at DESC, rowid DESC").all(repositoryId) as CheckRow[]).map(toCheck);
