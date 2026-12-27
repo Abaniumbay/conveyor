@@ -351,6 +351,8 @@ export async function deliveryWorld(options: {
   afterLabelWrite?: (labels: readonly string[]) => void | Promise<void>;
   /** Puts a check-only stage `before-<stage>`, whose gate passes at once, directly before each of these stages. */
   checkOnlyStageBefore?: readonly string[];
+  /** The route the implementation stage's `ciGate` takes when CI fails, as a pipeline that hands a CI failure to an earlier stage has it. */
+  ciGateOnFail?: { return: string };
   /** Adds a check-only `ci-gate` stage before review, as a repository that gates on CI in its own stage does. */
   ciGateStage?: boolean;
   /** Every agent invocation fails with this error before doing any work, as a crashed runner does. */
@@ -414,6 +416,7 @@ export async function deliveryWorld(options: {
   if (options.ci) repository.ci = { ...repository.ci, ...(options.ci.mode ? { mode: options.ci.mode } : {}), ...(options.ci.quality ? { quality: options.ci.quality } : {}) };
   repository.overrides = {
     stages: {
+      ...(options.ciGateOnFail ? { implementation: { "exit-gate": { ciGate: { onFail: options.ciGateOnFail } } } } : {}),
       deploy: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe", ...scriptMode } } } },
       verify: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
     },

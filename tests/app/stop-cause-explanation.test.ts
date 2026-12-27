@@ -70,8 +70,11 @@ async function returnLimitWorld(maxReturns: number): Promise<DeliveryWorld> {
 
 /** The reconciler's part after a stop: the item's projection and labels show it stopped, as the service reads it. */
 function settled(w: DeliveryWorld): DeliveryWorld {
-  const state = w.store.getStageState("issue")!;
-  w.store.setIssueProjection("issue", { stage: state.stageId, state: state.status, warning: null });
+  const labels = w.labelWrites.at(-1)!;
+  const stage = labels.find((label) => label.startsWith("conveyor:") && !["conveyor:blocked", "conveyor:error", "conveyor:needs-intervention", "conveyor:rejected"].includes(label))!.slice("conveyor:".length);
+  const state = ["blocked", "error", "needs-intervention", "rejected"].find((candidate) => labels.includes(`conveyor:${candidate}`))!;
+  w.editLabelsOnGitHub(() => labels);
+  w.store.setIssueProjection("issue", { stage, state, warning: null });
   return w;
 }
 
@@ -127,5 +130,93 @@ describe("a return-limit stop", () => {
     expect(after).toEqual(before);
     expect(after.why).toContain("4 review findings are still open");
     expect(after.whatHappened).not.toBe(fallbackSentence("blocked"));
+  });
+});
+
+// --- Required CI that failed again after its automatic rerun ---------------------------------------------------
+
+const failedRun = (id: string, name: string): CiRun => ({ id, name, url: `https://ci.test/${id}`, state: "failed", canRerun: true, hasLog: true });
+
+/** The item's required checks fail, the same head comes back and each check is rerun once; every rerun fails again, so the item stops. */
+async function ciStopWorld(names: string[], handoff = true): Promise<DeliveryWorld> {
+  let w!: DeliveryWorld;
+  w = await deliveryWorld({
+    ...(handoff ? { ciGateOnFail: { return: "planning" } } : {}),
+    ciRunsFor: () => w.ci.reruns === 0 ? names.map((name, index) => failedRun(String(index + 1), name)) : names.map((name, index) => failedRun(String(index + 1 + 10 * w.ci.reruns), name)),
+  });
+  try {
+    await w.drive(300, () => w.store.getStageState("issue")?.status === "needs-intervention");
+  } catch (error) {
+    await w.close();
+    throw error;
+  }
+  return settled(w);
+}
+
+describe("a stop after required CI failed again on its rerun", () => {
+  test("AC-4.1: the why names the check and says it failed again after being rerun", async () => {
+    const view = explain(await once("ci-1", () => ciStopWorld(["unit-tests"])));
+    expect(view.certainty).toBe("certain");
+    expect(view.why).toContain("unit-tests");
+    expect(view.why).toContain("again");
+    expect(view.why).toContain("rerun");
+    expect(view.why).not.toContain("not known");
+  });
+});
+
+const prompts = (w: DeliveryWorld, stage: string) => w.prompts.filter((entry) => entry.stage === stage).map((entry) => entry.prompt);
+async function until(condition: () => boolean, what: string): Promise<void> {
+  for (let attempt = 0; attempt < 600; attempt += 1) {
+    if (condition()) return;
+    await Bun.sleep(10);
+  }
+  throw new Error(`Timed out waiting for ${what}`);
+}
+/** The reconciler's part after an owner's retry: the item's projection and stage follow the labels GitHub now carries. */
+function followLabels(w: DeliveryWorld): void {
+  Object.assign(w.service as object, {
+    reconcileRepository: async () => {
+      const stage = w.sourceLabels().find((label) => label.startsWith("conveyor:") && !label.startsWith("conveyor:blocked"))!.slice("conveyor:".length);
+      w.store.setIssueProjection("issue", { stage, state: "active", warning: null });
+      w.store.setStageState({ issueId: "issue", stageId: stage, status: "ready", feedbackCycle: 0, configHash: w.config.hash });
+    },
+  });
+}
+const choose = (w: DeliveryWorld, optionId: string, note = "") => (followLabels(w), w.service.webSources().commands.dispatch("item.choose", { issueId: "issue", optionId, note }, OWNER));
+
+
+describe("the options of a CI stop", () => {
+  test("AC-4.2: every check that failed again is named", async () => {
+    const view = explain(await once("ci-2", () => ciStopWorld(["unit-tests", "lint"])));
+    expect(view.why).toContain("unit-tests");
+    expect(view.why).toContain("lint");
+  });
+
+  test("AC-5.1: the first stop recommends the retry that hands the failure to the stage the handoff names, and choosing it starts that agent with the failure", async () => {
+    const w = await ciStopWorld(["unit-tests"]);
+    world = w;
+    const view = explain(w);
+    expect(recommendedOf(view)).toHaveLength(1);
+    expect(recommendedOf(view)[0]).toMatchObject({ kind: "retry-now" });
+    expect(recommendedOf(view)[0]!.action).toContain("the planning stage");
+    expect(recommendedOf(view)[0]!.action).not.toContain("the quality stage");
+    const before = prompts(w, "planning").length;
+    await choose(w, recommendedOf(view)[0]!.id);
+    expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: "planning", projectedState: "active" });
+    await w.drive(50, () => prompts(w, "planning").length > before);
+    expect(prompts(w, "planning")[before]).toContain("unit-tests");
+  });
+
+  test("AC-5.2: on a repeated stop at the same head the recommendation is not that retry", async () => {
+    const w = await ciStopWorld(["unit-tests"]);
+    world = w;
+    const first = explain(w);
+    await choose(w, recommendedOf(first)[0]!.id);
+    await w.drive(40, () => w.store.listStageTransitions("issue").filter((transition) => transition.kind === "stopped").length >= 2);
+    settled(w);
+    const second = explain(w);
+    expect(second.stopId).not.toBe(first.stopId);
+    expect(recommendedOf(second)).toHaveLength(1);
+    expect(recommendedOf(second)[0]!.kind).not.toBe("retry-now");
   });
 });
