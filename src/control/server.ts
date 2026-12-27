@@ -328,13 +328,12 @@ function registerControlCommands(sources: ControlSources, info: ControlInfo, hoo
 
 export function createControlHandler(sources: ControlSources, info: ControlInfo, hooks: ControlHooks = {}) {
   registerControlCommands(sources, info, hooks);
-  return async (request: Request): Promise<Response> => {
+  const handle = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname}`;
     try {
       if (route === "GET /v1/status") return json(status(sources, info));
       if (route === "GET /v1/board") return json(board(sources, boardAll(url)));
-      if (route === "GET /v1/environments") return json(Object.keys(sources.config.repositories).map((id) => ({ id, ...environmentSummary(sources.store, id) })));
       if (route === "GET /v1/github-calls") return json(await sources.githubCallReport());
       if (route === "GET /v1/reports/findings") {
         const repository = url.searchParams.get("repository");
@@ -491,6 +490,11 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
       return json({ error: error instanceof Error ? error.message : String(error) }, 409);
     }
   };
+  // Every repository's environment check state, even before a conclusive result.
+  return async (request: Request): Promise<Response> =>
+    request.method === "GET" && new URL(request.url).pathname === "/v1/environments"
+      ? json(Object.keys(sources.config.repositories).map((id) => ({ id, ...environmentSummary(sources.store, id) })))
+      : handle(request);
 }
 
 /** Serves the control API on `socket`; refuses to start when another live process holds it. */

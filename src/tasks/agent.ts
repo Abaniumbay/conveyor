@@ -196,11 +196,8 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   config: runConfig,
   defaultWait: { timeoutMs: null, pollMs: 60_000 },
   async run({ context, config, deps, instance }: TaskArgs<RunConfig, unknown, Deps>) {
-    // An agent waits, before anything starts, for a prerequisite of its environment that is confirmed failed.
-    await deps.environment?.settled(deps.repository.id, "agent");
-    const harnesses = [...new Set((config.agents ?? [config.agent!]).flatMap((id) => { const runner = deps.config.runners[deps.config.agents[id]?.runner ?? ""]; return runner && isHarnessRunner(runner) ? [runner.type] : []; }))];
-    const wait = environmentWait(deps.store, { repositoryId: deps.repository.id, issueId: deps.issueId, needs: { environment: "agent", harnesses, services: resolveStepServices(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, undefined) } });
-    if (wait) return wait;
+    const held = await agentEnvironmentWait(deps, config, instance.stage);
+    if (held) return held;
     let answered: Answered | null = null;
     if (instance.resumed) {
       const prior = priorQuestion(deps, instance.stage, instance.idempotencyKey);
@@ -213,9 +210,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
 
     const listed = config.agents ?? [config.agent!];
     // An answered question goes back to the agent that asked it, first.
-    const order = answered?.agentId && listed.includes(answered.agentId)
-      ? [answered.agentId, ...listed.filter((id) => id !== answered!.agentId)]
-      : listed;
+    const order = askedFirst(listed, answered?.agentId);
     for (const [index, agentId] of order.entries()) {
       // Another agent cannot continue the asker's session: it starts fresh with the question and answer.
       const forThisAgent = answered?.agentId && answered.agentId !== agentId ? { ...answered, sessionId: null } : answered;
@@ -232,6 +227,18 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
     throw new Error("agent.run has no agent to run");
   },
 };
+
+/** The agents in the order they are tried: the one that asked a question first. */
+function askedFirst(listed: readonly string[], asked: string | null | undefined): readonly string[] {
+  return asked && listed.includes(asked) ? [asked, ...listed.filter((id) => id !== asked)] : listed;
+}
+
+/** What holds an agent before anything starts: a prerequisite of its environment that is confirmed failed. */
+async function agentEnvironmentWait(deps: Deps, config: RunConfig, stageId: string): Promise<TaskResult | null> {
+  await deps.environment?.settled(deps.repository.id, "agent");
+  const types = (config.agents ?? [config.agent!]).flatMap((id) => { const runner = deps.config.runners[deps.config.agents[id]?.runner ?? ""]; return runner && isHarnessRunner(runner) ? [runner.type] : []; });
+  return environmentWait(deps.store, { repositoryId: deps.repository.id, issueId: deps.issueId, needs: { environment: "agent", harnesses: [...new Set(types)], services: resolveStepServices(deps.config, { repositoryId: deps.repository.id, stageId }, undefined) } });
+}
 
 class WorkspaceInfrastructureError extends InfrastructureError {}
 

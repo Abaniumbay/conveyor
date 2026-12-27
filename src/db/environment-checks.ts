@@ -113,46 +113,50 @@ export class EnvironmentChecks {
         const open = this.database.query("SELECT * FROM environment_problems WHERE repository_id = ? AND prerequisite = ? AND worker_id = ? AND resolved_at IS NULL")
           .get(input.repositoryId, prerequisite.id, input.workerId) as ProblemRow | null;
         if (prerequisite.status === "failed") {
-          if (open) {
-            this.database.query("UPDATE environment_problems SET last_confirmed_at = ?, attempts = attempts + 1, detail = ? WHERE id = ?").run(completedAt, prerequisite.detail, open.id);
-            continue;
-          }
-          const problemId = randomUUID();
-          this.database.query("INSERT INTO environment_problems(id, repository_id, prerequisite, worker_id, detail, opened_at, last_confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-            .run(problemId, input.repositoryId, prerequisite.id, input.workerId, prerequisite.detail, completedAt, completedAt);
-          // Reported once per occurrence, in the same transaction that opened it.
-          eventLog(this.database).append("environment.problemReported", { problemId, prerequisite: prerequisite.id, workerId: input.workerId, detail: prerequisite.detail }, scope);
-          // The owner's push report: one event per occurrence (its id is the problem), durable like the problem itself, for every subscription (an account with all categories off has none). The text is built from the stored problem when it is sent.
-          const pushId = `environment:${problemId}`;
-          const pushed = this.database.query("INSERT INTO push_events(id, category, target, created_at) VALUES (?, 'environment', ?, ?) ON CONFLICT(id) DO NOTHING").run(pushId, input.repositoryId, completedAt);
-          if (pushed.changes > 0) {
-            this.database.query(`INSERT INTO push_event_subscriptions(event_id, subscription_id)
-              SELECT ?, s.id FROM push_subscriptions s`).run(pushId);
-          }
-          opened.push(toProblem(this.database.query("SELECT * FROM environment_problems WHERE id = ?").get(problemId) as ProblemRow));
-        } else if (open) {
+          if (open) this.database.query("UPDATE environment_problems SET last_confirmed_at = ?, attempts = attempts + 1, detail = ? WHERE id = ?").run(completedAt, prerequisite.detail, open.id);
+          else opened.push(this.#open(input, prerequisite, completedAt));
+        } else if (open && (/^(agent|script):/.test(prerequisite.id) || !this.#failsElsewhere(input, prerequisite.id))) {
           // An environment-neutral prerequisite (a command, a host, a service) stays open while another environment's latest conclusive check on this worker still fails it.
-          if (!/^(agent|script):/.test(prerequisite.id) && this.#failsElsewhere(input, prerequisite.id)) continue;
-          this.database.query("UPDATE environment_problems SET resolved_at = ?, last_confirmed_at = ? WHERE id = ?").run(completedAt, completedAt, open.id);
-          this.database.query("DELETE FROM environment_waits WHERE problem_id = ?").run(open.id);
-          eventLog(this.database).append("environment.problemResolved", { problemId: open.id, prerequisite: open.prerequisite, workerId: open.worker_id }, scope);
-          resolved.push(toProblem({ ...open, resolved_at: completedAt }));
+          resolved.push(this.#resolve(open, completedAt));
         }
       }
       // A requirement the configuration no longer declares cannot be passed by a later check: its problem is retired by the first conclusive check of the replacement.
-      if (input.declared) {
-        const declared = new Set(input.declared);
-        const retired = (id: string) => (/^(command|host|service):/.test(id) || id === "memory" || (input.environment === "agent" && /^(harness|login):/.test(id))) && !declared.has(id);
-        for (const open of this.database.query("SELECT * FROM environment_problems WHERE repository_id = ? AND worker_id = ? AND resolved_at IS NULL").all(input.repositoryId, input.workerId) as ProblemRow[]) {
-          if (!retired(open.prerequisite)) continue;
-          this.database.query("UPDATE environment_problems SET resolved_at = ?, last_confirmed_at = ? WHERE id = ?").run(completedAt, completedAt, open.id);
-          this.database.query("DELETE FROM environment_waits WHERE problem_id = ?").run(open.id);
-          eventLog(this.database).append("environment.problemResolved", { problemId: open.id, prerequisite: open.prerequisite, workerId: open.worker_id }, scope);
-          resolved.push(toProblem({ ...open, resolved_at: completedAt }));
-        }
-      }
+      if (input.declared) resolved.push(...this.#retire(input, input.declared, completedAt));
       return { recorded: true, opened, resolved };
     })();
+  }
+
+  /** Opens the problem of a failed prerequisite and reports it, once per occurrence, in the same transaction. */
+  #open(input: CheckInput, prerequisite: PrerequisiteOutcome, completedAt: string): EnvironmentProblem {
+    const problemId = randomUUID();
+    this.database.query("INSERT INTO environment_problems(id, repository_id, prerequisite, worker_id, detail, opened_at, last_confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(problemId, input.repositoryId, prerequisite.id, input.workerId, prerequisite.detail, completedAt, completedAt);
+    eventLog(this.database).append("environment.problemReported", { problemId, prerequisite: prerequisite.id, workerId: input.workerId, detail: prerequisite.detail }, { repositoryId: input.repositoryId });
+    // The owner's push report: one event per occurrence (its id is the problem), durable like the problem itself, for every subscription (an account with all categories off has none). The text is built from the stored problem when it is sent.
+    const pushId = `environment:${problemId}`;
+    const pushed = this.database.query("INSERT INTO push_events(id, category, target, created_at) VALUES (?, 'environment', ?, ?) ON CONFLICT(id) DO NOTHING").run(pushId, input.repositoryId, completedAt);
+    if (pushed.changes > 0) {
+      this.database.query(`INSERT INTO push_event_subscriptions(event_id, subscription_id)
+        SELECT ?, s.id FROM push_subscriptions s`).run(pushId);
+    }
+    return toProblem(this.database.query("SELECT * FROM environment_problems WHERE id = ?").get(problemId) as ProblemRow);
+  }
+
+  /** Resolves an open problem and lets its waiters go. */
+  #resolve(open: ProblemRow, completedAt: string): EnvironmentProblem {
+    this.database.query("UPDATE environment_problems SET resolved_at = ?, last_confirmed_at = ? WHERE id = ?").run(completedAt, completedAt, open.id);
+    this.database.query("DELETE FROM environment_waits WHERE problem_id = ?").run(open.id);
+    eventLog(this.database).append("environment.problemResolved", { problemId: open.id, prerequisite: open.prerequisite, workerId: open.worker_id }, { repositoryId: open.repository_id });
+    return toProblem({ ...open, resolved_at: completedAt });
+  }
+
+  /** Resolves the open problems of a worker for requirements the configuration no longer declares. */
+  #retire(input: CheckInput, declared: readonly string[], completedAt: string): EnvironmentProblem[] {
+    const kept = new Set(declared);
+    const retired = (id: string) => (/^(command|host|service):/.test(id) || id === "memory" || (input.environment === "agent" && /^(harness|login):/.test(id))) && !kept.has(id);
+    return (this.database.query("SELECT * FROM environment_problems WHERE repository_id = ? AND worker_id = ? AND resolved_at IS NULL").all(input.repositoryId, input.workerId) as ProblemRow[])
+      .filter((open) => retired(open.prerequisite))
+      .map((open) => this.#resolve(open, completedAt));
   }
 
   #failsElsewhere(key: EnvironmentKey, prerequisite: string): boolean {

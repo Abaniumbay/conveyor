@@ -5,6 +5,10 @@ import { isEventOf, type StoredEvent } from "../events/catalogue";
 import { changeTopic, ciTopic, ENVIRONMENT_TOPIC, issueTopic, WORKERS_TOPIC } from "../events/topics";
 import type { ExecutionStore } from "../db/journal";
 
+/** A conclusive check can free one environment of a problem that another still has open (no problem resolves then), so every one wakes the waiters to look again. */
+const wakesEnvironment = (event: StoredEvent): boolean =>
+  isEventOf(event, "environment.problemResolved") || (isEventOf(event, "environment.checked") && event.payload.result !== "inconclusive");
+
 /** Pull request actions that change what a wait on the pull request decides. */
 const CHANGE_ACTIONS = new Set(["synchronize", "closed", "reopened", "edited", "ready_for_review", "converted_to_draft"]);
 
@@ -42,9 +46,7 @@ export class WaitDispatcher {
     }
     if (isEventOf(event, "worker.leaseEnded") || (isEventOf(event, "worker.presenceChanged") && event.payload.presence === "connected")
       || (isEventOf(event, "worker.drainChanged") && !event.payload.drained)) return [WORKERS_TOPIC];
-    // A conclusive check can free one environment of a problem that another still has open (no problem resolves then), so every one wakes the waiters to look again.
-    if (isEventOf(event, "environment.problemResolved") || (isEventOf(event, "environment.checked") && event.payload.result !== "inconclusive")) return [ENVIRONMENT_TOPIC];
-    return [];
+    return wakesEnvironment(event) ? [ENVIRONMENT_TOPIC] : [];
   }
 
   /** Wakes, once per burst, every item whose current wait subscribes to a topic of `event`. */

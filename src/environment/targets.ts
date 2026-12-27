@@ -65,7 +65,8 @@ function agentKinds(config: ConveyorConfig, repositoryId: string, pipeline: stri
 }
 
 /** The spec of one probe: the job's container as its run would start it. */
-function specOf(config: ConveyorConfig, repositoryId: string, environment: EnvironmentKind, image: Image, kind: AgentKind | null, httpsHosts: readonly string[], timeoutMs: number): EnvironmentProbe["spec"] {
+function specOf(config: ConveyorConfig, repositoryId: string, environment: EnvironmentKind, image: Image, job: { kind: AgentKind | null; httpsHosts: readonly string[]; timeoutMs: number }): EnvironmentProbe["spec"] {
+  const { kind, httpsHosts, timeoutMs } = job;
   const requires = config.repositories?.[repositoryId]?.requires ?? EMPTY;
   const services = resolvePodServices(config, { repositoryId }, { settings: { services: requires.services } });
   const resources = resolveResources(config, { repositoryId }, undefined);
@@ -79,7 +80,7 @@ function specOf(config: ConveyorConfig, repositoryId: string, environment: Envir
 
 function targetOf(config: ConveyorConfig, repositoryId: string, environment: EnvironmentKind, image: Image, kinds: readonly (AgentKind | null)[], timeoutMs: number): EnvironmentTarget {
   const requires = config.repositories?.[repositoryId]?.requires ?? EMPTY;
-  const specs = kinds.map((kind) => ({ harness: kind?.type ?? null, spec: specOf(config, repositoryId, environment, image, kind, kind ? kind.httpsHosts : resolveStepAccess(config, { repositoryId }, undefined).httpsHosts, timeoutMs) }));
+  const specs = kinds.map((kind) => ({ harness: kind?.type ?? null, spec: specOf(config, repositoryId, environment, image, { kind, httpsHosts: kind ? kind.httpsHosts : resolveStepAccess(config, { repositoryId }, undefined).httpsHosts, timeoutMs }) }));
   const fingerprint = createHash("sha256").update(JSON.stringify({ environment, requires, specs: specs.map((one) => ({ ...one, spec: { ...one.spec, timeoutMs: 0 } })) })).digest("hex");
   const probes = specs.map(({ harness, spec }): EnvironmentProbe => ({ repositoryId, environment, harness, spec }));
   const secrets = (specs[0]?.spec.services ?? []).flatMap((service) => Object.values(service.values ?? {}));

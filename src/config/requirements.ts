@@ -35,21 +35,22 @@ function comparator(text: string): Comparator | null {
     case ">": return (version) => compare(version, bound) > 0;
     case "<=": return (version) => compare(version, bound) <= 0;
     case "<": return (version) => compare(version, bound) < 0;
-    case "^": {
-      // Compatible: the left-most non-zero part stays.
-      const upper: Version = bound.major > 0 || parts === 1 ? { major: bound.major + 1, minor: 0, patch: 0 } : bound.minor > 0 || parts === 2 ? { major: 0, minor: bound.minor + 1, patch: 0 } : { major: 0, minor: 0, patch: bound.patch + 1 };
-      return (version) => compare(version, bound) >= 0 && compare(version, upper) < 0;
-    }
-    case "~": {
-      const upper: Version = parts === 1 ? { major: bound.major + 1, minor: 0, patch: 0 } : { major: bound.major, minor: bound.minor + 1, patch: 0 };
-      return (version) => compare(version, bound) >= 0 && compare(version, upper) < 0;
-    }
-    default: {
-      if (parts === 3) return (version) => compare(version, bound) === 0;
-      const upper: Version = parts === 1 ? { major: bound.major + 1, minor: 0, patch: 0 } : { major: bound.major, minor: bound.minor + 1, patch: 0 };
-      return (version) => compare(version, bound) >= 0 && compare(version, upper) < 0;
-    }
+    case "^": return within(bound, caretUpper(bound, parts));
+    case "~": return within(bound, tildeUpper(bound, parts));
+    default: return parts === 3 ? (version) => compare(version, bound) === 0 : within(bound, tildeUpper(bound, parts));
   }
+}
+
+const within = (bound: Version, upper: Version): Comparator => (version) => compare(version, bound) >= 0 && compare(version, upper) < 0;
+
+/** Compatible: the left-most non-zero part stays. */
+function caretUpper(bound: Version, parts: number): Version {
+  if (bound.major > 0 || parts === 1) return { major: bound.major + 1, minor: 0, patch: 0 };
+  return bound.minor > 0 || parts === 2 ? { major: 0, minor: bound.minor + 1, patch: 0 } : { major: 0, minor: 0, patch: bound.patch + 1 };
+}
+
+function tildeUpper(bound: Version, parts: number): Version {
+  return parts === 1 ? { major: bound.major + 1, minor: 0, patch: 0 } : { major: bound.major, minor: bound.minor + 1, patch: 0 };
 }
 
 /** A range: `any`, or comparators separated by spaces that must all hold. Null when it is not one. */
