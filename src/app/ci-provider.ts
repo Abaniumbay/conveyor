@@ -10,6 +10,8 @@ export interface CiRun {
   hasLog: boolean;
   /** GitHub proved this failed check's job never reached a runner or an executable step. */
   neverStarted?: { annotation: string | null };
+  /** The invocation this failed or cancelled run belongs to has not finished: it cannot be rerun yet, though it may be later. */
+  invocationOpen?: boolean;
   /** When the provider started / finished the run; absent or null when it did not say. */
   startedAt?: string | null;
   completedAt?: string | null;
@@ -66,6 +68,8 @@ export class CiRerunRejectedError extends Error {
 /** The provider refused a rerun request without performing it (a rate limit): sending it again later is safe. */
 export class CiRerunDeferredError extends Error {
   override readonly name = "CiRerunDeferredError";
+  /** The refusal is because the run's invocation has not finished, not a rate limit. */
+  constructor(message: string, readonly invocationOpen = false) { super(message); }
 }
 
 export interface CiProvider {

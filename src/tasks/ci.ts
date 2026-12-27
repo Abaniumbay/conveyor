@@ -109,6 +109,7 @@ async function readRuns({ provider, target, listed, rerunIds, reruns }: { provid
       rerunnable: run.canRerun,
       hasLog: run.hasLog,
       ...(run.neverStarted === undefined ? {} : { neverStarted: run.neverStarted }),
+      ...(run.invocationOpen ? { invocationOpen: true } : {}),
       ...(run.group === undefined ? {} : { group: run.group }),
       ...(run.attempt === undefined ? {} : { attempt: run.attempt }),
       ...runTimes(run),
@@ -183,7 +184,8 @@ const load: TaskDefinition<unknown, unknown, Deps> = {
  * A repository pause is different: its fence runs before the provider write,
  * so release these provisional marks and preserve the rerun intent for resume.
  */
-async function rerunCancelled(deps: Deps, target: CiChange, head: string, candidates: CiContext["runs"], at: Date): Promise<void> {
+async function rerunCancelled(deps: Deps, target: CiChange, head: string, candidates: CiContext["runs"], at: Date): Promise<FailedRun[]> {
+  const held: FailedRun[] = [];
   const marks = deps.store.executions();
   const provider = providerOf(deps);
   const { rerun } = classifyRuns(candidates, () => true);
@@ -197,16 +199,18 @@ async function rerunCancelled(deps: Deps, target: CiChange, head: string, candid
           marks.unmarkCi(deps.issueId, head, "rerun", run.name);
           marks.unmarkCi(deps.issueId, head, "rerun-id", run.id);
         }
-        // A rate limit refused the request before it did anything: release the marks so the next attempt sends it.
+        // A refusal before anything happened releases the marks so the next attempt sends it: a run still going is waited for, a rate limit retried.
         if (error instanceof CiRerunDeferredError) {
           marks.unmarkCi(deps.issueId, head, "rerun", run.name);
           marks.unmarkCi(deps.issueId, head, "rerun-id", run.id);
+          if (error.invocationOpen) { held.push(run); continue; }
           throw new InfrastructureError(`Rerunning ${run.name} was deferred: ${error.message}`);
         }
         throw error;
       }
     }
   }
+  return held;
 }
 
 const start: TaskDefinition<z.output<typeof startConfig>, unknown, Deps> = {
@@ -230,7 +234,7 @@ const start: TaskDefinition<z.output<typeof startConfig>, unknown, Deps> = {
     const waiting = await provider.start(target, head, config.retriggerMinutes * 60_000, at.getTime());
     for (const name of waiting) marks.markCi(deps.issueId, head, "started", name, at.toISOString());
 
-    await rerunCancelled(deps, target, head, snapshot.runs.filter((run) => run.rerunnable), at);
+    await rerunCancelled(deps, target, head, snapshot.runs.filter((run) => run.rerunnable && !run.invocationOpen), at);
 
     const announced = snapshot.defined || snapshot.runs.length > 0 || waiting.length > 0;
     if (announced && marks.markCi(deps.issueId, head, "announced", "", at.toISOString()).fresh) {
@@ -271,7 +275,7 @@ const defined: TaskDefinition<unknown, unknown, Deps> = {
 const evaluated: PassedDefinition = {
   name: "ci.passed",
   kind: "check",
-  description: "Passes when every CI run of the change head passed. Pending during the settle window (default 30 s) and while runs are queued or running, until the head's CI finishes or the change gets a new head; reruns a cancelled run once per head without failing the gate; stops blocked when that rerun was used or impossible; fails with focused logs when a run failed. When the same head comes back with those failures still current, reruns each failed check once and waits; a check that fails again on its rerun stops for intervention, one that cannot be rerun or whose rerun the provider rejects stops blocked, and a pass after the rerun is recorded as flaky CI. A second consecutive matching diagnosed failure on a different head stops for intervention; the same head observed again never counts as a repeat. Failures whose tests are all named (by the `ci.junit` report, else the runner's log) follow the repository's flaky-test policy instead: each execution is recorded and a test that failed in one execution and not in another of the same check at the same commit is recorded as flaky; a first named failure with no evidence is rerun once on the same head before it is routed, and when it persists the base branch's result for the same check is compared; a test that fails at the base with the same error is flaky. Only known flaky tests: the failed check is rerun while `ci.flaky.maxReruns` (default 1, counting the diagnostic rerun) allows and the item then stops for intervention naming each test and its tracking issue; a failure the change may have caused goes the gate's normal route.",
+  description: "Passes when every CI run of the change head passed. A failed or cancelled run whose own workflow run has not finished counts as still running: the gate waits, and neither judges nor reruns it until that run has finished. Pending during the settle window (default 30 s) and while runs are queued or running, until the head's CI finishes or the change gets a new head; reruns a cancelled run once per head without failing the gate; stops blocked when that rerun was used or impossible; fails with focused logs when a run failed. When the same head comes back with those failures still current, reruns each failed check once and waits; a check that fails again on its rerun stops for intervention, one that cannot be rerun or whose rerun the provider rejects stops blocked, and a pass after the rerun is recorded as flaky CI. A second consecutive matching diagnosed failure on a different head stops for intervention; the same head observed again never counts as a repeat. Failures whose tests are all named (by the `ci.junit` report, else the runner's log) follow the repository's flaky-test policy instead: each execution is recorded and a test that failed in one execution and not in another of the same check at the same commit is recorded as flaky; a first named failure with no evidence is rerun once on the same head before it is routed, and when it persists the base branch's result for the same check is compared; a test that fails at the base with the same error is flaky. Only known flaky tests: the failed check is rerun while `ci.flaky.maxReruns` (default 1, counting the diagnostic rerun) allows and the item then stops for intervention naming each test and its tracking issue; a failure the change may have caused goes the gate's normal route.",
   reads: ["change", "ci", "repository", "run"],
   writes: [],
   invalidates: [],
@@ -285,13 +289,15 @@ const evaluated: PassedDefinition = {
     const snapshot = context.ci;
     if (!change || !snapshot) return fail(NO_CHANGE);
     const sha = short(snapshot.headSha);
+    // A failed or cancelled check whose invocation has not finished is still running: nothing of it is judged, recorded or rerun yet.
+    const held: CiContext = { ...snapshot, runs: snapshot.runs.map((run) => run.invocationOpen && (run.state === "failed" || run.state === "cancelled") ? { ...run, state: "running" as const } : run) };
     // Writes made for this visit belong to the stage that runs it: a stage that moved on meanwhile publishes nothing.
     if (context.run) {
       const current = deps.store.executions().stageEpoch(deps.issueId);
       if (current !== context.run.stageEpoch) throw new StaleEpochError(deps.issueId, context.run.stageEpoch, current);
     }
-    const observed = await observeFlaky({ deps, snapshot, sha, target: { ...ciChange(change), repository: deps.repository.address }, run: context.run });
-    const result = await gate(args, observed);
+    const observed = await observeFlaky({ deps, snapshot: held, sha, target: { ...ciChange(change), repository: deps.repository.address }, run: context.run });
+    const result = await gate({ ...args, context: { ...context, ci: held } }, observed);
     // A detection is told once: with the gate's own message when it passes after a rerun, else on its own.
     if (!observed.told && observed.fresh.length > 0) { fenceEpoch(deps, context.run); await announceFlaky({ deps, instance, sha, head: snapshot.headSha }, observed.fresh); }
     return result;
@@ -386,7 +392,9 @@ async function legacyGate(input: {
     // A cancelled run is not a failure of the work: its one rerun per head is requested here, so it
     // costs no feedback cycle and does not restart the agent, and the gate keeps waiting for it.
     if (rerun.length > 0) {
-      await rerunCancelled(deps, { ...ciChange(change), repository: deps.repository.address }, snapshot.headSha, rerun, now(deps));
+      const held = await rerunCancelled(deps, { ...ciChange(change), repository: deps.repository.address }, snapshot.headSha, rerun, now(deps));
+      // The provider says the run is still going: wait for it, with its rerun still to come.
+      if (held.length > 0) return waitForCi({ ...scope, running: [...running, ...held] }, rerun.filter((run) => !held.includes(run)), config.settleSeconds)!;
     }
     // A cancelled run whose one rerun was just requested: the gate waits for it.
     const waiting = waitForCi(scope, rerun, config.settleSeconds);
@@ -655,6 +663,7 @@ async function requestReruns(scope: RerunScope & { targets: FailedRun[]; request
   const target: CiChange = { ...ciChange(change), repository: deps.repository.address };
   const provider = providerOf(deps);
   const originals = readMarks<OriginalFailure>(marks, deps.issueId, head, "failed-first");
+  const held: FailedRun[] = [];
   for (const run of targets) {
     // Fence every request against the stage the gate runs in: a pause or stage change in between sends nothing.
     if (context.run && marks.stageEpoch(deps.issueId) !== context.run.stageEpoch) throw new StaleEpochError(deps.issueId, context.run.stageEpoch, marks.stageEpoch(deps.issueId));
@@ -676,14 +685,16 @@ async function requestReruns(scope: RerunScope & { targets: FailedRun[]; request
       // A refusal that did nothing (a rate limit) leaves the check unrequested: release it so the next attempt sends it.
       if (error instanceof CiRerunDeferredError) {
         marks.unmarkCi(deps.issueId, head, "failed-rerun", entry);
+        // The check's run is still going: nothing was recorded, and the next visit sends the request.
+        if (error.invocationOpen) { held.push(run); continue; }
         throw new InfrastructureError(`Rerunning ${run.name} was deferred: ${error.message}`);
       }
       if (error instanceof InfrastructureError) throw error;
       throw new InfrastructureError(`Rerunning ${run.name} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  const names = [...requested.map((request) => request.name), ...targets.map((run) => run.name)];
-  const waitingOn = [...names.map((name) => `${name} (rerun requested)`), ...running.filter((run) => !names.includes(run.name)).map((run) => run.name)];
+  const names = [...requested.map((request) => request.name), ...targets.filter((run) => !held.includes(run)).map((run) => run.name)];
+  const waitingOn = [...names.map((name) => `${name} (rerun requested)`), ...held.map((run) => run.name), ...running.filter((run) => !names.includes(run.name)).map((run) => run.name)];
   return pending(`Waiting for CI at ${sha}: ${waitingOn.join(", ")}.`, ciWait(deps.repository.address, change, head, waitingOn.length, 0));
 }
 

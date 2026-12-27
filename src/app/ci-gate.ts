@@ -252,7 +252,9 @@ export async function evaluateCiGate(input: CiGateInput): Promise<SourceActionOu
   try { allRuns = await provider.list(change, sha); }
   catch (error) { input.observe?.({ error }); throw error; }
   input.observe?.({ runs: allRuns });
-  const checks = allRuns.filter((run) => !ignored.has(run.name) && !awaitingStart.includes(run.name));
+  // A failed or cancelled check whose invocation has not finished is still running: it is neither rerun nor reported yet.
+  const checks = allRuns.filter((run) => !ignored.has(run.name) && !awaitingStart.includes(run.name))
+    .map((run) => run.invocationOpen && (run.state === "failed" || run.state === "cancelled") ? { ...run, state: "running" as const } : run);
   const { running, failed, rerun } = classifyRuns(checks, (run) => run.canRerun && !memory.reruns.has(`${key}:${run.name}`));
   for (const run of rerun) {
     const rerunKey = `${key}:${run.name}`;
