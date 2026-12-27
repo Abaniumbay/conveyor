@@ -16,10 +16,12 @@ import { selectWorkers, slotsOf, type Candidate, type MachineSettings, type Work
 
 /** A connection that has not proven a key within this time is closed. */
 const HANDSHAKE_MS = 10_000;
-/** Connections that have not proven a key yet, at once. */
 /** Hosts a worker on the coordinator's machine dials a loopback listener by. */
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 const WILDCARD_HOSTS = ["0.0.0.0", "::", "[::]"];
+/** The listen address may carry an IPv6 host without its brackets. */
+const bracketed = (host: string): string => (host.includes(":") && !host.startsWith("[") ? `[${host}]` : host);
+/** Connections that have not proven a key yet, at once. */
 const MAX_UNPROVEN = 32;
 const MAX_FRAME_BYTES = 128 * 1024;
 /** How many log lines of one worker are taken in a minute; it could send any number. */
@@ -168,7 +170,8 @@ export class WorkerCoordinator {
       },
     });
     this.#server = server;
-    const hosts = LOOPBACK_HOSTS.includes(address.hostname) || WILDCARD_HOSTS.includes(address.hostname) ? LOOPBACK_HOSTS : [address.hostname];
+    const host = bracketed(address.hostname);
+    const hosts = LOOPBACK_HOSTS.includes(host) || WILDCARD_HOSTS.includes(host) ? LOOPBACK_HOSTS : [host];
     this.#direct = hosts.map((host) => `ws://${host}:${server.port}${WORKER_PATH}`);
     return { url: server.url.href };
   }
