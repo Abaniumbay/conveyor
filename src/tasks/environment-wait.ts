@@ -24,19 +24,23 @@ export function needed(prerequisite: string, needs: EnvironmentNeeds): boolean {
   return true;
 }
 
-/** The open problems that stop a job: those it needs that no checked worker is free of. */
+/** The open problems a job with these needs would meet on one worker: the ones it needs, and for a neutral prerequisite only where its own environment last failed it there. */
+function problemsOn(checks: ReturnType<ConveyorStore["environmentChecks"]>, repositoryId: string, workerId: string, needs: EnvironmentNeeds): EnvironmentProblem[] {
+  return checks.openProblems(repositoryId).filter((problem) => problem.workerId === workerId && needed(problem.prerequisite, needs)
+    && (/^(agent|script):/.test(problem.prerequisite) || checks.failsIn({ repositoryId, environment: needs.environment, workerId }, problem.prerequisite) !== false));
+}
+
+/**
+ * The open problems that stop a job: none while some checked worker is clear of every prerequisite the job needs (the placement
+ * sends it there), otherwise the problems it needs on every checked worker.
+ */
 export function blockingProblems(store: Pick<ConveyorStore, "environmentChecks">, repositoryId: string, needs: EnvironmentNeeds): EnvironmentProblem[] {
   const checks = store.environmentChecks();
-  // A neutral prerequisite (a command, a host) that the job's own environment last passed on that worker does not concern it.
-  const open = checks.openProblems(repositoryId).filter((problem) => needed(problem.prerequisite, needs)
-    && (/^(agent|script):/.test(problem.prerequisite) || checks.failsIn({ repositoryId, environment: needs.environment, workerId: problem.workerId }, problem.prerequisite) !== false));
   const workers = new Set(checks.checkedWorkers(repositoryId, needs.environment));
+  const perWorker = [...workers].map((worker) => problemsOn(checks, repositoryId, worker, needs));
+  if (perWorker.length === 0 || perWorker.some((problems) => problems.length === 0)) return [];
   const blocked: EnvironmentProblem[] = [];
-  for (const problem of open) {
-    const failing = new Set(open.filter((other) => other.prerequisite === problem.prerequisite).map((other) => other.workerId));
-    // A worker that passed leaves the job eligible there.
-    if ([...workers].every((worker) => failing.has(worker)) && !blocked.some((other) => other.prerequisite === problem.prerequisite)) blocked.push(problem);
-  }
+  for (const problem of perWorker.flat()) if (!blocked.some((other) => other.prerequisite === problem.prerequisite)) blocked.push(problem);
   return blocked;
 }
 
@@ -53,7 +57,5 @@ export function environmentWait(
 
 /** Whether a worker has an open problem that a job with these needs would meet there. */
 export function workerHasProblem(store: Pick<ConveyorStore, "environmentChecks">, repositoryId: string, workerId: string, needs: EnvironmentNeeds): boolean {
-  const checks = store.environmentChecks();
-  return checks.openProblems(repositoryId).some((problem) => problem.workerId === workerId && needed(problem.prerequisite, needs)
-    && (/^(agent|script):/.test(problem.prerequisite) || checks.failsIn({ repositoryId, environment: needs.environment, workerId }, problem.prerequisite) !== false));
+  return problemsOn(store.environmentChecks(), repositoryId, workerId, needs).length > 0;
 }

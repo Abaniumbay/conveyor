@@ -161,3 +161,57 @@ describe("an environment-neutral prerequisite seen by two environments", () => {
     expect(fixed.resolved).toHaveLength(1);
   });
 });
+
+describe("what a check did not observe", () => {
+  test("AC-33 AC-39 AC-47: a later check of the other environment passing the host, after the agent's sandbox failure hid it, does not close the problem or report it again", async () => {
+    const store = await ConveyorStore.open(await file());
+    const checks = store.environmentChecks();
+    const script = { ...STATE, environment: "script" as const };
+    checks.setCurrent(STATE);
+    checks.setCurrent(script);
+    const host = (status: "passed" | "failed") => [{ id: "host:registry.example.com", status, detail: "registry.example.com is unreachable" }];
+    const startedAt = new Date().toISOString();
+    checks.record({ ...STATE, startedAt, result: "failed", prerequisites: host("failed") });
+    // The agent's sandbox then fails: the check observes no host at all.
+    checks.record({ ...STATE, startedAt, result: "failed", prerequisites: [{ id: "agent:sandbox", status: "failed", detail: "cannot start" }] });
+    expect(checks.failsIn(STATE, "host:registry.example.com")).toBe(true);
+    const passed = checks.record({ ...script, startedAt, result: "healthy", prerequisites: host("passed") });
+    expect(passed.resolved).toEqual([]);
+    expect(checks.openProblems("app").map((problem) => problem.prerequisite)).toContain("host:registry.example.com");
+    // The sandbox recovers and the host is still down: one occurrence, one report.
+    checks.record({ ...STATE, startedAt, result: "failed", prerequisites: host("failed") });
+    expect(checks.occurrences("app", "host:registry.example.com")).toHaveLength(1);
+    expect(store.events().read({ type: "environment.problemReported" }).filter((event) => (event.payload as { prerequisite: string }).prerequisite === "host:registry.example.com")).toHaveLength(1);
+    store.close();
+  });
+
+  test("AC-41: a check of an environment replaced since says nothing about the current one", async () => {
+    const store = await ConveyorStore.open(await file());
+    const checks = store.environmentChecks();
+    checks.setCurrent(STATE);
+    checks.record({ ...STATE, startedAt: new Date().toISOString(), result: "failed", prerequisites: [{ id: "command:dart", status: "failed", detail: "missing" }] });
+    checks.setCurrent({ ...STATE, fingerprint: "f2" });
+    expect(checks.failsIn(STATE, "command:dart")).toBeNull();
+    store.close();
+  });
+});
+
+describe("a job that two workers with different failures cannot take", () => {
+  test("AC-34 AC-38: it waits when no checked worker is clear of every prerequisite it needs, and goes on when one is", async () => {
+    const store = await ConveyorStore.open(await file());
+    const checks = store.environmentChecks();
+    const w2 = { ...STATE, workerId: "w2" };
+    checks.setCurrent(STATE);
+    checks.setCurrent(w2);
+    const startedAt = new Date().toISOString();
+    const result = (state: typeof STATE, failed: string[]) => checks.record({ ...state, startedAt, result: failed.length > 0 ? "failed" : "healthy", prerequisites: ["command:dart", "command:npm"].map((id) => ({ id, status: failed.includes(id) ? "failed" as const : "passed" as const, detail: `${id} is missing` })) });
+    result(STATE, ["command:dart"]);
+    result(w2, ["command:npm"]);
+    const { blockingProblems } = await import("../../src/tasks/environment-wait");
+    // Neither worker can take a job that needs both commands.
+    expect(blockingProblems(store, "app", { environment: "agent", services: [] }).map((problem) => problem.prerequisite).sort()).toEqual(["command:dart", "command:npm"]);
+    result(w2, []);
+    expect(blockingProblems(store, "app", { environment: "agent", services: [] })).toEqual([]);
+    store.close();
+  });
+});

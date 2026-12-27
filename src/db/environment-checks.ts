@@ -148,12 +148,22 @@ export class EnvironmentChecks {
     return false;
   }
 
-  /** Whether the latest conclusive check of an environment on a worker failed a prerequisite; null when it has none. */
+  /**
+   * Whether the latest conclusive check of an environment on a worker that observed a prerequisite failed it; null when none did.
+   * A check that did not observe it (a sandbox failure hides the hosts) keeps the earlier confirmation, and a check of an
+   * environment that was replaced since (another configuration or image) says nothing about the current one.
+   */
   failsIn(key: EnvironmentKey, prerequisite: string): boolean | null {
-    const row = this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? AND environment = ? AND worker_id = ? AND result != 'inconclusive' ORDER BY completed_at DESC, rowid DESC LIMIT 1")
-      .get(key.repositoryId, key.environment, key.workerId) as CheckRow | null;
-    if (!row) return null;
-    return toCheck(row).prerequisites.some((one) => one.id === prerequisite && one.status === "failed");
+    const current = this.database.query("SELECT fingerprint FROM environment_current WHERE repository_id = ? AND environment = ? AND worker_id = ?")
+      .get(key.repositoryId, key.environment, key.workerId) as { fingerprint: string } | null;
+    const rows = (current
+      ? this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? AND environment = ? AND worker_id = ? AND fingerprint = ? AND result != 'inconclusive' ORDER BY completed_at DESC, rowid DESC LIMIT 50").all(key.repositoryId, key.environment, key.workerId, current.fingerprint)
+      : this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? AND environment = ? AND worker_id = ? AND result != 'inconclusive' ORDER BY completed_at DESC, rowid DESC LIMIT 50").all(key.repositoryId, key.environment, key.workerId)) as CheckRow[];
+    for (const row of rows) {
+      const seen = toCheck(row).prerequisites.find((one) => one.id === prerequisite);
+      if (seen) return seen.status === "failed";
+    }
+    return null;
   }
 
   /** The latest completed check of an environment, conclusive or not. */

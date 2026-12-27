@@ -42,7 +42,8 @@ export class WaitDispatcher {
     }
     if (isEventOf(event, "worker.leaseEnded") || (isEventOf(event, "worker.presenceChanged") && event.payload.presence === "connected")
       || (isEventOf(event, "worker.drainChanged") && !event.payload.drained)) return [WORKERS_TOPIC];
-    if (isEventOf(event, "environment.problemResolved")) return [ENVIRONMENT_TOPIC];
+    // A conclusive check can free one environment of a problem that another still has open (no problem resolves then), so every one wakes the waiters to look again.
+    if (isEventOf(event, "environment.problemResolved") || (isEventOf(event, "environment.checked") && event.payload.result !== "inconclusive")) return [ENVIRONMENT_TOPIC];
     return [];
   }
 

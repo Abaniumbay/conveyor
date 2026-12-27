@@ -200,7 +200,7 @@ export const serve: Command = {
       workers = new WorkerCoordinator({
         workers: control.store.workers(), ...endpoint, version: BUILD.version, repositories: () => Object.keys(config.repositories),
         visibility: (repositoryId) => control.store.repositoryTrustStatus(repositoryId)?.visibility ?? "unknown", promotion: (itemId) => control.store.promotionOf(itemId),
-        avoids: (workerId, request) => workerHasProblem(control.store, request.origin.repositoryId, workerId, { environment: request.harness === undefined ? "script" : "agent", services: [] }),
+        avoids: (workerId, request) => workerHasProblem(control.store, request.origin.repositoryId, workerId, { environment: request.harness === undefined ? "script" : "agent", services: request.services?.names ?? [] }),
       });
       try {
         workers.listen(listenAddress(listen));

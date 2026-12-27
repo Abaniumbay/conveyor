@@ -77,7 +77,7 @@ export interface JobRequest extends Omit<WorkerNeeds, "repository"> {
   id: string;
   origin: JobOrigin;
   /** What the job's services ask for beside the job's own container: the worker holds both, but only the container gets the job's limits. */
-  services?: { memory?: number | undefined; cpus?: number | undefined } | undefined;
+  services?: { memory?: number | undefined; cpus?: number | undefined; /** Their names: a service that failed its readiness on a worker is a problem for the jobs that use it. */ names?: readonly string[] | undefined } | undefined;
 }
 
 const sum = (own: number | undefined, services: number | undefined) => (own === undefined && services === undefined ? undefined : (own ?? 0) + (services ?? 0));
@@ -267,11 +267,13 @@ export class WorkerCoordinator {
     const found = this.#candidates(origin.repositoryId);
     const { names } = found;
     let { candidates } = found;
-    // A check itself goes where it is asked to; a job goes to a worker free of the problems it needs while one fits.
+    // A check itself goes where it is asked to; a job goes only to a worker free of the problems it needs, however busy it is: it
+    // never starts where it would fail, and waits (as for a busy worker) when no such worker fits right now.
     const avoids = this.#options.avoids;
     if (avoids && !id.startsWith("environment-check:")) {
       const clear = candidates.filter((candidate) => !avoids(candidate.id, request));
       if ("workers" in selectWorkers(clear, this.#needs(request))) candidates = clear;
+      else if ("workers" in selectWorkers(candidates, this.#needs(request))) throw this.#wait(request, "every worker that fits has an open environment problem this job needs");
     }
     const selection = selectWorkers(candidates, this.#needs(request));
     if ("reason" in selection) throw new NoWorkerError(selection.reason);
@@ -303,9 +305,9 @@ export class WorkerCoordinator {
   }
 
   /** Remembers that the job waits for a slot and returns what to throw. */
-  #wait(request: JobRequest): NoWorkerError {
+  #wait(request: JobRequest, reason = "every worker that fits is busy"): NoWorkerError {
     this.#waiting.set(request.id, { request, asked: performance.now() });
-    return new NoWorkerError("every worker that fits is busy");
+    return new NoWorkerError(reason);
   }
 
   /** Gives a job to the best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
