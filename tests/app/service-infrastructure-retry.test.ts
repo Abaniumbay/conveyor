@@ -106,14 +106,22 @@ describe("infrastructure failures", () => {
 
   test("AC-10.1 AC-10.2: with no Operator the explanation gives the number of failed attempts and the last attempt's error, whatever the attempts setting is", async () => {
     for (const attempts of [1, 2]) {
-      const { service, store, execute, internals } = await setup(attempts);
-      internals.retryLater = () => {};
-      let call = 0;
-      const spy = spyOn(IssueExecutor.prototype, "execute").mockImplementation(async () => { throw new Error(`boom ${++call}`); });
+      // The runner fails differently on every run; the deterministic retry advancement is the world putting the stage back to ready.
+      const world = await deliveryWorld({
+        failAgent: ({ count }) => new Error(`boom ${count}`),
+        settings: { retries: { infrastructureAttempts: attempts, usageLimitAttempts: "unlimited", minBackoff: "1s", maxBackoff: "4s" } },
+      });
       try {
-        for (let run = 0; run <= attempts; run += 1) await execute(store.getIssue("issue")!);
-        store.setIssueProjection("issue", { stage: "implementation", state: "error", warning: null });
-        const view = explainStop(store, "issue")!;
+        for (let run = 0; run < attempts; run += 1) {
+          await world.step();
+          expect(world.labelWrites).toEqual([]);
+          world.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
+        }
+        await world.step();
+        expect(world.labelWrites.at(-1)).toContain("conveyor:error");
+        // The world's reconciler is stubbed: set the projection the labels it just wrote would give.
+        world.store.setIssueProjection("issue", { stage: "refinement", state: "error", warning: null });
+        const view = explainStop(world.store, "issue")!;
         expect(view.certainty).toBe("certain");
         expect(view.why).not.toMatch(/not known/i);
         expect(view.why).toContain(`${attempts + 1} attempts`);
@@ -121,8 +129,7 @@ describe("infrastructure failures", () => {
         expect(view.why).not.toContain("boom 1");
         expect(view.options.filter((option) => option.recommended)).toHaveLength(1);
       } finally {
-        spy.mockRestore();
-        await service.close();
+        await world.close();
       }
     }
   });
