@@ -1745,6 +1745,8 @@ export const migrations: readonly Migration[] = [
       -- Dropping push_events would cascade into the stop bindings that reference it; keep them aside and put them back.
       CREATE TEMP TABLE push_event_stops_keep AS SELECT event_id, stop_id, held FROM push_event_stops;
       DELETE FROM push_event_stops;
+      CREATE TEMP TABLE push_withheld_keep AS SELECT event_id FROM push_withheld;
+      DELETE FROM push_withheld;
       DROP TABLE push_deliveries;
       DROP TABLE push_event_subscriptions;
       DROP TABLE push_events;
@@ -1753,6 +1755,8 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE push_deliveries_new RENAME TO push_deliveries;
       INSERT INTO push_event_stops(event_id, stop_id, held) SELECT event_id, stop_id, held FROM push_event_stops_keep;
       DROP TABLE push_event_stops_keep;
+      INSERT INTO push_withheld(event_id) SELECT event_id FROM push_withheld_keep;
+      DROP TABLE push_withheld_keep;
       CREATE INDEX push_events_done_created_at_idx ON push_events(category, created_at DESC, id DESC);
       CREATE INDEX push_events_done_target_idx ON push_events(category, target);
     `,
