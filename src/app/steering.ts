@@ -12,6 +12,7 @@ import type { ConveyorConfig } from "../config/load";
 import { STOPPED_ISSUE_STATES } from "../core/issue-state";
 import type { ConversationStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
+import type { EgressInput } from "../isolation/run-network";
 import type { Harness, SteeringRunInput, SteeringRunResult } from "../harness/types";
 import { log, type LogFields } from "../log/logger";
 import { conveyorToolGuidance } from "../mcp/guidance";
@@ -24,6 +25,8 @@ import type { ScheduledRetryCheck } from "./retry";
 import type { SteeringLeaseOptions } from "./mcp-grants";
 import type { ScopedMcpLease } from "./runtime";
 import { isHarnessRunner, type HarnessRunnerConfig } from "../config/schema";
+import { operatorEgress } from "../isolation/agent-egress";
+import { harnessProblem, operatorProblem } from "./operator-problem";
 
 /** The prompt of a stop-explanation run: the Operator's instructions, its tools, and what the explanation must hold. */
 function stopExplanationPrompt(instructions: string, toolGuidance: string, issueId: string, stopId: string): string {
@@ -138,12 +141,20 @@ export class Steering {
     const { config, store } = this.#deps;
     const agent = config.agents[input.agentId];
     if (!agent) throw new Error(`Unknown steering agent: ${input.agentId}`);
-    const runner = this.#steeringRunner(agent.runner);
     store.createRun({
       id: input.runId, issueId: input.issueId, stageId: "steering", attempt: 1, kind: "steering", status: "running",
       configHash: config.hash, startedAt: new Date().toISOString(),
     });
     store.appendRunEvent(input.runId, "operator.recovery", { issueId: input.issueId, stopId: input.stopId, agentId: input.agentId });
+    let runner: HarnessRunnerConfig;
+    try {
+      runner = this.#steeringRunner(agent.runner);
+    } catch (error) {
+      // The run exists so its failure can be recorded against it; the recovery then retries or hands the stop over.
+      const reason = error instanceof Error ? error.message : String(error);
+      store.finishRun(input.runId, { status: "failed", exitCode: 1, result: { reason }, sessionId: null, usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, amount: 0, currency: "USD", source: "unavailable", durationMs: 0 } });
+      throw error;
+    }
     const controller = new AbortController();
     this.#active.set(input.runId, controller);
     // The recovery window bounds the invocation: a run still going at its end is interrupted.
@@ -163,9 +174,13 @@ export class Steering {
 
   /** Whether the agent can run recovery: it exists and its harness can run the Operator. */
   agentUsable(agentId: string): boolean {
-    const agent = this.#deps.config.agents[agentId];
-    if (!agent) return false;
-    try { this.#steeringRunner(agent.runner); return true; } catch { return false; }
+    return this.operatorProblem(agentId) === null;
+  }
+
+  /** Why the agent cannot run the Operator, or null when it can. */
+  operatorProblem(agentId: string): { reason: string; runnerType: string | null } | null {
+    if (this.#deps.runSteering) return this.#deps.config.agents[agentId] ? null : operatorProblem(this.#deps.config, this.#deps.harnesses, agentId);
+    return operatorProblem(this.#deps.config, this.#deps.harnesses, agentId);
   }
 
   /** How many steering runs (a person's or a scheduled check) are running. */
@@ -417,7 +432,7 @@ export class Steering {
       timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
       const result = await harness.run({
         command: runner.command,
-        ...agentRunVariables(config, { runId, itemId: issueId, agentId }),
+        ...this.#runVariables({ runId, itemId: issueId, agentId }, runner),
         // Always the run's own empty scratch directory: the same filesystem a confined Operator gets.
         workspace: scratch,
         artifactsDirectory: path.join(config.settings.artifacts, runId),
@@ -428,6 +443,7 @@ export class Steering {
         automaticApprovals: harness.profile.sandbox === "runner" && "automaticApprovals" in runner ? runner.automaticApprovals : false,
         ...(harness.profile.optionalShell ? { shell: false as const } : {}),
         mcp: lease.configuration,
+        ...this.#operatorEgress(runner),
         timeoutMs,
         interruptGraceMs: config.settings.interruptGraceMs,
         signal: controller.signal,
@@ -472,15 +488,30 @@ export class Steering {
     return runner;
   }
 
+  /** The run's variables, with the runner's own login directory for a harness that takes one (as a stage's run gets it). */
+  #runVariables(context: Parameters<typeof agentRunVariables>[1], runner: HarnessRunnerConfig): ReturnType<typeof agentRunVariables> {
+    const run = agentRunVariables(this.#deps.config, context);
+    const variable = this.#deps.harnesses[runner.type]?.profile.configDirectoryVariable;
+    const directory = (runner as { configDir?: string }).configDir;
+    return variable && directory ? { ...run, env: { ...run.env, [variable]: directory } } : run;
+  }
+
+  /**
+   * The network route a sandboxed harness's Operator run needs to reach Conveyor's tools. It never
+   * depends on a repository's `agentEgress`: an Operator run belongs to no repository.
+   */
+  #operatorEgress(runner: HarnessRunnerConfig): { egress?: EgressInput } {
+    if (!this.#deps.harnesses[runner.type]?.profile.relayAlways) return {};
+    return { egress: operatorEgress(this.#deps.config, runner) };
+  }
+
   /** The steering agent's harness, unless the service was given its own Operator runner. */
   #runner(runnerType: string): (input: SteeringRunInput) => Promise<SteeringRunResult> {
     if (this.#deps.runSteering) return this.#deps.runSteering;
-    const harness = this.#deps.harnesses[runnerType];
-    if (!harness) throw new Error(`No harness is available for runner type ${runnerType}`);
-    if (!harness.steer) {
-      throw new Error(`The steering agent must use a runner whose harness can run the Operator; ${harness.profile.name} cannot`);
-    }
-    return harness.steer.bind(harness);
+    const problem = harnessProblem(this.#deps.harnesses, runnerType);
+    if (problem) throw new Error(problem);
+    const harness = this.#deps.harnesses[runnerType]!;
+    return harness.steer!.bind(harness);
   }
 
   async #execute(
@@ -504,7 +535,7 @@ export class Steering {
       const instructions = await readFile(agent.instructions, "utf8");
       const result = await steer({
         command: runner.command,
-        ...agentRunVariables(config, { runId, agentId }),
+        ...this.#runVariables({ runId, agentId }, runner),
         workspace,
         artifactsDirectory: path.join(config.settings.artifacts, runId),
         prompt: [
@@ -520,10 +551,12 @@ export class Steering {
         ].join("\n"),
         ...(agent.model ? { model: agent.model } : {}),
         ...(agent.effort ? { effort: agent.effort } : {}),
-        sandbox: agent.workspaceAccess === "workspace-write" ? runner.sandbox ?? "read-only" : "read-only",
+        // A harness whose sandbox follows the agent's access gets workspace-write from it alone.
+        sandbox: agent.workspaceAccess !== "workspace-write" ? "read-only" : this.#deps.harnesses[runner.type]?.profile.sandbox === "access" ? "workspace-write" : runner.sandbox ?? "read-only",
         ...(agent.workspaceAccess === "confined" ? { filesystem: "scratch" as const } : {}),
         automaticApprovals: runner.automaticApprovals ?? false,
         mcp: lease.configuration,
+        ...this.#operatorEgress(runner),
         interruptGraceMs: config.settings.interruptGraceMs,
         signal,
       });
