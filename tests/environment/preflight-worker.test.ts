@@ -325,6 +325,24 @@ describe("two workers", () => {
   });
 });
 
+describe("workers with different harnesses", () => {
+  test("AC-7.1 AC-22.1 AC-27.1 each worker is checked for the harnesses it has: the agent probe of a harness runs on the worker that has it, and on no other", async () => {
+    const world = await remoteWorld(cleanups, { harnesses: { "claude-code": "2.1.0" }, agents: { first: { harness: "claude" }, second: { harness: "codex" } }, connection: { machines: { pi: { publicRepositories: true }, other: { publicRepositories: true } } } });
+    for (const stage of world.config.pipelines.repo!.stages as unknown as { actions?: { task: string }[] }[]) for (const action of stage.actions ?? []) if (action.task === "agent.run") Object.assign(action, { with: { agents: ["first", "second"] } });
+    const { joinCoordinator } = await import("../../src/worker/client");
+    const other = await joinCoordinator(world.url, world.enroll("other"));
+    await world.startWorker(other, path.join(world.base, "second"), { codex: "0.50.0" });
+    await checkerOf(world).pass();
+    // Both workers hold an agent environment check, though the one that has only Codex sorts after the one that has only Claude Code.
+    expect(world.store.environmentChecks().checkedWorkers("repo", "agent").sort()).toEqual([world.identity.workerId, other.workerId].sort());
+    const owner = (call: string[]) => call.find((argument) => argument.startsWith("conveyor.owner="))?.slice("conveyor.owner=".length);
+    const agentProbes = (await world.probes()).filter((call) => call.some((argument) => argument.startsWith("conveyor-agent-")));
+    // One probe of the harness each worker has: not a probe of the harness it lacks.
+    expect(agentProbes.map(owner).sort()).toEqual([world.identity.workerId, other.workerId].sort());
+    expect(world.startedHere).toEqual([]);
+  });
+});
+
 describe("placing a job away from a worker with the problem", () => {
   const success = `cat > /dev/null; printf '{"outcome":"success","summary":"ok"}'`;
   const ownersOf = async (world: Awaited<ReturnType<typeof remoteWorld>>) => (await world.runs()).map((call) => call.find((argument) => argument.startsWith("conveyor.owner="))?.slice("conveyor.owner=".length));

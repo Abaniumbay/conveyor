@@ -180,6 +180,24 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(probe.includes("--network")).toBe(agent.includes("--network"));
   });
 
+  test("AC-11.1 agents of one harness with different workspace access each get a probe with the access of their own run", async () => {
+    const gitImage = await derived("conveyor-test-git:local", { git: 'echo "git version 2.43.0"' });
+    const w = await agentWorld(cleanups, { realEngine: true, root: { image: { reference: gitImage } } });
+    // The stage names both agents: the writable implementer and the read-only reviewer share the harness.
+    for (const stage of w.config.pipelines.repo!.stages as unknown as { actions?: { task: string }[] }[]) for (const action of stage.actions ?? []) if (action.task === "agent.run") Object.assign(action, { with: { agents: ["kaveh", "reviewer"] } });
+    await writeFile(path.join(w.dir("harness-bin"), "claude"), `#!/bin/sh\ncat > /dev/null\n${claudeResult}\n`, { mode: 0o755 });
+    await new EnvironmentChecker({ config: () => w.config, checks: () => w.store.environmentChecks(), execution: w.execution }).pass();
+    expect(await w.run("", { key: "key-1", agents: ["kaveh"] })).toMatchObject({ status: "pass" });
+    expect(await w.run("", { key: "key-2", agents: ["reviewer"] })).toMatchObject({ status: "pass" });
+    const calls = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+    const inProbe = (call: string[]) => /^conveyor-pod-agentcheck-/.test(call[call.indexOf("--pod") + 1] ?? "");
+    const workspace = (call: string[]) => call.find((argument, at) => call[at - 1] === "--volume" && argument.split(":")[1] === "/workspace")?.endsWith(":ro") ? "read-only" : "writable";
+    const probes = new Set(calls.filter(inProbe).map(workspace));
+    const runs = new Set(calls.filter((call) => !inProbe(call)).map(workspace));
+    expect([...runs].sort()).toEqual(["read-only", "writable"]);
+    expect([...probes].sort()).toEqual([...runs].sort());
+  });
+
   test("AC-11.2 the agent preflight meets the read-only root the agent run would meet, and does not work around it", async () => {
     // The probe prints version 2.0.0 when its write outside the scratch area is refused and 1.0.0 when it succeeds.
     await derived(IMAGE_B, { writer: 'if touch /usr/local/bin/written 2>/dev/null; then echo "writer 1.0.0"; else echo "writer 2.0.0"; fi' });
