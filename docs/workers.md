@@ -45,7 +45,7 @@ You need a 64-bit Linux machine (x64 or arm64) with systemd, and an ordinary acc
 5. On the coordinator, name the new worker: `conveyor worker enroll pi`. It prints a token that works once, for 15 minutes (`--expires` changes that).
 6. On the new machine, run `conveyor worker join wss://workers.example.com/worker` and enter the token. The machine creates its own key and keeps it in `<home>/worker.json`, readable only by its account.
 7. Run `conveyor worker doctor`. It names everything that is missing, each with its fix.
-8. Install the service and start it: `sudo ~/.local/bin/conveyor worker install --slots 2`. It runs as the account that called `sudo`; `--account` names another one. `--path` sets its `PATH`, if the agent CLIs are not in `~/.local/bin` or a system folder.
+8. Install the service and start it: `sudo ~/.local/bin/conveyor worker install --slots 2`. It runs as the account that called `sudo`; `--account` names another one. `--path` sets its `PATH`, if the agent CLIs are not in `~/.local/bin` or a system folder. Include the folder with `podman`: the install prints a warning on stderr when the service account finds no executable `podman` on that `PATH` (it still installs), and a worker without it advertises no container engine.
 9. A worker that is connected and enrolled takes jobs of private repositories as it is; it needs no entry in the configuration. To limit it or to let it run public repositories, name it on the coordinator and restart Conveyor.
 
    ```yaml
