@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse, stringify } from "yaml";
 
-import type { CiChange, CiProvider, CiRun, CiTestReportLocator } from "../../src/app/ci-provider";
+import type { CiChange, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "../../src/app/ci-provider";
 import { ConveyorService } from "../../src/app/service";
 import { CodeHostRegistry } from "../../src/codehost/registry";
 import type { ChangeDelivery, ChangeRequest, CodeHost, ReviewArtifact, ReviewThreadState } from "../../src/codehost/types";
@@ -373,6 +373,8 @@ export async function deliveryWorld(options: {
   ci?: { mode?: "required" | "advisory"; quality?: CiTestReportLocator };
   /** The runs CI lists for a head, in place of `world.ci.runs`; `heads` is every head so far, oldest first. */
   ciRunsFor?: (head: string, heads: readonly string[]) => CiRun[] | undefined;
+  /** The JUnit reports the provider serves for a head and its runs, in place of `junitReport`'s single one. */
+  ciReports?: (head: string, runs: readonly CiRun[]) => CiTestReport[];
   /** The quality report the provider serves for a head (`null`: none; `heads` as above). */
   qualityReport?: (head: string, heads: readonly string[]) => string | null;
   /** The JUnit report the provider serves for a head, in place of the one with the linked test. */
@@ -446,12 +448,13 @@ export async function deliveryWorld(options: {
     async rerun() { ci.reruns += 1; },
     async definitions() { return { defined: true, provable: true, summary: "Tests workflow" }; },
     async log() { return options.ciFailsFirstHead ?? ""; },
-    async reports(_change: CiChange, commit: string, _runs: readonly CiRun[], locator: CiTestReportLocator) {
+    async reports(_change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator) {
       if (options.ci?.quality && locator.artifact === options.ci.quality.artifact) {
         qualityReads.push(commit);
         const content = options.qualityReport?.(commit, heads) ?? null;
         return content === null ? [] : [{ runId: "1", artifactId: "2", path: "quality-report.json", content }];
       }
+      if (options.ciReports) return options.ciReports(commit, runs);
       return [{ runId: "1", artifactId: "1", path: locator.path, content: options.junitReport?.(commit) ?? '<testsuite><testcase name="feature"/></testsuite>' }];
     },
   };

@@ -10,6 +10,7 @@ import type { CiRun } from "../../src/app/ci-provider";
 import type { CommandActor } from "../../src/commands/bus";
 import { MAX_RETRY_LATER_MINUTES } from "../../src/core/stop-explanation";
 import { deliveryWorld, type DeliveryWorld, type HookEvent } from "../support/delivery-world";
+import { ciRun, report } from "../support/ci-world";
 import { dashboardViews } from "../support/dashboard";
 
 const test = (name: string, body: () => Promise<void>) => bunTest(name, body, 120_000);
@@ -218,5 +219,33 @@ describe("the options of a CI stop", () => {
     expect(second.stopId).not.toBe(first.stopId);
     expect(recommendedOf(second)).toHaveLength(1);
     expect(recommendedOf(second)[0]!.kind).not.toBe("retry-now");
+  });
+});
+
+// --- Known flaky tests whose reruns are spent -----------------------------------------------------------------
+
+describe("a stop for known flaky tests", () => {
+  test("AC-6.1: the why names each test and says it is a known flaky test", async () => {
+    const cases = [{ classname: "Cart", name: "totals" }, { classname: "Cart", name: "tax" }];
+    const view = explain(await once("flaky", async () => {
+      let w!: DeliveryWorld;
+      w = await deliveryWorld({
+        ciRunsFor: () => [ciRun("Tests", "failed", { id: String(w.ci.reruns + 1), group: "g", attempt: String(w.ci.reruns + 1), canRerun: true })],
+        ciReports: () => [report("g", cases, { attempt: String(w.ci.reruns + 1) })],
+      });
+      for (const name of ["totals", "tax"]) w.store.flakyTests().detect({ repositoryId: "conveyor", check: "Tests", test: { suite: "Cart", file: null, name }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
+      try {
+        await w.drive(300, () => w.store.getStageState("issue")?.status === "needs-intervention");
+      } catch (error) {
+        await w.close();
+        throw error;
+      }
+      return settled(w);
+    }));
+    expect(view.certainty).toBe("certain");
+    expect(view.why).toContain("Cart#totals");
+    expect(view.why).toContain("Cart#tax");
+    expect(view.why).toContain("known flaky");
+    expect(view.why).not.toContain("not known");
   });
 });
