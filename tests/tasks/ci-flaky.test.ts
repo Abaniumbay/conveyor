@@ -462,6 +462,16 @@ describe("the rerun budget", () => {
     expect(stopped.cause).toBe("CI failure");
   });
 
+  test("AC-38.1: a known flaky failure beside a check with a recorded flaky failure is a Flaky test stop", async () => {
+    const w = await ciWorld({ ci: { ...JUNIT, flaky: { maxReruns: 0, fileIssues: false } } });
+    w.store.flakyTests().detect({ repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name: "totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
+    w.store.executions().recordFlakyCi("i1", "older-head", ["Lint"], "2026-01-01T00:00:00Z");
+    check(w, "Tests", [[cart("totals")]]);
+    w.provider.runs.push(ciRun("Lint", "failed", { id: "id-lint", canRerun: false }));
+    w.provider.logs["id-lint"] = "error TS2322: type mismatch";
+    expect(((await visit(w)) as Fail).cause).toBe("Flaky test");
+  });
+
   test("AC-33.1: the default is one rerun per failed check per head", async () => {
     const w = await ciWorld({ ci: JUNIT });
     expect((w.deps.config as unknown as { repositories: { repo: { ci: { flaky: unknown } } } }).repositories.repo.ci.flaky).toEqual({ maxReruns: 1, fileIssues: true });

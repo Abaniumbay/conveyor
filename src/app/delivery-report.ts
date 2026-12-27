@@ -101,7 +101,9 @@ function clearanceOf(rows: Journey[], index: number, events: ActorEvent[]): { cl
   const inStop = events.filter((event) => event.at >= start && event.at < limit);
   // An action that really requeues or answers the item outranks a label edit that landed within a minute of the move, but only when it came before the move it caused:
   // a requeue or answer well after the item moved on belongs to a later wait, not to this stop.
-  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && (movedAt === null || event.at <= movedAt + REQUEUE_SETTLE_MS))
+  // A question opened after the move means an answer to it belongs to that question, not to this stop.
+  const askedAfterMove = movedAt === null ? Number.POSITIVE_INFINITY : (inStop.find((event) => event.type === "question.asked" && event.at >= movedAt)?.at ?? Number.POSITIVE_INFINITY);
+  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && event.type !== "question.asked" && (movedAt === null || (event.at <= movedAt + REQUEUE_SETTLE_MS && event.at < askedAfterMove)))
     ?? inStop.find((event) => event.type === "item.workflowLabelsEdited" && movedAt !== null && event.at >= movedAt - CLEARING_SLACK_MS && event.at <= movedAt + CLEARING_SLACK_MS);
   if (clearing) return { clearedAt: clearing.at, clearedBy: actorOf(clearing.type, clearing.kind) };
   if (moved) return { clearedAt: movedAt, clearedBy: "Not recorded" };
@@ -184,7 +186,7 @@ function loadFacts(store: ReportStore, repository: string | null, repositories: 
     return [{
       issue: issues.get(issueId)!, mergedAt,
       stopFree: !(stopTimes.get(issueId) ?? []).some(inWindow),
-      withoutPerson: !(eventsOf.get(issueId) ?? []).some((event) => inWindow(event.at) && actorOf(event.type, event.kind) === "Person"),
+      withoutPerson: !(eventsOf.get(issueId) ?? []).some((event) => inWindow(event.at) && event.type !== "question.asked" && actorOf(event.type, event.kind) === "Person"),
       partial: firstEvent === undefined || at(firstEvent) > from,
     }];
   });

@@ -493,6 +493,20 @@ describe("stops by cause, clearance and rework", () => {
     expect(entry.clearedAt).toBe(at(start, H));
   });
 
+  test("AC-56.1 AC-55.1 a stop a person cleared stays the person's when the Operator answers a question opened a moment after the move", async () => {
+    const w = await world();
+    w.item("quick", "alpha", D1, []);
+    const start = "2026-12-15T00:00:00.000Z";
+    w.stop("quick", start, "Environment");
+    w.event("quick", "item.workflowLabelsEdited", at(start, H), "webhook", { number: 1 });
+    w.transition("quick", "resumed", at(start, H));
+    w.event("quick", "question.asked", at(start, H + 1_000), "agent", { questionId: "q2" });
+    w.requeued("quick", at(start, H + 2_000), "agent", "answer");
+    const entry = entries(w, "cause-stops", "Environment")[0]!;
+    expect(entry).toMatchObject({ open: false, clearedBy: "Person" });
+    expect(entry.clearedAt).toBe(at(start, H));
+  });
+
   test("AC-59.1 AC-60.1 rework is counted per stage and gate; an unrecorded gate is Not recorded", async () => {
     const w = await world();
     w.item("a", "alpha", D1, []);

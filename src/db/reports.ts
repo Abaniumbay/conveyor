@@ -131,7 +131,7 @@ export class ReportQueries {
   /** The events that show who moved an item on: requeues, answers and edits of the workflow labels. */
   actorEvents(): ReportActorEventRow[] {
     return this.#db.query(
-      "SELECT issue_id, type, occurred_at, actor_kind FROM events WHERE type IN ('item.requeued', 'answer.recorded', 'item.workflowLabelsEdited') AND issue_id IS NOT NULL ORDER BY seq",
+      "SELECT issue_id, type, occurred_at, actor_kind FROM events WHERE type IN ('item.requeued', 'answer.recorded', 'item.workflowLabelsEdited', 'question.asked') AND issue_id IS NOT NULL ORDER BY seq",
     ).all() as ReportActorEventRow[];
   }
 

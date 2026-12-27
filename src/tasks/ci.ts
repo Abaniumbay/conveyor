@@ -416,8 +416,11 @@ function withCiCause(definition: PassedDefinition): PassedDefinition {
       // A stop for failing CI is a flaky test when every failing check already has a recorded flaky failure.
       const names = snapshot.runs.filter((run) => run.state === "failed").map((run) => run.name);
       const flaky = new Set(marks.flakyChecks(args.deps.issueId));
-      // A named gate's flaky verdict holds only when every failing check has failing tests it judged flaky; a beside-it failure is a CI failure.
-      if (result.cause) return result.cause === "Flaky test" && !snapshot.runs.filter((run) => run.state === "failed").every((run) => (run.tests?.length ?? 0) > 0) ? { ...result, cause: "CI failure" } : result;
+      // A named gate's flaky verdict holds when every failing check either has failing tests it judged flaky or already has a recorded flaky failure; any other failing check makes it a CI failure.
+      if (result.cause) {
+        const known = (run: { name: string; tests?: unknown[] }) => (run.tests?.length ?? 0) > 0 || flaky.has(run.name);
+        return result.cause === "Flaky test" && !snapshot.runs.filter((run) => run.state === "failed").every(known) ? { ...result, cause: "CI failure" } : result;
+      }
       return { ...result, cause: names.length > 0 && names.every((name) => flaky.has(name)) ? "Flaky test" : "CI failure" };
     },
   };
