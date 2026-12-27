@@ -185,6 +185,38 @@ describe("what a check did not observe", () => {
     store.close();
   });
 
+  test("AC-33 AC-45: a failed observation stays the latest however many later checks observed nothing of the host", async () => {
+    const store = await ConveyorStore.open(await file());
+    const checks = store.environmentChecks();
+    const script = { ...STATE, environment: "script" as const };
+    checks.setCurrent(STATE);
+    checks.setCurrent(script);
+    const host = (status: "passed" | "failed") => [{ id: "host:registry.example.com", status, detail: "registry.example.com is unreachable" }];
+    const startedAt = new Date().toISOString();
+    checks.record({ ...STATE, startedAt, result: "failed", prerequisites: host("failed") });
+    for (let index = 0; index < 60; index++) checks.record({ ...STATE, startedAt, result: "failed", prerequisites: [{ id: "agent:sandbox", status: "failed", detail: "cannot start" }] });
+    expect(checks.failsIn(STATE, "host:registry.example.com")).toBe(true);
+    expect(checks.record({ ...script, startedAt, result: "healthy", prerequisites: host("passed") }).resolved).toEqual([]);
+    expect(checks.openProblems("app").map((problem) => problem.prerequisite)).toContain("host:registry.example.com");
+    store.close();
+  });
+
+  test("AC-41 AC-39: a failure seen at a replaced image digest does not keep the problem open against the replacement", async () => {
+    const store = await ConveyorStore.open(await file());
+    const checks = store.environmentChecks();
+    const script = { ...STATE, environment: "script" as const };
+    checks.setCurrent(STATE);
+    checks.setCurrent(script);
+    const host = (status: "passed" | "failed") => [{ id: "host:registry.example.com", status, detail: "registry.example.com is unreachable" }];
+    const startedAt = new Date().toISOString();
+    checks.record({ ...STATE, startedAt, result: "failed", prerequisites: host("failed") });
+    // The same configuration now selects another image digest, which the agent has not been checked at yet.
+    checks.setCurrent({ ...STATE, imageId: "sha256:bbb" });
+    expect(checks.failsIn(STATE, "host:registry.example.com")).toBeNull();
+    expect(checks.record({ ...script, startedAt, result: "healthy", prerequisites: host("passed") }).resolved).toHaveLength(1);
+    store.close();
+  });
+
   test("AC-41: a check of an environment replaced since says nothing about the current one", async () => {
     const store = await ConveyorStore.open(await file());
     const checks = store.environmentChecks();

@@ -69,12 +69,44 @@ export interface BuiltIns {
   harness?: { name: string; startable: boolean; login: "valid" | "expired" | "unknown" } | undefined;
 }
 
+/** What an engine's message may contribute to a result: only these phrases, never the message itself, which can carry a credential (a registry URL with a login, a token in an error). */
+const SAFE_DIAGNOSTICS: readonly RegExp[] = [
+  /no image found in image index for architecture [\w/.-]+/i,
+  /cannot create user namespace/i,
+  /manifest unknown/i,
+  /name unknown/i,
+  /requested access to the resource is denied/i,
+  /unauthorized/i,
+  /permission denied/i,
+  /operation not permitted/i,
+  /no space left on device/i,
+  /read-only file system/i,
+  /(?:cannot|can't) allocate memory|out of memory/i,
+  /executable file not found/i,
+  /exec format error/i,
+  /(?:i\/o|tls handshake|connection) time(?:d)? ?out|timed out|deadline exceeded/i,
+  /connection refused/i,
+  /network is unreachable/i,
+  /no such host/i,
+  /no such file or directory/i,
+  /not found/i,
+];
+
+/** The safe reason an engine's diagnostic stands for: a known phrase of it, or a plain sentence that it was not recognised. */
+export function safeDiagnostic(message: string): string {
+  for (const phrase of SAFE_DIAGNOSTICS) {
+    const found = phrase.exec(message);
+    if (found) return found[0];
+  }
+  return "the engine reported an error that is not listed here; see the worker's log";
+}
+
 /** What every environment needs whatever the repository says: the image, the sandbox, Git and, for an agent, its harness and login. */
 export function evaluateBuiltIns(environment: "agent" | "script", built: BuiltIns): PrerequisiteOutcome[] {
   const outcomes: PrerequisiteOutcome[] = [];
   // The image and the sandbox belong to one environment: another one may use another image.
-  outcomes.push(built.image.ok ? pass(`${environment}:image`, "the image is prepared") : fail(`${environment}:image`, `the image ${built.image.reference} is unavailable: ${built.image.message}`));
-  outcomes.push(built.sandbox.ok ? pass(`${environment}:sandbox`, "the sandbox started") : fail(`${environment}:sandbox`, `the sandbox cannot start: ${built.sandbox.message}`));
+  outcomes.push(built.image.ok ? pass(`${environment}:image`, "the image is prepared") : fail(`${environment}:image`, `the image ${built.image.reference} is unavailable: ${safeDiagnostic(built.image.message)}`));
+  outcomes.push(built.sandbox.ok ? pass(`${environment}:sandbox`, "the sandbox started") : fail(`${environment}:sandbox`, `the sandbox cannot start: ${safeDiagnostic(built.sandbox.message)}`));
   outcomes.push(built.git ? pass(`${environment}:git`, "git is available") : fail(`${environment}:git`, "git is unavailable"));
   if (built.harness) {
     const { name, startable, login } = built.harness;

@@ -45,15 +45,12 @@ function agentsOf(value: unknown, found = new Set<string>()): Set<string> {
 export function environmentTargets(config: ConveyorConfig, timeoutMs = CHECK_TIME_LIMIT_MS): EnvironmentTarget[] {
   const targets: EnvironmentTarget[] = [];
   for (const [repositoryId, repository] of Object.entries(config.repositories ?? {})) {
-    const at = { repositoryId };
-    const image = resolveStepImage(config, at, undefined);
-    // Without an image no job of the repository runs in a container: there is nothing to check.
-    if (!image) continue;
     const requires = repository.requires ?? EMPTY;
-    const services = resolvePodServices(config, at, { settings: { services: requires.services } });
-    const resources = resolveResources(config, at, undefined);
-    const secrets = services.flatMap((service) => Object.values(service.values));
-    const make = (environment: EnvironmentKind, harness: string | null, httpsHosts: readonly string[]): EnvironmentTarget => {
+    // An environment is what its own jobs resolve: the script steps' image is the repository's, the agent's the one of the stage that runs it.
+    const make = (environment: EnvironmentKind, harness: string | null, httpsHosts: readonly string[], at: { repositoryId: string; stageId?: string }, image: NonNullable<ReturnType<typeof resolveStepImage>>): EnvironmentTarget => {
+      const services = resolvePodServices(config, at, { settings: { services: requires.services } });
+      const resources = resolveResources(config, at, undefined);
+      const secrets = services.flatMap((service) => Object.values(service.values));
       const egress = agentEgressFor(config, repositoryId, { resolvedHttpsHosts: httpsHosts });
       const spec = {
         key: environment === "agent" ? "agentcheck" : "scriptcheck", image, httpsHosts: egress ? [...egress.httpsHosts] : null,
@@ -63,12 +60,18 @@ export function environmentTargets(config: ConveyorConfig, timeoutMs = CHECK_TIM
       const fingerprint = createHash("sha256").update(JSON.stringify({ environment, requires, spec: { ...spec, timeoutMs: 0 } })).digest("hex");
       return { repositoryId, environment, requires, fingerprint, harness, probe: { repositoryId, environment, harness, spec }, secrets };
     };
-    targets.push(make("script", null, resolveStepAccess(config, at, undefined).httpsHosts));
-    const agents = [...agentsOf(config.pipelines?.[repository.pipeline ?? ""]?.stages ?? [])].sort();
+    // Without an image no job runs in a container: there is nothing to check.
+    const scriptImage = resolveStepImage(config, { repositoryId }, undefined);
+    if (scriptImage) targets.push(make("script", null, resolveStepAccess(config, { repositoryId }, undefined).httpsHosts, { repositoryId }, scriptImage));
+    const stages = config.pipelines?.[repository.pipeline ?? ""]?.stages ?? [];
+    const agents = [...agentsOf(stages)].sort();
     for (const agentId of agents) {
       const runner = config.runners?.[config.agents?.[agentId]?.runner ?? ""];
       if (!runner || !isHarnessRunner(runner)) continue;
-      targets.push(make("agent", runner.type, resolveRunAccess(config, { repositoryId, agentId }).httpsHosts));
+      const stageId = stages.find((stage) => agentsOf(stage).has(agentId))?.id;
+      const at = stageId === undefined ? { repositoryId } : { repositoryId, stageId };
+      const agentImage = resolveStepImage(config, at, undefined);
+      if (agentImage) targets.push(make("agent", runner.type, resolveRunAccess(config, { repositoryId, agentId }).httpsHosts, at, agentImage));
       break;
     }
   }

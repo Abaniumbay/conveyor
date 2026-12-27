@@ -154,16 +154,15 @@ export class EnvironmentChecks {
    * environment that was replaced since (another configuration or image) says nothing about the current one.
    */
   failsIn(key: EnvironmentKey, prerequisite: string): boolean | null {
-    const current = this.database.query("SELECT fingerprint FROM environment_current WHERE repository_id = ? AND environment = ? AND worker_id = ?")
-      .get(key.repositoryId, key.environment, key.workerId) as { fingerprint: string } | null;
-    const rows = (current
-      ? this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? AND environment = ? AND worker_id = ? AND fingerprint = ? AND result != 'inconclusive' ORDER BY completed_at DESC, rowid DESC LIMIT 50").all(key.repositoryId, key.environment, key.workerId, current.fingerprint)
-      : this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? AND environment = ? AND worker_id = ? AND result != 'inconclusive' ORDER BY completed_at DESC, rowid DESC LIMIT 50").all(key.repositoryId, key.environment, key.workerId)) as CheckRow[];
-    for (const row of rows) {
-      const seen = toCheck(row).prerequisites.find((one) => one.id === prerequisite);
-      if (seen) return seen.status === "failed";
-    }
-    return null;
+    const current = this.database.query("SELECT fingerprint, image_id FROM environment_current WHERE repository_id = ? AND environment = ? AND worker_id = ?")
+      .get(key.repositoryId, key.environment, key.workerId) as { fingerprint: string; image_id: string } | null;
+    // The newest observation of the prerequisite by a conclusive check at the current configuration and image digest, however far back it is.
+    const scope = current ? ` AND c.fingerprint = ?${current.image_id === "" ? "" : " AND (c.image_id = ? OR c.image_id = '')"}` : "";
+    const scoped = current ? (current.image_id === "" ? [current.fingerprint] : [current.fingerprint, current.image_id]) : [];
+    const row = this.database.query(`SELECT json_extract(o.value, '$.status') AS status FROM environment_checks c, json_each(c.prerequisites) o
+      WHERE c.repository_id = ? AND c.environment = ? AND c.worker_id = ? AND c.result != 'inconclusive'${scope} AND json_extract(o.value, '$.id') = ?
+      ORDER BY c.completed_at DESC, c.rowid DESC LIMIT 1`).get(key.repositoryId, key.environment, key.workerId, ...scoped, prerequisite) as { status: string } | null;
+    return row ? row.status === "failed" : null;
   }
 
   /** The latest completed check of an environment, conclusive or not. */

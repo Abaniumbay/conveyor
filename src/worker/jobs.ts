@@ -278,7 +278,7 @@ export class WorkerJobs {
   async #probe(spec: PreflightRequest, directory: string, signal: AbortSignal, keep: (prepared: PreparedExecution) => void): Promise<PreflightAnswer> {
     const { owner, user, harnesses } = this.#options;
     const harness = spec.harness === null ? null : { startable: Object.hasOwn(harnesses, spec.harness) && Bun.which(harnesses[spec.harness]!, { PATH: process.env.PATH ?? "" }) !== null };
-    const answer: PreflightAnswer = { imageId: null, image: { ok: true }, sandbox: { ok: true }, servicesFailed: [], git: false, commands: {}, hosts: null, harness };
+    const answer: PreflightAnswer = { imageId: null, image: { ok: true }, sandbox: { ok: true }, servicesFailed: [], git: spec.launch === "agent" ? false : Bun.which("git", { PATH: process.env.PATH ?? "" }) !== null, commands: {}, hosts: null, harness };
     const image = { reference: spec.image.reference, pull: spec.image.pull, ...(spec.image.platform ? { platform: spec.image.platform } : {}) };
     try {
       await prepareImage({ engine: "podman", ...image });
@@ -319,13 +319,35 @@ export class WorkerJobs {
     // What `podman run` exits with when the container could not be created or its command invoked: the sandbox did not start.
     if ([125, 126, 127].includes(code) && !out.includes("git ")) return { ...answer, sandbox: { ok: false, message: (err.trim() || `the engine exited with ${code}`).slice(0, 2_000) } };
     const probed = readProbe(out, spec);
+    if (spec.launch === "agent" && answer.harness?.startable) answer.harness = { startable: await this.#harnessStarts(spec, directory, real, signal) };
     // A script's code goes through the Git of this worker's host; only an agent's image must hold Git itself.
     return { ...answer, ...probed, git: spec.launch === "agent" ? probed.git : Bun.which("git", { PATH: process.env.PATH ?? "" }) !== null };
   }
 
+  /** Whether the installed harness starts through the launch of an agent run: its executable is there, but its interpreter or libraries may not be in this image or sandbox. */
+  async #harnessStarts(spec: PreflightRequest, directory: string, workspace: string, signal: AbortSignal): Promise<boolean> {
+    const folder = path.join(directory, "harness");
+    await mkdir(folder, { mode: 0o700 });
+    let run: PreparedExecution | undefined;
+    try {
+      const prepared = await this.#prepareAgentProbe({ ...spec, key: `${spec.key}-harness`, services: [] }, folder, workspace, signal, true);
+      if ("missing" in prepared) return false;
+      run = prepared;
+      const started = run.start("");
+      signal.addEventListener("abort", () => started.kill(), { once: true });
+      const drain = async (stream: AsyncIterable<Uint8Array>) => { for await (const _ of stream) { /* only the exit matters */ } };
+      const [code] = await Promise.all([started.exited.catch(() => 1), drain(started.stdout), drain(started.stderr)]);
+      return code === 0;
+    } catch {
+      return false;
+    } finally {
+      await run?.close().catch((error: unknown) => log.warn("A harness check could not be removed", {}, error));
+    }
+  }
+
   /** The probe of an agent environment: started through the launch of an agent run (its mounts, sandbox, resources, network policy and services), running `probe.sh` where the harness would start. */
-  async #prepareAgentProbe(spec: PreflightRequest, directory: string, workspace: string, signal: AbortSignal): Promise<PreparedExecution | { missing: string[] }> {
-    const { harnesses, owner, backend, leases } = this.#options;
+  async #prepareAgentProbe(spec: PreflightRequest, directory: string, workspace: string, signal: AbortSignal, start = false): Promise<PreparedExecution | { missing: string[] }> {
+    const { harnesses, owner, backend, leases, launches } = this.#options;
     const searchPath = { PATH: process.env.PATH ?? "" };
     const named = spec.harness !== null && Object.hasOwn(harnesses, spec.harness) ? Bun.which(harnesses[spec.harness]!, searchPath) : null;
     const run = await realpath(directory);
@@ -341,13 +363,14 @@ export class WorkerJobs {
       await Bun.write(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     }
     const agentSpec: AgentSpec = {
-      job: spec.key, image: spec.image, harness: spec.harness ?? "sh", releaseManifest: null, arguments: [], environment: {}, writable: false,
+      job: spec.key, image: spec.image, harness: spec.harness ?? "sh", releaseManifest: null, arguments: start ? ["--version"] : [], environment: {}, writable: false,
       home, scratch, result: null, emptyFolders: [], writableFolders: [], files: [], programs: {}, httpsHosts: spec.httpsHosts ?? [], controlPlaneHosts: [],
       mcpPort: null, relay: null, resources: spec.resources, services: spec.services, graceMs: spec.graceMs,
     };
     return prepareAgentRun({
       spec: agentSpec, backend, owner, signal, harness: executable,
-      argv: ["/bin/sh", path.posix.join(CONTAINER_WORKSPACE, "probe.sh")],
+      // The harness check starts the harness itself, as its runs do (its own launch and mounts); the other probe runs `probe.sh` where it would start.
+      ...(start ? { own: spec.harness !== null && launches && Object.hasOwn(launches, spec.harness) ? launches[spec.harness] : undefined } : { argv: ["/bin/sh", path.posix.join(CONTAINER_WORKSPACE, "probe.sh")] }),
       pod: podName(spec.key, randomBytes(4).toString("hex")),
       open: (stopped) => leases.open(ROUTE_REQUEST, stopped),
       folders: { directory: agent, workspace, objects: workspace, roots: { home }, files: [] },

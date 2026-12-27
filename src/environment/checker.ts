@@ -36,13 +36,15 @@ export function outcomesOf(target: EnvironmentTarget, answer: PreflightAnswer, w
   // What a failed image or sandbox did not let the probe see is not reported as missing.
   if (!answer.image.ok) return all.filter((outcome) => outcome.id === `${environment}:image`);
   if (!answer.sandbox.ok) return all.filter((outcome) => outcome.id === `${environment}:image` || outcome.id === `${environment}:sandbox`);
+  // A service that failed its readiness ended the check before the probe's container started: what only that container sees (commands, the image's Git) is not observed.
+  const probed = answer.servicesFailed.length === 0;
   const required = evaluateRequirements(target.requires, {
     commands: answer.commands,
     hosts: answer.hosts ?? {},
     services: Object.fromEntries(target.requires.services.map((name) => [name, !answer.servicesFailed.includes(name)])),
     memory: worker.memory,
-  }).filter((outcome) => answer.hosts !== null || !outcome.id.startsWith("host:"));
-  return [...all, ...required];
+  }).filter((outcome) => (answer.hosts !== null || !outcome.id.startsWith("host:")) && (probed || !outcome.id.startsWith("command:")));
+  return [...all.filter((outcome) => probed || environment === "script" || !outcome.id.endsWith(":git")), ...required];
 }
 
 export class EnvironmentChecker {

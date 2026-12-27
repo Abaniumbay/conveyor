@@ -1,6 +1,6 @@
 // Real-Podman checks that the host check of an environment preflight goes through the same network guard as the workload of its
 // launch: a host the policy refuses is refused to the check, and is never dialed. The probe is the worker's own (`probeScript`), started
-// through the script launch (script environment) and the agent launch (agent environment) over the real engine, with the proxy's
+// through the script launch (script environment) and the worker's own agent launch, `prepareAgentRun` (agent environment; `WorkerJobs` around it is not exercised) over the real engine, with the proxy's
 // resolution and dialing seams pointing named hosts at local listeners that count connections. Skipped, with the reason, unless a
 // rootless Podman and the test image are usable here (tests/support/container-engine.ts); the Real Podman CI job
 // (CONVEYOR_REQUIRE_REAL_ENGINE) fails the file instead.
@@ -12,6 +12,7 @@ import path from "node:path";
 import { localBackend } from "../../src/execution/local";
 import type { PreparedExecution } from "../../src/execution/types";
 import { podName } from "../../src/isolation/container-launch";
+import { prepareAgentRun } from "../../src/worker/agent-launch";
 import { probeScript } from "../../src/worker/jobs";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
@@ -71,19 +72,26 @@ async function probeHosts(kind: "agent" | "script", hosts: Named[]) {
       environment: {}, cache: undefined, resources: undefined, graceMs: 30_000,
     } as Parameters<typeof localBackend.script>[0]);
   } else {
-    const [home, scratch, network] = [path.join(run, "home"), path.join(run, "scratch"), path.join(base, "net")];
-    await Promise.all([home, scratch, network].map((directory) => mkdir(directory, { recursive: true, mode: 0o700 })));
+    const agent = path.join(run, "agent");
+    const home = path.join(run, "agent-home");
+    await Promise.all([agent, home].map((directory) => mkdir(directory, { recursive: true, mode: 0o700 })));
     const harness = path.join(base, "harness");
     await writeFile(harness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    prepared = await localBackend.agent({
-      filesystem: { command: harness, env: { PATH: process.env.PATH ?? "" }, workspace: folder, artifacts: base, home, scratch, writable: [], writableGit: false, readable: [], runtime: [] },
-      directory: network,
-      network: { httpsHosts, controlPlaneHosts: [], resolve, dial },
-      container: { engine: "podman", image: { reference: TEST_IMAGE, pull: "missing" }, graceMs: 30_000, stateLocations: [], owner: "preflight-network-test", pod, services: [] },
-      stopDescendants: true,
-      // As the worker's agent probe does: the proxy variables of the run's network reach the probe through its environment.
-      launch: ({ commandEnvironment }) => ({ argv: ["/bin/sh", "/workspace/probe.sh"], environment: { ...commandEnvironment } }),
+    // The worker's own agent launch, as its preflight uses it (the same spec fields, the same probe command); only the backend is wrapped,
+    // to point the guard's name resolution and dialing at the local listeners. The worker's job-handling around it is not part of this test.
+    const backend = { agent: (job: Parameters<typeof localBackend.agent>[0]) => localBackend.agent({ ...job, network: { ...job.network!, resolve, dial } }) };
+    const result = await prepareAgentRun({
+      spec: {
+        job: "agentcheck", image: { reference: TEST_IMAGE, pull: "missing" }, harness: "sh", releaseManifest: null, arguments: [], environment: {}, writable: false,
+        home, scratch: path.join(agent, "scratch"), result: null, emptyFolders: [], writableFolders: [], files: [], programs: {}, httpsHosts, controlPlaneHosts: [],
+        mcpPort: null, relay: null, resources: {}, services: [], graceMs: 30_000,
+      },
+      backend, owner: "preflight-network-test", harness, argv: ["/bin/sh", "/workspace/probe.sh"], pod, signal: new AbortController().signal,
+      open: () => { throw new Error("a check opens no route"); },
+      folders: { directory: agent, workspace: folder, objects: folder, roots: { home }, files: [] },
     });
+    if ("missing" in result) throw new Error(`the probe could not be started: ${result.missing.join(", ")}`);
+    prepared = result;
   }
   cleanups.push(() => prepared.close());
   const started = Date.now();

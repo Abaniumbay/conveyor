@@ -46,7 +46,8 @@ export interface WorkerCoordinatorOptions {
   /** Where an operator's promotion put an item among the promoted ones (1 is first); null when it is not promoted. Read each time it matters. */
   promotion?: (itemId: string) => number | null;
   /** Whether a worker has a confirmed environment problem that a job like this one needs: such a worker is passed over while another one fits. */
-  avoids?: (workerId: string, request: JobRequest) => boolean;
+  /** Whether the job would meet an open environment problem on the worker; a text names the problems. */
+  avoids?: (workerId: string, request: JobRequest) => boolean | string;
 }
 
 interface Connection {
@@ -233,7 +234,10 @@ export class WorkerCoordinator {
     const free = new Map(ranked.map((worker) => [worker.id, slotsOf({ facts: worker.facts, machine: worker.machine }) - this.#options.workers.activeLeases(worker.id).length]));
     for (const waiter of this.#waitersAhead(request)) {
       const needs = this.#needs(waiter);
-      const taken = [...ranked].reverse().find((worker) => (free.get(worker.id) ?? 0) > 0 && "workers" in selectWorkers([worker], needs));
+      // A waiter does not use a slot of a worker whose open problem it needs: that slot stays for a job that can run there.
+      const avoids = this.#options.avoids;
+      const barred = (worker: Candidate) => avoids !== undefined && !waiter.id.startsWith("environment-check:") && Boolean(avoids(worker.id, waiter));
+      const taken = [...ranked].reverse().find((worker) => (free.get(worker.id) ?? 0) > 0 && !barred(worker) && "workers" in selectWorkers([worker], needs));
       if (taken) free.set(taken.id, free.get(taken.id)! - 1);
     }
     const left = ranked.find((worker) => (free.get(worker.id) ?? 0) > 0);
@@ -273,7 +277,11 @@ export class WorkerCoordinator {
     if (avoids && !id.startsWith("environment-check:")) {
       const clear = candidates.filter((candidate) => !avoids(candidate.id, request));
       if ("workers" in selectWorkers(clear, this.#needs(request))) candidates = clear;
-      else if ("workers" in selectWorkers(candidates, this.#needs(request))) throw this.#wait(request, "every worker that fits has an open environment problem this job needs");
+      else if ("workers" in selectWorkers(candidates, this.#needs(request))) {
+        // The wait names the prerequisites, so the item shows what to fix, and ends when a check passes them.
+        const named = [...new Set(candidates.flatMap((candidate) => { const why = avoids(candidate.id, request); return typeof why === "string" ? [why] : []; }))].join("; ");
+        throw this.#wait(request, "every worker that fits has an open environment problem this job needs", named || "an open environment problem");
+      }
     }
     const selection = selectWorkers(candidates, this.#needs(request));
     if ("reason" in selection) throw new NoWorkerError(selection.reason);
@@ -305,9 +313,9 @@ export class WorkerCoordinator {
   }
 
   /** Remembers that the job waits for a slot and returns what to throw. */
-  #wait(request: JobRequest, reason = "every worker that fits is busy"): NoWorkerError {
+  #wait(request: JobRequest, reason = "every worker that fits is busy", environment?: string): NoWorkerError {
     this.#waiting.set(request.id, { request, asked: performance.now() });
-    return new NoWorkerError(reason);
+    return new NoWorkerError(reason, false, environment);
   }
 
   /** Gives a job to the best worker that fits; throws a `NoWorkerError` with what is missing when none does. */

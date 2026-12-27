@@ -37,15 +37,22 @@ const idOf = (tag: string) => Bun.spawnSync(["podman", "image", "inspect", "--fo
 
 const reason = unusableReason(REAL_ENGINES[0]);
 (reason ? describe.skip : describe)("the environment preflight in a real podman container", () => {
-  const check = async (options: { requires?: Record<string, unknown>; image?: string; root?: Record<string, unknown> }) => {
+  /** `image` is the repository's (the script steps'), `agentImage` the one the agent's stage selects for agent runs. */
+  const check = async (options: { requires?: Record<string, unknown>; image?: string; agentImage?: string; root?: Record<string, unknown> }) => {
     const world = await remoteWorld(cleanups, {
       realEngine: true,
+      ...(options.agentImage ? { stage: { image: { reference: options.agentImage } } } : {}),
       root: { image: { reference: TEST_IMAGE }, ...options.root },
       extra: { ...(options.requires ? { requires: options.requires } : {}), ...(options.image ? { settings: { image: { reference: options.image } } } : {}) },
     });
     await new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution }).pass();
     const latest = (environment: "script" | "agent") => world.store.environmentChecks().latest({ repositoryId: "repo", environment, workerId: world.identity.workerId });
-    return { world, script: latest("script"), agent: latest("agent"), problems: world.store.environmentChecks().openProblems("repo").filter((problem) => !problem.prerequisite.startsWith("harness:") && !problem.prerequisite.startsWith("agent:")) };
+    return {
+      world, script: latest("script"), agent: latest("agent"),
+      problems: world.store.environmentChecks().openProblems("repo").filter((problem) => !problem.prerequisite.startsWith("harness:") && !problem.prerequisite.startsWith("agent:")),
+      /** The commands each environment's own check found missing. */
+      missing: (environment: "script" | "agent") => (latest(environment)?.prerequisites ?? []).filter((one) => one.id.startsWith("command:") && one.status === "failed").map((one) => one.id),
+    };
   };
 
   test("AC-15.1 AC-16.1 a command that the container lacks is named and one it has is not", async () => {
@@ -56,26 +63,44 @@ const reason = unusableReason(REAL_ENGINES[0]);
     expect(await world.leftovers()).toMatchObject({ containers: [], pods: [] });
   });
 
-  test("AC-9.1 AC-10.1 AC-9.2 the check uses the image selected for the environment and records its digest", async () => {
+  test("AC-9.1 the agent environment checks the image its stage selects, and the script environment the repository's, each with its own digest", async () => {
     await derived(IMAGE_B, { "only-in-b": "echo only-in-b 1.0.0" });
-    const onB = await check({ image: IMAGE_B, requires: { commands: { "only-in-b": "any" } } });
-    expect(onB.problems).toEqual([]);
-    expect(onB.script?.imageId).toBe(idOf(IMAGE_B));
-    expect(onB.agent?.imageId).toBe(idOf(IMAGE_B));
-    const onRoot = await check({ requires: { commands: { "only-in-b": "any" } } });
-    expect(onRoot.problems.map((problem) => problem.prerequisite)).toEqual(["command:only-in-b"]);
-    expect(onRoot.script?.imageId).toBe(idOf(TEST_IMAGE));
-    expect(onRoot.agent?.imageId).toBe(idOf(TEST_IMAGE));
+    const { agent, script, missing } = await check({ agentImage: IMAGE_B, requires: { commands: { "only-in-b": "any" } } });
+    expect(agent?.imageId).toBe(idOf(IMAGE_B));
+    expect(missing("agent")).toEqual([]);
+    expect(script?.imageId).toBe(idOf(TEST_IMAGE));
+    expect(missing("script")).toEqual(["command:only-in-b"]);
+  });
+
+  test("AC-10.1 the script environment checks the repository's image, and the agent environment the image its stage selects: swapped, the verdicts and digests swap", async () => {
+    await derived(IMAGE_B, { "only-in-b": "echo only-in-b 1.0.0" });
+    const { agent, script, missing } = await check({ image: IMAGE_B, requires: { commands: { "only-in-b": "any" } } });
+    expect(script?.imageId).toBe(idOf(IMAGE_B));
+    expect(missing("script")).toEqual([]);
+    expect(agent?.imageId).toBe(idOf(IMAGE_B));
+    const swapped = await check({ image: IMAGE_B, agentImage: TEST_IMAGE, requires: { commands: { "only-in-b": "any" } } });
+    expect(swapped.script?.imageId).toBe(idOf(IMAGE_B));
+    expect(swapped.missing("script")).toEqual([]);
+    expect(swapped.agent?.imageId).toBe(idOf(TEST_IMAGE));
+    expect(swapped.missing("agent")).toEqual(["command:only-in-b"]);
   });
 
   test("AC-9.2 the digest selected at check time is the one recorded, when a reference is retagged on the same worker", async () => {
     await derived(IMAGE_B, { "only-in-b": "echo only-in-b 1.0.0" });
-    const first = await check({ image: IMAGE_B });
+    // One worker and one store throughout: a digest the worker had cached would show in the second record.
+    const world = await remoteWorld(cleanups, { realEngine: true, root: { image: { reference: TEST_IMAGE } }, extra: { settings: { image: { reference: IMAGE_B } } } });
+    const checker = new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution, timeLimitMs: 60_000 });
+    // As a job does: it waits for the environment to settle, which checks it at first and again when the worker selects another digest.
+    const record = async (environment: "script" | "agent") => {
+      await checker.settled("repo", environment);
+      return world.store.environmentChecks().latest({ repositoryId: "repo", environment, workerId: world.identity.workerId });
+    };
+    const first = { script: await record("script"), agent: await record("agent") };
     expect(first.script?.imageId).toBe(idOf(IMAGE_B));
     expect(first.agent?.imageId).toBe(idOf(IMAGE_B));
     // The same name now selects the test image.
     expect(Bun.spawnSync(["podman", "tag", TEST_IMAGE, IMAGE_B]).exitCode).toBe(0);
-    const second = await check({ image: IMAGE_B });
+    const second = { script: await record("script"), agent: await record("agent") };
     expect(second.script?.imageId).toBe(idOf(TEST_IMAGE));
     expect(second.script?.imageId).not.toBe(first.script?.imageId);
     expect(second.agent?.imageId).toBe(idOf(TEST_IMAGE));
@@ -139,12 +164,20 @@ const reason = unusableReason(REAL_ENGINES[0]);
     // Not the script step's launch: its container is named for a script, and the probe adds nothing the agent lacks.
     expect(probe.some((argument) => argument.startsWith("conveyor-script-agentcheck-"))).toBe(false);
     expect(probe.some((argument) => argument === "--privileged" || argument.startsWith("--cap-add"))).toBe(false);
-    // Every writable mount of the probe (a mount without `:ro`) is a writable mount of the agent run too.
-    const writable = (call: string[]) => call.flatMap((argument, at) => (call[at - 1] === "--volume" && !argument.endsWith(":ro") ? [argument.split(":")[1]!] : []));
-    for (const target of writable(probe)) expect(writable(agent)).toContain(target);
-    // A mount that both have is read-only for the probe exactly when it is for the agent, and both run in a pod of their own network.
-    const mounts = (call: string[]) => new Map(call.flatMap((argument, at) => (call[at - 1] === "--volume" ? [[argument.split(":")[1]!, argument.endsWith(":ro")] as const] : [])));
-    for (const [target, readOnly] of mounts(probe)) if (mounts(agent).has(target)) expect(mounts(agent).get(target)).toBe(readOnly);
+    // Each run has its own home and scratch folders, so those mounts are compared by their role; any other target is compared as it is.
+    const role = (target: string) => (target === "/workspace" ? "workspace" : /\/(?:agent-)?home$/.test(target) ? "home" : /(?:\.tmp|\/scratch)$/.test(target) ? "scratch" : target);
+    const mounts = (call: string[]) => new Map(call.flatMap((argument, at) => (call[at - 1] === "--volume" ? [[role(argument.split(":")[1]!), argument.endsWith(":ro") ? "read-only" : "writable"] as const] : [])));
+    // The probe has no writable mount that the agent run lacks, and a mount that both have has the same access.
+    for (const [target, access] of mounts(probe)) {
+      if (access === "writable") expect([target, mounts(agent).get(target)]).toEqual([target, "writable"]);
+      if (mounts(agent).has(target)) expect([target, mounts(agent).get(target)]).toEqual([target, access]);
+    }
+    // Both private folders of the run are writable for the agent and for its probe alike.
+    for (const target of ["home", "scratch"]) {
+      expect(mounts(agent).get(target)).toBeDefined();
+      expect(mounts(probe).get(target)).toBe(mounts(agent).get(target));
+    }
+    // Both run in a pod of their own network.
     expect(probe.includes("--pod")).toBe(agent.includes("--pod"));
     expect(probe.includes("--network")).toBe(agent.includes("--network"));
   });

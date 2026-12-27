@@ -62,6 +62,21 @@ describe("what a worker can and cannot check", () => {
     expect(found?.detail).toContain("manifest unknown");
   });
 
+  test("AC-52.1 a credential in an image-pull or sandbox diagnostic reaches neither the recorded problem nor the event log", async () => {
+    const secret = "s3cr3t-registry-credential-9f2";
+    const world = await remoteWorld(cleanups, { root: { image: { reference: "example.com/app:1", pull: "always" } } });
+    await world.podman.failing("pull example.com/app:1", { code: 1, message: `manifest unknown: https://robot:${secret}@example.com/v2/app/manifests/1 (X-Auth ${secret})` });
+    await world.podman.failing("run --pod", { code: 126, message: `cannot create user namespace for https://deploy:${secret}@host/` });
+    await checkerOf(world).pass();
+    const found = problems(world);
+    expect(found.some((problem) => problem.prerequisite === "script:image" && problem.detail.includes("manifest unknown"))).toBe(true);
+    const everything = JSON.stringify([found, scriptCheck(world), world.store.environmentChecks().history("repo")]);
+    expect(everything).not.toContain(secret);
+    const reported = world.store.events().read({ type: "environment.problemReported" });
+    expect(reported.length).toBeGreaterThan(0);
+    expect(JSON.stringify(reported)).not.toContain(secret);
+  });
+
   test("AC-21.1 a worker with less memory than the declared minimum reports the unmet minimum", async () => {
     const world = await remoteWorld(cleanups, { extra: { requires: { memory: "16GiB" } } });
     await checkerOf(world).pass();
@@ -85,6 +100,20 @@ describe("what a worker can and cannot check", () => {
     await checkerOf(installed).pass();
     expect(problems(installed).some((problem) => problem.prerequisite.startsWith("harness:"))).toBe(false);
     expect(installed.store.environmentChecks().latest({ repositoryId: "repo", environment: "agent", workerId: installed.identity.workerId })?.prerequisites.find((one) => one.id === "harness:claude-code")?.status).toBe("passed");
+  });
+
+  test("AC-22.1 a harness whose executable exists but fails to start in the agent's launch is named unavailable", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "cv-harness-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    // Present and executable, but what it needs to run (an interpreter, a library) is not there: it exits at once.
+    const broken = path.join(dir, "claude");
+    await writeFile(broken, "#!/bin/sh\necho 'error while loading shared libraries' >&2\nexit 127\n", { mode: 0o755 });
+    const world = await remoteWorld(cleanups, { executables: { "claude-code": broken } });
+    await checkerOf(world).pass();
+    const named = problems(world).find((problem) => problem.prerequisite === "harness:claude-code");
+    expect(named?.detail).toContain("claude-code");
+    expect(world.store.environmentChecks().latest({ repositoryId: "repo", environment: "agent", workerId: world.identity.workerId })?.result).toBe("failed");
+    expect(await world.leftovers()).toEqual({ containers: [], pods: [], folders: [], leases: 0 });
   });
 
   test("AC-7.1 AC-4.2 a worker that has no such harness is not asked to check the agent environment, and no problem is opened for it", async () => {
@@ -258,12 +287,13 @@ describe("placing a job away from a worker with the problem", () => {
   const success = `cat > /dev/null; printf '{"outcome":"success","summary":"ok"}'`;
   const ownersOf = async (world: Awaited<ReturnType<typeof remoteWorld>>) => (await world.runs()).map((call) => call.find((argument) => argument.startsWith("conveyor.owner="))?.slice("conveyor.owner=".length));
 
-  test("AC-38.1 AC-38.2 with the production placement policy a job waits when every worker failed its check and goes to the one that passed", async () => {
-    const { workerHasProblem } = await import("../../src/tasks/environment-wait");
+  test("AC-38.1 AC-38.2 with the production placement policy a job waits when every worker failed its check and goes to the one whose own check then passes", async () => {
+    const { environmentAvoidance } = await import("../../src/tasks/environment-wait");
+    const { environmentTargets } = await import("../../src/environment/targets");
     let store: Awaited<ReturnType<typeof remoteWorld>>["store"] | undefined;
     const world = await remoteWorld(cleanups, {
       extra: { requires: { commands: { "no-such-tool-xyz": "any" } } },
-      connection: { machines: { pi: { publicRepositories: true }, large: { publicRepositories: true } }, avoids: (workerId, request) => workerHasProblem(store!, request.origin.repositoryId, workerId, { environment: request.harness === undefined ? "script" : "agent", services: request.services?.names ?? [] }) },
+      connection: { machines: { pi: { publicRepositories: true }, large: { publicRepositories: true } }, avoids: (workerId, request) => environmentAvoidance(store!)(workerId, request) },
     });
     store = world.store;
     const { joinCoordinator } = await import("../../src/worker/client");
@@ -275,16 +305,18 @@ describe("placing a job away from a worker with the problem", () => {
     expect(problems(world).filter((problem) => problem.prerequisite === "command:no-such-tool-xyz").map((problem) => problem.workerId).sort()).toEqual([world.identity.workerId, other.workerId].sort());
     expect(await world.run(success)).toMatchObject({ status: "pending", message: expect.stringContaining("no-such-tool-xyz") });
     expect(await world.runs()).toEqual([]);
-    // The command appears on one worker: its next check passes, the other's problem stays visible, and the job goes to the clear one.
-    const checks = world.store.environmentChecks();
-    const clear = other.workerId;
-    for (const environment of ["script", "agent"] as const) {
-      const last = checks.latest({ repositoryId: "repo", environment, workerId: clear });
-      if (last) checks.record({ repositoryId: "repo", environment, workerId: clear, fingerprint: last.fingerprint, imageId: last.imageId, startedAt: new Date().toISOString(), result: "healthy", prerequisites: last.prerequisites.map((one) => ({ ...one, status: "passed" as const })) });
-    }
+    // The command appears and the clear worker's own check observes it: the other's problem stays visible, and the job goes to the clear one.
+    const bin = await mkdtemp(path.join(tmpdir(), "conveyor-tool-"));
+    cleanups.push(() => rm(bin, { recursive: true, force: true }));
+    await writeFile(path.join(bin, "no-such-tool-xyz"), "#!/bin/sh\necho 'no-such-tool-xyz 1.0.0'\n", { mode: 0o755 });
+    const original = process.env.PATH;
+    process.env.PATH = `${bin}:${original}`;
+    cleanups.push(() => { process.env.PATH = original; });
+    for (const target of environmentTargets(world.config)) await checkerOf(world).check(target, { id: other.workerId, name: "large", memory: undefined });
+    process.env.PATH = original;
     expect(problems(world).filter((problem) => problem.prerequisite === "command:no-such-tool-xyz").map((problem) => problem.workerId)).toEqual([world.identity.workerId]);
     expect(await world.run(success)).toMatchObject({ status: "pass" });
-    expect(await ownersOf(world)).toEqual([clear]);
+    expect(await ownersOf(world)).toEqual([other.workerId]);
   });
 
   test("AC-34 AC-38 the placement never falls back to a worker with a problem the job needs, even when it is the only one that fits", async () => {
@@ -295,15 +327,22 @@ describe("placing a job away from a worker with the problem", () => {
     expect(world.startedHere).toEqual([]);
   });
 
-  test("AC-34 AC-38 a service that failed its readiness on a worker only turns away the jobs that use it", async () => {
-    const { workerHasProblem } = await import("../../src/tasks/environment-wait");
-    const world = await remoteWorld(cleanups, { extra: {}, connection: { avoids: () => false } });
-    const checks = world.store.environmentChecks();
-    const key = { repositoryId: "repo", environment: "script" as const, workerId: world.identity.workerId };
-    checks.setCurrent({ ...key, fingerprint: "f", imageId: "" });
-    checks.record({ ...key, fingerprint: "f", imageId: "", startedAt: new Date().toISOString(), result: "failed", prerequisites: [{ id: "service:postgres", status: "failed", detail: "the service postgres did not become ready" }] });
-    expect(workerHasProblem(world.store, "repo", key.workerId, { environment: "script", services: ["postgres"] })).toBe(true);
-    expect(workerHasProblem(world.store, "repo", key.workerId, { environment: "script", services: [] })).toBe(false);
+  test("AC-34 AC-37 AC-38 a service whose readiness failed in the check turns away only the jobs that list it", async () => {
+    const { environmentAvoidance } = await import("../../src/tasks/environment-wait");
+    let store: Awaited<ReturnType<typeof remoteWorld>>["store"] | undefined;
+    const world = await remoteWorld(cleanups, {
+      services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }) }, extra: { requires: { services: ["postgres"] } },
+      connection: { avoids: (workerId, request) => environmentAvoidance(store!)(workerId, request) },
+    });
+    store = world.store;
+    await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+    await checkerOf(world).pass();
+    expect(problems(world).map((problem) => problem.prerequisite)).toContain("service:postgres");
+    // The production request carries the step's services to the placement: the step that lists one waits, the one that lists none runs.
+    expect(await world.run(success, { settings: { services: ["postgres"] } })).toMatchObject({ status: "pending", message: expect.stringContaining("postgres") });
+    expect(await world.runs()).toEqual([]);
+    expect(await world.run(success)).toMatchObject({ status: "pass" });
+    expect((await world.runs()).length).toBe(1);
   });
 });
 
@@ -322,7 +361,7 @@ describe("a repository that asks nothing more", () => {
 
 
 describe("a change that selects only one environment", () => {
-  test("AC-2.3 a change of the agent's own network policy rechecks the agent environment and leaves the script environment's record untouched", async () => {
+  test("a change of the agent's own network policy rechecks the agent environment and leaves the script environment's record untouched", async () => {
     const world = await remoteWorld(cleanups, { agentEgress: { httpsHosts: ["allowed.example.com"] } });
     const checker = checkerOf(world);
     await checker.pass();

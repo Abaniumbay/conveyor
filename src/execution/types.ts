@@ -18,7 +18,7 @@ export class NoWorkerError extends Error {
   override readonly name = "NoWorkerError";
 
   /** `earlierAttempt`: a worker still holds an attempt at the same step, so it must not run anywhere else either. */
-  constructor(message: string, readonly earlierAttempt = false) {
+  constructor(message: string, readonly earlierAttempt = false, /** The open environment problems that turned every worker that fits away, when that is the reason. */ readonly environment?: string) {
     super(message);
   }
 }

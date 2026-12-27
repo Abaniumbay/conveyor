@@ -1215,3 +1215,57 @@ describe("joining and reconnecting through the listener or the public address", 
     expect(w.store.workers().list()).toHaveLength(1);
   });
 });
+
+describe("placement and the open environment problems of a worker", () => {
+  const READINESS = "the service postgres did not become ready in the job's pod";
+  const item = (id: string) => ({ repositoryId: "repo", itemId: id, stageId: "verify", stepId: "check" });
+  const script = { image: "example.com/tools:1" } as const;
+  const usesPostgres = { ...script, services: { names: ["postgres"] } } as const;
+
+  /** One worker with one slot whose service check failed, with the production avoidance in place. */
+  async function failedWorker() {
+    const { environmentAvoidance } = await import("../../src/tasks/environment-wait");
+    const promoted = new Map<string, number>();
+    let store: Awaited<ReturnType<typeof workerWorld>>["store"] | undefined;
+    const w = await world({ promotion: (id) => promoted.get(id) ?? null, avoids: (workerId, request) => environmentAvoidance(store!)(workerId, request) });
+    store = w.store;
+    const identity = await joinCoordinator(w.url, w.enroll());
+    const worker = w.start(identity, { facts: { ...FACTS, slots: 1 } });
+    await worker.connected();
+    const key = { repositoryId: "repo", environment: "script" as const, workerId: identity.workerId };
+    const checks = w.store.environmentChecks();
+    checks.setCurrent({ ...key, fingerprint: "f", imageId: "" });
+    const record = (status: "failed" | "passed") => checks.record({ ...key, fingerprint: "f", imageId: "", startedAt: new Date().toISOString(), result: status === "failed" ? "failed" : "healthy", prerequisites: [{ id: "service:postgres", status, detail: READINESS }] });
+    record("failed");
+    return { ...w, promoted, record };
+  }
+
+  test("AC-35.1 AC-39.1 a job that waits for a clear worker names the failed prerequisite, is woken by the environment, and takes the worker once it passes", async () => {
+    const { waitForWorker } = await import("../../src/tasks/worker-wait");
+    const w = await failedWorker();
+    const blocked = jobRequest("blocked", { origin: item("repo:1"), ...usesPostgres });
+    let error: unknown;
+    try { w.coordinator.take(blocked); } catch (caught) { error = caught; }
+    expect(error).toBeInstanceOf(NoWorkerError);
+    const wait = waitForWorker(error as NoWorkerError) as { status: string; message: string; waitFor?: { topics: string[] } };
+    expect(wait.status).toBe("pending");
+    expect(wait.message).toContain(READINESS);
+    expect(wait.waitFor?.topics).toContain("environment");
+    // The failure recovers before the worker poll: the same job now takes the worker.
+    w.record("passed");
+    expect(w.coordinator.take(blocked).worker).toBe("pi");
+  });
+
+  test("AC-34 AC-37 AC-38 a job that does not use the failed service is eligible on the worker, and the job that does is turned away", async () => {
+    const w = await failedWorker();
+    expect(() => w.coordinator.take(jobRequest("uses", { origin: item("repo:1"), ...usesPostgres }))).toThrow("open environment problem");
+    expect(w.coordinator.take(jobRequest("free", { origin: item("repo:2"), ...script })).worker).toBe("pi");
+  });
+
+  test("AC-37 AC-38 a promoted job turned away by the environment does not keep the worker's slot from an unrelated eligible job", async () => {
+    const w = await failedWorker();
+    w.promoted.set("repo:1", 1);
+    expect(() => w.coordinator.take(jobRequest("blocked", { origin: item("repo:1"), ...usesPostgres }))).toThrow("open environment problem");
+    expect(w.coordinator.take(jobRequest("free", { origin: item("repo:2"), ...script })).worker).toBe("pi");
+  });
+});

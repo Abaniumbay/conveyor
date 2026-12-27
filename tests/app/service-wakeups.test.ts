@@ -985,3 +985,42 @@ describe("gate-only executions", () => {
     await first.service.close();
   });
 });
+
+describe("an item that waits for its environment", () => {
+  async function waitingForEnvironment() {
+    const { first } = await setup(false, false, "script");
+    const journal = first.store.executions();
+    const epoch = journal.stageEpoch("issue");
+    const later = new Date(Date.now() + 60 * 60_000).toISOString();
+    const { record } = journal.planExecution({ itemId: "issue", stage: "implementation", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "runScript" });
+    journal.markPending(record.id, { wakeAt: later, deadlineAt: null, message: "Waiting for the environment: the command dart is missing", waitFor: { topics: ["environment"], kind: "default" } }, epoch);
+    journal.saveCursor({
+      issueId: "issue", stage: "implementation", stageEpoch: epoch, attempt: 1, returns: 0, list: "actions",
+      taskInstanceId: "runScript", state: "pending", feedback: null, pendingSince: later, wakeAt: later, deadlineAt: null,
+    }, epoch);
+    schedule(first.service);
+    expect(first.executed).toEqual([]);
+    const key = { repositoryId: "repo", environment: "script" as const, workerId: "w1" };
+    first.store.environmentChecks().setCurrent({ ...key, fingerprint: "f", imageId: "" });
+    const check = (failed: string[]) => first.store.environmentChecks().record({ ...key, fingerprint: "f", imageId: "", startedAt: new Date().toISOString(), result: failed.length > 0 ? "failed" : "healthy", prerequisites: failed.map((id) => ({ id, status: "failed" as const, detail: `${id} is missing` })) });
+    return { first, check };
+  }
+
+  test("AC-39.1 AC-39.2 a completed check looks at the item again with no other request, also while another prerequisite stays open", async () => {
+    const { first, check } = await waitingForEnvironment();
+    // Only one of two prerequisites passes: the shared problem stays open, and the item is still looked at, to wait again with the one that remains.
+    check(["command:npm"]);
+    await Bun.sleep(50);
+    expect(first.executed).toEqual(["issue"]);
+    await first.service.close();
+  });
+
+  test("AC-33.1 an inconclusive check does not look at the item again", async () => {
+    const { first } = await waitingForEnvironment();
+    const key = { repositoryId: "repo", environment: "script" as const, workerId: "w1" };
+    first.store.environmentChecks().record({ ...key, fingerprint: "f", imageId: "", startedAt: new Date().toISOString(), result: "inconclusive", prerequisites: [] });
+    await Bun.sleep(0);
+    expect(first.executed).toEqual([]);
+    await first.service.close();
+  });
+});

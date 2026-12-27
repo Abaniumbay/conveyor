@@ -59,3 +59,13 @@ export function environmentWait(
 export function workerHasProblem(store: Pick<ConveyorStore, "environmentChecks">, repositoryId: string, workerId: string, needs: EnvironmentNeeds): boolean {
   return problemsOn(store.environmentChecks(), repositoryId, workerId, needs).length > 0;
 }
+
+/** The details of the open problems a job with these needs would meet on a worker, or false when it would meet none. */
+export function workerProblems(store: Pick<ConveyorStore, "environmentChecks">, repositoryId: string, workerId: string, needs: EnvironmentNeeds): string | false {
+  const found = problemsOn(store.environmentChecks(), repositoryId, workerId, needs);
+  return found.length === 0 ? false : found.map((problem) => problem.detail).join("; ");
+}
+
+/** What the coordinator asks of a placement: whether a job would meet an open problem of its environment on a worker, and which. */
+export const environmentAvoidance = (store: Pick<ConveyorStore, "environmentChecks">) => (workerId: string, request: { origin: { repositoryId: string }; harness?: string | undefined; services?: { names?: readonly string[] | undefined } | undefined }): string | false =>
+  workerProblems(store, request.origin.repositoryId, workerId, { environment: request.harness === undefined ? "script" : "agent", services: request.services?.names ?? [] });

@@ -1,5 +1,7 @@
+import path from "node:path";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 
+import { joinCoordinator } from "../../src/worker/client";
 import { agentWorld } from "../support/remote-agent-world";
 
 setDefaultTimeout(60_000);
@@ -16,13 +18,38 @@ describe("the preflight of an agent run", () => {
     const calls = (await w.podman.calls()).filter((call) => call[0] === "run");
     const probes = await w.probes();
     const agentProbes = probes.filter((call) => call.some((argument) => argument.startsWith("conveyor-agent-")));
-    expect(agentProbes.length).toBe(1);
+    // The check's probe and the start of the harness through the run's own launch.
+    expect(agentProbes.length).toBe(2);
     expect(owner(agentProbes[0]!)).toBe(w.identity.workerId);
     const agentRun = calls.find((call) => call.some((argument) => argument.startsWith("conveyor-agent-")) && !probes.includes(call))!;
+    for (const probe of agentProbes) expect(owner(probe)).toBe(w.identity.workerId);
     expect(agentRun).toBeDefined();
-    expect(calls.indexOf(agentProbes[0]!)).toBeLessThan(calls.indexOf(agentRun));
+    for (const probe of agentProbes) expect(calls.indexOf(probe)).toBeLessThan(calls.indexOf(agentRun));
     expect(owner(agentRun)).toBe(w.identity.workerId);
     expect(w.store.environmentChecks().latest({ repositoryId: "repo", environment: "agent", workerId: w.identity.workerId })?.completedAt).toBeTruthy();
+    expect(w.startedHere).toEqual([]);
+  });
+
+  test("AC-7.1 with two workers only the one that has the run's harness is checked, and no run container starts on either until its check ends", async () => {
+    const w = await agentWorld(cleanups, { environment: true });
+    // A second worker that has no harness at all: it cannot take the run, so it must never be asked to check it.
+    const pi = await joinCoordinator(w.url, w.enroll("bare"));
+    await w.startWorker(pi, path.join(w.base, "second"), {});
+    const running = w.run(`${w.wait("go")}; cat > /dev/null; printf '%s\\n' '${result}'`);
+    // The check holds in the harness's start through the run's launch, which waits for the test.
+    for (let waited = 0; (await w.starts()) === 0; waited += 20) {
+      if (waited > 20_000) throw new Error("the harness check never started");
+      await Bun.sleep(20);
+    }
+    const during = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+    const isProbe = (call: string[]) => call.some((argument) => /^conveyor-pod-agentcheck-/.test(argument));
+    expect(during.filter((call) => !isProbe(call) && call.some((argument) => argument.startsWith("conveyor-agent-")))).toEqual([]);
+    expect(new Set(during.map(owner))).toEqual(new Set([w.identity.workerId]));
+    await w.tell("go");
+    expect(await running).toMatchObject({ status: "pass" });
+    const all = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+    expect(all.some((call) => owner(call) === pi.workerId)).toBe(false);
+    expect(w.store.environmentChecks().latest({ repositoryId: "repo", environment: "agent", workerId: pi.workerId })).toBeNull();
     expect(w.startedHere).toEqual([]);
   });
 
