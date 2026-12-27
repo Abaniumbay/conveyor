@@ -1668,4 +1668,97 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS flaky_tracking_test_idx ON flaky_tracking(repository_id, test_key, id);
     `,
   },
+  {
+    version: 76,
+    sql: `
+      -- The checks of a repository's working environment. A check is one attempt for an environment (agent or script) on a
+      -- worker, at an image and a configuration; \`result\` is healthy, failed or inconclusive. Kept as history.
+      CREATE TABLE IF NOT EXISTS environment_checks (
+        id TEXT PRIMARY KEY,
+        repository_id TEXT NOT NULL,
+        environment TEXT NOT NULL CHECK (environment IN ('agent', 'script')),
+        worker_id TEXT NOT NULL DEFAULT '',
+        image_id TEXT NOT NULL DEFAULT '',
+        fingerprint TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        completed_at TEXT NOT NULL,
+        result TEXT NOT NULL CHECK (result IN ('healthy', 'failed', 'inconclusive')),
+        -- A JSON array of { id, status, detail }: every prerequisite the check looked at.
+        prerequisites TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE INDEX IF NOT EXISTS environment_checks_lookup_idx ON environment_checks(repository_id, environment, worker_id, completed_at);
+      -- The configuration and image each environment is at now. A result for any other is stale and changes nothing.
+      CREATE TABLE IF NOT EXISTS environment_current (
+        repository_id TEXT NOT NULL,
+        environment TEXT NOT NULL,
+        worker_id TEXT NOT NULL DEFAULT '',
+        fingerprint TEXT NOT NULL,
+        image_id TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (repository_id, environment, worker_id)
+      );
+      -- A repository's problem: one open row per prerequisite (and worker), however many items wait and however often it is confirmed.
+      CREATE TABLE IF NOT EXISTS environment_problems (
+        id TEXT PRIMARY KEY,
+        repository_id TEXT NOT NULL,
+        prerequisite TEXT NOT NULL,
+        worker_id TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL,
+        opened_at TEXT NOT NULL,
+        last_confirmed_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1,
+        resolved_at TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS environment_problems_open_idx ON environment_problems(repository_id, prerequisite, worker_id) WHERE resolved_at IS NULL;
+      -- The items that wait on a problem.
+      CREATE TABLE IF NOT EXISTS environment_waits (
+        problem_id TEXT NOT NULL REFERENCES environment_problems(id) ON DELETE CASCADE,
+        issue_id TEXT NOT NULL,
+        since TEXT NOT NULL,
+        PRIMARY KEY (problem_id, issue_id)
+      );
+    `,
+  },
+  {
+    version: 77,
+    sql: `
+      -- A new push category, \`environment\`, for a repository's environment problem (its target is the repository).
+      -- A CHECK cannot be altered, so the three push tables are rebuilt with their rows, subscriptions and deliveries.
+      CREATE TABLE push_events_new (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL CHECK (category IN ('questions', 'stopped', 'done', 'environment')),
+        target TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE push_event_subscriptions_new (
+        event_id TEXT NOT NULL REFERENCES push_events_new(id) ON DELETE CASCADE,
+        subscription_id TEXT NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+        PRIMARY KEY(event_id, subscription_id)
+      );
+      CREATE TABLE push_deliveries_new (
+        event_id TEXT NOT NULL REFERENCES push_events_new(id) ON DELETE CASCADE,
+        subscription_id TEXT NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+        PRIMARY KEY(event_id, subscription_id)
+      );
+      INSERT INTO push_events_new SELECT id, category, target, created_at FROM push_events;
+      INSERT INTO push_event_subscriptions_new SELECT event_id, subscription_id FROM push_event_subscriptions;
+      INSERT INTO push_deliveries_new SELECT event_id, subscription_id FROM push_deliveries;
+      -- Dropping push_events would cascade into the stop bindings that reference it; keep them aside and put them back.
+      CREATE TEMP TABLE push_event_stops_keep AS SELECT event_id, stop_id, held FROM push_event_stops;
+      DELETE FROM push_event_stops;
+      CREATE TEMP TABLE push_withheld_keep AS SELECT event_id FROM push_withheld;
+      DELETE FROM push_withheld;
+      DROP TABLE push_deliveries;
+      DROP TABLE push_event_subscriptions;
+      DROP TABLE push_events;
+      ALTER TABLE push_events_new RENAME TO push_events;
+      ALTER TABLE push_event_subscriptions_new RENAME TO push_event_subscriptions;
+      ALTER TABLE push_deliveries_new RENAME TO push_deliveries;
+      INSERT INTO push_event_stops(event_id, stop_id, held) SELECT event_id, stop_id, held FROM push_event_stops_keep;
+      DROP TABLE push_event_stops_keep;
+      INSERT INTO push_withheld(event_id) SELECT event_id FROM push_withheld_keep;
+      DROP TABLE push_withheld_keep;
+      CREATE INDEX push_events_done_created_at_idx ON push_events(category, created_at DESC, id DESC);
+      CREATE INDEX push_events_done_target_idx ON push_events(category, target);
+    `,
+  },
 ];

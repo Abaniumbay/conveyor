@@ -412,6 +412,32 @@ const explanation = (whatHappened: string): StopExplanationView => ({
   ],
 });
 
+describe("renderDashboard environment checks", () => {
+  test("AC-49.1 AC-50.1 AC-50.2 the repositories page shows each environment's check status and its details the failed prerequisite, as text", () => {
+    const base = (id: string) => ({
+      id, address: `owner/${id}`, addressUrl: null, color: 1, health: "healthy" as const, error: null, errorSummary: null, lastReconciledAt: null, pause: null,
+      backlog: 0, stages: [], done: 0, items: [], deliveries: [], skippedReviewItems: [], capacity: { busy: 0, slots: 1 },
+      setup: { pipeline: "delivery", baseBranch: "main", itemProvider: "github", itemSync: "polling" as const, webhooks: null, githubCalls: { total: 0, bySource: [] }, ciProvider: null, ciMode: "disabled" as const, systemLabels: [] },
+      trust: { visibility: "unknown" as const, checkedAt: null, warning: null, permissionThreshold: "write, maintain, or admin", extraTrustedLogins: [], ignoredInputCategories: [] },
+      report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
+    });
+    const failing = { ...base("failing"), environment: { status: "failed" as const, checkedAt: "2026-10-01T00:00:00.000Z", problems: [{ prerequisite: "command:versioned<b>", detail: "versioned<b> is 1.2.3, required >=2.0.0", workerId: "w1", openedAt: "2026-10-01T00:00:00.000Z" }] } };
+    const repositories = [
+      { ...base("fine"), environment: { status: "healthy" as const, problems: [], checkedAt: "2026-10-01T00:00:00.000Z" } },
+      failing,
+      { ...base("fresh"), environment: { status: "unchecked" as const, problems: [], checkedAt: null } },
+    ];
+    const page = renderDashboard({ ...dashboard, view: "repositories", repositories });
+    expect(page).toContain("Environment healthy");
+    expect(page).toContain("Environment not checked yet");
+    expect(page).toContain("Environment problem: versioned&lt;b> is 1.2.3, required >=2.0.0");
+    const details = renderDashboard({ ...dashboard, view: "repository", repositoryId: "failing", repositories });
+    expect(details).toContain("versioned&lt;b> is 1.2.3, required >=2.0.0");
+    expect(details).toContain("command:versioned&lt;b>");
+    expect(details).not.toContain("<b>");
+  });
+});
+
 describe("renderDashboard", () => {
   test("shows that a view's own data is loading instead of the Board", () => {
     const html = renderDashboard({ ...dashboard, view: "reports", viewStatus: "loading" });

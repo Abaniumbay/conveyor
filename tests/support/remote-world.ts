@@ -21,6 +21,9 @@ import { WORKER_FACTS, workerWorld } from "./worker-world";
 const registry = createTaskRegistry();
 
 export const BRANCH = "conveyor/1-r1-change";
+const PROBE = /^conveyor-script-(?:script|agent)check-/;
+/** An agent environment's check runs through an agent run's launch: its container is the agent's, in a pod named for the check. */
+const AGENT_PROBE_POD = /^conveyor-pod-agentcheck-/;
 export const OK = `printf '{"outcome":"success","summary":"ok"}'`;
 
 export function git(cwd: string, ...args: string[]): string {
@@ -34,12 +37,16 @@ export interface RemoteWorldOptions {
   agents?: NonNullable<Parameters<typeof load>[0]>["agents"];
   /** Without it, the harnesses the worker says it has. */
   harnesses?: Record<string, string>;
+  /** The executable each harness has on the worker (a path or a name on its PATH); without it, the harnesses' own names. */
+  executables?: Record<string, string>;
   agentEgress?: Record<string, unknown>;
+  /** More keys of the repository's configuration, such as `requires`. */
+  extra?: Record<string, unknown>;
   /** The services the repository declares, by name; a function is given the folder the step's scripts report in. */
   services?: Record<string, unknown> | ((folders: { seen: string }) => Record<string, unknown>);
   /** The `settings` of the implementation stage. */
   stage?: Record<string, unknown>;
-  connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "visibility" | "promotion">>;
+  connection?: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "visibility" | "promotion" | "avoids">>;
   noWorkspace?: boolean;
   noWorker?: boolean;
   /** Makes the worker's folder as deep as a long home would. */
@@ -103,7 +110,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   git(repository, "worktree", "add", "-q", "-b", BRANCH, workspace);
   const state = path.join(base, "state");
   const config = await load({
-    repositories: { repo: { extra: { ...(options.agentEgress ? { agentEgress: options.agentEgress } : {}), ...(options.services ? { services: typeof options.services === "function" ? options.services({ seen }) : options.services } : {}) } } },
+    repositories: { repo: { extra: { ...options.extra, ...(options.agentEgress ? { agentEgress: options.agentEgress } : {}), ...(options.services ? { services: typeof options.services === "function" ? options.services({ seen }) : options.services } : {}) } } },
     ...(options.stage ? { stages: { implementation: options.stage } } : {}),
     ...(options.agents ? { agents: options.agents } : {}),
     root: {
@@ -116,14 +123,14 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   const deep = 95 - path.join(base, "worker//runs/000000000000/net/data.sock").length;
   const folder = path.join(base, "worker", options.deepWorker ? "d".repeat(deep) : "");
   /** A worker process, as `conveyor worker` sets it up. */
-  const startWorker = async (identity: Awaited<ReturnType<typeof joinCoordinator>>, work = folder) => {
+  const startWorker = async (identity: Awaited<ReturnType<typeof joinCoordinator>>, work = folder, harnesses = options.harnesses) => {
     const repositories = await WorkerRepositories.open(work);
     const jobs = await WorkerJobs.open({
       root: path.join(work, "runs"), repositories, storage: await WorkerStorage.open(work), backend: localBackend, owner: identity.workerId, user: { uid: process.getuid!() || 1000, gid: process.getgid!() || 1000 },
-      leases: { hold: (lease, stop) => client.hold(lease, stop), open: (label, signal) => client.open(label, signal) }, harnesses: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))),
+      leases: { hold: (lease, stop) => client.hold(lease, stop), open: (label, signal) => client.open(label, signal) }, harnesses: { ...Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.executable ? [[plugin.type, plugin.executable]] : []))), ...options.executables },
       launches: Object.fromEntries(PLUGINS.flatMap((plugin) => (plugin.role === "harness" && plugin.workerLaunch ? [[plugin.type, plugin.workerLaunch.bind(plugin)]] : []))),
     });
-    const started = connection.start(identity, { facts: { ...WORKER_FACTS, ...(options.harnesses ? { harnesses: options.harnesses } : {}), architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onConnected: ({ repositories: configured }) => void repositories.keepOnly(configured), onStream: (stream) => (options.unsupported?.includes(stream.label) ? stream.reset() : void jobs.serve(options.onStream ? observed(stream, options.onStream) : stream)) });
+    const started = connection.start(identity, { facts: { ...WORKER_FACTS, ...(harnesses ? { harnesses } : {}), architecture: process.arch === "arm64" ? "arm64" : "x64", memory: 8 * 1024 ** 3, cpus: 4 }, onConnected: ({ repositories: configured }) => void repositories.keepOnly(configured), onStream: (stream) => (options.unsupported?.includes(stream.label) ? stream.reset() : void jobs.serve(options.onStream ? observed(stream, options.onStream) : stream)) });
     const client: WorkerClient = started.client;
     await started.connected();
     return started;
@@ -152,7 +159,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
     return runTask(registry.require("script.run"), {
       context: { repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main", ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 2, taskInstanceId: step.key ?? "check", feedback: "again" } } as never,
       deps: {
-        store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), stepExecutions: () => connection.store.stepExecutions(), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: BRANCH }) },
+        store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), stepExecutions: () => connection.store.stepExecutions(), environmentChecks: () => connection.store.environmentChecks(), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: BRANCH }) },
         config, repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" }, issueId: "i1", execution, ...(step.signal ? { signal: step.signal } : {}),
       } as never,
       config: { recovery: step.recovery ?? "replay-safe", script, interpreter: ["sh"], ...step.step, settings: { ...step.settings } },
@@ -180,7 +187,10 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
     onWorkers: () => connection.store.stepExecutions().ofItem("i1").filter(({ machine }) => machine?.kind === "worker"),
     /** The repositories whose commits the worker keeps. */
     cached: () => listing(path.join(folder, "repositories")),
-    runs: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-"))),
+    /** The containers of the jobs: an environment check's probe is not one. */
+    runs: async () => (await podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-") && !PROBE.test(argument))),
+    /** The containers of environment checks. */
+    probes: async () => (await podman.calls()).filter((call) => call[0] === "run" && (call.some((argument) => PROBE.test(argument)) || (call.some((argument) => argument.startsWith("conveyor-agent-")) && call.some((argument) => AGENT_PROBE_POD.test(argument))))),
   };
 }
 

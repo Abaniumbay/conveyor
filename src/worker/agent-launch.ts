@@ -41,6 +41,8 @@ export interface AgentLaunchOptions {
   harness: string | undefined;
   open: Parameters<typeof serveRoute>[0]["open"];
   owner: string;
+  /** Starts this in the harness's container instead of the harness (an environment check runs its probe through the run's own launch). */
+  argv?: readonly string[] | undefined;
   /** The name of the run's pod; absent: one named after the job. */
   pod?: string | undefined;
   signal: AbortSignal;
@@ -130,7 +132,12 @@ export async function prepareAgentRun(options: AgentLaunchOptions): Promise<Prep
       // The worker names every mount itself; a service with state of its own does not run here.
       container: { engine: "podman", image: spec.image, graceMs: spec.graceMs, stateLocations: [], signal, owner, pod: agentPodName(options, spec.job), services: spec.services, resources: spec.resources, targets },
       stopDescendants: true,
-      launch: ({ command }) => ({ argv: [...(own?.launched ?? [command]), ...spec.arguments], environment: { ...spec.environment, ...serviceValues(spec.services) } }),
+      // A probe has no harness to write the data-plane proxy variables into its commands, and the run's own environment carries the harness's
+      // control-plane proxy instead, so the probe is started through `env` with the data-plane ones.
+      launch: ({ command, commandEnvironment }) => ({
+        argv: options.argv ? ["env", ...Object.entries(commandEnvironment).map(([name, value]) => `${name}=${value}`), ...options.argv] : [...(own?.launched ?? [command]), ...spec.arguments],
+        environment: { ...spec.environment, ...serviceValues(spec.services) },
+      }),
     });
     return { ...prepared, close: async () => { try { await prepared.close(); } finally { await closeRoutes(); } } };
   } catch (error) {

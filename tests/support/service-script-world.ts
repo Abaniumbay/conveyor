@@ -113,6 +113,13 @@ function harnessOf(runs: string[]): Harness {
 export async function setup(script: string, killed: boolean, stages: keyof typeof STAGES, scope: { cleanups: (() => unknown)[]; directories: string[]; world?: RemoteWorldOptions; image?: string }) {
   const { directories, image = "example.com/app:1" } = scope;
   const w = await remoteWorld(scope.cleanups, { harnesses: { codex: "0.50.0" }, ...scope.world });
+  // The worker says it has the harness, so its executable is there: an environment check looks for it.
+  const harnessBin = path.join(w.base, "harness-bin");
+  await mkdir(harnessBin, { recursive: true });
+  await writeFile(path.join(harnessBin, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const pathBefore = process.env.PATH;
+  process.env.PATH = `${harnessBin}:${pathBefore}`;
+  scope.cleanups.push(() => { process.env.PATH = pathBefore; });
   const root = await shortTemporaryDirectory("cv-oom-", { visibleInSandbox: true });
   directories.push(root);
   await mkdir(path.join(root, "config"));

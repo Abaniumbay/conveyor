@@ -3,6 +3,7 @@
 // authentication: whoever can open the socket can operate this Conveyor, as on its own dashboard.
 // It reads only ControlSources (src/app/control-sources.ts), and every change is a command, as on the dashboard.
 
+import { environmentSummary } from "../environment/summary";
 import { chmod, mkdir, rm } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -325,14 +326,21 @@ function registerControlCommands(sources: ControlSources, info: ControlInfo, hoo
   }
 }
 
+function plainRead(route: string, sources: ControlSources, info: ControlInfo, url: URL): Response | undefined {
+  if (route === "GET /v1/status") return json(status(sources, info));
+  if (route === "GET /v1/environments") return json(environmentsOf(sources));
+  if (route === "GET /v1/board") return json(board(sources, boardAll(url)));
+  return undefined;
+}
+
 export function createControlHandler(sources: ControlSources, info: ControlInfo, hooks: ControlHooks = {}) {
   registerControlCommands(sources, info, hooks);
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname}`;
     try {
-      if (route === "GET /v1/status") return json(status(sources, info));
-      if (route === "GET /v1/board") return json(board(sources, boardAll(url)));
+      const plain = plainRead(route, sources, info, url);
+      if (plain) return plain;
       if (route === "GET /v1/github-calls") return json(await sources.githubCallReport());
       if (route === "GET /v1/reports/findings") {
         const repository = url.searchParams.get("repository");
@@ -489,6 +497,12 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
       return json({ error: error instanceof Error ? error.message : String(error) }, 409);
     }
   };
+}
+
+function environmentsOf(sources: ControlSources): unknown[] {
+  const found: unknown[] = [];
+  for (const id of Object.keys(sources.config.repositories)) found.push({ id, ...environmentSummary(sources.store, id) });
+  return found;
 }
 
 /** Serves the control API on `socket`; refuses to start when another live process holds it. */

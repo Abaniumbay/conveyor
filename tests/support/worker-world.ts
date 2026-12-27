@@ -30,7 +30,7 @@ export async function until(condition: () => boolean): Promise<void> {
  * A coordinator behind a proxy that can be cut, as a reverse proxy or the network would. A cut is noticed at once; the
  * heartbeat is slow, so that a busy machine never looks like a lost one.
  */
-export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "repositories" | "visibility" | "version" | "promotion">> & { publicTls?: boolean; listenHost?: string } = {}) {
+export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "repositories" | "visibility" | "version" | "promotion" | "avoids">> & { publicTls?: boolean; listenHost?: string } = {}) {
   const publicTls = options.publicTls ?? false;
   const host = options.listenHost ?? "127.0.0.1";
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-worker-"));

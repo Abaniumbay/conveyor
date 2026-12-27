@@ -17,7 +17,7 @@ import { ExecutionLostError, type ExecutionProcess } from "./types";
 
 /** How long a connected worker may take to confirm that a job ended. */
 const CONFIRM_MS = 10_000;
-export type RemoteWorkers = Pick<WorkerCoordinator, "take" | "check" | "close" | "imageFor">;
+export type RemoteWorkers = Pick<WorkerCoordinator, "take" | "check" | "close" | "imageFor" | "eligibleWorkers" | "preflight" | "markUnbuilt">;
 
 export const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -54,7 +54,7 @@ export const lacksBuild = (error: unknown): boolean => /no image found in (?:ima
 export const jobRequest = (remote: RemotePlacement, image: ImageSettings, needs: Pick<JobRequest, "memory" | "cpus" | "harness" | "commands">): JobRequest => ({
   id: remote.job, origin: { repositoryId: remote.repositoryId, itemId: remote.itemId, stageId: remote.stageId, stepId: remote.stepId },
   ...needs, image: image.reference,
-  ...(remote.services && remote.services.length > 0 ? { services: servicesNeeds(remote.services) } : {}),
+  ...(remote.services && remote.services.length > 0 ? { services: { ...servicesNeeds(remote.services), names: remote.services.map((service) => service.name) } } : {}),
   architecture: image.platform === undefined ? undefined : image.platform === "linux/arm64" ? "arm64" : "x64",
 });
 

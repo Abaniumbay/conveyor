@@ -23,6 +23,7 @@ import { ItemTodos } from "./todos";
 import { StopExplanations } from "./stop-explanations";
 import { ReleaseLookups } from "./release-lookups";
 import { StepExecutions, type StepExecution } from "./step-executions";
+import { EnvironmentChecks } from "./environment-checks";
 import { Workers } from "./workers";
 
 /** The deterministic one-line stand-in for a stop with no explanation: the first line of the recorded reason, cut to 300 characters. */
@@ -170,7 +171,7 @@ export interface PushSubscription {
 
 export interface PushEvent {
   id: string;
-  category: "questions" | "stopped" | "done";
+  category: "questions" | "stopped" | "done" | "environment";
   target: string;
   /** For a stop: the stop it announces; null when it is not bound to one. */
   stopId?: string | null;
@@ -491,6 +492,7 @@ export class ConveyorStore {
   readonly #stopExplanations: StopExplanations;
   readonly #releaseLookups: ReleaseLookups;
   readonly #workers: Workers;
+  readonly #environmentChecks: EnvironmentChecks;
   readonly #stepExecutions: StepExecutions;
   readonly #reports: ReportQueries;
   readonly #advisoryWatchStore: AdvisoryCiWatchStore;
@@ -512,6 +514,7 @@ export class ConveyorStore {
     this.#stopExplanations = new StopExplanations(database, (issueId) => this.currentStopId(issueId));
     this.#releaseLookups = new ReleaseLookups(database);
     this.#workers = new Workers(database);
+    this.#environmentChecks = new EnvironmentChecks(database);
     this.#stepExecutions = new StepExecutions(database);
     this.#reports = new ReportQueries(database);
     this.#advisoryWatchStore = new AdvisoryCiWatchStore(database, this.#executions);
@@ -608,6 +611,11 @@ export class ConveyorStore {
   /** The release lookups recorded on each item. */
   releaseLookups(): ReleaseLookups {
     return this.#releaseLookups;
+  }
+
+  /** Checks of repositories' working environments and the problems they confirm. */
+  environmentChecks(): EnvironmentChecks {
+    return this.#environmentChecks;
   }
 
   /** The workers of this installation: enrollment, identity, presence and leases. */
@@ -820,6 +828,13 @@ export class ConveyorStore {
         AND NOT (e.category = 'stopped' AND COALESCE(s.held, 0) = 1 AND e.created_at > ?)
       ORDER BY e.created_at, e.id`).all(lapsed) as Array<PushEvent & { stopId: string | null }>)
       .map(({ stopId, ...event }) => stopId === null ? event : { ...event, stopId });
+  }
+
+  /** The text of an environment report, built from its stored problem; null for any other event. */
+  pushEventText(event: PushEvent): string | null {
+    if (event.category !== "environment") return null;
+    const problem = this.#environmentChecks.problem(event.id.slice("environment:".length));
+    return problem ? `${event.target}: ${problem.detail}`.slice(0, 300) : null;
   }
 
   pushEventSubscriptions(eventId: string): PushSubscription[] {
@@ -1312,6 +1327,7 @@ export class ConveyorStore {
         this.#database.query("DELETE FROM runs WHERE issue_id = ?").run(issueId);
         this.#database.query("DELETE FROM push_events WHERE target = ?").run(issueId);
         this.#workers.forgetItem(issueId);
+        this.#environmentChecks.release(issueId);
         this.#stepExecutions.forgetItem(issueId);
         // A later item of the same number must not inherit this one's recorded writes.
         this.#database.query("DELETE FROM source_mutations WHERE json_extract(request_json, '$.issueId') = ?").run(issueId);

@@ -272,6 +272,11 @@ config repositories.<name>.refinement.require
 config repositories.<name>.refinement.require.fields
 config repositories.<name>.refinement.require.section
 config repositories.<name>.refinement.require.type
+config repositories.<name>.requires
+config repositories.<name>.requires.commands
+config repositories.<name>.requires.hosts
+config repositories.<name>.requires.memory
+config repositories.<name>.requires.services
 config repositories.<name>.services
 config repositories.<name>.services.<name>.environment
 config repositories.<name>.services.<name>.image
@@ -288,6 +293,10 @@ config repositories.<name>.services.<name>.resources.cpus
 config repositories.<name>.services.<name>.resources.memory
 config repositories.<name>.services.<name>.values
 config repositories.<name>.settings
+config repositories.<name>.settings.agentImage
+config repositories.<name>.settings.agentImage.platform
+config repositories.<name>.settings.agentImage.pull
+config repositories.<name>.settings.agentImage.reference
 config repositories.<name>.settings.baseTests
 config repositories.<name>.settings.baseTests.command
 config repositories.<name>.settings.baseTests.interpreter
@@ -329,6 +338,10 @@ config runners.<name>.provider
 config runners.<name>.sandbox
 config runners.<name>.type
 config settings
+config settings.agentImage
+config settings.agentImage.platform
+config settings.agentImage.pull
+config settings.agentImage.reference
 config settings.agentRunTokenWarning
 config settings.artifacts
 config settings.containerRuntime
@@ -528,6 +541,9 @@ event command.rejected
 event config.recorded
 event criterion.approvalChanged
 event criterion.testsRecorded
+event environment.checked
+event environment.problemReported
+event environment.problemResolved
 event finding.changed
 event gate.approved
 event gate.boardApprovalChanged
@@ -653,6 +669,17 @@ event-field criterion.approvalChanged approved
 event-field criterion.approvalChanged criterionId
 event-field criterion.approvalChanged headSha
 event-field criterion.testsRecorded criteria
+event-field environment.checked environment
+event-field environment.checked failed
+event-field environment.checked result
+event-field environment.checked workerId
+event-field environment.problemReported detail
+event-field environment.problemReported prerequisite
+event-field environment.problemReported problemId
+event-field environment.problemReported workerId
+event-field environment.problemResolved prerequisite
+event-field environment.problemResolved problemId
+event-field environment.problemResolved workerId
 event-field finding.changed change
 event-field finding.changed findingId
 event-field finding.changed type

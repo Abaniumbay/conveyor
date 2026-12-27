@@ -6,7 +6,7 @@ import type { Server, ServerWebSocket } from "bun";
 import type { JobOrigin, WorkerLease, WorkerPresence, Workers } from "../db/workers";
 import { NoWorkerError } from "../execution/types";
 import { log } from "../log/logger";
-import { IMAGE_ID, imageAnswerSchema } from "./job-protocol";
+import { IMAGE_ID, imageAnswerSchema, PREFLIGHT, preflightAnswerSchema, type PreflightAnswer, type PreflightRequestInput } from "./job-protocol";
 import { Incoming, say } from "./messages";
 import { hashEnrollmentToken, newNonce, verifyProof } from "./identity";
 import { ConnectionLostError, Multiplexer, type MultiplexedStream } from "./multiplexer";
@@ -45,6 +45,9 @@ export interface WorkerCoordinatorOptions {
   version: string;
   /** Where an operator's promotion put an item among the promoted ones (1 is first); null when it is not promoted. Read each time it matters. */
   promotion?: (itemId: string) => number | null;
+  /** Whether a worker has a confirmed environment problem that a job like this one needs: such a worker is passed over while another one fits. */
+  /** Whether the job would meet an open environment problem on the worker; a text names the problems. */
+  avoids?: (workerId: string, request: JobRequest) => boolean | string;
 }
 
 interface Connection {
@@ -75,7 +78,7 @@ export interface JobRequest extends Omit<WorkerNeeds, "repository"> {
   id: string;
   origin: JobOrigin;
   /** What the job's services ask for beside the job's own container: the worker holds both, but only the container gets the job's limits. */
-  services?: { memory?: number | undefined; cpus?: number | undefined } | undefined;
+  services?: { memory?: number | undefined; cpus?: number | undefined; /** Their names: a service that failed its readiness on a worker is a problem for the jobs that use it. */ names?: readonly string[] | undefined } | undefined;
 }
 
 const sum = (own: number | undefined, services: number | undefined) => (own === undefined && services === undefined ? undefined : (own ?? 0) + (services ?? 0));
@@ -120,6 +123,9 @@ interface Running {
   /** Called when the worker connected again or the job ended. */
   changed: Set<() => void>;
 }
+
+/** What a worker may take beyond a check's own limit to answer. */
+const PREFLIGHT_SLACK_MS = 15_000;
 
 export class WorkerCoordinator {
   readonly #options: WorkerCoordinatorOptions;
@@ -228,7 +234,10 @@ export class WorkerCoordinator {
     const free = new Map(ranked.map((worker) => [worker.id, slotsOf({ facts: worker.facts, machine: worker.machine }) - this.#options.workers.activeLeases(worker.id).length]));
     for (const waiter of this.#waitersAhead(request)) {
       const needs = this.#needs(waiter);
-      const taken = [...ranked].reverse().find((worker) => (free.get(worker.id) ?? 0) > 0 && "workers" in selectWorkers([worker], needs));
+      // A waiter does not use a slot of a worker whose open problem it needs: that slot stays for a job that can run there.
+      const avoids = this.#options.avoids;
+      const barred = (worker: Candidate) => avoids !== undefined && !waiter.id.startsWith("environment-check:") && Boolean(avoids(worker.id, waiter));
+      const taken = [...ranked].reverse().find((worker) => (free.get(worker.id) ?? 0) > 0 && !barred(worker) && "workers" in selectWorkers([worker], needs));
       if (taken) free.set(taken.id, free.get(taken.id)! - 1);
     }
     const left = ranked.find((worker) => (free.get(worker.id) ?? 0) > 0);
@@ -259,7 +268,21 @@ export class WorkerCoordinator {
     const { workers } = this.#options;
     const holder = workers.activeLeases().find((lease) => lease.jobId === id) ?? workers.unconfirmedHolder(id);
     if (holder) throw new NoWorkerError(`an earlier attempt has not ended yet on worker ${workers.get(holder.workerId)?.name ?? holder.workerId}`, true);
-    const { candidates, names } = this.#candidates(origin.repositoryId);
+    const found = this.#candidates(origin.repositoryId);
+    const { names } = found;
+    let { candidates } = found;
+    // A check itself goes where it is asked to; a job goes only to a worker free of the problems it needs, however busy it is: it
+    // never starts where it would fail, and waits (as for a busy worker) when no such worker fits right now.
+    const avoids = this.#options.avoids;
+    if (avoids && !id.startsWith("environment-check:")) {
+      const clear = candidates.filter((candidate) => !avoids(candidate.id, request));
+      if ("workers" in selectWorkers(clear, this.#needs(request))) candidates = clear;
+      else if ("workers" in selectWorkers(candidates, this.#needs(request))) {
+        // The wait names the prerequisites, so the item shows what to fix, and ends when a check passes them.
+        const named = [...new Set(candidates.flatMap((candidate) => { const why = avoids(candidate.id, request); return typeof why === "string" ? [why] : []; }))].join("; ");
+        throw this.#wait(request, "every worker that fits has an open environment problem this job needs", named || "an open environment problem");
+      }
+    }
     const selection = selectWorkers(candidates, this.#needs(request));
     if ("reason" in selection) throw new NoWorkerError(selection.reason);
     const [worker] = selection.workers as [Candidate];
@@ -290,9 +313,9 @@ export class WorkerCoordinator {
   }
 
   /** Remembers that the job waits for a slot and returns what to throw. */
-  #wait(request: JobRequest): NoWorkerError {
+  #wait(request: JobRequest, reason = "every worker that fits is busy", environment?: string): NoWorkerError {
     this.#waiting.set(request.id, { request, asked: performance.now() });
-    return new NoWorkerError("every worker that fits is busy");
+    return new NoWorkerError(reason, false, environment);
   }
 
   /** Gives a job to the best worker that fits; throws a `NoWorkerError` with what is missing when none does. */
@@ -396,6 +419,49 @@ export class WorkerCoordinator {
       return id === undefined ? null : { worker, image: id, limits };
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      stream.reset();
+    }
+  }
+
+  /** The connected workers that could take a job like this one with nothing else running (the memory and CPUs the others hold do not count), with what each offers of memory. */
+  eligibleWorkers(request: JobRequest): { id: string; name: string; memory: { total: number; limit?: number | undefined } | undefined }[] {
+    const { candidates, names } = this.#candidates(request.origin.repositoryId);
+    const needs = this.#needs(request);
+    return candidates.filter((candidate) => "workers" in selectWorkers([{ ...candidate, held: { memory: 0, cpus: 0 } }], needs)).map((candidate) => ({
+      id: candidate.id, name: names.get(candidate.id)!,
+      memory: candidate.facts.memory === undefined ? undefined : { total: candidate.facts.memory, limit: candidate.machine?.memory },
+    }));
+  }
+
+  /** Remembers that a pull of the image failed on the worker for want of a build for its architecture, so the choice skips it. */
+  markUnbuilt(workerId: string, image: string): void {
+    const images = this.#unbuilt.get(workerId) ?? new Set<string>();
+    this.#unbuilt.set(workerId, images.add(image));
+  }
+
+  /**
+   * Has a connected worker check an environment, outside any job: no lease is granted. Rejects when the worker is not connected, does not
+   * answer within the limit (plus a little for the answer to arrive), or predates the question and resets the stream.
+   */
+  async preflight(workerId: string, spec: PreflightRequestInput, signal?: AbortSignal): Promise<PreflightAnswer> {
+    const stream = this.open(workerId, PREFLIGHT);
+    if (!stream) throw new Error("the worker is not connected");
+    const late = Promise.withResolvers<never>();
+    const timer = setTimeout(() => late.reject(new Error("the worker did not answer within the time limit")), (spec.timeoutMs ?? 0) + PREFLIGHT_SLACK_MS);
+    const aborted = () => late.reject(new Error("the check was interrupted"));
+    signal?.addEventListener("abort", aborted, { once: true });
+    try {
+      const exchange = (async () => {
+        await say(stream, spec);
+        await stream.end();
+        return new Incoming(stream).line(preflightAnswerSchema);
+      })();
+      exchange.catch(() => undefined);
+      late.promise.catch(() => undefined);
+      return await Promise.race([exchange, late.promise]);
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", aborted);

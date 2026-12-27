@@ -17,7 +17,7 @@ import { resolveRunAccess } from "../config/run-access";
 import { resolveMcpServers, type ResolvedMcpServer } from "../config/mcp-servers";
 import { agentRunVariables, commandVariables } from "../config/run-environment";
 import { isHarnessRunner } from "../config/schema";
-import type { ConversationStore, RunLogStore } from "../db/ports";
+import type { ConversationStore, EnvironmentStore, RunLogStore } from "../db/ports";
 import type { StoredQuestion } from "../db/store";
 import { ExecutionLostError, NoWorkerError } from "../execution/types";
 import { recordStep } from "./step-record";
@@ -35,9 +35,11 @@ import type { AgentContext, Feedback, TaskContext } from "./context";
 import { buildHandover, type HandoverDeps } from "./handover";
 import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
+import { environmentWait } from "./environment-wait";
 import { MEMORY_KILL_NOTE } from "../execution/memory-kill";
 import { log } from "../log/logger";
 import { waitForWorker } from "./worker-wait";
+import { resolveStepServices } from "../config/services";
 import { ensureGitExcludes } from "../workspace/git";
 import { ensureWorkspace } from "../workspace/lifecycle";
 import { WorkspaceError, workspaceScratchPath } from "../workspace/manager";
@@ -53,9 +55,9 @@ import { continuationOf } from "./agent-continuation";
  * reads, the harnesses and the run-scoped MCP endpoint. It never gets git, the CI watch or the operator facade.
  */
 export type AgentTaskDeps = HandoverDeps
-  & Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "workspaces" | "mcp" | "harnesses" | "delivery" | "run" | "signal" | "execution">
+  & Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "workspaces" | "mcp" | "harnesses" | "delivery" | "run" | "signal" | "execution" | "environment">
   & {
-    store: ItemStore & RunLogStore & ConversationStore;
+    store: ItemStore & RunLogStore & ConversationStore & EnvironmentStore;
     codeHost?: Pick<CodeHost, "findOpenChange" | "getChangeDelivery"> | null;
   };
 
@@ -194,6 +196,8 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   config: runConfig,
   defaultWait: { timeoutMs: null, pollMs: 60_000 },
   async run({ context, config, deps, instance }: TaskArgs<RunConfig, unknown, Deps>) {
+    const held = await agentEnvironmentWait(deps, config, instance.stage);
+    if (held) return held;
     let answered: Answered | null = null;
     if (instance.resumed) {
       const prior = priorQuestion(deps, instance.stage, instance.idempotencyKey);
@@ -206,9 +210,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
 
     const listed = config.agents ?? [config.agent!];
     // An answered question goes back to the agent that asked it, first.
-    const order = answered?.agentId && listed.includes(answered.agentId)
-      ? [answered.agentId, ...listed.filter((id) => id !== answered!.agentId)]
-      : listed;
+    const order = askedFirst(listed, answered?.agentId);
     for (const [index, agentId] of order.entries()) {
       // Another agent cannot continue the asker's session: it starts fresh with the question and answer.
       const forThisAgent = answered?.agentId && answered.agentId !== agentId ? { ...answered, sessionId: null } : answered;
@@ -225,6 +227,18 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
     throw new Error("agent.run has no agent to run");
   },
 };
+
+/** The agents in the order they are tried: the one that asked a question first. */
+function askedFirst(listed: readonly string[], asked: string | null | undefined): readonly string[] {
+  return asked && listed.includes(asked) ? [asked, ...listed.filter((id) => id !== asked)] : listed;
+}
+
+/** What holds an agent before anything starts: a prerequisite of its environment that is confirmed failed. */
+async function agentEnvironmentWait(deps: Deps, config: RunConfig, stageId: string): Promise<TaskResult | null> {
+  await deps.environment?.settled(deps.repository.id, "agent");
+  const types = (config.agents ?? [config.agent!]).flatMap((id) => { const runner = deps.config.runners[deps.config.agents[id]?.runner ?? ""]; return runner && isHarnessRunner(runner) ? [runner.type] : []; });
+  return environmentWait(deps.store, { repositoryId: deps.repository.id, issueId: deps.issueId, needs: { environment: "agent", harnesses: [...new Set(types)], services: resolveStepServices(deps.config, { repositoryId: deps.repository.id, stageId }, undefined) } });
+}
 
 class WorkspaceInfrastructureError extends InfrastructureError {}
 

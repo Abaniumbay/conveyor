@@ -23,6 +23,7 @@ import { protectedServiceLocations, resolveToolchainPaths } from "../../isolatio
 import { resolveFilesystemPath } from "../../core/paths";
 import { printJson, type Command, type CommandContext } from "../command";
 import { inspectSandboxedScriptSteps } from "./config";
+import type { EnvironmentSummary } from "../../environment/summary";
 import { control, serviceRunning } from "../control-client";
 import { autoUpgradeSummary } from "./service";
 import { machineIdentity } from "../../worker/machine";
@@ -674,6 +675,14 @@ export function githubCallCheck(report: GitHubCallReport): DoctorCheck {
     : { name: "GitHub calls", status: "ok", detail: `${calls}; ${remaining}` };
 }
 
+/** The doctor line for one repository's environment checks, whatever they found so far. */
+export function environmentCheck(repository: { id: string } & EnvironmentSummary): DoctorCheck {
+  const name = `Environment ${repository.id}`;
+  if (repository.status === "failed") return { name, status: "fail", detail: repository.problems.map((problem) => problem.detail).join("; "), fix: "fix what the problem names; the check runs again by itself and the waiting items continue" };
+  if (repository.status === "unchecked") return { name, status: "warn", detail: "not checked yet: no worker has completed a check" };
+  return { name, status: "ok", detail: `healthy, last checked ${repository.checkedAt}` };
+}
+
 const SYMBOL = { ok: "ok  ", warn: "warn", fail: "FAIL" } as const;
 
 export function printChecks(context: Pick<CommandContext, "out">, checks: readonly DoctorCheck[]): void {
@@ -690,6 +699,9 @@ export const doctor: Command = {
     });
     const calls = await control<GitHubCallReport>(context, "GET", "/v1/github-calls").catch(() => null);
     if (calls) checks.push(githubCallCheck(calls));
+    // Only a service that is running knows what its checks found: without one this adds nothing.
+    const environments = await control<Array<{ id: string } & EnvironmentSummary>>(context, "GET", "/v1/environments").catch(() => null);
+    if (environments) checks.push(...environments.map(environmentCheck));
     checks.push({ name: "Auto-upgrade", status: "ok", detail: await autoUpgradeSummary() });
     const failed = checks.some((check) => check.status === "fail");
     if (context.json) printJson(context, { ok: !failed, checks, filesystems, warnings: filesystems.filter((filesystem) => filesystem.status === "warn") });

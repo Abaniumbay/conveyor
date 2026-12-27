@@ -24,6 +24,7 @@ import { runTask, type TaskResult } from "../../src/tasks/contract";
 import { load } from "../config/run-access-fixture";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { NO_ENVIRONMENT } from "../support/environment-checks";
 
 setDefaultTimeout(60_000);
 const IMAGE = TEST_IMAGE;
@@ -59,7 +60,7 @@ async function runIn(engine: string, body: string, grants?: (base: string) => Pr
     root: { artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`, image: { reference: IMAGE }, containerRuntime: { engine } },
   });
   const deps = {
-    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace, branch: "conveyor/7" }),
+    store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace, branch: "conveyor/7" }),
       // The record of a step: nothing here reads it.
       stepExecutions: () => ({ start: () => "execution-1", setMachine: () => undefined, discard: () => undefined, waitForWorker: () => undefined, finish: () => undefined }),
     },

@@ -1,3 +1,4 @@
+import { environmentAvoidance } from "../../tasks/environment-wait";
 import path from "node:path";
 
 import { DiskSnapshot } from "../../app/disk-snapshot";
@@ -198,7 +199,7 @@ export const serve: Command = {
       const { listen, ...endpoint } = config.workers;
       workers = new WorkerCoordinator({
         workers: control.store.workers(), ...endpoint, version: BUILD.version, repositories: () => Object.keys(config.repositories),
-        visibility: (repositoryId) => control.store.repositoryTrustStatus(repositoryId)?.visibility ?? "unknown", promotion: (itemId) => control.store.promotionOf(itemId),
+        visibility: (repositoryId) => control.store.repositoryTrustStatus(repositoryId)?.visibility ?? "unknown", promotion: (itemId) => control.store.promotionOf(itemId), avoids: environmentAvoidance(control.store),
       });
       try {
         workers.listen(listenAddress(listen));

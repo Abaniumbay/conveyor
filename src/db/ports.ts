@@ -75,7 +75,7 @@ export type AccountStore = Pick<ConveyorStore,
   | "dashboardAccounts" | "dashboardAccountById" | "dashboardAccountByUsername"
   | "seedDashboardSuperuser" | "createDashboardUser" | "changeDashboardPassword" | "changeDashboardAvatar" | "deleteDashboardAccount"
   | "getPushPreferences" | "setPushPreferences" | "putPushSubscription" | "deletePushSubscription" | "deletePushSubscriptions"
-  | "listPushSubscriptions" | "recordPushEvent" | "releaseWithheldStoppedNotifications" | "dropWithheldStoppedNotifications" | "withholdStoppedNotifications" | "pendingPushEvents" | "pushEventSubscriptions" | "claimPushDelivery"
+  | "listPushSubscriptions" | "recordPushEvent" | "releaseWithheldStoppedNotifications" | "dropWithheldStoppedNotifications" | "withholdStoppedNotifications" | "pendingPushEvents" | "pushEventText" | "pushEventSubscriptions" | "claimPushDelivery"
   | "createOperatorMcpToken" | "listOperatorMcpTokens" | "revokeOperatorMcpToken" | "operatorMcpTokenIsActive"
 >;
 
@@ -88,6 +88,9 @@ export type RecoveryStore = Pick<ConveyorStore,
 
 /** The workers of this installation and the jobs they hold. */
 export type WorkerStore = Pick<ConveyorStore, "workers">;
+
+/** Checks of repositories' working environments and their problems. */
+export type EnvironmentStore = Pick<ConveyorStore, "environmentChecks">;
 
 /** The read-only report queries. */
 export type ReportStore = Pick<ConveyorStore, "reports">;

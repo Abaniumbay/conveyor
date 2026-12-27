@@ -6,13 +6,13 @@
 import type { FlakyTests } from "../db/flaky";
 import type { CodeHost } from "../codehost/types";
 import type { ConveyorConfig } from "../config/load";
-import type { ConversationStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
+import type { ConversationStore, EnvironmentStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 
 /**
  * The storage tasks may use: items, the journal, gate evidence, run logs and conversations. Accounts,
  * the event log, the provider cache, webhook deliveries and the database handle are not theirs.
  */
-export type TaskStore = ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore;
+export type TaskStore = ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore & EnvironmentStore;
 import type { ItemTracker } from "../source/types";
 import type { GitOps } from "../workspace/git";
 import type { WorkspaceLifecycleManager } from "../workspace/lifecycle";
@@ -65,6 +65,8 @@ export interface TaskDeps {
   signal?: AbortSignal;
   /** Where script steps and agent runs start their processes; absent: on this host. */
   execution?: ExecutionBackend;
+  /** Lets a job that first uses an environment wait for its bounded check (the script and agent groups). */
+  environment?: { settled(repositoryId: string, environment: "agent" | "script"): Promise<void> };
   /** Leases the run-scoped MCP endpoint an agent talks to (the agent group). */
   mcp?: ScopedMcpFactory;
   /** Agent harnesses by runner type (the agent group). */

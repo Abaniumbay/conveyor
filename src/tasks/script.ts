@@ -34,11 +34,13 @@ import { ciFlakyPolicy } from "../config/schema";
 import type { ScriptContext, ScriptRecoveryObservation, ScriptRecoveryRequest } from "./context";
 import { defineGroup, fail, InfrastructureError, pass, TransientScriptError, type TaskArgs, type TaskResult, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
+import { environmentWait } from "./environment-wait";
 import { waitForWorker } from "./worker-wait";
+import { resolveStepServices } from "../config/services";
 
 /** What the script group uses: the stored item and workspace, the repository folder and the interrupt signal. */
-export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution" | "flakyIssues" | "flakyTests" | "notify"> {
-  store: Pick<TaskStore, "getIssue" | "getActiveWorkspace" | "stepExecutions">;
+export interface ScriptTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution" | "flakyIssues" | "flakyTests" | "notify" | "environment"> {
+  store: Pick<TaskStore, "getIssue" | "getActiveWorkspace" | "stepExecutions" | "environmentChecks">;
 }
 
 type Deps = ScriptTaskDeps;
@@ -311,6 +313,12 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   async run({ context, config, deps, instance }: TaskArgs<RunConfig, unknown, Deps>) {
     const issue = deps.store.getIssue(deps.issueId);
     if (!issue) throw new InfrastructureError(`issue ${deps.issueId} is not stored`);
+    // A step in a container waits, before anything starts, for a prerequisite of its environment that is confirmed failed.
+    if (config.sandbox !== false) {
+      await deps.environment?.settled(deps.repository.id, "script");
+      const wait = environmentWait(deps.store, { repositoryId: deps.repository.id, issueId: deps.issueId, needs: { environment: "script", services: resolveStepServices(deps.config, { repositoryId: deps.repository.id, stageId: instance.stage }, config) } });
+      if (wait) return wait;
+    }
     const activeWorkspace = deps.store.getActiveWorkspace(deps.issueId);
     const workspace = activeWorkspace ? resolveFilesystemPath(activeWorkspace.path) : null;
     const repository = { ...deps.repository, folder: resolveFilesystemPath(deps.repository.folder) };

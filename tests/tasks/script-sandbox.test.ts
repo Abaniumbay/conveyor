@@ -1,3 +1,4 @@
+import { NO_ENVIRONMENT } from "../support/environment-checks";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -63,7 +64,7 @@ async function world(declared: Levels | ((base: string) => Levels) = {}, options
     },
   });
   const deps = {
-    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace }) },
+    store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace }) },
     config,
     repository: { id: "repo", address: "owner/repo", folder: repository, baseBranch: "main" },
     issueId: "i1",

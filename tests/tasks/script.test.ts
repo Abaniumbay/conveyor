@@ -1,3 +1,4 @@
+import { NO_ENVIRONMENT } from "../support/environment-checks";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,7 +28,7 @@ async function world(control: Record<string, unknown>, options: { workers?: bool
   await writeFile(path.join(folder, "control.json"), JSON.stringify(control));
   const database = await ConveyorStore.open(path.join(folder, "..", `${path.basename(folder)}.sqlite`));
   const deps = {
-    store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null, stepExecutions: () => database.stepExecutions() },
+    store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null, stepExecutions: () => database.stepExecutions() },
     config: { settings: { interruptGraceMs: 100, ...(options.artifacts ? { artifacts: options.artifacts } : {}) }, ...(options.workers ? { workers: { listen: "127.0.0.1:0", url: "wss://workers.example.com/worker", heartbeatMs: 15_000, leaseMs: 300_000, machines: {} } } : {}) },
     ...(options.signal ? { signal: options.signal } : {}),
     repository: { id: "repo", address: "o/r", folder, baseBranch: "main" },
@@ -87,7 +88,7 @@ describe("script.run", () => {
       "",
     ].join("\n"));
     const deps = {
-      store: { getIssue: () => ({ id: "i1" }), getActiveWorkspace: () => null },
+      store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1" }), getActiveWorkspace: () => null },
       config: { settings: { interruptGraceMs: 100 } },
       repository: { id: "repo", address: "o/r", folder: w.folder, baseBranch: "main" },
       issueId: "i1",
@@ -174,7 +175,7 @@ console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
   console.log(JSON.stringify({ outcome: "success", summary: "captured" }));
   `);
       const deps = {
-        store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace }) },
+        store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => ({ path: workspace }) },
         config: {
           settings: { interruptGraceMs: 100, environment: { PATH: null, ROOT_VALUE: "root" } },
           repositories: { repo: { settings: { environment: { LEVEL: "repository" } } } },
@@ -423,7 +424,7 @@ describe("where a script.run step is recorded as run", () => {
     const broken = { stepExecutions: () => { throw new Error("database is locked"); } };
     const result = await runTask(registry.require("script.run"), {
       context: { repository: { id: "repo", address: "o/r", folder: w.folder, baseBranch: "main", ciMode: "disabled", systemLabels: [] }, run: { stage: "deploy", attempt: 1, taskInstanceId: "deploy", feedback: null } } as never,
-      deps: { store: { getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null, ...broken }, config: { settings: { interruptGraceMs: 100 } }, repository: { id: "repo", address: "o/r", folder: w.folder, baseBranch: "main" }, issueId: "i1" } as never,
+      deps: { store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => null, ...broken }, config: { settings: { interruptGraceMs: 100 } }, repository: { id: "repo", address: "o/r", folder: w.folder, baseBranch: "main" }, issueId: "i1" } as never,
       config: { script: SCRIPT, recovery: "replay-safe", sandbox: false },
       instance: { id: "deploy", stage: "deploy", idempotencyKey: "key-1", resumed: false },
     });
