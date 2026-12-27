@@ -8,6 +8,8 @@ import { ConveyorStore } from "../../src/db/store";
 import { WaitDispatcher } from "../../src/app/wait-dispatcher";
 import { ExecutionStore } from "../../src/db/journal";
 import { BOARD_APPROVAL_TASK_ID, ENTRY_APPROVAL_TASK_ID, StageExecutor, type StageOutcome } from "../../src/engine/stage-executor";
+import { applyStageTransition } from "../../src/core/transition";
+import { explainStop } from "../../src/core/stop-explanation";
 import { RepositoryPausedError } from "../../src/core/repository-pause";
 import type { StoredEvent } from "../../src/events/catalogue";
 import type { WaitKind } from "../../src/events/topics";
@@ -1200,5 +1202,45 @@ describe("legacy envelope and fail details", () => {
     await h.run(plan, "implementation");
     h.world.actResult = () => fail("entry failed", { route: { stop: "blocked" } });
     expect(await h.run(plan, "review")).toMatchObject({ kind: "stopped", result: null, requiredFixes: [] });
+  });
+});
+
+describe("the stops the executor makes, explained with no Operator", () => {
+  const LABELS = {
+    enrollment: "conveyor", stageTemplate: "conveyor:{stage}",
+    states: { done: "conveyor:done", blocked: "conveyor:blocked", error: "conveyor:error", "needs-intervention": "conveyor:needs-intervention", rejected: "conveyor:rejected" },
+    metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" },
+  };
+
+  /** Journals the executor's stop as the service does and reads the owner's explanation of it. */
+  async function explained(h: Awaited<ReturnType<typeof harness>>, outcome: StageOutcome) {
+    if (outcome.kind !== "stopped") throw new Error(`the stage did not stop: ${outcome.kind}`);
+    await applyStageTransition({
+      store: h.store, source: { replaceConveyorLabels: async () => {} }, sourceName: "github", address: "owner/sample", configHash: "hash",
+      transitionId: `stop-${outcome.state}`, issue: h.store.getIssue("issue-1")!, stages: ["implementation", "review"], labels: LABELS as never, result: outcome,
+    });
+    h.store.setIssueProjection("issue-1", { stage: "implementation", state: outcome.state, warning: null });
+    return explainStop(h.store, "issue-1")!;
+  }
+
+  test("AC-13.1: a stop after the retries are spent says the last failure", async () => {
+    const h = await harness();
+    h.activate();
+    h.world.actResult = () => fail("build step failed: exit 2");
+    const view = await explained(h, await h.run(simple(h, [], { retries: 1 }), "implementation"));
+    expect(view.certainty).not.toBe("unknown");
+    expect(view.why).not.toMatch(/not known/i);
+    expect(view.why).toContain("build step failed: exit 2");
+  });
+
+  test.each(["blocked", "needs-intervention", "error", "rejected"])("AC-13.2: a task's %s stop route says the task's failure", async (state) => {
+    const h = await harness();
+    h.activate();
+    h.world.checkResult.gate = () => fail("protected path touched: docs/x.md", { route: { stop: state } });
+    const view = await explained(h, await h.run(simple(h, [ct(h.registry, "gate", "test.check")]), "implementation"));
+    expect(view.certainty).not.toBe("unknown");
+    expect(view.why).not.toMatch(/not known/i);
+    expect(view.why).toContain("protected path touched: docs/x.md");
+    expect(view.whatHappened.trim()).not.toBe("");
   });
 });
