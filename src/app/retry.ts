@@ -364,6 +364,7 @@ export class ItemRetries {
       store.executions().resetCiFailureWindow(issueId);
       // Before the reconcile records the item as resumed, so the stop being left is still the current one.
       store.stopExplanations().markRetried(issueId);
+      const stopId = store.currentStopId(issueId);
 
       this.#recordMessages(issueId, stageId, username, note, automated, options);
       await this.#deps.reconcile(issue.repositoryId, issue.sourceNumber);
@@ -373,7 +374,7 @@ export class ItemRetries {
       }
       if (route.feedback === null) store.completeSourceMutation(mutation.id, { labels: conveyorLabels });
       if (refreshed?.queueRank === null) store.setQueueRank(issueId, store.nextQueueRank());
-      store.events().append("item.requeued", { reason: "retry" }, { issueId });
+      store.events().append("item.requeued", { reason: "retry", stopId }, { issueId });
       await this.#deps.eventsSettled();
       const status = this.#deps.isRunning(issueId) ? "started" : "queued";
       store.appendConversationMessage({

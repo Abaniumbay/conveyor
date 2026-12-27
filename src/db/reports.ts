@@ -15,7 +15,7 @@ export interface ReportDeliveryRow { issue_id: string; repository_id: string; so
 /** One recorded merge of an item's pull request; `rollup_parent` is 1 for an item that has children. */
 export interface ReportMergeRow { issue_id: string; repository_id: string; source_number: number; title: string; merged_at: string; rollup_parent: number }
 export interface ReportJourneyRow { id: string; issue_id: string; kind: string; from_stage: string | null; to_stage: string | null; created_at: string; cause: string | null; gate: string | null }
-export interface ReportActorEventRow { issue_id: string; type: string; occurred_at: string; actor_kind: string }
+export interface ReportActorEventRow { issue_id: string; type: string; occurred_at: string; actor_kind: string; stop: string | null; stop_type: string | null }
 export interface ReportCiCheckRow { item_id: string; run_id: string; name: string; head_sha: string; started_at: string | null; completed_at: string | null }
 export interface ReportScriptCheckRow { id: string; item_id: string; stage_id: string; step_id: string; started_at: string; finished_at: string | null; code_ref: string | null }
 
@@ -131,7 +131,7 @@ export class ReportQueries {
   /** The events that show who moved an item on: requeues, answers and edits of the workflow labels. */
   actorEvents(): ReportActorEventRow[] {
     return this.#db.query(
-      "SELECT issue_id, type, occurred_at, actor_kind FROM events WHERE type IN ('item.requeued', 'answer.recorded', 'item.workflowLabelsEdited', 'question.asked') AND issue_id IS NOT NULL ORDER BY seq",
+      "SELECT issue_id, type, occurred_at, actor_kind, json_extract(payload_json, '$.stopId') AS stop, json_type(payload_json, '$.stopId') AS stop_type FROM events WHERE type IN ('item.requeued', 'answer.recorded', 'item.workflowLabelsEdited', 'question.asked') AND issue_id IS NOT NULL ORDER BY seq",
     ).all() as ReportActorEventRow[];
   }
 

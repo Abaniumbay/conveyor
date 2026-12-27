@@ -67,8 +67,9 @@ export const EVENT_CATALOGUE = {
   "item.stageChanged": define("Items", "An item's projected stage or state changed.", z.object({
     fromStage: stage, fromState: z.string().nullable(), toStage: stage, toState: z.string().nullable(),
   }).strict()),
-  "item.requeued": define("Items", "A person asked for an item's stage to run again: a retry, a message, a resume or an answer.", z.object({
+  "item.requeued": define("Items", "A person asked for an item's stage to run again: a retry, a message, a resume or an answer. `stopId` names the stop the item was in when it was asked (null when it was in none); older events have none.", z.object({
     reason: z.enum(["retry", "message", "resume", "answer"]),
+    stopId: id.nullable().optional(),
   }).strict()),
   "item.stopExplanationRecorded": define("Items", "The Operator recorded an explanation for an item's current stop; `stopId` names the stop. The text is not in the event.", z.object({ stopId: id }).strict()),
   "item.stopExplanationCleared": define("Items", "The explanation recorded for an item's stop was removed because the Operator run that wrote it failed; `stopId` names the stop.", z.object({ stopId: id }).strict()),

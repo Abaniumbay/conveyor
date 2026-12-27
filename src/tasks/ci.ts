@@ -991,7 +991,9 @@ function changeMayHaveCaused(scope: GateScope, rows: Row[]) {
   const causes = rows.flatMap((row) => row.unconfirmed.map((test) => ({ run: row.run, test })));
   const requiredFixes = causes.map(({ run, test }) => `Fix the failing test ${displayFlakyTest(test)} in the "${run.name}" check (${run.url ?? "no URL"}); it is not known to be flaky. Read the log with ci.getLogs.`);
   const reason = `${report.reason} Failing tests the change may have caused: ${causes.map(({ test, run }) => `${displayFlakyTest(test)} (${run.name})`).join(", ")}.`;
-  return observeFailure(scope, bounded) ?? fail(reason, { details: { requiredFixes, evidence: report.sections } });
+  const result = observeFailure(scope, bounded) ?? fail(reason, { details: { requiredFixes, evidence: report.sections } });
+  // The gate has judged a failing test unconfirmed, so this stop is a CI failure whatever the tests' record says.
+  return result.status === "fail" ? { ...result, cause: "CI failure" as const } : result;
 }
 
 /** The stop for a failure of known flaky tests only, when the rerun budget is used up (or off). */

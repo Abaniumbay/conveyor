@@ -2631,6 +2631,7 @@ export class ConveyorService {
     }
     const stageId = issue.projectedStage ?? this.store.getStageState(issueId)?.stageId ?? activeRun?.stageId ?? null;
     if (!stageId) throw new Error("issue has no unambiguous configured stage to resume");
+    const stopId = this.store.currentStopId(issueId);
     // Reject an invalid choice before it becomes a misleading conversation
     // entry. Human replies may use the label rendered by the form.
     const answer = question ? conversationQuestionAnswer(question, message) : null;
@@ -2689,7 +2690,7 @@ export class ConveyorService {
       await this.reconcileRepository(issue.repositoryId, { only: [issue.sourceNumber] });
       const refreshed = this.store.getIssue(issueId);
       if (refreshed?.queueRank === null) this.store.setQueueRank(issueId, this.store.nextQueueRank());
-      this.store.events().append("item.requeued", { reason: "message" }, { issueId });
+      this.store.events().append("item.requeued", { reason: "message", stopId }, { issueId });
       await this.eventsSettled();
       await this.updateStatusComment(issueId).catch((error) => {
         log.error("Status comment update failed after conversation resume", this.itemFields(issueId), error);

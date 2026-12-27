@@ -34,7 +34,7 @@ Each event has:
 | `item.purged` | fact | An item lost its Conveyor labels (or was closed without a merge) and Conveyor deleted everything it held about it; the event log keeps the item's events. | `number`: integer |
 | `item.queueChanged` | fact | An item's backlog position changed; null rank leaves the queue. | `rank`: number \| null |
 | `item.relationshipsChanged` | fact | An item's stored parent or blockers changed. | `parentId`: string \| null<br>`dependencies`: string[] |
-| `item.requeued` | fact | A person asked for an item's stage to run again: a retry, a message, a resume or an answer. | `reason`: `"retry"` \| `"message"` \| `"resume"` \| `"answer"` |
+| `item.requeued` | fact | A person asked for an item's stage to run again: a retry, a message, a resume or an answer. `stopId` names the stop the item was in when it was asked (null when it was in none); older events have none. | `reason`: `"retry"` \| `"message"` \| `"resume"` \| `"answer"`<br>`stopId`: string \| null |
 | `item.retryScheduled` | fact | A person chose to retry an item's stopped stage later; `runAt` is when. A later choice replaces it. | `stopId`: string<br>`runAt`: string |
 | `item.retryScheduleEnded` | fact | A chosen retry-later ended: it `ran`, or the item had `moved-on` (retried, paused or stopped anew) and nothing was done. | `stopId`: string<br>`outcome`: `"ran"` \| `"moved-on"` |
 | `item.stageChanged` | fact | An item's projected stage or state changed. | `fromStage`: string \| null<br>`fromState`: string \| null<br>`toStage`: string \| null<br>`toState`: string \| null |

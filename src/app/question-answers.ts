@@ -19,7 +19,7 @@ export interface QuestionAnswerDeps {
   store: Pick<ConversationStore, "getQuestion" | "recordQuestionAnswer" | "recordQuestionAnswerWithConversation" | "completeQuestionAnswer" | "listOpenQuestions">
     & Pick<ItemStore, "getIssue" | "repositoryPause" | "setIssueProjection">
     & Pick<RunLogStore, "getRun">
-    & Pick<JournalStore, "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation" | "getSourceMutationByKey">
+    & Pick<JournalStore, "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation" | "getSourceMutationByKey" | "currentStopId">
     & EventStore;
   /** The item source fenced at the repository's pause. */
   source: (repositoryId: string) => Pick<ItemMarkers, "replaceConveyorLabels"> & ItemComments & Pick<StatusComments, "hasCommentWithMarker">;
@@ -237,6 +237,7 @@ export class QuestionAnswers {
     const { store } = this.#deps;
     const issue = store.getIssue(issueId);
     if (!issue || store.repositoryPause(issue.repositoryId)) return false;
+    const stopId = store.currentStopId(issueId);
     const github = this.#deps.source(issue.repositoryId);
     // The answer is mirrored as an issue comment once, retried a few times when the source is unavailable.
     const mirrorKey = `question-answer:${questionId}`;
@@ -281,7 +282,7 @@ export class QuestionAnswers {
     }
     await this.#deps.updateStatusComment(issueId);
     this.#deps.schedule();
-    store.events().append("item.requeued", { reason: "answer" }, { issueId });
+    store.events().append("item.requeued", { reason: "answer", stopId }, { issueId });
     return mirrored;
   }
 }

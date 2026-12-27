@@ -148,9 +148,10 @@ export class Admission {
     const pausedLabel = this.#deps.config.labels.metadata.paused;
     if (!live.labels.includes(pausedLabel)) throw new Error("the item is not paused");
     const labels = this.#conveyorLabels(live.labels).filter((label) => label !== pausedLabel);
+    const stopId = store.currentStopId(issueId);
     await this.#replaceLabelsRecorded(issue, repository, "issue.labels.resume", labels);
     await this.#deps.reconcile(issue.repositoryId, issue.sourceNumber);
-    store.events().append("item.requeued", { reason: "resume" }, { issueId });
+    store.events().append("item.requeued", { reason: "resume", stopId }, { issueId });
     await this.#deps.eventsSettled();
     const refreshed = store.getIssue(issueId);
     const status = this.#deps.isRunning(issueId) ? "started" : "queued";

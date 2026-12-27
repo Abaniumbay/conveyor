@@ -107,7 +107,7 @@ describe("item pause", () => {
     expect(await admission.resumeItem(started, "maintainer")).toEqual({ status: "started", stageId: "implementation" });
     expect(world.items.issues.get(1)?.labels).toEqual(["conveyor", "conveyor:implementation"]);
     expect(world.store.getIssue(queued)?.projectedState).toBe("active");
-    expect(world.store.events().read({ type: "item.requeued" }).map((event) => event.payload)).toEqual([{ reason: "resume" }, { reason: "resume" }]);
+    expect(world.store.events().read({ type: "item.requeued" }).map((event) => event.payload)).toEqual([{ reason: "resume", stopId: null }, { reason: "resume", stopId: null }]);
     expect(calls.settled).toBe(2);
     expect(world.store.listConversationMessages(queued).map((message) => message.message)).toEqual(["Resumed by maintainer; its stage is queued."]);
     await expect(admission.resumeItem(queued, "maintainer")).rejects.toThrow("the item is not paused");

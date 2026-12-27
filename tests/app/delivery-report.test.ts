@@ -492,6 +492,31 @@ describe("stops by cause, clearance and rework", () => {
     expect(entry.clearedAt).toBe(at(start, MIN));
   });
 
+  test("AC-57.1 AC-53.1 a message to an item that was in no stop does not take credit for an earlier clearance, however soon after it", async () => {
+    const w = await world();
+    w.item("msg", "alpha", D1, []);
+    const start = "2026-12-15T00:00:00.000Z";
+    w.stop("msg", start, "Environment");
+    w.transition("msg", "resumed", at(start, MIN));
+    w.event("msg", "item.requeued", at(start, MIN + 5_500), "user", { reason: "message", stopId: null });
+    expect(entries(w, "cause-stops", "Environment")[0]).toMatchObject({ open: false, clearedBy: "Not recorded" });
+  });
+
+  test("AC-56.1 AC-53.1 a requeue that names the stop clears it after the move; one that left the item stopped does not", async () => {
+    const w = await world();
+    w.item("named", "alpha", D1, []);
+    w.item("paused", "alpha", D1, []);
+    const start = "2026-12-15T00:00:00.000Z";
+    const named = w.stop("named", start, "Environment");
+    w.transition("named", "resumed", at(start, MIN));
+    w.event("named", "item.requeued", at(start, MIN + 30 * 1_000), "user", { reason: "retry", stopId: named });
+    const stuck = w.stop("paused", start, "Environment");
+    w.event("paused", "item.requeued", at(start, MIN), "user", { reason: "resume", stopId: stuck });
+    const rows = entries(w, "cause-stops", "Environment");
+    expect(rows.find((row) => row.stopId === named)).toMatchObject({ open: false, clearedBy: "Person" });
+    expect(rows.find((row) => row.stopId === stuck)).toMatchObject({ open: true });
+  });
+
   test("AC-56.1 AC-55.1 a stop a person cleared stays the person's when the Operator answers a later question within a minute", async () => {
     const w = await world();
     w.item("later", "alpha", D1, []);

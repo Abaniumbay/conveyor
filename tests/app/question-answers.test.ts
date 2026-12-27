@@ -85,7 +85,7 @@ describe("question answers", () => {
     expect(calls.comments).toEqual([`<!-- conveyor:answer:${question.id} -->\n**Conveyor answer:** PostgreSQL`]);
     expect(calls.reconciled).toEqual([["app", 1]]);
     expect(calls.statusComments).toEqual(["issue"]);
-    expect(store.events().read({ type: "item.requeued" }).map((event) => event.payload)).toEqual([{ reason: "answer" }]);
+    expect(store.events().read({ type: "item.requeued" }).map((event) => event.payload)).toEqual([{ reason: "answer", stopId: null }]);
   });
 
   test("an answer the source already shows is not posted again", async () => {

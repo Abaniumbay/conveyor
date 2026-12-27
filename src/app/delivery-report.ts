@@ -68,7 +68,8 @@ function actorOf(type: string, kind: string): ClearanceActor {
 
 type Queries = ReturnType<ReportStore["reports"]>;
 type Journey = ReturnType<Queries["journey"]>[number];
-type ActorEvent = { at: number; type: string; kind: string };
+/** `stop`: the stop the event was issued against, null for none, undefined for an event recorded before events named their stop. */
+type ActorEvent = { at: number; type: string; kind: string; stop?: string | null };
 
 function push<V>(map: Map<string, V[]>, key: string, value: V): void {
   const list = map.get(key);
@@ -96,7 +97,9 @@ function clearanceOf(rows: Journey[], index: number, events: ActorEvent[]): { cl
   const movedAt = moved ? at(moved.created_at) : null;
   // A label edit clears a stop only when the item moved on right after it (the reconcile that saw the edit records the move);
   // an earlier edit that left the item stopped is not the end of the stop, whatever ended it later.
-  const inStop = events.filter((event) => event.at >= start && event.at < limit);
+  // An event that names a stop belongs to that stop only; one that names none belongs to no stop.
+  const stopId = rows[index]!.id;
+  const inStop = events.filter((event) => event.at >= start && event.at < limit && (event.stop === undefined || event.stop === stopId));
   // An action that really requeues or answers the item outranks a label edit that landed within a minute of the move, but only when it came before the move it caused:
   // a requeue or answer well after the item moved on belongs to a later wait, not to this stop.
   // A question opened after the move means an answer to it belongs to that question, not to this stop.
@@ -105,10 +108,11 @@ function clearanceOf(rows: Journey[], index: number, events: ActorEvent[]): { cl
   // it belongs to this stop until the item's journey records anything further.
   const afterMove = moved ? rows.slice(rows.indexOf(moved) + 1).find((later) => at(later.created_at) < limit) : undefined;
   const settledBy = afterMove ? at(afterMove.created_at) : Number.POSITIVE_INFINITY;
-  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && event.type !== "question.asked" && (movedAt === null || (event.at <= movedAt || (event.at < settledBy && event.at < askedAfterMove))))
+  const clearing = inStop.find((event) => event.type !== "item.workflowLabelsEdited" && event.type !== "question.asked" && (movedAt === null || event.stop === stopId || (event.at <= movedAt || (event.at < settledBy && event.at < askedAfterMove))))
     ?? inStop.find((event) => event.type === "item.workflowLabelsEdited" && movedAt !== null && event.at >= movedAt - CLEARING_SLACK_MS && event.at <= movedAt + CLEARING_SLACK_MS);
   // The stop ended when the item moved on; a requeue recorded after that does not lengthen it.
-  if (clearing) return { clearedAt: movedAt === null ? clearing.at : Math.min(clearing.at, movedAt), clearedBy: actorOf(clearing.type, clearing.kind) };
+  // An action issued against this stop that left the item stopped (a resume from a pause that stays in error) cleared nothing, unless a later stop ended this one.
+  if (clearing && (moved || next || clearing.stop === undefined)) return { clearedAt: movedAt === null ? clearing.at : Math.min(clearing.at, movedAt), clearedBy: actorOf(clearing.type, clearing.kind) };
   if (moved) return { clearedAt: movedAt, clearedBy: "Not recorded" };
   if (next) return { clearedAt: limit, clearedBy: "Not recorded" };
   return { clearedAt: null, clearedBy: null };
@@ -165,7 +169,7 @@ function loadFacts(store: ReportStore, repository: string | null, repositories: 
   const enrolled = new Map(queries.firstEnrollments().map((row) => [row.issue_id, at(row.started_at)]));
   const journey = queries.journey().filter((row) => issues.has(row.issue_id));
   const eventsOf = new Map<string, ActorEvent[]>();
-  for (const row of queries.actorEvents()) if (issues.has(row.issue_id)) push(eventsOf, row.issue_id, { at: at(row.occurred_at), type: row.type, kind: row.actor_kind });
+  for (const row of queries.actorEvents()) if (issues.has(row.issue_id)) push(eventsOf, row.issue_id, { at: at(row.occurred_at), type: row.type, kind: row.actor_kind, ...(row.stop_type === null ? {} : { stop: row.stop }) });
   const journeyOf = new Map<string, Journey[]>();
   for (const row of journey) push(journeyOf, row.issue_id, row);
   const { stops, stopTimes } = loadStops(journeyOf, issues, eventsOf);

@@ -699,6 +699,8 @@ describe("judging a failure against its history and the base branch", () => {
     expect(w.provider.calls).toContain("reports@base1");
     expect(result.status).toBe("fail");
     expect(result.route).toBeUndefined();
+    // The gate judged the failure a regression, so the stop is a CI failure although the test is known flaky by identity.
+    expect(result.cause).toBe("CI failure");
     expect(result.details).toMatchObject({ requiredFixes: [expect.stringContaining("Cart#totals")] });
   });
 
