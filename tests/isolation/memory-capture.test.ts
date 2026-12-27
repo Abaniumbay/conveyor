@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { killedForOwnLimit, MEMORY_CAPTURE_FILE, memoryCaptureCommand, readMemoryCapture, watchProcessLimit } from "../../src/isolation/container-launch";
+import { killedAtLimit, killedForOwnLimit, MEMORY_CAPTURE_FILE, MEMORY_PEAK_FILE, memoryCaptureCommand, readMemoryCapture, watchProcessLimit } from "../../src/isolation/container-launch";
 
 const KILLED = "low 0\nhigh 0\nmax 0\noom 1\noom_kill 1\n";
 const folders: string[] = [];
@@ -50,6 +50,38 @@ describe("the memory-capture wrapper", () => {
     const copied = await readFile(f.file, "utf8");
     expect(copied).toBe(KILLED);
     expect(killedForOwnLimit(copied)).toBe(true);
+  });
+
+  test("AC-1.4: the highest memory use is copied beside the events, and nothing is made when the container has none", async () => {
+    const f = await fixture();
+    const peakSource = path.join(f.folder, "peak-source");
+    await writeFile(peakSource, "67108864\n");
+    const result = await run(memoryCaptureCommand(["sh", "-c", "exit 0"], f.file, f.source, path.join(f.capture, MEMORY_PEAK_FILE), peakSource));
+    expect(result.code).toBe(0);
+    expect(await readFile(path.join(f.capture, MEMORY_PEAK_FILE), "utf8")).toBe("67108864\n");
+    const none = await fixture();
+    expect((await run(memoryCaptureCommand(["sh", "-c", "exit 0"], none.file, none.source, path.join(none.capture, MEMORY_PEAK_FILE), path.join(none.folder, "missing")))).code).toBe(0);
+    expect(readMemoryCapture(none.capture, MEMORY_PEAK_FILE)).toBeNull();
+  });
+
+  test("AC-6.4: a kill seen below the cgroup that carries the limit counts only when the container's use reached that limit", async () => {
+    const MIB64 = 64 * 1024 ** 2;
+    const below = "low 0\nhigh 0\nmax 0\noom 0\noom_kill 1\n";
+    expect(killedAtLimit(below, `${MIB64}\n`, MIB64)).toBe(true);
+    expect(killedAtLimit(below, `${Math.ceil(MIB64 * 0.9)}\n`, MIB64)).toBe(true);
+    expect(killedAtLimit(below, `${Math.floor(MIB64 * 0.5)}\n`, MIB64)).toBe(false);
+    expect(killedAtLimit(below, null, MIB64)).toBe(false);
+    expect(killedAtLimit(below, `${MIB64}\n`, undefined)).toBe(false);
+    expect(killedAtLimit(below, "garbage", MIB64)).toBe(false);
+    expect(killedAtLimit("oom 0\noom_kill 0\n", `${MIB64}\n`, MIB64)).toBe(false);
+    expect(killedAtLimit(KILLED, null, undefined)).toBe(true);
+    // Through the watch, from the files of the capture folder.
+    const f = await fixture(null);
+    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, undefined, undefined, f.capture, MIB64);
+    await writeFile(path.join(f.capture, MEMORY_CAPTURE_FILE), below);
+    await writeFile(path.join(f.capture, MEMORY_PEAK_FILE), `${MIB64}\n`);
+    await watch.finish();
+    expect(watch.killedForMemory).toBe(true);
   });
 
   test("AC-2.3: the command's own exit code is returned whatever it is, and the capture is written each time", async () => {

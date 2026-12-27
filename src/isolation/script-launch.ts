@@ -258,7 +258,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
       command: [...job.interpreter, scriptTarget],
     })];
     return {
-      argv, env, container: { engine: runtime.engine, watchProcessLimit: () => watchProcessLimit(runtime.engine, executable, name, env, cidfile, pidfile, memoryCapture) },
+      argv, env, container: { engine: runtime.engine, watchProcessLimit: () => watchProcessLimit(runtime.engine, executable, name, env, cidfile, pidfile, memoryCapture, job.resources?.memory) },
       close: async () => {
         // The pod goes first, with what is in it: the holder cannot be removed while a container uses its network.
         // A removal that fails throws before the holder and the run folders are touched, so the leftover stays visible.

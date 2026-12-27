@@ -848,6 +848,11 @@ describe("the run network of a container", () => {
     expect(error!.message).toContain("memory-kill capture");
     expect(error!.message).not.toMatch(/out of memory/i);
     expect(fake.containers()).toEqual([]);
+    // Podman's init process reports a missing shell with exit 1 and its own message.
+    await fake.behave("echo 'ERROR (catatonit:2): failed to exec pid1: No such file or directory' >&2; status=1");
+    const init = await rejection(w.run());
+    expect(init!.message).toContain(`the image ${IMAGE} has no shell (/bin/sh)`);
+    expect(init!.message).toContain("memory-kill capture");
     await fake.behave("echo 'Error: crun: executable file `bun` not found in $PATH' >&2; status=127");
     const other = await rejection(w.run());
     expect(other!.message).toMatch(/could not start \(exit 127\): .*bun/);

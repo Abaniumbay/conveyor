@@ -462,11 +462,16 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         if (error instanceof ExecutionLostError) throw new InfrastructureError(`script.run ${phase}: ${error.message}`, { cause: error });
         // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
         // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
+        // A Podman container's command runs through `/bin/sh` (the memory-kill capture), which an image without a shell cannot start: the engine
+        // says so itself (exit 125 to 127), or its init process does (exit 1, "failed to exec pid1").
+        const noShell = container?.engine === "podman" && error instanceof RunnerProcessError && error.stdout.trim() === "" && (
+          (error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && /\/bin\/sh/.test(error.stderr) && /not found|no such file/i.test(error.stderr))
+          || /failed to exec pid1: No such file or directory/i.test(error.stderr));
+        if (container && noShell) {
+          throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start: the image${imageReference ? ` ${imageReference}` : ""} has no shell (/bin/sh), which the memory-kill capture of a container step needs: use an image that has /bin/sh`, { cause: error });
+        }
         if (container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
-          // A Podman container's command runs through `/bin/sh` (the memory-kill capture), which an image without a shell cannot start.
-          const noShell = container.engine === "podman" && /\/bin\/sh/.test(error.stderr) && /not found|no such file/i.test(error.stderr);
-          const hint = noShell ? `: the image${imageReference ? ` ${imageReference}` : ""} has no shell (/bin/sh), which the memory-kill capture of a container step needs: use an image that has /bin/sh` : "";
-          throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start (exit ${error.exitCode})${hint || (error.stderr.trim() ? `: ${tail(error.stderr)}` : "")}`, { cause: error });
+          throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start (exit ${error.exitCode})${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
         }
         if (error instanceof RunnerProcessError) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
         // The engine client could not even be spawned.

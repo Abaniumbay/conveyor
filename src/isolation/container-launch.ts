@@ -81,14 +81,17 @@ export const MEMORY_CAPTURE_TARGET = "/conveyor/memory-capture";
 export const MEMORY_CAPTURE_FILE = "memory.events";
 /** Where a container sees its own memory accounting. */
 export const MEMORY_EVENTS_SOURCE = "/sys/fs/cgroup/memory.events";
+/** The name of the file the highest memory use of the container is captured to, and where the container sees it. */
+export const MEMORY_PEAK_FILE = "memory.peak";
+export const MEMORY_PEAK_SOURCE = "/sys/fs/cgroup/memory.peak";
 
 /**
  * The command a Podman container runs so that its own memory events are copied to `file` once `command` ended, whatever its exit: `/bin/sh` runs
  * the command with its stdin, forwards the signals it gets, and ends with the command's own exit code. Only `sh` built-ins are used, the
  * command stays separate words of the argument list, and a copy that fails changes nothing (the wrapper prints nothing of its own).
  */
-export function memoryCaptureCommand(command: readonly string[], file: string, source: string = MEMORY_EVENTS_SOURCE): string[] {
-  for (const entry of [file, source]) {
+export function memoryCaptureCommand(command: readonly string[], file: string, source: string = MEMORY_EVENTS_SOURCE, peakFile: string = `${file.replace(/[^/]*$/, "")}${MEMORY_PEAK_FILE}`, peakSource: string = MEMORY_PEAK_SOURCE): string[] {
+  for (const entry of [file, source, peakFile, peakSource]) {
     if (!/^[A-Za-z0-9_.\/-]+$/.test(entry)) throw new Error(`the memory capture path cannot be passed to a shell: ${entry}`);
   }
   // The command runs in the background so the wrapper can trap signals while it waits; stdin is moved to fd 3 first because a background
@@ -101,7 +104,7 @@ export function memoryCaptureCommand(command: readonly string[], file: string, s
     ...[["TERM", "TERM"], ["INT", "TERM"], ["QUIT", "TERM"], ["HUP", "HUP"]].map(([received, sent]) => `trap 'kill -s ${sent} "$pid" 2>/dev/null' ${received}`),
     'wait "$pid" 2>/dev/null; code=$?',
     'while kill -0 "$pid" 2>/dev/null; do wait "$pid" 2>/dev/null; code=$?; done',
-    `( while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done < '${source}' > '${file}' ) 2>/dev/null`,
+    ...[[source, file], [peakSource, peakFile]].map(([from, to]) => `( while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done < '${from}' > '${to}' ) 2>/dev/null`),
     'exit "$code"',
   ].join("; ");
   return [SHELL, "-c", script, "sh", ...command];
@@ -114,10 +117,10 @@ const SHELL = "/bin/sh";
 const CAPTURE_LIMIT = 4096;
 
 /** The text of the capture file in `folder`, or null when there is none, it is not a small regular file of that folder, or it cannot be read. Never follows a link. */
-export function readMemoryCapture(folder: string): string | null {
+export function readMemoryCapture(folder: string, file: string = MEMORY_CAPTURE_FILE): string | null {
   let descriptor: number | undefined;
   try {
-    descriptor = openSync(path.join(folder, MEMORY_CAPTURE_FILE), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    descriptor = openSync(path.join(folder, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(descriptor);
     if (!stat.isFile() || stat.size > CAPTURE_LIMIT) return null;
     const buffer = Buffer.alloc(stat.size);
@@ -411,6 +414,18 @@ export function containerCgroupFolder(procCgroup: string, id: string): string | 
 export const killedForOwnLimit = (events: string): boolean => Number(/^oom (\d+)$/m.exec(events)?.[1] ?? 0) > 0 && Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0;
 
 /**
+ * Whether the captured events and the highest memory use say the container reached its memory limit. A container's own view of its cgroup
+ * is a child of the cgroup that carries the limit (`libpod-<id>.scope/container`), so a kill for that limit shows there as `oom_kill` with
+ * `oom 0`: it counts when the container's highest use reached 90% of the limit, which a kill of the host's own memory pressure would not.
+ */
+export function killedAtLimit(events: string, peak: string | null, limit: number | undefined): boolean {
+  if (killedForOwnLimit(events)) return true;
+  if (peak === null || limit === undefined || !(limit > 0)) return false;
+  const used = /^\d+$/.test(peak.trim()) ? Number(peak.trim()) : 0;
+  return Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0 && used >= limit * 0.9;
+}
+
+/**
  * Watches a Podman container's own kernel accounting: the forks its pids controller rejected (`pids.events`, `max N`, against
  * the limit in `pids.max`) and the processes its memory controller killed because the container reached its own limit
  * (`memory.events`, `oom` and `oom_kill`). `--rm` removes the container and its cgroup the moment the command ends, so they are
@@ -418,7 +433,7 @@ export const killedForOwnLimit = (events: string): boolean => Number(/^oom (\d+)
  * container's cgroup is found from `pidfile` (the init's own cgroup, written when the engine creates the container, so before the command
  * runs), else by its id from `cidfile` (a file system search) and by asking the engine; a container that ends before either found it is not seen. A watch never fails the run.
  */
-export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, cidfile?: string, pidfile?: string, captureFolder?: string): ProcessLimitWatch {
+export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, cidfile?: string, pidfile?: string, captureFolder?: string, memoryLimit?: number): ProcessLimitWatch {
   const stopped = new AbortController();
   let folder: string | null = null;
   let scope: string | null = null;
@@ -541,7 +556,7 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
       const captured = engine === "podman" && captureFolder !== undefined ? readMemoryCapture(captureFolder) : null;
       if (captured !== null) {
         read = true;
-        if (killedForOwnLimit(captured)) killed = true;
+        if (killedAtLimit(captured, readMemoryCapture(captureFolder!, MEMORY_PEAK_FILE), memoryLimit)) killed = true;
       }
       if (engine === "podman" && !read) log.warn("The memory watch of a container never read its memory events, so a kill for memory would not have been seen", { container: name, cgroupFound: scope !== null || folder !== null });
       return rejected ? limit : null;
