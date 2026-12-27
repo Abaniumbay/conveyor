@@ -15,6 +15,8 @@ export interface CiRun {
   completedAt?: string | null;
   /** The invocation this run belongs to; a rerun of a run stays in its group, an unrelated run of the same name does not. */
   group?: string;
+  /** Which attempt of its invocation this run is; absent when the provider does not say. */
+  attempt?: string;
 }
 
 export interface CiChange {
@@ -28,6 +30,10 @@ export interface CiTestReport {
   runId: string;
   artifactId: string;
   path: string;
+  /** The attempt of the invocation that produced the report; absent when the provider does not say. */
+  attempt?: string;
+  /** The provider could not tie the report to the attempt being read: an earlier attempt's report that a rerun left in place. */
+  stale?: boolean;
   content: string;
   /** A completed artifact was found but could not be read as a report. */
   error?: string;
@@ -41,6 +47,8 @@ export interface CiTestReportLocator {
 export interface CiReportReadOptions {
   /** Decoded bytes an entry may have; a larger entry is returned with `error` and no content. Unset reads any size. */
   maxBytes?: number;
+  /** Apply `maxBytes` as a size limit only: every matching entry is still read, as without a limit (multi-file JUnit). */
+  boundOnly?: boolean;
 }
 
 /** Whether CI is defined for a commit. `provable: false` means the provider could not tell. */
@@ -68,6 +76,16 @@ export interface CiProvider {
    * same-name run of another invocation. Optional: a provider without invocations has nothing to add.
    */
   invocations?(change: CiChange, commit: string, wanted: ReadonlyArray<{ name: string; group: string }>): Promise<CiRun[]>;
+  /**
+   * The commit of the base branch the change would merge into (the merge base with the head), where CI results for the base
+   * branch can be read with `list`. Optional: without it there is no base comparison.
+   */
+  baseCommit?(change: CiChange, headCommit: string): Promise<string | null>;
+  /**
+   * A stable identity of the check a run belongs to (its workflow and job), so that equal labels from different workflows are not
+   * compared across commits; null when the provider cannot establish it. Optional: without it the check name is the identity.
+   */
+  checkIdentity?(change: CiChange, run: CiRun): Promise<string | null>;
   rerun(change: CiChange, runId: string): Promise<void>;
   definitions(change: CiChange, commit: string): Promise<CiDefinition>;
   log(change: CiChange, runId: string, lines?: number): Promise<string>;

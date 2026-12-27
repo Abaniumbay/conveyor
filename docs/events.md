@@ -107,6 +107,8 @@ Each event has:
 | `change.opened` | fact | Conveyor recorded a pull request for an item. | `number`: integer<br>`state`: string |
 | `change.stateChanged` | fact | A recorded pull request's state changed (merged, closed, reopened). | `number`: integer<br>`state`: string |
 | `ci.flakyFailure` | fact | Required CI passed for a head after one automatic rerun of the checks that had failed on it: the first failure was random. `checkNames` are the checks that originally failed. | `checkNames`: string[] |
+| `ci.flakyRepair` | fact | A repair issue for a flaky test moved on: its filing was `planned` before the source was written, `filed` once the source took the issue (`issueNumber`), or its new evidence `reported` to the issue. Identifiers only. | `trackingId`: number<br>`stage`: `"planned"` \| `"filed"` \| `"reported"`<br>`issueNumber`: number \| null |
+| `ci.flakyTest` | fact | Conveyor concluded that a test is flaky: it failed and passed in comparable executions, or failed on the base branch too. `test` is null when only the check is known to be flaky; `basis` says whether the base branch gave the evidence. | `check`: string<br>`test`: string \| null<br>`commit`: string<br>`basis`: `"executions"` \| `"base"` |
 | `indicator.changed` | fact | A board indicator (such as CI) changed state, progress or head. | `indicatorId`: string<br>`state`: string<br>`progress`: string<br>`headSha`: string \| null |
 | `indicator.cleared` | fact | A board indicator was removed. | `indicatorId`: string |
 

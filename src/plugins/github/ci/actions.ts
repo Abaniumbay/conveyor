@@ -94,13 +94,15 @@ const CHANGE_EVENTS = ["pull_request", "pull_request_target", "push"];
 function u16(bytes: Uint8Array, offset: number): number { return bytes[offset]! | (bytes[offset + 1]! << 8); }
 function u32(bytes: Uint8Array, offset: number): number { return (bytes[offset]! | (bytes[offset + 1]! << 8) | (bytes[offset + 2]! << 16) | (bytes[offset + 3]! << 24)) >>> 0; }
 
+/** A size limit alone (`boundOnly`) still reads every matching entry; a quality read is strict about the archive and ambiguity. */
+const readsStrictly = (options: CiReportReadOptions): boolean => options.maxBytes !== undefined && options.boundOnly !== true;
+
 /**
  * Extracts matching regular ZIP entries. Actions artifacts are ZIP files. With `maxBytes` (quality
  * reads) the archive is validated strictly and a bad entry becomes an entry-level error that keeps
  * its path, so the caller still sees every match; without it (JUnit) a bad entry fails the archive.
  */
-function zipEntries(bytes: Uint8Array, pattern: string, maxBytes?: number, decode = true): Array<{ path: string; content: string; error?: string }> {
-  const strict = maxBytes !== undefined;
+function zipEntries(bytes: Uint8Array, pattern: string, maxBytes: number | undefined, decode: boolean, strict: boolean): Array<{ path: string; content: string; error?: string }> {
   let eocd = -1;
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65_557); at -= 1) {
     if (u32(bytes, at) === 0x06054b50) { eocd = at; break; }
@@ -305,20 +307,30 @@ export class GitHubActionsCiProvider implements CiProvider {
     return this.github.jobLog(change.repository, Number(runId), Number(change.changeId));
   }
 
+  async checkIdentity(change: CiChange, run: CiRun): Promise<string | null> {
+    const job = await this.github.githubActionsJob(change.repository, Number(run.id));
+    return job.workflow_name ? `${job.workflow_name}\u0000${run.name}` : null;
+  }
+
+  async baseCommit(change: CiChange, headCommit: string): Promise<string | null> {
+    return this.github.pullRequestMergeBase(change.repository, Number(change.changeId), headCommit);
+  }
+
   async reports(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options: CiReportReadOptions = {}): Promise<CiTestReport[]> {
     const reports: CiTestReport[] = [];
-    const workflowIds = new Set<number>();
-    for (const run of runs.filter((candidate) => candidate.hasLog)) {
-      const job = await this.github.githubActionsJob(change.repository, Number(run.id));
-      if (job.run_id !== undefined) workflowIds.add(job.run_id);
-    }
+    const { workflowIds, attemptStarts } = await this.#attempts(change, runs);
     const workflowRuns = await this.github.listWorkflowRuns(change.repository, commit);
     for (const run of workflowRuns.filter((candidate) => workflowIds.has(candidate.id) && candidate.status === "completed" && candidate.head_sha === commit)) {
       const artifacts = await this.github.listWorkflowArtifacts(change.repository, run.id);
       for (const artifact of artifacts.filter((candidate) => candidate.name === locator.artifact && !candidate.expired)) {
         const archive = await this.github.downloadWorkflowArtifact(change.repository, artifact.id);
+        // A rerun leaves the artifact of the attempt before it in place: one made before this attempt's jobs started is not theirs.
+        const made = artifact.created_at ? Date.parse(artifact.created_at) : Number.NaN;
+        // Only the jobs the provider says belong to this attempt date it: a sibling job left over from an earlier attempt does not.
+        const started = attemptStarts.get(run.id)?.get(run.run_attempt ?? 1);
+        const earlier = (run.run_attempt ?? 1) > 1 && (Number.isNaN(made) || started === undefined || made < started);
         try {
-          for (const report of zipEntries(archive, locator.path, options.maxBytes, reports.length === 0)) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...report });
+          for (const report of zipEntries(archive, locator.path, options.maxBytes, reports.length === 0, readsStrictly(options))) reports.push({ runId: String(run.id), artifactId: String(artifact.id), ...(run.run_attempt === undefined ? {} : { attempt: String(run.run_attempt) }), ...(earlier ? { stale: true } : {}), ...report });
         } catch (error) {
           reports.push({
             runId: String(run.id),
@@ -331,6 +343,24 @@ export class GitHubActionsCiProvider implements CiProvider {
       }
     }
     return reports;
+  }
+
+  /** The workflow runs of the given jobs, and when each attempt's jobs started (an artifact made before that belongs to an earlier attempt). */
+  async #attempts(change: CiChange, runs: readonly CiRun[]): Promise<{ workflowIds: Set<number>; attemptStarts: Map<number, Map<number, number>> }> {
+    const workflowIds = new Set<number>();
+    const attemptStarts = new Map<number, Map<number, number>>();
+    for (const run of runs.filter((candidate) => candidate.hasLog)) {
+      const job = await this.github.githubActionsJob(change.repository, Number(run.id));
+      if (job.run_id === undefined) continue;
+      workflowIds.add(job.run_id);
+      const started = run.startedAt ? Date.parse(run.startedAt) : Number.NaN;
+      // A job whose own attempt the provider does not say dates nothing.
+      if (Number.isNaN(started) || job.run_attempt === undefined) continue;
+      const byAttempt = attemptStarts.get(job.run_id) ?? new Map<number, number>();
+      byAttempt.set(job.run_attempt, Math.min(byAttempt.get(job.run_attempt) ?? Infinity, started));
+      attemptStarts.set(job.run_id, byAttempt);
+    }
+    return { workflowIds, attemptStarts };
   }
 
   /** Workflow files at the commit that run for a change, plus configured label triggers whose workflow exists. */

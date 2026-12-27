@@ -307,8 +307,29 @@ describe("repository ci and overrides", () => {
 
   test("absent ci is source-native and required", async () => {
     const { config } = await load(pipeline + repository());
-    expect(config.repositories.sample!.ci).toEqual({ provider: null, mode: "required", ignoreChecks: [] });
+    expect(config.repositories.sample!.ci).toEqual({ provider: null, mode: "required", ignoreChecks: [], flaky: { maxReruns: 1, fileIssues: true } });
     expect(config.warnings?.some((warning) => warning.includes("repositories.sample.ci.junit is not configured"))).toBe(true);
+  });
+
+  test("AC-30.1: a negative rerun limit is rejected; zero and a positive limit load", async () => {
+    await expect(load(pipeline + repository("    ci: { mode: required, flaky: { maxReruns: -1 } }\n"))).rejects.toThrow(/repositories\.sample\.ci\.flaky\.maxReruns/);
+    for (const limit of [0, 3]) {
+      const { config } = await load(pipeline + repository(`    ci: { mode: required, flaky: { maxReruns: ${limit} } }\n`));
+      expect(config.repositories.sample!.ci.flaky).toEqual({ maxReruns: limit, fileIssues: true });
+    }
+  });
+
+  test("AC-31.1: a fractional rerun limit is rejected as not a whole number; a whole one loads", async () => {
+    for (const limit of [1.5, 0.5]) {
+      await expect(load(pipeline + repository(`    ci: { mode: required, flaky: { maxReruns: ${limit} } }\n`))).rejects.toThrow(/repositories\.sample\.ci\.flaky\.maxReruns.*whole number/);
+    }
+    expect((await load(pipeline + repository("    ci: { mode: required, flaky: { maxReruns: 2 } }\n"))).config.repositories.sample!.ci.flaky?.maxReruns).toBe(2);
+  });
+
+  test("AC-33.1 AC-52.1: the defaults are one rerun and automatic filing; filing can be turned off", async () => {
+    expect((await load(pipeline + repository())).config.repositories.sample!.ci.flaky).toEqual({ maxReruns: 1, fileIssues: true });
+    expect((await load(pipeline + repository("    ci: { mode: required }\n"))).config.repositories.sample!.ci.flaky).toEqual({ maxReruns: 1, fileIssues: true });
+    expect((await load(pipeline + repository("    ci: { mode: required, flaky: { fileIssues: false } }\n"))).config.repositories.sample!.ci.flaky).toEqual({ maxReruns: 1, fileIssues: false });
   });
 
   test("legacy string names the provider", async () => {
@@ -316,17 +337,17 @@ describe("repository ci and overrides", () => {
 ci:
   actions: { type: github-actions }
 ` + pipeline + repository("    ci: actions\n"));
-    expect(config.repositories.sample!.ci).toEqual({ provider: "actions", mode: "required", ignoreChecks: [] });
+    expect(config.repositories.sample!.ci).toEqual({ provider: "actions", mode: "required", ignoreChecks: [], flaky: { maxReruns: 1, fileIssues: true } });
   });
 
   test("object form", async () => {
     const { config } = await load(pipeline + repository("    ci: { mode: advisory, ignoreChecks: [Lint] }\n"));
-    expect(config.repositories.sample!.ci).toEqual({ provider: null, mode: "advisory", ignoreChecks: ["Lint"] });
+    expect(config.repositories.sample!.ci).toEqual({ provider: null, mode: "advisory", ignoreChecks: ["Lint"], flaky: { maxReruns: 1, fileIssues: true } });
     const named = await load(`
 ci:
   actions: { type: github-actions }
 ` + pipeline + repository("    ci: { provider: actions, mode: disabled }\n"));
-    expect(named.config.repositories.sample!.ci).toEqual({ provider: "actions", mode: "disabled", ignoreChecks: [] });
+    expect(named.config.repositories.sample!.ci).toEqual({ provider: "actions", mode: "disabled", ignoreChecks: [], flaky: { maxReruns: 1, fileIssues: true } });
   });
 
   test("accepts a JUnit artifact locator and rejects unsafe locator values", async () => {

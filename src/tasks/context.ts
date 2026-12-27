@@ -250,8 +250,16 @@ export interface CiContext {
     neverStarted?: { annotation: string | null };
     /** The invocation the provider says this run belongs to; a rerun stays in its group. */
     group?: string;
+    /** Which attempt of its invocation this run is, when the provider says. */
+    attempt?: string;
+    /** When the provider started the run; it attributes a report to the attempt that made it. */
+    startedAt?: string | null;
     /** Focused, bounded log of a failed or cancelled run; null when there is none. */
     log: string | null;
+    /** The failed tests of a failed run, named by its JUnit report or its log; absent when no test is named unambiguously. */
+    tests?: Array<{ suite: string | null; file: string | null; name: string; error: string }>;
+    /** Where `tests` were named from. */
+    testsFrom?: "report" | "log";
   }>;
 }
 

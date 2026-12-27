@@ -61,6 +61,7 @@ import { Admission } from "./admission";
 import { latestStopReason } from "./item-history";
 import { ItemPurges } from "./purge";
 import { McpGrants, type SteeringLeaseOptions } from "./mcp-grants";
+import { FlakyIssueFiler } from "./flaky-issues";
 import { RepositorySync } from "./repository-sync";
 import { ItemRetries } from "./retry";
 import { Rollups } from "./rollups";
@@ -239,6 +240,7 @@ export class ConveyorService {
   readonly #manualGateApprovals: ManualGateApprovals;
   /** Onboarding, the startup pass, reconciles, syncs, created and delivered items. */
   readonly #sync: RepositorySync;
+  #flakyFiler: FlakyIssueFiler | undefined;
   /** Admission of items to stage runs, their wake-ups and their live status. */
   readonly #scheduler: Scheduler;
   /** The agents' run-scoped MCP grants and their tool calls. */
@@ -737,6 +739,8 @@ export class ConveyorService {
         await this.recoverClosedItems();
       });
       await this.runDueRetries();
+      // A repair-issue filing that failed when its gate advanced is finished here, whichever gate recorded it.
+      await this.#flakyIssues().resume().catch((error) => log.warn("Resuming flaky-test issue filing failed", {}, error));
       this.#waitListener?.sync();
       this.schedule();
       // Stops recovery does not own now (a restart, a lifted pause) are picked up here, whether or not a periodic check is configured.
@@ -1013,6 +1017,11 @@ export class ConveyorService {
   }
 
   /** Polls due advisory CI watches (no permits, no stage state) and re-arms the timer for the next one. */
+  /** The one filer of flaky-test repair issues: its per-test ordering holds only while every gate shares it. */
+  #flakyIssues(): FlakyIssueFiler {
+    return this.#flakyFiler ??= new FlakyIssueFiler({ config: this.config, store: this.store, sync: this.#sync, source: (repositoryId) => this.executionSource(repositoryId) });
+  }
+
   private async pollAdvisoryCi(): Promise<void> {
     if (this.#shuttingDown || this.#advisoryPolling) return;
     this.#advisoryPolling = true;
@@ -1238,6 +1247,8 @@ export class ConveyorService {
           void this.pollAdvisoryCi().catch(() => {});
         },
       },
+      flakyIssues: this.#flakyIssues(),
+      flakyTests: this.store.flakyTests(),
       notify: (message, stageId) => {
         this.store.appendConversationMessage({
           issueId, runId: null, stageId, actorType: "conveyor", actorId: "conveyor",
