@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,6 +11,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 
 const directories: string[] = [];
 afterEach(async () => {
+  setSystemTime();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -205,12 +206,14 @@ describe("GitHub outage wait", () => {
   });
 
   test("AC-11.1 AC-12.1 AC-12.2: with no Operator the explanation says GitHub was unavailable since the first failure, recommends retrying later, and choosing it schedules the retry", async () => {
-    const { service, store, fake } = await setup("github: { outageWaitLimit: 150ms }\n");
+    const { service, store, fake } = await setup();
     try {
       await service.tick();
       await until(() => fake.probes >= 1, "a probe");
+      // The first failure is recorded. Move the clock past the wait limit and let GitHub answer in the same step, so the next probe stops the item.
       fake.labelFailure = null;
-      await until(() => fake.labelWrites.some((labels) => labels.includes("conveyor:needs-intervention")), "needs-intervention");
+      setSystemTime(new Date(Date.now() + 10_000));
+      await until(() => store.listStageTransitions("issue").some((transition) => transition.kind === "stopped" && transition.status === "completed"), "the completed stop");
       const note = store.listConversationMessages("issue").map((entry) => entry.message).find((message) => message.includes("github.outageWaitLimit"))!;
       const since = /since (\S+?);/.exec(note)![1]!;
       store.setIssueProjection("issue", { stage: "implementation", state: "needs-intervention", warning: null });

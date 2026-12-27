@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,6 +11,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 
 const directories: string[] = [];
 afterEach(async () => {
+  setSystemTime();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -218,11 +219,14 @@ describe("stage script temporary failure", () => {
   });
 
   test("AC-13.4: the explanation of that stop names the script's temporary failure and its first failure time, not a GitHub outage", async () => {
-    const { service, fake } = await setup("github: { outageWaitLimit: 150ms }\n");
+    const { service, fake, runs } = await setup();
     fake.labelFailure = null;
     try {
       await service.tick();
-      await until(() => fake.labelWrites.some((labels) => labels.includes("conveyor:needs-intervention")), "needs-intervention");
+      // The second run means the first failure was recorded; move the clock past the wait limit and wait for the completed stop.
+      await until(async () => (await runs()) >= 2, "the script to run twice");
+      setSystemTime(new Date(Date.now() + 10_000));
+      await until(() => service.store.listStageTransitions("issue").some((transition) => transition.kind === "stopped" && transition.status === "completed"), "the completed stop");
       const note = service.store.listConversationMessages("issue").map((entry) => entry.message).find((message) => message.includes("github.outageWaitLimit"))!;
       const since = /since (\S+?);/.exec(note)![1]!;
       service.store.setIssueProjection("issue", { stage: "implementation", state: "needs-intervention", warning: null });
