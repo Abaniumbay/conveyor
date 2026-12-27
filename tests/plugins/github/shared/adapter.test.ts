@@ -11,7 +11,7 @@ import {
   isStatusComment,
   verifyGitHubSignature,
   type GitHubTransport,
-  type GitHubTransportRequest,, refusalReasons } from "../../../../src/plugins/github/shared/adapter";
+  type GitHubTransportRequest, refusalReasons } from "../../../../src/plugins/github/shared/adapter";
 import { GitHubReadCache } from "../../../../src/plugins/github/shared/read-cache";
 import { isSourceAccessDenied } from "../../../../src/source/client";
 
