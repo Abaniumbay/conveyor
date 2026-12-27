@@ -126,7 +126,7 @@ describe("stop-summary Operator run", () => {
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0]!.sandbox).toBe("read-only");
     expect(f.calls[0]!.shell).toBe(false);
-    expect(allowed.sort()).toEqual(["operator.findItem", "operator.getBoard", "operator.getItemHistory", "operator.recordStopExplanation"]);
+    expect(allowed.sort()).toEqual(["operator.correctStopCause", "operator.findItem", "operator.getBoard", "operator.getItemHistory", "operator.recordStopExplanation"]);
     expect(rejected).toEqual([]);
     expect(tokenValue).not.toBe("");
     expect(recorded(f)?.whatHappened).toBe(EXPLANATION.whatHappened as string);

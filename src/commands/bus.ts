@@ -17,6 +17,7 @@ export interface CommandResults {
     | { status: "paused"; stageId: string | null };
   "item.answer": { status: "started" | "queued"; stageId: string };
   "item.resumeRollup": { stageId: string };
+  "stop.correctCause": { changed: boolean };
   "item.pause": { stageId: string | null };
   "item.resume": { status: "started" | "queued"; stageId: string | null };
   "item.promote": { promoted: boolean };

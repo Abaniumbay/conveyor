@@ -839,9 +839,14 @@ export class DashboardViews {
     const recent = this.#store.listRunsByKind("steering", 10);
     const selectedId = runId ?? recent[0]?.id ?? null;
     const run = selectedId ? this.#store.getRun(selectedId) : null;
+    const problem = this.#sources.operatorProblem();
+    const latest = recent[0];
+    const latestReason = latest?.status === "failed" ? (this.#store.getRun(latest.id)?.result as { reason?: unknown } | null)?.reason : undefined;
     return {
       enabled: Boolean(this.#config.web?.steering),
       agent: this.#config.web?.steering?.agent ?? null,
+      problem: problem ? `${problem.reason}${problem.runnerType ? ` (runner type ${problem.runnerType})` : ""}` : null,
+      latestFailure: latest?.status === "failed" ? (typeof latestReason === "string" && latestReason ? latestReason : "The run failed without a recorded reason.") : null,
       selected: run?.kind === "steering"
         ? {
             id: run.id,

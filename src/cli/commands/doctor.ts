@@ -31,6 +31,8 @@ import { filesystemPressure, filesystemPressureDetail, type FilesystemMeasure, t
 import { DOCKER_IDENTITY_FIX, dockerIdentityProblem } from "../../isolation/container-launch";
 import { hostPlatform, prepareImage } from "../../isolation/image-preparation";
 import { redactSecrets } from "../../config/compose";
+import { pluginContext, PluginRegistry } from "../../core/plugins";
+import { operatorProblem } from "../../app/operator-problem";
 import { doctorItemSource, PLUGINS, type DoctorItemSource, type DoctorTransport } from "../plugins";
 
 export interface DoctorCheck {
@@ -349,7 +351,7 @@ export async function doctorReport(
       const check = harnessPlugin(runner.type)?.doctor?.({ runnerName: name, runner, findTool: find });
       if (check) checks.push(check);
     }
-    checks.push(...runAccessPathChecks(config));
+    checks.push(...operatorChecks(config), ...runAccessPathChecks(config));
     checks.push(...await mcpServerChecks(config, runtime.probeMcp));
     for (const command of scriptInterpreters(config)) {
       const missing = tool(`script interpreter ${command}`, command, command === "bun"
@@ -523,6 +525,27 @@ async function containerRuntimeCheck(engine: "docker" | "podman", timeoutMs: num
   return stdout.trim() === "true"
     ? { name, status: "ok", detail: "podman runs rootless" }
     : { name, status: "fail", detail: "podman is not running rootless", fix: "run podman as a non-root user so it is rootless" };
+}
+
+/** The Operator check as a list: empty when no Operator is configured. */
+function operatorChecks(config: ConveyorConfig): DoctorCheck[] {
+  const check = operatorCheck(config);
+  return check ? [check] : [];
+}
+
+/** Whether the configured steering agent can run the Operator; nothing when no Operator is configured. */
+export function operatorCheck(config: ConveyorConfig): DoctorCheck | null {
+  const steering = config.web?.steering;
+  if (!steering) return null;
+  const name = "Operator";
+  const harnesses = new PluginRegistry(PLUGINS, pluginContext(config)).harnesses();
+  const problem = operatorProblem(config, harnesses, steering.agent);
+  if (!problem) return { name, status: "ok", detail: `agent ${steering.agent} runs the Operator on a ${config.runners[config.agents[steering.agent]!.runner]?.type} runner` };
+  return {
+    name, status: "fail",
+    detail: `The Operator cannot work: ${problem.reason}${problem.runnerType ? ` (runner type ${problem.runnerType})` : ""}. Stop explanations, recovery, the scheduled check and requests from the dashboard all need it.`,
+    fix: "point web.steering.agent at an agent whose runner is a Codex or Claude Code runner",
+  };
 }
 
 /** Backwards-compatible checks-only API for callers that do not need structured capacity data. */

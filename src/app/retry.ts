@@ -27,7 +27,7 @@ export interface RetryDeps {
     | "getIssue" | "listIssues" | "listLiveIssues" | "repositoryPause" | "hasMergedPullRequest" | "listChildren" | "setQueueRank" | "nextQueueRank"
   >
     & Pick<JournalStore,
-      | "executions" | "getStageState" | "setStageState" | "listStageTransitions" | "stopExplanations" | "currentStopId"
+      | "executions" | "getStageState" | "setStageState" | "listStageTransitions" | "stopExplanations" | "currentStopId" | "openStopId" | "recordRequeue"
       | "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation" | "getLatestSourceMutationByKeyPrefix"
     >
     & Pick<RunLogStore, "listIssueRuns">
@@ -100,8 +100,10 @@ function assertNoteLength(note: string, options: RetryOptions): void {
 }
 
 /** The item may have moved on while the source was read; nothing is written for a stop that is no longer the current one. */
-function assertCurrentStop(store: Pick<JournalStore, "currentStopId">, issueId: string, options: RetryOptions): void {
+/** The stop the retry ends, read before anything is written, so the retry is credited to that stop whatever the source echoes meanwhile. */
+function assertCurrentStop(store: Pick<JournalStore, "currentStopId" | "openStopId">, issueId: string, options: RetryOptions): string | null {
   if (options.expectedStopId !== undefined && store.currentStopId(issueId) !== options.expectedStopId) throw new Error(`${MOVED_ON}: its stop is no longer the current one.`);
+  return store.openStopId(issueId);
 }
 
 export class ItemRetries {
@@ -317,7 +319,7 @@ export class ItemRetries {
       const route = this.#destination(issue, stageIds, evaluated.stage, returnStage, options);
       if (!route) throw new Error("issue state changed or is inconsistent; refresh before retrying");
       const stageId = route.stageId;
-      assertCurrentStop(store, issueId, options);
+      const stopId = assertCurrentStop(store, issueId, options);
       const sourceStageLabel = config.labels.stageTemplate.replace("{stage}", evaluated.stage);
       const destinationStageLabel = config.labels.stageTemplate.replace("{stage}", stageId);
       const conveyorLabels = live.labels.filter((label) =>
@@ -373,7 +375,7 @@ export class ItemRetries {
       }
       if (route.feedback === null) store.completeSourceMutation(mutation.id, { labels: conveyorLabels });
       if (refreshed?.queueRank === null) store.setQueueRank(issueId, store.nextQueueRank());
-      store.events().append("item.requeued", { reason: "retry" }, { issueId });
+      store.recordRequeue({ issueId, reason: "retry", stopId });
       await this.#deps.eventsSettled();
       const status = this.#deps.isRunning(issueId) ? "started" : "queued";
       store.appendConversationMessage({

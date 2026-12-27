@@ -13,4 +13,13 @@ export const claudeCodeHarness: Harness = {
   quota: ({ harnessEvents }) => readClaudeQuota(harnessEvents()),
   sessionProblem: claudeSessionProblem,
   run: ({ answeredQuestion: _answeredQuestion, ...input }) => runClaudeCode(input),
+  // The Operator: a read-only or workspace-write turn whose final message is the report.
+  steer: async ({ filesystem, mcp, ...input }) => {
+    if (!mcp) throw new Error("An Operator run on Claude Code needs the scoped Conveyor MCP server");
+    const run = await runClaudeCode({ ...input, mcp, report: true, ...(filesystem === "scratch" ? { confined: true } : {}) });
+    return {
+      summary: run.stageResult.summary, sessionId: run.sessionId, usage: run.usage, durationMs: run.durationMs,
+      exitCode: run.exitCode, stderr: run.stderr, ...(run.cleanupError ? { cleanupError: run.cleanupError } : {}),
+    };
+  },
 };

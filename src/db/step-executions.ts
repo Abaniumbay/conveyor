@@ -120,6 +120,11 @@ export class StepExecutions {
     })();
   }
 
+  /** Records a digest of the code a started step runs on, for telling a repeat without a code change from a run on new code. */
+  setCodeRef(id: string, codeRef: string): void {
+    this.#db.query("UPDATE step_executions SET code_ref = ? WHERE id = ?").run(codeRef, id);
+  }
+
   /** Records how a step ended; false when it already had ended. */
   finish(id: string, outcome: ExecutionOutcome): boolean {
     return this.#db.transaction(() => {
