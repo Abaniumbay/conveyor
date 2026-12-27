@@ -180,14 +180,18 @@ describe("stage script temporary failure", () => {
     }
   });
 
-  test("a script exiting with another non-zero code still stops as before", async () => {
-    const { service, store, fake, setMode } = await setup();
+  test("a script exiting with another non-zero code stops at once, shows its error and is not run again", async () => {
+    const { service, store, fake, setMode, runs } = await setup();
     fake.labelFailure = null;
     await setMode("exit1");
     try {
       await service.tick();
-      await until(() => store.listConversationMessages("issue").some((entry) => entry.message.includes("failed attempts")), "the item to stop");
-      expect(store.listConversationMessages("issue").some((entry) => entry.message.includes("temporary failure"))).toBe(false);
+      await until(() => store.listStageTransitions("issue").some((entry) => entry.kind === "stopped"), "the item to stop");
+      await service.tick();
+      const messages = store.listConversationMessages("issue").map((entry) => entry.message);
+      expect(messages.some((message) => message.includes("failed attempts") || message.includes("temporary failure"))).toBe(false);
+      expect(messages.some((message) => message.includes("process exited with code 1: boom"))).toBe(true);
+      expect(await runs()).toBe(1);
     } finally {
       await service.close();
     }

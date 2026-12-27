@@ -129,13 +129,12 @@ describe("a script step whose container was killed for memory, in a real stage",
     }
   });
 
-  test("AC-19.1: an ordinary exit code 1 without a kill keeps the infrastructure retry", async () => {
+  test("AC-19.1: an ordinary exit code 1 without a kill stops with the script's own failure, not retried", async () => {
     const { service, store, delays, execute } = await setup(EXIT_ONE, false, "alone");
     try {
       await execute();
-      expect(delays).toEqual([20]);
-      expect(store.getIssue("issue")).toMatchObject({ projectedState: "active", projectedStage: "implementation" });
-      expect(store.getIssue("issue")?.warning).toContain("will retry");
+      expect(delays).toEqual([]);
+      expect(store.listStageTransitions("issue").at(-1)).toMatchObject({ kind: "stopped", reason: expect.stringContaining("process exited with code") });
     } finally {
       await service.close();
     }

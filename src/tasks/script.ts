@@ -432,7 +432,8 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
           throw new ScriptFailedError(`script.run ${phase}: ${config.script} exited ${error.exitCode} in the ${container.engine} container: a command was not found or could not be run, or the container could not start${wrote}`, { cause: error });
         }
         if (error instanceof RunnerProcessError) {
-          if (error.exitCode === null || error.exitCode === 0) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
+          // 128 and above is a signal: something outside the script may have ended it, so it is tried again.
+          if (error.exitCode === null || error.exitCode === 0 || error.exitCode >= 128) throw new InfrastructureError(`script.run ${phase} failed: ${error.message}`, { cause: error });
           // A script that wrote its error to stdout only still shows it.
           const printed = !error.stderr.trim() && error.stdout.trim() ? `\n${tail(error.stdout)}` : "";
           throw new ScriptFailedError(`script.run ${phase} failed: ${error.message}${printed}`, { cause: error });
