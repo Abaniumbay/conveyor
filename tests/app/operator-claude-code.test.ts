@@ -28,8 +28,8 @@ const describeSandbox = unavailable ? describe.skip : describe;
 
 const REAL_TOKEN = "real-login-access-token-1090";
 const STOP = "stop-1";
-// The fake `claude` is itself a file a run can read: it never holds the token as one contiguous string.
-const SPLIT_TOKEN = `${REAL_TOKEN.slice(0, 10)}" + "${REAL_TOKEN.slice(10)}`;
+// The fake `claude` is itself a file a run can read: it holds the token only reversed, since Bun folds a split literal and caches the folded source in the run home.
+const SPLIT_TOKEN = [...REAL_TOKEN].reverse().join("");
 const RUN_PATH = "artifacts/00000000-0000-0000-0000-000000000000/net/control.sock";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -216,13 +216,6 @@ finish("recorded");`;
 async function sealedOk(f: Fixture, runId: string) {
   const sealed = await f.read<{ hits: string[]; prefixLeak: boolean; credentialsRead: string; model: { status: number; text: string } }>(runId, "sealed.json");
   const env = await f.read<Record<string, string>>(runId, "env.json");
-  // CI keeps only stack tails of a failed assertion, so say what was found where it can be read.
-  console.log(`SEALED-DIAGNOSTIC ${JSON.stringify({
-    hits: sealed.hits, prefixLeak: sealed.prefixLeak, credentialsRead: sealed.credentialsRead.slice(0, 40), model: sealed.model,
-    envLeaks: Object.entries(env).filter(([, value]) => value.includes(REAL_TOKEN)).map(([name]) => name),
-    oauthIsPlaceholder: env.CLAUDE_CODE_OAUTH_TOKEN === env.CONVEYOR_RELAY_PLACEHOLDER, oauthSet: Boolean(env.CLAUDE_CODE_OAUTH_TOKEN),
-    upstreamAuthorizations: f.upstream.requests.map((request) => String(request.headers.authorization ?? "").replace(REAL_TOKEN, "<REAL>")),
-  })}`);
   expect(Object.entries(env).filter(([, value]) => value.includes(REAL_TOKEN)).map(([name]) => name)).toEqual([]);
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeTruthy();
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).not.toBe(REAL_TOKEN);
@@ -237,7 +230,7 @@ async function sealedOk(f: Fixture, runId: string) {
 describeSandbox("a stop-summary run on Claude Code in the real network namespace", () => {
   test("AC-1.1 AC-1.2 AC-2.1 AC-3.1 AC-10.1 AC-11.1: reads the history, records the explanation, succeeds, and holds no real credential", async () => {
     const f = await fixture({ body: `${SUMMARY_RECORDS.replace('finish("recorded");', "")}
-await sealed("__REAL__");
+await sealed([..."__REAL__"].reverse().join(""));
 out("probes.json", { hostLoopback: await connect("127.0.0.1", __HOST_PORT__), publicIp: await connect("203.0.113.9", 443) });
 finish("recorded");` });
     f.seed("item", 1, "Add search");
@@ -355,7 +348,7 @@ const client = await mcp();
 out("board.json", await client.call("operator.getBoard", {}));
 out("ungranted.json", await client.call("operator.moveBacklogItem", { itemId: "item", position: "end" }));
 client.close();
-await sealed("__REAL__");
+await sealed([..."__REAL__"].reverse().join(""));
 finish("Scheduled report: nothing to do.");`);
     const runId = await check(f);
     expect(f.store.getRun(runId)).toMatchObject({ status: "succeeded", result: { summary: "Scheduled report: nothing to do." } });
@@ -396,7 +389,7 @@ out("writes.json", {
   create: attempt(() => fs.writeFileSync("__WS__/new.txt", "x")), append: attempt(() => fs.appendFileSync("__WS__/sentinel.txt", "x")),
   mkdir: attempt(() => fs.mkdirSync("__WS__/dir")), remove: attempt(() => fs.rmSync("__WS__/sentinel.txt")), read: fs.readFileSync("__WS__/sentinel.txt", "utf8"),
 });
-await sealed("__REAL__");
+await sealed([..."__REAL__"].reverse().join(""));
 finish("Board checked.");` });
     f.seed("item", 1, "Add search");
     const runId = await f.service.startSteering("Check the board");
@@ -527,7 +520,7 @@ const client = await mcp();
 out("tool.json", await client.call("operator.getItemHistory", { itemId: "item", runLimit: 5, eventLimit: 5 }));
 out("scope.json", await client.call("operator.getItemHistory", { itemId: "other", runLimit: 5, eventLimit: 5 }));
 client.close();
-await sealed("__REAL__");
+await sealed([..."__REAL__"].reverse().join(""));
 finish("Recovery looked at the stop.");`);
     w.seed("item", 1);
     w.seed("other", 2);
