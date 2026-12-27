@@ -527,7 +527,7 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
     }
     const value = parsed.data;
     return {
-      stageResult: { outcome: value.outcome, status: value.status, summary: value.summary, reason: value.reason, metrics: value.metrics },
+      stageResult: { outcome: value.outcome, status: value.status, summary: value.summary, reason: value.reason, metrics: value.metrics, ...(value.stopExplanation ? { stopExplanation: value.stopExplanation } : {}) },
       sessionId,
       // Input counts everything sent, as Codex reports it; cached is the part served from the prompt cache.
       usage: { ...EMPTY_USAGE, inputTokens: reported.input + reported.cacheRead + reported.cacheWrite, cachedTokens: reported.cacheRead, outputTokens: reported.output },

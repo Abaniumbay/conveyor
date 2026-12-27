@@ -8,7 +8,7 @@ import { z } from "zod";
 import { localBackend } from "../execution/local";
 import { ExecutionLostError, NoWorkerError, type PreparedExecution } from "../execution/types";
 import { collectProcess, resolveProcessInput, RunnerProcessError } from "../runner/json-process";
-import { memoryStopReason } from "../execution/memory-kill";
+import { memoryLimitText, memoryStopReason } from "../execution/memory-kill";
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
 import { accessSettingsShape } from "../config/access-settings";
 import { serviceListSchema } from "../config/service-settings";
@@ -480,7 +480,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         log.warn("The result of a script step could not be kept for reuse", { item: step.itemId, stage: step.stageId }, error);
       }
     };
-    const stopForMemory = (killed: { memory: number | null } | null) => fail(memoryStopReason(instance.id, killed?.memory), { route: { stop: "needs-intervention" } });
+    const stopForMemory = (killed: { memory: number | null } | null) => fail(memoryStopReason(instance.id, killed?.memory), { route: { stop: "needs-intervention" }, facts: { kind: "out-of-memory", memory: killed?.memory ? memoryLimitText(killed.memory) : null } });
     const launch = async (keepResult = true): Promise<{ stop: TaskResult } | { result: ScriptResult }> => {
       const { stdout, killed, stopped } = await call("apply");
       if (stopped) return { stop: stopForMemory(killed) };

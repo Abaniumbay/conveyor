@@ -508,6 +508,7 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
       summary: result.summary,
       reason: result.reason,
       metrics: result.metrics,
+      ...(result.stopExplanation ? { stopExplanation: result.stopExplanation } : {}),
     },
     sessionId,
     usage,

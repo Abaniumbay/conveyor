@@ -575,7 +575,10 @@ function failedAgain(again: Array<{ request: OriginalFailure; run: FailedRun }>,
   });
   return fail(
     [`Required CI failed again after its one automatic rerun at ${sha}: ${again.map(({ request }) => request.name).join(", ")}. It is not a random failure, and another automatic retry will not fix it.`, ...lines].join("\n"),
-    { route: { stop: "needs-intervention" }, details: { requiredFixes: again.map(({ request }) => `Fix the failing CI check ${request.name}.`), evidence: lines } },
+    {
+      route: { stop: "needs-intervention" }, details: { requiredFixes: again.map(({ request }) => `Fix the failing CI check ${request.name}.`), evidence: lines },
+      facts: { kind: "ci-rerun-failed", checks: again.map(({ request }) => request.name) },
+    },
   );
 }
 
@@ -1030,7 +1033,10 @@ function knownFlakyStop(scope: GateScope, rows: Row[], limit: number) {
   // The gate has already judged every failing test known flaky, so the stop's cause is the flaky test, not a general CI failure.
   return flakyCause(fail(
     [`Required CI still fails at ${sha} in known flaky tests, and ${spent}:`, ...lines].join("\n"),
-    { route: { stop: "needs-intervention" }, details: { requiredFixes: rows.map((row) => `Repair the flaky tests of the CI check ${row.run.name}.`), evidence: lines } },
+    {
+      route: { stop: "needs-intervention" }, details: { requiredFixes: rows.map((row) => `Repair the flaky tests of the CI check ${row.run.name}.`), evidence: lines },
+      facts: { kind: "flaky-tests", tests: [...new Set(rows.flatMap((row) => row.tests.map(displayFlakyTest)))] },
+    },
   ));
 }
 

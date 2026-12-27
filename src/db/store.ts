@@ -12,6 +12,7 @@ import { FlakyTests } from "./flaky";
 import { AdvisoryCiWatchStore } from "./advisory-ci";
 import { vacuumInto } from "./backup";
 import { isStopCause, type StopCause } from "../core/stop-cause";
+import { parseStopFacts, type StopFacts } from "../core/stop-facts";
 import { eventLog, type EventLog } from "./event-log";
 import { ExecutionStore, type ExecutionStoreOptions } from "./journal";
 import { ManualGateApprovals } from "./manual-gates";
@@ -313,6 +314,8 @@ export interface StageTransitionDetail {
     message: string;
     details?: unknown;
   } | null;
+  /** What Conveyor or the agent knew about a stop when it happened; the stop's explanation is built from it. */
+  stopFacts?: StopFacts | null;
 }
 
 export interface StoredStageTransition extends StageTransitionDetail {
@@ -2761,6 +2764,7 @@ export class ConveyorStore {
                 ...("details" in detail.retryFeedback ? { details: detail.retryFeedback.details } : {}),
               }
             : null,
+        stopFacts: parseStopFacts(detail.stopFacts),
         createdAt: String(row.created_at),
         completedAt: row.completed_at === null ? null : String(row.completed_at),
       };

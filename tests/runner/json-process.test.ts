@@ -119,6 +119,22 @@ describe("runJsonProcess", () => {
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
   });
 
+  test("AC-14.6 and AC-19.2: a failure's stop explanation is returned in the envelope; a failure without one still resolves", async () => {
+    const explanation = { cause: "The database migration needs a decision.", options: [
+  { label: "Use the old table", description: "Keeps the old schema.", recommended: true, recommendedReason: "Smallest change." },
+  { label: "Rename it", description: "Renames the table.", recommended: false, recommendedReason: null },
+  { label: "Split it", description: "Two tables.", recommended: false, recommendedReason: null },
+] };
+    const run = async (extra: Record<string, unknown>) => {
+      const filename = await script(`console.log(JSON.stringify({ version: 1, outcome: "failure", status: "blocked", summary: "s", reason: "r", metrics: {}, artifacts: [], ...${JSON.stringify(extra)} }));`);
+      return runJsonProcess({ env: RUN_ENV, command: [process.execPath, filename], cwd: path.dirname(filename), input: {} });
+    };
+    expect((await run({ stopExplanation: explanation })).stageResult.stopExplanation).toEqual(explanation);
+    const plain = await run({});
+    expect(plain.stageResult).toMatchObject({ status: "blocked", reason: "r" });
+    expect(plain.stageResult.stopExplanation ?? null).toBeNull();
+  });
+
   test("uses resolved cwd, path-valued environment, and script context", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-runner-paths-"));
     temporaryDirectories.push(directory);

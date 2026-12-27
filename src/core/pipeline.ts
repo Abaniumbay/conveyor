@@ -1,3 +1,4 @@
+import type { StopFacts } from "./stop-facts";
 import type { StopCause } from "./stop-cause";
 import type { RunEnvelope } from "../runner/result";
 import type { Feedback } from "../tasks/context";
@@ -94,6 +95,8 @@ export type StageExecutionResult =
       retryFeedback?: Feedback;
       /** Why the item stopped; a stop that says nothing is recorded as Other. */
       cause?: StopCause;
+      /** What was known about the stop when it happened; the owner's explanation of the stop is built from it. */
+      facts?: StopFacts;
     }
   | {
       kind: "correction";

@@ -35,6 +35,7 @@ import { IssueExecutor } from "./issue-executor";
 import { infrastructureRetry, isUsageLimitError } from "./retry-policy";
 import { causeOfFailure } from "./stop-cause";
 import type { StopCause } from "../core/stop-cause";
+import type { StopFacts } from "../core/stop-facts";
 import { classifyUpstreamError } from "../tasks/upstream-error";
 import { createTaskRegistry } from "../tasks/catalogue";
 import { TransientScriptError } from "../tasks/contract";
@@ -1700,7 +1701,7 @@ export class ConveyorService {
       return;
     }
     log.error("Stage stopped as error after repeated failures", { ...this.itemFields(issue.id), stage: stageId, attempts: failures }, error);
-    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped after ${failures} failed attempts: ${message}`, causeOfFailure(error));
+    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped after ${failures} failed attempts: ${message}`, causeOfFailure(error), { kind: "repeated-failures", attempts: failures, lastError: message });
   }
 
   /** The running GitHub outage, for the status and dashboard views. */
@@ -1729,6 +1730,7 @@ export class ConveyorService {
         cause === "script"
           ? `A stage script has reported a temporary failure since ${since}; waited ${formatDuration(this.config.github.outageWaitLimit)} (github.outageWaitLimit) without recovery. Last error: ${message}`
           : `GitHub has been unavailable since ${since}; waited ${formatDuration(this.config.github.outageWaitLimit)} (github.outageWaitLimit) without recovery. Last error: ${message}`,
+        "Other", { kind: cause === "script" ? "script-temporary" : "github-outage", since, lastError: message },
       );
       // The stop needs GitHub too: when it failed, keep the recovery work and try again later.
       if (stopped) return;
@@ -1806,7 +1808,7 @@ export class ConveyorService {
     this.#retryTimers.add(timer);
   }
 
-  private async stopStage(issue: StoredIssue, stageId: string, state: string, reason: string, cause: StopCause = "Other"): Promise<boolean> {
+  private async stopStage(issue: StoredIssue, stageId: string, state: string, reason: string, cause: StopCause = "Other", facts: StopFacts = { kind: "failure", message: reason }): Promise<boolean> {
     let stopped = true;
     this.#infrastructureFailures.delete(issue.id);
     this.releaseOutageItem(issue.id);
@@ -1826,7 +1828,7 @@ export class ConveyorService {
       issue,
       stages: pipeline.stages.map((stage) => stage.id),
       labels: this.config.labels,
-      result: { kind: "stopped", stageId, state, reason, requiredFixes: [], feedbackCycles: 0, result: null, cause },
+      result: { kind: "stopped", stageId, state, reason, requiredFixes: [], feedbackCycles: 0, result: null, cause, facts },
       actor: { name: "Conveyor", title: "Orchestrator" },
     }).catch((transitionError) => {
       stopped = false;

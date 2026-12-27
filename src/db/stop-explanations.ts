@@ -81,6 +81,13 @@ export class StopExplanations {
     })();
   }
 
+  /** Whether the Operator's run for that stop failed or timed out (its run left an `operator.stopSummaryFailed` event). */
+  summaryFailed(issueId: string, stopId: string): boolean {
+    return this.#db.query(
+      `SELECT 1 FROM run_events WHERE type = 'operator.stopSummaryFailed' AND json_extract(payload_json, '$.stopId') = ? AND json_extract(payload_json, '$.issueId') = ? LIMIT 1`,
+    ).get(stopId, issueId) !== null;
+  }
+
   /** Removes what was recorded for one stop (a failed run leaves none). */
   clear(issueId: string, stopId: string): void {
     this.#db.transaction(() => {

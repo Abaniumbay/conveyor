@@ -172,6 +172,7 @@ export async function applyStageTransition(
         ...(input.result.kind === "stopped"
           ? { sourceSnapshot: { title: input.issue.title, body: input.issue.body } }
           : {}),
+        ...(input.result.kind === "stopped" && input.result.facts !== undefined ? { stopFacts: input.result.facts } : {}),
         ...(input.result.kind === "stopped" && input.result.retryTargetStage !== undefined
           ? {
               retryTargetStage: input.result.retryTargetStage,

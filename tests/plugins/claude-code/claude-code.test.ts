@@ -184,6 +184,20 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-i
     });
   });
 
+  test("AC-14.4: the run envelope carries the stop explanation", async () => {
+    const explanation = { cause: "The database migration needs a decision.", options: [
+  { label: "Use the old table", description: "Keeps the old schema.", recommended: true, recommendedReason: "Smallest change." },
+  { label: "Rename it", description: "Renames the table.", recommended: false, recommendedReason: null },
+  { label: "Split it", description: "Two tables.", recommended: false, recommendedReason: null },
+] };
+    const structured = JSON.stringify({ version: 1, outcome: "failure", status: "blocked", summary: "s", reason: "r", metrics: {}, artifacts: [], stopExplanation: explanation });
+    const run = await runnable(`#!/bin/sh
+cat > /dev/null
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s","usage":{"input_tokens":1,"output_tokens":1},"structured_output":${structured}}'
+`);
+    expect((await run.run()).stageResult.stopExplanation).toEqual(explanation);
+  });
+
   const bashRun = (output: string) => `#!/bin/sh
 cat > /dev/null
 cat <<'EVENTS'

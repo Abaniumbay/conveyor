@@ -131,6 +131,7 @@ export async function runJsonProcess(input: JsonProcessInput): Promise<RunEnvelo
       summary: result.summary,
       reason: result.reason,
       metrics: result.metrics,
+      ...(result.stopExplanation ? { stopExplanation: result.stopExplanation } : {}),
     },
     sessionId: result.sessionId ?? null,
     usage: result.usage ?? { ...EMPTY_USAGE },

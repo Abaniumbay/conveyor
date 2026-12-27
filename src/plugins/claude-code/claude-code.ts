@@ -461,7 +461,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     const artifacts = await preserveClaudeCodeHomeArtifacts(artifactsDirectory, preparedHome, value.artifacts);
     const cleanupError = await clearPrivateHome();
     return {
-      stageResult: { outcome: value.outcome, status: value.status, summary: value.summary, reason: value.reason, metrics: value.metrics },
+      stageResult: { outcome: value.outcome, status: value.status, summary: value.summary, reason: value.reason, metrics: value.metrics, ...(value.stopExplanation ? { stopExplanation: value.stopExplanation } : {}) },
       sessionId,
       usage,
       cost: { ...UNAVAILABLE_COST },

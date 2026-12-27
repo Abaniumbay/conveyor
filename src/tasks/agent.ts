@@ -26,7 +26,7 @@ import { CONTAINER_WORKSPACE } from "../isolation/container-launch";
 import { ContainerSetupError, hostWorkspacePath } from "../isolation/agent-container";
 import { agentEgressFor } from "../isolation/agent-egress";
 import { checkWritableFolder, writableFolderExcludes, writableFoldersOption } from "../isolation/writable-folders";
-import type { RunEnvelope } from "../runner/result";
+import type { RunEnvelope, StopExplanationResult } from "../runner/result";
 import {
   AGENT_STOP_STATUSES, RETURN_TO_PLANNING, RETURN_TO_REFINEMENT, agentActor, agentMessage, conversationForPrompt, conveyorMessage, failedEnvelope, finishRun,
   producerConversationMessage, prompt, startRun, warnOnTokenUsage } from "./agent-support";
@@ -137,7 +137,7 @@ function outcomeOf(deps: Deps, runIds: string[], agentId: string, result: RunEnv
     }
     return fail(reason.trim(), { route: { return: returnStage } });
   }
-  if ((AGENT_STOP_STATUSES as readonly string[]).includes(status)) return stopOrContinue(deps, context, status, summary, reason);
+  if ((AGENT_STOP_STATUSES as readonly string[]).includes(status)) return stopOrContinue(deps, context, status, summary, reason, result.stageResult.stopExplanation);
   if (outcome === "success") return pass(captured);
   return fail(`Agent returned an invalid result: unexpected failure status "${status}" (${reason ?? summary})`, { route: { stop: "error" } });
 }
@@ -168,9 +168,12 @@ function continueBlocked(deps: Deps, context: Partial<TaskContext>, summary: str
 }
 
 /** The stop a result with a stop status records; a continuable `blocked` result returns for correction instead. */
-function stopOrContinue(deps: Deps, context: Partial<TaskContext>, status: string, summary: string, reason: string | null | undefined) {
+function stopOrContinue(deps: Deps, context: Partial<TaskContext>, status: string, summary: string, reason: string | null | undefined, explanation?: StopExplanationResult | null) {
   const continued = status === "blocked" ? continueBlocked(deps, context, summary, reason) : null;
-  return continued ?? fail(reason ?? summary, { route: { stop: status as (typeof AGENT_STOP_STATUSES)[number] } });
+  return continued ?? fail(reason ?? summary, {
+    route: { stop: status as (typeof AGENT_STOP_STATUSES)[number] },
+    ...(explanation ? { facts: { kind: "agent" as const, cause: explanation.cause, options: explanation.options } } : {}),
+  });
 }
 
 /** A shutdown abort is authoritative evidence that the control channel was deliberately torn down.

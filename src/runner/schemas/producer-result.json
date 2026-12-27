@@ -2,25 +2,130 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
-    "version": { "type": "integer", "enum": [1] },
-    "outcome": { "type": "string", "enum": ["success", "failure"] },
-    "status": { "type": "string", "minLength": 1 },
-    "summary": { "type": "string", "minLength": 1, "description": "A concise outcome summary. For failures, do not use this in place of the specific reason." },
-    "reason": { "type": ["string", "null"], "description": "Required for a failure. Name the concrete blocker, supporting evidence, and exact action and owner needed to continue; never merely repeat the status." },
-    "metrics": { "type": "object", "properties": {}, "required": [], "additionalProperties": false },
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "success",
+        "failure"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A concise outcome summary. For failures, do not use this in place of the specific reason."
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Required for a failure. Name the concrete blocker, supporting evidence, and exact action and owner needed to continue; never merely repeat the status."
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
     "artifacts": {
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
-          "name": { "type": "string", "minLength": 1 },
-          "path": { "type": "string", "minLength": 1 }
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["name", "path"],
+        "required": [
+          "name",
+          "path"
+        ],
         "additionalProperties": false
       }
+    },
+    "stopExplanation": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "For a failure that stops the item for a person to decide: why it stopped and the choices the owner has. Null when there is nothing to choose from, and always null for a success.",
+      "properties": {
+        "cause": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The real cause of the stop in plain words a product owner can read: what is wrong and why you cannot go on."
+        },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "description": "Two to four things the owner can choose to unblock the item. Exactly one is recommended. The text of the chosen option is given to your next run.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A short name for the option."
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What happens when the owner chooses it and what it costs or risks."
+              },
+              "recommended": {
+                "type": "boolean",
+                "description": "True for exactly one option, false for all others."
+              },
+              "recommendedReason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why this option is recommended; required when recommended is true, otherwise null."
+              }
+            },
+            "required": [
+              "label",
+              "description",
+              "recommended",
+              "recommendedReason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "cause",
+        "options"
+      ],
+      "additionalProperties": false
     }
   },
-  "required": ["version", "outcome", "status", "summary", "reason", "metrics", "artifacts"],
+  "required": [
+    "version",
+    "outcome",
+    "status",
+    "summary",
+    "reason",
+    "metrics",
+    "artifacts",
+    "stopExplanation"
+  ],
   "additionalProperties": false
 }
