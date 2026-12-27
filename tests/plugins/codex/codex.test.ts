@@ -501,11 +501,10 @@ describeSandbox("runCodex", () => {
     /** The run of a result whose stop explanation is refused: an invalid-result error with the session id and the validation message. */
     const refused = async (options: unknown[], expected: string) => {
       const files = await fixture(resultFile({ stopExplanation: { cause: "c", options } }));
-      await expect(runCodex(runInput(files))).rejects.toMatchObject({
-        kind: "invalid-result", sessionId: "thread-x",
-        message: expect.stringMatching(/structured output failed validation.*stopExplanation\.options/s),
-      });
-      await expect(runCodex(runInput(files))).rejects.toMatchObject({ message: expect.stringContaining(expected) });
+      const error = await runCodex(runInput(files)).then(() => null, (thrown: unknown) => thrown);
+      expect(error).toMatchObject({ kind: "invalid-result", sessionId: "thread-x" });
+      expect((error as Error).message).toMatch(/structured output failed validation.*stopExplanation\.options/s);
+      expect((error as Error).message).toContain(expected);
     };
 
     test("AC-15.2: one option is an invalid-result error carrying the validation message", () => refused([option("A", true)], "at least two"));
