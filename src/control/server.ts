@@ -326,15 +326,21 @@ function registerControlCommands(sources: ControlSources, info: ControlInfo, hoo
   }
 }
 
+function plainRead(route: string, sources: ControlSources, info: ControlInfo, url: URL): Response | undefined {
+  if (route === "GET /v1/status") return json(status(sources, info));
+  if (route === "GET /v1/environments") return json(environmentsOf(sources));
+  if (route === "GET /v1/board") return json(board(sources, boardAll(url)));
+  return undefined;
+}
+
 export function createControlHandler(sources: ControlSources, info: ControlInfo, hooks: ControlHooks = {}) {
   registerControlCommands(sources, info, hooks);
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname}`;
     try {
-      if (route === "GET /v1/status") return json(status(sources, info));
-      if (route === "GET /v1/environments") return json(environmentsOf(sources));
-      if (route === "GET /v1/board") return json(board(sources, boardAll(url)));
+      const plain = plainRead(route, sources, info, url);
+      if (plain) return plain;
       if (route === "GET /v1/github-calls") return json(await sources.githubCallReport());
       if (route === "GET /v1/reports/findings") {
         const repository = url.searchParams.get("repository");
