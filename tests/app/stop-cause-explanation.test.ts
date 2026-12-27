@@ -449,3 +449,30 @@ describe("an agent's options and account", () => {
     }
   });
 });
+
+describe("a send-back beside an account", () => {
+  test("a stop after a send-back shows the failure it was sent back with", async () => {
+    const w = await deliveryWorld({ ciFailsFirstHead: "ERROR: expected greeting hello, got bye", agentResult: ({ stage, count }) => stage === "implementation" && count === 2 ? blockedResult({}) : undefined });
+    try {
+      await w.drive(300, () => w.store.getStageState("issue")?.status === "blocked");
+      const view = explain(await settled(w));
+      expect(view.why).toStartWith("The agent says: ");
+      expect(view.why).toContain("It had been sent back with:");
+      expect(view.why).toContain("CI failed on");
+    } finally {
+      await w.close();
+    }
+  });
+});
+
+test("a send-back from a later stage is read from the history, until the stage passes again", async () => {
+  const stopped = { id: "s", kind: "stopped", fromStage: "implementation", toStage: "implementation", reason: "x", stopFacts: { kind: "agent-reason", cause: "I cannot fix it." } };
+  const sent = { id: "c", kind: "correction", fromStage: "ci-gate", toStage: "implementation", reason: "CI failed:\nERROR: expected greeting hello, got bye" };
+  const passed = { id: "a", kind: "advance", fromStage: "implementation", toStage: "review", reason: null };
+  const why = (transitions: unknown[]) => explainStop({
+    getIssue: () => ({ projectedState: "blocked", projectedStage: "implementation" }), listDependents: () => [], currentStopId: () => "s",
+    listStageTransitions: () => transitions, stopExplanations: () => ({ get: () => null, pendingRetry: () => null, summaryFailed: () => false, repeated: () => false }),
+  } as never, "issue")!.why;
+  expect(why([sent, stopped])).toContain("ERROR: expected greeting hello, got bye");
+  expect(why([sent, passed, stopped])).not.toContain("sent back");
+});

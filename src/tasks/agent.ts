@@ -168,10 +168,9 @@ function continueBlocked(deps: Deps, context: Partial<TaskContext>, summary: str
   });
 }
 
-/** What is recorded about an agent's stop: its words, its options with only the actions Conveyor can carry out, and what it had been sent back with. */
+/** What is recorded about an agent's stop: its words, its options with only the actions Conveyor can carry out. */
 function agentFacts(deps: Deps, context: Partial<TaskContext>, reason: string, explanation: StopExplanationResult | null | undefined): StopFacts {
-  const feedback = context.run?.feedback?.message;
-  const sentBack = feedback ? { sentBack: feedback } : {};
+  const sentBack = context.run?.feedback ? { sentBack: context.run.feedback.message } : {};
   if (!explanation) return { kind: "agent-reason", cause: reason, ...sentBack };
   const stages = deps.config.pipelines?.[deps.config.repositories?.[deps.repository.id]?.pipeline ?? ""]?.stages ?? [];
   const earlier = new Set(stages.slice(0, Math.max(0, stages.findIndex((entry) => entry.id === context.run?.stage))).map((entry) => entry.id));

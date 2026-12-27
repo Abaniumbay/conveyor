@@ -1551,7 +1551,7 @@ describe("choosing among a stopped item's options", () => {
     expect(shown).toContain("Item 2");
     expect(shown).toContain(EXPLANATION.whoActs);
     expect(shown).toContain(EXPLANATION.holdsUp);
-    for (const text of ["What happened", EXPLANATION.whatHappened, "Why", "Likely cause: The build ran out of memory.", "What it holds up", "Who has to act", "Options", "Run it again", "Try again later", "Pause the item", "Uses another agent run.", "The item waits half an hour.", "recommended", "The limit was hit once."]) {
+    for (const text of ["What happened", EXPLANATION.whatHappened, "Why", "The Operator says this is likely: The build ran out of memory.", "What it holds up", "Who has to act", "Options", "Run it again", "Try again later", "Pause the item", "Uses another agent run.", "The item waits half an hour.", "recommended", "The limit was hit once."]) {
       expect(shown).toContain(text);
     }
     const ids = [...shown.matchAll(/conveyor item choose app:1 (\S+)/g)].map((match) => match[1]);

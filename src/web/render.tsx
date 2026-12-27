@@ -1291,7 +1291,7 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
   );
 }
 
-const certaintyLabel = { certain: "Certain", likely: "Likely", unknown: "Not known", reported: "The agent's account" } as const;
+const certaintyLabel = { certain: "Certain", likely: "Likely", unknown: "Not known", reported: "Account, not checked" } as const;
 
 /** What a stopped item's owner reads and can choose: the five parts, then one form per option and a box for their own words. All text is rendered as text. */
 function StopExplanation({ issue, explanation, canManage }: { issue: IssueCardViewModel; explanation: StopExplanationView; canManage: boolean }) {

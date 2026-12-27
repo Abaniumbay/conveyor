@@ -89,6 +89,7 @@ export function fallbackSentence(state: StoppedState): string {
 /** The why part: the cause with how sure Conveyor is, or the statement that it is not known. */
 export function whyText(cause: string, certainty: ViewCertainty): string {
   if (certainty === "reported") return `The agent says: ${cause.trim()}`;
+  // Recorded explanations are written by the Operator: its words, with how sure it says it is.
   if (certainty === "unknown") return "The cause is not known. Open the technical reason for the details.";
   return `${certainty === "certain" ? "Cause (certain)" : "Likely cause"}: ${cause.trim()}`;
 }
@@ -270,9 +271,32 @@ function actsText(recorded: RecordedExplanation | null, built: Built | null, sch
 }
 
 /** What happened and why, from the facts when Conveyor built them, else from the recorded explanation or the fixed sentences. */
-function headline(built: Built | null, recorded: RecordedExplanation | null, state: Parameters<typeof fallbackSentence>[0]) {
-  if (!built) return viewTexts(recorded, state);
-  return { whatHappened: built.whatHappened, why: whyText(built.cause, built.certainty), certainty: built.certainty, cause: built.cause };
+function headline(built: Built | null, recorded: RecordedExplanation | null, state: Parameters<typeof fallbackSentence>[0], facts: StopFacts | null, sentBack: string | null) {
+  const texts = built ? { whatHappened: built.whatHappened, why: whyText(built.cause, built.certainty), certainty: built.certainty, cause: built.cause } : viewTexts(recorded, state);
+  return { ...texts, why: withSentBack(texts.why, facts, recorded !== null, sentBack) };
+}
+
+/** The Operator's explanation is its account of the stop, said as such, never as something Conveyor checked. */
+function operatorWhy(cause: string, certainty: Certainty): string {
+  if (certainty === "unknown") return whyText(cause, certainty);
+  return `The Operator says${certainty === "likely" ? " this is likely" : ""}: ${cause.trim()}`;
+}
+
+/**
+ * What the stopped stage was last sent back with, while it has not passed since: the failure itself (a CI log's error
+ * lines, a finding), shown beside whatever the agent or the Operator made of it.
+ */
+function sentBackWith(transitions: ReadonlyArray<{ id: string; kind: string; toStage: string | null; fromStage: string | null; reason: string | null }>, stopId: string, stage: string | null): string | null {
+  const before = transitions.slice(0, Math.max(0, transitions.findIndex((entry) => entry.id === stopId)));
+  const last = before.findLast((entry) => (entry.kind === "correction" && entry.toStage === stage) || (entry.kind === "advance" && entry.fromStage === stage));
+  return last?.kind === "correction" ? last.reason : null;
+}
+
+/** The why with the recorded send-back under it, for a stop whose words are an agent's or the Operator's. */
+function withSentBack(why: string, facts: StopFacts | null, recorded: boolean, sentBack: string | null): string {
+  const agent = facts?.kind === "agent" || facts?.kind === "agent-reason";
+  const failure = (agent ? facts.sentBack : undefined) ?? sentBack;
+  return (recorded || agent) && failure ? `${why}\nIt had been sent back with:\n${exact(failure)}` : why;
 }
 
 /**
@@ -286,7 +310,8 @@ export function explainStop(store: ExplainStore, issueId: string): StopExplanati
   const stopId = store.currentStopId(issueId);
   if (stopId === null) return null;
   const stops = store.stopExplanations();
-  const transition = store.listStageTransitions(issueId).find((candidate) => candidate.id === stopId);
+  const transitions = store.listStageTransitions(issueId);
+  const transition = transitions.find((candidate) => candidate.id === stopId);
   const stoppedStage = transition?.toStage ?? issue.projectedStage;
   // Retry now and retry later go where a retry of the item goes: a stopped CI gate with a recorded handoff retries the stage the handoff names.
   const handoff = Boolean(transition?.retryTargetStage && transition.retryFeedback);
@@ -302,7 +327,7 @@ export function explainStop(store: ExplainStore, issueId: string): StopExplanati
   return {
     stopId,
     source: recorded ? "operator" : "fallback",
-    ...headline(built, recorded, issue.projectedState),
+    ...headline(built, recorded, issue.projectedState, facts, sentBackWith(transitions, stopId, stoppedStage)),
     holdsUp: { waiting, summary: holdsUpText(recorded, waitsText) },
     whoActs: actsText(recorded, built, scheduled, operatorFailed),
     retryAt: scheduled?.runAt ?? null,
@@ -323,7 +348,7 @@ function viewTexts(recorded: RecordedExplanation | null, state: Parameters<typeo
     };
   }
   return {
-    whatHappened: recorded.whatHappened, why: whyText(recorded.cause, recorded.certainty), certainty: recorded.certainty,
+    whatHappened: recorded.whatHappened, why: operatorWhy(recorded.cause, recorded.certainty), certainty: recorded.certainty === "unknown" ? "unknown" as const : "reported" as const,
     cause: recorded.certainty !== "unknown" ? recorded.cause.trim() : null,
   };
 }
@@ -355,9 +380,6 @@ function exact(text: string): string {
 }
 const sentence = (text: string) => { const trimmed = text.trim(); return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`; };
 
-/** The agent's words, then what it had been sent back with, so the failure itself is read too. */
-const agentCause = (cause: string, sentBack: string | undefined): string => sentBack ? `${exact(cause)}\nIt had been sent back with:\n${exact(sentBack)}` : exact(cause);
-
 /** An agent's options, each with the action Conveyor really carries out for it. */
 function agentOptions(options: readonly AgentStopOption[], stopId: string, stage: string | null): ExplanationOption[] {
   const revision = `agent:${JSON.stringify(options)}`;
@@ -376,7 +398,7 @@ function toldView(facts: Extract<StopFacts, { kind: "failure" | "agent" | "agent
   const whatHappened = fallbackSentence(state);
   if (facts.kind === "failure") return { whatHappened, cause: exact(facts.message), certainty: "certain", options: fallbackOptions(stopId, { stage, repeated: repeated() }) };
   const options = facts.kind === "agent" ? agentOptions(facts.options, stopId, stage) : fallbackOptions(stopId, { stage, repeated: repeated() });
-  return { whatHappened, cause: agentCause(facts.cause, facts.sentBack), certainty: "reported", options };
+  return { whatHappened, cause: exact(facts.cause), certainty: "reported", options };
 }
 
 /** The words and options of a stop from its facts. */
