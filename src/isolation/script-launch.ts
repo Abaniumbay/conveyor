@@ -173,6 +173,13 @@ async function startJobServices({ job, executable, env, suffix }: PodOpening, po
   if (signal?.aborted) throw new Error("the run was interrupted before the container started");
 }
 
+/** The folder a Podman container copies its memory events to (Docker has none). */
+async function makeMemoryCapture(engine: ContainerEngine, folder: string): Promise<string | undefined> {
+  if (engine !== "podman") return undefined;
+  await mkdir(folder, { mode: 0o700 });
+  return folder;
+}
+
 /**
  * The container launch: the image is prepared first, then the engine starts it with the working folder at
  * /workspace, the script as an exact read-only file and private home and scratch. Nothing here falls back
@@ -235,16 +242,14 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
     const cidfile = path.join(job.directories.directory, `${name}.cid`);
     const pidfile = path.join(job.directories.directory, `${name}.pid`);
     // Podman removes the container's cgroup with the container: the container writes its own memory events to a folder of its own for the host to read.
-    const memoryCapture = runtime.engine === "podman" ? path.join(job.directories.directory, `${name}.capture`) : undefined;
-    if (memoryCapture !== undefined) await mkdir(memoryCapture, { mode: 0o700 });
+    const memoryCapture = await makeMemoryCapture(runtime.engine, path.join(job.directories.directory, `${name}.capture`));
     const argv = [executable, ...renderContainerArgv({
       engine: runtime.engine,
       ociRuntime: runtime.ociRuntime,
       owner: runtime.owner,
       name,
       cidfile,
-      pidfile,
-      memoryCapture,
+      pidfile, memoryCapture,
       pod,
       image: image.reference,
       platform: hostPlatform(),
@@ -258,7 +263,7 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
       command: [...job.interpreter, scriptTarget],
     })];
     return {
-      argv, env, container: { engine: runtime.engine, watchProcessLimit: () => watchProcessLimit(runtime.engine, executable, name, env, cidfile, pidfile, memoryCapture, job.resources?.memory) },
+      argv, env, container: { engine: runtime.engine, watchProcessLimit: () => watchProcessLimit(runtime.engine, executable, name, env, { cidfile, pidfile, captureFolder: memoryCapture, memoryLimit: job.resources?.memory }) },
       close: async () => {
         // The pod goes first, with what is in it: the holder cannot be removed while a container uses its network.
         // A removal that fails throws before the holder and the run folders are touched, so the leftover stays visible.

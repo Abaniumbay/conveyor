@@ -176,6 +176,12 @@ export function withoutInheritedProxies(engine: ContainerEngine, environment: Re
   return { ...Object.fromEntries(PROXY_VARIABLES.map((name) => [name, ""])), ...environment };
 }
 
+/** Podman's files for the container's id and the pid of its init process, which the memory watch finds the container by. */
+function podmanFileArguments(spec: ContainerLaunchSpec): string[] {
+  if (spec.engine !== "podman") return [];
+  return [...(spec.cidfile ? ["--cidfile", spec.cidfile] : []), ...(spec.pidfile ? ["--pidfile", spec.pidfile] : [])];
+}
+
 /** The engine's arguments (without the executable) that start the container, stdin attached, removed on exit, with an init process as PID 1 that reaps orphans. */
 export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   assertServiceUser(spec.user);
@@ -185,9 +191,10 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   // Podman 4 accepts the user namespace only on the pod (see `createPod`), so a container that joins one leaves it out.
   const userns = spec.engine === "podman" ? [...(spec.pod ? [] : ["--userns=keep-id"]), "--http-proxy=false"] : [];
   const capture = spec.engine === "podman" && spec.memoryCapture !== undefined;
+  const mounts = capture ? [...spec.mounts, { source: spec.memoryCapture!, target: MEMORY_CAPTURE_TARGET, readOnly: false }] : spec.mounts;
   return [
     ...global,
-    "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.engine === "podman" && spec.cidfile ? ["--cidfile", spec.cidfile] : []), ...(spec.engine === "podman" && spec.pidfile ? ["--pidfile", spec.pidfile] : []), ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
+    "run", "--rm", "--interactive", "--init", "--name", spec.name, ...podmanFileArguments(spec), ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
     ...runtime,
     ...userns, "--user", `${spec.user.uid}:${spec.user.gid}`,
     "--security-opt", "no-new-privileges",
@@ -200,7 +207,7 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
     "--entrypoint", "",
     ...networkArguments(spec.network),
     "--workdir", spec.workdir,
-    ...[...spec.mounts, ...(capture ? [{ source: spec.memoryCapture!, target: MEMORY_CAPTURE_TARGET, readOnly: false }] : [])].flatMap((mount) => ["--volume", mountArgument(mount)]),
+    ...mounts.flatMap((mount) => ["--volume", mountArgument(mount)]),
     "--env-file", spec.environmentFile,
     spec.image,
     ...(capture ? memoryCaptureCommand(spec.command, `${MEMORY_CAPTURE_TARGET}/${MEMORY_CAPTURE_FILE}`) : spec.command),
@@ -425,6 +432,9 @@ export function killedAtLimit(events: string, peak: string | null, limit: number
   return Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0 && used >= limit * 0.9;
 }
 
+/** Where a watch looks for the container beside its name: the engine's id and pid files, the folder the container copies its memory events to, and its memory limit. */
+export interface ProcessLimitSources { cidfile?: string | undefined; pidfile?: string | undefined; captureFolder?: string | undefined; memoryLimit?: number | undefined }
+
 /**
  * Watches a Podman container's own kernel accounting: the forks its pids controller rejected (`pids.events`, `max N`, against
  * the limit in `pids.max`) and the processes its memory controller killed because the container reached its own limit
@@ -433,7 +443,8 @@ export function killedAtLimit(events: string, peak: string | null, limit: number
  * container's cgroup is found from `pidfile` (the init's own cgroup, written when the engine creates the container, so before the command
  * runs), else by its id from `cidfile` (a file system search) and by asking the engine; a container that ends before either found it is not seen. A watch never fails the run.
  */
-export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, cidfile?: string, pidfile?: string, captureFolder?: string, memoryLimit?: number): ProcessLimitWatch {
+export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, sources: ProcessLimitSources = {}): ProcessLimitWatch {
+  const { cidfile, pidfile, captureFolder, memoryLimit } = sources;
   const stopped = new AbortController();
   let folder: string | null = null;
   let scope: string | null = null;

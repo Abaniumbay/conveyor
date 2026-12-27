@@ -72,7 +72,7 @@ const reason = unusableReason(ENGINE);
     for (const script of ["kill -9 $$", "sleep 0"]) {
       for (let attempt = 1; attempt <= 10; attempt += 1) {
         const run = await start(["sh", "-c", script]);
-        const watch = watchProcessLimit(ENGINE, ENGINE, run.name, environment(), undefined, undefined, run.capture);
+        const watch = watchProcessLimit(ENGINE, ENGINE, run.name, environment(), { captureFolder: run.capture });
         await run.child.exited;
         await watch.finish();
         const events = await run.read();

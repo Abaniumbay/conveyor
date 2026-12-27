@@ -77,7 +77,7 @@ describe("the memory-capture wrapper", () => {
     expect(killedAtLimit(KILLED, null, undefined)).toBe(true);
     // Through the watch, from the files of the capture folder.
     const f = await fixture(null);
-    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, undefined, undefined, f.capture, MIB64);
+    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, { captureFolder: f.capture, memoryLimit: MIB64 });
     await writeFile(path.join(f.capture, MEMORY_CAPTURE_FILE), below);
     await writeFile(path.join(f.capture, MEMORY_PEAK_FILE), `${MIB64}\n`);
     await watch.finish();
@@ -154,7 +154,7 @@ describe("the memory events of a capture, as the watch reads them", () => {
   /** Starts the watch of a Podman container that cannot be asked, and finishes it after `events` were written to the capture folder. */
   async function watched(write: (folder: string) => Promise<void>) {
     const f = await fixture(null);
-    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, undefined, undefined, f.capture);
+    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, { captureFolder: f.capture });
     await write(f.capture);
     await watch.finish();
     return watch.killedForMemory;

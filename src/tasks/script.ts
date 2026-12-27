@@ -54,6 +54,17 @@ const EX_TEMPFAIL = 75;
 /** What `docker run` and `podman run` exit with when the container could not be created or its command invoked. */
 const ENGINE_FAILURES = [125, 126, 127];
 
+/**
+ * A Podman container's command runs through `/bin/sh` (the memory-kill capture), which an image without a shell cannot start: the engine
+ * says so itself (exit 125 to 127), or its init process does (exit 1, "failed to exec pid1").
+ */
+function throwIfShellMissing(container: { engine: string } | undefined, error: unknown, subject: string, image: string | undefined): void {
+  if (container?.engine !== "podman" || !(error instanceof RunnerProcessError) || error.stdout.trim() !== "") return;
+  const engineSaid = error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && /\/bin\/sh/.test(error.stderr) && /not found|no such file/i.test(error.stderr);
+  if (!engineSaid && !/failed to exec pid1: No such file or directory/i.test(error.stderr)) return;
+  throw new InfrastructureError(`${subject} could not start: the image${image ? ` ${image}` : ""} has no shell (/bin/sh), which the memory-kill capture of a container step needs: use an image that has /bin/sh`, { cause: error });
+}
+
 /** The request as a containerized script sees it: the working folder is `/workspace`, as that is the only place it exists there. */
 function inContainer(input: Record<string, unknown>, hasWorkspace: boolean): Record<string, unknown> {
   const repository = (value: unknown) => (value && typeof value === "object" ? { ...value, folder: CONTAINER_WORKSPACE } : value);
@@ -462,14 +473,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         if (error instanceof ExecutionLostError) throw new InfrastructureError(`script.run ${phase}: ${error.message}`, { cause: error });
         // The engines themselves exit 125 (the engine failed), 126 (the command cannot be invoked) and 127 (not found) when the container could not
         // start, and write nothing to stdout; a script that exits with one of them after producing output failed on its own.
-        // A Podman container's command runs through `/bin/sh` (the memory-kill capture), which an image without a shell cannot start: the engine
-        // says so itself (exit 125 to 127), or its init process does (exit 1, "failed to exec pid1").
-        const noShell = container?.engine === "podman" && error instanceof RunnerProcessError && error.stdout.trim() === "" && (
-          (error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && /\/bin\/sh/.test(error.stderr) && /not found|no such file/i.test(error.stderr))
-          || /failed to exec pid1: No such file or directory/i.test(error.stderr));
-        if (container && noShell) {
-          throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start: the image${imageReference ? ` ${imageReference}` : ""} has no shell (/bin/sh), which the memory-kill capture of a container step needs: use an image that has /bin/sh`, { cause: error });
-        }
+        throwIfShellMissing(container, error, `script.run ${phase}: the podman container for ${config.script}`, imageReference);
         if (container && error instanceof RunnerProcessError && error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && error.stdout.trim() === "") {
           throw new InfrastructureError(`script.run ${phase}: the ${container.engine} container for ${config.script} could not start (exit ${error.exitCode})${error.stderr.trim() ? `: ${tail(error.stderr)}` : ""}`, { cause: error });
         }
