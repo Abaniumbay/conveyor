@@ -494,9 +494,12 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
 
 /** Serves every repository's environment check state, even before a conclusive result, and everything else through `handle`. */
 function withEnvironments(sources: ControlSources, handle: (request: Request) => Promise<Response>): (request: Request) => Promise<Response> {
-  return async (request) => request.method === "GET" && new URL(request.url).pathname === "/v1/environments"
-    ? json(Object.keys(sources.config.repositories).map((id) => ({ id, ...environmentSummary(sources.store, id) })))
-    : handle(request);
+  async function answer(request: Request): Promise<Response> {
+    return request.method === "GET" && new URL(request.url).pathname === "/v1/environments"
+      ? json(Object.keys(sources.config.repositories).map((id) => ({ id, ...environmentSummary(sources.store, id) })))
+      : handle(request);
+  }
+  return answer;
 }
 
 /** Serves the control API on `socket`; refuses to start when another live process holds it. */
