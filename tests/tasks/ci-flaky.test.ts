@@ -231,7 +231,10 @@ describe("detecting flaky tests at the gate", () => {
     // Only a known flake stops for intervention when its rerun fails the same way; an unknown test would be routed to the builder.
     w.provider.runs = [ciRun("Tests", "failed", { id: "id-8", group: "g7", attempt: "2" })];
     w.provider.reportsByCommit.head2 = [report("g7", [cart("totals")], { attempt: "1" }), report("g7", [cart("totals")], { attempt: "2" })];
-    expect(((await visit(w)) as Fail).route).toEqual({ stop: "needs-intervention" });
+    const stopped = (await visit(w)) as Fail;
+    expect(stopped.route).toEqual({ stop: "needs-intervention" });
+    // The gate judged every failing test known flaky, so the stop's cause is the flaky test even though no check was marked flaky on this item.
+    expect(stopped.cause).toBe("Flaky test");
     expect(w.store.flakyTests().detections("other")).toEqual([]);
     expect(w.store.flakyTests().isKnown("other", { suite: "Cart", file: null, name: "totals" })).toBe(false);
   });
@@ -431,6 +434,8 @@ describe("the rerun budget", () => {
     check(a, "Tests", [[cart("totals")]]);
     const routed = await visit(a) as Fail;
     expect(routed.route).toBeUndefined();
+    // A failure the change may have caused is a CI failure, the control for the known flaky stop below.
+    expect(routed.cause).toBe("CI failure");
     // Later visits to the same red head still request nothing.
     for (let i = 0; i < 3; i += 1) expect(((await visit(a)) as Fail).status).toBe("fail");
     expect(a.provider.reruns()).toEqual([]);
@@ -439,10 +444,50 @@ describe("the rerun budget", () => {
     check(b, "Tests", [[cart("totals")]]);
     const stopped = await visit(b) as Fail;
     expect(stopped.route).toEqual({ stop: "needs-intervention" });
+    expect(stopped.cause).toBe("Flaky test");
     expect(messageOf(stopped)).toContain("Cart#totals");
     expect(messageOf(stopped)).toContain("untracked");
     for (let i = 0; i < 3; i += 1) expect((await visit(b) as Fail).route).toEqual({ stop: "needs-intervention" });
     expect(b.provider.reruns()).toEqual([]);
+  });
+
+  test("AC-37.2 AC-38.1: a known flaky failure beside an unrelated failing check is a CI failure, not a flaky-only stop", async () => {
+    const w = await ciWorld({ ci: { ...JUNIT, flaky: { maxReruns: 0, fileIssues: false } } });
+    w.store.flakyTests().detect({ repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name: "totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
+    check(w, "Tests", [[cart("totals")]]);
+    w.provider.runs.push(ciRun("Lint", "failed", { id: "id-lint", canRerun: false }));
+    w.provider.logs["id-lint"] = "error TS2322: type mismatch";
+    const stopped = await visit(w) as Fail;
+    expect(stopped.status).toBe("fail");
+    expect(stopped.cause).toBe("CI failure");
+  });
+
+  test("AC-38.1: a known flaky failure beside a check with a recorded flaky failure is a Flaky test stop", async () => {
+    const w = await ciWorld({ ci: { ...JUNIT, flaky: { maxReruns: 0, fileIssues: false } } });
+    w.store.flakyTests().detect({ repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name: "totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
+    w.store.executions().recordFlakyCi("i1", "older-head", ["Lint"], "2026-01-01T00:00:00Z");
+    check(w, "Tests", [[cart("totals")]]);
+    w.provider.runs.push(ciRun("Lint", "failed", { id: "id-lint", canRerun: false }));
+    w.provider.logs["id-lint"] = "error TS2322: type mismatch";
+    expect(((await visit(w)) as Fail).cause).toBe("Flaky test");
+  });
+
+  test("AC-38.1: a stop after the automatic rerun is a Flaky test when every failing check has a recorded flaky failure by name or by test, and CI failure beside an unrelated one", async () => {
+    const run = async (extra: boolean) => {
+      const w = await ciWorld({ ci: { ...JUNIT, flaky: { maxReruns: 1, fileIssues: false } } });
+      w.store.flakyTests().detect({ repositoryId: "repo", check: "Tests", test: { suite: "Cart", file: null, name: "totals" }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
+      w.store.executions().recordFlakyCi("i1", "older-head", ["Lint"], "2026-01-01T00:00:00Z");
+      check(w, "Tests", [[cart("totals")], [cart("totals")]]);
+      check(w, "Lint", ["unnamed", "unnamed"]);
+      if (extra) check(w, "Build", ["unnamed", "unnamed"]);
+      let last = await visit(w);
+      for (let i = 0; i < 6 && last.status !== "fail"; i += 1) last = await visit(w);
+      return last as Fail;
+    };
+    const flaky = await run(false);
+    expect(flaky.status).toBe("fail");
+    expect(flaky.cause).toBe("Flaky test");
+    expect((await run(true)).cause).toBe("CI failure");
   });
 
   test("AC-33.1: the default is one rerun per failed check per head", async () => {
@@ -654,6 +699,8 @@ describe("judging a failure against its history and the base branch", () => {
     expect(w.provider.calls).toContain("reports@base1");
     expect(result.status).toBe("fail");
     expect(result.route).toBeUndefined();
+    // The gate judged the failure a regression, so the stop is a CI failure although the test is known flaky by identity.
+    expect(result.cause).toBe("CI failure");
     expect(result.details).toMatchObject({ requiredFixes: [expect.stringContaining("Cart#totals")] });
   });
 

@@ -227,6 +227,8 @@ describe("account and admin views", () => {
     expect(viewDataUrl(selection("/reports"), "")).toBe("/api/v1/views/reports");
     expect(viewDataUrl(selection("/reports/repo"), "")).toBe("/api/v1/views/reports?repository=repo");
     expect(viewDataUrl(selection("/reports"), "?period=all")).toBe("/api/v1/views/reports?period=all");
+    // AC-3.2: chosen dates and the figure a link opens reach the view-data request.
+    expect(viewDataUrl(selection("/reports/repo"), "?from=2026-12-12&to=2026-12-26&figure=cause-stops&value=Deploy")).toBe("/api/v1/views/reports?from=2026-12-12&to=2026-12-26&figure=cause-stops&value=Deploy&repository=repo");
     expect(viewDataUrl(selection("/operator/runs/run-7"), "")).toBe("/api/v1/views/operator?run=run-7");
     expect(viewDataUrl(selection("/profile"), "")).toBeNull();
     expect(viewDataUrl(selection("/"), "")).toBeNull();

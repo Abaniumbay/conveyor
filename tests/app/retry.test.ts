@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { ItemRetries, type ScheduledRetryCheck } from "../../src/app/retry";
+import { withEventContext } from "../../src/events/context";
 import { RepositoryPausedError } from "../../src/core/repository-pause";
 import { itemWorld, type ItemWorld } from "../support/item-world";
 import { finishedIdsRead, recordStatements, seedFinishedHistory } from "../support/finished-history";
@@ -8,7 +9,7 @@ import { finishedIdsRead, recordStatements, seedFinishedHistory } from "../suppo
 let opened: ItemWorld | null = null;
 afterEach(async () => { await opened?.close(); opened = null; });
 
-async function setup(options: { live?: Set<string>; running?: Set<string>; createsChildren?: boolean; checks?: Map<string, ScheduledRetryCheck> } = {}) {
+async function setup(options: { live?: Set<string>; running?: Set<string>; createsChildren?: boolean; checks?: Map<string, ScheduledRetryCheck>; echoDuringWrite?: boolean } = {}) {
   const current = await itemWorld();
   opened = current;
   const calls = { reconciled: [] as number[], settled: 0 };
@@ -16,7 +17,15 @@ async function setup(options: { live?: Set<string>; running?: Set<string>; creat
     config: { ...current.config, labelPrefix: current.config.settings.labelPrefix },
     store: current.store,
     source: current.items.client,
-    fencedSource: () => current.items.client,
+    // The source's echo of the label write can reach the reconciler before the write returns.
+    fencedSource: () => options.echoDuringWrite !== true ? current.items.client : {
+      ...current.items.client,
+      replaceConveyorLabels: async (...input: Parameters<typeof current.items.client.replaceConveyorLabels>) => {
+        await current.items.client.replaceConveyorLabels(...input);
+        // What the reconciler does when it sees the stop label gone: it ends the stop.
+        current.store.recordJourneyEvent({ issueId: "issue-1", stage: "implementation", kind: "resumed", reason: "Resumed from blocked: the blocked label was removed." });
+      },
+    },
     hasLiveRun: (issueId) => options.live?.has(issueId) ?? false,
     isRunning: (issueId) => options.running?.has(issueId) ?? false,
     stageCreatesChildren: () => options.createsChildren ?? false,
@@ -83,6 +92,28 @@ describe("item retries", () => {
       ["maintainer", "Try again with the new token"],
       ["conveyor", "Queued implementation after retry. The existing worktree and run history are retained."],
     ]);
+  });
+
+  test("a retry is recorded as the clearance of the stop it left, by its actor, even when the item was paused and resumed meanwhile", async () => {
+    const { world, retries } = await setup();
+    const issueId = blocked(world);
+    stoppedByCi(world, issueId);
+    world.store.recordJourneyEvent({ issueId, stage: "implementation", kind: "paused", reason: "paused" });
+    // A pause leaves the stop open, and its id is the journaled stop's, not a source-derived one.
+    expect(world.store.openStopId(issueId)).toBe("stop-1");
+    expect(world.store.currentStopId(issueId)).not.toBe("stop-1");
+    await withEventContext({ actor: { kind: "cli", id: null } }, () => retries.retry(issueId, "", "maintainer"));
+    expect(world.store.reports().clearances()).toEqual([{ stop_id: "stop-1", actor: "Person" }]);
+  });
+
+  test("a retry whose label write is echoed to the reconciler before it returns is still the clearance of the stop it left", async () => {
+    const { world, retries } = await setup({ echoDuringWrite: true });
+    const issueId = blocked(world);
+    stoppedByCi(world, issueId);
+    await withEventContext({ actor: { kind: "user", id: "ada" } }, () => retries.retry(issueId, "", "maintainer"));
+    // The echo cleared the stop before the retry recorded itself; the retry had read the stop first.
+    expect(world.store.openStopId(issueId)).toBeNull();
+    expect(world.store.reports().clearances()).toEqual([{ stop_id: "stop-1", actor: "Person" }]);
   });
 
   test("a retry reports a stage that started", async () => {

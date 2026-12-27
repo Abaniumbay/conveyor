@@ -252,8 +252,9 @@ export interface CiContext {
     group?: string;
     /** Which attempt of its invocation this run is, when the provider says. */
     attempt?: string;
-    /** When the provider started the run; it attributes a report to the attempt that made it. */
+    /** When the provider says the run started and finished; the start also attributes a report to the attempt that made it. */
     startedAt?: string | null;
+    completedAt?: string | null;
     /** Focused, bounded log of a failed or cancelled run; null when there is none. */
     log: string | null;
     /** The failed tests of a failed run, named by its JUnit report or its log; absent when no test is named unambiguously. */
