@@ -498,6 +498,7 @@ describe("the rerun budget", () => {
     const first = await visit(w);
     expect(first.status).toBe("fail");
     expect(first).not.toHaveProperty("route");
+    expect((first as { message: string }).message).toContain("ERROR: expected greeting hello, got bye");
     const again = await visit(w);
     expect(again).toMatchObject({ status: "fail", route: { stop: "needs-intervention" } });
     const message = (again as { message: string }).message;

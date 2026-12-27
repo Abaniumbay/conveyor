@@ -11,6 +11,9 @@ export const agentStopOptionSchema = z.object({
   description: z.string().trim().min(1).max(2_500),
   recommended: z.boolean(),
   recommendedReason: z.string().nullable().default(null),
+  /** What choosing it does: the stopped agent runs again with it, the item goes back to an earlier stage, or it is paused. */
+  action: z.enum(["retry", "return", "pause"]).optional(),
+  stage: z.string().nullable().optional(),
 }).strict();
 export type AgentStopOption = z.output<typeof agentStopOptionSchema>;
 
@@ -34,7 +37,9 @@ export const stopFactsSchema = z.discriminatedUnion("kind", [
   /** A task, an exhausted retry or a stop route failed with this message. */
   z.object({ kind: z.literal("failure"), message: z.string() }).strict(),
   /** The agent that stopped the item said why and what could be done. */
-  z.object({ kind: z.literal("agent"), cause: z.string(), options: z.array(agentStopOptionSchema).min(2).max(4) }).strict(),
+  z.object({ kind: z.literal("agent"), cause: z.string(), options: z.array(agentStopOptionSchema).min(2).max(4), sentBack: z.string().optional() }).strict(),
+  /** The agent that stopped the item said why, without options. */
+  z.object({ kind: z.literal("agent-reason"), cause: z.string(), sentBack: z.string().optional() }).strict(),
 ]);
 export type StopFacts = z.output<typeof stopFactsSchema>;
 

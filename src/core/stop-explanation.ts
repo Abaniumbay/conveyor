@@ -5,7 +5,7 @@
 
 import type { ConveyorConfig } from "../config/load";
 import type { ItemStore, JournalStore } from "../db/ports";
-import type { StopFacts } from "./stop-facts";
+import type { StopFacts, AgentStopOption } from "./stop-facts";
 
 export const STOPPED_STATES = ["blocked", "error", "needs-intervention", "rejected"] as const;
 export type StoppedState = (typeof STOPPED_STATES)[number];
@@ -15,6 +15,8 @@ export type OptionKind = (typeof OPTION_KINDS)[number];
 
 export const CERTAINTIES = ["certain", "likely", "unknown"] as const;
 export type Certainty = (typeof CERTAINTIES)[number];
+/** `reported`: the words of the agent that stopped, which Conveyor has not checked. */
+export type ViewCertainty = Certainty | "reported";
 
 export const MAX_RETRY_LATER_MINUTES = 24 * 60;
 
@@ -58,7 +60,7 @@ export interface StopExplanationView {
   whatHappened: string;
   /** The whole why part, as a sentence a reader can take as it is. */
   why: string;
-  certainty: Certainty;
+  certainty: ViewCertainty;
   /** The cause as recorded; null when it is not known (an unknown cause is never presented as one). */
   cause: string | null;
   holdsUp: { waiting: string[]; summary: string };
@@ -85,7 +87,8 @@ export function fallbackSentence(state: StoppedState): string {
 }
 
 /** The why part: the cause with how sure Conveyor is, or the statement that it is not known. */
-export function whyText(cause: string, certainty: Certainty): string {
+export function whyText(cause: string, certainty: ViewCertainty): string {
+  if (certainty === "reported") return `The agent says: ${cause.trim()}`;
   if (certainty === "unknown") return "The cause is not known. Open the technical reason for the details.";
   return `${certainty === "certain" ? "Cause (certain)" : "Likely cause"}: ${cause.trim()}`;
 }
@@ -327,7 +330,7 @@ function viewTexts(recorded: RecordedExplanation | null, state: Parameters<typeo
 
 // --- Conveyor's own words for the stops it makes and the stops agents explain --------------------
 
-interface Built { whatHappened: string; cause: string; certainty: Certainty; whoActs?: string; options: ExplanationOption[] }
+interface Built { whatHappened: string; cause: string; certainty: ViewCertainty; whoActs?: string; options: ExplanationOption[] }
 interface OptionSpec { label: string; kind: OptionKind; cost: string; recommended?: string; delayMinutes?: number }
 
 const RETRY_COST = "Uses another agent run, and the same stop may come back.";
@@ -351,6 +354,22 @@ function exact(text: string): string {
   return `${lines[0]!.slice(0, 300)}\n…\n${whole.slice(-1_600)}`;
 }
 const sentence = (text: string) => { const trimmed = text.trim(); return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`; };
+
+/** The agent's words, then what it had been sent back with, so the failure itself is read too. */
+const agentCause = (cause: string, sentBack: string | undefined): string => sentBack ? `${exact(cause)}\nIt had been sent back with:\n${exact(sentBack)}` : exact(cause);
+
+/** An agent's options, each with the action Conveyor really carries out for it. */
+function agentOptions(options: readonly AgentStopOption[], stopId: string, stage: string | null): ExplanationOption[] {
+  const revision = `agent:${JSON.stringify(options)}`;
+  return options.map((option, index): ExplanationOption => {
+    const kind = option.action === "pause" || option.action === "return" ? option.action : "retry-now";
+    return {
+      id: optionId(stopId, index, revision), label: option.label, kind,
+      action: `${option.description.trim()} ${actionText({ kind, stage: option.stage }, stage)}`, cost: kind === "pause" ? PAUSE_COST : "Uses another agent run.",
+      recommended: option.recommended, recommendedReason: option.recommended ? option.recommendedReason : null, delayMinutes: null, stage: kind === "return" ? option.stage ?? null : null,
+    };
+  });
+}
 
 /** The words and options of a stop from its facts. */
 function factsView(facts: StopFacts, stopId: string, stage: string | null, state: StoppedState, handoff: boolean, repeated: () => boolean): Built {
@@ -417,15 +436,11 @@ function factsView(facts: StopFacts, stopId: string, stage: string | null, state
       };
     case "failure":
       return { whatHappened: fallbackSentence(state), cause: exact(facts.message), certainty: "certain", options: fallbackOptions(stopId, { stage, repeated: repeated() }) };
-    case "agent": {
-      const options = facts.options.map((option, index): ExplanationOption => ({
-        id: optionId(stopId, index, `agent:${JSON.stringify(facts.options)}`), label: option.label, kind: "retry-now",
-        action: `${option.description.trim()} ${actionText({ kind: "retry-now" }, stage)}`, cost: "Uses another agent run.",
-        recommended: option.recommended, recommendedReason: option.recommended ? option.recommendedReason : null, delayMinutes: null, stage: null,
-      }));
-      return { whatHappened: fallbackSentence(state), cause: facts.cause.trim(), certainty: "certain", options };
+    case "agent-reason":
+      return { whatHappened: fallbackSentence(state), cause: agentCause(facts.cause, facts.sentBack), certainty: "reported", options: fallbackOptions(stopId, { stage, repeated: repeated() }) };
+    case "agent":
+      return { whatHappened: fallbackSentence(state), cause: agentCause(facts.cause, facts.sentBack), certainty: "reported", options: agentOptions(facts.options, stopId, stage) };
     }
-  }
 
   function ciOptions(id: string, rev: string, at: string | null, handedOff: boolean, isRepeated: boolean): ExplanationOption[] {
     const retry: OptionSpec = { label: "Retry now", kind: "retry-now", cost: RETRY_COST };

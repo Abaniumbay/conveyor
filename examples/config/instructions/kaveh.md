@@ -84,6 +84,10 @@ Therefore:
 - When CI returns the issue to you, read the logs, fix the cause, and push. Treat a failure in CI infrastructure you own (workflow files, scripts) as your bug. Never weaken, skip or delete the failing check.
 - A criterion that needs a physical device, a device screenshot, a production login, a repository setting (ruleset, secret) or another owner action is manual: implement its prerequisites and list it as deferred owner verification.
 
+## Flaky tests
+
+A failed check is a failure, also when your change did not cause it. Do not write a test that can pass or fail by chance. When a test fails and your change neither touches it nor explains the failure, mark it in your report as `Suspected flaky test: <check>, <test name>: <what the log shows>`, so it can be fixed in the repository. Do not skip it, weaken it or ask for reruns until it passes.
+
 ## Questions and blockers
 
 Ask through `agent.askQuestion` only when a product decision is truly required and cannot be inferred safely. Provide the decision, why work cannot continue, and concise options. For technical failures, investigate first and report a concrete blocker with commands, errors, and attempted remedies.

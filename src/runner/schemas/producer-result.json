@@ -60,13 +60,24 @@
                   "null"
                 ],
                 "description": "Why this option is recommended; required when recommended is true, otherwise null."
+              },
+              "action": {
+                "type": "string",
+                "enum": ["retry", "return", "pause"],
+                "description": "What Conveyor does when it is chosen. retry: you run again with this option. return: the item goes back to the earlier stage named in stage. pause: the item waits; use it for anything a person must do outside Conveyor, such as closing the issue or changing a setting, and say in the description what to do. Offer only what one of these three can carry out."
+              },
+              "stage": {
+                "type": ["string", "null"],
+                "description": "The earlier stage for action return, such as planning; otherwise null."
               }
             },
             "required": [
               "label",
               "description",
               "recommended",
-              "recommendedReason"
+              "recommendedReason",
+              "action",
+              "stage"
             ],
             "additionalProperties": false
           }

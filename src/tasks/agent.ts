@@ -8,6 +8,7 @@
 // the session when the harness can resume and otherwise starts a fresh attempt that carries the
 // question and answer. Both paths end in the same captured result.
 
+import type { StopFacts } from "../core/stop-facts";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -167,12 +168,23 @@ function continueBlocked(deps: Deps, context: Partial<TaskContext>, summary: str
   });
 }
 
+/** What is recorded about an agent's stop: its words, its options with only the actions Conveyor can carry out, and what it had been sent back with. */
+function agentFacts(deps: Deps, context: Partial<TaskContext>, reason: string, explanation: StopExplanationResult | null | undefined): StopFacts {
+  const feedback = context.run?.feedback?.message;
+  const sentBack = feedback ? { sentBack: feedback } : {};
+  if (!explanation) return { kind: "agent-reason", cause: reason, ...sentBack };
+  const stages = deps.config.pipelines?.[deps.config.repositories?.[deps.repository.id]?.pipeline ?? ""]?.stages ?? [];
+  const earlier = new Set(stages.slice(0, Math.max(0, stages.findIndex((entry) => entry.id === context.run?.stage))).map((entry) => entry.id));
+  const options = explanation.options.map((option) => option.action === "return" && !earlier.has(option.stage ?? "") ? { ...option, action: "retry" as const, stage: null } : option);
+  return { kind: "agent", cause: explanation.cause, options, ...sentBack };
+}
+
 /** The stop a result with a stop status records; a continuable `blocked` result returns for correction instead. */
 function stopOrContinue(deps: Deps, context: Partial<TaskContext>, status: string, summary: string, reason: string | null | undefined, explanation?: StopExplanationResult | null) {
   const continued = status === "blocked" ? continueBlocked(deps, context, summary, reason) : null;
   return continued ?? fail(reason ?? summary, {
     route: { stop: status as (typeof AGENT_STOP_STATUSES)[number] },
-    ...(explanation ? { facts: { kind: "agent" as const, cause: explanation.cause, options: explanation.options } } : {}),
+    facts: agentFacts(deps, context, reason ?? summary, explanation),
   });
 }
 

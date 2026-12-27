@@ -72,7 +72,7 @@ describe("Codex output schema validation", () => {
     expect(cause!.type).toBe("string");
     expect(options).toMatchObject({ type: "array", minItems: 2, maxItems: 4 });
     const item = options!.items as JsonSchema;
-    expect(Object.keys(item.properties!)).toEqual(["label", "description", "recommended", "recommendedReason"]);
+    expect(Object.keys(item.properties!)).toEqual(["label", "description", "recommended", "recommendedReason", "action", "stage"]);
     expect(item.properties!.recommended!.type).toBe("boolean");
     for (const field of [cause!, ...Object.values(item.properties!)]) expect(String(field.description ?? "").length).toBeGreaterThan(0);
     expect(findStrictObjectSchemaViolations(schema, "producer")).toEqual([]);

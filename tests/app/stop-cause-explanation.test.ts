@@ -428,3 +428,24 @@ describe("a stop whose Operator run crashed", () => {
     expect(operatorNotice(view)).toMatch(/Operator.*could not write/s);
   });
 });
+
+describe("an agent's options and account", () => {
+  test("each option carries out what it says, and the account is called the agent's", async () => {
+    const options = [
+      { label: "Close it", description: "Close the issue on GitHub yourself.", recommended: false, recommendedReason: null, action: "pause", stage: null },
+      { label: "Plan again", description: "The plan is wrong.", recommended: true, recommendedReason: "The plan misses it.", action: "return", stage: "planning" },
+      { label: "Ship it", description: "Returns to a stage that is not earlier.", recommended: false, recommendedReason: null, action: "return", stage: "merge" },
+    ];
+    const w = await agentStopWorld(blockedResult({ stopExplanation: { cause: AGENT_CAUSE, options } }));
+    try {
+      const view = explain(w);
+      expect(view.options.map((option) => [option.label, option.kind, option.stage])).toEqual([["Close it", "pause", null], ["Plan again", "return", "planning"], ["Ship it", "retry-now", null]]);
+      expect(view.options[0]!.action).toContain("Pauses the item");
+      expect(view.options[1]!.action).toContain("back to the planning stage");
+      expect(view.certainty).toBe("reported");
+      expect(view.why).toStartWith("The agent says: ");
+    } finally {
+      await w.close();
+    }
+  });
+});

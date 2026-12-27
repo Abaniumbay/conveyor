@@ -562,7 +562,7 @@ async function firstRerunOrFail(scope: GateScope, failures: FailedRun[]) {
     marks.markCi(deps.issueId, head, "failed-visit", instance.idempotencyKey, at);
   }
   // No route of its own: the gate's configured `onFail` (normally a return to implementation) decides.
-  return fail(report.reason, { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
+  return fail([report.reason, ...candidates.map(errorLines)].join("\n"), { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
 }
 
 /** A current failure that no requested rerun answers, on a head whose one automatic rerun is spent. */
