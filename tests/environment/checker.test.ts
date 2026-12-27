@@ -384,4 +384,28 @@ describe("an agent environment of several harnesses", () => {
     // The next agent takes over when the first one's harness cannot run: a usable one leaves the job eligible.
     expect(agent(["codex", "claude-code"])).toEqual([]);
   });
+
+  test("AC-7.1 AC-22.1 each harness's probe runs on the workers that have that harness: a worker with only the second harness is checked and probed for it alone", async () => {
+    const config = await load({
+      root: { image: { reference: "example.com/app:1" }, containerRuntime: { engine: "podman" } },
+      agents: { first: { harness: "claude" }, second: { harness: "codex" } },
+      actions: [{ id: "work", task: "agent.run", with: { agents: ["first", "second"] } }],
+    });
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-checker-"));
+    directories.push(directory);
+    const w = { config, store: await ConveyorStore.open(path.join(directory, "db.sqlite")) };
+    const has: Record<string, string[]> = { claudeOnly: ["claude-code"], codexOnly: ["codex"] };
+    const probed: string[] = [];
+    const execution: ExecutionBackend = {
+      ...localBackend,
+      probeWorkers: (probe) => Object.keys(has).filter((id) => probe.harness === null || has[id]!.includes(probe.harness)).map((id) => ({ id, name: id, memory: { total: 8 * 1024 ** 3 } })),
+      probe: async (probe, worker) => { probed.push(`${worker}:${probe.harness ?? "-"}`); return answer({ harness: probe.harness === null ? null : { startable: true } }); },
+      markUnbuilt: () => undefined,
+    };
+    await checkerOf(w, execution, () => Date.now()).pass();
+    const agents = probed.filter((entry) => !entry.endsWith(":-")).sort();
+    expect(agents).toEqual(["claudeOnly:claude-code", "codexOnly:codex"]);
+    const checked = w.store.environmentChecks().history("repo").filter((check) => check.environment === "agent").map((check) => check.workerId).sort();
+    expect(checked).toEqual(["claudeOnly", "codexOnly"]);
+  });
 });

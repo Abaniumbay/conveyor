@@ -197,7 +197,7 @@ const stageSettingsSchema = z
 
 /** A repository's `settings`: the level settings, its own package cache and its base-test run. */
 const repositorySettingsSchema = z
-  .object({ ...levelSettingsSchema.unwrap().shape, packageCache: packageCacheSettingsSchema.optional(), baseTests: baseTestsSettingsSchema.optional() })
+  .object({ ...levelSettingsSchema.unwrap().shape, agentImage: imageSettingsSchema.optional(), packageCache: packageCacheSettingsSchema.optional(), baseTests: baseTestsSettingsSchema.optional() })
   .strict()
   .prefault({});
 
@@ -209,6 +209,8 @@ const settingsSchema = z
     mcpServers: mcpServersSchema.optional(),
     /** The container image of sandboxed script steps; the repository, stage and step may name another. */
     image: imageSettingsSchema.optional(),
+    /** The container image of agent runs; without it they use `image`. A repository may name another. */
+    agentImage: imageSettingsSchema.optional(),
     /** Removed: every run goes to a worker. */
     placement: removedPlacementSchema.optional(),
     /** The memory and CPUs of a containerized script step; the repository, stage and step may say otherwise. */

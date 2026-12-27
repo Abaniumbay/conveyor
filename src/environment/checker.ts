@@ -3,7 +3,7 @@
 
 import type { ConveyorConfig } from "../config/load";
 import type { CheckResult, EnvironmentChecks, EnvironmentKind, PrerequisiteOutcome } from "../db/environment-checks";
-import type { ExecutionBackend, ProbeWorker } from "../execution/types";
+import type { EnvironmentProbe, ExecutionBackend, ProbeWorker } from "../execution/types";
 import { log } from "../log/logger";
 import type { PreflightAnswer } from "../worker/job-protocol";
 import { evaluateBuiltIns, evaluateRequirements, redact, resultOf } from "./evaluate";
@@ -36,25 +36,43 @@ export function outcomesOf(target: EnvironmentTarget, answer: PreflightAnswer, w
   // What a failed image or sandbox did not let the probe see is not reported as missing.
   if (!answer.image.ok) return all.filter((outcome) => outcome.id === `${environment}:image`);
   if (!answer.sandbox.ok) return all.filter((outcome) => outcome.id === `${environment}:image` || outcome.id === `${environment}:sandbox`);
-  // Only a service that was observed not ready is a finding: after the first failure the others were not observed.
+  // A service that was not ready was left out of the start, so the ones after it were observed as well.
   const required = evaluateRequirements(target.requires, {
     commands: answer.commands,
     hosts: answer.hosts ?? {},
     services: Object.fromEntries(target.requires.services.map((name) => [name, !answer.servicesFailed.includes(name)])),
     memory: worker.memory,
-  }).filter((outcome) => (answer.hosts !== null || !outcome.id.startsWith("host:"))
-    && (answer.servicesFailed.length === 0 || !outcome.id.startsWith("service:") || answer.servicesFailed.includes(outcome.id.slice("service:".length))));
+  }).filter((outcome) => answer.hosts !== null || !outcome.id.startsWith("host:"));
   return [...all, ...required];
 }
 
 /** Every prerequisite the configuration declares for an environment, beyond what is built in. */
-const declaredBy = (target: EnvironmentTarget): string[] => [
+const declaredBy = (target: EnvironmentTarget, harnesses: readonly string[]): string[] => [
   ...Object.keys(target.requires.commands).map((name) => `command:${name}`),
   ...target.requires.hosts.map((host) => `host:${host}`),
   ...target.requires.services.map((name) => `service:${name}`),
   ...(target.requires.memory === undefined ? [] : ["memory"]),
-  ...target.harnesses.flatMap((name) => [`harness:${name}`, `login:${name}`]),
+  ...harnesses.flatMap((name) => [`harness:${name}`, `login:${name}`]),
 ];
+
+/** Every worker that could run a job of any probe of the target, once. */
+function workersOf(execution: ExecutionBackend, target: EnvironmentTarget): ProbeWorker[] {
+  const found = new Map<string, ProbeWorker>();
+  for (const probe of target.probes) for (const worker of execution.probeWorkers?.(probe) ?? []) if (!found.has(worker.id)) found.set(worker.id, worker);
+  return [...found.values()];
+}
+
+/** The probes whose jobs the worker could run: its harness is the one each needs. */
+function probesOn(execution: ExecutionBackend, target: EnvironmentTarget, worker: ProbeWorker): EnvironmentProbe[] {
+  return target.probes.filter((probe) => execution.probeWorkers?.(probe).some((candidate) => candidate.id === worker.id));
+}
+
+/** The outcomes of several probes as one list: one per prerequisite, a failed one winning over a passed one. */
+function merged(outcomes: readonly PrerequisiteOutcome[]): PrerequisiteOutcome[] {
+  const byId = new Map<string, PrerequisiteOutcome>();
+  for (const outcome of outcomes) if (!byId.has(outcome.id) || (byId.get(outcome.id)!.status === "passed" && outcome.status === "failed")) byId.set(outcome.id, outcome);
+  return [...byId.values()];
+}
 
 export class EnvironmentChecker {
   readonly #options: CheckerOptions;
@@ -75,7 +93,7 @@ export class EnvironmentChecker {
     const limit = this.#options.timeLimitMs ?? CHECK_TIME_LIMIT_MS;
     const work: Promise<unknown>[] = [];
     for (const target of environmentTargets(config(), limit)) {
-      for (const worker of execution.probeWorkers(target.probe)) {
+      for (const worker of workersOf(execution, target)) {
         const key = { repositoryId: target.repositoryId, environment: target.environment, workerId: worker.id };
         const changed = checks().setCurrent({ ...key, fingerprint: target.fingerprint, imageId: "" });
         const latest = checks().latest(key);
@@ -107,13 +125,13 @@ export class EnvironmentChecker {
     const work: Promise<unknown>[] = [];
     for (const target of environmentTargets(config(), limit)) {
       if (target.repositoryId !== repositoryId || target.environment !== environment) continue;
-      for (const worker of execution.probeWorkers(target.probe)) {
+      for (const worker of workersOf(execution, target)) {
         const key = { repositoryId, environment, workerId: worker.id };
         const latest = checks().latest(key);
         if (!latest || latest.imageId === "") continue;
         const abort = new AbortController();
         const timer = setTimeout(() => abort.abort(), limit);
-        const selected = await execution.probeImage(target.probe, worker.id, abort.signal).catch(() => null).finally(() => clearTimeout(timer));
+        const selected = await execution.probeImage(probesOn(execution, target, worker)[0] ?? target.probe, worker.id, abort.signal).catch(() => null).finally(() => clearTimeout(timer));
         if (selected === null || selected === latest.imageId) continue;
         // The replaced digest's results are stale from here on; its records stay as history.
         checks().setCurrent({ ...key, fingerprint: target.fingerprint, imageId: selected });
@@ -147,18 +165,20 @@ export class EnvironmentChecker {
     const timer = setTimeout(() => abort.abort(), limit + Math.min(2_000, limit));
     let result: CheckResult;
     let prerequisites: PrerequisiteOutcome[] = [];
+    const found: PrerequisiteOutcome[] = [];
     let imageId = "";
     try {
-      // One probe per harness an agent environment starts: the first gives everything the environment shares, each one its harness's own prerequisites.
-      for (const [index, probe] of target.probes.entries()) {
+      // One probe per kind of agent job on this worker, each started like its job: what the probes share is merged, each one's harness is its own.
+      const probes = probesOn(execution, target, worker);
+      for (const [index, probe] of probes.entries()) {
         const answer = await execution.probe!(probe, worker.id, abort.signal);
         if (index === 0) imageId = answer.imageId ?? "";
         if (!answer.image.ok && answer.image.unbuilt) execution.markUnbuilt?.(worker.id, probe.spec.image.reference);
         const login = probe.harness && answer.harness?.startable ? await this.#login(probe.harness, abort.signal) : "unknown";
-        const own = outcomesOf(target, answer, worker, login, probe.harness).filter((outcome) => index === 0 || outcome.id.startsWith("harness:") || outcome.id.startsWith("login:"));
-        prerequisites.push(...own.map((outcome) => ({ ...outcome, detail: redact(outcome.detail, target.secrets) })));
+        found.push(...outcomesOf(target, answer, worker, login, probe.harness).map((outcome) => ({ ...outcome, detail: redact(outcome.detail, target.secrets) })));
         if (!answer.image.ok || !answer.sandbox.ok) break;
       }
+      prerequisites = merged(found);
       result = resultOf(prerequisites);
     } catch (error) {
       // No answer, a worker that predates the check, or the time limit: nothing is known.
@@ -167,7 +187,7 @@ export class EnvironmentChecker {
     } finally {
       clearTimeout(timer);
     }
-    const recorded = checks().record({ repositoryId: target.repositoryId, environment: target.environment, workerId: worker.id, fingerprint: target.fingerprint, imageId, startedAt, result, prerequisites, declared: declaredBy(target) });
+    const recorded = checks().record({ repositoryId: target.repositoryId, environment: target.environment, workerId: worker.id, fingerprint: target.fingerprint, imageId, startedAt, result, prerequisites, declared: declaredBy(target, [...new Set(probesOn(execution, target, worker).flatMap((probe) => (probe.harness ? [probe.harness] : [])))]) });
     return recorded.recorded ? result : null;
   }
 }

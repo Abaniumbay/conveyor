@@ -276,17 +276,44 @@ export class WorkerJobs {
   }
 
   async #probe(spec: PreflightRequest, directory: string, signal: AbortSignal, keep: (prepared: PreparedExecution) => void): Promise<PreflightAnswer> {
-    const { owner, user, harnesses } = this.#options;
+    const { harnesses } = this.#options;
+    const hostGit = Bun.which("git", { PATH: process.env.PATH ?? "" }) !== null;
     const harness = spec.harness === null ? null : { startable: Object.hasOwn(harnesses, spec.harness) && Bun.which(harnesses[spec.harness]!, { PATH: process.env.PATH ?? "" }) !== null };
-    const answer: PreflightAnswer = { imageId: null, image: { ok: true }, sandbox: { ok: true }, servicesFailed: [], git: spec.launch === "agent" ? false : Bun.which("git", { PATH: process.env.PATH ?? "" }) !== null, commands: {}, hosts: null, harness };
-    const image = { reference: spec.image.reference, pull: spec.image.pull, ...(spec.image.platform ? { platform: spec.image.platform } : {}) };
+    const answer: PreflightAnswer = { imageId: null, image: { ok: true }, sandbox: { ok: true }, servicesFailed: [], git: spec.launch === "agent" ? false : hostGit, commands: {}, hosts: null, harness };
+    const unprepared = await this.#imageFailure(spec);
+    if (unprepared) return { ...answer, image: unprepared };
+    answer.imageId = await this.#options.storage.imageId(spec.image.reference);
+    // A service that was not ready is a finding and is left out of the next start, so the services after it are still observed.
+    const failed: string[] = [];
+    let services = spec.services;
+    for (let attempt = 0; ; attempt++) {
+      const started = await this.#startProbe({ ...spec, services }, path.join(directory, `attempt-${attempt}`), signal, keep);
+      if ("service" in started) {
+        failed.push(started.service);
+        services = services.filter((one) => one.name !== started.service);
+      } else if ("sandbox" in started) return { ...answer, sandbox: started.sandbox, servicesFailed: failed };
+      else {
+        const probed = await this.#observe(spec, started, answer, signal);
+        // A script's code goes through the Git of this worker's host; only an agent's image must hold Git itself.
+        return { ...answer, ...probed, servicesFailed: failed, git: spec.launch === "agent" ? probed.git : hostGit };
+      }
+    }
+  }
+
+  /** The failure to prepare the probe's image, if any. */
+  async #imageFailure(spec: PreflightRequest): Promise<{ ok: false; message: string; unbuilt: boolean } | null> {
     try {
-      await prepareImage({ engine: "podman", ...image });
+      await prepareImage({ engine: "podman", reference: spec.image.reference, pull: spec.image.pull, ...(spec.image.platform ? { platform: spec.image.platform } : {}) });
+      return null;
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
-      return { ...answer, image: { ok: false, message, unbuilt: /no image found in (?:image index|manifest list) for architecture|no matching manifest for /i.test(message) } };
+      return { ok: false, message, unbuilt: /no image found in (?:image index|manifest list) for architecture|no matching manifest for /i.test(message) };
     }
-    answer.imageId = await this.#options.storage.imageId(spec.image.reference);
+  }
+
+  /** Starts the probe's container: the one prepared, the service that was not ready, or why the sandbox did not start. */
+  async #startProbe(spec: PreflightRequest, directory: string, signal: AbortSignal, keep: (prepared: PreparedExecution) => void): Promise<{ run: PreparedExecution; folder: string } | { service: string } | { sandbox: { ok: false; message: string } }> {
+    const { owner, user } = this.#options;
     const folder = path.join(directory, "folder");
     await mkdir(folder, { recursive: true, mode: 0o700 });
     const scratch = path.join(directory, "run");
@@ -298,31 +325,30 @@ export class WorkerJobs {
       egress: spec.httpsHosts ? { httpsHosts: spec.httpsHosts } : undefined,
       runtime: { engine: "podman", owner }, image: spec.image, environment: {}, cache: undefined, resources: spec.resources, graceMs: spec.graceMs,
     };
-    let run: PreparedExecution;
     try {
-      if (spec.launch === "agent") {
-        const prepared = await this.#prepareAgentProbe(spec, directory, real, signal);
-        if ("missing" in prepared) return { ...answer, sandbox: { ok: false, message: `the probe could not be started: ${prepared.missing.join(", ")}` } };
-        run = prepared;
-      } else run = await this.#options.backend.script(job);
+      const run = spec.launch === "agent" ? await this.#prepareAgentProbe(spec, directory, real, signal) : await this.#options.backend.script(job);
+      if ("missing" in run) return { sandbox: { ok: false, message: `the probe could not be started: ${run.missing.join(", ")}` } };
       keep(run);
+      return { run, folder: real };
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
       const service = /the service (\S+) was not ready/.exec(message)?.[1];
-      // Only the service that failed is a finding; the others were not observed. The rest of the environment is checked without services, so that what does not use them is still known.
-      if (service) return { ...(await this.#probe({ ...spec, services: [] }, path.join(directory, "without-services"), signal, keep)), servicesFailed: [service] };
-      return { ...answer, sandbox: { ok: false, message } };
+      return service ? { service } : { sandbox: { ok: false, message } };
     }
-    const started = run.start("");
-    signal.addEventListener("abort", () => started.kill(), { once: true });
-    const read = async (name: "stdout" | "stderr") => { let text = ""; for await (const bytes of started[name]) text += new TextDecoder().decode(bytes); return text; };
-    const [out, err, code] = await Promise.all([read("stdout"), read("stderr"), started.exited.catch(() => 1)]);
+  }
+
+  /** Runs the started probe and reads what it saw. */
+  async #observe(spec: PreflightRequest, started: { run: PreparedExecution; folder: string }, answer: PreflightAnswer, signal: AbortSignal): Promise<Pick<PreflightAnswer, "git" | "commands" | "hosts" | "sandbox" | "harness">> {
+    const running = started.run.start("");
+    signal.addEventListener("abort", () => running.kill(), { once: true });
+    const read = async (name: "stdout" | "stderr") => { let text = ""; for await (const bytes of running[name]) text += new TextDecoder().decode(bytes); return text; };
+    const [out, err, code] = await Promise.all([read("stdout"), read("stderr"), running.exited.catch(() => 1)]);
+    const empty = { git: answer.git, commands: answer.commands, hosts: answer.hosts, harness: answer.harness };
     // What `podman run` exits with when the container could not be created or its command invoked: the sandbox did not start.
-    if ([125, 126, 127].includes(code) && !out.includes("git ")) return { ...answer, sandbox: { ok: false, message: (err.trim() || `the engine exited with ${code}`).slice(0, 2_000) } };
+    if ([125, 126, 127].includes(code) && !out.includes("git ")) return { ...empty, sandbox: { ok: false, message: (err.trim() || `the engine exited with ${code}`).slice(0, 2_000) } };
     const probed = readProbe(out, spec);
-    if (spec.launch === "agent" && answer.harness?.startable) answer.harness = { startable: await this.#harnessStarts(spec, directory, real, signal) };
-    // A script's code goes through the Git of this worker's host; only an agent's image must hold Git itself.
-    return { ...answer, ...probed, git: spec.launch === "agent" ? probed.git : Bun.which("git", { PATH: process.env.PATH ?? "" }) !== null };
+    const harness = spec.launch === "agent" && answer.harness?.startable ? { startable: await this.#harnessStarts(spec, path.dirname(started.folder), started.folder, signal) } : answer.harness;
+    return { ...probed, sandbox: { ok: true }, harness };
   }
 
   /** Whether the installed harness starts through the launch of an agent run: its executable is there, but its interpreter or libraries may not be in this image or sandbox. */

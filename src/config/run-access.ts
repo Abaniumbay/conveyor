@@ -15,6 +15,7 @@ interface AccessLists {
 /** A level of `settings` that may name a container image and the resources of a run. */
 interface ImageLevel {
   image?: ImageSettings | undefined;
+  agentImage?: ImageSettings | undefined;
   resources?: ResourceSettings | undefined;
 }
 
@@ -124,6 +125,16 @@ export function resolveStepImage(
   const image = step?.settings?.image ?? stage?.settings.image ?? repository?.settings?.image ?? config.settings?.image;
   if (!image) return undefined;
   return { reference: image.reference, pull: image.pull ?? "missing", ...(image.platform === undefined ? {} : { platform: image.platform }) };
+}
+
+/**
+ * The image of an agent run: the repository's `settings.agentImage`, else the root's, else the image a script step would use
+ * without a step of its own (`resolveStepImage`). Levels are never merged.
+ */
+export function resolveAgentImage(config: RunAccessLevels, at: { repositoryId?: string | undefined; stageId?: string | undefined }): ImageSettings | undefined {
+  const own = placeOf(config, at).repository?.settings?.agentImage ?? config.settings?.agentImage;
+  if (!own) return resolveStepImage(config, at, undefined);
+  return { reference: own.reference, pull: own.pull ?? "missing", ...(own.platform === undefined ? {} : { platform: own.platform }) };
 }
 
 /** A script step as configured: what decides where it can run. */

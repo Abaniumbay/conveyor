@@ -247,7 +247,20 @@ describe("more of what a worker checks", () => {
     const record = scriptCheck(world)!;
     expect(record.prerequisites.find((one) => one.id === "command:sh")?.status).toBe("passed");
     expect(record.prerequisites.find((one) => one.id === "script:sandbox")?.status).toBe("passed");
-    expect(record.prerequisites.some((one) => one.id === "service:redis")).toBe(false);
+    // The service after the failing one was still started and observed ready.
+    expect(record.prerequisites.find((one) => one.id === "service:redis")?.status).toBe("passed");
+  });
+
+  test("AC-20.1 a later required service that also fails is a problem of its own", async () => {
+    const world = await remoteWorld(cleanups, {
+      services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }), redis: service({ ports: [6379], readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }) },
+      extra: { requires: { services: ["postgres", "redis"] } },
+    });
+    await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+    await checkerOf(world).pass();
+    const ids = problems(world).map((problem) => problem.prerequisite);
+    expect(ids).toContain("service:postgres");
+    expect(ids).toContain("service:redis");
   });
 
   test("AC-20.2 a service that becomes ready on the third attempt passes", async () => {

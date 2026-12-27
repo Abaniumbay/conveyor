@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 import { resolveMcpServers } from "../config/mcp-servers";
 import { resolvePodServices } from "../config/run-services";
-import { remoteAgentObstacles, resolveResources, resolveRunAccess, resolveStepImage } from "../config/run-access";
+import { remoteAgentObstacles, resolveResources, resolveAgentImage, resolveRunAccess } from "../config/run-access";
 import type { HarnessProfile } from "../harness/types";
 import { containerStateLocations, ContainerSetupError, programPath, type AgentContainer } from "../isolation/agent-container";
 import { INTERNAL } from "../self";
@@ -30,7 +30,7 @@ export interface AgentPlace {
 export function agentContainer(deps: Pick<TaskDeps, "config" | "repository" | "issueId" | "signal" | "execution">, place: AgentPlace): AgentContainer {
   const { config, repository, issueId, signal, execution } = deps;
   const at = { repositoryId: repository.id, stageId: place.stageId };
-  const image = resolveStepImage(config, at, undefined);
+  const image = resolveAgentImage(config, at);
   const servers = resolveMcpServers(config, { ...at, agentId: place.agentId });
   const obstacles = remoteAgentObstacles(config, { ...at, agentId: place.agentId }, place.harness.profile, servers);
   if (obstacles.length > 0 || !image) throw new ContainerSetupError(`the agent ${place.agentId} cannot run on a worker: ${obstacles.join("; ")}`);
