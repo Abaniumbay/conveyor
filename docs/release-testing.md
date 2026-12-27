@@ -21,14 +21,21 @@ tool chain: the sample repository is small and needs only what the agent image h
 
 ## 2. Sample repository
 
-Any small project with a CI workflow on pull requests. Add one step that fails on request:
+Any small project with a CI workflow on pull requests. Add a `ci-fail` label to the repository and one step that
+fails when the pull request's issue carries it. Do not trigger on a title or a file: the agents rename titles and
+edit files.
 
 ```yaml
       - name: Staging scenario that must fail
-        if: contains(github.event.pull_request.title, '[ci:fail]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
-          echo "ERROR: staging scenario: expected greeting hello, got bye"
-          exit 1
+          n=$(echo "$HEAD_REF" | sed -nE 's#^conveyor/([0-9]+)-.*#\1#p')
+          if [ -n "$n" ] && gh api "repos/$GITHUB_REPOSITORY/issues/$n/labels" --jq '.[].name' | grep -qx ci-fail; then
+            echo "ERROR: staging scenario: expected greeting hello, got bye"
+            exit 1
+          fi
 ```
 
 ## 3. Staging-only script step
@@ -71,7 +78,7 @@ and in `conveyor item show`. "Shows" means the words are in **Why**, not only un
 | 2 | A command is not in the image | title `[probe:missing] ...` | it stops after one attempt and shows `command not found` and exit 127; Pause is recommended |
 | 3 | A script fails | title `[probe:fail] ...` | it stops after one attempt and shows exit code 4 and both lines the script wrote |
 | 4 | An ordinary item | a small feature the sample does **not** have yet | it is merged and done with no stop |
-| 5 | CI fails | a small new feature, title `[ci:fail] ...`, asking to keep the marker in the pull request title | it goes back to the builder once; with no new commit it stops at once, shows the `ERROR:` line, and the CI run has one attempt |
+| 5 | CI fails | a small new feature, with the `ci-fail` label as well as `conveyor` | it goes back to the builder once; with no new commit it stops at once, shows the `ERROR:` line, and the CI run has one attempt |
 | 6 | The Operator | `web.steering` set, `recovery.enabled: true` | each stop is reviewed; it hands over with reason and options, and clears a stop whose cause is gone |
 
 Not scripted yet; run them by hand and add them here: the image or container cannot start; a deploy script fails;
@@ -82,8 +89,8 @@ Scenario 6's second half (clearing a stop) has no reliable trigger yet.
 ## 5. Traps
 
 - An item that already started keeps its stage plan after a pipeline change. Open a new item.
-- A title marker also reaches the agents. Probe items stop before any agent, so their body can say so; the
-  others need a real, plausible request.
+- A title marker also reaches the agents, and they may rewrite the title. Only the probe step, which runs before
+  any agent, may read one.
 - Check that the sample does not already have the feature you ask for. With nothing to change, no pull request can
   be opened.
 - Drain a worker too small for the images. Its last check result still shows as failed afterwards.
