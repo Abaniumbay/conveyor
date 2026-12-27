@@ -234,7 +234,7 @@ Interrupting or pausing the item, and a timeout, remove the container on the wor
 
 What a worker proves and what is stored:
 
-- The worker signs a fresh challenge, together with the coordinator's address, with its own Ed25519 key. The coordinator stores only the public key and a hash of the enrollment token, so its database holds nothing that could act as a worker.
+- The worker signs a fresh challenge, together with the coordinator's address, with its own Ed25519 key. The coordinator accepts a proof for the address of `workers.url` and for the address of its own listener (`workers.listen`, in its loopback forms), so a worker can join and reconnect through either; a proof for any other address, another port included, is refused. A join refused for its signature is reported as such, and its enrollment token stays usable. The coordinator stores only the public key and a hash of the enrollment token, so its database holds nothing that could act as a worker.
 - The worker trusts the coordinator through the TLS certificate of its address. Unencrypted addresses are refused, except on the same machine.
 
 **What a worker sees** of each step it runs: the repository's code and its commits, the script, the declared `readableFiles`, the script's input, and the step's whole `settings.environment`, **including any secret in it**. Of an agent run it sees also the prompt, everything the agent reads and answers, the session it resumes, and the environment of its harness and MCP servers. It sees nothing of steps that run elsewhere, and no code-host token or model credential unless you put one in that environment.

@@ -9,7 +9,7 @@ import { NoWorkerError } from "../../src/execution/types";
 import { ConsoleSink, log, type LogRecord } from "../../src/log/logger";
 import { joinCoordinator, STOP_BUDGET_MS, STOP_LOG_PACE_MS, STOP_RETRY_MS, WorkerRefusedError, type WorkerClientOptions } from "../../src/worker/client";
 import { newEnrollmentToken, newWorkerKey, signProof } from "../../src/worker/identity";
-import { coordinatorUrl, parseControl, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema } from "../../src/worker/protocol";
+import { coordinatorMessageSchema, coordinatorUrl, parseControl, REFUSALS, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema } from "../../src/worker/protocol";
 import type { MachineSettings } from "../../src/worker/selection";
 import { fakeEngines } from "../support/fake-container-engine";
 import { jobRequest, until, WORKER_FACTS as FACTS, workerWorld } from "../support/worker-world";
@@ -1007,5 +1007,201 @@ describe("asking which image a step would start from", () => {
     const placed = w.coordinator.take(job);
     expect(asking[0]!.split(":")[0]).toBe(placed.worker);
     expect(placed.worker).toBe("pi");
+  });
+});
+
+/** The wire protocol by hand: opens a socket, reads the challenge, sends one frame and returns the coordinator's answer. */
+async function answer(address: string, frame: (nonce: string) => object): Promise<unknown> {
+  const socket = new WebSocket(address);
+  const messages: unknown[] = [];
+  let wake = () => {};
+  socket.onmessage = (event) => { messages.push(JSON.parse(String(event.data))); wake(); };
+  const next = async () => {
+    for (let waited = 0; messages.length === 0; waited += 5) {
+      if (waited > 10_000) throw new Error("no answer");
+      await new Promise<void>((resolve) => { wake = resolve; setTimeout(resolve, 5); });
+    }
+    return messages.shift();
+  };
+  try {
+    const challenge = (await next()) as { type: string; nonce: string };
+    expect(challenge.type).toBe("challenge");
+    socket.send(JSON.stringify(frame(challenge.nonce)));
+    return await next();
+  } finally {
+    socket.close();
+  }
+}
+
+describe("joining and reconnecting through the listener or the public address", () => {
+  const OTHER = "wss://other.example.com/worker";
+  const joinFrame = (key: ReturnType<typeof newWorkerKey>, token: string, signedFor: string) => (nonce: string) => ({ type: "join", token, publicKey: key.publicKey, signature: signProof(key.privateKey, signedFor, nonce, { join: { token } }) });
+  const helloFrame = (workerId: string, key: ReturnType<typeof newWorkerKey>, signedFor: string) => (nonce: string) => ({ type: "hello", workerId, signature: signProof(key.privateKey, signedFor, nonce, { hello: { workerId } }), facts: FACTS, draining: false, leases: [] });
+  const tls = () => world({ publicTls: true });
+
+  test("AC-1.1 a fresh token joins through the listener while workers.url is another public address", async () => {
+    const w = await tls();
+    expect(new URL(w.url).port).not.toBe(new URL(w.listener).port);
+    const identity = await joinCoordinator(w.listener, w.enroll());
+    expect(identity.coordinator).toBe(w.listener);
+    expect(w.store.workers().list()).toEqual([expect.objectContaining({ id: identity.workerId, name: "pi", publicKey: identity.publicKey })]);
+  });
+
+  test("AC-2.1 a worker enrolled through the listener reconnects through it after the connection drops", async () => {
+    const w = await tls();
+    const identity = await joinCoordinator(w.listener, w.enroll());
+    const { connected, ended } = w.start(identity);
+    await connected();
+    let failed = false;
+    ended.catch(() => { failed = true; });
+    await w.relisten();
+    await until(() => w.presence(identity.workerId) === "connected" && w.coordinator.accepts(identity.workerId));
+    expect(w.store.workers().get(identity.workerId)!.facts).toEqual(FACTS);
+    expect(failed).toBe(false);
+  });
+
+  test("AC-2.2 a saved identity reconnects in a new client without a new worker row", async () => {
+    const w = await tls();
+    const identity = await joinCoordinator(w.listener, w.enroll());
+    const first = w.start(identity);
+    await first.connected();
+    first.stop.abort();
+    await first.ended.catch(() => undefined);
+    const again = w.start({ ...identity });
+    await again.connected();
+    expect(w.presence(identity.workerId)).toBe("connected");
+    expect(w.store.workers().list()).toHaveLength(1);
+  });
+
+  test("AC-3.1 a fresh token joins through the public address and another through the listener, on one coordinator", async () => {
+    const w = await tls();
+    const publicOne = await joinCoordinator(w.url, w.enroll("pi"));
+    const direct = await joinCoordinator(w.listener, w.enroll("arm"));
+    expect(publicOne.coordinator).toBe(w.url);
+    expect(direct.coordinator).toBe(w.listener);
+    expect(publicOne.workerId).not.toBe(direct.workerId);
+    expect(w.store.workers().list()).toHaveLength(2);
+  });
+
+  test("AC-4.1 a worker enrolled through the public address reconnects through it, with the listener still open", async () => {
+    const w = await tls();
+    const identity = await joinCoordinator(w.url, w.enroll("pi"));
+    const { connected } = w.start(identity);
+    await connected();
+    w.cut();
+    await until(() => w.presence(identity.workerId) === "lost");
+    w.restore();
+    await until(() => w.presence(identity.workerId) === "connected");
+    await expect(joinCoordinator(w.listener, w.enroll("arm"))).resolves.toMatchObject({ coordinator: w.listener });
+  });
+
+  test("AC-4.2 a worker per route: cutting the public route reconnects only that one", async () => {
+    const w = await tls();
+    const [a, b] = [await joinCoordinator(w.listener, w.enroll("pi")), await joinCoordinator(w.url, w.enroll("arm"))];
+    const [first, second] = [w.start(a), w.start(b)];
+    await Promise.all([first.connected(), second.connected()]);
+    const states: string[] = [];
+    const watch = setInterval(() => states.push(String(w.presence(a.workerId))), 2);
+    cleanups.push(() => clearInterval(watch));
+    w.cut();
+    await until(() => w.presence(b.workerId) === "lost");
+    w.restore();
+    await until(() => w.presence(b.workerId) === "connected");
+    expect(states.every((state) => state === "connected")).toBe(true);
+  });
+
+  test("AC-5.1 a join signed for another address is refused on the listener and the token stays usable", async () => {
+    const w = await tls();
+    const token = w.enroll();
+    const key = newWorkerKey();
+    const port = new URL(w.listener).port;
+    for (const signedFor of [OTHER, "ws://127.0.0.1:1/worker", `ws://localhost:${Number(port) + 1}/worker`]) {
+      expect(await answer(w.listener, joinFrame(key, token, signedFor))).toMatchObject({ type: "refused" });
+    }
+    expect(w.store.workers().list()).toEqual([]);
+    await expect(joinCoordinator(w.listener, token)).resolves.toMatchObject({ coordinator: w.listener });
+  });
+
+  test("AC-6.1 a join signed for another address is refused through the public address", async () => {
+    const w = await tls();
+    const token = w.enroll();
+    const key = newWorkerKey();
+    for (const signedFor of [OTHER, "ws://127.0.0.1:1/worker"]) {
+      expect(await answer(w.url, joinFrame(key, token, signedFor))).toMatchObject({ type: "refused" });
+    }
+    expect(w.store.workers().list()).toEqual([]);
+    await expect(joinCoordinator(w.url, token)).resolves.toMatchObject({ coordinator: w.url });
+  });
+
+  test("AC-7.1 a hello signed for another address is refused on the listener; the right one is welcomed", async () => {
+    const w = await tls();
+    const identity = await joinCoordinator(w.listener, w.enroll());
+    expect(await answer(w.listener, helloFrame(identity.workerId, identity, OTHER))).toMatchObject({ type: "refused", code: "identity" });
+    expect(w.presence(identity.workerId)).toBe("lost");
+    expect(w.coordinator.accepts(identity.workerId)).toBe(false);
+    expect(await answer(w.listener, helloFrame(identity.workerId, identity, w.listener))).toMatchObject({ type: "welcome" });
+  });
+
+  test("AC-8.1 a hello signed for another address is refused through the public address", async () => {
+    const w = await tls();
+    const identity = await joinCoordinator(w.url, w.enroll());
+    for (const signedFor of [OTHER, w.listener.replace(/:\d+/, ":1")]) {
+      expect(await answer(w.url, helloFrame(identity.workerId, identity, signedFor))).toMatchObject({ type: "refused", code: "identity" });
+    }
+    expect(w.presence(identity.workerId)).toBe("lost");
+  });
+
+  test("AC-9.1 AC-9.2 a bad signature is refused as a signature problem, in a frame an older worker parses", async () => {
+    const w = await tls();
+    const token = w.enroll();
+    const key = newWorkerKey();
+    const stranger = newWorkerKey();
+    for (const address of [w.listener, w.url]) {
+      for (const frame of [(nonce: string) => ({ ...joinFrame(key, token, address)(nonce), signature: signProof(stranger.privateKey, address, nonce, { join: { token } }) }), joinFrame(key, token, OTHER)]) {
+        const refused = await answer(address, frame);
+        expect(refused).toMatchObject({ type: "refused" });
+        const { code, reason } = refused as { code: string; reason: string };
+        expect(reason).toContain("signature");
+        expect(reason).not.toContain("unknown, expired or already used");
+        expect(() => parseControl(coordinatorMessageSchema, JSON.stringify(refused))).not.toThrow();
+        expect(REFUSALS).toContain(code as (typeof REFUSALS)[number]);
+      }
+    }
+  });
+
+  test("AC-10.1 a refusal for the signature leaves the token usable, on each route", async () => {
+    const w = await tls();
+    for (const [name, address] of [["pi", w.listener], ["arm", w.url]] as const) {
+      const token = w.enroll(name);
+      expect(await answer(address, joinFrame(newWorkerKey(), token, OTHER))).toMatchObject({ type: "refused" });
+      expect(w.store.workers().list().map((worker) => worker.name)).not.toContain(name);
+      await expect(joinCoordinator(address, token)).resolves.toMatchObject({ coordinator: address });
+    }
+    expect(w.store.workers().list()).toHaveLength(2);
+  });
+
+  test("AC-10.2 an expired token after a bad signature is still a token refusal", async () => {
+    const w = await tls();
+    const token = w.enroll("late", -1);
+    expect(await answer(w.listener, joinFrame(newWorkerKey(), token, OTHER))).toMatchObject({ type: "refused" });
+    await expect(joinCoordinator(w.listener, token)).rejects.toMatchObject({ code: "token" });
+    expect(w.store.workers().list()).toEqual([]);
+  });
+
+  test("AC-11.1 AC-12.1 an unknown or expired token is a token refusal on both routes", async () => {
+    const w = await tls();
+    for (const address of [w.listener, w.url]) {
+      await expect(joinCoordinator(address, newEnrollmentToken())).rejects.toMatchObject({ code: "token", message: expect.stringContaining("unknown, expired or already used") });
+      await expect(joinCoordinator(address, w.enroll("late", -1))).rejects.toMatchObject({ code: "token" });
+    }
+    expect(w.store.workers().list()).toEqual([]);
+  });
+
+  test("AC-13.1 a used token is a token refusal on both routes, whichever route used it", async () => {
+    const w = await tls();
+    const token = w.enroll();
+    await joinCoordinator(w.listener, token);
+    for (const address of [w.listener, w.url]) await expect(joinCoordinator(address, token)).rejects.toMatchObject({ code: "token" });
+    expect(w.store.workers().list()).toHaveLength(1);
   });
 });
