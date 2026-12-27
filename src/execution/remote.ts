@@ -85,9 +85,9 @@ async function prepareRemote(script: RemoteScript, workers: RemoteWorkers): Prom
 }
 
 /** The job a check stands for when a worker is chosen for it: the memory and CPUs of the environment's own container, as the job asks for them. */
-const probeRequest = ({ repositoryId, environment, spec }: EnvironmentProbe): JobRequest => ({
+const probeRequest = ({ repositoryId, environment, harness, spec }: EnvironmentProbe): JobRequest => ({
   id: `environment-check:${repositoryId}:${environment}`, origin: { repositoryId, itemId: "", stageId: "", stepId: "" }, image: spec.image.reference,
-  memory: spec.resources.memory, cpus: spec.resources.cpus,
+  memory: spec.resources.memory, cpus: spec.resources.cpus, harness: environment === "agent" ? (harness ?? undefined) : undefined,
   architecture: spec.image.platform === undefined ? undefined : spec.image.platform === "linux/arm64" ? "arm64" : "x64",
 });
 

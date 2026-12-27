@@ -318,7 +318,9 @@ export class WorkerJobs {
     const [out, err, code] = await Promise.all([read("stdout"), read("stderr"), started.exited.catch(() => 1)]);
     // What `podman run` exits with when the container could not be created or its command invoked: the sandbox did not start.
     if ([125, 126, 127].includes(code) && !out.includes("git ")) return { ...answer, sandbox: { ok: false, message: (err.trim() || `the engine exited with ${code}`).slice(0, 2_000) } };
-    return { ...answer, ...readProbe(out, spec) };
+    const probed = readProbe(out, spec);
+    // A script's code goes through the Git of this worker's host; only an agent's image must hold Git itself.
+    return { ...answer, ...probed, git: spec.launch === "agent" ? probed.git : Bun.which("git", { PATH: process.env.PATH ?? "" }) !== null };
   }
 
   /** The probe of an agent environment: started through the launch of an agent run (its mounts, sandbox, resources, network policy and services), running `probe.sh` where the harness would start. */

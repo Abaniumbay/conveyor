@@ -71,10 +71,20 @@ describe("what a worker can and cannot check", () => {
   });
 
   test("AC-22.1 AC-22.2 an agent whose harness cannot start names it; a script needs no harness", async () => {
-    const world = await remoteWorld(cleanups, { harnesses: {} });
+    // The worker says it has the harness, but it cannot start in the environment.
+    const world = await remoteWorld(cleanups, { harnesses: { "claude-code": "no-such-claude-binary" } });
     await checkerOf(world).pass();
     expect(problems(world).map((problem) => problem.prerequisite)).toContain("harness:claude-code");
     expect(scriptCheck(world)?.prerequisites.some((one) => one.id.startsWith("harness:"))).toBe(false);
+  });
+
+  test("AC-7.1 AC-4.2 a worker that has no such harness is not asked to check the agent environment, and no problem is opened for it", async () => {
+    const world = await remoteWorld(cleanups, { harnesses: {} });
+    await checkerOf(world).pass();
+    const agent = world.store.environmentChecks().latest({ repositoryId: "repo", environment: "agent", workerId: world.identity.workerId });
+    expect(agent).toBeNull();
+    expect(problems(world).some((problem) => problem.prerequisite.startsWith("harness:"))).toBe(false);
+    expect(scriptCheck(world)?.result).toBe("healthy");
   });
 
   test("AC-27.2 AC-28.1 a repository with no requires passes its built-ins in the script environment", async () => {
@@ -232,6 +242,22 @@ describe("two workers", () => {
     expect(new Set(owners)).toEqual(new Set([large.workerId]));
     expect(world.store.environmentChecks().checkedWorkers("repo", "script")).toEqual([large.workerId]);
     expect(world.startedHere).toEqual([]);
+  });
+});
+
+describe("placing a job away from a worker with the problem", () => {
+  test("AC-38.1 a job goes to the worker free of the problem it needs, and the check itself still goes to the failing one", async () => {
+    let failing = "";
+    const world = await remoteWorld(cleanups, {
+      connection: { machines: { pi: { publicRepositories: true }, large: { publicRepositories: true } }, avoids: (workerId, request) => workerId === failing && !request.id.startsWith("environment-check:") },
+    });
+    failing = world.identity.workerId;
+    const { joinCoordinator } = await import("../../src/worker/client");
+    const other = await joinCoordinator(world.url, world.enroll("large"));
+    await world.startWorker(other, path.join(world.base, "second"));
+    expect(await world.run(`cat > /dev/null; printf '{"outcome":"success","summary":"ok"}'`)).toMatchObject({ status: "pass" });
+    const owners = (await world.runs()).map((call) => call.find((argument) => argument.startsWith("conveyor.owner="))?.slice("conveyor.owner=".length));
+    expect(owners).toEqual([other.workerId]);
   });
 });
 

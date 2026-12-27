@@ -137,3 +137,27 @@ describe("environment problems", () => {
     store.close();
   });
 });
+
+describe("an environment-neutral prerequisite seen by two environments", () => {
+  test("AC-47 AC-33: the agent failing and the script passing keeps one open problem, which only the agent's gate meets", async () => {
+    const store = await ConveyorStore.open(await file());
+    const checks = store.environmentChecks();
+    const script = { ...STATE, environment: "script" as const };
+    checks.setCurrent(STATE);
+    checks.setCurrent(script);
+    const host = (status: "passed" | "failed") => [{ id: "host:registry.example.com", status, detail: "registry.example.com is unreachable" }];
+    const startedAt = new Date().toISOString();
+    checks.record({ ...STATE, startedAt, result: "failed", prerequisites: host("failed") });
+    const passed = checks.record({ ...script, startedAt, result: "healthy", prerequisites: host("passed") });
+    expect(passed.resolved).toEqual([]);
+    expect(checks.openProblems("app").map((problem) => problem.prerequisite)).toEqual(["host:registry.example.com"]);
+    const { blockingProblems, workerHasProblem } = await import("../../src/tasks/environment-wait");
+    expect(blockingProblems(store, "app", { environment: "agent", services: [] })).toHaveLength(1);
+    expect(blockingProblems(store, "app", { environment: "script", services: [] })).toEqual([]);
+    expect(workerHasProblem(store, "app", "w1", { environment: "script", services: [] })).toBe(false);
+    expect(workerHasProblem(store, "app", "w1", { environment: "agent", services: [] })).toBe(true);
+    // Once the agent passes too, the problem resolves.
+    const fixed = checks.record({ ...STATE, startedAt, result: "healthy", prerequisites: host("passed") });
+    expect(fixed.resolved).toHaveLength(1);
+  });
+});

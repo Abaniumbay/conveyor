@@ -45,6 +45,8 @@ export interface WorkerCoordinatorOptions {
   version: string;
   /** Where an operator's promotion put an item among the promoted ones (1 is first); null when it is not promoted. Read each time it matters. */
   promotion?: (itemId: string) => number | null;
+  /** Whether a worker has a confirmed environment problem that a job like this one needs: such a worker is passed over while another one fits. */
+  avoids?: (workerId: string, request: JobRequest) => boolean;
 }
 
 interface Connection {
@@ -262,7 +264,15 @@ export class WorkerCoordinator {
     const { workers } = this.#options;
     const holder = workers.activeLeases().find((lease) => lease.jobId === id) ?? workers.unconfirmedHolder(id);
     if (holder) throw new NoWorkerError(`an earlier attempt has not ended yet on worker ${workers.get(holder.workerId)?.name ?? holder.workerId}`, true);
-    const { candidates, names } = this.#candidates(origin.repositoryId);
+    const found = this.#candidates(origin.repositoryId);
+    const { names } = found;
+    let { candidates } = found;
+    // A check itself goes where it is asked to; a job goes to a worker free of the problems it needs while one fits.
+    const avoids = this.#options.avoids;
+    if (avoids && !id.startsWith("environment-check:")) {
+      const clear = candidates.filter((candidate) => !avoids(candidate.id, request));
+      if ("workers" in selectWorkers(clear, this.#needs(request))) candidates = clear;
+    }
     const selection = selectWorkers(candidates, this.#needs(request));
     if ("reason" in selection) throw new NoWorkerError(selection.reason);
     const [worker] = selection.workers as [Candidate];

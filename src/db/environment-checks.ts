@@ -129,6 +129,8 @@ export class EnvironmentChecks {
           }
           opened.push(toProblem(this.database.query("SELECT * FROM environment_problems WHERE id = ?").get(problemId) as ProblemRow));
         } else if (open) {
+          // An environment-neutral prerequisite (a command, a host, a service) stays open while another environment's latest conclusive check on this worker still fails it.
+          if (!/^(agent|script):/.test(prerequisite.id) && this.#failsElsewhere(input, prerequisite.id)) continue;
           this.database.query("UPDATE environment_problems SET resolved_at = ?, last_confirmed_at = ? WHERE id = ?").run(completedAt, completedAt, open.id);
           this.database.query("DELETE FROM environment_waits WHERE problem_id = ?").run(open.id);
           eventLog(this.database).append("environment.problemResolved", { problemId: open.id, prerequisite: open.prerequisite, workerId: open.worker_id }, scope);
@@ -137,6 +139,21 @@ export class EnvironmentChecks {
       }
       return { recorded: true, opened, resolved };
     })();
+  }
+
+  #failsElsewhere(key: EnvironmentKey, prerequisite: string): boolean {
+    for (const environment of ["agent", "script"] as const) {
+      if (environment !== key.environment && this.failsIn({ ...key, environment }, prerequisite) === true) return true;
+    }
+    return false;
+  }
+
+  /** Whether the latest conclusive check of an environment on a worker failed a prerequisite; null when it has none. */
+  failsIn(key: EnvironmentKey, prerequisite: string): boolean | null {
+    const row = this.database.query("SELECT * FROM environment_checks WHERE repository_id = ? AND environment = ? AND worker_id = ? AND result != 'inconclusive' ORDER BY completed_at DESC, rowid DESC LIMIT 1")
+      .get(key.repositoryId, key.environment, key.workerId) as CheckRow | null;
+    if (!row) return null;
+    return toCheck(row).prerequisites.some((one) => one.id === prerequisite && one.status === "failed");
   }
 
   /** The latest completed check of an environment, conclusive or not. */

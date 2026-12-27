@@ -45,7 +45,7 @@ const reason = unusableReason(REAL_ENGINES[0]);
     });
     await new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution }).pass();
     const latest = (environment: "script" | "agent") => world.store.environmentChecks().latest({ repositoryId: "repo", environment, workerId: world.identity.workerId });
-    return { world, script: latest("script"), problems: world.store.environmentChecks().openProblems("repo").filter((problem) => !problem.prerequisite.startsWith("harness:") && !problem.prerequisite.startsWith("agent:")) };
+    return { world, script: latest("script"), agent: latest("agent"), problems: world.store.environmentChecks().openProblems("repo").filter((problem) => !problem.prerequisite.startsWith("harness:") && !problem.prerequisite.startsWith("agent:")) };
   };
 
   test("AC-15.1 AC-16.1 a command that the container lacks is named and one it has is not", async () => {
@@ -61,9 +61,17 @@ const reason = unusableReason(REAL_ENGINES[0]);
     const onB = await check({ image: IMAGE_B, requires: { commands: { "only-in-b": "any" } } });
     expect(onB.problems).toEqual([]);
     expect(onB.script?.imageId).toBe(idOf(IMAGE_B));
+    expect(onB.agent?.imageId).toBe(idOf(IMAGE_B));
     const onRoot = await check({ requires: { commands: { "only-in-b": "any" } } });
     expect(onRoot.problems.map((problem) => problem.prerequisite)).toEqual(["command:only-in-b"]);
     expect(onRoot.script?.imageId).toBe(idOf(TEST_IMAGE));
+    expect(onRoot.agent?.imageId).toBe(idOf(TEST_IMAGE));
+  });
+
+  test("AC-25.1 AC-27.2 a script image without Git does not open a Git problem: a script's Git is the worker host's", async () => {
+    const { problems, script } = await check({});
+    expect(script?.prerequisites.find((one) => one.id === "script:git")?.status).toBe("passed");
+    expect(problems.map((problem) => problem.prerequisite)).not.toContain("script:git");
   });
 
   test("AC-17.1 AC-17.2 AC-18.1 versions are compared to their requirements and an unreadable one is not taken as satisfied", async () => {
