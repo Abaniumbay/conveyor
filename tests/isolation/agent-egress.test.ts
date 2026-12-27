@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { ConveyorConfig } from "../../src/config/load";
-import { agentEgressFor } from "../../src/isolation/agent-egress";
+import { agentEgressFor, operatorEgress } from "../../src/isolation/agent-egress";
 
 function config(agentEgress: unknown): ConveyorConfig {
   return {
@@ -63,5 +63,15 @@ describe("agentEgressFor", () => {
     const relay = { upstream: "https://api.example.com/v1", credential: () => "secret" };
     const policy = agentEgressFor(config({ allowLoopbackMcp: false, httpsHosts: ["registry.npmjs.org"] }), "app", { relay });
     expect(policy).toMatchObject({ httpsHosts: ["registry.npmjs.org"], relay });
+  });
+});
+
+describe("operatorEgress", () => {
+  test("AC-10.1: an Operator run keeps the MCP route and no hosts whatever the repository's allowLoopbackMcp says", () => {
+    for (const setting of [{ allowLoopbackMcp: false, httpsHosts: [] }, { allowLoopbackMcp: true, httpsHosts: [] }, undefined]) {
+      const configuration = config(setting);
+      expect(operatorEgress(configuration, {})).toEqual({ httpsHosts: [], mcp: { port: 8123, socket: "/data/artifacts/mcp.sock" } });
+    }
+    expect(agentEgressFor(config({ allowLoopbackMcp: false, httpsHosts: [] }), "app", {})?.mcp).toBeUndefined();
   });
 });
