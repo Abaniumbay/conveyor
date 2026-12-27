@@ -1047,6 +1047,16 @@ describe("joining and reconnecting through the listener or the public address", 
     expect(w.store.workers().list()).toEqual([expect.objectContaining({ id: identity.workerId, name: "pi", publicKey: identity.publicKey })]);
   });
 
+  test("AC-1.1 a listener bound to [::1] takes a join and a reconnect on its own address", async () => {
+    const w = await world({ publicTls: true, listenHost: "::1" });
+    expect(w.listener).toStartWith("ws://[::1]:");
+    const identity = await joinCoordinator(w.listener, w.enroll());
+    const { connected } = w.start(identity);
+    await connected();
+    await w.relisten();
+    await until(() => w.presence(identity.workerId) === "connected" && w.coordinator.accepts(identity.workerId));
+  });
+
   test("AC-2.1 a worker enrolled through the listener reconnects through it after the connection drops", async () => {
     const w = await tls();
     const identity = await joinCoordinator(w.listener, w.enroll());

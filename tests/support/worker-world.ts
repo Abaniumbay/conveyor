@@ -30,8 +30,9 @@ export async function until(condition: () => boolean): Promise<void> {
  * A coordinator behind a proxy that can be cut, as a reverse proxy or the network would. A cut is noticed at once; the
  * heartbeat is slow, so that a busy machine never looks like a lost one.
  */
-export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "repositories" | "visibility" | "version" | "promotion">> & { publicTls?: boolean } = {}) {
+export async function workerWorld(cleanups: (() => unknown)[], options: Partial<Pick<WorkerCoordinatorOptions, "heartbeatMs" | "leaseMs" | "machines" | "repositories" | "visibility" | "version" | "promotion">> & { publicTls?: boolean; listenHost?: string } = {}) {
   const publicTls = options.publicTls ?? false;
+  const host = options.listenHost ?? "127.0.0.1";
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-worker-"));
   const store = await ConveyorStore.open(path.join(directory, "db.sqlite"));
   let up = true;
@@ -39,7 +40,7 @@ export async function workerWorld(cleanups: (() => unknown)[], options: Partial<
   const pipes = new Set<net.Socket>();
   const forward = (client: net.Socket) => {
     if (!up) return void client.destroy();
-    const upstream = net.connect(target, "127.0.0.1");
+    const upstream = net.connect(target, host);
     for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
       pipes.add(from);
       from.on("error", () => to.destroy()).on("close", () => { pipes.delete(from); to.destroy(); }).pipe(to);
@@ -64,8 +65,8 @@ export async function workerWorld(cleanups: (() => unknown)[], options: Partial<
   }
   let current: WorkerCoordinator;
   const coordinate = (port = 0) => {
-    current = new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: MACHINES, repositories: () => ["repo"], visibility: () => "private", version: WORKER_FACTS.version, ...options, publicTls: undefined } as WorkerCoordinatorOptions);
-    target = Number(new URL(current.listen({ hostname: "127.0.0.1", port }).url).port);
+    current = new WorkerCoordinator({ workers: store.workers(), url, heartbeatMs: 2_000, leaseMs: 60_000, machines: MACHINES, repositories: () => ["repo"], visibility: () => "private", version: WORKER_FACTS.version, ...options, publicTls: undefined, listenHost: undefined } as WorkerCoordinatorOptions);
+    target = Number(new URL(current.listen({ hostname: host, port }).url).port);
     return current;
   };
   coordinate();
@@ -96,7 +97,7 @@ export async function workerWorld(cleanups: (() => unknown)[], options: Partial<
   return {
     store, get coordinator() { return current; }, url, enroll, start, presence, coordinate,
     /** The listener's own address, as the guide has an operator on the coordinator's machine dial it. */
-    get listener() { return `ws://127.0.0.1:${target}${WORKER_PATH}`; },
+    get listener() { return `ws://${host.includes(":") ? `[${host}]` : host}:${target}${WORKER_PATH}`; },
     /** The listener drops every connection, as a restart of the service would, and is back on its address. */
     async relisten() { const port = target; await current.close(); coordinate(port); },
     direct: () => `http://127.0.0.1:${target}`,
