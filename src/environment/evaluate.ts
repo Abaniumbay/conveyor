@@ -22,9 +22,6 @@ const fail = (id: string, detail: string): PrerequisiteOutcome => ({ id, status:
 
 const gib = (bytes: number) => `${Math.round((bytes / 1024 ** 3) * 100) / 100} GiB`;
 
-/** The line of a version output, kept short so that a result never carries more than a version. */
-const shown = (text: string) => text.trim().split("\n")[0]!.slice(0, 80);
-
 /** One outcome per declared requirement, in the order commands, hosts, services, memory. */
 export function evaluateRequirements(requires: Requirements, seen: Observations): PrerequisiteOutcome[] {
   const outcomes: PrerequisiteOutcome[] = [];
@@ -41,7 +38,7 @@ export function evaluateRequirements(requires: Requirements, seen: Observations)
     }
     const version = parseVersion(observation.version);
     if (!version) {
-      outcomes.push(fail(id, `the version of ${name} could not be read (required ${range}); it printed: ${shown(observation.version) || "nothing"}`));
+      outcomes.push(fail(id, `the version of ${name} could not be read (required ${range})`));
       continue;
     }
     const text = `${version.major}.${version.minor}.${version.patch}`;
@@ -94,6 +91,9 @@ export const resultOf = (outcomes: readonly PrerequisiteOutcome[]): "healthy" | 
 /** Replaces every secret value in a text, so that no result, event or report carries one. */
 export function redact(text: string, secrets: readonly string[]): string {
   let result = text;
-  for (const secret of secrets) if (secret.length >= 3) result = result.split(secret).join("[redacted]");
-  return result;
+  for (const secret of secrets) if (secret.length > 0) result = result.split(secret).join("[redacted]");
+  // A credential the configuration does not list, met in an engine's message: a named assignment or a bearer token.
+  return result
+    .replace(/\b((?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization|credentials?)\s*[=:]\s*)(?:bearer\s+)?\S+/gi, "$1[redacted]")
+    .replace(/\bbearer\s+[\w.~+/-]{8,}=*/gi, "bearer [redacted]");
 }

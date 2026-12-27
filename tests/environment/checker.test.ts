@@ -198,13 +198,15 @@ describe("when environments are checked", () => {
     const secret = "hunter2-very-secret";
     const w = await world({
       services: { db: { image: { reference: "example.com/db:1" }, ports: [5432], readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: { PASSWORD: secret } } },
-      requires: { services: ["db"], commands: { dart: "any" } },
+      requires: { services: ["db"], commands: { dart: ">=3.0" } },
     });
-    const { execution } = backend(["w1"], () => answer({ commands: { dart: { found: true, version: `Dart ${secret}` } }, servicesFailed: ["db"] }));
+    const { execution } = backend(["w1"], () => answer({ commands: { dart: { found: true, version: `error: token=${secret} rejected` } }, servicesFailed: ["db"] }));
     await checkerOf(w, execution, () => Date.now()).pass();
     const stored = JSON.stringify([w.store.environmentChecks().history("repo"), w.store.environmentChecks().openProblems("repo"), w.store.events().read({})]);
     expect(stored).not.toContain(secret);
-    expect(w.store.environmentChecks().openProblems("repo").map((problem) => problem.prerequisite)).toContain("service:db");
+    const open = w.store.environmentChecks().openProblems("repo").map((problem) => problem.prerequisite);
+    expect(open).toContain("service:db");
+    expect(open).toContain("command:dart");
   });
 });
 
