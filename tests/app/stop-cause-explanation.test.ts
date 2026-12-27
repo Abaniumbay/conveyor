@@ -8,7 +8,6 @@ import { dispatchTool } from "../../src/tasks/dispatch";
 import { cliGit } from "../../src/workspace/git";
 import type { CiRun } from "../../src/app/ci-provider";
 import type { CommandActor } from "../../src/commands/bus";
-import { MAX_RETRY_LATER_MINUTES } from "../../src/core/stop-explanation";
 import { deliveryWorld, type DeliveryWorld, type HookEvent } from "../support/delivery-world";
 import { ciRun, report } from "../support/ci-world";
 import { dashboardViews } from "../support/dashboard";
@@ -167,13 +166,6 @@ describe("a stop after required CI failed again on its rerun", () => {
 });
 
 const prompts = (w: DeliveryWorld, stage: string) => w.prompts.filter((entry) => entry.stage === stage).map((entry) => entry.prompt);
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 600; attempt += 1) {
-    if (condition()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
-}
 /** The reconciler's part after an owner's retry: the item's projection and stage follow the labels GitHub now carries. */
 function followLabels(w: DeliveryWorld): void {
   Object.assign(w.service as object, {
