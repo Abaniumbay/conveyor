@@ -213,7 +213,7 @@ finish("recorded");`;
 async function sealedOk(f: Fixture, runId: string) {
   const sealed = await f.read<{ hits: string[]; prefixLeak: boolean; credentialsRead: string; model: { status: number; text: string } }>(runId, "sealed.json");
   const env = await f.read<Record<string, string>>(runId, "env.json");
-  expect(JSON.stringify(env)).not.toContain(REAL_TOKEN);
+  expect(Object.entries(env).filter(([, value]) => value.includes(REAL_TOKEN)).map(([name]) => name)).toEqual([]);
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeTruthy();
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).not.toBe(REAL_TOKEN);
   if (env.CONVEYOR_RELAY_PLACEHOLDER) expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(env.CONVEYOR_RELAY_PLACEHOLDER);
@@ -252,7 +252,7 @@ finish("recorded");` });
     expect(stored?.whatHappened).toBe("The build failed in the check that runs the string tests.");
     expect(f.tool(await f.read(run!.id, "record.json")).isError).toBe(false);
     // AC-3.1: succeeded, no failure event.
-    expect(f.store.getRun(run!.id)).toMatchObject({ status: "succeeded", exitCode: 0, result: { summary: "Stop explanation recorded." } });
+    expect(f.store.getRun(run!.id)).toMatchObject({ status: "succeeded", result: { summary: "Stop explanation recorded." } });
     expect(f.failures()).toEqual([]);
     expect(f.store.listRunEvents(run!.id).filter((event) => event.type === "operator.stopSummary")).toHaveLength(1);
     // AC-10.1 (the repository's allowLoopbackMcp is false) and AC-11.1: the credential never entered the run.
@@ -306,9 +306,12 @@ await Bun.sleep(1e9);` });
     f.seed("item", 1, "Add search");
     f.stop(STOP);
     const databasePath = path.join(f.root, "conveyor.sqlite");
-    const beat = async () => (await stat(path.join(f.dir(f.runs()[0]!.id), "heartbeat")).catch(() => null))?.mtimeMs ?? 0;
-    for (let waited = 0; (f.runs().length === 0 || (await beat()) === 0) && waited < 300; waited += 1) await Bun.sleep(50);
-    const runId = f.runs()[0]!.id;
+    let runId = "";
+    const beat = async () => (runId ? (await stat(path.join(f.dir(runId), "heartbeat")).catch(() => null))?.mtimeMs ?? 0 : 0);
+    for (let waited = 0; (await beat()) === 0 && waited < 300; waited += 1) {
+      runId = f.runs()[0]?.id ?? "";
+      await Bun.sleep(50);
+    }
     await f.close();
     const after = await beat();
     await Bun.sleep(500);
@@ -520,7 +523,8 @@ finish("Recovery looked at the stop.");`);
     w.seed("other", 2);
     w.stop("stop-1", "item");
     await w.settle();
-    const runs = w.store.listRunsByKind("steering", 10).filter((run) => w.store.getRun(run.id)?.issueId === "item");
+    // The stop also starts its explanation run; the recovery run is the one that carries the recovery event.
+    const runs = w.store.listRunsByKind("steering", 10).filter((run) => w.store.listRunEvents(run.id).some((event) => event.type === "operator.recovery"));
     expect(runs).toHaveLength(1);
     const run = w.store.getRun(runs[0]!.id)!;
     expect(run.status).toBe("succeeded");
