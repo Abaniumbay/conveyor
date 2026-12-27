@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { explainStop, MAX_RETRY_LATER_MINUTES } from "../../src/core/stop-explanation";
 import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
@@ -198,6 +199,39 @@ describe("GitHub outage wait", () => {
       expect(Date.parse(since)).toBeGreaterThanOrEqual(before - 1);
       expect(Date.parse(since)).toBeLessThanOrEqual(Date.now());
       expect(service.githubOutage()).toBeNull();
+    } finally {
+      await service.close();
+    }
+  });
+
+  test("AC-11.1 AC-12.1 AC-12.2: with no Operator the explanation says GitHub was unavailable since the first failure, recommends retrying later, and choosing it schedules the retry", async () => {
+    const { service, store, fake } = await setup("github: { outageWaitLimit: 150ms }\n");
+    try {
+      await service.tick();
+      await until(() => fake.probes >= 1, "a probe");
+      fake.labelFailure = null;
+      await until(() => fake.labelWrites.some((labels) => labels.includes("conveyor:needs-intervention")), "needs-intervention");
+      const note = store.listConversationMessages("issue").map((entry) => entry.message).find((message) => message.includes("github.outageWaitLimit"))!;
+      const since = /since (\S+?);/.exec(note)![1]!;
+      store.setIssueProjection("issue", { stage: "implementation", state: "needs-intervention", warning: null });
+      const view = explainStop(store, "issue")!;
+      expect(view.certainty).toBe("certain");
+      expect(view.why).toContain("GitHub");
+      expect(view.why).toContain("unavailable");
+      expect(view.why).toContain(since);
+      const recommended = view.options.filter((option) => option.recommended);
+      expect(recommended).toHaveLength(1);
+      expect(recommended[0]).toMatchObject({ kind: "retry-later" });
+      expect(Number.isInteger(recommended[0]!.delayMinutes)).toBe(true);
+      expect(recommended[0]!.delayMinutes!).toBeGreaterThanOrEqual(1);
+      expect(recommended[0]!.delayMinutes!).toBeLessThanOrEqual(MAX_RETRY_LATER_MINUTES);
+      expect(recommended[0]!.recommendedReason?.trim()).toBeTruthy();
+      const before = Date.now();
+      const result = await service.webSources().commands.dispatch("item.choose", { issueId: "issue", optionId: recommended[0]!.id, note: "" }, { kind: "user", id: "owner", name: "owner", role: "superuser" });
+      expect(result).toMatchObject({ result: { status: "scheduled" } });
+      const retry = store.stopExplanations().pendingRetry("issue", view.stopId)!;
+      expect(retry).not.toBeNull();
+      expect(Math.abs(Date.parse(retry.runAt) - (before + recommended[0]!.delayMinutes! * 60_000))).toBeLessThan(60_000);
     } finally {
       await service.close();
     }
