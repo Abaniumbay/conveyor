@@ -77,6 +77,12 @@ export interface RecoveryOptions {
   execution?: import("../../src/execution/types").ExecutionBackend;
   /** Sets the retry backoff in ms. */
   backoff?: number;
+  /** The world's directory, when the test needs one the sandbox can see (not under /tmp). */
+  root?: string;
+  /** The Claude Code runner's command and login directory (`fallback`, and `standby`'s runner). */
+  claude?: { command: string; configDir?: string };
+  /** Run the Operator on its real harness (`harnesses`) instead of the scripted run body. */
+  realOperator?: true;
 }
 
 const SUMMARY = { summary: "done", sessionId: null, usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }, durationMs: 1, exitCode: 0, stderr: "" };
@@ -102,7 +108,7 @@ function recoveryConfig(root: string, options: RecoveryOptions): ConveyorConfig 
     },
     runners: {
       codex: { type: "codex", command: "codex", sandbox: "workspace-write", automaticApprovals: true },
-      fallback: { type: "claude-code", command: "claude" },
+      fallback: { type: "claude-code", command: options.claude?.command ?? "claude", ...(options.claude?.configDir ? { configDir: options.claude.configDir } : {}) },
     },
     labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked", error: "conveyor:error", "needs-intervention": "conveyor:needs-intervention", done: "conveyor:done" }, metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" } },
     agents: {
@@ -119,7 +125,7 @@ function recoveryConfig(root: string, options: RecoveryOptions): ConveyorConfig 
 }
 
 export async function recoveryWorld(options: RecoveryOptions = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), "conveyor-recovery-"));
+  const root = options.root ?? await mkdtemp(path.join(tmpdir(), "conveyor-recovery-"));
   const instructions = path.join(root, "operator.md");
   await writeFile(instructions, "Recover stops.");
   const databasePath = path.join(root, "conveyor.sqlite");
@@ -196,7 +202,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
       ...(options.harnesses ? { harnesses: options.harnesses } : {}),
       ...(options.execution ? { execution: options.execution } : {}),
       codeHosts: new CodeHostRegistry().register("github", host),
-      steering: async (input) => {
+      ...(options.realOperator ? {} : { steering: async (input: SteeringRunInput) => {
         const contextFile = input.mcp!.args[input.mcp!.args.indexOf("--context") + 1]!;
         const context = JSON.parse(await readFile(contextFile, "utf8")) as { control: { token: string }; allowedTools: string[] };
         const agent = input.command === (options.primary === "standby" ? "codex" : "claude") ? "fallback" : "primary";
@@ -212,7 +218,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
         const interrupted = new Promise<never>((_, reject) => input.signal?.addEventListener("abort", () => reject(new Error("the run was interrupted")), { once: true }));
         await Promise.race([body({ input, agent, index: runs.length - 1, allowedTools: context.allowedTools, call, attempt }), interrupted]);
         return SUMMARY;
-      },
+      } }),
     });
   }
   let live: ConveyorService = service;

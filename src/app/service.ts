@@ -1018,6 +1018,10 @@ export class ConveyorService {
       repositorySummaries: (issues) => this.repositorySummaries(issues),
       repositoryErrors: () => [...this.#sync.onboardingErrors.entries(), ...this.#sync.reconcileErrors.entries()],
       lastReconciledAt: () => this.#sync.lastReconciledAt,
+      operatorProblem: () => {
+        const steering = this.config.web?.steering;
+        return steering ? this.#steering.operatorProblem(steering.agent) : null;
+      },
       drain: () => this.#admission.current,
       githubOutage: () => this.githubOutage(),
       retryWaiting: (issueId) => this.#infrastructureFailures.get(issueId)?.waiting ?? null,

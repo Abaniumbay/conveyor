@@ -525,6 +525,10 @@ export interface SteeringRunViewModel {
 export interface SteeringViewModel {
   enabled: boolean;
   agent: string | null;
+  /** Why the configured Operator cannot work (its runner cannot run it); null when it can or none is configured. */
+  problem?: string | null;
+  /** Why the most recent Operator run of any kind failed; null unless that run failed. */
+  latestFailure?: string | null;
   selected: SteeringRunViewModel | null;
   recent: readonly { id: string; status: string; startedAt: string }[];
 }

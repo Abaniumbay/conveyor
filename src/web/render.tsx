@@ -1600,12 +1600,16 @@ function AgentPanel({ model }: { model: DashboardViewModel }) {
   const steering = model.steering;
   const selected = steering.selected;
   const running = selected?.status === "running";
+  const unusable = steering.enabled && Boolean(steering.problem);
   return (
     <section class="agent-panel" data-steering-run={running ? selected.id : undefined}>
       <header class="section-heading agent-heading">
         <div>
           <h2>Operator</h2>
-          <p>{steering.enabled ? `Connected to ${steering.agent}. Ask the operator to inspect or change the system.` : "No operator is configured."}</p>
+          {unusable
+            ? <p class="agent-problem" role="alert"><strong>The Operator cannot work.</strong> {steering.problem}. Point web.steering.agent at an agent on a Codex or Claude Code runner.</p>
+            : <p>{steering.enabled ? `Connected to ${steering.agent}. Ask the operator to inspect or change the system.` : "No operator is configured."}</p>}
+          {steering.latestFailure && <p class="agent-failure" role="status"><strong>The latest Operator run failed:</strong> {steering.latestFailure}</p>}
         </div>
         {selected && <span class={`run-status run-status--${selected.status}`}>{selected.status}</span>}
       </header>
@@ -1624,10 +1628,10 @@ function AgentPanel({ model }: { model: DashboardViewModel }) {
           {canManageDashboard(model) && <form class="agent-compose" method="post" action="/steering">
             <input type="hidden" name="csrf" value={model.csrfToken} />
             <label for="steering-prompt">Request</label>
-            <textarea id="steering-prompt" name="prompt" maxLength={12000} rows={5} required disabled={!steering.enabled || running} placeholder="For example: inspect why issue #152 is blocked and fix any clear Conveyor configuration problem." />
+            <textarea id="steering-prompt" name="prompt" maxLength={12000} rows={5} required disabled={!steering.enabled || unusable || running} placeholder="For example: inspect why issue #152 is blocked and fix any clear Conveyor configuration problem." />
             <div class="compose-actions">
               <span>{running ? "Wait for the current agent to finish." : "The final response is retained as a report."}</span>
-              <button type="submit" class="action-button action-button--primary" disabled={!steering.enabled || running}>Send to operator</button>
+              <button type="submit" class="action-button action-button--primary" disabled={!steering.enabled || unusable || running}>Send to operator</button>
             </div>
           </form>}
         </div>

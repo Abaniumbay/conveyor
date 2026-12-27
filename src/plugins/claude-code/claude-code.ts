@@ -36,6 +36,10 @@ export interface ClaudeCodeRunInput extends HarnessRunInput {
   resumeSessionId?: string;
   /** Test seam: where and with which trust anchor the `claude login` credential is refreshed (default Anthropic's). */
   loginRefresh?: RefreshOptions;
+  /** An Operator run: its final message is the free-text report, not a producer result. */
+  report?: boolean;
+  /** An Operator run with only a fresh scratch filesystem in place of its workspace. */
+  confined?: boolean;
 }
 
 export type ClaudeCodeErrorKind = "usage-limit" | "sandbox" | "process" | "protocol" | "invalid-result" | "timeout" | "interrupted";
@@ -221,7 +225,7 @@ export function claudeArguments(input: ClaudeCodeRunInput, schema: string, mcpCo
     "--allowedTools", [...fileTools, ...web, "mcp__conveyor", ...serverTools].join(","),
     // acceptEdits accepts edits inside the working directory only; anything else would need a prompt, so it is refused.
     "--permission-mode", writes ? "acceptEdits" : "dontAsk",
-    "--json-schema", schema,
+    ...(input.report ? [] : ["--json-schema", schema]),
   ];
   if (input.model) args.push("--model", input.model);
   // Claude Code has no "ultra"; the strongest it offers is "max".
@@ -283,10 +287,10 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
   }
   await mkdir(input.artifactsDirectory, { recursive: true });
   const artifactsDirectory = resolveFilesystemPath(input.artifactsDirectory);
-  const workspace = resolveFilesystemPath(input.workspace);
   assertNoHostTmpWritableRoots(input.writableRoots);
   const writableRoots = (input.writableRoots ?? []).filter(existsSync).map(resolveFilesystemPath);
   const scratch = await acquireScratch(input.temporaryDirectory);
+  const workspace = input.confined ? scratch.path : resolveFilesystemPath(input.workspace);
   const startedAt = performance.now();
   let privateHome: string | undefined;
   let privateHomeClearAttempted = false;
@@ -407,6 +411,23 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     }
     if (invalidLine) throw new ClaudeCodeRunnerError(`Claude Code emitted invalid JSONL: ${invalidLine}`, "protocol", exitCode, stderr);
     if (!final) throw new ClaudeCodeRunnerError("Claude Code finished without a result event", "protocol", exitCode, stderr);
+
+    if (input.report) {
+      const report = final.result?.trim();
+      if (!report) throw new ClaudeCodeRunnerError("Claude Code finished without a final report", "protocol", exitCode, stderr);
+      const usage = { ...EMPTY_USAGE };
+      const reported = final.usage ?? {};
+      usage.cachedTokens = reported.cache_read_input_tokens ?? 0;
+      usage.inputTokens = (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + usage.cachedTokens;
+      usage.outputTokens = reported.output_tokens ?? 0;
+      if (messageUsage.seen) Object.assign(usage, messageUsage.totals());
+      const cleanupError = await clearPrivateHome();
+      return {
+        stageResult: { outcome: "success", status: "done", summary: report, reason: null, metrics: {} },
+        sessionId, usage, cost: { ...UNAVAILABLE_COST }, durationMs, exitCode, artifacts: [], stderr,
+        ...(cleanupError ? { cleanupError } : {}),
+      };
+    }
 
     const parsed = producerResultSchema.safeParse(final.structured_output);
     if (!parsed.success) {

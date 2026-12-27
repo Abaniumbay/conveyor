@@ -54,6 +54,8 @@ export interface DashboardSources {
   repositorySummaries(issues?: readonly StoredIssue[]): RepositorySummaries;
   /** Onboarding errors, then reconciliation errors, by repository id. */
   repositoryErrors(): Array<[repository: string, message: string]>;
+  /** Why the configured steering agent cannot run the Operator (its runner type and the reason), or null when it can or none is configured. */
+  operatorProblem(): { reason: string; runnerType: string | null } | null;
   /** When the last pass over every repository finished, or null before the first. */
   lastReconciledAt(): string | null;
   /** The running drain, or null while work is admitted. */
