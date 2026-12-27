@@ -296,3 +296,18 @@ describe("the version the fragments call for", () => {
     expect(workflow).toContain("bun run release start --summary-from-commits --yes");
   });
 });
+
+describe("the staging gate on a release", () => {
+  test.each([
+    ["release-start.yml", "Open the release pull request", "HEAD"],
+    ["release-tag.yml", "Tag the release commit and start the Release workflow", "$MERGED^"],
+  ])("%s refuses without a pass before it publishes anything", async (file, publishing, commit) => {
+    const text = await Bun.file(path.join(import.meta.dir, "../../.github/workflows", file)).text();
+    const gate = text.indexOf("Require the staging gate");
+    expect(gate).toBeGreaterThan(0);
+    expect(gate).toBeLessThan(text.indexOf(`- name: ${publishing}\n        env:`));
+    expect(text).toContain("statuses: read");
+    expect(text).toContain(`git rev-parse "${commit}"`);
+    expect(text).toContain('select(.context == "staging-gate")');
+  });
+});

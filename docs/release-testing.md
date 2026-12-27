@@ -8,6 +8,21 @@ Staging is a second installation with its own home, port, workers and a throwawa
 points at a repository a production installation manages. The scenarios test Conveyor itself, not any project's
 tool chain: the sample repository is small and needs only what the agent image holds.
 
+## The gate
+
+`scripts/staging-gate.ts` runs scenarios 1 (inside every item), 2 to 5 and the settings check on the commit staging
+runs, and records the result as the `staging-gate` commit status. The Start release and Tag release workflows
+refuse a commit without a pass. Run it on the coordinator, from staging's checkout:
+
+```sh
+bun run scripts/staging-gate.ts --conveyor <staging executable> --home <staging home> \
+  --sample <owner/sample> --repository <configured id> --source <owner/conveyor> \
+  --worker-commit-file <file the worker writes its commit to> --settings-home <production home, or a copy>
+```
+
+A failure is read in its output and on the items themselves. There is no way to release past it: fix the cause, or
+fix the scenario if it is the scenario that is wrong.
+
 ## 1. Before any scenario
 
 1. **Staging runs the code under test.** `conveyor status` on staging shows the commit you mean to release. Do not
