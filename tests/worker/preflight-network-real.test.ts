@@ -4,6 +4,8 @@
 // resolution and dialing seams pointing named hosts at local listeners that count connections. Skipped, with the reason, unless a
 // rootless Podman and the test image are usable here (tests/support/container-engine.ts); the Real Podman CI job
 // (CONVEYOR_REQUIRE_REAL_ENGINE) fails the file instead.
+// Limit: the check's name resolution and dialing are pointed at local listeners through the backend's `resolve`/`dial` seams, which the worker's
+// own job handling (`WorkerJobs`) cannot take; the agent workload's own attempt at a denied host goes through the same data-plane proxy as the probe.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import net from "node:net";

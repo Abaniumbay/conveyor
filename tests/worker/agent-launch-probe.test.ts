@@ -35,10 +35,10 @@ async function launched(argv: string[] | undefined) {
   return await seen!;
 }
 
-test("AC-13.1 AC-19.1 a probe started through the agent launch gets the run network's proxy variables in its environment", async () => {
+test("AC-13.1 AC-19.1 a probe started through the agent launch gets the run network's data-plane proxy variables through env, which the run's own control-plane environment cannot replace", async () => {
   const probe = await launched(["/bin/sh", "/workspace/probe.sh"]);
-  expect(probe.argv).toEqual(["/bin/sh", "/workspace/probe.sh"]);
-  expect(probe.environment.HTTPS_PROXY).toBe("http://127.0.0.1:3128");
+  expect(probe.argv).toEqual(["env", "HTTPS_PROXY=http://127.0.0.1:3128", "/bin/sh", "/workspace/probe.sh"]);
+  expect(probe.environment.HTTPS_PROXY).toBeUndefined();
 });
 
 test("AC-13.1 the harness of an agent run does not get them in its environment: it carries them in its own command environment", async () => {

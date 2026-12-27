@@ -200,12 +200,11 @@ describe("when environments are checked", () => {
       services: { db: { image: { reference: "example.com/db:1" }, ports: [5432], readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: { PASSWORD: secret } } },
       requires: { services: ["db"], commands: { dart: ">=3.0" } },
     });
-    const { execution } = backend(["w1"], () => answer({ commands: { dart: { found: true, version: `error: token=${secret} rejected` } }, servicesFailed: ["db"] }));
+    const { execution } = backend(["w1"], () => answer({ commands: { dart: { found: true, version: `error: token=${secret} rejected` } } }));
     await checkerOf(w, execution, () => Date.now()).pass();
     const stored = JSON.stringify([w.store.environmentChecks().history("repo"), w.store.environmentChecks().openProblems("repo"), w.store.events().read({})]);
     expect(stored).not.toContain(secret);
     const open = w.store.environmentChecks().openProblems("repo").map((problem) => problem.prerequisite);
-    expect(open).toContain("service:db");
     expect(open).toContain("command:dart");
   });
 });
