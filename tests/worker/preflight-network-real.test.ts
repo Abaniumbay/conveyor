@@ -95,35 +95,38 @@ async function probeHosts(kind: "agent" | "script", hosts: Named[]) {
   return { reached, connections: Object.fromEntries(hosts.map((host) => [host.name, listeners.get(host.name)!.connections()])), elapsedMs, stdout };
 }
 
+type Kind = "agent" | "script";
 const reason = unusableReason(REAL_ENGINES[0]);
 (reason ? describe.skip : describe)("the host check of the environment preflight goes through the network guard of its launch", () => {
-  for (const kind of ["agent", "script"] as const) {
-    test(`AC-13.1 AC-14.1 AC-14.2 ${kind}: a host the policy denies is named unreachable and never dialed; an allowed one passes`, async () => {
-      const seen = await probeHosts(kind, [
-        { name: "allowed.example.com", behaviour: "answers", allowed: true },
-        { name: "denied.example.com", behaviour: "answers", allowed: false },
-      ]);
-      expect(seen.reached).toEqual({ "allowed.example.com": true, "denied.example.com": false });
-      expect(seen.connections["denied.example.com"]).toBe(0);
-      expect(seen.connections["allowed.example.com"]).toBeGreaterThan(0);
-    });
-
-    test(`AC-19.1 ${kind}: a host that is allowed but down and one the policy denies are named, an allowed host that answers is not`, async () => {
-      const seen = await probeHosts(kind, [
-        { name: "down.example.com", behaviour: "closed", allowed: true },
-        { name: "up.example.com", behaviour: "answers", allowed: true },
-        { name: "refused.example.com", behaviour: "answers", allowed: false },
-      ]);
-      expect(Object.entries(seen.reached).filter(([, ok]) => !ok).map(([name]) => name).sort()).toEqual(["down.example.com", "refused.example.com"]);
-      expect(seen.connections["refused.example.com"]).toBe(0);
-    });
-
-    test(`AC-19.2 ${kind}: a host that accepts and never answers does not hang the check`, async () => {
-      const seen = await probeHosts(kind, [{ name: "stalls.example.com", behaviour: "stalls", allowed: true }]);
-      expect(seen.reached["stalls.example.com"]).toBe(false);
-      expect(seen.elapsedMs).toBeLessThan(60_000);
-    });
-  }
+  const denied = async (kind: Kind) => {
+    const seen = await probeHosts(kind, [
+      { name: "allowed.example.com", behaviour: "answers", allowed: true },
+      { name: "denied.example.com", behaviour: "answers", allowed: false },
+    ]);
+    expect(seen.reached).toEqual({ "allowed.example.com": true, "denied.example.com": false });
+    expect(seen.connections["denied.example.com"]).toBe(0);
+    expect(seen.connections["allowed.example.com"]).toBeGreaterThan(0);
+  };
+  const downAndDenied = async (kind: Kind) => {
+    const seen = await probeHosts(kind, [
+      { name: "down.example.com", behaviour: "closed", allowed: true },
+      { name: "up.example.com", behaviour: "answers", allowed: true },
+      { name: "refused.example.com", behaviour: "answers", allowed: false },
+    ]);
+    expect(Object.entries(seen.reached).filter(([, ok]) => !ok).map(([name]) => name).sort()).toEqual(["down.example.com", "refused.example.com"]);
+    expect(seen.connections["refused.example.com"]).toBe(0);
+  };
+  const stalls = async (kind: Kind) => {
+    const seen = await probeHosts(kind, [{ name: "stalls.example.com", behaviour: "stalls", allowed: true }]);
+    expect(seen.reached["stalls.example.com"]).toBe(false);
+    expect(seen.elapsedMs).toBeLessThan(60_000);
+  };
+  test("AC-13.1 AC-14.1 AC-14.2 agent: a host the policy denies is named unreachable and never dialed; an allowed one passes", () => denied("agent"));
+  test("AC-13.1 AC-14.1 AC-14.2 script: a host the policy denies is named unreachable and never dialed; an allowed one passes", () => denied("script"));
+  test("AC-19.1 agent: a host that is allowed but down and one the policy denies are named, an allowed host that answers is not", () => downAndDenied("agent"));
+  test("AC-19.1 script: a host that is allowed but down and one the policy denies are named, an allowed host that answers is not", () => downAndDenied("script"));
+  test("AC-19.2 agent: a host that accepts and never answers does not hang the check", () => stalls("agent"));
+  test("AC-19.2 script: a host that accepts and never answers does not hang the check", () => stalls("script"));
 
   test("AC-13.2 a launch without any allowed host gives the host check no network, and no listener is dialed", async () => {
     const seen = await probeHosts("agent", [{ name: "example.com", behaviour: "answers", allowed: false }]);
