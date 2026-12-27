@@ -7,7 +7,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import path from "node:path";
 
 import { hostPlatform } from "../../src/isolation/image-preparation";
-import { killedForOwnLimit, MEMORY_CAPTURE_FILE, MEMORY_CAPTURE_TARGET, removeContainer, renderContainerArgv, watchProcessLimit } from "../../src/isolation/container-launch";
+import { killedAtLimit, killedForOwnLimit, MEMORY_CAPTURE_FILE, MEMORY_PEAK_FILE, MEMORY_CAPTURE_TARGET, removeContainer, renderContainerArgv, watchProcessLimit } from "../../src/isolation/container-launch";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { NOTHING, remoteWorld } from "../support/remote-world";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
@@ -62,7 +62,8 @@ const reason = unusableReason(ENGINE);
       expect(await run.child.exited, `attempt ${attempt}: ${await run.stderr()}`).toBe(3);
       const events = await run.read();
       expect(events, `attempt ${attempt}`).not.toBeNull();
-      expect(killedForOwnLimit(events!), `attempt ${attempt}: ${events}`).toBe(true);
+      const peak = await readFile(path.join(run.capture, MEMORY_PEAK_FILE), "utf8").catch(() => null);
+      expect(killedAtLimit(events!, peak, MEMORY), `attempt ${attempt}: ${events} peak ${peak}`).toBe(true);
       expect(run.gone()).toBe(true);
     }
   });
@@ -129,6 +130,9 @@ async function importImage(tag: string, applets: string[]): Promise<void> {
   await copyFile(busybox, path.join(root, "bin/busybox"));
   await chmod(path.join(root, "bin/busybox"), 0o755);
   for (const applet of applets) await symlink("busybox", path.join(root, "bin", applet));
+  // The libraries of the Bun executable that a run mounts into the image and runs there, as the CI job's test image carries them.
+  const libraries = Bun.spawnSync(["sh", "-c", 'ldd "$1" | tr -s " \\t" "\\n\\n" | grep "^/" | sort -u | while read -r library; do cp --parents -L "$library" "$0"; done', root, process.execPath], { stderr: "pipe" });
+  expect(libraries.exitCode, libraries.stderr.toString()).toBe(0);
   const imported = Bun.spawnSync(["sh", "-c", 'tar -C "$0" -c . | podman import - "$1"', root, tag], { stderr: "pipe" });
   expect(imported.exitCode, imported.stderr.toString()).toBe(0);
   cleanups.push(() => Bun.spawnSync([ENGINE, "rmi", "--force", tag]));
