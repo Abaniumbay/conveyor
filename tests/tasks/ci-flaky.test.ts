@@ -494,13 +494,15 @@ describe("the rerun budget", () => {
   test("with no rerun, a return without a new commit stops at once and shows what CI wrote", async () => {
     const w = await ciWorld({ ci: { flaky: { maxReruns: 0 } } });
     w.provider.runs = [ciRun("test", "failed", { id: "run-1" })];
-    w.provider.logs["run-1"] = "ERROR: expected greeting hello, got bye";
+    w.provider.logs["run-1"] = [...Array.from({ length: 80 }, (_, i) => `ok ${i} passing`), "ERROR: expected greeting hello, got bye", "##[error]Process completed with exit code 1.", "Post job cleanup."].join("\n");
     const first = await visit(w);
     expect(first.status).toBe("fail");
     expect(first).not.toHaveProperty("route");
     const again = await visit(w);
     expect(again).toMatchObject({ status: "fail", route: { stop: "needs-intervention" } });
-    expect(JSON.stringify(again)).toContain("expected greeting hello, got bye");
+    const message = (again as { message: string }).message;
+    expect(message).toContain("ERROR: expected greeting hello, got bye");
+    expect(message).not.toContain("ok 0 passing");
     expect(w.provider.reruns()).toEqual([]);
   });
 

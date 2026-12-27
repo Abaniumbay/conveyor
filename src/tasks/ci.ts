@@ -354,6 +354,14 @@ function waitForCi(scope: GateScope, rerun: FailedRun[], settleSeconds: number):
   return pending(`Waiting for CI at ${sha}: ${waitingOn.join(", ") || "checks to register"}.`, ciWait(context.repository!.address, change, snapshot.headSha, waitingOn.length, settleSeconds * 1_000 - elapsedMs));
 }
 
+/** A failed run's log at its error: the lines up to the last `##[error]`, else its last lines. The whole log stays in the evidence. */
+function errorLines(run: FailedRun): string {
+  const lines = (run.log ?? "").split("\n").filter((line) => line.trim() !== "");
+  const at = lines.findLastIndex((line) => line.includes("##[error]"));
+  const end = at < 0 ? lines.length : at + 1;
+  return [`${run.name}${run.url ? ` (${run.url})` : ""}:`, ...lines.slice(Math.max(0, end - 12), end)].join("\n");
+}
+
 /**
  * With no automatic rerun, a later visit that finds the same head with the very same failed runs can only fail again:
  * the item came back without a new commit. It stops at once, showing what CI wrote, instead of being sent round until
@@ -369,7 +377,7 @@ function unchangedFailure({ deps, change, snapshot, sha, instance, logLines }: G
   if (!earlier) return null;
   const report = describeCiFailure(change.url, sha, boundedFailureRuns(failures, logLines));
   return fail(
-    [`${report.reason} No new commit was made since, so the same code would fail the same way.`, ...report.sections].join("\n"),
+    [`${report.reason} No new commit was made since, so the same code would fail the same way.`, ...failures.map(errorLines)].join("\n"),
     { route: { stop: "needs-intervention" }, details: { requiredFixes: report.requiredFixes, evidence: report.sections } },
   );
 }
