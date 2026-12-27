@@ -791,3 +791,28 @@ pipelines:
     expect(outcome).toBe("accepted");
   });
 });
+
+describe("settings.stopFreeTarget", () => {
+  const withTarget = (value: string) => ({ header: HEADER.replace("  artifacts: /tmp/artifacts\n", `  artifacts: /tmp/artifacts\n  stopFreeTarget: ${value}\n`) });
+  const body = `${repository()}\n${NATIVE_PIPELINE}`;
+
+  test("AC-20.1 defaults to 90 percent", async () => {
+    const { config } = await load(body);
+    expect(config.settings.stopFreeTarget).toBe(90);
+  });
+
+  test("AC-21.1 takes any number from 0 to 100, both ends included", async () => {
+    for (const value of [75, 0, 100, 62.5]) {
+      const { config } = await load(body, withTarget(String(value)));
+      expect(config.settings.stopFreeTarget).toBe(value);
+    }
+  });
+
+  test("AC-22.1 a target below 0, above 100 or not a number fails loading and names the setting", async () => {
+    for (const value of ["-1", "100.01", "101", "high"]) {
+      const error = await load(body, withTarget(value)).then(() => null, (thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(ConfigError);
+      expect((error as Error).message).toContain("settings.stopFreeTarget");
+    }
+  });
+});

@@ -43,8 +43,10 @@ Each event has:
 | `item.stopSummaryRecorded` | fact | Legacy: the Operator recorded a short advice summary for an item's stop. No longer emitted; kept so older events still read. | `stopId`: string |
 | `item.unpromoted` | fact | An item's promotion ended: an operator undid it, or the item is done. | - |
 | `item.updated` | fact | A source issue's title, body, state, labels, parent or accepted text changed; `changed` names the fields. | `number`: integer<br>`changed`: (`"title"` \| `"body"` \| `"state"` \| `"labels"` \| `"parent"` \| `"acceptedText"`)[] |
-| `journey.recorded` | fact | A journey entry (a stage transition, resume or restart) completed or failed. | `transitionId`: string<br>`kind`: string<br>`fromStage`: string \| null<br>`toStage`: string \| null<br>`status`: `"completed"` \| `"failed"` |
+| `item.workflowLabelsEdited` | fact | A person changed an item's stage or state labels on the source; Conveyor's own label writes are not recorded this way. | `number`: integer |
+| `journey.recorded` | fact | A journey entry (a stage transition, resume or restart) completed or failed; a stop also names its `cause`. | `transitionId`: string<br>`kind`: string<br>`fromStage`: string \| null<br>`toStage`: string \| null<br>`status`: `"completed"` \| `"failed"`<br>`cause`: `"Environment"` \| `"Usage limit or login"` \| `"CI failure"` \| `"Flaky test"` \| `"Deploy"` \| `"Return limit"` \| `"Missing evidence"` \| `"Dependency"` \| `"Needs a decision"` \| `"Other"` |
 | `stage.stateChanged` | fact | An item's stage record (stage, status or feedback cycle) changed. | `stageId`: string<br>`status`: string<br>`feedbackCycle`: integer |
+| `stop.causeCorrected` | fact | A person or the Operator corrected the cause of a stop; `stopId` names the stop and `cause` is its new cause. | `stopId`: string<br>`cause`: `"Environment"` \| `"Usage limit or login"` \| `"CI failure"` \| `"Flaky test"` \| `"Deploy"` \| `"Return limit"` \| `"Missing evidence"` \| `"Dependency"` \| `"Needs a decision"` \| `"Other"` |
 
 ### Execution
 
