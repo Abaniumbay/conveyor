@@ -11,6 +11,7 @@ import { CONTAINER_WORKSPACE, jobPodKey, podName, removeOwnedContainers, type Co
 import { prepareImage } from "../isolation/image-preparation";
 import { composeDocument, environmentNames } from "../isolation/pod-services";
 import type { ContainerScriptJob } from "../isolation/script-launch";
+import { redact } from "../environment/evaluate";
 import { log } from "../log/logger";
 import type { WorkerClient } from "./client";
 import { serveCode } from "./code-exchange";
@@ -159,6 +160,13 @@ function readProbe(output: string, spec: Pick<PreflightRequest, "commands" | "ho
 
 /** A job's folder has a short name: the run network puts sockets in it, and their paths are limited to about a hundred bytes. */
 const folderName = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 12);
+
+/** The last 2,000 characters a stream wrote. */
+async function endOf(stream: AsyncIterable<Uint8Array>): Promise<string> {
+  let text = "";
+  for await (const bytes of stream) text = (text + new TextDecoder().decode(bytes)).slice(-2_000);
+  return text;
+}
 
 /** The longest path of a socket that a job below `root` needs. */
 export const jobSocketPath = (root: string) => path.join(root, folderName(""), "net", "control.sock");
@@ -345,7 +353,11 @@ export class WorkerJobs {
     const [out, err, code] = await Promise.all([read("stdout"), read("stderr"), running.exited.catch(() => 1)]);
     const empty = { git: answer.git, commands: answer.commands, hosts: answer.hosts, harness: answer.harness };
     // What `podman run` exits with when the container could not be created or its command invoked: the sandbox did not start.
-    if ([125, 126, 127].includes(code) && !out.includes("git ")) return { ...empty, sandbox: { ok: false, message: (err.trim() || `the engine exited with ${code}`).slice(0, 2_000) } };
+    if ([125, 126, 127].includes(code) && !out.includes("git ")) {
+      // The coordinator reports only the phrases it knows of an engine's message; the whole end of it is kept here, on the worker.
+      log.warn("A preflight container did not start", { image: spec.image.reference, exit: code, output: redact(err.trim().slice(-2_000), []) });
+      return { ...empty, sandbox: { ok: false, message: (err.trim() || `the engine exited with ${code}`).slice(0, 2_000) } };
+    }
     const probed = readProbe(out, spec);
     const harness = spec.launch === "agent" && answer.harness?.startable ? { startable: await this.#harnessStarts(spec, path.dirname(started.folder), started.folder, signal) } : answer.harness;
     return { ...probed, sandbox: { ok: true }, harness };
@@ -353,7 +365,8 @@ export class WorkerJobs {
 
   /** Whether the installed harness starts through the launch of an agent run: its executable is there, but its interpreter or libraries may not be in this image or sandbox. */
   async #harnessStarts(spec: PreflightRequest, directory: string, workspace: string, signal: AbortSignal): Promise<boolean> {
-    const folder = path.join(directory, "harness");
+    // A short name: the sockets below it must fit the operating system's path limit, and a real run is not this deep.
+    const folder = path.join(directory, "h");
     await mkdir(folder, { mode: 0o700 });
     let run: PreparedExecution | undefined;
     try {
@@ -362,10 +375,12 @@ export class WorkerJobs {
       run = prepared;
       const started = run.start("");
       signal.addEventListener("abort", () => started.kill(), { once: true });
-      const drain = async (stream: AsyncIterable<Uint8Array>) => { for await (const _ of stream) { /* only the exit matters */ } };
-      const [code] = await Promise.all([started.exited.catch(() => 1), drain(started.stdout), drain(started.stderr)]);
+      const [code, out, err] = await Promise.all([started.exited.catch(() => 1), endOf(started.stdout), endOf(started.stderr)]);
+      // The result only says whether it started, so what it wrote is kept here, on the worker.
+      if (code !== 0) log.warn("The agent tool did not start in this environment", { harness: spec.harness, exit: code, output: redact(err.trim() || out.trim(), []) });
       return code === 0;
-    } catch {
+    } catch (error) {
+      log.warn("The agent tool could not be checked in this environment", { harness: spec.harness }, error);
       return false;
     } finally {
       await run?.close().catch((error: unknown) => log.warn("A harness check could not be removed", {}, error));
