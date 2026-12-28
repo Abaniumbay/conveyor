@@ -13,7 +13,7 @@ import { GitHubAdapter, type GitHubTransport, type GitHubTransportRequest } from
 import { renderDashboard } from "../support/render-dashboard";
 import { githubPlugins } from "../support/plugins";
 import { dashboardViews } from "../support/dashboard";
-import { until as waitUntil } from "../support/wait";
+import { until as waitUntil, afterReactions } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -474,7 +474,7 @@ describe("persisted wake-ups", () => {
     first.store.setStageState({ issueId: "holder", stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: config.hash });
     schedule(first.service);
     expect(first.executed).toEqual(["issue"]);
-    await Bun.sleep(0);
+    await afterReactions();
     await internals.updateStatusComment("issue");
     expect(first.statusComments.at(-1)).not.toContain("Queued");
     expect(first.statusComments.at(-1)).not.toContain("global runner slots 1/1 busy: #2");
@@ -880,10 +880,10 @@ describe("steps on workers", () => {
   test("an item gives its runner up while its step is on a worker, and the next item starts at once", async () => {
     const { first, workers, worker } = await scriptNext("runScript", true);
     workers.grantLease(worker, "other", { repositoryId: "repo", itemId: "another", stageId: "implementation", stepId: "runScript" });
-    await Bun.sleep(0);
+    await afterReactions();
     expect(first.executed).toEqual([]);
     workers.grantLease(worker, "job", { repositoryId: "repo", itemId: "holder", stageId: "implementation", stepId: "runScript" });
-    await Bun.sleep(0);
+    await afterReactions();
     expect(first.executed).toEqual(["issue"]);
     await first.service.close();
   });
@@ -905,7 +905,7 @@ describe("steps on workers", () => {
     const workers = first.store.workers();
     workers.createEnrollment("pi", "hash", new Date(Date.now() + 60_000).toISOString());
     workers.setPresence(workers.join("hash", "key")!.id, "connected");
-    await Bun.sleep(0);
+    await afterReactions();
     expect(first.executed).toEqual(["issue"]);
     await first.service.close();
   });
@@ -1011,7 +1011,7 @@ describe("an item that waits for its environment", () => {
     const { first } = await waitingForEnvironment();
     const key = { repositoryId: "repo", environment: "script" as const, workerId: "w1" };
     first.store.environmentChecks().record({ ...key, fingerprint: "f", imageId: "", startedAt: new Date().toISOString(), result: "inconclusive", prerequisites: [] });
-    await Bun.sleep(0);
+    await afterReactions();
     expect(first.executed).toEqual([]);
     await first.service.close();
   });

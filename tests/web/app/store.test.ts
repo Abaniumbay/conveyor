@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { LiveStore, type LiveEventSource, type LiveState } from "../../../src/web/app/store";
 import type { DashboardModel } from "../../../src/web/model";
+import { afterReactions } from "../../support/wait";
 
 function model(title = "Item 1"): DashboardModel {
   return {
@@ -93,7 +94,7 @@ describe("LiveStore", () => {
     const { store, requests, streams } = setup([snapshot(7), snapshot(40, "Fresh")]);
     await store.start();
     streams[0]!.send("reset", {});
-    await Bun.sleep(0);
+    await afterReactions();
     expect(requests).toEqual(["/api/v1/snapshot", "/api/v1/snapshot"]);
     expect(store.state).toMatchObject({ seq: 40, model: { items: { i1: { title: "Fresh" } } } });
   });
@@ -159,7 +160,7 @@ describe("LiveStore", () => {
     await store.start();
     streams[0]!.readyState = 2;
     streams[0]!.onerror?.(new Event("error"));
-    await Bun.sleep(0);
+    await afterReactions();
     expect(requests).toHaveLength(2);
     // A pending retry is not doubled by a check.
     store.check();

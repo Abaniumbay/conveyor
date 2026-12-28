@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { FileSink, formatRecord, Logger, Redactor, type LogRecord } from "../../src/log/logger";
 import { followLog, logFiles, openLogCursor, readLogRecords } from "../../src/log/reader";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -121,13 +122,13 @@ describe("log reader", () => {
     await writeFile(file, "");
     const seen: string[] = [];
     const controller = new AbortController();
-    const following = followLog(directory, {}, (entry) => seen.push(entry.message), controller.signal, 50);
-    await Bun.sleep(80);
+    // The cursor is opened before the follower starts, so nothing depends on when its first poll runs.
+    const following = followLog(directory, {}, (entry) => seen.push(entry.message), controller.signal, 50, await openLogCursor(directory));
     // Between two polls: a record lands in the old file, which is then rotated.
     await appendFile(file, `${JSON.stringify(record("2026-10-06T10:00:01.000Z", "info", "last before rotation"))}\n`);
     await rename(file, `${file}.1`);
     await writeFile(file, `${JSON.stringify(record("2026-10-06T10:00:02.000Z", "info", "first after rotation"))}\n`);
-    await Bun.sleep(150);
+    await waitUntil(() => seen.length === 2);
     controller.abort();
     await following;
     expect(seen).toEqual(["last before rotation", "first after rotation"]);
@@ -148,7 +149,7 @@ describe("log reader", () => {
     const followed: string[] = [];
     const controller = new AbortController();
     const following = followLog(directory, {}, (entry) => followed.push(entry.message), controller.signal, 20, cursor);
-    await Bun.sleep(100);
+    await waitUntil(() => followed.length === 2);
     controller.abort();
     await following;
     expect(followed).toEqual(["in between", "new file"]);
@@ -160,13 +161,12 @@ describe("log reader", () => {
     await writeFile(file, `${JSON.stringify(record("2026-10-06T10:00:00.000Z", "info", "before"))}\n`);
     const seen: string[] = [];
     const controller = new AbortController();
-    const following = followLog(directory, {}, (entry) => seen.push(entry.message), controller.signal, 20);
-    await Bun.sleep(60);
+    const following = followLog(directory, {}, (entry) => seen.push(entry.message), controller.signal, 20, await openLogCursor(directory));
     await appendFile(file, `${JSON.stringify(record("2026-10-06T10:00:01.000Z", "info", "appended"))}\n`);
-    await Bun.sleep(80);
+    await waitUntil(() => seen.length === 1);
     await rename(file, `${file}.1`);
     await writeFile(file, `${JSON.stringify(record("2026-10-06T10:00:02.000Z", "info", "after rotation"))}\n`);
-    await Bun.sleep(80);
+    await waitUntil(() => seen.length === 2);
     controller.abort();
     await following;
     expect(seen).toEqual(["appended", "after rotation"]);

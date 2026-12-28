@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { DiskSnapshot, DISK_SNAPSHOT_INTERVAL_MS, type DirectoryMeasure } from "../../src/app/disk-snapshot";
 import { log } from "../../src/log/logger";
-import { until as waitUntil } from "../support/wait";
+import { until as waitUntil, afterReactions } from "../support/wait";
 
 const MINUTE = 60_000;
 
@@ -36,7 +36,7 @@ function world() {
     },
   };
 }
-const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await Promise.resolve(); await Bun.sleep(0); };
+const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await Promise.resolve(); await afterReactions(); };
 
 const DIRECTORIES = { state: "/s", logs: "/l", artifacts: "/a", worktrees: "/w", backups: "/b" };
 
