@@ -161,7 +161,11 @@ describe("what a worker can and cannot check", () => {
     await until(async () => (await world.podman.calls()).some((call) => call[0] === "run" && call.includes("--pod")));
     // The limit, and the margin the check adds to it for the worker's own answer.
     jest.advanceTimersByTime(300 + 300);
-    // What the abort sets going afterwards, such as the removal of the check's pod, runs on real timers.
+    // The clock is not moved again and not handed back before the pass has ended: a timer that the abort's
+    // follow-up sets later would be dropped by switching to real timers too early.
+    let ended = false;
+    void passing.finally(() => { ended = true; });
+    await until(() => ended);
     jest.useRealTimers();
     await passing;
     expect(scriptCheck(world)?.result).toBe("inconclusive");
@@ -288,7 +292,8 @@ describe("more of what a worker checks", () => {
     const passing = checkerOf(world).pass();
     await until(async () => (await world.podman.calls()).some((call) => call[0] === "exec"));
     // Several real turns pass with the clock still: on the old step-per-turn driver this would have spent the limit.
-    for (let turn = 0; turn < 20; turn += 1) await until(() => true);
+    let turns = 0;
+    await until(() => (turns += 1) > 20);
     await writeFile(release, "");
     await passing;
     jest.useRealTimers();
