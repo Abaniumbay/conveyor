@@ -125,14 +125,14 @@ describe("the merged cohort", () => {
   test("AC-8.1 AC-9.1 a stored Deploy stop is counted under Deploy and listed by its drill-down, and an Other stop is not", async () => {
     const w = await world();
     w.item("a1", "alpha", D1, [M]);
-    w.stop("a1", at(M, -2 * H), "Deploy");
+    const deployStop = w.stop("a1", at(M, -2 * H), "Deploy");
     w.stop("a1", at(M, -H), "Other");
     const causes = report(w).delivery.causes;
     expect(causes.find((row) => row.cause === "Deploy")).toMatchObject({ stops: 1, items: 1 });
     expect(causes.find((row) => row.cause === "Other")).toMatchObject({ stops: 1, items: 1 });
     const listed = entries(w, "cause-stops", "Deploy");
     expect(listed).toHaveLength(1);
-    expect(listed[0]).toMatchObject({ title: "Item 1" });
+    expect(listed[0]).toMatchObject({ stopId: deployStop, cause: "Deploy" });
   });
 
   test("AC-2.1 AC-2.2 all repositories pool the eligible items and leave out repositories that are not configured", async () => {

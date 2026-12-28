@@ -414,6 +414,7 @@ describe("AC-18 to AC-20: returning to planning or refinement by what a stage is
 
 describe("AC-25, AC-26 and AC-31: the cause of a stop follows the deploy step", () => {
   const FAIL = `await Bun.stdin.text();\nconsole.log(JSON.stringify({ outcome: "failure", summary: "boom" }));\n`;
+  const EXIT = `await Bun.stdin.text();\nconsole.error("disk exploded");\nprocess.exit(1);\n`;
   const causes = (w: DeliveryWorld) => w.store.sqlite().query("SELECT from_stage AS stage_id, cause FROM stage_transitions WHERE kind = 'stopped' AND status = 'completed'").all();
   const stopped = (w: DeliveryWorld) => w.drive(40, () => w.store.getStageState("issue")?.status === "needs-intervention");
 
@@ -421,6 +422,13 @@ describe("AC-25, AC-26 and AC-31: the cause of a stop follows the deploy step", 
     const w = await open({ renameStages: { deploy: "ship" }, deployScript: FAIL });
     await stopped(w);
     expect(causes(w)).toEqual([{ stage_id: "ship", cause: "Other" }]);
+  });
+
+  test("AC-7.2: a deploy script that exits with an error stops as Other and keeps the script error", async () => {
+    const w = await open({ deployScript: EXIT });
+    await w.drive(40, () => w.store.getStageState("issue")?.status === "error");
+    expect(causes(w)).toEqual([{ stage_id: "deploy", cause: "Other" }]);
+    expect(JSON.stringify(w.store.listStageTransitions("issue"))).toContain("disk exploded");
   });
 
   test("AC-26.1: the same failure in a stage named deploy that runs the verify tasks is Other", async () => {

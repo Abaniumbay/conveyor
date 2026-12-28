@@ -14,12 +14,12 @@ describe("the Deploy stop cause", () => {
   });
 
   test("AC-13.2: no code in src infers a deployment stage or assigns the cause Deploy", async () => {
-    const files = (await readdir(path.join(ROOT, "src"), { recursive: true })).filter((file) => file.endsWith(".ts"));
+    const files = (await readdir(path.join(ROOT, "src"), { recursive: true })).filter((file) => /\.tsx?$/.test(file));
     const allowed = new Set(["core/stop-cause.ts", "db/migrations.ts"]);
     const found: string[] = [];
     for (const file of files) {
       const source = await readFile(path.join(ROOT, "src", file), "utf8");
-      if (/deploymentStage|PACKAGED_DEPLOY_STEP|runsPackagedDeployStep|"deployment"/.test(source)) found.push(`${file}: deployment inference`);
+      if (/deploymentStage|PACKAGED_DEPLOY_STEP|runsPackagedDeployStep|["']deployment["']/.test(source)) found.push(`${file}: deployment inference`);
       if (!allowed.has(file) && /["']Deploy["']/.test(source)) found.push(`${file}: the cause Deploy`);
     }
     expect(found).toEqual([]);
@@ -39,7 +39,7 @@ describe("the Deploy stop cause", () => {
     const found: string[] = [];
     for (const file of files) {
       const source = await readFile(path.join(ROOT, "tests", file), "utf8");
-      if (!allowed.has(file) && /cause[^\n]{0,40}["']Deploy["']/.test(source)) found.push(file);
+      if (!allowed.has(file) && /cause[^\n]{0,40}["']Deploy["']|toBe\(["']Deploy["']\)|toEqual\(["']Deploy["']\)/.test(source)) found.push(file);
     }
     expect(found).toEqual([]);
   });
