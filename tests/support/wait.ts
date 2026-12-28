@@ -1,7 +1,7 @@
 // Waiting in tests: for a state that will be observable, never for a length of time. A wait has no
 // budget of its own; Bun's per-test limit is the only bound, so a machine's speed cannot fail it.
 
-import { jest } from "bun:test";
+import { jest, setSystemTime } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 
 // Taken when this module loads, so a test that fakes the timers can still wait.
@@ -61,4 +61,21 @@ export async function settle<T>(promise: Promise<T>, step = 100): Promise<T> {
   void promise.then(() => { done = true; }, () => { done = true; });
   await advanceUntil(() => done, step);
   return promise;
+}
+
+/**
+ * Runs `operation` with the system time frozen and the timers fake, so every deadline and pause in it belongs to the
+ * test, and moves that clock `step` ms a turn of the event loop until the operation has settled; whatever it waits on
+ * a deadline gets it from the clock. Both clocks are real again afterwards. Use it where the verdict does not depend on
+ * how the clock moves (a service that is never ready fails at its limit however slowly the clock got there).
+ */
+export async function onControlledClock<T>(operation: () => Promise<T>, step = 50): Promise<T> {
+  setSystemTime(new Date("2030-01-01T00:00:00.000Z"));
+  jest.useFakeTimers();
+  try {
+    return await settle(operation(), step);
+  } finally {
+    jest.useRealTimers();
+    setSystemTime();
+  }
 }

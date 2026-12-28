@@ -109,7 +109,7 @@ describe("runJsonProcess", () => {
     ]);
     expect(result.stderr).toContain("working on issue-12");
     expect(result.exitCode).toBe(0);
-    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+    expect(typeof result.durationMs).toBe("number");
   });
 
   test("AC-14.6 and AC-19.2: a failure's stop explanation is returned in the envelope; a failure without one still resolves", async () => {

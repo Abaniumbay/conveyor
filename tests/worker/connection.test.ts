@@ -461,7 +461,7 @@ describe("a stop that cannot finish", () => {
   // Every deadline, retry and pause of a stop runs on the test's fake clock: it moves only when the test moves it.
   afterEach(() => { jest.useRealTimers(); setSystemTime(); });
 
-  async function stuck(options: { slots?: number; client?: Partial<WorkerClientOptions>; world?: Parameters<typeof world>[0] } = {}) {
+  async function stuckOnControlledClock(options: { slots?: number; client?: Partial<WorkerClientOptions>; world?: Parameters<typeof world>[0] } = {}) {
     const w = await world(options.world);
     const records: { at: number; record: LogRecord }[] = [];
     log.configure({ sinks: [{ write: (record) => records.push({ at: Date.now(), record }) }] });
@@ -494,7 +494,7 @@ describe("a stop that cannot finish", () => {
   }
 
   test("AC-2.1, AC-3.1, AC-9.1: a stop that fails every time is given up within the budget and recorded as lost, with one terminal log line", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     const { job, calls } = w.take("job-1", w.fail);
     job.stop();
     await w.drive(job.ended);
@@ -516,7 +516,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-2.2, AC-9.2: an attempt that never returns is cut off at the deadline, and what it does later changes nothing", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     let late = () => {};
     const { job, calls } = w.take("job-1", () => new Promise<void>((resolve) => { late = resolve; }));
     job.stop();
@@ -536,7 +536,7 @@ describe("a stop that cannot finish", () => {
     await fake.flag("rm-hangs");
     await mkdir(path.join(fake.dir, "containers"), { recursive: true });
     await writeFile(path.join(fake.dir, "containers", "conveyor-net-aaaa"), "");
-    const w = await stuck({ client: { stopBudgetMs: 1_000 } });
+    const w = await stuckOnControlledClock({ client: { stopBudgetMs: 1_000 } });
     const { job } = w.take("job-1", () => removeContainer("podman", path.join(fake.bin, "podman"), "conveyor-net-aaaa", { PATH: fake.bin }, 200));
     job.stop();
     await w.drive(job.ended);
@@ -556,7 +556,7 @@ describe("a stop that cannot finish", () => {
     expect(STOP_BUDGET_MS).toBeLessThanOrEqual(120_000);
     expect(STOP_LOG_PACE_MS).toBeGreaterThanOrEqual(60_000);
     expect(STOP_RETRY_MS).toBeGreaterThan(0);
-    const w = await stuck({ slots: 2, client: { stopBudgetMs: 1_000 } });
+    const w = await stuckOnControlledClock({ slots: 2, client: { stopBudgetMs: 1_000 } });
     const flaky = w.take("job-1", (call) => { if (call < 3) throw new Error("busy"); });
     const quick = w.take("job-2", () => undefined);
     flaky.job.stop();
@@ -572,7 +572,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-8.1: a failing stop is logged at once and then no more than once per pace interval", async () => {
-    const w = await stuck({ client: { stopBudgetMs: 1_500, stopLogPaceMs: 300 } });
+    const w = await stuckOnControlledClock({ client: { stopBudgetMs: 1_500, stopLogPaceMs: 300 } });
     const { job, calls } = w.take("job-1", w.fail);
     job.stop();
     await w.drive(job.ended);
@@ -585,7 +585,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-8.2: the limit is per job", async () => {
-    const w = await stuck({ slots: 2, client: { stopBudgetMs: 1_000, stopLogPaceMs: 300 } });
+    const w = await stuckOnControlledClock({ slots: 2, client: { stopBudgetMs: 1_000, stopLogPaceMs: 300 } });
     const a = w.take("job-1", w.fail);
     const b = w.take("job-2", w.fail);
     a.job.stop();
@@ -599,7 +599,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-8.3: a suppressed failure keeps its error, and a stop that recovers stops logging", async () => {
-    const w = await stuck({ client: { stopBudgetMs: 5_000, stopLogPaceMs: 5_000 } });
+    const w = await stuckOnControlledClock({ client: { stopBudgetMs: 5_000, stopLogPaceMs: 5_000 } });
     const message = "container conveyor-net-x could not be removed: no answer within 10000ms";
     const { job } = w.take("job-1", (call) => { if (call <= 4) throw new Error(message); });
     job.stop();
@@ -612,7 +612,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-3.2, AC-3.3: only the owner ends a lease as lost, and the message and protocol version are strict", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     const { job } = w.take("job-1", () => new Promise<void>(() => {}));
     const other = await joinCoordinator(w.url, w.enroll("arm"));
     const socket = new WebSocket(w.url);
@@ -646,7 +646,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-4.1, AC-7.1, AC-7.4: the slot of a lost stop is free again, but its job is not given out", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     const { job } = w.take("a", w.fail);
     expect(() => w.coordinator.take(jobRequest("b"))).toThrow("every worker that fits is busy");
     job.stop();
@@ -665,7 +665,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-4.2: a draining or disconnected worker gets nothing after its lease was lost", async () => {
-    const draining = await stuck();
+    const draining = await stuckOnControlledClock();
     const a = draining.take("a", draining.fail);
     draining.worker.client.drain();
     await draining.reach(() => draining.presence(draining.identity.workerId) === "draining");
@@ -674,7 +674,7 @@ describe("a stop that cannot finish", () => {
     expect(() => draining.coordinator.take(jobRequest("b"))).toThrow(NoWorkerError);
     expect(draining.coordinator.accepts(draining.identity.workerId)).toBe(false);
 
-    const cut = await stuck();
+    const cut = await stuckOnControlledClock();
     const b = cut.take("a", cut.fail);
     b.job.stop();
     await cut.drive(b.job.ended);
@@ -685,7 +685,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-4.3: only the slot of the lost lease is freed", async () => {
-    const w = await stuck({ slots: 2 });
+    const w = await stuckOnControlledClock({ slots: 2 });
     w.take("job-1", () => undefined);
     const stuckJob = w.take("job-2", w.fail);
     stuckJob.job.stop();
@@ -695,7 +695,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-5.2: a stop interrupted by a lost connection ends the lease after the worker reconnects", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     const gate = Promise.withResolvers<void>();
     const { job, calls } = w.take("job-1", (call) => (call === 1 ? gate.promise : undefined));
     job.stop();
@@ -715,7 +715,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-5.3: a stop that finished while disconnected is reported on reconnection as a normal end", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     const gate = Promise.withResolvers<void>();
     const { job, calls } = w.take("job-1", () => gate.promise);
     job.stop();
@@ -736,7 +736,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-6.1, AC-6.2, AC-9.2: a stop given up while offline is recorded as lost on reconnection, once", async () => {
-    const w = await stuck({ client: { stopBudgetMs: 500 } });
+    const w = await stuckOnControlledClock({ client: { stopBudgetMs: 500 } });
     const { job, calls } = w.take("job-1", w.fail);
     job.stop();
     await until(() => calls.length >= 1);
@@ -759,7 +759,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-6.3: a lease still within its budget when the worker reconnects is kept", async () => {
-    const w = await stuck({ client: { stopBudgetMs: 10_000 } });
+    const w = await stuckOnControlledClock({ client: { stopBudgetMs: 10_000 } });
     let open = false;
     const { job, calls } = w.take("job-1", () => { if (!open) throw new Error("busy"); });
     job.stop();
@@ -776,7 +776,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-7.2: the block lifts when the worker restarts without the lease", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     const { job } = w.take("a", w.fail);
     job.stop();
     await w.drive(job.ended);
@@ -790,7 +790,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-7.3: the block survives a restart of the coordinator", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     const { job } = w.take("a", w.fail);
     job.stop();
     await w.drive(job.ended);
@@ -801,7 +801,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-7.6: revoking the worker lifts the block, so the job can start on another worker", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     const { job } = w.take("a", w.fail);
     job.stop();
     await w.drive(job.ended);
@@ -813,7 +813,7 @@ describe("a stop that cannot finish", () => {
   });
 
   test("AC-7.4: a normal release and a worker that died never block the same job", async () => {
-    const w = await stuck();
+    const w = await stuckOnControlledClock();
     const { job } = w.take("job-1", () => undefined);
     job.stop();
     await w.drive(job.ended);

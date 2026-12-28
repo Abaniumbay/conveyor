@@ -28,7 +28,7 @@ const failure = async (promise: Promise<unknown>) => promise.then(() => { throw 
 const resultOf = (result: TaskResult) => (result as Extract<TaskResult, { status: "pass" }>).output as ScriptContext["results"][string];
 
 const service = (extra: Record<string, unknown> = {}) => ({
-  image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "100ms", timeout: "5s" }, values: {}, ...extra,
+  image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: {}, ...extra,
 });
 /** A client of 127.0.0.1:<port> that prints what the service answers. */
 const ask = (port: number) => `bash -c 'exec 3<>/dev/tcp/127.0.0.1/${port}; cat <&3'`;
@@ -227,12 +227,12 @@ describe("services of a script step on a worker", () => {
     };
     /** The clock moves in steps that are far shorter than an interval, once the checks have been timed. */
     const STEP_MS = 25;
-    const gate = (seen: string, name: string) => ({ command: ["sh", "-c", `test -e ${seen}/${name}`], interval: "100ms", timeout: "20s" });
+    const gate = (seen: string, name: string, interval: string) => ({ command: ["sh", "-c", `test -e ${seen}/${name}`], interval, timeout: "20s" });
     const starting = (w: World) => `cat > /dev/null; echo started >> ${w.seen}/starts; ${OK}`;
     const using = { settings: { services: ["postgres"] } };
 
     test("AC-3.1 the container starts only after the service's check passed, which is retried at each interval until then", async () => {
-      const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: gate(seen, "ready") }) }) });
+      const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: gate(seen, "ready", "100ms") }) }) });
       controlClock(100);
       const step = w.run(starting(w), using);
       // Each re-check is made when the clock reaches its interval, not before and not later: the script is still held back.
@@ -255,7 +255,7 @@ describe("services of a script step on a worker", () => {
     });
 
     test("AC-3.2 every service's check must pass: the slowest one gates the start", async () => {
-      const w = await world({ services: ({ seen }) => ({ postgres: service(), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025], readiness: gate(seen, "mail-ready") }) }) });
+      const w = await world({ services: ({ seen }) => ({ postgres: service(), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025], readiness: gate(seen, "mail-ready", "100ms") }) }) });
       controlClock(100);
       const step = w.run(starting(w), { settings: { services: ["postgres", "mailpit"] } });
       // The fast service passed at once; the slow one is asked again only at its interval, and the script is still held back.
@@ -274,7 +274,7 @@ describe("services of a script step on a worker", () => {
     });
 
     test("AC-4.6 each service's limit counts from its own check, not from the first service's", async () => {
-      const slow = (seen: string) => ({ ...gate(seen, "db-ready"), timeout: "20s" });
+      const slow = (seen: string) => gate(seen, "db-ready", "100ms");
       const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: slow(seen) }), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025], readiness: { command: ["true"], interval: "100ms", timeout: "2s" } }) }) });
       controlClock(100);
       const step = w.run(starting(w), { settings: { services: ["postgres", "mailpit"] } });
@@ -311,7 +311,7 @@ describe("services of a script step on a worker", () => {
 
     test("AC-3.4 a check that hangs does not hold an interrupted run, and leaves nothing", async () => {
       // The check ends only when the test says so: the run's interruption does not wait for it.
-      const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: { command: ["sh", "-c", `echo reached >> ${seen}/checking; while [ ! -e ${seen}/check-release ]; do sleep 0.05; done`], interval: "100ms", timeout: "60s" } }) }) });
+      const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: { command: ["sh", "-c", `echo reached >> ${seen}/checking; while [ ! -e ${seen}/check-release ]; do sleep 0.05; done`], interval: "1s", timeout: "60s" } }) }) });
       cleanups.push(() => writeFile(`${w.seen}/check-release`, ""));
       const stop = new AbortController();
       const step = failure(w.run(starting(w), { ...using, signal: stop.signal }));
@@ -330,7 +330,7 @@ describe("services of a script step on a worker", () => {
      * Runs a step whose setup fails, on the clock the test moves: every check is seen and its pause set before the clock
      * moves by one interval, and the step is still waiting one millisecond before its limit and fails at it.
      */
-    const failingSetup = async (w: World, name: string, intervalMs: number, limitMs: number, options: Parameters<World["run"]>[1]) => {
+    const failingSetupOnControlledClock = async (w: World, name: string, intervalMs: number, limitMs: number, options: Parameters<World["run"]>[1]) => {
       controlClock(intervalMs);
       const step = failure(w.run(starting(w), options));
       let error: Error | undefined;
@@ -355,7 +355,7 @@ describe("services of a script step on a worker", () => {
     test("AC-4.1 a check that does not pass in time is a setup failure that names the service, never starts the script and leaves nothing", async () => {
       const w = await world({ services: { postgres: service(never) } });
       // The limit is the service's own 2 s: the step was still waiting at 1999 ms and failed at 2000 ms.
-      const { error } = await failingSetup(w, "postgres", 200, 2_000, using);
+      const { error } = await failingSetupOnControlledClock(w, "postgres", 200, 2_000, using);
       expect(error).toBeInstanceOf(InfrastructureError);
       expect(error.message).toContain("postgres");
       expect(error.message).toContain("was not ready");
@@ -370,7 +370,7 @@ describe("services of a script step on a worker", () => {
 
     test("AC-4.2 the message names the service that failed, not a healthy one", async () => {
       const w = await world({ services: { postgres: service(), mailpit: service({ ...never, image: { reference: "example.com/mail:1" }, ports: [1025] }) } });
-      const { error } = await failingSetup(w, "mailpit", 200, 2_000, { settings: { services: ["postgres", "mailpit"] } });
+      const { error } = await failingSetupOnControlledClock(w, "mailpit", 200, 2_000, { settings: { services: ["postgres", "mailpit"] } });
       expect(error).toBeInstanceOf(InfrastructureError);
       expect(error.message).toContain("mailpit");
       expect(error.message).not.toContain("postgres");
@@ -379,7 +379,7 @@ describe("services of a script step on a worker", () => {
 
     test("AC-4.3 the limit is the service's own timeout, and the check is tried again at its interval until then", async () => {
       const w = await world({ services: { postgres: service({ ...never, readiness: { command: ["false"], interval: "250ms", timeout: "2s" } }) } });
-      const { checks } = await failingSetup(w, "postgres", 250, 2_000, using);
+      const { checks } = await failingSetupOnControlledClock(w, "postgres", 250, 2_000, using);
       // The first check and one more at each interval before the limit: eight in all.
       expect(checks).toBe(8);
       expect(await execs(w)).toHaveLength(8);

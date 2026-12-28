@@ -5,7 +5,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 
 import { EnvironmentChecker } from "../../src/environment/checker";
 import { remoteWorld } from "../support/remote-world";
-import { until } from "../support/wait";
+import { onControlledClock, until } from "../support/wait";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { jest.useRealTimers(); while (cleanups.length) await cleanups.pop()!(); });
@@ -189,7 +189,7 @@ describe("memory", () => {
 });
 
 const service = (extra: Record<string, unknown> = {}) => ({
-  image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "100ms", timeout: "5s" }, values: {}, ...extra,
+  image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: {}, ...extra,
 });
 
 describe("more of what a worker checks", () => {
@@ -229,7 +229,7 @@ describe("more of what a worker checks", () => {
   test("AC-20.1 a required service whose readiness fails in the job's pod is named, and nothing is left", async () => {
     const world = await remoteWorld(cleanups, { services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }) }, extra: { requires: { services: ["postgres"] } } });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(world).pass();
+    await onControlledClock(() => checkerOf(world, { timeLimitMs: 300_000 }).pass());
     expect(problems(world).map((problem) => problem.prerequisite)).toContain("service:postgres");
     const calls = await world.podman.calls();
     // The readiness ran in the pod that was made for the check, and that pod is gone.
@@ -247,7 +247,7 @@ describe("more of what a worker checks", () => {
       extra: { requires: { services: ["postgres", "redis"], commands: { sh: "any", "no-such-dart": "any" } } },
     });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(world).pass();
+    await onControlledClock(() => checkerOf(world, { timeLimitMs: 300_000 }).pass());
     const ids = problems(world).map((problem) => problem.prerequisite).filter((id) => !id.startsWith("harness:"));
     expect(ids).toContain("service:postgres");
     expect(ids).not.toContain("service:redis");
@@ -266,7 +266,7 @@ describe("more of what a worker checks", () => {
       extra: { requires: { services: ["postgres", "redis"] } },
     });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(world).pass();
+    await onControlledClock(() => checkerOf(world, { timeLimitMs: 300_000 }).pass());
     const ids = problems(world).map((problem) => problem.prerequisite);
     expect(ids).toContain("service:postgres");
     expect(ids).toContain("service:redis");
@@ -281,7 +281,7 @@ describe("more of what a worker checks", () => {
       extra: { requires: { services: ["postgres"] } },
     });
     await again.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(again).pass();
+    await onControlledClock(() => checkerOf(again, { timeLimitMs: 300_000 }).pass());
     expect(problems(again).filter((problem) => problem.prerequisite.startsWith("service:"))).toEqual([]);
   });
 });
@@ -405,7 +405,7 @@ describe("placing a job away from a worker with the problem", () => {
     });
     store = world.store;
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(world).pass();
+    await onControlledClock(() => checkerOf(world, { timeLimitMs: 300_000 }).pass());
     expect(problems(world).map((problem) => problem.prerequisite)).toContain("service:postgres");
     // The production request carries the step's services to the placement: the step that lists one waits, the one that lists none runs.
     expect(await world.run(success, { settings: { services: ["postgres"] } })).toMatchObject({ status: "pending", message: expect.stringContaining("postgres") });

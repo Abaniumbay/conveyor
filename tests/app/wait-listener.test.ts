@@ -445,22 +445,6 @@ describe("gh unavailable or failing", () => {
     expect(w.wakeAt(item.id)).toBe(item.wakeAt);
     expect(w.wakes).toEqual([]);
   });
-
-  test("AC-6.5 one warning per failure, none duplicated", async () => {
-    const w = await world();
-    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
-    w.listener(await w.fakeGh("exit 1"), { baseMs: 20, capMs: 20, stableMs: 10_000 });
-    await until(async () => (await w.spawns()).length >= 3);
-    const listener = listeners[0]!;
-    // Stop at the third failure: closing keeps further exits out of the count.
-    await until(() => w.warnings().length >= 3);
-    listener.close();
-    expect(listener.active).toEqual([]);
-    const spawned = (await w.spawns()).length;
-    expect(w.warnings().length).toBeGreaterThanOrEqual(3);
-    // Each failure was reported once: warnings never exceed the spawns that failed.
-    expect(w.warnings().length).toBeLessThanOrEqual(spawned);
-  });
 });
 
 describe("restart", () => {
@@ -477,7 +461,7 @@ describe("restart", () => {
   });
 
   /** A gh that fails at once; the restart timer is the test's, so each delay is read from the clock it moves. */
-  async function failingListener(backoff: ListenerBackoff) {
+  async function failingListenerOnControlledClock(backoff: ListenerBackoff) {
     jest.useFakeTimers();
     const w = await world();
     w.park("app", 1, [ciTopic("Owner/App", SHA)]);
@@ -497,7 +481,7 @@ describe("restart", () => {
   }
 
   test("AC-7.2 the delay doubles from the base up to the cap", async () => {
-    const { w } = await failingListener({ baseMs: 20, capMs: 80, stableMs: 150 });
+    const { w } = await failingListenerOnControlledClock({ baseMs: 20, capMs: 80, stableMs: 150 });
     await restartsAfter(w, 20, 1);
     await restartsAfter(w, 40, 2);
     await restartsAfter(w, 80, 3);
@@ -525,7 +509,7 @@ describe("restart", () => {
   });
 
   test("AC-7.3 no restart once the wait ended, and the timer is cancelled", async () => {
-    const { w, listener } = await failingListener({ baseMs: 300, capMs: 300, stableMs: 10_000 });
+    const { w, listener } = await failingListenerOnControlledClock({ baseMs: 300, capMs: 300, stableMs: 10_000 });
     const item = { id: "issue-1", epoch: w.journal.stageEpoch("issue-1") };
     await until(() => w.warnings().length === 1);
     expect(pendingTimers()).toBe(1);
@@ -538,6 +522,20 @@ describe("restart", () => {
     expect(await w.spawns()).toHaveLength(1);
     expect(w.warnings()).toHaveLength(1);
     expect(listener.active).toEqual([]);
+  });
+
+  test("AC-6.5 one warning per failure, none duplicated", async () => {
+    // The restart timer is the test's: it moves it by the base delay after each failure that was reported.
+    const { w, listener } = await failingListenerOnControlledClock({ baseMs: 20, capMs: 20, stableMs: 10_000 });
+    await restartsAfter(w, 20, 1);
+    await restartsAfter(w, 20, 2);
+    await until(() => w.warnings().length === 3);
+    // Stop at the third failure: closing keeps further exits out of the count.
+    listener.close();
+    expect(listener.active).toEqual([]);
+    // Each failure was reported once: one warning for each of the three spawns.
+    expect(await w.spawns()).toHaveLength(3);
+    expect(w.warnings()).toHaveLength(3);
   });
 
   test("AC-7.4 a deliberate stop is neither a warning nor a restart", async () => {

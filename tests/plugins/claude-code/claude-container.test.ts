@@ -11,7 +11,7 @@ import { commandOf } from "../../support/container-command";
 import { ENGINES, fakeEngines, forwardsOf, HOST, IMAGE, mountsOf, valueOf, values, type Engine } from "../../support/fake-container-engine";
 import { git } from "../../support/delivery-world";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
-import { until as waitUntil, settle } from "../../support/wait";
+import { onControlledClock, until as waitUntil, settle } from "../../support/wait";
 
 setDefaultTimeout(30_000);
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
@@ -286,7 +286,8 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(existsSync(path.join(failing.dirs["state/artifacts/run"]!, "net", "relay.sock"))).toBe(false);
     const slow = await world({ container: { readyTimeoutMs: 100 } });
     await slow.fake.flag("slow-network");
-    expect((await rejection(slow.run()))?.message).toContain("did not start listening");
+    // The holder's readiness limit is the test's clock, which moves until the run was refused.
+    expect((await onControlledClock(() => rejection(slow.run()), 100))?.message).toContain("did not start listening");
     // The same artifacts directory is usable by a later run.
     await rm(path.join(slow.fake.dir, "slow-network"));
     expect((await slow.run()).stageResult.summary).toBe("in a container");

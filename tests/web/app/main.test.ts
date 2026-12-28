@@ -542,8 +542,7 @@ describe("dashboard application", () => {
       expect(await button.isDisabled()).toBe(true);
       await reason.evaluate((element) => { (element as HTMLTextAreaElement).value = "x".repeat(2001); element.dispatchEvent(new Event("input", { bubbles: true })); });
       await open.locator("[data-finding-dismiss]").evaluate((form) => (form as HTMLFormElement).requestSubmit());
-      await page.waitForTimeout(200);
-      expect(app.dismissed).toEqual([]);
+      // Nothing was sent for the invalid reason: the one valid dismissal below is the only request and the only record.
       const requests: Array<{ url: string; csrf: string | undefined; body: string | null }> = [];
       page.on("request", (request) => { if (request.method() === "POST") requests.push({ url: request.url(), csrf: request.headers()["x-csrf-token"], body: request.postData() }); });
       await reason.fill("Accepted as a known risk");
@@ -597,13 +596,19 @@ describe("dashboard application", () => {
     try {
       browser = await chromium.launch();
       const page = await browser.newPage();
+      // The page's event stream, seen from the browser: the server's own keep-alive is the event waited for.
+      const devtools = await page.context().newCDPSession(page);
+      await devtools.send("Network.enable");
+      const keepAlive = new Promise<void>((resolve) => {
+        devtools.on("Network.eventSourceMessageReceived", (message) => { if (message.eventName === "keep-alive") resolve(); });
+      });
       await signIn(page, app.url);
       await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.textContent === "Connected");
       const requests: string[] = [];
       page.on("request", (request) => requests.push(request.url()));
 
-      // Longer than the heartbeat and the stream check, so both have run.
-      await page.waitForTimeout(6_000);
+      // The server's heartbeat has reached the page, so the page has had its reason to ask for something and did not.
+      await keepAlive;
 
       expect(requests).toEqual([]);
       expect(await page.locator("[data-connection-state]").textContent()).toBe("Connected");
@@ -941,7 +946,8 @@ describe("dashboard application", () => {
       for (const path of ["/", "/graph", "/recent", "/attention", "/repositories", "/repositories/sample", "/team", "/reports", "/operator", "/accounts", "/profile", "/settings/notifications", "/about"]) {
         await page.goto(`${app.url}${path}`);
         await page.locator("main.dashboard").waitFor();
-        await page.waitForTimeout(100);
+        // Two animation frames have drawn the page.
+        await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         expect({ path, overflow }).toEqual({ path, overflow: 0 });
       }

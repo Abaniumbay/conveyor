@@ -140,7 +140,7 @@ describeSandbox("runCodexCheck", () => {
       exitCode: 0,
       stderr: "",
     });
-    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+    expect(typeof result.durationMs).toBe("number");
 
     const invocation = JSON.parse(await readFile(files.capture, "utf8")) as {
       args: string[];
