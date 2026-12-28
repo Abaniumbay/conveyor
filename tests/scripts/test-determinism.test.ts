@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { parse } from "yaml";
 
 // Static guards: no test may depend on timing, load, luck or repetition. There is no allowlist; the only
 // time bound a test may rely on is Bun's per-test hang guard (`--timeout 60000`).
@@ -33,7 +34,7 @@ const lineRule = (matches: (line: string, lines: string[], index: number) => boo
 // ---- AC-1: no wall-clock budget for a prerequisite -------------------------------------------------------------
 export function raceAgainstSleep(lines: string[], index: number): boolean {
   if (!/Promise\.race\(/.test(lines[index]!)) return false;
-  return lines.slice(index, index + 6).some((line) => /Bun\.sleep\(\s*[\d_]+/.test(line) || /setTimeout\(/.test(line));
+  return lines.slice(index, index + 6).some((line) => /Bun\.sleep\(\s*(?:[\d_]+|\w*[tT]imeout\w*)/.test(line) || /setTimeout\(/.test(line));
 }
 export function timedOutLoop(line: string, lines: string[] = [line], index = 0): boolean {
   const near = lines.slice(index, index + 6).join("\n");
@@ -92,6 +93,29 @@ const SHARED_TEMP = lineRule((line) =>
   || /\b(?:pkill|killall)\b/.test(line)
   || /(?<![.\w])(?:mkdir|mkdirSync|writeFile|writeFileSync|symlink|symlinkSync|unlink|rm|rmSync)\(\s*["'`]\/(?:tmp|var\/tmp|dev\/shm)\//.test(line));
 
+// ---- AC-7: the real boundary stays; each group lists alternatives, one of which must be present ----------------------
+const REQUIRED_TOKENS: Record<string, string[][]> = {
+  "app/awaiting-source-start.test.ts": [["deliveryWorld("], ["w.service.tick(", "pauseIssue("]],
+  "app/script-stage-interruption.test.ts": [["deliveryWorld("], ["w.service.tick(", "pauseIssue("]],
+  "cli/db-vacuum.test.ts": [["new Database("], ["BEGIN IMMEDIATE"], ['cli("db", "vacuum"']],
+  "isolation/credential-relay-sandbox.test.ts": [["startRunNetwork("], ["network.wrap("], ["bwrapUnavailableReason"]],
+  "web/refresh-position.test.ts": [["chromium.launch"]],
+  "plugins/claude-code/claude-refresh.test.ts": [["startCredentialRelay("], ["startRefreshEndpoint("]],
+  "app/wait-listener.test.ts": [["new GitHubEventListener("]],
+  "execution/remote-services.test.ts": [["remoteWorld("]],
+  "execution/remote.test.ts": [["remoteWorld("]],
+  "control/control.test.ts": [["serveControlSocket(", "running("]],
+  "plugins/codex/agent-environment.test.ts": [["runCodex("], ["runCodexCheck("], ["runCodexSteering("]],
+};
+const SPLIT_FILES = [
+  "plugins/claude-code/claude-refresh.test.ts", "plugins/codex/agent-environment.test.ts", "isolation/credential-relay-sandbox.test.ts",
+  "isolation/container-launch.test.ts", "web/refresh-position.test.ts",
+];
+const OLD_TITLES = [
+  "shared by the waiters and the next request tries again", "other hosts, the relay's own upstream host and IP literals",
+  "Codex producer, check, and steering consume only resolved launch paths", "preserves interruption errors when private-home cleanup fails",
+];
+
 async function offendersOf(rule: (lines: string[], text: string) => number[]) {
   return scan(rule);
 }
@@ -105,6 +129,43 @@ describe("deterministic tests", () => {
   test("AC-8.2 no test is switched off", async () => expect(await offendersOf(DISABLED)).toEqual([]));
   test("AC-33.1 no test generates load", async () => expect(await offendersOf(LOAD)).toEqual([]));
   test("AC-55.1 no test touches what another file owns", async () => expect(await offendersOf(SHARED_TEMP)).toEqual([]));
+
+  test("AC-7.1 each affected scenario still runs through its real boundary", async () => {
+    const missing: string[] = [];
+    for (const [file, groups] of Object.entries(REQUIRED_TOKENS)) {
+      const text = await readFile(path.join(TESTS, file), "utf8");
+      for (const group of groups) if (!group.some((token) => text.includes(token))) missing.push(`${file}: ${group.join(" or ")}`);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  test("AC-9.1 no time limit was raised", async () => {
+    const workflow = parse(await readFile(path.join(TESTS, "..", ".github", "workflows", "check.yml"), "utf8")) as { jobs: Record<string, { "timeout-minutes"?: number }> };
+    expect(["check", "podman", "package"].map((job) => workflow.jobs[job]?.["timeout-minutes"])).toEqual([30, 30, 15]);
+    const over: string[] = [];
+    for (const file of await sourceFiles(TESTS)) {
+      const lines = (await readFile(file, "utf8")).split("\n");
+      lines.forEach((line, index) => {
+        for (const match of line.matchAll(/setDefaultTimeout\(\s*([\d_]+)/g)) if (Number(match[1]!.replaceAll("_", "")) > 180_000) over.push(`${path.relative(TESTS, file)}:${index + 1}`);
+        // An explicit per-test limit is the last argument of a test() call that closes on this line.
+        const limit = /\}, ([\d_]+)\);\s*$/.exec(line);
+        if (limit && Number(limit[1]!.replaceAll("_", "")) > 300_000) over.push(`${path.relative(TESTS, file)}:${index + 1}`);
+      });
+    }
+    expect(over).toEqual([]);
+  });
+
+  test("AC-10.2 each split scenario exists once and no old combined title or kind loop remains", async () => {
+    const duplicated: string[] = [];
+    for (const file of SPLIT_FILES) {
+      const text = await readFile(path.join(TESTS, file), "utf8");
+      const titles = [...text.matchAll(/^\s*(?:test|it)(?:\.\w+)?\(\s*(["'`])((?:\\.|(?!\1).)*)\1/gm)].map((match) => match[2]!);
+      for (const title of new Set(titles)) if (titles.filter((other) => other === title).length > 1) duplicated.push(`${file}: ${title}`);
+      for (const old of OLD_TITLES) if (text.includes(old)) duplicated.push(`${file}: old title "${old}"`);
+      if (/for \(const kind of \["run", "check", "steer"\]\)/.test(text)) duplicated.push(`${file}: a loop over run, check and steer`);
+    }
+    expect(duplicated).toEqual([]);
+  });
 
   test("AC-1.2 the budget rule recognises its forms and spares a budget-free poll", () => {
     const race = ["await Promise.race([", "  arrived,", "  Bun.sleep(5_000).then(() => { throw new Error('x'); }),", "]);"];
@@ -130,7 +191,7 @@ describe("deterministic tests", () => {
   });
 
   test("AC-3.1 the deadline rule recognises sub-second durations", () => {
-    for (const line of ["timeLimitMs: 300,", 'interruptGrace: "50ms"', "containerProbeTimeoutMs: 500", "baseMs: 20,", 'interval: "100ms"', 'timeout: "2s"', "removeContainer(engine, name, 300)"]) {
+    for (const line of ["timeLimitMs: 300,", 'interruptGrace: "50ms"', "containerProbeTimeoutMs: 500", "baseMs: 20,", 'interval: "100ms"', 'readiness: { timeout: "2s" }', "removeContainer(engine, name, 300)"]) {
       expect(shortDeadline(line)).toBe(true);
     }
     for (const line of ["timeLimitMs: 30_000", 'interval: "30s"', "const parsed = parse(\"2s\")"]) expect(shortDeadline(line)).toBe(false);
