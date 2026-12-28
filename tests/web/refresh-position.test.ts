@@ -1618,31 +1618,60 @@ describe("dashboard live refresh position", () => {
       server.stop(true);
     }
   }, 30_000);
-  test("an answer shows that it is sending, then the board refreshes in place", async () => {
-    let finishAnswer: (() => void) | undefined;
+  /** A dashboard whose answer request is held at the server: `arrived` resolves when it reaches it, `finish` lets it complete. */
+  function heldAnswer() {
+    let finish!: () => void;
+    let arrive!: () => void;
+    const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
     let revision = "revision-1";
     let answered = false;
     const question = { id: "q-1", issueId: "card-1", repository: "sample", repositoryColor: 1, issueNumber: 3, issueTitle: "Card", prompt: "Which database?", reason: "It decides the schema.", options: [{ id: "postgres", label: "PostgreSQL" }], allowFreeText: false };
     const build = () => ({ ...dashboard(revision, [issue("card-1", 3, "Card")]), questions: answered ? [] : [question] });
     const server = startDashboard({
       dashboard: build, revision: () => revision,
-      answerQuestion: () => new Promise<void>((resolve) => { finishAnswer = () => { answered = true; revision = "revision-2"; resolve(); }; }),
+      answerQuestion: async () => { arrive(); await finished; answered = true; revision = "revision-2"; },
     });
+    return { server, arrived, finish };
+  }
+
+  /** Opens the page on the question with the option chosen and a marker on the page, and clicks the answer button. */
+  async function sendAnswer(port: number) {
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+    await signIn(page, port);
+    await openFold(page, "needs-you");
+    await page.evaluate(() => { (document.querySelector("main.dashboard") as unknown as { untouched: boolean }).untouched = true; });
+    await page.locator('input[name="answer"][value="postgres"]').check();
+    await page.locator(".answer-button").click();
+    return page;
+  }
+
+  test("while an answer is held at the server its button shows that it is sending", async () => {
+    const { server, arrived, finish } = heldAnswer();
     try {
-      browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
-      await signIn(page, server.port);
-      await openFold(page, "needs-you");
-      await page.evaluate(() => { (document.querySelector("main.dashboard") as unknown as { untouched: boolean }).untouched = true; });
-      await page.locator('input[name="answer"][value="postgres"]').check();
-      await page.locator(".answer-button").click();
+      const page = await sendAnswer(server.port);
+      await arrived;
       await page.waitForFunction(() => document.querySelector(".answer-button")?.textContent === "Answering…");
       expect(await page.locator(".answer-button").isDisabled()).toBe(true);
-      finishAnswer?.();
+      finish();
+    } finally {
+      finish();
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("when the held answer completes the board refreshes in place", async () => {
+    const { server, arrived, finish } = heldAnswer();
+    try {
+      const page = await sendAnswer(server.port);
+      await arrived;
+      finish();
       await page.waitForFunction(() => !document.querySelector(".needs-you-item--question"));
       // Patched in place: the page was not reloaded.
       expect(await page.evaluate(() => (document.querySelector("main.dashboard") as unknown as { untouched?: boolean }).untouched === true)).toBe(true);
     } finally {
+      finish();
       server.stop(true);
     }
   }, 30_000);
