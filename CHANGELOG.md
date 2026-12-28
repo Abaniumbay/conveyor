@@ -10,6 +10,18 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.37.0] - 2026-12-28
+
+When the Operator explains a stopped item, the exact error now follows its account. A release now needs the staging scenarios to have passed on the commit.
+
+### Added
+
+- A release can only be started for a commit the staging scenarios passed: `scripts/staging-gate.ts` runs them on a staging installation and records the `staging-gate` commit status, which the release workflows require.
+
+### Fixed
+
+- When the Operator explains a stopped item, the recorded error now follows its account word for word, so its summary no longer hides what failed.
+
 ## [0.36.0] - 2026-12-27
 
 Stopped items show the real error. A failed script stops at once and shows what it wrote, instead of being retried. A failed CI check is no longer rerun by default, and a return with no new commit stops with the log. An agent's options do what they say, its account and the Operator's are labelled as accounts, and a branch with nothing to change stops instead of retrying a refused pull request. GitHub's own reasons appear in errors. A release test plan for staging is documented.
