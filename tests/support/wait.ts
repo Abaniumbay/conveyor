@@ -39,3 +39,9 @@ export async function advanceUntil(done: (moved: number) => boolean | Promise<bo
   });
   return moved;
 }
+
+/** Moves a test's fake timers forward `ms`, then lets everything that became runnable (promise reactions) run. */
+export async function advance(ms: number): Promise<void> {
+  jest.advanceTimersByTime(ms);
+  await afterReactions();
+}

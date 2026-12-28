@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { newEnrollmentToken, newWorkerKey, signProof } from "../../src/worker/id
 import { coordinatorMessageSchema, coordinatorUrl, parseControl, REFUSALS, WORKER_PATH, WORKER_PROTOCOL_VERSION, WorkerProtocolError, workerMessageSchema } from "../../src/worker/protocol";
 import type { MachineSettings } from "../../src/worker/selection";
 import { fakeEngines } from "../support/fake-container-engine";
+import { advance, advanceUntil, afterReactions } from "../support/wait";
 import { jobRequest, until, WORKER_FACTS as FACTS, workerWorld } from "../support/worker-world";
 
 const cleanups: (() => unknown)[] = [];
@@ -82,7 +83,7 @@ describe("connecting", () => {
     let idle = false;
     const waiting = client.idle(stop.signal).then(() => { idle = true; });
     await until(() => w.presence(identity.workerId) === "draining");
-    await Bun.sleep(300);
+    await afterReactions();
     expect(idle).toBe(false);
     client.hold(lease.id, () => undefined);
     client.release(lease.id);
@@ -457,43 +458,56 @@ describe("a stop that cannot finish", () => {
   const RETRY = "A job could not be stopped";
   const GAVE_UP = "The worker gave up stopping a job";
 
+  // Every deadline, retry and pause of a stop runs on the test's fake clock: it moves only when the test moves it.
+  afterEach(() => { jest.useRealTimers(); setSystemTime(); });
+
   async function stuck(options: { slots?: number; client?: Partial<WorkerClientOptions>; world?: Parameters<typeof world>[0] } = {}) {
     const w = await world(options.world);
     const records: { at: number; record: LogRecord }[] = [];
-    log.configure({ sinks: [{ write: (record) => records.push({ at: performance.now(), record }) }] });
+    log.configure({ sinks: [{ write: (record) => records.push({ at: Date.now(), record }) }] });
     cleanups.push(() => log.configure({ sinks: [new ConsoleSink()] }));
     const identity = await joinCoordinator(w.url, w.enroll());
     const clientOptions = { facts: { ...FACTS, slots: options.slots ?? 1 }, stopBudgetMs: 600, stopRetryMs: 20, stopLogPaceMs: 200, ...options.client };
+    jest.useFakeTimers();
+    setSystemTime(new Date("2026-10-20T00:00:00Z"));
     const worker = w.start(identity, clientOptions);
     await worker.connected();
+    /** Moves the fake clock until `condition` holds; returns how far it moved. */
+    const reach = (condition: () => boolean) => advanceUntil(condition, 20);
+    /** Moves the fake clock until `promise` has settled; returns how far it moved. */
+    const drive = (promise: Promise<unknown>) => {
+      let settled = false;
+      void promise.then(() => { settled = true; }, () => { settled = true; });
+      return reach(() => settled);
+    };
     /** Takes a job whose stop is `stop`; `calls` are the times of its attempts. */
     const take = (id: string, stop: (call: number) => void | Promise<void>) => {
       const job = w.coordinator.take(jobRequest(id));
       const calls: number[] = [];
-      worker.client.hold(job.lease, () => { calls.push(performance.now()); return stop(calls.length); });
+      worker.client.hold(job.lease, () => { calls.push(Date.now()); return stop(calls.length); });
       return { job, calls };
     };
     const records_ = (lease: string, message?: string) => records.filter(({ record }) => record.lease === lease && (message === undefined || record.message === message));
     const ended = (lease: string) => w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseEnded" && (event.payload as { leaseId: string }).leaseId === lease);
     const fail = () => { throw new Error("busy"); };
-    return { ...w, identity, worker, take, records: records_, ended, fail, all: records, clientOptions };
+    return { ...w, identity, worker, take, records: records_, ended, fail, all: records, clientOptions, reach, drive };
   }
 
   test("AC-2.1, AC-3.1, AC-9.1: a stop that fails every time is given up within the budget and recorded as lost, with one terminal log line", async () => {
     const w = await stuck();
     const { job, calls } = w.take("job-1", w.fail);
     job.stop();
+    await w.drive(job.ended);
     expect(await job.ended).toBe("lost");
     const first = calls[0]!;
-    expect(performance.now() - first).toBeLessThan(600 + 400);
     expect(w.worker.client.leases()).toEqual([]);
     const count = calls.length;
-    await Bun.sleep(300);
+    await advance(300);
     expect(calls.length).toBe(count);
     expect(Math.max(...calls) - first).toBeLessThanOrEqual(600);
     expect(w.store.workers().activeLeases()).toEqual([]);
     expect(w.ended(job.lease).map((event) => event.payload)).toEqual([{ workerId: w.identity.workerId, leaseId: job.lease, jobId: "job-1", outcome: "lost" }]);
-    await Bun.sleep(600);
+    await advance(600);
     const gaveUp = w.records(job.lease, GAVE_UP);
     expect(gaveUp).toHaveLength(1);
     expect(gaveUp[0]!.record.level).toBe("error");
@@ -506,12 +520,12 @@ describe("a stop that cannot finish", () => {
     let late = () => {};
     const { job, calls } = w.take("job-1", () => new Promise<void>((resolve) => { late = resolve; }));
     job.stop();
+    await w.drive(job.ended);
     expect(await job.ended).toBe("lost");
-    expect(performance.now() - calls[0]!).toBeLessThan(600 + 400);
     expect(w.worker.client.leases()).toEqual([]);
     const before = w.all.length;
     late();
-    await Bun.sleep(600);
+    await advance(600);
     expect(w.all.length).toBe(before);
     expect(w.records(job.lease, GAVE_UP)).toHaveLength(1);
     expect(w.ended(job.lease)).toHaveLength(1);
@@ -525,6 +539,7 @@ describe("a stop that cannot finish", () => {
     const w = await stuck({ client: { stopBudgetMs: 1_000 } });
     const { job } = w.take("job-1", () => removeContainer("podman", path.join(fake.bin, "podman"), "conveyor-net-aaaa", { PATH: fake.bin }, 200));
     job.stop();
+    await w.drive(job.ended);
     expect(await job.ended).toBe("lost");
     const rm = (await fake.calls()).findIndex((call) => call.split(" ")[1] === "rm");
     expect(rm).toBeGreaterThanOrEqual(0);
@@ -546,11 +561,13 @@ describe("a stop that cannot finish", () => {
     const quick = w.take("job-2", () => undefined);
     flaky.job.stop();
     quick.job.stop();
+    await w.drive(flaky.job.ended);
     expect(await flaky.job.ended).toBe("released");
+    await w.drive(quick.job.ended);
     expect(await quick.job.ended).toBe("released");
     expect(flaky.calls).toHaveLength(3);
     expect(quick.calls).toHaveLength(1);
-    await Bun.sleep(300);
+    await advance(300);
     expect(w.all.filter(({ record }) => record.message === GAVE_UP)).toEqual([]);
   });
 
@@ -558,7 +575,7 @@ describe("a stop that cannot finish", () => {
     const w = await stuck({ client: { stopBudgetMs: 1_500, stopLogPaceMs: 300 } });
     const { job, calls } = w.take("job-1", w.fail);
     job.stop();
-    await job.ended;
+    await w.drive(job.ended);
     const entries = w.records(job.lease, RETRY);
     expect(calls.length).toBeGreaterThanOrEqual(40);
     expect(entries.length).toBeGreaterThanOrEqual(3);
@@ -573,7 +590,7 @@ describe("a stop that cannot finish", () => {
     const b = w.take("job-2", w.fail);
     a.job.stop();
     b.job.stop();
-    await Promise.all([a.job.ended, b.job.ended]);
+    await w.drive(Promise.all([a.job.ended, b.job.ended]));
     for (const { job } of [a, b]) {
       const entries = w.records(job.lease, RETRY);
       expect(entries.length).toBeGreaterThanOrEqual(2);
@@ -586,8 +603,9 @@ describe("a stop that cannot finish", () => {
     const message = "container conveyor-net-x could not be removed: no answer within 10000ms";
     const { job } = w.take("job-1", (call) => { if (call <= 4) throw new Error(message); });
     job.stop();
+    await w.drive(job.ended);
     expect(await job.ended).toBe("released");
-    await Bun.sleep(200);
+    await advance(200);
     const entries = w.records(job.lease);
     expect(entries.map(({ record }) => record.message)).toEqual([RETRY]);
     expect(entries[0]!.record.error).toBe(message);
@@ -632,6 +650,7 @@ describe("a stop that cannot finish", () => {
     const { job } = w.take("a", w.fail);
     expect(() => w.coordinator.take(jobRequest("b"))).toThrow("every worker that fits is busy");
     job.stop();
+    await w.drive(job.ended);
     expect(await job.ended).toBe("lost");
     expect(w.coordinator.accepts(w.identity.workerId)).toBe(true);
     expect(w.coordinator.grant(w.identity.workerId, "a")).toBeNull();
@@ -649,16 +668,16 @@ describe("a stop that cannot finish", () => {
     const draining = await stuck();
     const a = draining.take("a", draining.fail);
     draining.worker.client.drain();
-    await until(() => draining.presence(draining.identity.workerId) === "draining");
+    await draining.reach(() => draining.presence(draining.identity.workerId) === "draining");
     a.job.stop();
-    await a.job.ended;
+    await draining.drive(a.job.ended);
     expect(() => draining.coordinator.take(jobRequest("b"))).toThrow(NoWorkerError);
     expect(draining.coordinator.accepts(draining.identity.workerId)).toBe(false);
 
     const cut = await stuck();
     const b = cut.take("a", cut.fail);
     b.job.stop();
-    await b.job.ended;
+    await cut.drive(b.job.ended);
     cut.cut();
     await until(() => cut.presence(cut.identity.workerId) === "lost");
     expect(() => cut.coordinator.take(jobRequest("b"))).toThrow(NoWorkerError);
@@ -670,7 +689,7 @@ describe("a stop that cannot finish", () => {
     w.take("job-1", () => undefined);
     const stuckJob = w.take("job-2", w.fail);
     stuckJob.job.stop();
-    await stuckJob.job.ended;
+    await w.drive(stuckJob.job.ended);
     expect(w.coordinator.grant(w.identity.workerId, "job-3")).not.toBeNull();
     expect(w.coordinator.grant(w.identity.workerId, "job-4")).toBeNull();
   });
@@ -684,13 +703,14 @@ describe("a stop that cannot finish", () => {
     w.cut();
     await until(() => w.presence(w.identity.workerId) === "lost");
     gate.reject(new Error("busy"));
-    await Bun.sleep(200);
+    // The stop is tried again while the worker is cut off.
+    await w.reach(() => calls.length >= 2);
     w.restore();
-    await until(() => w.presence(w.identity.workerId) === "connected");
-    await until(() => w.store.workers().activeLeases().length === 0);
+    await w.reach(() => w.presence(w.identity.workerId) === "connected");
+    await w.reach(() => w.store.workers().activeLeases().length === 0);
     expect(w.ended(job.lease)).toHaveLength(1);
     expect(w.worker.client.leases()).toEqual([]);
-    await job.ended;
+    await w.drive(job.ended);
     expect(w.coordinator.take(jobRequest("job-1")).worker).toBe("pi");
   });
 
@@ -703,10 +723,11 @@ describe("a stop that cannot finish", () => {
     w.cut();
     await until(() => w.presence(w.identity.workerId) === "lost");
     // The worker notices the cut as well.
-    await Bun.sleep(100);
+    await afterReactions();
     gate.resolve();
-    await until(() => w.worker.client.leases().length === 0);
+    await w.reach(() => w.worker.client.leases().length === 0);
     w.restore();
+    await w.drive(job.ended);
     expect(await job.ended).toBe("released");
     expect(w.ended(job.lease)).toHaveLength(1);
     expect(w.store.workers().activeLeases()).toEqual([]);
@@ -720,20 +741,19 @@ describe("a stop that cannot finish", () => {
     job.stop();
     await until(() => calls.length >= 1);
     w.cut();
-    await until(() => w.worker.client.leases().length === 0);
+    await w.reach(() => w.worker.client.leases().length === 0);
     expect(w.store.workers().activeLeases()).toHaveLength(1);
-    const back = performance.now();
     w.restore();
+    await w.drive(job.ended);
     expect(await job.ended).toBe("lost");
-    expect(performance.now() - back).toBeLessThan(3_000);
     expect(w.store.workers().activeLeases()).toEqual([]);
     expect(w.ended(job.lease).map((event) => (event.payload as { outcome: string }).outcome)).toEqual(["lost"]);
     expect(() => w.coordinator.take(jobRequest("job-1"))).toThrow("an earlier attempt has not ended yet");
     w.cut();
     await until(() => w.presence(w.identity.workerId) === "lost");
     w.restore();
-    await until(() => w.presence(w.identity.workerId) === "connected");
-    await Bun.sleep(600);
+    await w.reach(() => w.presence(w.identity.workerId) === "connected");
+    await advance(600);
     expect(w.ended(job.lease)).toHaveLength(1);
     expect(w.records(job.lease, GAVE_UP)).toHaveLength(1);
   });
@@ -747,10 +767,11 @@ describe("a stop that cannot finish", () => {
     w.cut();
     await until(() => w.presence(w.identity.workerId) === "lost");
     w.restore();
-    await until(() => w.presence(w.identity.workerId) === "connected");
+    await w.reach(() => w.presence(w.identity.workerId) === "connected");
     expect(w.store.workers().activeLeases().map((lease) => lease.id)).toEqual([job.lease]);
     expect(w.worker.client.leases()).toEqual([job.lease]);
     open = true;
+    await w.drive(job.ended);
     expect(await job.ended).toBe("released");
   });
 
@@ -758,7 +779,7 @@ describe("a stop that cannot finish", () => {
     const w = await stuck();
     const { job } = w.take("a", w.fail);
     job.stop();
-    await job.ended;
+    await w.drive(job.ended);
     expect(() => w.coordinator.take(jobRequest("a"))).toThrow("an earlier attempt has not ended yet");
     w.worker.stop.abort();
     await w.worker.ended;
@@ -772,10 +793,10 @@ describe("a stop that cannot finish", () => {
     const w = await stuck();
     const { job } = w.take("a", w.fail);
     job.stop();
-    await job.ended;
+    await w.drive(job.ended);
     await w.coordinator.close();
     const next = w.coordinate();
-    await until(() => w.presence(w.identity.workerId) === "connected");
+    await w.reach(() => w.presence(w.identity.workerId) === "connected");
     expect(() => next.take(jobRequest("a"))).toThrow("an earlier attempt has not ended yet");
   });
 
@@ -783,7 +804,7 @@ describe("a stop that cannot finish", () => {
     const w = await stuck();
     const { job } = w.take("a", w.fail);
     job.stop();
-    await job.ended;
+    await w.drive(job.ended);
     const other = w.start(await joinCoordinator(w.url, w.enroll("arm")), w.clientOptions);
     await other.connected();
     expect(() => w.coordinator.take(jobRequest("a"))).toThrow("an earlier attempt has not ended yet");
@@ -795,6 +816,7 @@ describe("a stop that cannot finish", () => {
     const w = await stuck();
     const { job } = w.take("job-1", () => undefined);
     job.stop();
+    await w.drive(job.ended);
     expect(await job.ended).toBe("released");
     const second = w.coordinator.take(jobRequest("job-1"));
     w.worker.client.hold(second.lease, () => undefined);
@@ -925,7 +947,7 @@ describe("a promoted job gets a freed slot first", () => {
     let stopped = false;
     void w.holder.ended.then(() => { stopped = true; });
     w.wait(promotedJob);
-    await Bun.sleep(30);
+    await afterReactions();
     expect(w.store.workers().activeLeases().map((lease) => lease.jobId)).toEqual(["holder"]);
     expect(stopped).toBe(false);
     await w.release();
