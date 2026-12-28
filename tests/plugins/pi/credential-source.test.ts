@@ -8,6 +8,7 @@ import path from "node:path";
 import { PI_CODEX_CLIENT_ID } from "../../../src/plugins/pi/credential-source";
 import { planPiRoute, type PiRoute } from "../../../src/plugins/pi/routing";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../../support/relay-upstream";
+import { until } from "../../support/wait";
 
 const directories: string[] = [];
 const servers: RelayUpstream[] = [];
@@ -253,9 +254,16 @@ describe("planPiRoute for the openai-codex subscription", () => {
       aliases.push(alias);
     }
     // A rotating refresh token: a second request with the old one is refused.
-    const answers = await endpoint((_body, count) => (count === 1 ? { status: 200, body: issued(), delayMs: 200 } : { status: 400, body: "{}" }));
+    // The refresh is held at the endpoint until the other callers have been started.
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const answers = await endpoint((_body, count) => (count === 1 ? { status: 200, body: issued(), gate } : { status: 400, body: "{}" }));
     const routes = await Promise.all([directory, ...aliases].map((alias) => route(alias, answers.seams)));
-    expect(await Promise.all(routes.map((planned) => planned.policy.credential()))).toEqual(["new-access", "new-access", "new-access"]);
+    const first = routes[0]!.policy.credential();
+    await until(() => answers.tokens().length === 1);
+    const others = routes.slice(1).map((planned) => planned.policy.credential());
+    open();
+    expect(await Promise.all([first, ...others])).toEqual(["new-access", "new-access", "new-access"]);
     expect(answers.tokens()).toHaveLength(1);
   });
 

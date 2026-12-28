@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { codexCredentialSource } from "../../../src/plugins/codex/credential-source";
+import { until } from "../../support/wait";
 import { chatgptRecord, fixtureJwt, HOUR, secondsFromNow, writeLogin } from "../../support/codex-login";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../../support/relay-upstream";
 
@@ -20,11 +21,12 @@ async function home(): Promise<string> {
   return directory;
 }
 
-async function endpoint(answer: (body: string, count: number) => { status: number; body: string; delayMs?: number }) {
+async function endpoint(answer: (body: string, count: number) => { status: number; body: string; gate?: Promise<unknown> }) {
   let count = 0;
   const server = await startRelayUpstream(await throwawayCertificate(), (body) => answer(body, ++count));
   servers.push(server);
-  return { server, tokenUrl: `https://localhost:${server.port}/oauth/token`, ca: server.cert };
+  const tokens = () => server.requests.filter((request) => request.url === "/oauth/token");
+  return { server, tokens, tokenUrl: `https://localhost:${server.port}/oauth/token`, ca: server.cert };
 }
 
 const issued = (access: string, refresh: string) => JSON.stringify({ access_token: access, refresh_token: refresh, id_token: fixtureJwt({ exp: secondsFromNow(HOUR) }) });
@@ -70,7 +72,9 @@ describe("codexCredentialSource", () => {
     await writeLogin(serviceHome, { ...record, extra: "kept" });
     const newAccess = fixtureJwt({ exp: secondsFromNow(HOUR), marker: "ACCESS-NEW" });
     const { server, tokenUrl, ca } = await endpoint(() => ({ status: 200, body: issued(newAccess, "REAL-REFRESH-2") }));
-    const source = codexCredentialSource({ serviceHome, mode: "chatgpt", tokenUrl, ca });
+    // The source's own clock: the time the refresh is recorded at is the one the test gives.
+    const now = Date.now();
+    const source = codexCredentialSource({ serviceHome, mode: "chatgpt", tokenUrl, ca, now: () => now });
 
     expect(await source()).toBe(newAccess);
     expect(await source()).toBe(newAccess);
@@ -86,7 +90,7 @@ describe("codexCredentialSource", () => {
     expect(saved.tokens.account_id).toBe("acct-fixture");
     expect(saved.extra).toBe("kept");
     expect(saved.OPENAI_API_KEY).toBeNull();
-    expect(Date.now() - Date.parse(saved.last_refresh)).toBeLessThan(60_000);
+    expect(saved.last_refresh).toBe(new Date(now).toISOString());
     expect((await stat(path.join(serviceHome, "auth.json"))).mode & 0o777).toBe(0o600);
     expect(await readdir(serviceHome)).toEqual(["auth.json"]);
   });
@@ -95,14 +99,21 @@ describe("codexCredentialSource", () => {
     const serviceHome = await home();
     await writeLogin(serviceHome, chatgptRecord("ACCESS-OLD", { expiresIn: -HOUR }));
     const newAccess = fixtureJwt({ exp: secondsFromNow(HOUR), marker: "ACCESS-NEW" });
-    const { server, tokenUrl, ca } = await endpoint((_body, count) => count === 1
-      ? { status: 200, body: issued(newAccess, "REAL-REFRESH-2"), delayMs: 200 }
+    // The refresh is held at the endpoint until the other callers have been started.
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const { tokens, tokenUrl, ca } = await endpoint((_body, count) => count === 1
+      ? { status: 200, body: issued(newAccess, "REAL-REFRESH-2"), gate }
       : { status: 400, body: '{"error":"invalid_grant"}' });
     const source = codexCredentialSource({ serviceHome, mode: "chatgpt", tokenUrl, ca });
 
-    const results = await Promise.all([source(), source(), source(), source()]);
+    const first = source();
+    await until(() => tokens().length === 1);
+    const others = [source(), source(), source()];
+    open();
+    const results = await Promise.all([first, ...others]);
     expect(results).toEqual([newAccess, newAccess, newAccess, newAccess]);
-    expect(server.requests.filter((request) => request.url === "/oauth/token")).toHaveLength(1);
+    expect(tokens()).toHaveLength(1);
     expect(JSON.parse(await readFile(path.join(serviceHome, "auth.json"), "utf8")).tokens.refresh_token).toBe("REAL-REFRESH-2");
   });
 
@@ -110,14 +121,20 @@ describe("codexCredentialSource", () => {
     const serviceHome = await home();
     await writeLogin(serviceHome, chatgptRecord("ACCESS-OLD", { expiresIn: -HOUR }));
     const newAccess = fixtureJwt({ exp: secondsFromNow(HOUR), marker: "ACCESS-NEW" });
-    const { server, tokenUrl, ca } = await endpoint((_body, count) => count === 1
-      ? { status: 200, body: issued(newAccess, "REAL-REFRESH-2"), delayMs: 200 }
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const { tokens, tokenUrl, ca } = await endpoint((_body, count) => count === 1
+      ? { status: 200, body: issued(newAccess, "REAL-REFRESH-2"), gate }
       : { status: 400, body: '{"error":"invalid_grant"}' });
     const sources = [1, 2, 3].map(() => codexCredentialSource({ serviceHome, mode: "chatgpt", tokenUrl, ca }));
 
-    const results = await Promise.all(sources.map((source) => source()));
+    const first = sources[0]!();
+    await until(() => tokens().length === 1);
+    const others = sources.slice(1).map((source) => source());
+    open();
+    const results = await Promise.all([first, ...others]);
     expect(results).toEqual([newAccess, newAccess, newAccess]);
-    expect(server.requests.filter((request) => request.url === "/oauth/token")).toHaveLength(1);
+    expect(tokens()).toHaveLength(1);
   });
 
   test("a failed refresh leaves the record untouched, leaks nothing and recovers later (AC-4.4, AC-2.4)", async () => {
