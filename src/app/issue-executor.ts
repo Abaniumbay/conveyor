@@ -4,6 +4,7 @@ import type { ConveyorConfig } from "../config/load";
 import { isNativeStage } from "../config/schema";
 import type { PipelineDependencies } from "../core/pipeline";
 import { RepositoryPausedError } from "../core/repository-pause";
+import { testPlanIdentity } from "../source/managed-sections";
 import { applyStageTransition, type TransitionSource } from "../core/transition";
 import type { ConversationStore, DatabaseStore, EvidenceStore, ItemStore, JournalStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
@@ -62,6 +63,11 @@ export interface IssueExecutorDependencies {
 
 /** The history entry of a stage the repository's plan skips. */
 export const SKIPPED_REASON = "skipped for this repository";
+
+/** The identity of the issue's recorded test plan, read from the stored body when there is one. */
+function planIdentity(store: Pick<ItemStore, "getIssue">, issue: { id: string; body: string }): string {
+  return testPlanIdentity(store.getIssue(issue.id)?.body ?? issue.body);
+}
 
 export class IssueExecutor {
   constructor(private readonly dependencies: IssueExecutorDependencies) {}
@@ -210,7 +216,7 @@ export class IssueExecutor {
           systemLabels: repository.systemLabels,
           ...(repository.refinement ? { refinement: repository.refinement } : {}),
         }),
-        deps,
+        deps, testPlanId: planIdentity(store, issue),
         ...(this.dependencies.gateOnly ? { gateOnly: true } : {}),
         ...(signal ? { signal } : {}),
       });
