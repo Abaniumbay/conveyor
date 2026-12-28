@@ -123,6 +123,11 @@ function meetsTotalMinimum(current: TotalLineCoverage): boolean {
   return current.covered * 100 >= MINIMUM_TOTAL_COVERAGE * current.total;
 }
 
+/** Passes at the minimum or above; below it, only without a drop from main. */
+function holdsTotalCoverage(current: TotalLineCoverage, baseline: TotalLineCoverage): boolean {
+  return meetsTotalMinimum(current) || isWithinBaselineTolerance(current, baseline);
+}
+
 function isWithinBaselineTolerance(current: TotalLineCoverage, baseline: TotalLineCoverage): boolean {
   const currentCovered = BigInt(current.covered);
   const currentTotal = BigInt(current.total);
@@ -210,7 +215,7 @@ export async function checkChangedCoverage(options: ChangedLineCoverageOptions):
     const current = totalLineCoverage(coverage, "Current LCOV report");
     const main = totalLineCoverage(baselineCoverage, "Main LCOV report");
     const drop = main.percentage - current.percentage;
-    baseline = { current, baseline: main, drop, passed: meetsTotalMinimum(current) || isWithinBaselineTolerance(current, main) };
+    baseline = { current, baseline: main, drop, passed: holdsTotalCoverage(current, main) };
     if (!baseline.passed) currentUncovered = await uncoveredProductionLines(options.cwd, coverage);
   }
 
