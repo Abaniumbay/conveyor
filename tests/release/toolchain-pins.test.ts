@@ -131,33 +131,49 @@ test("docs name Bun 1.5, not Bun 1.4", async () => {
   }
 });
 
-const advisoryFloors: Array<[string, string, number | undefined]> = [
-  ["hono", "4.13.16", 4],
-  ["@hono/node-server", "2.1.6", 2],
-  ["body-parser", "2.4.0", 2],
-  ["cross-spawn", "7.1.1", undefined],
-  ["fast-uri", "3.1.9", 3],
-  ["ip-address", "10.7.4", undefined],
-  ["qs", "6.16.1", 6],
-];
-
 function resolutions(lock: string, name: string): string[] {
   const escaped = name.replace(/[/@]/g, "\\$&");
   const re = new RegExp(`^\\s*"(?:[^"]*/)?${escaped}": \\["${escaped}@([^"]+)"`, "gm");
   return [...lock.matchAll(re)].map((m) => m[1]!);
 }
 
-for (const [name, floor, major] of advisoryFloors) {
-  test(`bun.lock resolves every ${name} at ${floor} or newer${major === undefined ? "" : ` on major ${major}`}`, async () => {
-    const found = resolutions(await read("bun.lock"), name);
-    expect(found.length, `${name} has no resolution in bun.lock`).toBeGreaterThan(0);
-    for (const v of found) {
-      expect(v, `${name}@${v} has an unsupported version format`).toMatch(/^\d+\.\d+\.\d+$/);
-      expect(gte(v, floor), `${name}@${v} is below ${floor}`).toBe(true);
-      if (major !== undefined) expect(Number(v.split(".")[0]), `${name}@${v} left major ${major}`).toBe(major);
-    }
-  });
+async function expectFloor(name: string, floor: string, major?: number): Promise<void> {
+  const found = resolutions(await read("bun.lock"), name);
+  expect(found.length, `${name} has no resolution in bun.lock`).toBeGreaterThan(0);
+  for (const v of found) {
+    expect(v, `${name}@${v} has an unsupported version format`).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(gte(v, floor), `${name}@${v} is below ${floor}`).toBe(true);
+    if (major !== undefined) expect(Number(v.split(".")[0]), `${name}@${v} left major ${major}`).toBe(major);
+  }
 }
+
+test("bun.lock resolves every hono at 4.13.16 or newer on major 4", async () => {
+  await expectFloor("hono", "4.13.16", 4);
+});
+
+test("bun.lock resolves every @hono/node-server at 2.1.6 or newer on major 2", async () => {
+  await expectFloor("@hono/node-server", "2.1.6", 2);
+});
+
+test("bun.lock resolves every body-parser at 2.4.0 or newer on major 2", async () => {
+  await expectFloor("body-parser", "2.4.0", 2);
+});
+
+test("bun.lock resolves every cross-spawn at 7.1.1 or newer", async () => {
+  await expectFloor("cross-spawn", "7.1.1");
+});
+
+test("bun.lock resolves every fast-uri at 3.1.9 or newer on major 3", async () => {
+  await expectFloor("fast-uri", "3.1.9", 3);
+});
+
+test("bun.lock resolves every ip-address at 10.7.4 or newer", async () => {
+  await expectFloor("ip-address", "10.7.4");
+});
+
+test("bun.lock resolves every qs at 6.16.1 or newer on major 6", async () => {
+  await expectFloor("qs", "6.16.1", 6);
+});
 
 test("the locked @hono/node-server peer range admits the resolved hono", async () => {
   const lock = await read("bun.lock");
