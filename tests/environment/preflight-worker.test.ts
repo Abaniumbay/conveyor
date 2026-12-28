@@ -299,6 +299,24 @@ describe("more of what a worker checks", () => {
     expect(scriptCheck(world)?.prerequisites.find((one) => one.id === "service:postgres")?.status).toBe("passed");
   });
 
+  test("AC-23.2 a service that is ready from its first attempt ends the pass with the test's clock never moved", async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), "conveyor-ready-first-"));
+    cleanups.push(() => rm(folder, { recursive: true, force: true }));
+    const release = path.join(folder, "release");
+    await writeFile(release, "");
+    const world = await remoteWorld(cleanups, {
+      services: { postgres: service({ readiness: { command: ["sh", "-c", `while [ ! -e ${release} ]; do sleep 0.02; done`], interval: "50ms", timeout: "300ms" } }) },
+      extra: { requires: { services: ["postgres"] } },
+    });
+    await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+    jest.useFakeTimers();
+    await checkerOf(world).pass();
+    jest.useRealTimers();
+    expect(problems(world).filter((problem) => problem.prerequisite.startsWith("service:"))).toEqual([]);
+    expect(scriptCheck(world)?.prerequisites.find((one) => one.id === "service:postgres")?.status).toBe("passed");
+    expect(await world.leftovers()).toEqual({ containers: [], pods: [], folders: [], leases: 0 });
+  });
+
   test("AC-20.2 a service that becomes ready on the third attempt passes", async () => {
     const seen = path.join(await mkdtemp(path.join(tmpdir(), "conveyor-attempts-")), "attempts");
     cleanups.push(() => rm(path.dirname(seen), { recursive: true, force: true }));
