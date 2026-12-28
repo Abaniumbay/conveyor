@@ -8,7 +8,7 @@ import { parse } from "yaml";
 
 const root = path.resolve(import.meta.dir, "../..");
 type Step = { name?: string; run?: string; uses?: string; if?: string; shell?: string; "continue-on-error"?: boolean | string };
-type Job = { "timeout-minutes"?: number; env?: Record<string, string>; steps?: Step[] };
+type Job = { "timeout-minutes"?: number; "continue-on-error"?: boolean | string; if?: string; env?: Record<string, string>; steps?: Step[] };
 
 const jobs = async (): Promise<Record<string, Job>> => (parse(await readFile(path.join(root, ".github/workflows/check.yml"), "utf8")) as { jobs: Record<string, Job> }).jobs;
 const testSteps = (job: Job) => (job.steps ?? []).filter((step) => /\bbun test\b/.test(step.run ?? ""));
@@ -53,10 +53,17 @@ export function narrowing(command: Command): string[] {
   return reasons;
 }
 
+/** What a command does besides naming files: a filter, an early stop or a changed run set. */
+export function filtering(command: Command): string[] {
+  return narrowing(command).filter((reason) => !reason.startsWith("selects "));
+}
+
 /** Whether a script's test lines keep the shell's failure: no recovery clause, no ignored status, no loop, repeat or retry. */
 export function hidesFailure(script: string): boolean {
   const joined = script.replace(/\\\n/g, " ");
-  const recovers = /\bbun test\b[^\n]*\|\|/.test(joined) || /\|\|\s*(?:true|:|exit 0|echo)/.test(joined) || /set \+e|;\s*exit 0/.test(joined);
+  // The status of a test command used as a condition or negated is no longer the step's status; a backgrounded one is not waited for.
+  const consumed = /\b(?:if|while|until)\s+!?\s*bun test\b/.test(joined) || /(^|[;&|(]\s*|\n\s*)!\s*bun test\b/.test(joined) || /\bbun test\b[^\n;&|]*&\s*(?:$|\n)/.test(joined);
+  const recovers = consumed || /\bbun test\b[^\n]*\|\|/.test(joined) || /\|\|\s*(?:true|:|exit 0|echo)/.test(joined) || /set \+e|;\s*exit 0/.test(joined);
   // A pipe hides the test command's status unless the shell keeps the failure of any part of it.
   const piped = /\bbun test\b[^\n|]*\|(?!\|)/.test(joined) && !/pipefail/.test(joined);
   return recovers || piped;
@@ -100,12 +107,23 @@ describe("the test steps of the Check workflow", () => {
     expect(order.indexOf("./.github/actions/setup-bubblewrap")).toBeLessThan((job.steps ?? []).indexOf(step!));
   });
 
-  test("AC-8.1: the podman job runs the real-engine files once each, against a real engine", async () => {
+  test("AC-8.1: the podman job runs the real-engine files once each, against a real engine, in one enabled command with the baseline flags", async () => {
     const job = (await jobs()).podman!;
     expect(job.env?.CONVEYOR_REQUIRE_REAL_ENGINE).toBe("podman");
-    const [step] = testSteps(job);
-    expect(testSteps(job)).toHaveLength(1);
-    const [command] = commandsOf(step!.run!);
+    expect(job["continue-on-error"]).toBeUndefined();
+    const steps = testSteps(job);
+    expect(steps).toHaveLength(1);
+    const [step] = steps;
+    // The step is enabled and nothing in it can fail quietly.
+    expect(step!.if).toBeUndefined();
+    expect(step!["continue-on-error"]).toBeUndefined();
+    const commands = commandsOf(step!.run!);
+    expect(commands).toHaveLength(1);
+    const [command] = commands;
+    // The baseline flags: only the time limit. No case filter, no early stop, no report that changes what runs.
+    expect([...command!.options.keys()]).toEqual(["--timeout"]);
+    expect(command!.options.get("--timeout")).toBe("60000");
+    expect(filtering(command!)).toEqual([]);
     expect([...command!.selections].sort()).toEqual([
       "tests/isolation/container-network.test.ts",
       "tests/isolation/memory-capture-real.test.ts",
@@ -116,6 +134,7 @@ describe("the test steps of the Check workflow", () => {
       "tests/worker/preflight-network-real.test.ts",
       "tests/worker/preflight-real.test.ts",
     ]);
+    expect(new Set(command!.selections).size).toBe(command!.selections.length);
   });
 
   test("AC-9.1: no job's time budget was raised", async () => {
@@ -127,19 +146,21 @@ describe("the test steps of the Check workflow", () => {
   test("AC-10.1: in each job a test file is run once and no step repeats, loops or retries a test", async () => {
     const all = await testFiles();
     for (const [name, job] of Object.entries(await jobs())) {
-      // The release step runs in a scratch copy with its own prepared state: a configuration of its own.
-      const seen: string[] = [];
+      // The release step runs in a scratch copy with its own prepared state: a run set of its own, in which a file is also run once.
+      const sets = new Map<string, string[]>();
       for (const step of testSteps(job)) {
         expect(repeatsTests(step.run!), `${name}: ${step.name}`).toBe(false);
-        if (/scripts\/release\.ts prepare/.test(step.run!)) continue;
+        const set = /scripts\/release\.ts prepare/.test(step.run!) ? `${name} (scratch checkout)` : name;
+        const seen = sets.get(set) ?? [];
         for (const command of commandsOf(step.run!)) {
           const files = filesOf(command, all);
           // A selection that matches nothing is a typo that would silently run nothing.
           expect(files.length, `${name}: ${command.words.join(" ")}`).toBeGreaterThan(0);
           seen.push(...files);
         }
+        sets.set(set, seen);
       }
-      expect(seen.filter((file, at) => seen.indexOf(file) !== at)).toEqual([]);
+      for (const [set, seen] of sets) expect(seen.filter((file, at) => seen.indexOf(file) !== at), set).toEqual([]);
       for (const step of job.steps ?? []) expect(step.uses ?? "").not.toMatch(/retry/i);
     }
   });
@@ -147,6 +168,8 @@ describe("the test steps of the Check workflow", () => {
   test("AC-11.2: no step that runs the tests can hide a failure", async () => {
     for (const job of Object.values(await jobs())) {
       const steps = job.steps ?? [];
+      // A job that runs tests does not let its own failure pass either.
+      if (testSteps(job).length > 0) expect(job["continue-on-error"]).toBeUndefined();
       for (const step of testSteps(job)) {
         expect(step["continue-on-error"]).toBeUndefined();
         expect(hidesFailure(step.run!)).toBe(false);
@@ -202,9 +225,12 @@ describe("the test steps of the Check workflow", () => {
     expect(filesOf(commandsOf("bun test tests/app")[0]!, all)).toEqual(["tests/app/a.test.ts", "tests/app/b.test.ts"]);
     expect(filesOf(commandsOf("bun test")[0]!, all)).toEqual(all);
     expect(filesOf(commandsOf("bun test tests/app/a.test.ts")[0]!, all)).toEqual(["tests/app/a.test.ts"]);
-    for (const script of ["bun test --timeout 60000 || echo 'tests failed'", "bun test || true", "set +e\nbun test", "bun test; exit 0", "bun test | tee out.txt"]) expect(hidesFailure(script), script).toBe(true);
+    for (const script of ["if bun test --timeout 60000; then echo ok; fi", "! bun test", "bun test &\nwait", "while ! bun test; do :; done", "bun test --timeout 60000 || echo 'tests failed'", "bun test || true", "set +e\nbun test", "bun test; exit 0", "bun test | tee out.txt"]) expect(hidesFailure(script), script).toBe(true);
     for (const script of ["bun test --timeout 60000 --parallel", "set -o pipefail\nbun test | tee out.txt"]) expect(hidesFailure(script), script).toBe(false);
     for (const script of ["for n in 1 2 3; do bun test; done", "while true\ndo\n  bun test\ndone", "bun test --rerun-each 3", "seq 3 | xargs -I{} bun test"]) expect(repeatsTests(script), script).toBe(true);
     expect(repeatsTests("bun test --timeout 60000 --parallel")).toBe(false);
+    // A name or case filter is not a path selection; a path selection is.
+    expect(filtering(commandsOf("bun test --timeout 60000 -t one tests/a.test.ts")[0]!)).toEqual(["uses -t"]);
+    expect(filtering(commandsOf("bun test --timeout 60000 tests/a.test.ts tests/b.test.ts")[0]!)).toEqual([]);
   });
 });
