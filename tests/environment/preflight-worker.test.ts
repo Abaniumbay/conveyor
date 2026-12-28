@@ -1,13 +1,14 @@
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 
 import { EnvironmentChecker } from "../../src/environment/checker";
 import { remoteWorld } from "../support/remote-world";
+import { until } from "../support/wait";
 
 const cleanups: (() => unknown)[] = [];
-afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
+afterEach(async () => { jest.useRealTimers(); while (cleanups.length) await cleanups.pop()!(); });
 
 const checkerOf = (world: Awaited<ReturnType<typeof remoteWorld>>, extra: { timeLimitMs?: number; now?: () => number; login?: () => Promise<"valid" | "expired" | "unknown"> } = {}) =>
   new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution, ...extra });
@@ -153,12 +154,20 @@ describe("what a worker can and cannot check", () => {
   test("AC-31.1 a check that reaches its time limit ends inconclusive and leaves nothing behind", async () => {
     const world = await remoteWorld(cleanups, {});
     await world.podman.failing("run --pod", { hangs: true });
-    const started = Date.now();
-    await checkerOf(world, { timeLimitMs: 300 }).pass();
-    expect(Date.now() - started).toBeLessThan(5_000);
+    // The check's time limit runs on the test's timers: it is reached when the test moves them.
+    jest.useFakeTimers();
+    const passing = checkerOf(world, { timeLimitMs: 300 }).pass();
+    await until(async () => (await world.podman.calls()).some((call) => call[0] === "run" && call.includes("--pod")));
+    // The limit, and the margin the check adds to it for the worker's own answer.
+    jest.advanceTimersByTime(300 + 300);
+    // What the abort sets going afterwards, such as the removal of the check's pod, runs on real timers.
+    jest.useRealTimers();
+    await passing;
     expect(scriptCheck(world)?.result).toBe("inconclusive");
     expect(problems(world)).toEqual([]);
-    expect(await world.leftovers()).toEqual({ containers: [], pods: [], folders: [], leases: 0 });
+    const gone = { containers: [], pods: [], folders: [], leases: 0 };
+    await until(async () => JSON.stringify(await world.leftovers()) === JSON.stringify(gone));
+    expect(await world.leftovers()).toEqual(gone);
   });
 
   test("AC-7.2 AC-1.2 without a worker nothing is checked and nothing runs on the coordinator", async () => {
@@ -421,20 +430,36 @@ describe("a repository that asks nothing more", () => {
 
 
 describe("a change that selects only one environment", () => {
-  test("a change of the agent's own network policy rechecks the agent environment and leaves the script environment's record untouched", async () => {
+  /** Two passes over a repository whose agent's network policy changes between them; no check can end on its time limit. */
+  async function changeAgentPolicy() {
     const world = await remoteWorld(cleanups, { agentEgress: { httpsHosts: ["allowed.example.com"] } });
+    // No limit is reached, so no check ends inconclusive and is due again for that reason.
+    jest.useFakeTimers();
     const checker = checkerOf(world);
     await checker.pass();
     const history = (environment: "agent" | "script") => world.store.environmentChecks().history("repo").filter((check) => check.environment === environment);
     expect(history("agent")).toHaveLength(1);
     expect(history("script")).toHaveLength(1);
-    const scriptBefore = history("script")[0]!;
+    const before = { agent: history("agent")[0]!, script: history("script")[0]! };
     const agent = Object.values(world.config.agents).find((one) => one.runner !== undefined)!;
     (agent as { httpsHosts?: string[] }).httpsHosts = ["agent-only.example.com"];
     await checker.pass();
+    return { history, before };
+  }
+
+  test("a change of the agent's own network policy rechecks the agent environment with a new fingerprint", async () => {
+    const { history, before } = await changeAgentPolicy();
     expect(history("agent")).toHaveLength(2);
-    expect(history("agent")[0]!.fingerprint).not.toBe(history("agent")[1]!.fingerprint);
+    // The newest record is the new one, whatever order the two were stored in.
+    const newest = history("agent").find((check) => check.fingerprint !== before.agent.fingerprint);
+    expect(newest).toBeDefined();
+    expect(new Set(history("agent").map((check) => check.fingerprint)).size).toBe(2);
+    expect(history("agent").filter((check) => check.fingerprint === before.agent.fingerprint)).toEqual([before.agent]);
+  });
+
+  test("a change of the agent's own network policy leaves the script environment's record untouched", async () => {
+    const { history, before } = await changeAgentPolicy();
     expect(history("script")).toHaveLength(1);
-    expect(history("script")[0]).toEqual(scriptBefore);
+    expect(history("script")[0]).toEqual(before.script);
   });
 });

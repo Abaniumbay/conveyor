@@ -19,3 +19,6 @@ export function childPids(): number[] {
     .filter(Boolean)
     .map(Number);
 }
+
+/** Resolves after every promise reaction already queued has run. */
+export const afterReactions = () => new Promise<void>((resolve) => { setImmediate(resolve); });

@@ -23,6 +23,7 @@ import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { fakeCommandBus } from "../support/web-commands";
 import { dashboardViews, webDependenciesOf } from "../support/dashboard";
 import { DIRECTORY_SIZE_PROGRAMS, isUnder, observeDirectoryWalks } from "../support/directory-walks";
+import { afterReactions, until } from "../support/wait";
 
 const directories: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -389,7 +390,7 @@ describe("restart route", () => {
     expect(await refused.json()).toEqual({ error: "work is still running: drain first, or force the restart" });
     const forced = await restart({ force: true });
     expect(await forced.json()).toEqual({ restarting: true });
-    await Bun.sleep(80);
+    await until(() => restarts === 1);
     expect(restarts).toBe(1);
   });
 });
@@ -1028,23 +1029,42 @@ describe("status disk sizes from the coordinator's snapshot", () => {
   /** A snapshot whose measurer answers from `sizes` (an Error rejects, a missing name is a missing directory) and whose next pass the test triggers. */
   function snapshotOf(sizes: Record<string, number | Error> | (() => Promise<Record<string, number | Error>>)) {
     const counts: Record<string, number> = {};
+    const progress = { entered: 0, finished: 0 };
     let fire: (() => void) | null = null;
     let now = 1_000_000;
     const measure: DirectoryMeasure = async (name) => {
       counts[name] = (counts[name] ?? 0) + 1;
-      const answers = typeof sizes === "function" ? await sizes() : sizes;
-      const answer = answers[name];
-      if (answer instanceof Error) throw answer;
-      return answer ?? null;
+      progress.entered += 1;
+      try {
+        const answers = typeof sizes === "function" ? await sizes() : sizes;
+        const answer = answers[name];
+        if (answer instanceof Error) throw answer;
+        return answer ?? null;
+      } finally {
+        progress.finished += 1;
+      }
     };
     const snapshot = new DiskSnapshot({
       directories: Object.fromEntries(NAMES.map((name) => [name, `/${name}`])), measure,
       now: () => now,
       schedule: (run) => { fire = run; return () => { fire = null; }; },
     });
-    return { snapshot, counts, nextPass: async () => { now += DISK_SNAPSHOT_INTERVAL_MS; fire!(); await Bun.sleep(20); } };
+    progressOf.set(snapshot, progress);
+    /** Runs when every directory of the pass was measured and the snapshot took its answers. */
+    const passed = async (finished: number) => { await until(() => progress.finished >= finished); await afterReactions(); };
+    return { snapshot, counts, passed, nextPass: async () => { now += DISK_SNAPSHOT_INTERVAL_MS; const target = progress.finished + NAMES.length; fire!(); await passed(target); } };
   }
-  const started = async (snapshot: DiskSnapshot) => { snapshot.start(); cleanups.push(() => snapshot.stop()); await Bun.sleep(20); };
+  const progressOf = new WeakMap<DiskSnapshot, { entered: number; finished: number }>();
+  /** Starts the snapshot and waits for its first pass; a pass held on its first measurement is waited for only up to that call. */
+  const started = async (snapshot: DiskSnapshot, options: { held?: boolean } = {}) => {
+    snapshot.start();
+    cleanups.push(() => snapshot.stop());
+    const progress = progressOf.get(snapshot)!;
+    await until(() => progress.entered >= 1);
+    if (options.held) return;
+    await until(() => progress.finished >= NAMES.length);
+    await afterReactions();
+  };
   const walksObserved = async () => {
     const walks = await observeDirectoryWalks();
     cleanups.push(() => walks.restore());
@@ -1076,12 +1096,11 @@ describe("status disk sizes from the coordinator's snapshot", () => {
     const gate = new Promise<void>((resolve) => { open = resolve; });
     const { snapshot } = snapshotOf(async () => { await gate; return {}; });
     const { cli } = await running({ diskSnapshot: snapshot });
-    await started(snapshot);
+    await started(snapshot, { held: true });
     cleanups.push(() => open());
-    const begin = Date.now();
+    // The measurement is still held when both answers return: nothing waited for it.
     const json = JSON.parse((await cli("status", "--json")).out) as { disk: unknown };
     const human = await cli("status");
-    expect(Date.now() - begin).toBeLessThan(3000);
     expect(human.code).toBe(0);
     expect(json.disk).toEqual({});
     expect(human.out).toContain("Disk: state unavailable, logs unavailable, artifacts unavailable, worktrees unavailable, backups unavailable");
@@ -1142,9 +1161,11 @@ describe("status disk sizes from the coordinator's snapshot", () => {
 
   test("AC-3.1 AC-5.5: the real service lifecycle starts the snapshot and close stops it", async () => {
     const { snapshot, counts, nextPass } = snapshotOf({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
+    const snapshotProgress = progressOf.get(snapshot)!;
     const { service, cli } = await running({ diskSnapshot: snapshot });
     service.start();
-    await Bun.sleep(50);
+    await until(() => snapshotProgress.finished >= NAMES.length);
+    await afterReactions();
     expect(JSON.parse((await cli("status", "--json")).out).disk).toEqual({ state: 1, logs: 2, artifacts: 3, worktrees: 4, backups: 5 });
     expect(Object.keys(service.controlSources().diskUsage()).sort()).toEqual([...NAMES].sort());
     await service.close();
