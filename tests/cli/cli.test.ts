@@ -2695,7 +2695,7 @@ exit 2
     const started = path.join(bin, "info-started");
     const release = path.join(bin, "info-release");
     const wait = `while [ ! -e '${release}' ]; do sleep 0.05; done`;
-    await writeFile(path.join(bin, "docker"), `#!/bin/sh\ntouch '${started}'\n( ${wait} ) &\n${wait}\n`);
+    await writeFile(path.join(bin, "docker"), `#!/bin/sh\n: > '${started}'\n( ${wait} ) &\n${wait}\n`);
     await chmod(path.join(bin, "docker"), 0o755);
     // The probe's deadline runs on the test's timers: it is reached when the test moves them.
     jest.useFakeTimers();
