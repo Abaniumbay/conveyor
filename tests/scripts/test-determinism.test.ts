@@ -68,14 +68,15 @@ export function raceAgainstSleep(lines: string[], index: number): boolean {
   }
   return false;
 }
-export function timedOutLoop(line: string, lines: string[] = [line], index = 0): boolean {
-  const near = lines.slice(index, index + 6).join("\n");
-  return /throw new (?:Error|\w*Error)\([^)]*(?:timed out waiting|not met in time|timed out after|did not [^)]* within \$\{)/i.test(line)
-    || (/\battempts? < \d/.test(line) && /Bun\.sleep\(|setTimeout\(/.test(near))
-    || (/\bconst deadline = Date\.now\(\) \+ [\d_]+/.test(line))
-    // Counted loops with another spelling of the counter, and a loop on the time that passed since a start.
+function countedLoop(line: string, near: string): boolean {
+  return (/\battempts? < \d/.test(line) && /Bun\.sleep\(|setTimeout\(/.test(near))
+    // Counted loops with another spelling of the counter.
     || (/\bfor \(let \w+ = (?:0|1); \w+ <=? [\d_]{2,}; (?:\w+\+\+|\+\+\w+|\w+ \+= 1)\) \{\s*$/.test(line) && /\bawait (?:Bun\.)?sleep\(|\bawait new Promise[^\n]*setTimeout\(/.test(near))
-    || (/\bwhile \(\w+(?:--| -= 1)? > 0\)|\bwhile \(--?\w+ > 0\)/.test(line) && /Bun\.sleep\(|setTimeout\(|\bsleep\(/.test(near) && /throw|return false|break/.test(near))
+    || (/\bwhile \(\w+(?:--| -= 1)? > 0\)|\bwhile \(--?\w+ > 0\)/.test(line) && /Bun\.sleep\(|setTimeout\(|\bsleep\(/.test(near) && /throw|return false|break/.test(near));
+}
+function clockDeadline(line: string, near: string): boolean {
+  return /\bconst deadline = Date\.now\(\) \+ [\d_]+/.test(line)
+    // A loop on the time that passed since a start.
     || /\bwhile \((?:Date|performance)\.now\(\) - \w+ [<>]=? [\w_.]+\)/.test(line)
     || (/= Date\.now\(\) \+ [\w_]+/.test(line) && /Date\.now\(\) [<>]/.test(near))
     || /\b(?:const|let) (?:end|deadline|until|limit|stop)\w* = Date\.now\(\) \+ /.test(line)
@@ -84,6 +85,12 @@ export function timedOutLoop(line: string, lines: string[] = [line], index = 0):
     || /\b(?:Bun\.)?sleep\([^)]*Date\.now\(\)/.test(line)
     || /\b(?:end|deadline|until|limit)\w* - Date\.now\(\)/.test(line)
     || /\b(?:const|let) \w*[tT]imer\w* = setTimeout\(\s*\w+,\s*[\d_]{4,}\s*\)/.test(line);
+}
+export function timedOutLoop(line: string, lines: string[] = [line], index = 0): boolean {
+  const near = lines.slice(index, index + 6).join("\n");
+  return /throw new (?:Error|\w*Error)\([^)]*(?:timed out waiting|not met in time|timed out after|did not [^)]* within \$\{)/i.test(line)
+    || countedLoop(line, near)
+    || clockDeadline(line, near);
 }
 const BUDGETS = lineRule((line, lines, index) => raceAgainstSleep(lines, index) || timedOutLoop(line, lines, index));
 
@@ -172,14 +179,16 @@ export function disabled(line: string): boolean {
 const DISABLED = lineRule((line) => disabled(line));
 
 /** Load: a busy loop, a loop around a test run, a worker-sized fixture. A loop with an await or an exit in it is not a busy loop. */
-export function generatesLoad(line: string, lines: string[] = [line], index = 0): boolean {
-  const body = lines.slice(index, index + 8);
-  const waits = body.slice(1).some((next) => /await|break|return|throw/.test(next));
-  return /availableParallelism\(/.test(line) || /Bun\.sleepSync\(/.test(line) || /--rerun-each\b|\brepeat-until-failure\b/.test(line)
-    // A memory-exhaustion program the test hands to the engine (fixed input) is the behaviour under test, not load on this process.
-    || (/\bwhile \((?:true|1)\)/.test(line) && !/awk '/.test(line) && !waits)
+function busyLoop(line: string, lines: string[], index: number): boolean {
+  const waits = lines.slice(index + 1, index + 8).some((next) => /await|break|return|throw/.test(next));
+  // A memory-exhaustion program the test hands to the engine (fixed input) is the behaviour under test, not load on this process.
+  return (/\bwhile \((?:true|1)\)/.test(line) && !/awk '/.test(line) && !waits)
     || (/\bwhile \(Date\.now\(\) [<>]=? ?\w+/.test(line) && !/await/.test(line) && !waits)
-    || (/\bfor \(;;\)/.test(line) && !waits)
+    || (/\bfor \(;;\)/.test(line) && !waits);
+}
+export function generatesLoad(line: string, lines: string[] = [line], index = 0): boolean {
+  return /availableParallelism\(/.test(line) || /Bun\.sleepSync\(/.test(line) || /--rerun-each\b|\brepeat-until-failure\b/.test(line)
+    || busyLoop(line, lines, index)
     || /\b(?:for|while|until)\b[^\n]*\b(?:bun test|bun run test|\$\{process\.execPath\} test)\b/.test(line)
     // A counted fan-out of background commands in a generated shell program (`while [ $i -lt 200 ]; do ( ... & ) ...`).
     || /\b(?:while|until) \[ "?\$\{?\w+\}?"? -(?:lt|le|ne) \d{2,} \][^\n]*&|\bfor \w+ in \$\(seq [^)]*\)[^\n]*&/.test(line)
