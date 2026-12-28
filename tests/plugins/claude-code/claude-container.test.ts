@@ -125,6 +125,8 @@ describe("a Claude Code run with an image starts in a container", () => {
     const error = await rejection(w.run({ command: inState }));
     expect(error).toBeInstanceOf(ContainerSetupError);
     expect(error!.message).toContain("protected service location");
+    // Neither the harness nor the run network's holder was started: the engine received no run call at all.
+    expect((await w.fake.calls()).filter((call) => / run /.test(call))).toEqual([]);
     expect(await w.fake.runs()).toHaveLength(0);
     expect(await w.fake.bwrap()).toBe("");
   });
