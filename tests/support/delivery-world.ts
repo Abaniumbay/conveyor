@@ -656,6 +656,8 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
     }
     return undefined;
   };
+  // The legacy pipeline has no planning stage, so its plan is recorded where the item is refined.
+  const planningStage = options.legacyPipelines ? "refinement" : "planning";
   const harness: Harness = {
     id: "fake",
     capabilities: { sessionResume: false },
@@ -669,8 +671,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
       const reported = options.agentResult?.({ stage, count: agentRuns.filter((entry) => entry === stage).length });
       if (reported) return { ...envelope(`${stage} done`), stageResult: reported };
       RECORDS[packagedOf(stage)]?.(store);
-      // The legacy pipeline has no planning stage, so its plan is recorded where the item is refined.
-      if (packagedOf(stage) === (options.legacyPipelines ? "refinement" : "planning")) {
+      if (packagedOf(stage) === planningStage) {
         // tara: the plan item.setTestPlan would record, one case for the criterion.
         const issue = store.getIssue("issue")!;
         const plan = renderTestPlanSection({

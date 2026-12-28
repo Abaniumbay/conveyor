@@ -64,6 +64,15 @@ describe("a role follows the tasks, never the id", () => {
     expect(hasRole({ ...early, exitGate: [{ task: "change.findingsResolved" }] }, "review")).toBe(true);
   });
 
+  test("an unchanged packaged deployment keeps the role next to other scripts, whatever its recovery", () => {
+    const script = (id: string, step: string, recovery: string): RoleStage & { actions: Array<{ id: string; task: string; with: object }> } =>
+      ({ id, actions: [{ id: step, task: "script.run", with: { recovery } }], exitGate: [{ task: "script.succeeded" }] });
+    const land: RoleStage = { id: "land", actions: [{ task: "change.merge" }] };
+    const deployed = script("rollout", "deployScript", "replay-safe");
+    expect(stageWithRole([land, script("preflight", "preflightScript", "replay-safe"), deployed], "deployment")?.id).toBe("rollout");
+    expect(stageWithRole([land, deployed, script("notify", "notifyScript", "reconcile")], "deployment")?.id).toBe("rollout");
+  });
+
   test("a pipeline with no merge stage has no deployment stage", () => {
     expect(stageWithRole(stages.filter((stage) => stage.id !== "land"), "deployment")).toBeUndefined();
   });

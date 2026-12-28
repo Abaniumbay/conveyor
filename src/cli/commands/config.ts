@@ -8,7 +8,6 @@ import { isNativeStage, STAGES_PIPELINE } from "../../config/schema";
 import { ConfigError, loadConfig, type ConveyorConfig } from "../../config/load";
 import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
-import { pipelineStages } from "../../config/stage-roles";
 import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
 import { remoteAgentObstacles, remoteObstacles, resolveRunAccess, resolveStepImage, type PlacedStep } from "../../config/run-access";
 import { resolveStepServices } from "../../config/services";
@@ -199,13 +198,6 @@ export function sandboxSetupErrors(config: ConveyorConfig, home: string): Sandbo
   return inspectSandboxedScriptSteps(config, home).errors;
 }
 
-/** Whether the step still has the settings the pipeline declares for it: a repository override that changes any of them makes it the operator's own step. */
-function untouchedByRepository(config: ConveyorConfig, repositoryId: string, stageId: string, action: { id: string; with: unknown }): boolean {
-  const declared = pipelineStages(config, repositoryId).find((stage) => stage.id === stageId)?.actions?.find((entry) => entry.id === action.id) as { with?: unknown } | undefined;
-  const canonical = (value: unknown): string => JSON.stringify(value, (_key, item) => (item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item));
-  return declared !== undefined && canonical(declared.with ?? {}) === canonical(action.with);
-}
-
 /** What the setup check inspects: the number of sandboxed script steps it looked at (packaged placeholders and unparsable steps are not), and the script and agent steps it rejects. */
 export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string): { checked: number; errors: SandboxSetupError[] } {
   // The packaged stages declare placeholder scripts under the materialised defaults; a repository replaces them, so they are not checked.
@@ -213,6 +205,7 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
   // A step the operator wrote is checked, wherever its script is.
   const packagedRoot = resolveFilesystemPath(path.join(home, "state/builtin", builtinDigest(), "stages"));
   const declaredByDefaults = new Set(config.packagedScriptSteps ?? []);
+  const overridden = new Set(config.overriddenScriptSteps ?? []);
   // The loader expands `~/` in values the diagnostics print, so a secret is also redacted in its expanded form.
   const secrets = (config.secrets ?? []).flatMap((secret) => (secret === "~" || secret.startsWith("~/") ? [secret, path.join(homedir(), secret.slice(1))] : [secret]));
   const definition = createTaskRegistry().require("script.run");
@@ -229,7 +222,7 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
       const parsed = definition.config!.safeParse(action.with);
       if (!parsed.success) return [];
       const step = parsed.data as { script: string; interpreter?: string[]; readableFiles?: string[]; settings?: never };
-      if (declaredByDefaults.has(`${stage}/${action.id}`) && path.dirname(resolveFilesystemPath(path.resolve(folder, step.script))) === packagedRoot && untouchedByRepository(config, repository, stage, action)) return [];
+      if (declaredByDefaults.has(`${stage}/${action.id}`) && path.dirname(resolveFilesystemPath(path.resolve(folder, step.script))) === packagedRoot && !overridden.has(`${repository}/${stage}/${action.id}`)) return [];
       checked += 1;
       const failure = checkSandboxedScriptSetup({
         config, repositoryId: repository, repositoryFolder: folder, workspace: null, stageId: stage,

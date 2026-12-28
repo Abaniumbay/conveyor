@@ -24,14 +24,19 @@ const hasAction = (stage: RoleStage, task: string): boolean => (stage.actions ??
 const reconciles = (stage: RoleStage): boolean =>
   (stage.actions ?? []).some((action) => action.task === "script.run" && (action.with as { recovery?: string } | undefined)?.recovery === "reconcile");
 
+/** The id of the step the packaged deploy stage runs; repositories override it by this id, so installations keep it. */
+const PACKAGED_DEPLOY_STEP = "deployScript";
+const runsPackagedDeployStep = (stage: RoleStage): boolean => (stage.actions ?? []).some((action) => action.task === "script.run" && action.id === PACKAGED_DEPLOY_STEP);
+
 /**
- * The deployment stage of a pipeline: among the stages that run a script after the stage that merges the change, the one that reconciles
- * after a crash, or else the first. Scripts that only check run in stages before or after it.
+ * The deployment stage of a pipeline: among the stages that run a script after the stage that merges the change, the one that keeps the
+ * packaged deploy step (installations keep its id whatever the stage is called or how its recovery was overridden), else the one that
+ * reconciles after a crash, else the first. A pipeline that writes its own deployment step and has other scripts around it cannot be told apart by its tasks.
  */
 function deploymentStage<T extends RoleStage>(stages: readonly T[]): T | undefined {
   const merge = stages.findIndex((stage) => hasAction(stage, "change.merge"));
   const scripts = merge < 0 ? [] : stages.slice(merge + 1).filter((stage) => hasAction(stage, "script.run"));
-  return scripts.find(reconciles) ?? scripts[0];
+  return scripts.find(runsPackagedDeployStep) ?? scripts.find(reconciles) ?? scripts[0];
 }
 
 /**

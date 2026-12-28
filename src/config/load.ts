@@ -48,6 +48,8 @@ export interface ConveyorConfig extends ConveyorConfigData {
   plans: CompiledPipeline[];
   /** The script steps (`<stage id>/<step id>`) declared by the packaged defaults rather than written by the operator. */
   packagedScriptSteps?: string[];
+  /** The script steps (`<repository>/<stage id>/<step id>`) a repository override sets `with` for: the operator configured them explicitly. */
+  overriddenScriptSteps?: string[];
   /** The pinned reference-configuration import, when the local files declare one. */
   import?: Pick<ResolvedImport, "repository" | "ref" | "path" | "sha">;
   mode?: ConfigMode;
@@ -903,6 +905,18 @@ function recordPackagedSteps(document: ConfigurationDocument, baseOf: BaseDirect
   }
 }
 
+/** The steps (`<repository>/<stage id>/<step id>`) that a repository's stage overrides give settings. */
+function overriddenSteps(merged: ConfigurationDocument): string[] {
+  const repositories = isObject(merged.repositories) ? Object.entries(merged.repositories) : [];
+  return repositories.flatMap(([name, repository]) =>
+    Object.entries(isObject(repository) && isObject(repository.overrides) && isObject(repository.overrides.stages) ? repository.overrides.stages : {}).flatMap(([stageId, stage]) =>
+      (["actions", "exit-gate"] as const).flatMap((group) =>
+        Object.entries(isObject(stage) && isObject(stage[group]) ? (stage[group] as Record<string, unknown>) : {}).flatMap(([stepId, override]) => (isObject(override) && override.with !== undefined ? [`${name}/${stageId}/${stepId}`] : [])),
+      ),
+    ),
+  );
+}
+
 /** Every document with its paths resolved against its own directory, and the packaged script steps among them recorded. */
 function normalizeAll(sources: Array<{ filename: string; document: ConfigurationDocument; baseOf: BaseDirectory }>, home: string | undefined) {
   const packaged = { root: path.join(home ?? "\0", "state/builtin"), steps: new Set<string>() };
@@ -1162,7 +1176,7 @@ export async function loadConfig(
     ...data,
     hash: configurationHash(data, resolvedImport?.sha),
     root,
-    plans, packagedScriptSteps,
+    plans, packagedScriptSteps, overriddenScriptSteps: overriddenSteps(merged),
     mode,
     secrets,
     warnings,

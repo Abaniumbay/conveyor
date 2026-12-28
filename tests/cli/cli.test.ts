@@ -1792,6 +1792,17 @@ describe("config check of the packaged placeholder steps under stage names the u
     expect([text.code, json.code]).toEqual([EXIT.config, EXIT.config]);
     expect(parsed.sandboxSetupErrors).toEqual([expect.objectContaining({ repository: "app", stage: "ship", step: "deployScript" })]);
   });
+  test("AC-29.1: a repository override that repeats the packaged settings exactly is still the operator's own step", async () => {
+    const { root, placeholders } = await renamedHome({ deploy: "ship" });
+    const declared = parse(await readFile(path.join(path.dirname(placeholders.deployScript!), "..", "renamed-stages.yaml"), "utf8")) as Declared;
+    const same = declared.find((stage) => stage.id === "ship")!.actions.find((action) => action.id === "deployScript")!.with!;
+    expect(path.resolve(path.dirname(placeholders.deployScript!), "..", `${same.script}`)).toBe(placeholders.deployScript!);
+    const repository = path.join(root, "config/repositories/app.yaml");
+    await writeFile(repository, `${await readFile(repository, "utf8")}overrides: { stages: { ship: { actions: { deployScript: { with: ${JSON.stringify({ ...same, script: placeholders.deployScript })} } } } } }\n`);
+    const { text, json, parsed } = await check(root);
+    expect([text.code, json.code]).toEqual([EXIT.config, EXIT.config]);
+    expect(parsed.sandboxSetupErrors).toEqual([expect.objectContaining({ repository: "app", stage: "ship", step: "deployScript" })]);
+  });
 });
 
 describe("config check for steps that go to a worker", () => {
