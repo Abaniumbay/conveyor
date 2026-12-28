@@ -27,7 +27,7 @@ The gate also reads the dashboard, the page a person reads. It signs in to stagi
 `--dashboard-user` and the password in the variable `STAGING_GATE_DASHBOARD_PASSWORD` (never a command-line option),
 using Chromium, and for every item that ended stopped it checks that the **Why** on the item's page is the why
 Conveyor recorded, whitespace ignored. A dashboard it cannot sign in to, or an account that is not given, fails the
-gate: the check is never skipped. The same account is used to read who cleared a stop (scenario 10).
+gate: the check is never skipped. Chromium must be installed on the coordinator (for example `bunx playwright install chromium` in staging's checkout). The same account is used to read who cleared a stop (scenario 10).
 
 A failure is read in its output and on the items themselves. There is no way to release past it: fix the cause, or
 fix the scenario if it is the scenario that is wrong.
@@ -154,7 +154,8 @@ echo '{"version":1,"outcome":"success","summary":"Bash, Node and Python ran","re
   ```
 - **Review limit (scenario 8).** Staging's root settings carry `maxReturns: 2`. An item with the `review-limit` label gets a
   CI check that fails with a new `ERROR:` line on every push (see the CI step above), so each return fails again until
-  the limit stops it. This is the slowest scenario: it needs two full rounds of the agents inside the gate's
+  the limit stops it. The scenario's issue text tells the builder to commit one small change to `NOTES.md` in every round,
+  whatever the CI check reports: a returned item that makes no new commit stops as a CI stop, not at the return limit. This is the slowest scenario: it needs two full rounds of the agents inside the gate's
   one-hour limit.
 - **Nothing to change (scenario 9).** No label: the item asks for `greet hello`, which the sample already has, so its
   branch has no commit of its own and no pull request can be opened. Keep that subcommand in the sample.

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   CLEARS_ERROR_LINE, CONTAINER_START_ERROR, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, PASSWORD_VARIABLE, SCENARIOS,
-  dashboardChecks, dashboardProblems, options, type Outcome,
+  dashboardChecks, dashboardProblems, isFinal, options, type Outcome,
 } from "../../scripts/staging-gate";
 
 const scenario = (id: string) => SCENARIOS.find((entry) => entry.id === id)!;
@@ -174,5 +174,18 @@ describe("the gate's options", () => {
       dashboard: "https://conveyor.example.com", dashboardUser: "gate", containerSample: "o/c2", containerRepository: "r2",
     });
     expect(options(required)).toMatchObject({ dashboard: null, dashboardUser: null, workerCommitFile: null, settingsHomes: [] });
+  });
+});
+
+describe("when a scenario's outcome is final", () => {
+  test("a scenario waiting for the Operator is final only once the item is done, not while it is stopped", () => {
+    const waiting = scenario("operator-clears-stop");
+    expect(isFinal(waiting, outcome({ state: "stopped" }))).toBe(false);
+    expect(isFinal(waiting, outcome({ state: "done", stage: "cleanup" }))).toBe(true);
+  });
+
+  test("any other scenario is final as soon as the item stops", () => {
+    expect(isFinal(scenario("deploy-fails"), outcome({ state: "stopped" }))).toBe(true);
+    expect(isFinal(scenario("deploy-fails"), outcome({ state: "active" }))).toBe(false);
   });
 });

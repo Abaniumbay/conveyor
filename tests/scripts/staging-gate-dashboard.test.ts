@@ -66,7 +66,7 @@ async function dashboardWorld() {
   const handler = createWebHandler(webDependenciesOf(service, auth, "gate"));
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
   cleanups.push(() => server.stop(true));
-  return { service, address: `http://127.0.0.1:${server.port}`, whyOf: (id: string) => explainStop(store, id)!.why };
+  return { service, store, address: `http://127.0.0.1:${server.port}`, whyOf: (id: string) => explainStop(store, id)!.why };
 }
 
 const collapse = (text: string | null) => (text ?? "").replace(/\s+/g, " ").trim();
@@ -101,6 +101,19 @@ describe("the gate's dashboard reader", () => {
     expect(collapse(second)).toBe(collapse(world.whyOf("two")));
     expect(collapse(first)).not.toBe(collapse(second));
     expect(await session.why("repo", 99)).toBeNull();
+  });
+
+  test("AC-14.1 reads who cleared a stop from the dashboard's report: the Operator for one item, nobody for another", async () => {
+    const world = await dashboardWorld();
+    const stopId = world.store.sqlite().query("SELECT id FROM stage_transitions WHERE issue_id = 'one' AND kind = 'stopped'").get() as { id: string };
+    world.store.sqlite().query("INSERT INTO stop_clearances(stop_id, issue_id, actor, created_at) VALUES (?, 'one', 'Operator', ?)").run(stopId.id, new Date().toISOString());
+    // A stop counts as cleared once the item moved on after it.
+    world.store.sqlite().query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES ('t9000', 'one', 'implementation', 'review', 'completed', ?, ?, 'advanced')")
+      .run(new Date(Date.now() + 1000).toISOString(), new Date(Date.now() + 1000).toISOString());
+    const session = await openDashboard({ address: world.address, username: "gate", password: PASSWORD });
+    cleanups.push(() => session.close());
+    expect(await session.clearedBy("repo", 1)).toBe("Operator");
+    expect(await session.clearedBy("repo", 2)).not.toBe("Operator");
   });
 
   test("AC-24.1 a wrong password or an unknown account fails the sign-in and returns no page text", async () => {

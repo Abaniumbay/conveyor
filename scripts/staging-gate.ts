@@ -40,6 +40,9 @@ export interface Scenario {
   check: (outcome: Outcome) => string[];
 }
 
+/** Asked of the builder of the review-limit item: a returned item that makes no new commit stops as a CI stop, not at the return limit. */
+export const REVIEW_LIMIT_INSTRUCTION = "Whatever the CI check reports, in every round commit one small change to NOTES.md (append a line) and push it, even when you cannot fix the failure.";
+
 const command = (tag: string, kind: string) => `${kind}${tag}`;
 const feature = (name: string) =>
   `Add a \`${name}\` subcommand to bin/greet.mjs that prints \`Good ${name}, <name>!\`, with the same default for a missing name as the other subcommands. Add a test in test/ and mention it in README.md.`;
@@ -120,7 +123,7 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "review-limit", labels: ["review-limit"], title: (tag) => `Add \`greet ${command(tag, "rl")}\` command`, body: (tag) => feature(command(tag, "rl")),
+    id: "review-limit", labels: ["review-limit"], title: (tag) => `Add \`greet ${command(tag, "rl")}\` command`, body: (tag) => `${feature(command(tag, "rl"))} ${REVIEW_LIMIT_INSTRUCTION}`,
     check: (outcome) => {
       const line = lastSendBackLine(outcome);
       return expectThat([
@@ -311,7 +314,11 @@ async function ciAttempts(at: Options, issue: number): Promise<number | null> {
   return latest ? Number(await must(["gh", "api", `repos/${at.sample}/actions/runs/${latest.databaseId}`, "--jq", ".run_attempt"])) : null;
 }
 
-const settled = (outcome: Outcome) => ["done", "stopped", "error", "blocked", "rejected", "needs-intervention", "needs-input"].includes(outcome.state ?? "");
+/** Whether the outcome is final for the scenario. A scenario that waits for the Operator to clear a stop is not final while the item is stopped. */
+export function isFinal(scenario: Scenario, outcome: Outcome): boolean {
+  if (scenario.facts?.includes("clearedBy")) return outcome.state === "done" || ["error", "rejected"].includes(outcome.state ?? "");
+  return ["done", "stopped", "error", "blocked", "rejected", "needs-intervention", "needs-input"].includes(outcome.state ?? "");
+}
 
 async function createItem(at: Options, scenario: Scenario, tag: string): Promise<number> {
   const labels = ["conveyor", ...scenario.labels].flatMap((label) => ["--label", label]);
@@ -325,7 +332,7 @@ function siteOf(at: Options, scenario: Scenario): Options | null {
   return at.containerSample && at.containerRepository ? { ...at, sample: at.containerSample, repository: at.containerRepository } : null;
 }
 
-interface Pending { scenario: Scenario; site: Options | null; issue: number; outcome?: Outcome }
+interface Pending { scenario: Scenario; site: Options | null; issue: number; outcome?: Outcome; last?: Outcome }
 
 /** Creates one item per scenario, waits for each to finish or stop, and returns what was wrong with each. */
 async function scenarios(at: Options, tag: string, dashboard: DashboardSession): Promise<string[]> {
@@ -340,14 +347,17 @@ async function scenarios(at: Options, tag: string, dashboard: DashboardSession):
     await Bun.sleep(30_000);
     for (const item of items.filter(open)) {
       const outcome = await outcomeOf(item.site!, item.issue);
-      if (!settled(outcome)) continue;
+      if (item.scenario.facts?.includes("clearedBy") && outcome.state !== null) item.last = outcome;
+      if (!isFinal(item.scenario, outcome)) continue;
       if (item.scenario.facts?.includes("merged")) outcome.merged = await wasMerged(item.site!, item.issue);
       if (item.scenario.facts?.includes("clearedBy")) outcome.clearedBy = await dashboard.clearedBy(item.site!.repository, item.issue);
       item.outcome = outcome;
     }
   }
   const problems: string[] = [];
-  for (const { scenario, site, issue, outcome } of items) {
+  for (const { scenario, site, issue, outcome: finished, last } of items) {
+    // At the deadline a scenario that waits for a clear still reports what it last saw (stopped, not cleared).
+    const outcome = finished ?? last;
     const found = !site ? ["--container-sample and --container-repository are needed for this scenario"]
       : outcome ? [...scenario.check(outcome), ...await dashboardChecks([{ id: scenario.id, outcome }], () => dashboard.why(site.repository, issue))] : ["it did not finish or stop within an hour"];
     console.log(`${found.length === 0 ? "pass" : "FAIL"}  ${scenario.id}  #${issue}${found.map((problem) => `\n        ${problem}`).join("")}`);

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { CLEARS_ERROR_LINE, CONTAINER_START_ERROR, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, SCENARIOS } from "../../scripts/staging-gate";
+import { CLEARS_ERROR_LINE, CONTAINER_START_ERROR, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, REVIEW_LIMIT_INSTRUCTION, SCENARIOS } from "../../scripts/staging-gate";
 
 const ROOT = path.join(import.meta.dir, "../..");
 const guide = () => readFile(path.join(ROOT, "docs/release-testing.md"), "utf8");
@@ -85,6 +85,12 @@ describe("docs/release-testing.md", () => {
     for (const part of ["Container that cannot start", "Deploy that fails", "Review limit", "Nothing to change", "The Operator clears a stop"]) expect(setup).toContain(part);
     for (const needed of ["maxReturns: 2", "web.steering", "recovery.enabled: true", "stages/deploy.sh", "settings:"]) expect(setup).toContain(needed);
     for (const id of NEW_IDS) for (const label of SCENARIOS.find((scenario) => scenario.id === id)!.labels) expect(text).toContain(`\`${label}\``);
+  });
+
+  test("AC-8.1 the review-limit item asks the builder to commit in every round, and the guide says so", async () => {
+    const body = SCENARIOS.find((scenario) => scenario.id === "review-limit")!.body("tag");
+    expect(body).toContain(REVIEW_LIMIT_INSTRUCTION);
+    expect((await guide()).replace(/\s+/g, " ")).toContain("commit one small change to `NOTES.md` in every round");
   });
 
   test("AC-28.1 the stops are no longer listed as unscripted or without a trigger", async () => {
