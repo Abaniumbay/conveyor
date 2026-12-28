@@ -97,10 +97,10 @@ const finish = async (w: DeliveryWorld) => {
 describe("AC-1: renaming a stage with its references keeps the behaviour its tasks select", () => {
   testEach(PACKAGED)("AC-1.1: renaming one stage compiles to the packaged plan modulo the id", async (id) => {
     const packaged = await open();
-    const renamed = await open({ renameStages: { [id]: `renamed-${id}` } });
+    const renamed = await open({ renameStages: { [id]: `r-${id}` } });
     // Each world has its own folder for its scripts; the renamed id maps back to the packaged one.
     const normal = (w: DeliveryWorld, from: string) => JSON.parse(JSON.stringify(w.config.plans[0]!.stages).replaceAll(w.root, "<root>").replaceAll(`"${from}"`, JSON.stringify(id)));
-    expect(normal(renamed, `renamed-${id}`)).toEqual(normal(packaged, id));
+    expect(normal(renamed, `r-${id}`)).toEqual(normal(packaged, id));
   });
 
   testEach([["review", "inspect"], ["planning", "test-design"], ["refinement", "intake"], ["deploy", "ship"]] as const)("AC-1.2: a single rename keeps the delivery's behaviour", async ([packaged, renamed]) => {
