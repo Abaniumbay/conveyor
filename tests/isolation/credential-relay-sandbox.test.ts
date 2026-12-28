@@ -314,8 +314,8 @@ describeSandbox("credential relay in a real bubblewrap run", () => {
     }
 
     test("another host is refused without dialing", () => refusedWithoutDialing("other.example.com:443"));
-    // The host and port the relay itself is configured to reach (`relay.upstream` in egressNetwork).
-    test("the relay's own upstream host is refused without dialing", () => refusedWithoutDialing(`localhost:${server.port}`));
+    // The relay's configured upstream host (`relay.upstream` in egressNetwork) on the one port the data proxy admits.
+    test("the relay's own upstream host is refused without dialing", () => refusedWithoutDialing("localhost:443"));
     test("an IP literal is refused without dialing", () => refusedWithoutDialing("203.0.113.9:443"));
 
     test("the relay is not an open proxy: absolute-form targets and CONNECT never reach another host", async () => {
