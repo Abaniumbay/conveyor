@@ -59,7 +59,7 @@ function freelist(home: string): number {
 
 async function liveServe(home: string): Promise<{ kill: () => Promise<void> }> {
   const run = path.join(home, "run");
-  const owner = Bun.spawn([process.execPath, "-e", `const { claimPidFile } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../../src/cli/process-lock.ts"))}); await claimPidFile(${JSON.stringify(run)}); console.log("claimed"); await new Promise(() => {});`, "serve"], { stdout: "pipe" });
+  const owner = Bun.spawn([process.execPath, "-e", `const { claimPidFile } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../../src/cli/process-lock.ts"))}); await claimPidFile(${JSON.stringify(run)}); console.log("claimed"); setInterval(() => {}, 1000); await new Promise(() => {});`, "serve"], { stdout: "pipe" });
   expect(new TextDecoder().decode((await owner.stdout.getReader().read()).value)).toContain("claimed");
   return { kill: async () => { owner.kill("SIGKILL"); await owner.exited; } };
 }

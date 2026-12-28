@@ -1233,7 +1233,10 @@ describe("conveyor serve", () => {
     const serving = cli("serve", "--home", home);
     try {
       await until(() => fetch(`http://127.0.0.1:${port}/health/live`).then((response) => response.ok, () => false));
-      expect(await readFile(path.join(home, "logs/conveyor.log"), "utf8")).toContain("Could not record the outcome of the last release switch");
+      // The stop signal is only handled once the service has logged that it started.
+      const logFile = path.join(home, "logs/conveyor.log");
+      await until(async () => (await readFile(logFile, "utf8").catch(() => "")).includes(" started"));
+      expect(await readFile(logFile, "utf8")).toContain("Could not record the outcome of the last release switch");
     } finally {
       process.emit("SIGTERM");
       expect((await serving).code).toBe(EXIT.ok);
