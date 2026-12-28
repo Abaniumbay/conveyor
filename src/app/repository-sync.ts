@@ -64,7 +64,7 @@ export interface RepositorySyncDeps {
   config: ConveyorConfig;
   store: ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore & EventStore;
   source: Pick<IssueSourceAdapter, "getIssue"> & Pick<ItemMetadata, "getIssueFieldValues">
-    & Pick<ItemSourceAdmin, "repositoryVisibility"> & Pick<SourceCache, "forgetRepository" | "forgetIssue" | "forgetListing">;
+    & Pick<ItemSourceAdmin, "repositoryVisibility"> & Pick<SourceCache, "forgetRepository" | "forgetIssue" | "forgetIssueReads">;
   /** The item source fenced at the repository's pause. */
   fencedSource: (repositoryId: string) => Pick<IssueSourceAdapter, "listIssues" | "getIssueProvenance" | "getIssue">
     & Pick<ItemSourceAdmin, "ensureLabels"> & Pick<ItemLifecycle, "createIssue">;
@@ -535,12 +535,11 @@ export class RepositorySync {
       const applied: number[] = [];
       const listing = this.#issueListing(id, kind);
       // Nothing delivers a polled repository's changes, so what the mirror holds about it can hide a
-      // label added since: read the listing, and each changed issue's history, from GitHub.
+      // label added since: read the listing and the issues' event histories from GitHub.
       const polled = kind === "full" && this.#deps.webhooks.url(id) === null;
-      if (polled) this.#deps.source.forgetListing?.(repository.address);
+      if (polled) this.#deps.source.forgetIssueReads?.(repository.address);
       const result = await reconcileRepository({
         ...this.#reconcileInput(id, repository),
-        ...(polled ? { source: this.#freshProvenanceSource(id, repository.address) } : {}),
         onApply: (prior, sourceIssue) => {
           applied.push(sourceIssue.number);
           if (prior) before.set(prior.id, { body: prior.body, sourceUpdatedAt: prior.sourceUpdatedAt });
@@ -579,19 +578,6 @@ export class RepositorySync {
       // Visibility only informs operators, so a light pass leaves it to the next full one.
       if (kind === "full") await this.#recordTrustStatus(id, repository.address);
     }
-  }
-
-  /** The repository's source, with each issue's event history read afresh instead of from the mirror. */
-  #freshProvenanceSource(repositoryId: string, address: string) {
-    const fenced = this.#deps.fencedSource(repositoryId);
-    return {
-      listIssues: (...args: Parameters<typeof fenced.listIssues>) => fenced.listIssues(...args),
-      getIssue: (...args: Parameters<typeof fenced.getIssue>) => fenced.getIssue(...args),
-      getIssueProvenance: (...args: Parameters<typeof fenced.getIssueProvenance>) => {
-        this.#deps.source.forgetIssue?.(address, args[1]);
-        return fenced.getIssueProvenance(...args);
-      },
-    };
   }
 
   /** Records source visibility for operators without changing any trust decision. */
