@@ -21,6 +21,8 @@ import type { StepExecution } from "../db/step-executions";
 import type { ControlSources } from "../app/control-sources";
 import { CommandForbiddenError, CommandInputError, CommandUnavailableError, type CommandActor } from "../commands/bus";
 import type { CommandInput } from "../commands/registry";
+import { approvalRequiredStages, unknownApprovalLabels, unknownApprovalWarning } from "../core/issue-state";
+import { isEventOf } from "../events/catalogue";
 import { boardStageOrder } from "../core/pipeline";
 import { explainStop } from "../core/stop-explanation";
 import { MAX_SOCKET_PATH } from "../isolation/run-network";
@@ -212,6 +214,13 @@ const BODY_COMMANDS: Record<string, ((sources: ControlSources, issueId: string, 
     return sources.commands.dispatch("item.choose", { issueId, optionId: text(fields.option), note: text(fields.note) }, actor);
   },
   answer: (sources, issueId, fields, actor) => sources.commands.dispatch("item.answer", { issueId, text: text(fields.text) }, actor),
+  "require-approval": async (sources, issueId, fields, actor) => {
+    const stage = text(fields.stage);
+    if (stage === "") throw new ControlError("name the stage: stage is required", 400);
+    const required = fields.off !== true;
+    const { result } = await sources.commands.dispatch("gate.setItemApproval", { issueId, stageId: stage, required }, actor);
+    return { result: { stage, required, changed: result.changed } };
+  },
 };
 
 const ITEM_COMMANDS: Record<string, "item.pause" | "item.promote" | "item.unpromote" | undefined> = {
@@ -235,8 +244,22 @@ function itemActions(sources: ControlSources, issueId: string, issue: NonNullabl
   return actions;
 }
 
+/** The stage ids of the pipeline the item follows. */
+function stageIdsOf(sources: ControlSources, issue: NonNullable<ReturnType<ControlSources["store"]["getIssue"]>>): string[] {
+  const repository = sources.config.repositories[issue.repositoryId]
+    ?? Object.values(sources.config.repositories).find((candidate) => candidate.address === issue.repositoryId);
+  return (repository ? sources.config.pipelines[repository.pipeline]?.stages ?? [] : []).map((stage) => stage.id);
+}
+
+/** When the item's approval requirement was turned on or off at a stage, oldest first. */
+function approvalChanges(sources: ControlSources, issueId: string): Array<{ stage: string; required: boolean; createdAt: string }> {
+  return sources.store.events().read({ issueId, type: "gate.boardApprovalChanged" })
+    .flatMap((event) => isEventOf(event, "gate.boardApprovalChanged") ? [{ stage: event.payload.stageId, required: event.payload.required, createdAt: event.occurredAt }] : []);
+}
+
 function item(sources: ControlSources, issueId: string) {
   const issue = sources.store.getIssue(issueId)!;
+  const stageIds = stageIdsOf(sources, issue);
   const now = sources.itemNow(issueId);
   const question = sources.store.listOpenQuestions().find((candidate) => candidate.issueId === issueId) ?? null;
   const running = sources.activeWork().items.some((entry) => entry.issueId === issueId);
@@ -255,6 +278,8 @@ function item(sources: ControlSources, issueId: string) {
     // What the owner reads about the stop, with the ids that choose among its options; null unless the item is stopped.
     explanation: explainStop(sources.store, issueId),
     warning: issue.warning,
+    approvalRequiredStages: approvalRequiredStages(sources.config.labels, stageIds, issue.labels),
+    approvalWarnings: unknownApprovalLabels(sources.config.labels, stageIds, issue.labels).map(unknownApprovalWarning),
     paused,
     promoted: sources.store.promotionOf(issueId) !== null,
     childrenContinue: stoppedRollup,
@@ -379,12 +404,12 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         log.info("Question answered", { item: itemReference(sources, question.issueId), question: question.id, actor: answeringActor.name });
         return json({ answered: question.id, item: itemReference(sources, question.issueId) });
       }
-      const itemRoute = /^(GET|POST) \/v1\/items\/([^/]+)(?:\/(history|logs|retry|choose|answer|resume-waiting|pause|resume|promote|unpromote))?$/.exec(route);
+      const itemRoute = /^(GET|POST) \/v1\/items\/([^/]+)(?:\/(history|logs|retry|choose|answer|resume-waiting|pause|resume|promote|unpromote|require-approval))?$/.exec(route);
       if (itemRoute) {
         const [, method, reference, action] = itemRoute;
         const issueId = resolveItem(sources, decodeURIComponent(reference!));
         if (method === "GET" && !action) return json(item(sources, issueId));
-        if (method === "GET" && action === "history") return json({ item: itemReference(sources, issueId), transitions: itemTransitions(sources.config, sources.store, issueId) ?? [], runs: itemRuns(sources, issueId) });
+        if (method === "GET" && action === "history") return json({ item: itemReference(sources, issueId), transitions: itemTransitions(sources.config, sources.store, issueId) ?? [], runs: itemRuns(sources, issueId), approvals: approvalChanges(sources, issueId) });
         if (method === "GET" && action === "logs") {
           const after = Number(url.searchParams.get("after") ?? "0");
           if (!Number.isSafeInteger(after) || after < 0) throw new ControlError("after must be an event id", 400);

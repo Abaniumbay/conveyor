@@ -50,6 +50,23 @@ export class ManualGateApprovals {
     })();
   }
 
+  /** Records that an item's approval requirement for a stage was turned on or off; the requirement itself is a label on the source. */
+  recordBoardRequirementChange(issueId: string, stageId: string, required: boolean): void {
+    eventLog(this.database).append("gate.boardApprovalChanged", { stageId, required }, { issueId });
+  }
+
+  /** The requirements an earlier version kept in this database, which the upgrade turns into source labels. */
+  listLegacyBoardRequirements(): BoardApprovalRequirement[] {
+    return (this.database.query(
+      "SELECT issue_id, stage_id, changed_at FROM item_board_approval_requirements ORDER BY issue_id, stage_id",
+    ).all() as BoardRequirementRow[]).map((row) => ({ issueId: row.issue_id, stageId: row.stage_id, changedAt: row.changed_at }));
+  }
+
+  /** Forgets one legacy requirement once its label is on the source (or it needs none); records no event. */
+  completeLegacyBoardRequirement(issueId: string, stageId: string): void {
+    this.database.query("DELETE FROM item_board_approval_requirements WHERE issue_id = ? AND stage_id = ?").run(issueId, stageId);
+  }
+
   hasBoardApprovalRequirement(issueId: string, stageId: string): boolean {
     return this.database.query(
       "SELECT 1 FROM item_board_approval_requirements WHERE issue_id = ? AND stage_id = ?",

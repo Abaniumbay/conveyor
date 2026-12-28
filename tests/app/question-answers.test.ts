@@ -21,9 +21,11 @@ const LABELS: ConveyorConfig["labels"] = {
   stageTemplate: "conveyor:{stage}",
   states: { "needs-input": "conveyor:needs-input" },
   metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}", noSplit: "conveyor:no-split", paused: "conveyor:paused" },
+  approvalAliases: {},
+  approvals: {},
 };
 
-async function answers(options: { markerExists?: boolean; commentFails?: () => boolean } = {}) {
+async function answers(options: { markerExists?: boolean; commentFails?: () => boolean; extraLabels?: string[] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-question-answers-"));
   directories.push(root);
   log.configure({ sinks: [] });
@@ -32,7 +34,7 @@ async function answers(options: { markerExists?: boolean; commentFails?: () => b
   store.upsertRepository({ id: "app", configName: "app", source: "github", address: "owner/app", folder: root, configHash: "h" });
   store.upsertIssue({
     id: "issue", repositoryId: "app", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "Add search", body: "",
-    sourceState: "open", labels: ["conveyor", "conveyor:needs-input", "conveyor:closable"], sourceUpdatedAt: "2026-01-01T00:00:00Z",
+    sourceState: "open", labels: ["conveyor", "conveyor:needs-input", "conveyor:closable", ...(options.extraLabels ?? [])], sourceUpdatedAt: "2026-01-01T00:00:00Z",
   });
   store.setIssueProjection("issue", { stage: "build", state: "needs-input", warning: null });
   const question = store.openQuestion({ issueId: "issue", runId: null, prompt: "Which database?", reason: "The issue names none.", options: [], allowFreeText: true });
@@ -86,6 +88,17 @@ describe("question answers", () => {
     expect(calls.reconciled).toEqual([["app", 1]]);
     expect(calls.statusComments).toEqual(["issue"]);
     expect(store.events().read({ type: "item.requeued" }).map((event) => event.payload)).toEqual([{ reason: "answer" }]);
+  });
+
+  test("AC-16.2 answering a needs-input stop keeps the approval labels the item carries", async () => {
+    const approval = "conveyor:build:approval-required";
+    const { qa, question, calls } = await answers({ extraLabels: [approval] });
+    await qa.answer(question.id, "PostgreSQL", "owner");
+    expect(calls.relabels.map((relabel) => relabel.labels)).toEqual([
+      ["conveyor", "conveyor:build", "conveyor:closable", approval],
+      ["conveyor", "conveyor:build", "conveyor:closable", approval],
+    ]);
+    expect(calls.relabels[0]!.preserve).toContain(approval);
   });
 
   test("an answer the source already shows is not posted again", async () => {

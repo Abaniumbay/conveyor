@@ -1295,6 +1295,10 @@ approval event and wakes only that visit. Entry approval happens before actions.
 exit gates and optional board approvals still run after the configured checks, so a stage may use
 both entry and exit approvals.
 
+`labels.approvalAliases` maps a stage id to the label that requires approval at that stage instead of `<labels.enrollment>:<stage>:approval-required`. An alias must start with `<labels.enrollment>:`, be at most 50 characters, differ from every other Conveyor label and not be shared by two stages; a configuration that breaks these rules does not load. The approval labels are created with the other system labels. A label of that form that matches no configured stage only shows as a warning on `conveyor item show` and the dashboard.
+
+`conveyor item require-approval <item> --stage <id> [--off]` and the operator MCP tool `item_require_approval` add or remove the label. Only a person can approve, in the dashboard.
+
 On the board, a signed-in superuser can require or remove one **board approval** for an enrolled item's current or future native stage. It is not attached to a configured task. After all configured exit-gate tasks have passed, including any configured manual approval, the stage waits at this final board gate. A board approval can also be the only gate for a native stage with no configured exit tasks. Adding the same requirement again is a no-op; legacy stages cannot have one. The board shows one switch per remaining native stage and offers approvals only to superusers through CSRF-protected actions. A receipt records the account and time in the item history, then wakes the item to re-evaluate the gate without repeating completed actions. It is valid only for that item, stage, and visit: a retry, return, or plan restart needs a fresh approval. Removing an unapproved requirement while it is waiting wakes the item; adding one during the current stage's exit gate fences an in-flight decision before it can advance.
 
 Agents list their exact grants in `tasks:`. Verifier agents and the `checks:` section are not part of the native shape.

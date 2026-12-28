@@ -992,6 +992,8 @@ const labelsSchema = z
         paused: identifierSchema.optional(),
       })
       .strict(),
+    /** A stage's approval label when the default `<enrollment>:<stage>:approval-required` cannot be used. */
+    approvalAliases: z.record(identifierSchema, identifierSchema).default({}),
   })
   .strict()
   .transform((labels) => ({
@@ -1058,6 +1060,58 @@ type ParsedRepository = ParsedConfig["repositories"][string];
 /** The pipeline name a top-level `stages:` list is compiled under. */
 export const STAGES_PIPELINE = "stages";
 
+/** The longest label name GitHub accepts. */
+const LABEL_LIMIT = 50;
+
+/**
+ * The approval label of every configured stage: its alias, else `<enrollment>:<stage>:approval-required`.
+ * A label that clashes with another control label, leaves the enrollment namespace or exceeds GitHub's
+ * limit fails the load; null after reporting the issues.
+ */
+function resolveApprovalLabels(
+  labels: ParsedConfig["labels"],
+  stageIds: readonly string[],
+  context: z.core.$RefinementCtx,
+): Record<string, string> | null {
+  const stages = [...new Set(stageIds)];
+  const workflow = new Set([
+    labels.enrollment, labels.metadata.closable, labels.metadata.noSplit, labels.metadata.paused, ...Object.values(labels.states),
+    ...stages.map((stage) => labels.stageTemplate.replace("{stage}", stage)),
+  ]);
+  const issues: string[] = [];
+  const fail = (path: (string | number)[], message: string) => {
+    issues.push(message);
+    context.addIssue({ code: "custom", path, message });
+  };
+  const approvals: Record<string, string> = {};
+  const owner = new Map<string, string>();
+  for (const stage of stages) {
+    const alias = labels.approvalAliases[stage];
+    const label = alias ?? `${labels.enrollment}:${stage}:approval-required`;
+    approvals[stage] = label;
+    const where = alias === undefined ? ["labels", "approvalAliases"] : ["labels", "approvalAliases", stage];
+    if (alias !== undefined) {
+      if (!alias.startsWith(`${labels.enrollment}:`)) fail(where, `labels.approvalAliases.${stage}: the alias "${alias}" must start with "${labels.enrollment}:"`);
+      else if (alias.length > LABEL_LIMIT) fail(where, `labels.approvalAliases.${stage}: the alias "${alias}" is longer than ${LABEL_LIMIT} characters (GitHub's label limit)`);
+    } else if (label.length > LABEL_LIMIT) {
+      fail(where, `stage "${stage}": its approval label "${label}" is longer than ${LABEL_LIMIT} characters (GitHub's label limit); set a shorter one in labels.approvalAliases`);
+    }
+    if (workflow.has(label)) {
+      fail(where, alias === undefined
+        ? `stage "${stage}": its approval label "${label}" is already another label Conveyor uses; set a different one in labels.approvalAliases`
+        : `labels.approvalAliases.${stage}: the alias "${alias}" is already a label Conveyor uses`);
+    }
+    const other = owner.get(label);
+    if (other !== undefined) {
+      fail(where, alias === undefined && labels.approvalAliases[other] === undefined
+        ? `stage "${stage}": its approval label "${label}" is also the approval label of stage "${other}"`
+        : `labels.approvalAliases: the label "${label}" is the approval label of both "${other}" and "${stage}"`);
+    }
+    owner.set(label, stage);
+  }
+  return issues.length === 0 ? approvals : null;
+}
+
 /**
  * A repository without `pipeline:` follows the top-level `stages:` list, which is carried as the
  * pipeline named `stages` so every consumer reads one shape.
@@ -1079,7 +1133,9 @@ export const configSchema = baseConfigSchema.transform((config, context) => {
     repositories[id] = { ...repository, pipeline };
   }
   const pipelines = config.stages ? { ...config.pipelines, [STAGES_PIPELINE]: { stages: config.stages } } : config.pipelines;
-  return { ...config, pipelines, repositories };
+  const approvals = resolveApprovalLabels(config.labels, Object.values(pipelines).flatMap((pipeline) => pipeline.stages.map((stage) => stage.id)), context);
+  if (approvals === null) return z.NEVER;
+  return { ...config, labels: { ...config.labels, approvals }, pipelines, repositories };
 });
 
 export type ConveyorConfigData = z.output<typeof configSchema>;

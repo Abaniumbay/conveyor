@@ -5,8 +5,9 @@
 import { randomUUID } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
+import { approvalLabelOf, preservedLabels } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
-import type { ConversationStore, EventStore, ItemStore, JournalStore } from "../db/ports";
+import type { ConversationStore, EventStore, EvidenceStore, ItemStore, JournalStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
 import { log, type LogFields } from "../log/logger";
 import { withCallSource } from "../source/calls";
@@ -17,7 +18,7 @@ type Repository = ConveyorConfig["repositories"][string];
 
 export interface AdmissionDeps {
   config: {
-    labels: Pick<ConveyorConfig["labels"], "enrollment" | "metadata">;
+    labels: Pick<ConveyorConfig["labels"], "enrollment" | "metadata" | "approvals">;
     labelPrefix: string;
     repositories: Readonly<Record<string, Repository>>;
   };
@@ -25,6 +26,7 @@ export interface AdmissionDeps {
     | "getIssue" | "repositoryPause" | "pauseRepository" | "resumeRepository" | "listRecoveryCandidates"
     | "listPendingPauseRelabels" | "completePauseRelabel"
   >
+    & Pick<EvidenceStore, "manualGates">
     & Pick<JournalStore, "beginSourceMutation" | "completeSourceMutation" | "failSourceMutation" | "currentStopId" | "openStopId" | "recordRequeue">
     & Pick<ConversationStore, "appendConversationMessage">
     & EventStore;
@@ -164,6 +166,43 @@ export class Admission {
   }
 
   /**
+   * Adds or removes one label of an enrolled item on the source, keeping every other label, and reads the
+   * item again so the label's meaning takes effect. False, with nothing written, when the source already has it so.
+   */
+  async setItemLabel(issueId: string, label: string, present: boolean, operation: string, options: { reconcile?: boolean } = {}): Promise<boolean> {
+    const { issue, repository, live } = await this.#liveEnrolledIssue(issueId);
+    if (live.labels.includes(label) === present) return false;
+    const kept = this.#conveyorLabels(live.labels).filter((candidate) => candidate !== label);
+    await this.#replaceLabelsRecorded(issue, repository, operation, present ? [...kept, label] : kept, label);
+    if (options.reconcile !== false) await this.#deps.reconcile(issue.repositoryId, issue.sourceNumber);
+    return true;
+  }
+
+  /**
+   * An earlier version kept an item's approval requirements in the database; the label on the source is the
+   * requirement now. Each one of an item still in play becomes its stage's label, once, and is then forgotten.
+   */
+  async upgradeLegacyApprovals(repositoryId: string): Promise<void> {
+    const { config, store } = this.#deps;
+    const gates = store.manualGates();
+    for (const requirement of gates.listLegacyBoardRequirements()) {
+      const issue = store.getIssue(requirement.issueId);
+      if (!issue || issue.repositoryId !== repositoryId) continue;
+      const inPlay = !["done", "completed", "unlisted"].includes(issue.projectedState ?? "unlisted");
+      if (inPlay) {
+        try {
+          await this.setItemLabel(issue.id, approvalLabelOf(config.labels, requirement.stageId), true, "issue.labels.upgrade-approval", { reconcile: false });
+        } catch (error) {
+          if (error instanceof RepositoryPausedError) throw error;
+          log.warn("An approval requirement could not become a label yet", this.#deps.itemFields(issue.id), error);
+          continue;
+        }
+      }
+      gates.completeLegacyBoardRequirement(requirement.issueId, requirement.stageId);
+    }
+  }
+
+  /**
    * Items paused the old way (enrollment label removed) get the enrollment and paused labels once, so
    * they stay paused now that removing the enrollment label means leaving Conveyor.
    */
@@ -202,7 +241,8 @@ export class Admission {
     );
   }
 
-  async #replaceLabelsRecorded(issue: StoredIssue, repository: Repository, operation: string, labels: string[]): Promise<void> {
+  /** `changing` is the one label this write adds or removes: every other approval label keeps its presence on the source. */
+  async #replaceLabelsRecorded(issue: StoredIssue, repository: Repository, operation: string, labels: string[], changing?: string): Promise<void> {
     const { store } = this.#deps;
     this.#assertRepositoryActive(issue.repositoryId);
     const mutation = store.beginSourceMutation({
@@ -216,7 +256,7 @@ export class Admission {
         repository.address,
         issue.sourceNumber,
         labels,
-        [this.#deps.config.labels.metadata.noSplit],
+        preservedLabels(this.#deps.config.labels, issue.labels).filter((label) => label !== this.#deps.config.labels.metadata.paused && label !== changing),
       );
       store.completeSourceMutation(mutation.id, { labels });
     } catch (error) {

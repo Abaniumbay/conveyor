@@ -18,7 +18,7 @@ import type { ConveyorConfig } from "../../config/load";
 import { isNativeStage } from "../../config/schema";
 import { findingBlocks } from "../../engine/finding-types";
 import { reviewPolicyOf } from "../../config/review-policy";
-import { STOPPED_ISSUE_STATES } from "../../core/issue-state";
+import { STOPPED_ISSUE_STATES, unknownApprovalLabels, unknownApprovalWarning } from "../../core/issue-state";
 import { boardStageOrder } from "../../core/pipeline";
 import { explainStop } from "../../core/stop-explanation";
 import { stopHeadline, type FinishedIssueCountQuery, type StoredIssue } from "../../db/store";
@@ -447,6 +447,7 @@ export class DashboardViews {
         inconsistent: issue.projectedState === "inconsistent",
         closable: issue.labels.includes(this.#config.labels.metadata.closable),
         noSplit: issue.labels.includes(this.#config.labels.metadata.noSplit),
+        ...this.#approvalWarnings(issue),
         tone: tone(projectedState),
         parent: parent ? rollupRelation(parent) : null,
         parentProgress: parent && siblings.length > 0
@@ -1233,6 +1234,7 @@ export class DashboardViews {
       inconsistent: issue.projectedState === "inconsistent",
       closable: issue.labels.includes(this.#config.labels.metadata.closable),
       noSplit: issue.labels.includes(this.#config.labels.metadata.noSplit),
+      ...this.#approvalWarnings(issue),
       tone: tone(projectedState),
       parent: parent ? rollupRelation(parent) : null,
       parentProgress: parent && siblings.length > 0 ? { done: siblings.filter((sibling) => sibling.satisfied).length, total: siblings.length } : null,
@@ -1436,6 +1438,14 @@ export class DashboardViews {
   }
 
   /** Whether an open paused item can safely be resumed by removing the paused label. */
+  /** The warning for each approval label of the item that names no stage of its pipeline; none when all are known. */
+  #approvalWarnings(issue: StoredIssue): { approvalWarnings?: string[] } {
+    const repository = this.#config.repositories[issue.repositoryId];
+    const stageIds = (repository ? this.#config.pipelines[repository.pipeline]?.stages ?? [] : []).map((stage) => stage.id);
+    const warnings = unknownApprovalLabels(this.#config.labels, stageIds, issue.labels).map(unknownApprovalWarning);
+    return warnings.length > 0 ? { approvalWarnings: warnings } : {};
+  }
+
   #resumablePausedIssue(issue: StoredIssue, running: boolean): boolean {
     return issue.sourceState === "open" && issue.projectedState === "paused" &&
       issue.labels.includes(this.#config.labels.metadata.paused) && !running;

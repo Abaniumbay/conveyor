@@ -11,8 +11,58 @@ export interface LabelConfiguration {
     paused: string;
     orderTemplate: string;
   };
+  /** Each stage's approval label; a stage missing here has the default label of its id. */
+  approvals?: Readonly<Record<string, string>>;
 }
 
+/** What an item shows for an approval label that names no configured stage. */
+export function unknownApprovalWarning(label: string): string {
+  return `unknown approval label ${label}: it names no configured stage`;
+}
+
+const APPROVAL_SUFFIX = ":approval-required";
+
+/** The label that requires a person's approval at `stageId`. */
+export function approvalLabelOf(labels: Pick<LabelConfiguration, "enrollment" | "approvals">, stageId: string): string {
+  return labels.approvals?.[stageId] ?? `${labels.enrollment}:${stageId}${APPROVAL_SUFFIX}`;
+}
+
+/** The stages among `stages` whose approval label is in `sourceLabels`, in `stages` order. */
+export function approvalRequiredStages(
+  labels: Pick<LabelConfiguration, "enrollment" | "approvals">,
+  stages: readonly string[],
+  sourceLabels: readonly string[],
+): string[] {
+  return stages.filter((stage) => sourceLabels.includes(approvalLabelOf(labels, stage)));
+}
+
+/** Labels of the approval form `<enrollment>:<x>:approval-required` whose `<x>` is no stage of the pipeline and that are no stage's alias. */
+export function unknownApprovalLabels(
+  labels: Pick<LabelConfiguration, "enrollment" | "approvals">,
+  stages: readonly string[],
+  sourceLabels: readonly string[],
+): string[] {
+  const prefix = `${labels.enrollment}:`;
+  const known = new Set([...stages.map((stage) => approvalLabelOf(labels, stage)), ...Object.values(labels.approvals ?? {})]);
+  return sourceLabels.filter((label) =>
+    label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX) && label.length > prefix.length + APPROVAL_SUFFIX.length && !known.has(label));
+}
+
+/** The approval labels among an item's labels: each stage's own, and any of the approval form. */
+export function approvalLabelsAmong(labels: Pick<LabelConfiguration, "enrollment" | "approvals">, itemLabels: readonly string[]): string[] {
+  const prefix = `${labels.enrollment}:`;
+  const own = new Set(Object.values(labels.approvals ?? {}));
+  return itemLabels.filter((label) => own.has(label) || (label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX)));
+}
+
+/** Labels a Conveyor label write leaves as they are on the source, whatever the write requests: the ones a person owns besides the workflow. */
+export function preservedLabels(labels: Pick<LabelConfiguration, "enrollment" | "metadata" | "approvals">, itemLabels: readonly string[] = []): string[] {
+  return [...new Set([
+    labels.metadata.noSplit, labels.metadata.paused,
+    ...Object.values(labels.approvals ?? {}),
+    ...approvalLabelsAmong(labels, itemLabels),
+  ])];
+}
 export type IssueMode =
   | "left"
   | "paused"
@@ -59,7 +109,7 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
       eligible: false,
       stage: null,
       state: null,
-      warnings: [],
+      warnings: []
     };
   }
 
@@ -85,7 +135,9 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
     warnings.push(`multiple exclusive state labels are present: ${selectedStates.join(", ")}`);
   }
 
+  const approvalLabels = new Set([...input.stages.map((stage) => approvalLabelOf(input.labels, stage)), ...Object.values(input.labels.approvals ?? {})]);
   const knownControlLabels = new Set([
+    ...approvalLabels,
     input.labels.enrollment,
     ...stageLabels.keys(),
     ...Object.values(input.labels.states),
@@ -95,9 +147,13 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
   ]);
   const orderPattern = templatePattern(input.labels.metadata.orderTemplate, "number");
   const stagePattern = templatePattern(input.labels.stageTemplate, "stage");
+  // An approval label of no configured stage only warns: it never makes the item inconsistent.
+  const unknownApproval = unknownApprovalLabels(input.labels, input.stages, input.sourceLabels);
+  const approvalWarnings = unknownApproval.map(unknownApprovalWarning);
   const unknownStageLabels = relevantLabels.filter(
     (label) =>
       !knownControlLabels.has(label) &&
+      !unknownApproval.includes(label) &&
       !orderPattern.test(label) &&
       stagePattern.test(label),
   );
@@ -115,7 +171,7 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
   }
 
   if (sourceLabels.has(input.labels.metadata.paused)) {
-    return { mode: "paused", visible: true, eligible: false, stage, state, warnings };
+    return { mode: "paused", visible: true, eligible: false, stage, state, warnings: [...warnings, ...approvalWarnings] };
   }
 
   if (warnings.length > 0) {
@@ -125,7 +181,7 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
       eligible: false,
       stage,
       state,
-      warnings,
+      warnings
     };
   }
 
@@ -136,7 +192,7 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
       eligible: false,
       stage,
       state,
-      warnings: ["issue was closed before a correlated Conveyor PR merge"],
+      warnings: ["issue was closed before a correlated Conveyor PR merge"]
     };
   }
 
@@ -147,7 +203,7 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
       eligible: false,
       stage,
       state,
-      warnings,
+      warnings: [...warnings, ...approvalWarnings],
     };
   }
 
@@ -157,6 +213,6 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
     eligible: true,
     stage: stage ?? input.stages[0] ?? null,
     state: null,
-    warnings,
+    warnings: approvalWarnings,
   };
 }

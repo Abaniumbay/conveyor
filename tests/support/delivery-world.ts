@@ -83,6 +83,8 @@ export interface DeliveryWorld {
   editLabelsOnGitHub(edit: (labels: string[]) => string[]): void;
   /** The labels the source issue carries now. */
   sourceLabels(): string[];
+  /** From now on the service reads the source again after its own writes, as it does outside the driver (the driver still schedules nothing). */
+  readSourceAfterWrites(): void;
   close(): Promise<void>;
 }
 
@@ -316,11 +318,18 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
 
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
 async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
-  interruptGrace?: string; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
+  interruptGrace?: string; approvalAliases?: Readonly<Record<string, string>>; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
   renameStages?: Record<string, string>; preflightBeforeDeploy?: boolean; legacyPipelines?: boolean;
 }): Promise<string> {
   const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages || options.renameStages || options.preflightBeforeDeploy ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
+  if (options.approvalAliases) {
+    // The labels block sits on the item providers of the packaged providers file; a copy of it carries the aliases.
+    const providers = parse(await readFile(path.join(EXAMPLES, "config/providers.yaml"), "utf8")) as { items: Record<string, { labels: Record<string, unknown> }> };
+    const aliased = { ...providers.items.github!.labels, approvalAliases: options.approvalAliases };
+    for (const entry of Object.values(providers.items)) entry.labels = aliased;
+    await writeFile(path.join(directory, "providers.yaml"), stringify(providers));
+  }
   await writeFile(entrypoint, [
     stringify({
       settings: {
@@ -338,7 +347,7 @@ async function writeConfiguration(root: string, directory: string, repository: u
       ...(ownStages ? { stages: ownStages } : {}),
     }),
     // The deprecated `pipelines:` mode carries the packaged reference pipeline in place of the stage list.
-    ...["providers", "harnesses", "agents", ...(options.legacyPipelines ? ["pipelines"] : ownStages ? [] : ["stages"])].map((section) => `${section}: !include builtin:${section}.yaml`),
+    ...["providers", "harnesses", "agents", ...(options.legacyPipelines ? ["pipelines"] : ownStages ? [] : ["stages"])].map((section) => `${section}: !include ${section === "providers" && options.approvalAliases ? "" : "builtin:"}${section}.yaml`),
     "",
   ].join("\n"));
   return entrypoint;
@@ -463,6 +472,14 @@ export interface DeliveryWorldOptions {
   onAgent?: (event: HookEvent) => void | Promise<void>;
   /** Whether the review agent approves the item's criteria, as the packaged reviewer does. Default true. */
   reviewApproves?: boolean;
+  /** The labels the source issue carries from the start (default: the enrollment and refinement labels). */
+  sourceLabels?: readonly string[];
+  /** Conveyor has not read the source issue yet: the first sync enrolls it, as it does an issue it meets for the first time. */
+  firstRead?: boolean;
+  /** `labels.approvalAliases`: the label that requires approval at a stage, where the default one cannot be used. */
+  approvalAliases?: Readonly<Record<string, string>>;
+  /** Called with the name of every read the fake code host answers (`getChange`, ...), as it is made. */
+  onHostCall?: (method: string) => void | Promise<void>;
   /** Called as the driver executes `stage`, `count` being how many times it has executed it. */
   onExecute?: (event: HookEvent) => void | Promise<void>;
 }
@@ -544,6 +561,14 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
       store.pauseRepository("conveyor", "operator", "Pause before CI dispatch");
     },
   });
+  if (options.onHostCall) {
+    // Every call the service makes to the code host is announced before the host answers it.
+    for (const [name, member] of Object.entries(host)) {
+      if (typeof member !== "function") continue;
+      const method = member as (...args: unknown[]) => unknown;
+      Object.assign(host, { [name]: async (...args: unknown[]) => { await options.onHostCall!(name); return method.apply(host, args); } });
+    }
+  }
   const ci = firstCi(options.ciFailsFirstHead === undefined ? "passed" : "failed");
   const provider: CiProvider = {
     async start() { ci.starts += 1; return []; },
@@ -789,18 +814,22 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
   };
   let service = buildService(store);
 
-  store.upsertIssue({
-    id: "issue", repositoryId: "conveyor", sourceNumber: 1, sourceUrl: "https://github.com/owner/conveyor/issues/1",
-    title: "Add the feature", body: "A feature request.", sourceState: "open", labels: ["conveyor", `conveyor:${named("refinement")}`],
-    sourceUpdatedAt: "2026-01-01T00:00:00Z",
-  });
+  if (!options.firstRead) {
+    store.upsertIssue({
+      id: "issue", repositoryId: "conveyor", sourceNumber: 1, sourceUrl: "https://github.com/owner/conveyor/issues/1",
+      title: "Add the feature", body: "A feature request.", sourceState: "open", labels: ["conveyor", `conveyor:${named("refinement")}`],
+      sourceUpdatedAt: "2026-01-01T00:00:00Z",
+    });
+  }
   sourceIssue = {
     id: "issue", number: 1, url: "https://github.com/owner/conveyor/issues/1", title: "Add the feature", body: "A feature request.",
-    state: "open", labels: ["conveyor", `conveyor:${named("refinement")}`], updatedAt: "2026-01-01T00:00:00Z",
+    state: "open", labels: [...(options.sourceLabels ?? ["conveyor", `conveyor:${named("refinement")}`])], updatedAt: "2026-01-01T00:00:00Z",
   };
-  store.setIssueProjection("issue", { stage: named("refinement"), state: "active", warning: null });
-  store.setQueueRank("issue", store.nextQueueRank());
-  store.setStageState({ issueId: "issue", stageId: named("refinement"), status: "ready", feedbackCycle: 0, configHash: config.hash });
+  if (!options.firstRead) {
+    store.setIssueProjection("issue", { stage: named("refinement"), state: "active", warning: null });
+    store.setQueueRank("issue", store.nextQueueRank());
+    store.setStageState({ issueId: "issue", stageId: named("refinement"), status: "ready", feedbackCycle: 0, configHash: config.hash });
+  }
 
   const executed: string[] = [];
   const world: DeliveryWorld = {
@@ -884,6 +913,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
       sourceIssue = { ...sourceIssue!, labels: edit([...sourceIssue!.labels]), updatedAt: new Date(Math.max(Date.now(), Date.parse(sourceIssue!.updatedAt) + 1)).toISOString() };
     },
     sourceLabels() { return [...sourceIssue!.labels]; },
+    readSourceAfterWrites() { delete (service as unknown as Record<string, unknown>).reconcileRepository; },
     async close() { await service.close(); await rm(root, { recursive: true, force: true }); },
   };
   return world;

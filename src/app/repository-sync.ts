@@ -3,6 +3,7 @@
 // reaction to what webhook deliveries observed. Syncs of one repository run one at a time behind
 // its lock; GitHub stays authoritative and the store holds its projection.
 
+import { approvalLabelOf } from "../core/issue-state";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ConveyorConfig } from "../config/load";
@@ -42,6 +43,11 @@ export function labelDefinitions(config: ConveyorConfig, repositoryId: string) {
       name: config.labels.stageTemplate.replace("{stage}", stage.id),
       color: "0ea5e9",
       description: `Conveyor stage: ${stage.id}`,
+    })),
+    ...pipeline.stages.map((stage) => ({
+      name: approvalLabelOf(config.labels, stage.id),
+      color: "f59e0b",
+      description: `Conveyor waits for a person's approval at ${stage.id}`,
     })),
     ...Object.entries(config.labels.states).map(([state, name]) => ({
       name,
@@ -85,6 +91,8 @@ export interface RepositorySyncDeps {
   restoreFeedback: (repositoryId: string) => void;
   /** Relabels items paused the old way, once. */
   relabelOldPausedItems: (repositoryId: string) => Promise<void>;
+  /** Turns the approval requirements an earlier version kept in the database into labels on the source. */
+  upgradeLegacyApprovals: (repositoryId: string) => Promise<void>;
   /** Reads relationships; `scope` names the issues to read afresh, null reads all. */
   reconcileRelationships: (repositoryId: string, address: string, scope: ReadonlySet<number> | null) => Promise<void>;
   /** Drops what was read about these issues' relationships. */
@@ -528,6 +536,7 @@ export class RepositorySync {
     if (!repository) return 0;
     try {
       await this.#deps.relabelOldPausedItems(id);
+      await this.#deps.upgradeLegacyApprovals(id);
       // What Conveyor held before the read, so a `changed` pass re-reads relationships only for issues
       // GitHub reports changed (the listing overlaps the last read and returns some unchanged ones).
       // Only the listed issues are read from the store: the rest of the history is not enumerated.

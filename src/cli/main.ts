@@ -10,7 +10,7 @@ import { doctor } from "./commands/doctor";
 import { init } from "./commands/init";
 import { events } from "./commands/events";
 import { logs } from "./commands/logs";
-import { board, itemAnswer, itemChoose, itemHistory, itemLogs, itemPause, itemPromote, itemUnpromote, itemDismissFinding, itemResume, itemResumeWaiting, itemRetry, itemShow, questionsAnswer, questionsList, status } from "./commands/operations";
+import { board, itemAnswer, itemChoose, itemHistory, itemLogs, itemPause, itemPromote, itemRequireApproval, itemUnpromote, itemDismissFinding, itemResume, itemResumeWaiting, itemRetry, itemShow, questionsAnswer, questionsList, status } from "./commands/operations";
 import { mcpTokenCreate, mcpTokenList, mcpTokenRevoke } from "./commands/mcp";
 import { worker, workerDrain, workerEnroll, workerJoin, workerList, workerResume, workerShow, workerRevoke } from "./commands/worker";
 import { workerDoctor } from "./commands/worker-doctor";
@@ -76,6 +76,7 @@ export const COMMANDS: Command[] = [
   itemResumeWaiting,
   itemDismissFinding,
   itemPause,
+  itemRequireApproval,
   itemResume,
   itemPromote,
   itemUnpromote,

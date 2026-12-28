@@ -137,6 +137,8 @@ export interface IssueCardViewModel {
   inconsistent: boolean;
   closable: boolean;
   noSplit: boolean;
+  /** Warnings about labels that look like approval labels but name no stage of the item's pipeline. */
+  approvalWarnings?: readonly string[];
   tone: IssueTone;
   parent: IssueRelationViewModel | null;
   /** A child only: how many of its parent's children are done. */

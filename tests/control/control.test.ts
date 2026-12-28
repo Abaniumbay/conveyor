@@ -42,6 +42,8 @@ async function running(options: {
   childCreationTask?: "item.createChild" | "breakdown.createChildren";
   includeChildImplementationStage?: boolean;
   ciRetryRoute?: boolean; diskSnapshot?: DiskSnapshot;
+  /** The pipeline of the repository is these native stages (a second pipeline has a `deploy` stage of its own), which board approvals need. */
+  nativeStages?: readonly string[]; approvalAliases?: Record<string, string>;
 } = {}) {
   const { rollup = false, childCreationStage = "implementation", childCreationTask, includeChildImplementationStage = false, ciRetryRoute = false } = options;
   const stoppedStage = ciRetryRoute ? "ci-gate" : childCreationStage;
@@ -58,16 +60,21 @@ async function running(options: {
   const store = await ConveyorStore.open(path.join(home, "state/conveyor.sqlite"));
   const config = {
     hash: "config-hash", root: home,
-    settings: { artifacts: path.join(home, "artifacts"), workspaces: path.join(home, "worktrees"), runners: 2, retries: { infrastructureAttempts: 0, usageLimitAttempts: 0, minBackoff: 1, maxBackoff: 1 }, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null, contextHistoryMs: 90 * 86_400_000 } },
+    settings: { artifacts: path.join(home, "artifacts"), workspaces: path.join(home, "worktrees"), runners: 2, retries: { infrastructureAttempts: 0, usageLimitAttempts: 0, minBackoff: 1, maxBackoff: 1 }, labelPrefix: "conveyor", taskDefaults: { wait: { timeoutMs: 1_800_000, pollMs: 60_000 } }, retention: { runHistoryMs: null, artifactsMs: null, contextHistoryMs: 90 * 86_400_000 } },
     web: { listen: "127.0.0.1:7788" }, sources: { github: { type: "github" } },
     labels: {
       enrollment: "conveyor", stageTemplate: "conveyor:{stage}",
       states: { done: "conveyor:done", blocked: "conveyor:blocked", error: "conveyor:error", "needs-intervention": "conveyor:needs-intervention" },
       metadata: { closable: "conveyor:closable", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" },
+      approvalAliases: options.approvalAliases ?? {},
+      approvals: Object.fromEntries(Object.entries(options.approvalAliases ?? {})),
     },
     runners: {},
     plans: [],
-    pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [
+    pipelines: options.nativeStages ? {
+      default: { stages: options.nativeStages.map((id) => ({ id, concurrency: 1, actions: [], exitGate: [{ task: "change.mergeable" }] })) },
+      other: { stages: [{ id: "deploy", concurrency: 1, actions: [], exitGate: [{ task: "change.mergeable" }] }] },
+    } : { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [
       ...(ciRetryRoute ? [
         { id: "implementation", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] },
         { id: "ci-gate", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] },
@@ -155,6 +162,235 @@ async function running(options: {
   };
   return { home, socket, store, config, service, issues, cli, calls, github };
 }
+
+const approvalLabel = (stage: string) => `conveyor:${stage}:approval-required`;
+
+/** The item's history as the CLI prints it as JSON. */
+const history = async (cli: Awaited<ReturnType<typeof running>>["cli"], item: string) =>
+  (JSON.parse((await cli("item", "history", item, "--json")).out) as { approvals: Array<{ stage: string; required: boolean; createdAt: string }> }).approvals;
+
+describe("conveyor item require-approval", () => {
+  test("AC-22.1 adds the stage's approval label, keeps the others and is a command sent by the CLI", async () => {
+    const { cli, issues, store } = await running({ nativeStages: ["implementation", "review"] });
+    const before = [...issues[1]!.labels];
+    const after = store.events().latestSeq();
+
+    const result = await cli("item", "require-approval", "app:2", "--stage", "implementation");
+
+    expect(result.code).toBe(0);
+    expect(result.out).toContain("app:2");
+    expect(result.out).toContain("implementation");
+    expect([...issues[1]!.labels].sort()).toEqual([...before, approvalLabel("implementation")].sort());
+    expect(store.events().read({ afterSeq: after, type: "command.accepted" }).map((event) => [event.payload, event.actor.kind])).toEqual([[{ command: "gate.setItemApproval" }, "cli"]]);
+  });
+
+  test("AC-22.2 needs --stage and changes no label", async () => {
+    const { cli, issues } = await running({ nativeStages: ["implementation", "review"] });
+    const before = [...issues[1]!.labels];
+
+    const result = await cli("item", "require-approval", "app:2");
+
+    expect(result.code).toBe(EXIT.usage);
+    expect(issues[1]!.labels).toEqual(before);
+  });
+
+  test("AC-23.1 --off removes that stage's label and keeps the rest", async () => {
+    const { cli, issues, service } = await running({ nativeStages: ["implementation", "review"] });
+    issues[1]!.labels.push(approvalLabel("implementation"), approvalLabel("review"));
+    await service.syncRepository("app");
+
+    const result = await cli("item", "require-approval", "app:2", "--stage", "implementation", "--off");
+
+    expect(result.code).toBe(0);
+    expect(issues[1]!.labels).not.toContain(approvalLabel("implementation"));
+    expect(issues[1]!.labels).toEqual(expect.arrayContaining(["conveyor", "conveyor:implementation", "conveyor:blocked", approvalLabel("review")]));
+  });
+
+  test("AC-24.1 a stage that is not configured is refused, naming the item's stages, and no label changes", async () => {
+    const { cli, issues } = await running({ nativeStages: ["implementation", "review"] });
+    const before = [...issues[0]!.labels];
+
+    const result = await cli("item", "require-approval", "app:1", "--stage", "nonesuch");
+
+    expect(result.code).not.toBe(0);
+    expect(result.err).toContain("implementation, review");
+    expect(issues[0]!.labels).toEqual(before);
+  });
+
+  test("AC-24.2 a stage of another pipeline is refused, on and off", async () => {
+    const { cli, issues } = await running({ nativeStages: ["implementation", "review"] });
+    const before = [...issues[0]!.labels];
+
+    for (const extra of [[], ["--off"]]) {
+      const result = await cli("item", "require-approval", "app:1", "--stage", "deploy", ...extra);
+      expect(result.code).not.toBe(0);
+      expect(result.err).toContain("implementation, review");
+    }
+    expect(issues[0]!.labels).toEqual(before);
+  });
+
+  test("AC-25.1 requiring a stage that already requires approval changes no label and adds no history", async () => {
+    const { cli, issues } = await running({ nativeStages: ["implementation", "review"] });
+    expect((await cli("item", "require-approval", "app:2", "--stage", "implementation")).code).toBe(0);
+    const labels = [...issues[1]!.labels];
+    const entries = await history(cli, "app:2");
+    const updated = issues[1]!.updatedAt;
+
+    const again = await cli("item", "require-approval", "app:2", "--stage", "implementation");
+
+    expect(again.code).toBe(0);
+    expect(issues[1]!.labels).toEqual(labels);
+    expect(issues[1]!.updatedAt).toBe(updated);
+    expect(await history(cli, "app:2")).toEqual(entries);
+  });
+
+  test("AC-25.2 --off for a stage that does not require approval is also a no-op", async () => {
+    const { cli, issues } = await running({ nativeStages: ["implementation", "review"] });
+    const labels = [...issues[1]!.labels];
+
+    const result = await cli("item", "require-approval", "app:2", "--stage", "implementation", "--off");
+
+    expect(result.code).toBe(0);
+    expect(issues[1]!.labels).toEqual(labels);
+    expect(await history(cli, "app:2")).toEqual([]);
+  });
+
+  test("AC-26.1 turning it on for the stage whose move is pending is refused", async () => {
+    const { cli, issues, store } = await running({ nativeStages: ["implementation", "review"] });
+    store.beginStageTransition({
+      id: "advancing", issueId: "issue-1", fromStage: "implementation", toStage: "review", kind: "advance", sourceMutationId: null,
+      detail: { reason: "Completed implementation", requiredFixes: [], resultStatus: null },
+    });
+    const before = [...issues[0]!.labels];
+
+    const result = await cli("item", "require-approval", "app:1", "--stage", "implementation");
+
+    expect(result.code).not.toBe(0);
+    expect(result.err).toContain("advancing");
+    expect(issues[0]!.labels).toEqual(before);
+    expect(await history(cli, "app:1")).toEqual([]);
+  });
+
+  test("AC-26.2 the refusal covers only the current stage turned on", async () => {
+    const { cli, issues, store, service } = await running({ nativeStages: ["implementation", "review"] });
+    issues[0]!.labels.push(approvalLabel("implementation"));
+    await service.syncRepository("app");
+    store.beginStageTransition({
+      id: "advancing", issueId: "issue-1", fromStage: "implementation", toStage: "review", kind: "advance", sourceMutationId: null,
+      detail: { reason: "Completed implementation", requiredFixes: [], resultStatus: null },
+    });
+
+    expect((await cli("item", "require-approval", "app:1", "--stage", "review")).code).toBe(0);
+    expect((await cli("item", "require-approval", "app:1", "--stage", "implementation", "--off")).code).toBe(0);
+    expect(issues[0]!.labels).toContain(approvalLabel("review"));
+    expect(issues[0]!.labels).not.toContain(approvalLabel("implementation"));
+  });
+
+  test("AC-39.1 with an alias the command adds the alias, not the default label", async () => {
+    const { cli, issues } = await running({ nativeStages: ["implementation", "review"], approvalAliases: { implementation: "conveyor:signoff" } });
+
+    expect((await cli("item", "require-approval", "app:2", "--stage", "implementation")).code).toBe(0);
+
+    expect(issues[1]!.labels).toContain("conveyor:signoff");
+    expect(issues[1]!.labels).not.toContain(approvalLabel("implementation"));
+  });
+});
+
+describe("the history of the approval requirement", () => {
+  test("AC-33.1 AC-34.1 turning it on and off through the CLI is recorded with the stage, in order", async () => {
+    const { cli } = await running({ nativeStages: ["implementation", "review"] });
+    await cli("item", "require-approval", "app:2", "--stage", "implementation");
+    await cli("item", "require-approval", "app:2", "--stage", "implementation", "--off");
+
+    const entries = await history(cli, "app:2");
+    expect(entries.map((entry) => [entry.stage, entry.required])).toEqual([["implementation", true], ["implementation", false]]);
+    expect(Date.parse(entries[0]!.createdAt)).toBeLessThanOrEqual(Date.parse(entries[1]!.createdAt));
+    const text = (await cli("item", "history", "app:2")).out;
+    expect(text).toContain(`approval   implementation  approval requirement turned on`);
+    expect(text).toContain(`approval   implementation  approval requirement turned off`);
+  });
+
+  test("AC-33.2 AC-34.2 a label added or removed on the source is recorded once", async () => {
+    const { cli, issues, service } = await running({ nativeStages: ["implementation", "review"] });
+    issues[1]!.labels.push(approvalLabel("review"));
+    issues[1]!.updatedAt = "2026-10-02T00:00:00Z";
+    await service.syncRepository("app");
+    await service.syncRepository("app");
+    expect((await history(cli, "app:2")).map((entry) => [entry.stage, entry.required])).toEqual([["review", true]]);
+
+    issues[1]!.labels = issues[1]!.labels.filter((label) => label !== approvalLabel("review"));
+    issues[1]!.updatedAt = "2026-10-03T00:00:00Z";
+    await service.syncRepository("app");
+    expect((await history(cli, "app:2")).map((entry) => [entry.stage, entry.required])).toEqual([["review", true], ["review", false]]);
+  });
+
+  test("AC-33.3 the command's own write and the syncs that read it back give one entry", async () => {
+    const { cli, service } = await running({ nativeStages: ["implementation", "review"] });
+    await cli("item", "require-approval", "app:2", "--stage", "implementation");
+    await service.syncRepository("app");
+    await service.syncRepository("app");
+
+    expect((await history(cli, "app:2")).filter((entry) => entry.required)).toHaveLength(1);
+  });
+});
+
+describe("conveyor item show and approval labels", () => {
+  test("AC-27.1 AC-28.1 lists the stage ids that require approval, in pipeline order, also as JSON", async () => {
+    const { cli, issues, service } = await running({ nativeStages: ["implementation", "ci-gate", "review"] });
+    issues[0]!.labels.push(approvalLabel("ci-gate"), approvalLabel("implementation"));
+    await service.syncRepository("app");
+
+    expect((await cli("item", "show", "app:1")).out).toContain("Approval required at: implementation, ci-gate");
+    expect((JSON.parse((await cli("item", "show", "app:1", "--json")).out) as { approvalRequiredStages: string[] }).approvalRequiredStages).toEqual(["implementation", "ci-gate"]);
+  });
+
+  test("AC-27.2 AC-28.1 lists nothing without a label, and the JSON field is an empty list", async () => {
+    const { cli } = await running({ nativeStages: ["implementation", "ci-gate"] });
+
+    expect((await cli("item", "show", "app:1")).out).not.toContain("Approval required");
+    expect((JSON.parse((await cli("item", "show", "app:1", "--json")).out) as { approvalRequiredStages: string[] }).approvalRequiredStages).toEqual([]);
+  });
+
+  test("AC-19.1 AC-19.2 warns about a label that names no stage, until the label is removed", async () => {
+    const unknown = "conveyor:nonesuch:approval-required";
+    const { cli, issues, service } = await running({ nativeStages: ["implementation", "review"] });
+    issues[0]!.labels.push(unknown);
+    await service.syncRepository("app");
+
+    const shown = await cli("item", "show", "app:1");
+    expect(shown.code).toBe(0);
+    expect(shown.out.split("\n").some((line) => line.startsWith("Warning:") && line.includes(unknown))).toBe(true);
+
+    issues[0]!.labels = issues[0]!.labels.filter((label) => label !== unknown);
+    issues[0]!.updatedAt = "2026-10-05T00:00:00Z";
+    await service.syncRepository("app");
+    expect((await cli("item", "show", "app:1")).out).not.toContain(unknown);
+  });
+});
+
+describe("no CLI command or control route gives an approval", () => {
+  test("AC-47.1 the only command with approv in its name is item require-approval, and it dispatches no approval", async () => {
+    const { cli, store } = await running({ nativeStages: ["implementation", "review"] });
+    const help = (await cli("--help")).out;
+    const names = [...help.matchAll(/^\s{2}(\S+(?: \S+)?)\s{2,}/gm)].map((match) => match[1]!).filter((name) => name.includes("approv"));
+    expect(names).toEqual(["item require-approval"]);
+
+    await cli("item", "require-approval", "app:2", "--stage", "implementation");
+    expect(store.events().read({ type: "gate.approved" })).toEqual([]);
+    expect(store.events().read({ type: "gate.boardApproved" })).toEqual([]);
+  });
+
+  test("AC-47.3 the control socket has no route that approves", async () => {
+    const { service, store } = await running({ nativeStages: ["implementation", "review"] });
+    const handler = createControlHandler(service.controlSources(), { supervised: false } as never);
+    for (const route of ["/v1/items/app:1/approve", "/v1/gate/approve"]) {
+      const response = await handler(new Request(`http://x${route}`, { method: "POST", body: "{}" }));
+      expect(response.status).toBe(404);
+    }
+    expect(store.events().read({ type: "gate.approved" })).toEqual([]);
+    expect(store.events().read({ type: "gate.boardApproved" })).toEqual([]);
+  });
+});
 
 describe("control socket", () => {
   test("reports the last hour's GitHub calls of the running service", async () => {

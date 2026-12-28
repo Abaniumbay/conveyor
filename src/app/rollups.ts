@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
-import { evaluateIssueState } from "../core/issue-state";
+import { evaluateIssueState, preservedLabels } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import { applyRollupTransition, type TransitionStore } from "../core/transition";
 import type { ConversationStore, RunLogStore } from "../db/ports";
@@ -229,7 +229,7 @@ export class Rollups {
             address,
             parent.sourceNumber,
             labels,
-            [config.labels.metadata.noSplit, config.labels.metadata.paused],
+            preservedLabels(config.labels, parent.labels),
           );
           store.completeSourceMutation(labelMutation.id, { labels });
         } catch (error) {
@@ -668,7 +668,7 @@ export class Rollups {
             repository.address,
             issue.sourceNumber,
             conveyorLabels,
-            [config.labels.metadata.noSplit, config.labels.metadata.paused],
+            preservedLabels(config.labels, issue.labels),
           );
           store.completeSourceMutation(mutation.id, { labels: conveyorLabels });
         } catch (error) {

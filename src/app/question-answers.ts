@@ -4,6 +4,7 @@
 // after a restart.
 
 import type { ConveyorConfig } from "../config/load";
+import { approvalLabelsAmong, preservedLabels } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { ConversationStore, EventStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 import type { StoredIssue, StoredQuestion } from "../db/store";
@@ -41,7 +42,7 @@ export function metadataLabels(sourceLabels: readonly string[], config: Pick<Con
     label === config.labels.metadata.closable ||
     label === config.labels.metadata.noSplit ||
     label.startsWith(orderPrefix),
-  );
+  ).concat(approvalLabelsAmong(config.labels, sourceLabels));
 }
 
 function questionAnswerText(answer: unknown): string | null {
@@ -168,7 +169,7 @@ export class QuestionAnswers {
           config.labels.enrollment,
           ...(stage ? [config.labels.stageTemplate.replace("{stage}", stage)] : []),
           ...metadata,
-        ], [config.labels.metadata.noSplit, config.labels.metadata.paused]);
+        ], preservedLabels(config.labels, issue.labels));
       } catch (error) {
         if (error instanceof RepositoryPausedError) throw error;
         throw new Error("Your answer was saved but the question state could not be cleared. Submit the same answer to retry.");
@@ -190,7 +191,7 @@ export class QuestionAnswers {
         config.labels.enrollment,
         config.labels.stageTemplate.replace("{stage}", issue.projectedStage),
         ...metadata,
-      ], [config.labels.metadata.noSplit, config.labels.metadata.paused]);
+      ], preservedLabels(config.labels, issue.labels));
     }
     this.#deps.schedule();
   }

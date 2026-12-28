@@ -31,7 +31,7 @@ const run = (name: string, state: CiRun["state"], over: Partial<CiRun> = {}): Ci
 /** The config pieces that make the repository's webhook managed by Conveyor, for the one test that reads in changed mode. */
 const webhook = { managed: false, get web() { return this.managed ? "{ publicUrl: https://conveyor.example.com }" : "{}"; }, get source() { return this.managed ? ", autoConfigureWebhook: true" : ""; } };
 
-async function setup(ci = "", manual = false, reviewSettlement = false, laterNativeStage = false, legacyStage = false, followUps = false, entryApproval = false) {
+async function setup(ci = "", manual = false, reviewSettlement = false, laterNativeStage = false, legacyStage = false, followUps = false, entryApproval = false, sourceLabels = false) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-ci-indicator-"));
   directories.push(root);
   log.configure({ sinks: [] });
@@ -83,8 +83,9 @@ repositories:
 
   const state = {
     head: "head1", runsHead: null as string | null, runs: [run("build", "running")] as CiRun[], listed: [] as string[], fail: false,
-    issueListings: 0, headReads: 0, sourceBody: "", sourceUpdatedAt: "2026-01-01T00:00:00Z",
+    issueListings: 0, headReads: 0, sourceBody: "", sourceUpdatedAt: "2026-01-01T00:00:00Z", labels: ["conveyor"],
   };
+  const sourceIssue = () => ({ id: "issue", number: 1, url: "u", title: "F", body: state.sourceBody, state: "open" as const, labels: [...state.labels], updatedAt: state.sourceUpdatedAt });
   const provider = {
     async list(_change: unknown, commit: string) {
       state.listed.push(commit);
@@ -96,8 +97,16 @@ repositories:
   const github = {
     async listIssues() {
       state.issueListings += 1;
-      return [{ id: "issue", number: 1, url: "u", title: "F", body: state.sourceBody, state: "open", labels: ["conveyor"], updatedAt: state.sourceUpdatedAt }];
+      return [sourceIssue()];
     },
+    ...(sourceLabels ? {
+      async getIssue() { return sourceIssue(); },
+      // As the GitHub adapter: the requested labels replace Conveyor's own, and a preserved label keeps its presence.
+      async replaceConveyorLabels(_address: string, _number: number, requested: string[], preserve: readonly string[] = []) {
+        state.labels = [...requested.filter((label) => !preserve.includes(label)), ...state.labels.filter((label) => preserve.includes(label))];
+        state.sourceUpdatedAt = new Date(Date.parse(state.sourceUpdatedAt) + 1000).toISOString();
+      },
+    } : {}),
     async getIssueProvenance() {
       return { enrollment: { login: "maintainer" }, title: { login: "maintainer" }, body: { login: "maintainer" } };
     },
@@ -426,7 +435,7 @@ test("clearing Follow-ups through source sync wakes and completes the parked sta
 });
 
 test("adding a board approval fences an active gate and rejects a stage already advancing", async () => {
-  const w = await setup();
+  const w = await setup("", false, false, false, false, false, false, true);
   const journal = w.store.executions();
   const epoch = journal.stageEpoch("issue");
   journal.saveCursor({
@@ -434,47 +443,47 @@ test("adding a board approval fences an active gate and rejects a stage already 
     taskInstanceId: "ciGate", state: "running", feedback: null, pendingSince: null, wakeAt: null, deadlineAt: null,
   }, epoch);
 
-  w.service.setBoardApprovalRequirement("issue", "implementation", true);
+  await w.service.setBoardApprovalRequirement("issue", "implementation", true);
   expect(journal.stageEpoch("issue")).toBeGreaterThan(epoch);
   expect(journal.getCursor("issue")).toBeNull();
 
-  w.service.setBoardApprovalRequirement("issue", "implementation", false);
+  await w.service.setBoardApprovalRequirement("issue", "implementation", false);
   w.store.beginStageTransition({
     id: "advancing", issueId: "issue", fromStage: "implementation", toStage: "done", kind: "advance", sourceMutationId: null,
     detail: { reason: "Completed implementation", requiredFixes: [], resultStatus: null },
   });
-  expect(() => w.service.setBoardApprovalRequirement("issue", "implementation", true))
-    .toThrow("current stage is advancing");
+  await expect(w.service.setBoardApprovalRequirement("issue", "implementation", true))
+    .rejects.toThrow("current stage is advancing");
   await w.service.close();
 });
 
 test("a board approval can target a later native stage but not a past, legacy, completed, or offboarded item", async () => {
-  const w = await setup("", false, false, true, true);
-  w.service.setBoardApprovalRequirement("issue", "implementation", true);
-  w.service.setBoardApprovalRequirement("issue", "review", true);
+  const w = await setup("", false, false, true, true, false, false, true);
+  await w.service.setBoardApprovalRequirement("issue", "implementation", true);
+  await w.service.setBoardApprovalRequirement("issue", "review", true);
   const card = w.card();
   if (!card) throw new Error("Expected the issue card");
   expect((card.manualGates ?? []).filter((gate) => gate.kind === "board" && gate.required).map((gate) => gate.stageId))
     .toEqual(["implementation", "review"]);
 
   w.store.setIssueProjection("issue", { stage: "review", state: "active", warning: null });
-  expect(() => w.service.setBoardApprovalRequirement("issue", "implementation", false))
-    .toThrow("current or future stage");
-  expect(() => w.service.setBoardApprovalRequirement("issue", "deploy", true))
-    .toThrow("only for native stages");
+  await expect(w.service.setBoardApprovalRequirement("issue", "implementation", false))
+    .rejects.toThrow("current or future stage");
+  await expect(w.service.setBoardApprovalRequirement("issue", "deploy", true))
+    .rejects.toThrow("only for native stages");
 
   w.store.setIssueProjection("issue", { stage: "review", state: "completed", warning: null });
-  expect(() => w.service.setBoardApprovalRequirement("issue", "review", false))
-    .toThrow("completed item");
+  await expect(w.service.setBoardApprovalRequirement("issue", "review", false))
+    .rejects.toThrow("completed item");
 
   w.store.setIssueProjection("issue", { stage: null, state: "unlisted", warning: null });
-  expect(() => w.service.setBoardApprovalRequirement("issue", "review", false)).toThrow("issue not found");
+  await expect(w.service.setBoardApprovalRequirement("issue", "review", false)).rejects.toThrow("issue not found");
   await w.service.close();
 });
 
 test("a board approval has its own receipt and removing it wakes its parked visit", async () => {
-  const w = await setup();
-  w.service.setBoardApprovalRequirement("issue", "implementation", true);
+  const w = await setup("", false, false, false, false, false, false, true);
+  await w.service.setBoardApprovalRequirement("issue", "implementation", true);
   parkBoardApproval(w.store);
   const dashboard = () => dashboardViews(w.service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 20, runId: null, issueId: "issue" });
   expect(dashboard().selectedIssue?.manualGates).toEqual(expect.arrayContaining([
@@ -488,10 +497,10 @@ test("a board approval has its own receipt and removing it wakes its parked visi
   ]));
   expect(w.store.listConversationMessages("issue").at(-1)).toMatchObject({ message: "Approved board approval." });
 
-  const w2 = await setup();
-  w2.service.setBoardApprovalRequirement("issue", "implementation", true);
+  const w2 = await setup("", false, false, false, false, false, false, true);
+  await w2.service.setBoardApprovalRequirement("issue", "implementation", true);
   parkBoardApproval(w2.store);
-  w2.service.setBoardApprovalRequirement("issue", "implementation", false);
+  await w2.service.setBoardApprovalRequirement("issue", "implementation", false);
   await w2.service.eventsSettled();
   expect(w2.store.executions().getCursor("issue")?.wakeAt).toEqual(expect.any(String));
   await w.service.close();

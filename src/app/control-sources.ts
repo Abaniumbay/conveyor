@@ -5,7 +5,7 @@
 
 import type { CommandBus } from "../commands/bus";
 import type { ConveyorConfig } from "../config/load";
-import type { AccountStore, ConversationStore, DatabaseStore, EnvironmentStore, EvidenceStore, ItemStore, JournalStore, ReportStore, RunLogStore, WorkerStore } from "../db/ports";
+import type { AccountStore, ConversationStore, DatabaseStore, EnvironmentStore, EventStore, EvidenceStore, ItemStore, JournalStore, ReportStore, RunLogStore, WorkerStore } from "../db/ports";
 import type { CallSummary } from "../source/calls";
 import type { IssueJourneyViewModel } from "../web/types";
 
@@ -43,6 +43,7 @@ export type ControlStore =
   & Pick<EvidenceStore, "listIndicators" | "criterionTestEvidence">
   & Pick<AccountStore, "operatorMcpTokenIsActive">
   & EnvironmentStore
+  & EventStore
   & WorkerStore
   & ReportStore
   & Pick<DatabaseStore, "schemaVersion" | "filename" | "backupTo">;

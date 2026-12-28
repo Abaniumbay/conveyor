@@ -2,7 +2,7 @@ import type { DatabaseStore, EvidenceStore, ItemStore, JournalStore } from "../d
 import type { StoredIssue } from "../db/store";
 import type { StageEntryHeads } from "../db/review-records";
 import type { StageExecutionResult } from "./pipeline";
-import type { LabelConfiguration } from "./issue-state";
+import { approvalLabelsAmong, preservedLabels, type LabelConfiguration } from "./issue-state";
 import { RepositoryPausedError } from "./repository-pause";
 import type { StopCause } from "./stop-cause";
 import type { StopFacts } from "./stop-facts";
@@ -75,7 +75,7 @@ function metadataLabels(
       label === labels.metadata.noSplit ||
       label === labels.metadata.paused ||
       matchesTemplate(label, labels.metadata.orderTemplate, "number"),
-  );
+  ).concat(approvalLabelsAmong(labels, sourceLabels));
 }
 
 function targetFor(input: ApplyStageTransitionInput): {
@@ -217,7 +217,7 @@ export async function applyStageTransition(
         input.address,
         input.issue.sourceNumber,
         labels,
-        [input.labels.metadata.noSplit, input.labels.metadata.paused],
+        preservedLabels(input.labels, input.issue.labels),
       );
       input.store.completeSourceMutation(mutation.id, { labels });
     } catch (error) {
@@ -344,7 +344,7 @@ export async function applyRollupTransition(
         input.address,
         input.issue.sourceNumber,
         labels,
-        [input.labels.metadata.noSplit, input.labels.metadata.paused],
+        preservedLabels(input.labels, input.issue.labels),
       );
       input.store.completeSourceMutation(mutation.id, { labels });
     } catch (error) {

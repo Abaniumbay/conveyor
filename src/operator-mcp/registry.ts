@@ -1,6 +1,6 @@
 // The single list of operator MCP tools. A tool module is registered with one line here.
 
-import { itemPause, itemResume, itemRetry, itemSteer, questionAnswer } from "./tools/control";
+import { itemPause, itemRequireApproval, itemResume, itemRetry, itemSteer, questionAnswer } from "./tools/control";
 import { createIssue } from "./tools/create-issue";
 import { conveyorStatus } from "./tools/status";
 import { stateTools } from "./tools/state";
@@ -11,6 +11,7 @@ export const OPERATOR_TOOLS: readonly OperatorTool[] = [
   itemRetry,
   itemSteer,
   itemPause,
+  itemRequireApproval,
   itemResume,
   questionAnswer,
   ...stateTools,

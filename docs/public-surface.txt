@@ -34,6 +34,7 @@ cli conveyor item history
 cli conveyor item logs
 cli conveyor item pause
 cli conveyor item promote
+cli conveyor item require-approval
 cli conveyor item resume
 cli conveyor item resume-waiting
 cli conveyor item retry
@@ -99,6 +100,8 @@ cli-option conveyor init --admin-username
 cli-option conveyor item choose --note
 cli-option conveyor item dismiss-finding --reason
 cli-option conveyor item logs --follow
+cli-option conveyor item require-approval --off
+cli-option conveyor item require-approval --stage
 cli-option conveyor item retry --note
 cli-option conveyor logs --follow
 cli-option conveyor logs --item
@@ -211,6 +214,7 @@ config codeHosts.<name>.type
 config github
 config github.outageWaitLimit
 config labels
+config labels.approvalAliases
 config labels.enrollment
 config labels.metadata
 config labels.metadata.closable
