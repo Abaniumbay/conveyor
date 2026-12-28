@@ -18,7 +18,7 @@ import { agentWorld, SECRET, type AgentWorldOptions } from "../support/remote-ag
 import { agentSpecSchema, PREPARE_AGENT } from "../../src/worker/job-protocol";
 import { parse } from "yaml";
 import { until } from "../support/worker-world";
-import { onControlledClock, settle, until as waitUntil } from "../support/wait";
+import { advance, onControlledClock, settle, until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const registry = createTaskRegistry();
@@ -1070,15 +1070,31 @@ describe("services of an agent run on a worker", () => {
     // The readiness limits and pauses are the test's clock; it moves only once the service is ready.
     setSystemTime(new Date("2030-01-01T00:00:00.000Z"));
     jest.useFakeTimers();
+    // The pause between two checks is the one timer of exactly the interval; it is counted when it is set.
+    let pauses = 0;
+    const timers = globalThis.setTimeout;
+    globalThis.setTimeout = ((handler: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms === 100) pauses += 1;
+      return timers(handler, ms, ...args);
+    }) as typeof setTimeout;
     try {
       const running = w.run(`cat > /dev/null\n${claudeResult()}`);
-      await waitUntil(async () => (await runsOf(w, "conveyor-service-")).length === 1);
+      const checks = async () => (await w.podman.calls()).filter((call) => call[0] === "exec").length;
+      // The first check fails (the file is not there) and the scheduler waits for the clock; no harness has started.
+      await waitUntil(async () => (await checks()) === 1);
+      expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
       expect(await w.starts()).toBe(0);
       expect(await runsOf(w, "conveyor-agent-")).toEqual([]);
-      expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
+      // The clock reaches the interval once the pause is set: the service is checked again, still not ready, and still no harness.
+      await waitUntil(() => pauses >= 1);
+      await advance(100);
+      await waitUntil(async () => (await checks()) === 2);
+      expect(await w.starts()).toBe(0);
+      expect(await runsOf(w, "conveyor-agent-")).toEqual([]);
       await w.tell("ready");
       expect((await settle(running, 100)).status).toBe("pass");
     } finally {
+      globalThis.setTimeout = timers;
       jest.useRealTimers();
       setSystemTime();
     }
