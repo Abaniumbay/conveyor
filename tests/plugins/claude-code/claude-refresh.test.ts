@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import * as fsPromises from "node:fs/promises";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -211,28 +211,52 @@ describe("a Claude Code login refreshed on the host", () => {
     expect((await w.login()).claudeAiOauth.refreshToken).toBe("refresh-2");
   });
 
-  test("AC-6.3: three requests waiting on one failed refresh each get a server error and share one refresh call, and the next request tries again and is forwarded with the refreshed token", async () => {
-    // Three requests wait on one refresh that fails; the refresh is held until all three are waiting on it. One run shows all three.
-    const held = heldRefresh({ status: 503 });
-    const w = await world({ claudeAiOauth: EXPIRED() }, held.answer);
-    const reads = watchReads(w.file);
-    const socket = await w.relay();
-    const sent = [w.send(socket), w.send(socket), w.send(socket)];
-    // The first request reads the login twice, the other two once each: all three are waiting on the one refresh.
-    await w.refresh.received(1);
-    await until(() => reads.finished() >= 4);
-    held.open();
-    const failed = await Promise.all(sent);
-    // AC-34: each of the three requests gets a server error.
-    expect(failed.every((reply) => reply.status >= 500)).toBe(true);
-    // AC-35: the three requests shared one refresh call and nothing went upstream with the expired token.
-    expect(w.refresh.calls).toHaveLength(1);
-    expect(w.upstream.requests).toEqual([]);
-    // AC-36: the next request after the failure makes a new refresh call and is forwarded with the refreshed token.
-    expect((await w.send(socket)).status).toBe(200);
-    expect(w.tokens()).toEqual(["Bearer fresh-access"]);
-    expect(w.refresh.calls).toHaveLength(2);
-    expect((await w.login()).claudeAiOauth).toMatchObject({ accessToken: "fresh-access", refreshToken: "refresh-2" });
+  describe("three requests waiting on one refresh that fails", () => {
+    // One run feeds the three criteria (AC-34, AC-35, AC-36): it is made once, and each test asserts its own part of it.
+    // Its world is torn down after the group, not after its first test.
+    const own: Array<() => Promise<unknown>> = [];
+    let w!: World;
+    let socket!: string;
+    let failed!: Array<{ status: number; body: string }>;
+    let refreshCalls!: RefreshCall[];
+    let upstreamRequests!: unknown[];
+    beforeAll(async () => {
+      const before = cleanups.length;
+      // The refresh is held at the endpoint until all three requests are waiting on it, then it fails.
+      const held = heldRefresh({ status: 503 });
+      w = await world({ claudeAiOauth: EXPIRED() }, held.answer);
+      const reads = watchReads(w.file);
+      socket = await w.relay();
+      const sent = [w.send(socket), w.send(socket), w.send(socket)];
+      // The first request reads the login twice, the other two once each: all three are waiting on the one refresh.
+      await w.refresh.received(1);
+      await until(() => reads.finished() >= 4);
+      held.open();
+      failed = await Promise.all(sent);
+      refreshCalls = [...w.refresh.calls];
+      upstreamRequests = [...w.upstream.requests];
+      own.push(...cleanups.splice(before));
+    });
+    afterAll(async () => {
+      for (const cleanup of own.splice(0).reverse()) await cleanup();
+    });
+
+    test("AC-34: three requests waiting on one failed refresh each get a server error", () => {
+      expect(failed).toHaveLength(3);
+      expect(failed.every((reply) => reply.status >= 500)).toBe(true);
+    });
+
+    test("AC-35: three requests waiting on one failed refresh share one refresh call and nothing goes upstream with the expired token", () => {
+      expect(refreshCalls).toHaveLength(1);
+      expect(upstreamRequests).toEqual([]);
+    });
+
+    test("AC-36: the next request after the shared failure tries again and is forwarded with the refreshed token", async () => {
+      expect((await w.send(socket)).status).toBe(200);
+      expect(w.tokens()).toEqual(["Bearer fresh-access"]);
+      expect(w.refresh.calls).toHaveLength(2);
+      expect((await w.login()).claudeAiOauth).toMatchObject({ accessToken: "fresh-access", refreshToken: "refresh-2" });
+    });
   });
 
   describe("a newer login on disk", () => {

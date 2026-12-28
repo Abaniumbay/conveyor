@@ -141,6 +141,8 @@ export function elapsedVerdict(line: string, lines: string[] = [line], index = 0
   if (compared && /\b(?:Date|performance)\.now\(\)/.test(compared[1]!.replace(/new Date\((?:Date)\.now\(\)[^)]*\)/g, ""))) return true;
   const subject = /expect\(([^)]*)\)\.toBe(?:Less|Greater)Than/.exec(line);
   if (!subject) return false;
+  // A duration the code under test returned, checked only to be a measurement that is not negative, is not a verdict on elapsed time.
+  if (/^[\w.]+\.durationMs$/.test(subject[1]!) && /\.toBeGreaterThanOrEqual\(0\)/.test(line)) return false;
   if (ELAPSED_NAME.test(subject[1]!)) return true;
   const assigned = new RegExp(`\\b${subject[1]!.replace(/[^\w]/g, "\\$&")} = (?:Date|performance)\\.now\\(\\) - `);
   return lines.slice(Math.max(0, index - 8), index).some((prior) => assigned.test(prior));
@@ -257,9 +259,38 @@ export function listenerCaseGaps(text: string, cases: string[] = LISTENER_CASES)
 }
 const countOf = (text: string, token: string) => text.split(token).length - 1;
 
+// ---- AC-6.2: the assertions that were at risk are still in the tests that hold them ----------------------------------
+interface KeptAssertions { file: string; title: string | null; fragments: string[] }
+const KEPT_ASSERTIONS: KeptAssertions[] = [
+  { file: "plugins/claude-code/claude-refresh.test.ts", title: "AC-34:", fragments: [">= 500"] },
+  { file: "plugins/claude-code/claude-refresh.test.ts", title: "AC-35:", fragments: ["refreshCalls).toHaveLength(1)", "upstreamRequests).toEqual([])"] },
+  { file: "plugins/claude-code/claude-refresh.test.ts", title: "AC-36:", fragments: ['["Bearer fresh-access"]', "toHaveLength(2)", "fresh-access", "refresh-2"] },
+  { file: "plugins/codex/codex-check.test.ts", title: "executes a non-interactive verifier", fragments: ["expect(result.durationMs).toBeGreaterThanOrEqual(0)"] },
+  ...["producer", "check", "steering"].flatMap((kind) => [
+    { file: "plugins/codex/agent-environment.test.ts", title: `a Codex ${kind} run interrupted`, fragments: ["cleanupError", "private home"] },
+    { file: "plugins/codex/agent-environment.test.ts", title: `a Codex ${kind} run consumes only resolved launch paths`, fragments: ["resolveFilesystemPath"] },
+  ]),
+  ...["another host is refused", "the relay's own upstream host is refused", "an IP literal is refused"].map((title) => (
+    { file: "isolation/credential-relay-sandbox.test.ts", title, fragments: ["dialed", "toEqual([])", "403"] })),
+  { file: "plugins/dashboard/views.test.ts", title: "serves health and login while the dashboard quota", fragments: ["toContain(99)", "toContain(50)", "health.status).toBe(200)", "login.status).toBe(200)"] },
+  { file: "isolation/memory-capture-real.test.ts", title: null, fragments: ["code: 7", '"got"'] },
+  { file: "tasks/script-container-real.test.ts", title: "AC-7.1: interrupting a step that runs", fragments: ["process was interrupted", "not.toContain(id)", "settled).toBe(false)"] },
+  { file: "execution/remote.test.ts", title: "a script that ignores the stop request", fragments: ["--force --time 0", "--init"] },
+];
+/** The fragments a kept assertion needs that its test (or the whole file, for a row with no title) does not contain. */
+export function missingFragments(text: string, row: Pick<KeptAssertions, "title" | "fragments">): string[] {
+  const source = code(text);
+  const body = row.title === null ? source : caseText(source, row.title);
+  if (body === null) return [`no test titled ${row.title}`];
+  return row.fragments.filter((fragment) => !body.includes(fragment));
+}
+
 // ---- AC-10.2: each scenario that was split is a test of its own, once; the old combined ones are gone -----------------
 const REQUIRED_TITLES: Record<string, RegExp[]> = {
-  "plugins/claude-code/claude-refresh.test.ts": [/^AC-6\.3: three requests waiting on one failed refresh each get a server error and share one refresh call/],
+  "plugins/claude-code/claude-refresh.test.ts": [
+    /^AC-34: three requests waiting on one failed refresh each get a server error/, /^AC-35: three requests waiting on one failed refresh share one refresh call/,
+    /^AC-36: the next request after the shared failure tries again/,
+  ],
   "plugins/codex/agent-environment.test.ts": [
     /^a Codex producer run interrupted with its private home locked/, /^a Codex check run interrupted with its private home locked/, /^a Codex steering run interrupted with its private home locked/,
     /^a Codex producer run consumes only resolved launch paths/, /^a Codex check run consumes only resolved launch paths/, /^a Codex steering run consumes only resolved launch paths/,
@@ -307,6 +338,23 @@ describe("deterministic tests", () => {
 
   test("AC-7.1 each named wait-listener case starts the real listener over a spawned fake gh itself", async () => {
     expect(listenerCaseGaps(await readFile(path.join(TESTS, "app/wait-listener.test.ts"), "utf8"))).toEqual([]);
+  });
+
+  test("AC-6.2 the assertions named as at risk are still in the tests that hold them", async () => {
+    const lost: string[] = [];
+    for (const row of KEPT_ASSERTIONS) {
+      const missing = missingFragments(await readFile(path.join(TESTS, row.file), "utf8"), row);
+      if (missing.length > 0) lost.push(`${row.file} (${row.title ?? "file"}): ${missing.join(" | ")}`);
+    }
+    expect(lost).toEqual([]);
+  });
+
+  test("AC-6.2 the kept-assertion rule reports a test that lost an assertion or no longer exists", () => {
+    const text = 'test("a case", () => {\n  expect(x).toBe(1);\n  expect(y).toEqual([]);\n});\n';
+    expect(missingFragments(text, { title: "a case", fragments: ["toBe(1)", "toEqual([])"] })).toEqual([]);
+    expect(missingFragments(text, { title: "a case", fragments: ["toBe(1)", "toBe(2)"] })).toEqual(["toBe(2)"]);
+    expect(missingFragments(text, { title: "another case", fragments: ["toBe(1)"] })).toEqual(["no test titled another case"]);
+    expect(missingFragments("// expect(y).toEqual([])\n", { title: null, fragments: ["toEqual([])"] })).toEqual(["toEqual([])"]);
   });
 
   test("AC-9.1 no time limit was raised", async () => {
@@ -432,6 +480,9 @@ describe("deterministic tests", () => {
     expect(elapsedVerdict('expect(argv.indexOf("--init")).toBeLessThan(argv.indexOf("--name"));')).toBe(false);
     expect(elapsedVerdict("const at = new Date(Date.now() + 31 * 60_000);")).toBe(false);
     expect(elapsedVerdict("expect(Date.parse(w.wakeAt(id)!)).toBeLessThanOrEqual(frozenNow);")).toBe(false);
+    // A returned duration compared with 0 is a sanity bound on a value, but a returned duration compared with a limit is a verdict.
+    expect(elapsedVerdict("expect(result.durationMs).toBeGreaterThanOrEqual(0);")).toBe(false);
+    expect(elapsedVerdict("expect(result.durationMs).toBeLessThan(500);")).toBe(true);
   });
 
   test("AC-8.2 the switched-off rule recognises a skip that depends on CI or has no condition, and spares availability", () => {

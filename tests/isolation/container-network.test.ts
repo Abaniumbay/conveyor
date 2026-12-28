@@ -128,7 +128,9 @@ esac
     const { fake, base, started } = await net0(egress);
     expect(JSON.stringify(started.environment)).not.toMatch(/conveyor:|8123|mcp|relay/i);
     expect(readdirSync(path.join(base, "net")).sort()).toEqual(["data.sock", "holder-environment"]);
-    expect((await fake.calls()).join("\n")).not.toMatch(/8123|mcp|control/i);
+    // The engine's calls name the test's own random folders, whose letters can spell "mcp": look at the call without them.
+    const calls = (await fake.calls()).join("\n").replaceAll(base, "<base>").replaceAll(path.dirname(fake.executable), "<engine>");
+    expect(calls).not.toMatch(/8123|mcp|control/i);
   });
 
   test("AC-6.3: a socket path that is too long is refused before anything starts", async () => {

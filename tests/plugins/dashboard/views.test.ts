@@ -177,22 +177,31 @@ describe("ConveyorService dashboard", () => {
       let now = Date.now();
       const dateNow = spyOn(Date, "now").mockImplementation(() => now);
       try {
-        const checkHttpResponsiveness = async (remaining: number) => {
-          const dashboard = fetch(`${baseUrl}/api/v1/snapshot`, { headers: { cookie } });
-          const health = fetch(`${baseUrl}/health/live`);
-          const login = fetch(`${baseUrl}/login`);
-          const [dashboardResponse, healthResponse, loginResponse] = await Promise.all([dashboard, health, login]);
-          expect(dashboardResponse.status).toBe(200);
-          const snapshot = await dashboardResponse.json() as { model: { system: { harnessUsage: Array<{ windows: Record<string, { remaining: number }> }> } } };
-          expect(Object.values(snapshot.model.system.harnessUsage[0]!.windows).map((window) => window.remaining)).toContain(remaining);
-          expect(healthResponse.status).toBe(200);
-          expect(loginResponse.status).toBe(200);
+        /** The weekly remaining capacity the dashboard model reports now. */
+        const weeklyRemaining = () => Object.values(dashboardViews(service).dashboard("csrf").harnessUsage[0]!.windows).map((window) => window.remaining);
+        const checkHealthAndLogin = async () => {
+          const [health, login] = await Promise.all([fetch(`${baseUrl}/health/live`), fetch(`${baseUrl}/login`)]);
+          expect(health.status).toBe(200);
+          expect(login.status).toBe(200);
         };
-        // Cold: the first read scans the sessions.
-        await checkHttpResponsiveness(99);
-        // Expired: the next read scans again.
+        // Cold: the first read scans the sessions; the snapshot, health and login are asked together.
+        const [dashboardResponse, healthResponse, loginResponse] = await Promise.all([
+          fetch(`${baseUrl}/api/v1/snapshot`, { headers: { cookie } }), fetch(`${baseUrl}/health/live`), fetch(`${baseUrl}/login`),
+        ]);
+        expect(dashboardResponse.status).toBe(200);
+        const snapshot = await dashboardResponse.json() as { model: { system: { harnessUsage: Array<{ windows: Record<string, { remaining: number }> }> } } };
+        expect(Object.values(snapshot.model.system.harnessUsage[0]!.windows).map((window) => window.remaining)).toContain(99);
+        expect(healthResponse.status).toBe(200);
+        expect(loginResponse.status).toBe(200);
+        // Inside the cache window: the session record changed, and the cached read is still served (a reader that scans on every call fails here).
+        await report(50);
+        expect(weeklyRemaining()).toContain(99);
+        await checkHealthAndLogin();
+        // Expired: the next read scans again and sees the new record (a cache that never refreshes fails here).
         now += 30_001;
-        await checkHttpResponsiveness(99);
+        expect(weeklyRemaining()).toContain(50);
+        expect(weeklyRemaining()).not.toContain(99);
+        await checkHealthAndLogin();
       } finally {
         dateNow.mockRestore();
       }

@@ -244,7 +244,8 @@ describe("more of what a worker checks", () => {
 
   test("AC-20.1 AC-37.1 only the service that was observed failing is a problem: a healthy service, the sandbox and the commands are still checked", async () => {
     const world = await remoteWorld(cleanups, {
-      services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }), redis: service({ ports: [6379], readiness: { command: ["true"], interval: "50ms", timeout: "300ms" } }) },
+      services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }), // The healthy service has a deadline the controlled clock cannot reach while the engine answers, however slowly.
+      redis: service({ ports: [6379], readiness: { command: ["true"], interval: "50ms", timeout: "10m" } }) },
       extra: { requires: { services: ["postgres", "redis"], commands: { sh: "any", "no-such-dart": "any" } } },
     });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
@@ -278,7 +279,7 @@ describe("more of what a worker checks", () => {
     cleanups.push(() => rm(path.dirname(seen), { recursive: true, force: true }));
     const counter = seen;
     const again = await remoteWorld(cleanups, {
-      services: { postgres: service({ readiness: { command: ["sh", "-c", `echo x >> ${counter}; [ $(wc -l < ${counter}) -ge 3 ]`], interval: "50ms", timeout: "10s" } }) },
+      services: { postgres: service({ readiness: { command: ["sh", "-c", `echo x >> ${counter}; [ $(wc -l < ${counter}) -ge 3 ]`], interval: "50ms", timeout: "10m" } }) },
       extra: { requires: { services: ["postgres"] } },
     });
     await again.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
