@@ -75,3 +75,56 @@ test("AC-16.1 AC-17.1 the Check workflow has a Podman 4.9 job that runs the real
   for (const file of ["tests/isolation/pod-userns-real.test.ts", "tests/tasks/script-container-real.test.ts", "tests/worker/out-of-memory-real.test.ts"]) expect(tests.run).toContain(file);
   expect(job!.env?.CONVEYOR_REQUIRE_REAL_ENGINE).toBe("podman");
 });
+
+// The latest stable major of dawidd6/action-download-artifact, looked up on its releases page (v28, 2026-10-31).
+const DOWNLOAD_ACTION_MAJOR = 28;
+
+test("AC-1.1 AC-1.2 AC-5.1 the main LCOV download uses the latest action major and ignores a missing artifact", async () => {
+  const steps = (await workflow()).jobs.check!.steps;
+  const download = steps.find((step) => step.name === "Download latest main LCOV")!;
+  const match = /^dawidd6\/action-download-artifact@v(\d+)(\.\d+\.\d+)?$/.exec(download.uses ?? "");
+  expect(match).not.toBeNull();
+  expect(Number(match![1])).toBe(DOWNLOAD_ACTION_MAJOR);
+  for (const file of await readdir(path.join(REPO, ".github/workflows"))) {
+    const text = await readFile(path.join(REPO, ".github/workflows", file), "utf8");
+    for (const use of text.matchAll(/dawidd6\/action-download-artifact@v(\d+)/g)) expect(Number(use[1])).toBe(DOWNLOAD_ACTION_MAJOR);
+  }
+  expect(download.with).toMatchObject({
+    workflow: "check.yml", branch: "main", name: "main-lcov-bun-1.5.0", path: "coverage/main", if_no_artifact_found: "ignore",
+  });
+  expect(download.if).toBe("github.event_name == 'pull_request'");
+  expect(download["continue-on-error"]).toBeUndefined();
+});
+
+test("AC-2.1 the downloaded and stored artifact names carry the job's Bun version", async () => {
+  const steps = (await workflow()).jobs.check!.steps;
+  const download = steps.find((step) => step.name === "Download latest main LCOV")!;
+  const store = steps.find((step) => step.name === "Store main LCOV")!;
+  const bun = steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun"))!;
+  const expected = `main-lcov-bun-${bun.with!["bun-version"]}`;
+  expect(download.with!.name).toBe(expected);
+  expect(store.with!.name).toBe(expected);
+  expect(download.with!.path).toBe("coverage/main");
+  expect(store.with!.path).toBe("coverage/lcov.info");
+});
+
+test("AC-3.1 AC-4.1 AC-5.1 both coverage steps use the downloaded report as a guarded baseline", async () => {
+  const steps = (await workflow()).jobs.check!.steps;
+  const downloadIndex = steps.findIndex((step) => step.name === "Download latest main LCOV");
+  const dir = steps[downloadIndex]!.with!.path;
+  const escaped = dir.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const guarded = new RegExp(`if \\[\\[ -e ${escaped}/lcov\\.info \\]\\]; then\\s+baseline=\\(--baseline-lcov ${escaped}/lcov\\.info\\)\\s+fi`);
+  for (const [name, command] of [
+    ["Quality checks", "bun run quality --base origin/main --lcov coverage/lcov.info"],
+    ["Check changed production-line coverage", "bun run scripts/check-changed-coverage.ts --base origin/main --lcov coverage/lcov.info"],
+  ] as const) {
+    const index = steps.findIndex((step) => step.name === name);
+    expect(index).toBeGreaterThan(downloadIndex);
+    const step = steps[index]!;
+    expect(step.run).toMatch(guarded);
+    expect(step.run).toContain(`${command} "\${baseline[@]}"`);
+    expect(step.run).toContain("baseline=()");
+    expect(step.run).not.toContain("|| true");
+    expect(step["continue-on-error"]).toBeUndefined();
+  }
+});
