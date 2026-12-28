@@ -334,6 +334,38 @@ function siteOf(at: Options, scenario: Scenario): Options | null {
 
 interface Pending { scenario: Scenario; site: Options | null; issue: number; outcome?: Outcome; last?: Outcome }
 
+/** Reads one item's outcome once; it becomes the item's outcome only when its scenario counts it as final. */
+async function observe(item: Pending, dashboard: DashboardSession): Promise<void> {
+  const site = item.site!;
+  const facts = item.scenario.facts ?? [];
+  const outcome = await outcomeOf(site, item.issue);
+  if (facts.includes("clearedBy") && outcome.state !== null) item.last = outcome;
+  if (!isFinal(item.scenario, outcome)) return;
+  if (facts.includes("merged")) outcome.merged = await wasMerged(site, item.issue);
+  if (facts.includes("clearedBy")) outcome.clearedBy = await dashboard.clearedBy(site.repository, item.issue);
+  item.outcome = outcome;
+}
+
+/** Polls every item until each is final or the hour is up; the last outcome seen stays on the item. */
+async function waitForItems(items: Pending[], dashboard: DashboardSession): Promise<void> {
+  const deadline = Date.now() + 60 * MINUTE;
+  const open = (item: Pending) => item.site !== null && !item.outcome;
+  while (items.some(open) && Date.now() < deadline) {
+    await Bun.sleep(30_000);
+    for (const item of items.filter(open)) await observe(item, dashboard);
+  }
+}
+
+/** What is wrong with one finished item: its scenario check and its dashboard Why. */
+async function problemsOf(item: Pending, dashboard: DashboardSession): Promise<string[]> {
+  const { scenario, site, issue } = item;
+  // At the deadline a scenario that waits for a clear still reports what it last saw (stopped, not cleared).
+  const outcome = item.outcome ?? item.last;
+  if (!site) return ["--container-sample and --container-repository are needed for this scenario"];
+  if (!outcome) return ["it did not finish or stop within an hour"];
+  return [...scenario.check(outcome), ...await dashboardChecks([{ id: scenario.id, outcome }], () => dashboard.why(site.repository, issue))];
+}
+
 /** Creates one item per scenario, waits for each to finish or stop, and returns what was wrong with each. */
 async function scenarios(at: Options, tag: string, dashboard: DashboardSession): Promise<string[]> {
   const items: Pending[] = [];
@@ -341,25 +373,11 @@ async function scenarios(at: Options, tag: string, dashboard: DashboardSession):
     const site = siteOf(at, scenario);
     items.push({ scenario, site, issue: site ? await createItem(site, scenario, tag) : 0 });
   }
-  const deadline = Date.now() + 60 * MINUTE;
-  const open = (item: Pending) => item.site !== null && !item.outcome;
-  while (items.some(open) && Date.now() < deadline) {
-    await Bun.sleep(30_000);
-    for (const item of items.filter(open)) {
-      const outcome = await outcomeOf(item.site!, item.issue);
-      if (item.scenario.facts?.includes("clearedBy") && outcome.state !== null) item.last = outcome;
-      if (!isFinal(item.scenario, outcome)) continue;
-      if (item.scenario.facts?.includes("merged")) outcome.merged = await wasMerged(item.site!, item.issue);
-      if (item.scenario.facts?.includes("clearedBy")) outcome.clearedBy = await dashboard.clearedBy(item.site!.repository, item.issue);
-      item.outcome = outcome;
-    }
-  }
+  await waitForItems(items, dashboard);
   const problems: string[] = [];
-  for (const { scenario, site, issue, outcome: finished, last } of items) {
-    // At the deadline a scenario that waits for a clear still reports what it last saw (stopped, not cleared).
-    const outcome = finished ?? last;
-    const found = !site ? ["--container-sample and --container-repository are needed for this scenario"]
-      : outcome ? [...scenario.check(outcome), ...await dashboardChecks([{ id: scenario.id, outcome }], () => dashboard.why(site.repository, issue))] : ["it did not finish or stop within an hour"];
+  for (const pending of items) {
+    const { scenario, site, issue } = pending;
+    const found = await problemsOf(pending, dashboard);
     console.log(`${found.length === 0 ? "pass" : "FAIL"}  ${scenario.id}  #${issue}${found.map((problem) => `\n        ${problem}`).join("")}`);
     problems.push(...found.map((problem) => `${scenario.id} (#${issue}): ${problem}`));
     if (!site) continue;
