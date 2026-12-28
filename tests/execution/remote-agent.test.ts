@@ -1068,7 +1068,7 @@ describe("services of an agent run on a worker", () => {
   test("AC-3.3 the harness starts only after every service is ready", async () => {
     const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: { command: ["sh", "-c", `test -e ${seen}/ready`], interval: "100ms", timeout: "20s" } }) }), stage: { services: ["postgres"] } });
     const running = w.run(`cat > /dev/null\n${claudeResult()}`);
-    await Bun.sleep(1_000);
+    await waitUntil(async () => (await runsOf(w, "conveyor-service-")).length === 1);
     expect(await w.starts()).toBe(0);
     expect(await runsOf(w, "conveyor-agent-")).toEqual([]);
     expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);

@@ -573,7 +573,7 @@ describe("agent.run through the service", () => {
     w.store.replaceRelationships("child", { parentId: "issue", siblingOrder: 1 }, []);
 
     w.schedule();
-    await Bun.sleep(10);
+    await w.service.tick();
 
     expect(w.calls).toHaveLength(1);
     expect(journal.getCursor("issue")).toMatchObject({ list: "exit-gate", taskInstanceId: "item.criteriaDefined", state: "pending" });
@@ -838,7 +838,7 @@ describe("agent.run through the service", () => {
     w.store.replaceRelationships("child", { parentId: "issue", siblingOrder: 1 }, []);
 
     w.schedule();
-    await Bun.sleep(20);
+    await w.service.tick();
     expect(w.calls).toHaveLength(0);
 
     w.store.replaceRelationships("child", null, []);

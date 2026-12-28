@@ -11,7 +11,7 @@ import { ConveyorStore } from "../../src/db/store";
 import type { PreflightAnswer } from "../../src/worker/job-protocol";
 import { load } from "../config/run-access-fixture";
 import { localBackend } from "../../src/execution/local";
-import { afterReactions } from "../support/wait";
+import { afterReactions, until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
@@ -170,10 +170,10 @@ describe("when environments are checked", () => {
     let release!: (value: PreflightAnswer) => void;
     const held = new Promise<PreflightAnswer>((resolve) => { release = resolve; });
     let first = true;
-    const { execution } = backend(["w1"], () => { if (first) { first = false; return held; } return answer({ commands: { dart: { found: true, version: "Dart 3.5.0" }, sh: { found: true, version: "" } } }); });
+    const { execution, probed } = backend(["w1"], () => { if (first) { first = false; return held; } return answer({ commands: { dart: { found: true, version: "Dart 3.5.0" }, sh: { found: true, version: "" } } }); });
     const checker = checkerOf(w, execution, () => Date.now());
     const slow = checker.pass();
-    await Bun.sleep(20);
+    await waitUntil(() => probed.length > 0);
     // The configuration changes while the first check is held: the replacement is checked healthy.
     w.config.repositories.repo!.requires = { commands: { dart: "any", sh: "any" }, hosts: [], services: [], memory: undefined };
     const other = new EnvironmentChecker({ config: () => w.config, checks: () => w.store.environmentChecks(), execution });

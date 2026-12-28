@@ -23,6 +23,7 @@ import { dashboardViews } from "../support/dashboard";
 import { cleanFixtures, fixture } from "../support/machines-fixture";
 import { WORKER_FACTS, workerWorld } from "../support/worker-world";
 import { ConveyorService } from "../../src/app/service";
+import { until as waitUntil, afterReactions } from "../support/wait";
 
 cleanFixtures();
 const cleanups: (() => unknown)[] = [];
@@ -170,8 +171,10 @@ describe("conveyor worker", () => {
 
     test("AC-3.2: a worker that reports nothing is listed with load null, never zeros", async () => {
       const w = await world();
-      await connect(w, "pi", () => null);
-      await Bun.sleep(300);
+      let asked = 0;
+      await connect(w, "pi", () => { asked += 1; return null; });
+      await waitUntil(() => asked > 0);
+      await afterReactions();
       const [worker] = await listed(w.home);
       expect(worker).toHaveProperty("load", null);
       expect(JSON.stringify(worker)).not.toMatch(/cpuLoad|memoryUsedBytes|diskFreeBytes/);

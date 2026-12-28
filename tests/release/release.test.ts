@@ -537,7 +537,7 @@ describe("conveyor upgrade and rollback with the service stopped", () => {
 
   test("only one serve process can claim a home; a claim left by a dead process is taken over", async () => {
     const run = path.join(await temporary(), "run");
-    const owner = Bun.spawn([process.execPath, "-e", `const { claimPidFile } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../../src/cli/process-lock.ts"))}); await claimPidFile(${JSON.stringify(run)}); console.log("claimed"); await Bun.sleep(30000);`, "serve"], { stdout: "pipe" });
+    const owner = Bun.spawn([process.execPath, "-e", `const { claimPidFile } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../../src/cli/process-lock.ts"))}); await claimPidFile(${JSON.stringify(run)}); console.log("claimed"); setInterval(() => {}, 1 << 30); await new Promise(() => {});`, "serve"], { stdout: "pipe" });
     try {
       const reader = owner.stdout.getReader();
       expect(new TextDecoder().decode((await reader.read()).value)).toContain("claimed");

@@ -317,7 +317,7 @@ describe("a step with an effective image runs in a container", () => {
       const w = await world({ engine });
       const controller = new AbortController();
       const pending = w.run({}, { signal: controller.signal });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(async () => (await fake.calls()).length > 0);
       controller.abort();
       const error = await rejection(pending);
       expect(error).toBeInstanceOf(InfrastructureError);

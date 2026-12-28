@@ -5,10 +5,10 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile 
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { PI_CODEX_CLIENT_ID } from "../../../src/plugins/pi/credential-source";
+import { PI_CODEX_CLIENT_ID, piCredentialSource } from "../../../src/plugins/pi/credential-source";
 import { planPiRoute, type PiRoute } from "../../../src/plugins/pi/routing";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../../support/relay-upstream";
-import { until } from "../../support/wait";
+import { until as waitUntil } from "../../support/wait";
 
 const directories: string[] = [];
 const servers: RelayUpstream[] = [];
@@ -160,7 +160,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     const answers = await endpoint(() => ({ status: 200, body: issued() }));
     await mkdir(`${file}.lock`);
     const pending = (await route(directory, answers.seams)).policy.credential();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await waitUntil(() => answers.tokens().length > 0);
     expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].access).toBe("old-access");
     await rm(`${file}.lock`, { recursive: true });
     expect(await pending).toBe("new-access");
@@ -260,7 +260,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     const answers = await endpoint((_body, count) => (count === 1 ? { status: 200, body: issued(), gate } : { status: 400, body: "{}" }));
     const routes = await Promise.all([directory, ...aliases].map((alias) => route(alias, answers.seams)));
     const first = routes[0]!.policy.credential();
-    await until(() => answers.tokens().length === 1);
+    await waitUntil(() => answers.tokens().length === 1);
     const others = routes.slice(1).map((planned) => planned.policy.credential());
     open();
     expect(await Promise.all([first, ...others])).toEqual(["new-access", "new-access", "new-access"]);
@@ -274,7 +274,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     const age = (seconds: number) => utimesSync(`${file}.lock`, new Date(Date.now() - seconds * 1000), new Date(Date.now() - seconds * 1000));
     age(20);
     const pending = (await route(directory, answers.seams)).policy.credential();
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await waitUntil(() => answers.tokens().length > 0);
     expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].access).toBe("old-access");
     age(40);
     expect(await pending).toBe("new-access");
@@ -316,13 +316,20 @@ describe("planPiRoute for the openai-codex subscription", () => {
     const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
     const answers = await endpoint((body) => (body.includes("new-refresh") ? { status: 200, body: issued({ access_token: "newer-access", expires_in: 3600 }) } : { status: 200, body: issued({ expires_in: 1 }) }));
     await mkdir(`${file}.lock`);
-    const { policy } = await route(directory, answers.seams);
-    const pending = Promise.resolve(policy.credential());
+    // The clock is the test's: it reads the time at which the token was issued, then moves past its one second.
+    let clock = Date.now();
+    const stamped = Promise.withResolvers<void>();
+    const credential = piCredentialSource({
+      serviceDirectory: directory, provider: "openai-codex", accountId: undefined, tokenUrl: answers.seams.refreshUrl, ca: answers.seams.ca,
+      now: () => { if (answers.tokens().length > 0) stamped.resolve(); return clock; },
+    });
+    const pending = Promise.resolve(credential());
     const settled = pending.then(() => undefined, (error: unknown) => error);
-    await new Promise((resolve) => setTimeout(resolve, 1300));
+    await stamped.promise;
+    clock += 2_000;
     await rm(`${file}.lock`, { recursive: true });
     expect(String(await settled)).toMatch(/expired/);
     expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].refresh).toBe("new-refresh");
-    expect(await policy.credential()).toBe("newer-access");
+    expect(await credential()).toBe("newer-access");
   });
 });

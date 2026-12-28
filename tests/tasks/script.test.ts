@@ -2,6 +2,7 @@ import { NO_ENVIRONMENT } from "../support/environment-checks";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { captureOutput } from "../../src/engine/stage-context";
@@ -11,6 +12,7 @@ import type { ScriptContext, TaskContext } from "../../src/tasks/context";
 import { runTask, TaskConfigError, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 import { ConveyorStore } from "../../src/db/store";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -410,9 +412,10 @@ describe("where a script.run step is recorded as run", () => {
     const stop = new AbortController();
     const w = await world({ apply: success() }, { signal: stop.signal });
     const script = path.join(w.folder, "wait.sh");
-    await writeFile(script, "#!/bin/sh\ncat > /dev/null; sleep 30\n");
+    const started = path.join(w.folder, "started");
+    await writeFile(script, `#!/bin/sh\n: > ${started}\ncat > /dev/null; sleep 30\n`);
     const running = w.run("replay-safe", false, { script, interpreter: ["sh"] }).catch((error: unknown) => error);
-    await Bun.sleep(300);
+    await waitUntil(() => existsSync(started));
     stop.abort();
     await running;
     expect(w.executions()).toMatchObject([{ outcome: "interrupted", finishedAt: expect.any(String) }]);

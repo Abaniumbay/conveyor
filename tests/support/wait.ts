@@ -45,3 +45,12 @@ export async function advance(ms: number): Promise<void> {
   jest.advanceTimersByTime(ms);
   await afterReactions();
 }
+
+/** Whether a process has ended: gone, or ended and not yet reaped. */
+export function processGone(pid: number): boolean {
+  try {
+    return readFileSync(`/proc/${pid}/stat`, "utf8").split(" ")[2] === "Z";
+  } catch {
+    return true;
+  }
+}

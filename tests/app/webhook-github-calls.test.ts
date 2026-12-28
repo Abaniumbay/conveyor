@@ -11,6 +11,7 @@ import type { ConveyorConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
 import { ConsoleSink, log } from "../../src/log/logger";
 import { githubPlugins } from "../support/plugins";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -677,7 +678,7 @@ describe("GitHub calls made for webhook deliveries", () => {
     const { conveyor, store, calls, deliver, holdListing } = await service();
     const release = holdListing();
     await deliver("issues", { action: "labeled", issue: { number: 1 } });
-    await Bun.sleep(5);
+    await waitUntil(() => calls.listed.length > 0);
     for (let index = 0; index < 5; index += 1) await deliver("issues", { action: "edited", issue: { number: 1 } });
     release();
     await conveyor.webhooksSettled();

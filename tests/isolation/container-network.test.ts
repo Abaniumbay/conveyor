@@ -15,6 +15,7 @@ import { startScriptConfinement } from "../../src/isolation/script-launch";
 import { startScriptLaunch } from "../../src/isolation/script-network";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
@@ -280,7 +281,7 @@ done`;
     // The step's own pod: another Conveyor on this machine has pods too.
     const pod = launch.argv[launch.argv.indexOf("--pod") + 1]!;
     const child = Bun.spawn(launch.argv, { env: launch.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    await Bun.sleep(1_500);
+    await waitUntil(() => pods().includes(pod));
     const during = pods();
     const [stdout] = await Promise.all([new Response(child.stdout).text(), child.exited]);
     await launch.close();

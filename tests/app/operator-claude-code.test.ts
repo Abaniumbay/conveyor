@@ -21,7 +21,7 @@ import { webDependenciesOf } from "../support/dashboard";
 import { recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../support/relay-upstream";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
-import { until as waitUntil } from "../support/wait";
+import { until as waitUntil, processGone } from "../support/wait";
 
 const unavailable = bwrapUnavailableReason();
 if (unavailable) console.warn(`SKIPPED Operator-on-Claude-Code tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
@@ -304,6 +304,7 @@ finish("read only");` });
   test("AC-15.2: interrupting a running stop-summary run stops its process and leaves no run running", async () => {
     const f = await fixture({ body: `
 const beat = () => fs.writeFileSync(path.join(runDir, "heartbeat"), String(Date.now()));
+fs.writeFileSync(path.join(runDir, "pid"), String(process.pid));
 beat();
 setInterval(beat, 50);
 await Bun.sleep(1e9);` });
@@ -312,14 +313,14 @@ await Bun.sleep(1e9);` });
     const databasePath = path.join(f.root, "conveyor.sqlite");
     let runId = "";
     const beat = async () => (runId ? (await stat(path.join(f.dir(runId), "heartbeat")).catch(() => null))?.mtimeMs ?? 0 : 0);
-    for (let waited = 0; (await beat()) === 0 && waited < 300; waited += 1) {
+    await waitUntil(async () => {
       runId = f.runs()[0]?.id ?? "";
-      await Bun.sleep(50);
-    }
+      return (await beat()) !== 0;
+    });
+    const pid = Number(await readFile(path.join(f.dir(runId), "pid"), "utf8"));
     await f.close();
-    const after = await beat();
-    await Bun.sleep(500);
-    expect(await beat()).toBe(after);
+    // The run's process ended with the service, so its heartbeat cannot go on.
+    await waitUntil(() => processGone(pid));
     const reopened = await ConveyorStore.open(databasePath);
     cleanups.push(async () => reopened.close());
     expect(reopened.getRun(runId)!.status).not.toBe("running");
@@ -463,18 +464,19 @@ finish("Wrote.");` });
   test("AC-15.1: interrupting a running request stops its process and records the run as interrupted", async () => {
     const f = await fixture({ body: `
 const beat = () => fs.writeFileSync(path.join(runDir, "heartbeat"), String(Date.now()));
+fs.writeFileSync(path.join(runDir, "pid"), String(process.pid));
 beat();
 setInterval(beat, 50);
 await Bun.sleep(1e9);` });
     const databasePath = path.join(f.root, "conveyor.sqlite");
     const runId = await f.service.startSteering("Wait");
     const beat = async () => (await stat(path.join(f.dir(runId), "heartbeat")).catch(() => null))?.mtimeMs ?? 0;
-    await waitUntil(async () => !((await beat()) === 0));
+    await waitUntil(async () => (await beat()) !== 0);
     expect(await beat()).toBeGreaterThan(0);
+    const pid = Number(await readFile(path.join(f.dir(runId), "pid"), "utf8"));
     await f.close();
-    const after = await beat();
-    await Bun.sleep(500);
-    expect(await beat()).toBe(after);
+    // The run's process ended with the service, so its heartbeat cannot go on.
+    await waitUntil(() => processGone(pid));
     const reopened = await ConveyorStore.open(databasePath);
     cleanups.push(async () => reopened.close());
     const run = reopened.getRun(runId)!;

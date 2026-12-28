@@ -136,7 +136,7 @@ describe("choosing an option of a stop, through the real service and a counting 
     const after = { prompts: w.prompts.length, writes: w.labelWrites.length, messages: w.store.listConversationMessages("issue").length };
     setSystemTime(minutes(31));
     await w.service.runDueRetries();
-    await Bun.sleep(100);
+    await w.store.events().settled();
     expect({ prompts: w.prompts.length, writes: w.labelWrites.length, messages: w.store.listConversationMessages("issue").length }).toEqual(after);
     expect(w.store.stopExplanations().nextRunAt()).toBeNull();
   });
@@ -149,7 +149,7 @@ describe("choosing an option of a stop, through the real service and a counting 
     await w.service.pauseIssue("issue", "owner");
     setSystemTime(minutes(31));
     await w.service.runDueRetries();
-    await Bun.sleep(100);
+    await w.store.events().settled();
     expect(w.prompts).toEqual([]);
     expect(w.store.getIssue("issue")).toMatchObject({ projectedState: "paused" });
   });
