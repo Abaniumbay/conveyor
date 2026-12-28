@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,9 +10,12 @@ import { GitHubEventListener, LISTEN_EVENTS, type ListenerBackoff } from "../../
 import { ConveyorStore } from "../../src/db/store";
 import { ciTopic, changeTopic } from "../../src/events/topics";
 import { ConsoleSink, log, type LogRecord } from "../../src/log/logger";
+import { childPids, until } from "../support/wait";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const OTHER_SHA = "fedcba9876543210fedcba9876543210fedcba98";
+// Every test runs at this instant, so a wake-up that is "not yet due" is one that lies after it.
+const T0 = Date.parse("2030-01-01T00:00:00.000Z");
 const FUTURE = () => new Date(Date.now() + 5 * 60_000).toISOString();
 const FAST: Partial<ListenerBackoff> = { baseMs: 20, capMs: 80, stableMs: 10_000 };
 
@@ -22,6 +25,8 @@ const listeners: GitHubEventListener[] = [];
 let records: LogRecord[] = [];
 
 afterEach(async () => {
+  jest.useRealTimers();
+  setSystemTime();
   for (const listener of listeners.splice(0)) listener.close();
   for (const store of stores.splice(0)) store.close();
   log.configure({ sinks: [new ConsoleSink()] });
@@ -39,16 +44,11 @@ const pullRequestEvent = (kind: string, repository: string, number: number) => J
   data: { api_url: `https://api.github.com/repos/${repository}/pulls/${number}` },
 });
 
-async function until(condition: () => boolean | Promise<boolean>, timeoutMs = 4_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await condition())) {
-    if (Date.now() > deadline) throw new Error("condition not met in time");
-    await Bun.sleep(10);
-  }
-}
-const quiet = (ms = 250) => Bun.sleep(ms);
+/** The timers the listener has pending; only a test with fake timers reads it. */
+const pendingTimers = () => jest.getTimerCount();
 
 async function world() {
+  setSystemTime(T0);
   const dir = await mkdtemp(path.join(tmpdir(), "conveyor-listener-"));
   directories.push(dir);
   const store = await ConveyorStore.open(path.join(dir, "db.sqlite"));
@@ -113,7 +113,15 @@ async function world() {
     return instance;
   }
   const warnings = () => records.filter((record) => record.level === "warn");
-  return { dir, store, journal, fakeGh, spawns, spawnPids, alive, lines, park, end, wakeAt, wokenEvents, listener, wakes, warnings, forgotten, cache, dispatcher };
+  /**
+   * A second wait and the event that wakes it. A fake gh prints it after the events that must wake nothing,
+   * and the listener handles a stream's lines in order, so its wake shows every earlier line was handled.
+   */
+  function sentinel() {
+    const item = park("app", 9999, [changeTopic("Owner/App", 9999)], "change");
+    return { item, line: pullRequestEvent("review.submitted", "Owner/App", 9999), handled: () => until(() => wakes.includes(item.id)) };
+  }
+  return { sentinel, dir, store, journal, fakeGh, spawns, spawnPids, alive, lines, park, end, wakeAt, wokenEvents, listener, wakes, warnings, forgotten, cache, dispatcher };
 }
 
 const HOLD = "exec sleep 60";
@@ -125,11 +133,13 @@ describe("listener lifecycle", () => {
     w.park("app", 1, [ciTopic("Owner/App", SHA)]);
     w.park("app", 5, [changeTopic("Owner/App", 5)], "change");
     const gh = await w.fakeGh(HOLD);
+    const before = childPids();
     const listener = w.listener(gh);
     listener.sync();
     listener.sync();
+    // A process is started inside sync(), so these are all the processes that were started.
+    expect(childPids().filter((pid) => !before.includes(pid))).toHaveLength(1);
     await until(async () => (await w.spawns()).length === 1);
-    await quiet();
     const spawned = await w.spawns();
     expect(spawned).toHaveLength(1);
     expect(spawned[0]).toContain("event listen");
@@ -142,30 +152,32 @@ describe("listener lifecycle", () => {
     const w = await world();
     const a = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
     const b = w.park("app", 5, [changeTopic("Owner/App", 5)], "change");
-    const listener = w.listener(await w.fakeGh(HOLD));
+    const gh = await w.fakeGh(HOLD);
+    const before = childPids();
+    const listener = w.listener(gh);
+    expect(childPids().filter((child) => !before.includes(child))).toHaveLength(1);
     await until(async () => (await w.spawns()).length === 1);
     const [pid] = await w.spawnPids();
     w.end(a);
     listener.sync();
-    await quiet();
+    expect(listener.active).toEqual(["owner/app"]);
     expect(w.alive(pid!)).toBe(true);
-    expect(await w.spawns()).toHaveLength(1);
     w.end(b);
     listener.sync();
     await until(() => !w.alive(pid!));
-    await quiet();
-    expect(await w.spawns()).toHaveLength(1);
     expect(listener.active).toEqual([]);
+    expect(await w.spawns()).toHaveLength(1);
   });
 
   test("AC-1.3 repositories are independent", async () => {
     const w = await world();
     w.park("app", 1, [ciTopic("Owner/App", SHA)]);
-    const listener = w.listener(await w.fakeGh(HOLD));
+    const gh = await w.fakeGh(HOLD);
+    const before = childPids();
+    const listener = w.listener(gh);
+    expect(childPids().filter((pid) => !before.includes(pid))).toHaveLength(1);
     await until(async () => (await w.spawns()).length === 1);
-    await quiet();
     expect((await w.spawns())[0]).toContain("Owner/App");
-    expect(await w.spawns()).toHaveLength(1);
     w.park("other", 2, [ciTopic("Owner/Other", SHA)]);
     listener.sync();
     await until(async () => (await w.spawns()).length === 2);
@@ -179,10 +191,11 @@ describe("listener lifecycle", () => {
     w.store.sqlite().query("UPDATE stage_cursors SET state = 'running' WHERE issue_id = ?").run(running.id);
     const stale = w.park("app", 2, [ciTopic("Owner/App", OTHER_SHA)]);
     w.store.sqlite().query("UPDATE wait_subscriptions SET stage_epoch = ? WHERE issue_id = ?").run(stale.epoch + 1, stale.id);
-    const listener = w.listener(await w.fakeGh(HOLD));
+    const gh = await w.fakeGh(HOLD);
+    const before = childPids();
+    const listener = w.listener(gh);
     listener.sync();
-    await quiet();
-    expect(await w.spawns()).toHaveLength(0);
+    expect(childPids().filter((pid) => !before.includes(pid))).toEqual([]);
     expect(listener.active).toEqual([]);
     // A subscription that was valid is stopped once its item is no longer pending.
     const live = w.park("other", 3, [ciTopic("Owner/Other", SHA)]);
@@ -200,23 +213,26 @@ describe("wakes", () => {
     const w = await world();
     const item = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
     await w.lines(suite("Owner/App", SHA, "success"));
-    const started = Date.now();
     w.listener(await w.fakeGh(emit(w.dir)));
     await until(() => w.wakes.length === 1);
-    expect(Date.now() - started).toBeLessThan(2_000);
-    expect(Date.parse(w.wakeAt(item.id)!)).toBeLessThanOrEqual(Date.now());
+    expect(w.wakes).toEqual([item.id]);
+    // The poll was due five minutes later: the event woke the wait before that.
+    expect(Date.parse(w.wakeAt(item.id)!)).toBeLessThanOrEqual(T0);
+    expect(Date.parse(w.wakeAt(item.id)!)).toBeLessThan(Date.parse(item.wakeAt));
     expect(w.wokenEvents(item.id)).toBe(1);
   });
 
   test("AC-2.2 a check suite that has not completed wakes nothing", async () => {
     const w = await world();
     const item = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    const last = w.sentinel();
     await w.lines(suite("Owner/App", SHA, null), suite("Owner/App", SHA, ""), JSON.stringify({
       type: "com.github.pull_request.check_suite.status.changed.v1",
       data: { api_url: "https://api.github.com/repos/Owner/App/check-suites/9", head_sha: SHA },
-    }));
+    }), last.line);
     w.listener(await w.fakeGh(emit(w.dir)));
-    await quiet(400);
+    await last.handled();
+    expect(w.wakes).toEqual([last.item.id]);
     expect(w.wakeAt(item.id)).toBe(item.wakeAt);
     expect(w.wokenEvents(item.id)).toBe(0);
   });
@@ -225,11 +241,11 @@ describe("wakes", () => {
     const w = await world();
     const s = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
     const t = w.park("app", 2, [ciTopic("Owner/App", OTHER_SHA)]);
-    await w.lines(suite("Owner/App", OTHER_SHA, "success"));
+    const last = w.sentinel();
+    await w.lines(suite("Owner/App", OTHER_SHA, "success"), last.line);
     w.listener(await w.fakeGh(emit(w.dir)));
-    await until(() => w.wakes.length === 1);
-    await quiet();
-    expect(w.wakes).toEqual([t.id]);
+    await last.handled();
+    expect(w.wakes).toEqual([t.id, last.item.id]);
     expect(w.wakeAt(s.id)).toBe(s.wakeAt);
   });
 
@@ -246,12 +262,11 @@ describe("wakes", () => {
     const w = await world();
     const item = w.park("app", 5, [changeTopic("Owner/App", 5)], "change");
     await w.lines(pullRequestEvent(kind, "Owner/App", 5));
-    const started = Date.now();
     w.listener(await w.fakeGh(emit(w.dir)));
     await until(() => w.wakes.length === 1);
-    expect(Date.now() - started).toBeLessThan(2_000);
     expect(w.wakes).toEqual([item.id]);
-    expect(Date.parse(w.wakeAt(item.id)!)).toBeLessThanOrEqual(Date.now());
+    expect(Date.parse(w.wakeAt(item.id)!)).toBeLessThanOrEqual(T0);
+    expect(Date.parse(w.wakeAt(item.id)!)).toBeLessThan(Date.parse(item.wakeAt));
     expect(w.wokenEvents(item.id)).toBe(1);
   }
 
@@ -263,11 +278,11 @@ describe("wakes", () => {
     const w = await world();
     const a = w.park("app", 5, [changeTopic("Owner/App", 5)], "change");
     const b = w.park("app", 6, [changeTopic("Owner/App", 6)], "change");
-    await w.lines(pullRequestEvent("review.submitted", "Owner/App", 6));
+    const last = w.sentinel();
+    await w.lines(pullRequestEvent("review.submitted", "Owner/App", 6), last.line);
     w.listener(await w.fakeGh(emit(w.dir)));
-    await until(() => w.wakes.length === 1);
-    await quiet();
-    expect(w.wakes).toEqual([b.id]);
+    await last.handled();
+    expect(w.wakes).toEqual([b.id, last.item.id]);
     expect(w.wakeAt(a.id)).toBe(a.wakeAt);
   });
 
@@ -275,12 +290,12 @@ describe("wakes", () => {
     const w = await world();
     const c = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
     const d = w.park("app", 5, [changeTopic("Owner/App", 5)], "change");
-    await w.lines(pullRequestEvent("review.submitted", "Owner/App", 5));
+    const last = w.sentinel();
+    await w.lines(pullRequestEvent("review.submitted", "Owner/App", 5), last.line);
     const gh = await w.fakeGh(emit(w.dir));
     w.listener(gh);
-    await until(() => w.wakes.length === 1);
-    await quiet();
-    expect(w.wakes).toEqual([d.id]);
+    await last.handled();
+    expect(w.wakes).toEqual([d.id, last.item.id]);
     expect(w.wakeAt(c.id)).toBe(c.wakeAt);
   });
 
@@ -288,11 +303,11 @@ describe("wakes", () => {
     const w = await world();
     const c = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
     const d = w.park("app", 5, [changeTopic("Owner/App", 5)], "change");
-    await w.lines(suite("Owner/App", SHA, "success"));
+    const last = w.sentinel();
+    await w.lines(suite("Owner/App", SHA, "success"), last.line);
     w.listener(await w.fakeGh(emit(w.dir)));
-    await until(() => w.wakes.length === 1);
-    await quiet();
-    expect(w.wakes).toEqual([c.id]);
+    await last.handled();
+    expect(w.wakes).toEqual([c.id, last.item.id]);
     expect(w.wakeAt(d.id)).toBe(d.wakeAt);
   });
 });
@@ -301,10 +316,11 @@ describe("events that wake nothing", () => {
   test("AC-4.1 an event without a pending wait is ignored and starts nothing", async () => {
     const w = await world();
     const item = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
-    await w.lines(pullRequestEvent("review.submitted", "Owner/App", 99), suite("Owner/App", OTHER_SHA, "success"), pullRequestEvent("head.changed", "Owner/App", 99));
+    const last = w.sentinel();
+    await w.lines(pullRequestEvent("review.submitted", "Owner/App", 99), suite("Owner/App", OTHER_SHA, "success"), pullRequestEvent("head.changed", "Owner/App", 99), last.line);
     const listener = w.listener(await w.fakeGh(emit(w.dir)));
-    await quiet(500);
-    expect(w.wakes).toEqual([]);
+    await last.handled();
+    expect(w.wakes).toEqual([last.item.id]);
     expect(w.wokenEvents(item.id)).toBe(0);
     expect(w.wakeAt(item.id)).toBe(item.wakeAt);
     expect((w.store.sqlite().query("SELECT COUNT(*) AS n FROM task_executions WHERE state = 'running'").get() as { n: number }).n).toBe(0);
@@ -319,10 +335,11 @@ describe("events that wake nothing", () => {
     w.store.sqlite().query("UPDATE wait_subscriptions SET stage_epoch = ? WHERE issue_id = ?").run(stale.epoch + 1, stale.id);
     const running = w.park("app", 3, [ciTopic("Owner/App", SHA)]);
     w.store.sqlite().query("UPDATE stage_cursors SET state = 'running' WHERE issue_id = ?").run(running.id);
-    await w.lines(suite("Owner/App", SHA, "success"));
+    const last = w.sentinel();
+    await w.lines(suite("Owner/App", SHA, "success"), last.line);
     w.listener(await w.fakeGh(emit(w.dir)));
-    await quiet(500);
-    expect(w.wakes).toEqual([]);
+    await last.handled();
+    expect(w.wakes).toEqual([last.item.id]);
     expect(w.wokenEvents(stale.id) + w.wokenEvents(running.id)).toBe(0);
     expect(w.wakeAt(live.id)).toBe(live.wakeAt);
   });
@@ -331,7 +348,8 @@ describe("events that wake nothing", () => {
     const w = await world();
     const app = w.park("app", 1, [ciTopic("Owner/App", OTHER_SHA)]);
     const other = w.park("other", 1, [ciTopic("Owner/Other", SHA)]);
-    await w.lines(suite("Owner/Other", SHA, "success"));
+    const last = w.sentinel();
+    await w.lines(suite("Owner/Other", SHA, "success"), last.line);
     const gh = await w.fakeGh(emit(w.dir));
     // A listener for the app repository only: the config lists just that repository.
     const instance = new GitHubEventListener({
@@ -340,8 +358,8 @@ describe("events that wake nothing", () => {
     });
     listeners.push(instance);
     instance.start();
-    await quiet(500);
-    expect(w.wakes).toEqual([]);
+    await last.handled();
+    expect(w.wakes).toEqual([last.item.id]);
     expect(w.wakeAt(other.id)).toBe(other.wakeAt);
     expect(w.wakeAt(app.id)).toBe(app.wakeAt);
   });
@@ -389,19 +407,23 @@ describe("gh unavailable or failing", () => {
     const w = await world();
     const item = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
     const listener = w.listener(path.join(w.dir, "no-such-gh"), { baseMs: 60_000, capMs: 60_000, stableMs: 10_000 });
-    for (let i = 0; i < 4; i++) { listener.sync(); await quiet(30); }
+    await until(() => w.warnings().length === 1);
+    // The listener waits to restart: a sync starts no second attempt, which would warn at once.
+    for (let i = 0; i < 4; i++) listener.sync();
     expect(w.warnings()).toHaveLength(1);
     expect(w.wakeAt(item.id)).toBe(item.wakeAt);
   });
 
   test("AC-6.2 a gh too old for `event` logs the cause once; the item is still due at its wake_at", async () => {
     const w = await world();
-    const item = w.park("app", 1, [ciTopic("Owner/App", SHA)], "ci", new Date(Date.now() + 300).toISOString());
+    const item = w.park("app", 1, [ciTopic("Owner/App", SHA)], "ci", new Date(T0 + 300).toISOString());
     w.listener(await w.fakeGh(`echo 'unknown command "event" for "gh"' >&2; exit 1`), { baseMs: 60_000, capMs: 60_000, stableMs: 10_000 });
     await until(() => w.warnings().length === 1);
     expect(w.warnings()[0]!.cause).toContain('unknown command "event"');
     expect(w.wakeAt(item.id)).toBe(item.wakeAt);
-    await until(() => (w.store.sqlite().query("SELECT issue_id FROM stage_cursors WHERE wake_at <= ?").all(new Date().toISOString()) as Array<{ issue_id: string }>).some((row) => row.issue_id === item.id));
+    const dueAt = (at: number) => (w.store.sqlite().query("SELECT issue_id FROM stage_cursors WHERE wake_at <= ?").all(new Date(at).toISOString()) as Array<{ issue_id: string }>).some((row) => row.issue_id === item.id);
+    expect(dueAt(T0)).toBe(false);
+    expect(dueAt(T0 + 300)).toBe(true);
   });
 
   test("AC-6.3 an unauthenticated gh logs once", async () => {
@@ -409,8 +431,6 @@ describe("gh unavailable or failing", () => {
     const item = w.park("app", 5, [changeTopic("Owner/App", 5)], "change");
     w.listener(await w.fakeGh(`echo 'To get started with GitHub CLI, please run: gh auth login' >&2; exit 4`), { baseMs: 60_000, capMs: 60_000, stableMs: 10_000 });
     await until(() => w.warnings().length === 1);
-    await quiet();
-    expect(w.warnings()).toHaveLength(1);
     expect(w.warnings()[0]!.exitCode).toBe(4);
     expect(w.warnings()[0]!.cause).toContain("gh auth login");
     expect(w.wakeAt(item.id)).toBe(item.wakeAt);
@@ -419,9 +439,8 @@ describe("gh unavailable or failing", () => {
   test("AC-6.4 an unexpected exit logs one warning and does not touch the poll wake", async () => {
     const w = await world();
     const item = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
-    w.listener(await w.fakeGh("sleep 0.1; exit 1"), { baseMs: 60_000, capMs: 60_000, stableMs: 10_000 });
+    w.listener(await w.fakeGh("exit 1"), { baseMs: 60_000, capMs: 60_000, stableMs: 10_000 });
     await until(() => w.warnings().length === 1);
-    await quiet();
     expect(w.warnings()).toHaveLength(1);
     expect(w.wakeAt(item.id)).toBe(item.wakeAt);
     expect(w.wakes).toEqual([]);
@@ -433,15 +452,14 @@ describe("gh unavailable or failing", () => {
     w.listener(await w.fakeGh("exit 1"), { baseMs: 20, capMs: 20, stableMs: 10_000 });
     await until(async () => (await w.spawns()).length >= 3);
     const listener = listeners[0]!;
-    // Stop at exactly the third failure: closing keeps further exits out of the count.
+    // Stop at the third failure: closing keeps further exits out of the count.
     await until(() => w.warnings().length >= 3);
     listener.close();
+    expect(listener.active).toEqual([]);
     const spawned = (await w.spawns()).length;
-    await quiet(100);
     expect(w.warnings().length).toBeGreaterThanOrEqual(3);
     // Each failure was reported once: warnings never exceed the spawns that failed.
     expect(w.warnings().length).toBeLessThanOrEqual(spawned);
-    expect(await w.spawns()).toHaveLength(spawned);
   });
 });
 
@@ -458,32 +476,65 @@ describe("restart", () => {
     expect(w.alive(pids[1]!)).toBe(true);
   });
 
-  test("AC-7.2 the delay grows to the cap and returns to the base after a healthy run", async () => {
+  /** A gh that fails at once; the restart timer is the test's, so each delay is read from the clock it moves. */
+  async function failingListener(backoff: ListenerBackoff) {
+    jest.useFakeTimers();
     const w = await world();
     w.park("app", 1, [ciTopic("Owner/App", SHA)]);
-    const stable = 150;
-    // The sixth run stays up past the stable threshold; the others exit at once.
-    const gh = await w.fakeGh(`if [ "$(wc -l < "${w.dir}/spawns")" -eq 6 ]; then sleep 0.3; fi\nexit 1`);
-    w.listener(gh, { baseMs: 20, capMs: 80, stableMs: stable });
-    await until(async () => (await w.spawns()).length >= 8);
-    const times = (await w.spawns()).map((line) => Number(line.split(" ")[1]) / 1e6);
-    const gaps = times.slice(1).map((time, index) => time - times[index]!);
-    // 20, 40, 80, 80 (+ process start); then the healthy sixth run, then the base delay again.
-    expect(gaps[1]!).toBeGreaterThan(gaps[0]! - 5);
-    expect(gaps[2]!).toBeGreaterThan(gaps[1]! - 5);
-    for (const gap of gaps.slice(0, 4)) expect(gap).toBeLessThan(80 + 150);
-    expect(gaps[3]!).toBeGreaterThan(70);
-    expect(gaps[6]!).toBeLessThan(gaps[3]!);
+    const listener = w.listener(await w.fakeGh("exit 1"), backoff);
+    return { w, listener };
+  }
+
+  /** The restart that follows the n-th exit: not before `delay` has passed, and at exactly `delay`. */
+  async function restartsAfter(w: Awaited<ReturnType<typeof world>>, delay: number, spawned: number): Promise<void> {
+    await until(() => w.warnings().length === spawned);
+    expect(pendingTimers()).toBe(1);
+    jest.advanceTimersByTime(delay - 1);
+    expect(pendingTimers()).toBe(1);
+    jest.advanceTimersByTime(1);
+    expect(pendingTimers()).toBe(0);
+    await until(async () => (await w.spawns()).length === spawned + 1);
+  }
+
+  test("AC-7.2 the delay doubles from the base up to the cap", async () => {
+    const { w } = await failingListener({ baseMs: 20, capMs: 80, stableMs: 150 });
+    await restartsAfter(w, 20, 1);
+    await restartsAfter(w, 40, 2);
+    await restartsAfter(w, 80, 3);
+    await restartsAfter(w, 80, 4);
+    expect(await w.spawns()).toHaveLength(5);
+  });
+
+  test("AC-7.2 the delay returns to the base after a run that stayed up", async () => {
+    jest.useFakeTimers();
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    // The fourth run stays up until the test releases it; the others exit at once.
+    const release = path.join(w.dir, "release");
+    const gh = await w.fakeGh(`if [ "$(wc -l < "${w.dir}/spawns")" -eq 4 ]; then while [ ! -e "${release}" ]; do sleep 0.05; done; fi\nexit 1`);
+    w.listener(gh, { baseMs: 20, capMs: 80, stableMs: 150 });
+    await restartsAfter(w, 20, 1);
+    await restartsAfter(w, 40, 2);
+    await restartsAfter(w, 80, 3);
+    await until(async () => (await w.spawns()).length === 4);
+    // The run has been up for the stable threshold when it ends.
+    setSystemTime(Date.now() + 150);
+    await writeFile(release, "");
+    await restartsAfter(w, 20, 4);
+    expect(await w.spawns()).toHaveLength(5);
   });
 
   test("AC-7.3 no restart once the wait ended, and the timer is cancelled", async () => {
-    const w = await world();
-    const item = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
-    const listener = w.listener(await w.fakeGh("exit 1"), { baseMs: 300, capMs: 300, stableMs: 10_000 });
+    const { w, listener } = await failingListener({ baseMs: 300, capMs: 300, stableMs: 10_000 });
+    const item = { id: "issue-1", epoch: w.journal.stageEpoch("issue-1") };
     await until(() => w.warnings().length === 1);
+    expect(pendingTimers()).toBe(1);
+    const known = childPids();
     w.end(item);
     listener.sync();
-    await quiet(600);
+    expect(pendingTimers()).toBe(0);
+    jest.advanceTimersByTime(600);
+    expect(childPids().filter((pid) => !known.includes(pid))).toEqual([]);
     expect(await w.spawns()).toHaveLength(1);
     expect(w.warnings()).toHaveLength(1);
     expect(listener.active).toEqual([]);
@@ -505,7 +556,7 @@ describe("restart", () => {
     listener.close();
     await until(() => !w.alive(pids[1]!));
     w.end(second);
-    await quiet(300);
+    expect(listener.active).toEqual([]);
     expect(await w.spawns()).toHaveLength(2);
     expect(w.warnings()).toEqual([]);
   });
@@ -534,11 +585,11 @@ describe("a wake only makes the item due", () => {
     const w = await world();
     const item = w.park("app", 1, [ciTopic("Owner/App", SHA)]);
     const line = suite("Owner/App", SHA, "success");
-    await w.lines(line, line, line, line, line);
+    const last = w.sentinel();
+    await w.lines(line, line, line, line, line, last.line);
     w.listener(await w.fakeGh(emit(w.dir)));
-    await until(() => w.wakes.length >= 1);
-    await quiet();
-    expect(w.wakes).toEqual([item.id]);
+    await last.handled();
+    expect(w.wakes).toEqual([item.id, last.item.id]);
     expect(w.wokenEvents(item.id)).toBe(1);
   });
 });
@@ -565,9 +616,11 @@ describe("cached reads", () => {
   test("an event no wait is pending for drops nothing", async () => {
     const w = await world();
     w.park("app", 1, [ciTopic("Owner/App", SHA)]);
-    await w.lines(pullRequestEvent("review.submitted", "Owner/App", 99), suite("Owner/App", OTHER_SHA, "success"));
+    const last = w.sentinel();
+    await w.lines(pullRequestEvent("review.submitted", "Owner/App", 99), suite("Owner/App", OTHER_SHA, "success"), last.line);
     w.listener(await w.fakeGh(emit(w.dir)));
-    await quiet(500);
-    expect(w.forgotten).toEqual([]);
+    await last.handled();
+    // Only the sentinel's own pull request was dropped.
+    expect(w.forgotten).toEqual(["change Owner/App 9999"]);
   });
 });

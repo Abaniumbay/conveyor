@@ -1,0 +1,21 @@
+// Waiting in tests: for a state that will be observable, never for a length of time. A wait has no
+// budget of its own; Bun's per-test limit is the only bound, so a machine's speed cannot fail it.
+
+import { readdirSync, readFileSync } from "node:fs";
+
+// Taken when this module loads, so a test that fakes the timers can still wait.
+const realSetTimeout = globalThis.setTimeout;
+const turn = () => new Promise<void>((resolve) => { realSetTimeout(resolve, 5); });
+
+/** Resolves once `condition` holds. It looks again every few milliseconds, for as long as it takes. */
+export async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
+  while (!(await condition())) await turn();
+}
+
+/** The processes this process has started and not yet reaped; one that was just spawned is listed at once. */
+export function childPids(): number[] {
+  return readdirSync("/proc/self/task")
+    .flatMap((task) => readFileSync(`/proc/self/task/${task}/children`, "utf8").trim().split(/\s+/))
+    .filter(Boolean)
+    .map(Number);
+}
