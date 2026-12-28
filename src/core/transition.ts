@@ -1,5 +1,6 @@
 import type { DatabaseStore, EvidenceStore, ItemStore, JournalStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
+import type { StageEntryHeads } from "../db/review-records";
 import type { StageExecutionResult } from "./pipeline";
 import type { LabelConfiguration } from "./issue-state";
 import { RepositoryPausedError } from "./repository-pause";
@@ -32,6 +33,8 @@ export interface ApplyStageTransitionInput {
   actor?: { name: string; title: string | null };
   /** Returns a waiting reason when entering the target stage is not currently admitted. */
   admit?: (targetStageId: string) => string | null;
+  /** The commits the item holds as it enters the target stage; recorded in the same transaction that moves the item there. */
+  entryHeads?: StageEntryHeads | null;
 }
 
 export interface ApplyRollupTransitionInput {
@@ -243,6 +246,7 @@ export async function applyStageTransition(
         input.result.kind === "correction" ? 0 : input.result.feedbackCycles,
       configHash: input.configHash,
     });
+    if (input.entryHeads) input.store.stageEntryBaselines().record(input.issue.id, input.entryHeads);
   });
   return { labels };
 }

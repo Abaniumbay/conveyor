@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 
 import { isNativeStage, type ConveyorConfigData, type NativeStageConfig, type TaskEntryConfig, type TaskOverrideConfig } from "../config/schema";
 import { CAPTURED_KEYS, SNAPSHOT_KEYS, type CapturedKey, type SnapshotKey } from "./context";
-import type { Route, TaskKind, TaskRegistry } from "./contract";
+import type { Route, TaskDefinition, TaskKind, TaskRegistry } from "./contract";
 import { translateLegacyStage } from "./legacy";
 
 export { renderPlan } from "./render-plan";
@@ -258,6 +258,16 @@ function compileStage(input: StageInput): CompiledStage {
   };
 }
 
+/** Why an `onFail.return` cannot be the route of a gate, or null: it names the stage itself or an unknown one, or, for a stage-entry guard, a later one. */
+function returnRouteError(target: string, stageId: string, stageIds: readonly string[], definition: TaskDefinition<any, any, any>, origin: string): string | null {
+  if (target === stageId) return `onFail.return must name another stage, not "${stageId}"`;
+  if (!stageIds.includes(target)) return `onFail.return names unknown stage "${target}"`;
+  if (definition.stageEntryGuard && stageIds.indexOf(target) > stageIds.indexOf(stageId)) {
+    return `onFail.return${origin} must name an earlier stage than "${stageId}", not "${target}", for task ${definition.name}`;
+  }
+  return null;
+}
+
 function compileTask(
   input: StageInput & { list: ListName; entry: Entry; override: TaskOverrideConfig | undefined },
 ): CompiledTask | undefined {
@@ -303,12 +313,8 @@ function compileTask(
 
   const onFail = override?.onFail ?? entry.config.onFail ?? null;
   if (onFail && "return" in onFail) {
-    if (onFail.return === stage.id) errors.push(`${path}: onFail.return must name another stage, not "${stage.id}"`);
-    else if (!stageIds.includes(onFail.return)) errors.push(`${path}: onFail.return names unknown stage "${onFail.return}"`);
-    else if (definition.stageEntryGuard && stageIds.indexOf(onFail.return) > stageIds.indexOf(stage.id)) {
-      const origin = override?.onFail === undefined ? "" : ` (repositories.${input.repositoryId}.overrides.stages.${stage.id}.${list}.${entry.id}.onFail)`;
-      errors.push(`${path}: onFail.return${origin} must name an earlier stage than "${stage.id}", not "${onFail.return}", for task ${definition.name}`);
-    }
+    const refused = returnRouteError(onFail.return, stage.id, stageIds, definition, override?.onFail === undefined ? "" : ` (repositories.${input.repositoryId}.overrides.stages.${stage.id}.${list}.${entry.id}.onFail)`);
+    if (refused) errors.push(`${path}: ${refused}`);
   }
   if (onFail && "stop" in onFail && !(onFail.stop in config.labels.states)) {
     errors.push(`${path}: onFail.stop names "${onFail.stop}", which is not a configured labels.states key`);

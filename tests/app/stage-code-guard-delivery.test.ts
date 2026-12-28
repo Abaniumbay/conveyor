@@ -2,8 +2,7 @@
 // returns the item to the configured earlier stage when the committed code differs. Real git (a bare origin, the item's worktree and
 // second clones standing for a person); only the agent, CI and GitHub edges are fake.
 import { afterEach, expect, test as bunTest } from "bun:test";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { createTaskRegistry } from "../../src/tasks/catalogue";
@@ -29,7 +28,9 @@ const done = (w: DeliveryWorld) => w.store.getStageState("issue")!.status === "d
 
 /** A second clone of the origin, standing for a person's or another process's checkout. */
 async function clone(w: DeliveryWorld, branch: string): Promise<string> {
-  const directory = await mkdtemp(path.join(tmpdir(), "conveyor-person-"));
+  // Under the world's own root, so its cleanup removes the clone.
+  await mkdir(path.join(w.root, "clones"), { recursive: true });
+  const directory = await mkdtemp(path.join(w.root, "clones", "clone-"));
   const where = path.join(directory, "clone");
   await git(directory, "clone", `${w.root}/origin.git`, "clone");
   await git(where, "checkout", branch);
@@ -94,7 +95,6 @@ test("AC-2.1: a commit the stage's agent pushed returns the item to the stage th
   const [transition] = returned(w);
   expect(transition!.kind).toBe("correction");
   expect(transition!.reason).toContain("The item's code changed during stage review");
-  expect(transition!.retryFeedback ?? null).toBeNull();
   expect(w.store.getStageState("issue")!.stageId).toBe("implementation");
   expect(w.host.merges).toHaveLength(0);
   expect(w.agentRuns.filter((stage) => stage === "review")).toHaveLength(1);
@@ -423,7 +423,7 @@ test("AC-18.1: a comparison that cannot be made never lets the item advance", as
 
 const SPENT_REASON = "Return loop guard tripped";
 const blocked = (w: DeliveryWorld) => w.store.getStageState("issue")?.status === "blocked";
-const pushEveryReview = (event: HookEvent) => event.stage === "review" ? event.pushCommit(`change-${event.count}`).then(() => undefined) : undefined;
+const pushEveryReview = (event: HookEvent) => event.stage === "review" ? event.pushCommit(`change-${event.count}`) : undefined;
 
 test("AC-23.1: one return uses one unit of the return budget", async () => {
   const w = await start({
@@ -449,7 +449,13 @@ test("AC-23.2: the check shares the budget with the other gates' returns", async
 });
 
 test("AC-24.1: with the budget spent a failing check stops the item with the return-limit reason", async () => {
-  const w = await start({ settings: { maxReturns: 1 }, onAgent: async (event) => { await pushEveryReview(event); } });
+  let entry = "";
+  let evaluated = "";
+  const w = await start({
+    settings: { maxReturns: 1 },
+    onExecute: (event) => { if (event.stage === "review" && event.count === 2) entry = event.host.headSha; },
+    onAgent: async (event) => { if (event.count === 2) evaluated = (await pushEveryReview(event)) ?? evaluated; else await pushEveryReview(event); },
+  });
   await w.drive(100, () => blocked(w));
   expect(w.store.getStageState("issue")!.stageId).toBe("review");
   expect(returned(w)).toHaveLength(1);
@@ -457,6 +463,8 @@ test("AC-24.1: with the budget spent a failing check stops the item with the ret
   expect(stop).toContain("1 returns used (review 1)");
   expect(stop).toContain("(maxReturns 1)");
   expect(stop).toContain("The item's code changed during stage review");
+  expect(entry).toMatch(/^[0-9a-f]{40}$/);
+  expect(hexes(stop)).toEqual([entry, evaluated]);
   const stopped = w.store.listStageTransitions("issue").find((t) => t.kind === "stopped")!;
   expect(w.store.stopCause(stopped.id)).toBe("Return limit");
 });

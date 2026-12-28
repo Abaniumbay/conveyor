@@ -116,6 +116,11 @@ export class StageEntryBaselines {
       .run(issueId, heads.stage, heads.worktreeHead, heads.publishedHead);
   }
 
+  /** Ends the item's starting point, when it leaves the stage it belongs to. */
+  clear(issueId: string): void {
+    this.#db.query("DELETE FROM stage_entry_heads WHERE issue_id = ?").run(issueId);
+  }
+
   /** The starting point of the item's current entry into `stage`; null when it was not taken, or belongs to another stage. */
   get(issueId: string, stage: string): StageEntryHeads | null {
     const row = this.#db.query("SELECT stage, worktree_head, published_head FROM stage_entry_heads WHERE issue_id = ? AND stage = ?")

@@ -171,6 +171,14 @@ export interface TaskGroup<D = unknown> {
 const isSnapshotKey = (key: string): key is SnapshotKey => (SNAPSHOT_KEYS as readonly string[]).includes(key);
 const isCapturedKey = (key: string): key is CapturedKey => (CAPTURED_KEYS as readonly string[]).includes(key);
 
+/** The flags only a check may set, with what each lets it do. */
+const CHECK_ONLY_FLAGS = [
+  ["refreshesProjection", "refresh a projection"],
+  ["stageEntryGuard", "guard a stage's entry"],
+  ["observesExternal", "observe external state"],
+  ["requestsRerun", "request a rerun"],
+] as const satisfies readonly (readonly [keyof TaskDefinition, string])[];
+
 export function defineGroup<D>(group: string, definitions: TaskDefinition<any, any, D>[]): TaskGroup<D> {
   const pattern = new RegExp(`^${group.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.[a-z][a-zA-Z0-9]*$`);
   for (const def of definitions) {
@@ -190,18 +198,8 @@ export function defineGroup<D>(group: string, definitions: TaskDefinition<any, a
     if (def.kind === "check" && (def.writes.length > 0 || def.invalidates.length > 0)) {
       throw new Error(`${where}: a check must not write or invalidate anything`);
     }
-    if (def.refreshesProjection && def.kind !== "check") {
-      throw new Error(`${where}: only a check may refresh a projection`);
-    }
-    if (def.stageEntryGuard && def.kind !== "check") {
-      throw new Error(`${where}: only a check may guard a stage's entry`);
-    }
-    if (def.observesExternal && def.kind !== "check") {
-      throw new Error(`${where}: only a check may observe external state`);
-    }
-    if (def.requestsRerun && def.kind !== "check") {
-      throw new Error(`${where}: only a check may request a rerun`);
-    }
+    const misused = CHECK_ONLY_FLAGS.find(([flag]) => def[flag] && def.kind !== "check");
+    if (misused) throw new Error(`${where}: only a check may ${misused[1]}`);
     if (def.kind === "act") {
       const bad = def.writes.filter((key) => !isCapturedKey(key));
       if (bad.length > 0) {

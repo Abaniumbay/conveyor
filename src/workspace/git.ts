@@ -287,13 +287,13 @@ function unquotePath(quoted: string): string {
 }
 
 /** The earlier head's own change on top of the later head's merge base: the head itself when both share one. */
-async function replayed(workspace: string, from: string, fromBase: string, toBase: string): Promise<{ tree: string } | { message: string }> {
-  if (fromBase === toBase) return { tree: from };
+async function replayed(workspace: string, from: string, fromBase: string, toBase: string): Promise<{ tree: string; conflicted: boolean } | { message: string }> {
+  if (fromBase === toBase) return { tree: from, conflicted: false };
   // A conflict (exit 1) still names the tree, with its markers: the later head's resolution then counts as the item's own change.
   const merged = await run(workspace, ["merge-tree", "--write-tree", `--merge-base=${fromBase}`, toBase, from]);
   if (merged.exitCode > 1) return { message: `git merge-tree failed: ${merged.stderr.trim() || `exit ${merged.exitCode}`}` };
   const tree = merged.stdout.split("\n")[0]!.trim();
-  return FULL_SHA.test(tree) ? { tree } : { message: "git merge-tree did not name a tree." };
+  return FULL_SHA.test(tree) ? { tree, conflicted: merged.exitCode === 1 } : { message: "git merge-tree did not name a tree." };
 }
 
 /**
@@ -320,14 +320,18 @@ async function itemChanged(workspace: string, baseBranch: string, start: string,
   const replay = await replayRange(workspace, baseBranch, start, end);
   if (replay.status !== "ok") return replay;
   if (replay.tree === null) return { status: "ok", changed: false };
-  const diff = await run(workspace, ["diff", "--quiet", "--no-ext-diff", "--no-renames", replay.tree, replay.to]);
-  if (diff.exitCode > 1) return { status: "error", message: `git diff failed: ${diff.stderr.trim() || `exit ${diff.exitCode}`}` };
-  return { status: "ok", changed: diff.exitCode === 1 };
+  // A replay that conflicted cannot show the item's change as unchanged: whoever resolved it decided what the item keeps.
+  if (replay.conflicted) return { status: "ok", changed: true };
+  // Tree ids, not a diff: a diff honours the repository's display settings (ignored submodules, renames) and can hide a real change.
+  const trees = await Promise.all([replay.to, replay.tree].map((ref) => run(workspace, ["rev-parse", "--verify", "--quiet", `${ref}^{tree}`])));
+  const failed = trees.find((tree) => tree.exitCode !== 0);
+  if (failed) return { status: "error", message: `git rev-parse failed: ${failed.stderr.trim() || `exit ${failed.exitCode}`}` };
+  return { status: "ok", changed: trees[0]!.stdout.trim() !== trees[1]!.stdout.trim() };
 }
 
 /** The earlier head's own change replayed onto the later head's merge base, with both heads; `tree` is null when the heads are the same commit. */
 async function replayRange(workspace: string, baseBranch: string, start: string, end: string): Promise<
-  { status: "ok"; crossesRebase: boolean; tree: string | null; to: string } | Exclude<ReviewRangeResult, { status: "ok" }>
+  { status: "ok"; crossesRebase: boolean; tree: string | null; conflicted: boolean; to: string } | Exclude<ReviewRangeResult, { status: "ok" }>
 > {
   const error = (message: string) => ({ status: "error" as const, message });
   if (!FULL_SHA.test(start)) return { status: "missing", missing: "start" };
@@ -343,12 +347,12 @@ async function replayRange(workspace: string, baseBranch: string, start: string,
   const ancestor = await run(workspace, ["merge-base", "--is-ancestor", from, to]);
   if (ancestor.exitCode > 1) return error(`git merge-base failed: ${ancestor.stderr.trim() || `exit ${ancestor.exitCode}`}`);
   const crossesRebase = ancestor.exitCode !== 0;
-  if (from === to) return { status: "ok", crossesRebase: false, tree: null, to };
+  if (from === to) return { status: "ok", crossesRebase: false, tree: null, conflicted: false, to };
   const [fromBase, toBase] = await Promise.all([run(workspace, ["merge-base", from, base]), run(workspace, ["merge-base", to, base])]);
   if (fromBase.exitCode !== 0 || toBase.exitCode !== 0) return error(`git merge-base failed: ${(fromBase.stderr || toBase.stderr).trim()}`);
   const replay = await replayed(workspace, from, fromBase.stdout, toBase.stdout);
   if ("message" in replay) return error(replay.message);
-  return { status: "ok", crossesRebase, tree: replay.tree, to };
+  return { status: "ok", crossesRebase, tree: replay.tree, conflicted: replay.conflicted, to };
 }
 
 function parseChangedLines(diff: string): ChangedFile[] {

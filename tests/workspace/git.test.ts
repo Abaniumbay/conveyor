@@ -294,3 +294,49 @@ test("push rejected transiently on every attempt throws a transient error after 
   expect(classifyUpstreamError(error).kind).toBe("transient");
   expect(await attempts()).toBe(3);
 });
+
+/** A repository with `main` and an item branch, for the item's own committed change between two heads. */
+async function itemRepository() {
+  const root = await mkdtemp(path.join(tmpdir(), "conveyor-item-"));
+  directories.push(root);
+  const work = path.join(root, "work");
+  await sh(root, "init", "-b", "main", work);
+  await writeFile(path.join(work, "asset.bin"), Buffer.from([0, 1, 2, 3]));
+  await writeFile(path.join(work, "a.txt"), "a\n");
+  await sh(work, "add", "."); await sh(work, "commit", "-m", "base");
+  // `origin/main` is what the base ref resolves to.
+  await sh(work, "update-ref", "refs/remotes/origin/main", "HEAD");
+  await sh(work, "checkout", "-b", "item");
+  return { root, work, head: () => sh(work, "rev-parse", "HEAD") };
+}
+
+test("itemChanged: a rebase that resolves a conflict by dropping the item's binary edit is a change", async () => {
+  const repo = await itemRepository();
+  await writeFile(path.join(repo.work, "asset.bin"), Buffer.from([0, 1, 2, 4]));
+  await sh(repo.work, "commit", "-am", "item edits the binary");
+  const before = await repo.head();
+  // The base edits the same binary differently; the rebase is resolved to the base's version.
+  await sh(repo.work, "checkout", "-q", "main");
+  await writeFile(path.join(repo.work, "asset.bin"), Buffer.from([0, 1, 2, 5]));
+  await sh(repo.work, "commit", "-am", "base edits the binary");
+  await sh(repo.work, "update-ref", "refs/remotes/origin/main", "HEAD");
+  const base = await sh(repo.work, "rev-parse", "HEAD");
+  await sh(repo.work, "checkout", "-q", "-B", "item", base);
+  await sh(repo.work, "commit", "--allow-empty", "-m", "item, resolved to the base's binary");
+  const result = await cliGit.itemChanged(repo.work, "main", before, await repo.head());
+  expect(result).toEqual({ status: "ok", changed: true });
+});
+
+test("itemChanged: a base-only rebase is not a change, and a changed submodule pointer is one even when git is told to ignore submodules", async () => {
+  const repo = await itemRepository();
+  const entry = await repo.head();
+  const gitlink = (sha: string) => sh(repo.work, "update-index", "--add", "--cacheinfo", `160000,${sha},sub`);
+  await gitlink("1111111111111111111111111111111111111111");
+  await sh(repo.work, "commit", "-m", "item pins a dependency");
+  const pinned = await repo.head();
+  await sh(repo.work, "config", "diff.ignoreSubmodules", "all");
+  await gitlink("2222222222222222222222222222222222222222");
+  await sh(repo.work, "commit", "-m", "item moves the pin");
+  expect(await cliGit.itemChanged(repo.work, "main", pinned, await repo.head())).toEqual({ status: "ok", changed: true });
+  expect(await cliGit.itemChanged(repo.work, "main", entry, entry)).toEqual({ status: "ok", changed: false });
+});

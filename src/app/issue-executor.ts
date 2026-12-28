@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
 import { isNativeStage } from "../config/schema";
-import type { PipelineDependencies } from "../core/pipeline";
+import type { PipelineDependencies, StageExecutionResult } from "../core/pipeline";
 import { RepositoryPausedError } from "../core/repository-pause";
 import { testPlanIdentity } from "../source/managed-sections";
 import { applyStageTransition, type TransitionSource } from "../core/transition";
@@ -127,18 +127,7 @@ export class IssueExecutor {
       feedbackCycle: state.feedbackCycle,
       configHash: config.hash,
     });
-    const runtimeRepository = {
-      id: repositoryId,
-      source: repository.source,
-      address: repository.address,
-      folder: repository.folder,
-      baseBranch: repository.baseBranch,
-    };
-    // An item that came into this stage some other way than a transition recorded here has no starting point yet: it starts now.
-    if (!store.stageEntryBaselines().get(issue.id, stageId)) {
-      const heads = await this.#entryHeads(issue, runtimeRepository, plan, stageId);
-      if (heads) store.stageEntryBaselines().record(issue.id, heads);
-    }
+    const runtimeRepository = { id: repositoryId, source: repository.source, address: repository.address, folder: repository.folder, baseBranch: repository.baseBranch };
     const refreshDeliveryState = async (): Promise<RuntimeDeliveryState> => {
       if (this.dependencies.loadDeliveryState) {
         return this.dependencies.loadDeliveryState(issue, runtimeRepository);
@@ -237,8 +226,6 @@ export class IssueExecutor {
         }
         return result;
       }
-      const entering = result.kind === "advance" ? result.nextStageId : result.kind === "correction" ? result.targetStageId : null;
-      const enteringHeads = entering ? await this.#entryHeads(issue, runtimeRepository, plan, entering) : null;
       const transition = await applyStageTransition({
         store,
         source: this.dependencies.source,
@@ -246,6 +233,7 @@ export class IssueExecutor {
         address: repository.address,
         configHash: config.hash,
         transitionId,
+        entryHeads: await this.#enteredHeads(issue, runtimeRepository, plan, result),
         issue,
         stages: pipeline.stages.map((candidate) => candidate.id),
         labels: config.labels,
@@ -286,8 +274,6 @@ export class IssueExecutor {
         }
         return { kind: "parked", stageId, reason: "pending", wakeAt: null };
       }
-      // The item entered the next stage: its starting point is the code it has now, taken once for this entry.
-      if (enteringHeads) store.stageEntryBaselines().record(issue.id, enteringHeads);
       if (result.kind === "advance" && stage.skipped) {
         store.recordJourneyEvent({ issueId: issue.id, stage: stageId, kind: "skipped", reason: SKIPPED_REASON });
       }
@@ -336,6 +322,17 @@ export class IssueExecutor {
       }
       throw error;
     }
+  }
+
+  /** The commits the item holds as a stage result moves it into another stage; they are recorded with the move, once per entry. */
+  async #enteredHeads(
+    issue: StoredIssue,
+    repository: { id: string; address: string; folder: string; baseBranch: string },
+    plan: CompiledPipeline,
+    result: StageExecutionResult,
+  ): Promise<StageEntryHeads | null> {
+    const entering = result.kind === "advance" ? result.nextStageId : result.kind === "correction" ? result.targetStageId : null;
+    return entering ? this.#entryHeads(issue, repository, plan, entering) : null;
   }
 
   /** The commits the item holds as it enters `stageId`, when a task of that stage compares the code with them; null when none does. */

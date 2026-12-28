@@ -2342,6 +2342,8 @@ export class ConveyorStore {
         executionEpoch,
         now(),
       );
+    // The starting point belongs to one visit of one stage: leaving the stage, by any path, ends it.
+    if (before?.stage_id !== state.stageId) this.#stageEntryBaselines.clear(state.issueId);
     if (before?.stage_id !== state.stageId || before.status !== state.status || before.feedback_cycle !== state.feedbackCycle) {
       this.#events.append("stage.stateChanged", { stageId: state.stageId, status: state.status, feedbackCycle: state.feedbackCycle }, { issueId: state.issueId });
     }
