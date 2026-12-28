@@ -1,15 +1,19 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
 
 let world: DeliveryWorld | null = null;
+// The clock is the test's: it stands still, so how far ahead a parked wake-up is does not depend on how long the test took.
+const FROZEN_MS = Date.parse("2030-01-01T00:00:00.000Z");
 afterEach(async () => {
+  setSystemTime();
   await world?.close();
   world = null;
 });
 
 /** The packaged pipeline in the delivery world; blockers are other open issues of the same repository. */
 async function setup() {
+  setSystemTime(new Date(FROZEN_MS));
   world = await deliveryWorld();
   const w = world;
   const stages = w.config.plans!.find((plan) => plan.repositoryId === "conveyor")!.stages.map((stage) => stage.id);
@@ -81,7 +85,7 @@ describe("a parked packaged dependencies gate wakes when its blocker moves", () 
     t.block(...blockers.map(([id]) => id));
     await t.w.step();
     expect(t.cursor()).toMatchObject({ taskInstanceId: "dependencies", state: "pending" });
-    expect(Date.parse(t.cursor()!.wakeAt!) - Date.now()).toBeGreaterThan(60_000);
+    expect(Date.parse(t.cursor()!.wakeAt!) - FROZEN_MS).toBeGreaterThan(60_000);
     return t;
   }
 
@@ -89,7 +93,7 @@ describe("a parked packaged dependencies gate wakes when its blocker moves", () 
     const t = await parked(["b1", "merge"]);
     t.move("b1", "deploy");
     await t.w.service.eventsSettled();
-    expect(Date.parse(t.cursor()!.wakeAt!)).toBeLessThanOrEqual(Date.now());
+    expect(Date.parse(t.cursor()!.wakeAt!)).toBeLessThanOrEqual(FROZEN_MS);
     await t.w.step();
     expect(t.cursor()).toBeNull();
     expect(t.stageId()).not.toBe("refinement");
@@ -103,14 +107,14 @@ describe("a parked packaged dependencies gate wakes when its blocker moves", () 
     await t.w.step();
     expect(t.stageId()).toBe("refinement");
     expect(t.cursor()).toMatchObject({ taskInstanceId: "dependencies", state: "pending" });
-    expect(Date.parse(t.cursor()!.wakeAt!) - Date.now()).toBeGreaterThan(60_000);
+    expect(Date.parse(t.cursor()!.wakeAt!) - FROZEN_MS).toBeGreaterThan(60_000);
   });
 
   test("AC-5.3 with several blockers the gate passes when the last unmet one passes merge", async () => {
     const t = await parked(["b1", "verify"], ["b2", "review"]);
     t.move("b2", "deploy");
     await t.w.service.eventsSettled();
-    expect(Date.parse(t.cursor()!.wakeAt!)).toBeLessThanOrEqual(Date.now());
+    expect(Date.parse(t.cursor()!.wakeAt!)).toBeLessThanOrEqual(FROZEN_MS);
     await t.w.step();
     expect(t.cursor()).toBeNull();
     expect(t.stageId()).not.toBe("refinement");

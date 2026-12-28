@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -13,6 +13,7 @@ import { until as waitUntil } from "../../support/wait";
 const directories: string[] = [];
 const servers: RelayUpstream[] = [];
 afterEach(async () => {
+  setSystemTime();
   await Promise.all(servers.splice(0).map((server) => server.close()));
   await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
@@ -127,6 +128,9 @@ describe("planPiRoute for the openai-codex subscription", () => {
   });
 
   test("AC-5.1/AC-6.1: the refreshed record keeps pi's login format and every other entry, written atomically with mode 0600", async () => {
+    // The clock is the test's: the token is issued at this instant, so its expiry is known exactly.
+    const issuedAt = Date.parse("2030-01-01T00:00:00.000Z");
+    setSystemTime(new Date(issuedAt));
     const before = {
       openai: { type: "api_key", key: "sk-openai-other" },
       "openai-codex": login(Date.now() - HOUR, { accountId: "acct-1", x: 1 }),
@@ -142,7 +146,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     expect(others).toEqual(othersBefore);
     expect(Object.keys(after)).toEqual(Object.keys(before));
     expect(refreshed).toMatchObject({ type: "oauth", access: "new-access", refresh: "new-refresh", accountId: "acct-1", x: 1 });
-    expect(Math.abs(refreshed.expires - (Date.now() + HOUR))).toBeLessThan(10_000);
+    expect(refreshed.expires).toBe(issuedAt + HOUR);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(await readdir(directory)).toEqual(["auth.json"]);
   });

@@ -106,6 +106,10 @@ export function elapsedVerdict(line: string, lines: string[] = [line], index = 0
   if (/expect\((?:Date|performance)\.now\(\) - /.test(line)) return true;
   // A duration worked out from the clock and handed on (returned, stored in an object or a variable) is a verdict waiting to happen.
   if (/\b(?:elapsed\w*|took|duration\w*|waited|spent|ms)\s*[:=]\s*(?:Date|performance)\.now\(\) - /.test(line)) return true;
+  // A live clock read anywhere in the compared value, however deeply nested: `expect(Math.abs(x - (Date.now() + HOUR))).toBeLessThan(10_000)`.
+  const compared = /expect\((.*)\)\.toBe(?:Less|Greater)Than/.exec(line);
+  // (A moment worked out as an input, `new Date(Date.now() + 1_000)`, is not a measurement.)
+  if (compared && /\b(?:Date|performance)\.now\(\)/.test(compared[1]!.replace(/new Date\((?:Date)\.now\(\)[^)]*\)/g, ""))) return true;
   const subject = /expect\(([^)]*)\)\.toBe(?:Less|Greater)Than/.exec(line);
   if (!subject) return false;
   if (ELAPSED_NAME.test(subject[1]!)) return true;
@@ -312,6 +316,8 @@ describe("deterministic tests", () => {
   test("AC-4.2 the elapsed-time rule recognises its forms and spares other arithmetic", () => {
     expect(elapsedVerdict("expect(Date.now() - started).toBeLessThan(2_000);")).toBe(true);
     expect(elapsedVerdict("expect(performance.now() - t).toBeLessThan(500);")).toBe(true);
+    expect(elapsedVerdict("expect(Math.abs(refreshed.expires - (Date.now() + HOUR))).toBeLessThan(10_000);")).toBe(true);
+    expect(elapsedVerdict("expect(refreshed.expires).toBe(issuedAt + HOUR);")).toBe(false);
     expect(elapsedVerdict("expect(result.ms).toBeLessThan(5_000);")).toBe(true);
     // A duration returned from a helper and consumed as a property.
     expect(elapsedVerdict("return { reached, elapsedMs: Date.now() - started, stdout };")).toBe(true);

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,7 +10,10 @@ import { ConsoleSink, log } from "../../src/log/logger";
 import { githubPlugins } from "../support/plugins";
 
 const directories: string[] = [];
+// The clock is the test's: it stands still, so how far ahead a parked wake-up is does not depend on how long the test took.
+const FROZEN_MS = Date.parse("2030-01-01T00:00:00.000Z");
 afterEach(async () => {
+  setSystemTime();
   log.configure({ sinks: [new ConsoleSink()] });
   await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
@@ -79,16 +82,17 @@ repositories:
 }
 
 test("AC-8.1 a blocker passing the after stage wakes a parked dependent at once and the rerun advances it", async () => {
+  setSystemTime(new Date(FROZEN_MS));
   const w = await setup();
   await w.execute();
   const journal = w.store.executions();
   expect(journal.getCursor("issue")).toMatchObject({ taskInstanceId: "dependencies", state: "pending" });
   const parkedUntil = Date.parse(journal.getCursor("issue")!.wakeAt!);
-  expect(parkedUntil - Date.now()).toBeGreaterThan(60_000);
+  expect(parkedUntil - FROZEN_MS).toBeGreaterThan(60_000);
 
   w.store.setIssueProjection("blocker", { stage: "merge", state: "active", warning: null });
   await w.service.eventsSettled();
-  expect(Date.parse(journal.getCursor("issue")!.wakeAt!)).toBeLessThanOrEqual(Date.now());
+  expect(Date.parse(journal.getCursor("issue")!.wakeAt!)).toBeLessThanOrEqual(FROZEN_MS);
 
   await w.execute();
   expect(journal.getCursor("issue")).toBeNull();
