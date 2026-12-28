@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { parse } from "yaml";
 
 import { checkChangedCoverage, formatChangedCoverageFailure, parseChangedCoverageArguments } from "../../scripts/check-changed-coverage";
 
@@ -301,4 +302,13 @@ test("the Check workflow stores main LCOV and conditionally compares pull reques
   expect(coverageRun).toBeLessThan(upload);
   expect(upload).toBeLessThan(gate);
   expect(download).toBeLessThan(gate);
+
+  const steps = (parse(workflow) as { jobs: { check: { steps: { name?: string; run?: string; with?: Record<string, string>; "continue-on-error"?: unknown }[] } } }).jobs.check.steps;
+  const dir = steps.find((step) => step.name === "Download latest main LCOV")!.with!.path!;
+  const coverage = steps.find((step) => step.name === "Check changed production-line coverage")!;
+  // Initialise, guarded assignment and expansion in this order, with nothing in between that could reset the array.
+  expect(coverage.run).toBe(
+    `baseline=()\nif [[ -e ${dir}/lcov.info ]]; then\n  baseline=(--baseline-lcov ${dir}/lcov.info)\nfi\nbun run scripts/check-changed-coverage.ts --base origin/main --lcov coverage/lcov.info "\${baseline[@]}"\n`,
+  );
+  expect(coverage["continue-on-error"]).toBeUndefined();
 });

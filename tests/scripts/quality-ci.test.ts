@@ -24,7 +24,12 @@ test("AC-7.1 the Check job runs the quality command after the tests with the LCO
   expect(quality).toBeGreaterThan(names.indexOf("Download latest main LCOV"));
   const run = steps[quality]!.run!;
   expect(run).toContain("coverage/lcov.info");
-  expect(run).toMatch(/if \[\[ -e coverage\/main\/lcov\.info \]\][\s\S]*--baseline-lcov coverage\/main\/lcov\.info/);
+  const dir = steps[names.indexOf("Download latest main LCOV")]!.with!.path!;
+  // Initialise, guarded assignment and expansion in this order, with nothing in between that could reset the array.
+  expect(run).toBe(
+    `baseline=()\nif [[ -e ${dir}/lcov.info ]]; then\n  baseline=(--baseline-lcov ${dir}/lcov.info)\nfi\nbun run quality --base origin/main --lcov coverage/lcov.info "\${baseline[@]}"\n`,
+  );
+  expect(steps[quality]!["continue-on-error"]).toBeUndefined();
   expect(names).toContain("Check changed production-line coverage");
   expect(names).toContain("Store main LCOV");
   expect(Object.keys(flow.jobs)).toEqual(["check", "podman", "package"]);
@@ -106,25 +111,4 @@ test("AC-2.1 the downloaded and stored artifact names carry the job's Bun versio
   expect(store.with!.name).toBe(expected);
   expect(download.with!.path).toBe("coverage/main");
   expect(store.with!.path).toBe("coverage/lcov.info");
-});
-
-test("AC-3.1 AC-4.1 AC-5.1 both coverage steps use the downloaded report as a guarded baseline", async () => {
-  const steps = (await workflow()).jobs.check!.steps;
-  const downloadIndex = steps.findIndex((step) => step.name === "Download latest main LCOV");
-  const dir = steps[downloadIndex]!.with!.path!;
-  const escaped = dir.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  const guarded = new RegExp(`if \\[\\[ -e ${escaped}/lcov\\.info \\]\\]; then\\s+baseline=\\(--baseline-lcov ${escaped}/lcov\\.info\\)\\s+fi`);
-  for (const [name, command] of [
-    ["Quality checks", "bun run quality --base origin/main --lcov coverage/lcov.info"],
-    ["Check changed production-line coverage", "bun run scripts/check-changed-coverage.ts --base origin/main --lcov coverage/lcov.info"],
-  ] as const) {
-    const index = steps.findIndex((step) => step.name === name);
-    expect(index).toBeGreaterThan(downloadIndex);
-    const step = steps[index]!;
-    expect(step.run).toMatch(guarded);
-    expect(step.run).toContain(`${command} "\${baseline[@]}"`);
-    expect(step.run).toContain("baseline=()");
-    expect(step.run).not.toContain("|| true");
-    expect(step["continue-on-error"]).toBeUndefined();
-  }
 });
