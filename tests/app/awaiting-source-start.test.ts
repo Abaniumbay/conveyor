@@ -134,6 +134,8 @@ describe("an advance whose label delivery was handled while the previous stage s
     await w.service.tick();
     await next.arrived("refinement-review to run");
     const epoch = executionEpoch(w);
+    const planned = plannedAt(w, "refinement-review").length;
+    expect(planned).toBeGreaterThan(0);
 
     await w.service.tick();
     await w.service.tick();
@@ -144,6 +146,7 @@ describe("an advance whose label delivery was handled while the previous stage s
     expect(runsOf(w, "refinement-review")).toHaveLength(1);
     expect(stageState(w)).toMatchObject({ stageId: "refinement-review", status: "running" });
     expect(executionEpoch(w)).toBe(epoch);
+    expect(plannedAt(w, "refinement-review")).toHaveLength(planned);
   });
 
   test.each(["review", "ci-gate", "merge"])("AC-1.3: the first tick after the advance into %s runs it", async (stage) => {
