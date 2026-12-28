@@ -267,6 +267,11 @@ export class GitHubCodeHost implements CodeHost {
       if (!result) throw error;
       refused = result;
     }
+    // A required check that is "expected" on a branch behind its base (strict up-to-date policy) is cured by updating the branch.
+    if (!refused.merged && refused.refusal === "blocked" && /required status check/i.test(refused.reason ?? "")
+      && (await this.github.pullRequestBehindBase(input.address, reference(input.address, input.id)))) {
+      return { ...refused, refusal: "outdated" };
+    }
     // Conveyor merges without waiting for GitHub to compute mergeability. A refusal as "not
     // mergeable" while it is still computing is no conflict: the merge is tried again later. The
     // state is read afresh: a copy taken while GitHub was computing would hide a conflict forever.

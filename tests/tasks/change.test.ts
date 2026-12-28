@@ -1,4 +1,6 @@
 import { NoChangesError } from "../../src/codehost/types";
+import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubTransportRequest } from "../../src/plugins/github/shared/adapter";
+import { GitHubCodeHost } from "../../src/plugins/github/code/codehost";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -373,6 +375,45 @@ describe("change.merge", () => {
     const result = await run("change.merge", { context: ctx(), deps: w.deps }) as Fail;
     expect(result.route).toEqual({ stop: "blocked" });
     expect(result.message).toContain("Branch protection denied");
+  });
+
+  describe("over the GitHub code host with a required check expected", () => {
+    const stderr = 'gh: Repository rule violations found\n\nRequired status check "build" is expected. (HTTP 405)';
+    async function refused(behind: boolean) {
+      const w = await world();
+      const transport: GitHubTransport = {
+        async request<T>(req: GitHubTransportRequest): Promise<T> {
+          if (req.method === "GET" && req.path === "repos/o/r/pulls/5") {
+            return { number: 5, html_url: "https://x/pull/5", state: "open", merged: false, draft: false, mergeable_state: behind ? "behind" : "blocked", head: { ref: "f", sha: "head1" }, base: { ref: "main" } } as T;
+          }
+          if (req.method === "PUT" && req.path === "repos/o/r/pulls/5/merge") throw new GitHubTransportError("gh failed", 1, stderr);
+          if (req.method === "GET" && req.path === "repos/o/r/compare/main...head1") {
+            return (behind ? { status: "diverged", ahead_by: 1, behind_by: 1 } : { status: "ahead", ahead_by: 1, behind_by: 0 }) as T;
+          }
+          throw new Error(`unexpected GitHub request ${req.method} ${req.path}`);
+        },
+      };
+      const deps = { ...w.deps, codeHost: new GitHubCodeHost(new GitHubAdapter(transport, "conveyor")) };
+      const result = await run("change.merge", { context: ctx(), deps }) as Fail;
+      return { result, w };
+    }
+
+    test("a behind branch fails for repair without stopping the item", async () => {
+      const { result, w } = await refused(true);
+      expect(result.status).toBe("fail");
+      expect(result.route).toBeUndefined();
+      expect(result.message).toContain("outdated");
+      expect(result.message).toContain('Required status check "build" is expected.');
+      expect(w.store.getCurrentPullRequest("i1")?.state).toBe("open");
+    });
+
+    test("a branch that is not behind stops the item with GitHub's message verbatim", async () => {
+      const { result, w } = await refused(false);
+      expect(result.route).toEqual({ stop: "blocked" });
+      expect(result.message).toContain(stderr);
+      expect(result.message).not.toContain("outdated");
+      expect(w.store.getCurrentPullRequest("i1")?.state).toBe("open");
+    });
   });
 });
 
