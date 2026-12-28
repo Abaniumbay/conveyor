@@ -1040,11 +1040,18 @@ describe("agent.run", () => {
     expect(w.calls[0]!.prompt).toContain('"answeredQuestions": {\n      "count": 0');
   });
 
+  /** A configured stage: the packaged ones carry the gate that makes them what their name says; any other id carries its tasks as written. */
+  const configured = (id: string, tasks?: { actions?: string[]; exitGate?: string[] }) => {
+    const gates: Record<string, string[]> = { planning: ["item.testPlanComplete"], refinement: ["item.criteriaDefined"] };
+    const own = tasks ?? { actions: id === "implementation" ? ["agent.run"] : [], exitGate: gates[id] ?? [] };
+    return { id, settings: {}, actions: (own.actions ?? []).map((task) => ({ task })), exitGate: (own.exitGate ?? []).map((task) => ({ task })) };
+  };
+
   describe("return-to-planning", () => {
-    const withPlanning = (w: World, stages: string[]) => {
+    const withPlanning = (w: World, stages: Array<string | ReturnType<typeof configured>>) => {
       const config = w.deps.config as unknown as Record<string, unknown>;
       config.repositories = { repo: { folder: path.join(w.root, "repo-folder"), pipeline: "p" } };
-      config.pipelines = { p: { stages: stages.map((id) => ({ id })) } };
+      config.pipelines = { p: { stages: stages.map((stage) => typeof stage === "string" ? configured(stage) : stage) } };
     };
     const returns = (reason: string | null) => ({ outcome: "failure" as const, status: "return-to-planning", summary: "Plan is wrong", reason });
 
@@ -1076,11 +1083,78 @@ describe("agent.run", () => {
     });
   });
 
+  describe("returns follow what a stage is configured with, not its id", () => {
+    const planningStage = configured("test-design", { exitGate: ["item.testPlanComplete"] });
+    const refinementStage = configured("intake", { exitGate: ["item.criteriaDefined", "item.refinementComplete"] });
+    const build = configured("build", { actions: ["agent.run"] });
+    const stagesOf = (w: World, stages: Array<ReturnType<typeof configured>>) => Object.assign(w.deps.config, {
+      repositories: { repo: { folder: path.join(w.root, "repo-folder"), pipeline: "p" } }, pipelines: { p: { stages } },
+    });
+    const returns = (status: string, reason: string | null) => ({ outcome: "failure" as const, status, summary: "Wrong", reason });
+
+    test("AC-18: return-to-planning routes to the stage with the test-plan gate, under any id", async () => {
+      const w = await world();
+      stagesOf(w, [refinementStage, planningStage, build]);
+      w.setBehaviour(() => returns("return-to-planning", "  Wrong case  "));
+      expect(await w.run(false)).toEqual({ status: "fail", message: "Wrong case", route: { return: "test-design" } });
+    });
+
+    test("AC-20: return-to-refinement routes to the stage with the criteria gate, under any id", async () => {
+      const w = await world();
+      stagesOf(w, [refinementStage, configured("breakdown-check", { exitGate: ["breakdown.reviewed"] }), planningStage, build]);
+      w.setBehaviour(() => returns("return-to-refinement", "AC-2 is untestable"));
+      expect(await w.run(false)).toEqual({ status: "fail", message: "AC-2 is untestable", route: { return: "intake" } });
+    });
+
+    test.each([["return-to-planning", "test-design"], ["return-to-refinement", "intake"]])("AC-21 and AC-22: %s with a blank reason is refused, whatever the stages are called", async (status) => {
+      for (const reason of ["   ", "", null]) {
+        const w = await world();
+        stagesOf(w, [refinementStage, planningStage, build]);
+        w.setBehaviour(() => returns(status, reason));
+        const result = await w.run(false);
+        expect(result).toMatchObject({ status: "fail", route: { stop: "error" } });
+        expect((result as { message: string }).message).toContain("a reason is required");
+        expect((result as { message: string }).message).toContain(status === "return-to-planning" ? "planning" : "refinement");
+      }
+    });
+
+    test("AC-21: a blank reason is reported before a missing destination", async () => {
+      const w = await world();
+      stagesOf(w, [build]);
+      w.setBehaviour(() => returns("return-to-planning", "  "));
+      expect((await w.run(false) as { message: string }).message).toContain("a reason is required");
+    });
+
+    test("AC-23: with no stage that has the test-plan gate there is no destination, even for a stage named planning", async () => {
+      for (const stages of [[build], [configured("planning", { actions: ["agent.run"], exitGate: ["change.criteriaChecked"] }), build]]) {
+        const w = await world();
+        stagesOf(w, stages);
+        w.setBehaviour(() => returns("return-to-planning", "Wrong case"));
+        const result = await w.run(false);
+        expect(result).toMatchObject({ status: "fail", route: { stop: "error" } });
+        expect(result).not.toHaveProperty("route.return");
+        expect((result as { message: string }).message).toContain("no planning stage");
+      }
+    });
+
+    test("AC-24: with no stage that has the criteria gate there is no destination, even for a stage named refinement", async () => {
+      for (const stages of [[planningStage, build], [configured("refinement", { actions: ["agent.run"] }), planningStage, build]]) {
+        const w = await world();
+        stagesOf(w, stages);
+        w.setBehaviour(() => returns("return-to-refinement", "Wrong criterion"));
+        const result = await w.run(false);
+        expect(result).toMatchObject({ status: "fail", route: { stop: "error" } });
+        expect(result).not.toHaveProperty("route.return");
+        expect((result as { message: string }).message).toContain("no refinement stage");
+      }
+    });
+  });
+
   describe("return-to-refinement", () => {
-    const withStages = (w: World, stages: string[]) => {
+    const withStages = (w: World, stages: Array<string | ReturnType<typeof configured>>) => {
       Object.assign(w.deps.config, {
         repositories: { repo: { folder: path.join(w.root, "repo-folder"), pipeline: "p" } },
-        pipelines: { p: { stages: stages.map((id) => ({ id })) } },
+        pipelines: { p: { stages: stages.map((stage) => typeof stage === "string" ? configured(stage) : stage) } },
       });
     };
     const returns = (reason: string | null, status = "return-to-refinement") => ({ outcome: "failure" as const, status, summary: "Criterion is wrong", reason });

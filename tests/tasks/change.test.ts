@@ -127,7 +127,12 @@ async function world(hostState: Parameters<typeof hostFake>[0] = {}, withChange 
   const fake = hostFake(hostState);
   const events: unknown[] = [];
   const deps: TaskDeps = {
-    store, config: { repositories: { repo: { extraTrustedLogins: ["review-bot"] } } } as never, items: {} as never,
+    store, items: {} as never,
+    config: {
+      // The stage that reviews is the one with the review decision gate; these tests call it `review`.
+      pipelines: { p: { stages: [{ id: "review", actions: [], exitGate: [{ task: "change.findingsResolved" }] }] } },
+      repositories: { repo: { extraTrustedLogins: ["review-bot"], pipeline: "p" } },
+    } as never,
     repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
     issueId: "i1", sourceGuidance: "", git: {} as never, workspaces: {} as never,
     codeHost: fake.host,

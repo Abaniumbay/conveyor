@@ -11,7 +11,8 @@ import { agentActor, concise } from "./agent-support";
 import type { CodeHost } from "../codehost/types";
 import type { StoredQuestion } from "../db/store";
 import type { TaskDeps, TaskStore } from "./deps";
-import { REVIEW_STAGE, reviewScopeOf, scopeStatement, unknownScope, type ReviewScope } from "./review-scope";
+import { stageIdHasRole } from "../config/stage-roles";
+import { reviewScopeOf, scopeStatement, unknownScope, type ReviewScope } from "./review-scope";
 
 /** What the handover reads: todos, answered questions, findings (refreshed from the code host), the change, its CI and earlier runs. */
 export type HandoverDeps = ChangeFindingsDeps & Pick<TaskDeps, "config" | "repository" | "issueId"> & {
@@ -218,7 +219,7 @@ export async function buildHandover(
   const change = await changePart(deps);
   const liveHead = "headSha" in change ? change.headSha : null;
   // A review's scope is fixed here, from the live head at the start of the run.
-  const reviewScope = input.stageId === REVIEW_STAGE
+  const reviewScope = stageIdHasRole(deps.config, deps.repository.id, input.stageId, "review")
     ? await reviewScopeOf(deps, liveHead, input.workspace).catch((error: unknown) => unknownScope(deps.repository.baseBranch, liveHead, error))
     : null;
   return {

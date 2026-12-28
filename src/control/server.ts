@@ -351,6 +351,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         const since = sinceText === null ? null : parseSince(sinceText);
         if (sinceText !== null && since === null) throw new ControlError(`since must be an ISO 8601 date or timestamp, not ${sinceText}`, 400);
         return json(buildFindingReport(sources.store, {
+          config: sources.config,
           ...(repository !== null ? { repositoryId: repository } : {}),
           ...(since !== null ? { since } : {}),
         }));

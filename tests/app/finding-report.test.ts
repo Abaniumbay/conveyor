@@ -127,3 +127,68 @@ describe("buildFindingReport", () => {
     expect(buildFindingReport(store).total).toBe(3);
   });
 });
+
+describe("buildFindingReport with the configuration: review rounds are the runs of the stages configured for review", () => {
+  const reviewing = (id: string) => ({ id, actions: [{ task: "agent.run" }], exitGate: [{ task: "change.findingsResolved" }] });
+  const building = (id: string) => ({ id, actions: [{ task: "agent.run" }], exitGate: [{ task: "workspace.pushed" }] });
+  const configOf = (pipelines: Record<string, Array<ReturnType<typeof reviewing>>>, repositories: Record<string, string>) => ({
+    pipelines: Object.fromEntries(Object.entries(pipelines).map(([id, stages]) => [id, { stages }])),
+    repositories: Object.fromEntries(Object.entries(repositories).map(([id, pipeline]) => [id, { pipeline }])),
+  });
+
+  test("AC-15.1: a run with no findings in a custom-named review stage is in the denominator", async () => {
+    const { store, issue, run, finding } = await world();
+    issue("a1", "alpha");
+    run("r1", "a1", "2026-10-01T00:00:00.000Z", "2026-10-01T01:00:00.000Z", "inspect");
+    run("r2", "a1", "2026-10-02T00:00:00.000Z", "2026-10-02T01:00:00.000Z", "inspect");
+    finding("f1", "a1", { type: "bug", runId: "r1", at: "2026-10-01T00:30:00.000Z" });
+    const report = buildFindingReport(store, { config: configOf({ p: [building("build"), reviewing("inspect")] }, { alpha: "p", beta: "p" }) });
+    expect(report.reviewRounds).toBe(2);
+    expect(report.typeShares.find((entry) => entry.type === "bug")).toMatchObject({ findings: 1, rounds: 1, share: 0.5 });
+  });
+
+  test("AC-16.1: the rounds of repositories whose review stages have different ids are counted together and apart", async () => {
+    const { store, issue, run, finding } = await world();
+    issue("a1", "alpha");
+    issue("b1", "beta");
+    run("ra", "a1", "2026-10-01T00:00:00.000Z", "2026-10-01T01:00:00.000Z", "inspect");
+    run("rb", "b1", "2026-10-01T00:00:00.000Z", "2026-10-01T01:00:00.000Z", "audit");
+    finding("fa", "a1", { type: "bug", runId: "ra", at: "2026-10-01T00:30:00.000Z" });
+    finding("fb", "b1", { type: "docs", runId: "rb", at: "2026-10-01T00:30:00.000Z" });
+    const config = configOf({ one: [reviewing("inspect")], two: [reviewing("audit")] }, { alpha: "one", beta: "two" });
+    expect(buildFindingReport(store, { config }).reviewRounds).toBe(2);
+    const alpha = buildFindingReport(store, { config, repositoryId: "alpha" });
+    expect(alpha.reviewRounds).toBe(1);
+    expect(alpha.typeShares.find((entry) => entry.type === "bug")!.share).toBe(1);
+    expect(buildFindingReport(store, { config, repositoryId: "beta" }).reviewRounds).toBe(1);
+  });
+
+  test("AC-16.2: a stage id means what its own repository's pipeline says it means", async () => {
+    const { store, issue, run } = await world();
+    issue("a1", "alpha");
+    issue("b1", "beta");
+    run("ra", "a1", "2026-10-01T00:00:00.000Z", "2026-10-01T01:00:00.000Z", "audit");
+    run("rb", "b1", "2026-10-01T00:00:00.000Z", "2026-10-01T01:00:00.000Z", "audit");
+    const config = configOf({ one: [building("audit")], two: [reviewing("audit")] }, { alpha: "one", beta: "two" });
+    expect(buildFindingReport(store, { config }).reviewRounds).toBe(1);
+    expect(buildFindingReport(store, { config, repositoryId: "alpha" }).reviewRounds).toBe(0);
+  });
+
+  test("AC-17.1: a run of a stage named review that is not configured for review is not a round", async () => {
+    const { store, issue, run } = await world();
+    issue("a1", "alpha");
+    run("r1", "a1", "2026-10-01T00:00:00.000Z", "2026-10-01T01:00:00.000Z", "review");
+    run("r2", "a1", "2026-10-02T00:00:00.000Z", "2026-10-02T01:00:00.000Z", "inspect");
+    const config = configOf({ p: [building("review"), reviewing("inspect")] }, { alpha: "p", beta: "p" });
+    expect(buildFindingReport(store, { config }).reviewRounds).toBe(1);
+  });
+
+  test("AC-32.1: without a configuration the packaged stage list decides, so history stored under review still counts", async () => {
+    const { store, issue, run } = await world();
+    issue("a1", "alpha");
+    run("r1", "a1", "2026-10-01T00:00:00.000Z", "2026-10-01T01:00:00.000Z", "review");
+    run("r2", "a1", "2026-10-02T00:00:00.000Z", "2026-10-02T01:00:00.000Z", "inspect");
+    run("r3", "a1", "2026-10-03T00:00:00.000Z", "2026-10-03T01:00:00.000Z", "implementation");
+    expect(buildFindingReport(store).reviewRounds).toBe(1);
+  });
+});

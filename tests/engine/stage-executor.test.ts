@@ -162,6 +162,7 @@ function buildRegistry(world: World): TaskRegistry {
       run: ({ instance }) => { world.calls.push(instance.id); return world.actResult(instance.id); },
     }),
   ]));
+  reg.register(defineGroup("script", [d({ name: "script.run", kind: "act", run: ({ instance }) => { world.calls.push(instance.id); return world.actResult(instance.id); } })]));
   reg.register(defineGroup("ci", [
     d({
       name: "ci.passed", kind: "check", reads: ["ci"],
@@ -865,8 +866,14 @@ describe("routing", () => {
     };
     const stopping = { onFail: { stop: "blocked" } } as const;
     const failing = (h: Awaited<ReturnType<typeof harness>>, task = "test.check") => { h.world.checkResult.gate = () => fail("not good"); return ct(h.registry, "gate", task, stopping); };
-    // The deploy stage's stop is Deploy; the same failure in implementation is Other.
-    expect(await stopOf((h) => pipeline(stage("deploy", [ct(h.registry, "act", "test.act")], [failing(h)])))).toBe("Deploy");
+    // A stage configured for deployment stops as Deploy under any id; the same failure in implementation is Other, and so is
+    // one in a stage merely named deploy that does other work.
+    const deployStep = (h: Awaited<ReturnType<typeof harness>>) => ct(h.registry, "deployScript", "script.run");
+    expect(await stopOf((h) => pipeline(stage("ship", [deployStep(h)], [failing(h)])))).toBe("Deploy");
+    expect(await stopOf((h) => pipeline(stage("deploy", [ct(h.registry, "verifyScript", "script.run")], [failing(h)])))).toBe("Other");
+    expect(await stopOf((h) => pipeline(stage("deploy", [ct(h.registry, "act", "test.act")], [failing(h)])))).toBe("Other");
+    // Dependency and missing evidence keep their own causes in a deployment stage too.
+    expect(await stopOf((h) => pipeline(stage("ship", [deployStep(h)], [failing(h, "item.dependenciesMet")])))).toBe("Dependency");
     expect(await stopOf((h) => pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [failing(h)])))).toBe("Other");
     // Missing criterion evidence and an unmet dependency have their own causes. The dependency case uses a stand-in task that fails; the real
     // item.dependenciesMet only parks the item, so this proves the executor's mapping from that task, not an end-to-end dependency stop.

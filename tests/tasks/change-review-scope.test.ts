@@ -95,7 +95,11 @@ async function world(repo: Scenario) {
     listReviewThreadStates: async () => [],
   };
   const deps: TaskDeps = {
-    store, config: { repositories: { repo: { extraTrustedLogins: [] } } } as never, items: {} as never,
+    store, config: {
+      // The stage that reviews is the one with the review decision gate; the tests call it `review`.
+      pipelines: { p: { stages: [{ id: "review", actions: [], exitGate: [{ task: "change.findingsResolved" }] }] } },
+      repositories: { repo: { extraTrustedLogins: [], pipeline: "p" } },
+    } as never, items: {} as never,
     repository: { id: "repo", address: "o/r", folder: repo.work, baseBranch: "main" },
     issueId: "i1", sourceGuidance: "", git: cliGit, workspaces: {} as never, codeHost: host,
     delivery: async () => {

@@ -9,7 +9,7 @@ export interface ReportTransitionRow { issue_id: string; kind: string; from_stag
 export interface ReportWaitRow { issue_id: string; pending_since: string; updated_at: string }
 export interface ReportEnrollmentRow { issue_id: string; started_at: string }
 export interface ReportFindingRow { id: string; issue_id: string; run_id: string | null; provider_key: string | null; author: string; type: string; created_at: string; repository_id: string }
-export interface ReportRoundRow { id: string; issue_id: string; started_at: string; finished_at: string | null }
+export interface ReportRoundRow { id: string; issue_id: string; repository_id: string; stage_id: string; started_at: string; finished_at: string | null }
 export interface ReportDeliveryRow { issue_id: string; repository_id: string; source_number: number; title: string; delivered_at: string }
 
 /** One recorded merge of an item's pull request; `rollup_parent` is 1 for an item that has children. */
@@ -73,13 +73,13 @@ export class ReportQueries {
     ).all(repositoryId, since) as ReportFindingRow[];
   }
 
-  /** The runs of `stage`, optionally limited to one repository and to those started since `since`. */
-  stageRuns(stage: string, repositoryId: string | null, since: string | null): ReportRoundRow[] {
+  /** The runs of any of the `stages`, optionally limited to one repository and to those started since `since`. */
+  stageRuns(stages: readonly string[], repositoryId: string | null, since: string | null): ReportRoundRow[] {
     return this.#db.query(
-      `SELECT r.id, r.issue_id, r.started_at, r.finished_at
+      `SELECT r.id, r.issue_id, i.repository_id, r.stage_id, r.started_at, r.finished_at
          FROM runs r JOIN issues i ON i.id = r.issue_id
-        WHERE r.kind <> 'steering' AND r.stage_id = ?1 AND (?2 IS NULL OR i.repository_id = ?2) AND (?3 IS NULL OR r.started_at >= ?3)`,
-    ).all(stage, repositoryId, since) as ReportRoundRow[];
+        WHERE r.kind <> 'steering' AND r.stage_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR i.repository_id = ?2) AND (?3 IS NULL OR r.started_at >= ?3)`,
+    ).all(JSON.stringify(stages), repositoryId, since) as ReportRoundRow[];
   }
 
   /** Items that finished their last stage (an advance from a stage to itself), newest first. */

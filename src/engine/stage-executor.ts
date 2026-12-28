@@ -9,6 +9,7 @@
 // the item leaves the pipeline (a reset on every normal advance would let an
 // implementation -> review -> implementation loop defeat the guard).
 
+import { hasRole } from "../config/stage-roles";
 import type { StageExecutionResult } from "../core/pipeline";
 import type { StopCause } from "../core/stop-cause";
 import type { StopFacts } from "../core/stop-facts";
@@ -108,10 +109,10 @@ export interface ExecuteInput {
 /** The gates that stop an item for want of acceptance-criterion evidence. */
 const MISSING_EVIDENCE_TASKS = new Set(["change.criterionTestsVerified", "change.criterionTestsPassed", "change.criteriaChecked"]);
 
-/** What a stop is recorded as when its task names no cause: a stop in the deploy stage is a deploy stop, missing evidence is its own. */
-function causeOfTask(task: string, stageId: string): StopCause {
+/** What a stop is recorded as when its task names no cause: a stop in a stage configured for deployment is a deploy stop, missing evidence is its own. */
+function causeOfTask(task: string, stage: CompiledStage): StopCause {
   if (task === "item.dependenciesMet") return "Dependency";
-  if (stageId === "deploy") return "Deploy";
+  if (hasRole(stage, "deployment")) return "Deploy";
   return MISSING_EVIDENCE_TASKS.has(task) ? "Missing evidence" : "Other";
 }
 
@@ -123,7 +124,7 @@ function gateOf(task: CompiledTask): string {
 const returnGate = (failure: { gate?: string | undefined }, task: CompiledTask): string => failure.gate ?? task.task;
 
 const stopCause = (named: StopCause | undefined, failure: { cause?: StopCause | undefined }, task: CompiledTask, stage: CompiledStage): StopCause =>
-  named ?? failure.cause ?? causeOfTask(task.task, stage.id);
+  named ?? failure.cause ?? causeOfTask(task.task, stage);
 
 type List = "actions" | "exit-gate";
 type Step =

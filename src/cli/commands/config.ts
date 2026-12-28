@@ -201,8 +201,11 @@ export function sandboxSetupErrors(config: ConveyorConfig, home: string): Sandbo
 /** What the setup check inspects: the number of sandboxed script steps it looked at (packaged placeholders and unparsable steps are not), and the script and agent steps it rejects. */
 export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string): { checked: number; errors: SandboxSetupError[] } {
   // The packaged stages name two placeholder scripts under the materialised defaults; a repository replaces them, so they are not checked.
+  // A step is a packaged placeholder when it has the stable id the packaged step has, runs that step's file, and the repository did not define the step itself.
+  // The stage that holds it is the user's to name.
   const packagedRoot = path.join(home, "state/builtin", builtinDigest(), "stages");
-  const packaged = new Map(["deploy", "verify"].map((name) => [`${name}/${name}Script`, resolveFilesystemPath(path.join(packagedRoot, `${name}.ts`))]));
+  const placeholderFiles: Record<string, string> = { deployScript: "deploy.ts", verifyScript: "verify.ts" };
+  const packaged = new Map(Object.entries(placeholderFiles).map(([step, file]) => [step, resolveFilesystemPath(path.join(packagedRoot, file))]));
   // The loader expands `~/` in values the diagnostics print, so a secret is also redacted in its expanded form.
   const secrets = (config.secrets ?? []).flatMap((secret) => (secret === "~" || secret.startsWith("~/") ? [secret, path.join(homedir(), secret.slice(1))] : [secret]));
   const definition = createTaskRegistry().require("script.run");
@@ -219,7 +222,8 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
       const parsed = definition.config!.safeParse(action.with);
       if (!parsed.success) return [];
       const step = parsed.data as { script: string; interpreter?: string[]; readableFiles?: string[]; settings?: never };
-      if (packaged.get(`${stage}/${action.id}`) === resolveFilesystemPath(path.resolve(folder, step.script))) return [];
+      const defined = config.repositories[repository]?.overrides?.stages?.[stage]?.actions?.[action.id] !== undefined;
+      if (!defined && packaged.get(action.id) === resolveFilesystemPath(path.resolve(folder, step.script))) return [];
       checked += 1;
       const failure = checkSandboxedScriptSetup({
         config, repositoryId: repository, repositoryFolder: folder, workspace: null, stageId: stage,

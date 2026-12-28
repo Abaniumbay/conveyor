@@ -5,6 +5,10 @@
 // over all rounds. A finding belongs to the round of its run; an imported finding has no run, so it
 // belongs to the review run of its issue that was active when it was first imported.
 
+import { parse } from "yaml";
+
+import { pipelineStages, hasRole, type RoleStage } from "../config/stage-roles";
+import { BUILTIN_FILES } from "../config/builtin";
 import type { ReportStore } from "../db/ports";
 import type { ReportRoundRow } from "../db/reports";
 import { FINDING_TYPES, type FindingType } from "../engine/finding-types";
@@ -14,9 +18,14 @@ export interface FindingReportOptions {
   repositoryId?: string;
   /** Inclusive lower bound (ISO timestamp) on finding creation and on review-run start. */
   since?: string;
-  /** The pipeline stage whose runs are review rounds. */
-  reviewStage?: string;
+  /**
+   * The configuration that says which stage of each repository's pipeline is its review stage (the one with the
+   * review decision gate). Without it, the packaged stage list decides for every repository.
+   */
+  config?: ReviewConfig;
 }
+
+type ReviewConfig = Parameters<typeof pipelineStages>[0];
 
 export interface FindingTypeShare { type: FindingType; findings: number; rounds: number; share: number | null }
 
@@ -45,10 +54,30 @@ const increment = (counts: Record<string, number>, key: string) => {
   counts[key] = (counts[key] ?? 0) + 1;
 };
 
+/** The packaged stage list as a pipeline's stages, for a report given no configuration. */
+function packagedStages(): RoleStage[] {
+  const stages = parse(BUILTIN_FILES["stages.yaml"]!) as { id: string; actions?: { task: string }[]; "exit-gate"?: { task: string }[] }[];
+  return stages.map((stage) => ({ id: stage.id, actions: stage.actions, exitGate: stage["exit-gate"] }));
+}
+
+/** The ids of the stages with the review role in each repository's pipeline; the packaged stage list stands in for every repository when no configuration is given. */
+function reviewStageIds(config: ReviewConfig | undefined): { all: string[]; of: (repositoryId: string) => ReadonlySet<string> } {
+  const reviewIds = (stages: readonly RoleStage[]) => new Set(stages.filter((stage) => hasRole(stage, "review")).map((stage) => stage.id));
+  if (!config) {
+    const packaged = reviewIds(packagedStages());
+    return { all: [...packaged], of: () => packaged };
+  }
+  const byRepository = new Map(Object.keys(config.repositories ?? {}).map((id) => [id, reviewIds(pipelineStages(config, id))]));
+  return { all: [...new Set([...byRepository.values()].flatMap((ids) => [...ids]))], of: (repositoryId) => byRepository.get(repositoryId) ?? new Set() };
+}
+
 export function buildFindingReport(store: ReportStore, options: FindingReportOptions = {}): FindingReport {
-  const { repositoryId, since, reviewStage = "review" } = options;
+  const { repositoryId, since, config } = options;
   const findings = store.reports().findings(repositoryId ?? null, since ?? null);
-  const rounds = store.reports().stageRuns(reviewStage, repositoryId ?? null, since ?? null);
+  const reviewStages = reviewStageIds(config);
+  // A stage id means what its own repository's pipeline says it means, so each run is checked against its repository.
+  const rounds = store.reports().stageRuns(reviewStages.all, repositoryId ?? null, since ?? null)
+    .filter((round) => reviewStages.of(round.repository_id).has(round.stage_id));
 
   const report: FindingReport = {
     total: findings.length,

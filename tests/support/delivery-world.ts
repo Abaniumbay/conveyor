@@ -272,8 +272,27 @@ async function baseTestsSetting(root: string, settings: Record<string, unknown> 
 /** Puts `change.codeUnchanged` into the review stage's exit gate, returning to `return` when the code changed. */
 interface CodeGuardOption { return: string }
 
+/**
+ * The stage list with the ids in `renames` changed and every configured reference to them rewritten: the `return` of an `onFail`
+ * and the `after` of a `with`. A stage list that refers to an id it does not have is the loader's error to report.
+ */
+export function renamedStages<T extends { id: string }>(stages: readonly T[], renames: Record<string, string>): T[] {
+  const name = (id: unknown) => (typeof id === "string" ? renames[id] ?? id : id);
+  const rewrite = (task: any) => ({
+    ...task,
+    ...(task.with?.after !== undefined ? { with: { ...task.with, after: name(task.with.after) } } : {}),
+    ...(task.onFail?.return !== undefined ? { onFail: { ...task.onFail, return: name(task.onFail.return) } } : {}),
+  });
+  return stages.map((stage: any) => ({
+    ...stage,
+    id: name(stage.id),
+    ...(stage.actions ? { actions: stage.actions.map(rewrite) } : {}),
+    ...(stage["exit-gate"] ? { "exit-gate": stage["exit-gate"].map(rewrite) } : {}),
+  }));
+}
+
 /** The packaged stage list with the check-only stages a test asks for; the packaged `quality` stage is their model. */
-async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean }): Promise<unknown[]> {
+async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean }): Promise<unknown[]> {
   const packaged = (parse(await readFile(path.join(EXAMPLES, "config/stages.yaml"), "utf8")) as Array<{ id: string; "exit-gate"?: unknown[] }>).map((stage) =>
     // The check goes first in review's exit gate, so a failure of it is the one that decides.
     options.codeGuard && stage.id === "review" ? { ...stage, "exit-gate": [{ id: "codeUnchanged", task: "change.codeUnchanged", onFail: { return: options.codeGuard.return } }, ...stage["exit-gate"]!] } : stage);
@@ -285,14 +304,16 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
   const stages = packaged.flatMap((stage) => stage.id === "review"
     ? [...(options.ciGateStage ? [ciGate] : []), ...(options.codeGuardStages ? [polish, audit] : []), stage]
     : [stage]);
-  return stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
+  const withChecks = stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
+  return options.renameStages ? renamedStages(withChecks, options.renameStages) : withChecks;
 }
 
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
 async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
   interruptGrace?: string; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
+  renameStages?: Record<string, string>;
 }): Promise<string> {
-  const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages ? await stagesWith(options) : null;
+  const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages || options.renameStages ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeFile(entrypoint, [
     stringify({
@@ -366,6 +387,14 @@ export interface DeliveryWorldOptions {
   /** CI fails the first head with this log; the implementation attempt that follows pushes a new head, which passes. */
   ciFailsFirstHead?: string;
   deployScript?: string;
+  /** The verify script, in place of the one that logs and succeeds. */
+  verifyScript?: string;
+  /**
+   * Renames packaged stages: `{ review: "inspect" }` gives the stage that is packaged as `review` the id `inspect`, and every
+   * configured reference to it (`onFail.return`, `with.after`, repository overrides) follows. A mapping may swap ids.
+   * Hooks, prompts and the executed list carry the new ids.
+   */
+  renameStages?: Record<string, string>;
   /** Automatic reruns of a failed check (`ci.flaky.maxReruns`). Default none, as for a repository. */
   ciReruns?: number;
   /** Leave the deploy and verify steps on the default sandbox instead of `sandbox: false`. */
@@ -448,7 +477,11 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
   const scriptLog = path.join(root, "scripts.log");
   const script = (name: string) => `import { appendFileSync } from "node:fs";\nawait Bun.stdin.text();\nappendFileSync(${JSON.stringify(scriptLog)}, "${name}\\n");\nconsole.log(JSON.stringify({ outcome: "success", summary: "${name} done" }));\n`;
   await writeFile(path.join(root, "deploy.ts"), options.deployScript ?? script("deploy"));
-  await writeFile(path.join(root, "verify.ts"), script("verify"));
+  await writeFile(path.join(root, "verify.ts"), options.verifyScript ?? script("verify"));
+  // The id a packaged stage has in this world, and the packaged stage an id belongs to (the stage's role in the logic below).
+  const renames = options.renameStages ?? {};
+  const named = (packaged: string) => renames[packaged] ?? packaged;
+  const packagedOf = (id: string) => Object.entries(renames).find(([, renamed]) => renamed === id)?.[0] ?? id;
 
   // The delivery flows test delivery, not confinement: their scripts run on the host (and log outside the workspace),
   // unless a test asks for the default sandbox.
@@ -459,9 +492,9 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
   if (options.ci) repository.ci = { ...repository.ci, ...(options.ci.mode ? { mode: options.ci.mode } : {}), ...(options.ci.quality ? { quality: options.ci.quality } : {}) };
   repository.overrides = {
     stages: {
-      ...(options.ciGateOnFail ? { implementation: { "exit-gate": { ciGate: { onFail: options.ciGateOnFail } } } } : {}),
-      deploy: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe", ...scriptMode } } } },
-      verify: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
+      ...(options.ciGateOnFail ? { [named("implementation")]: { "exit-gate": { ciGate: { onFail: options.ciGateOnFail } } } } : {}),
+      [named("deploy")]: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe", ...scriptMode } } } },
+      [named("verify")]: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
     },
   };
   const entrypoint = await writeConfiguration(root, directory, repository, options);
@@ -568,7 +601,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
   /** kaveh: closes the open findings a review sent back. */
   const closeFindings = async () => {
     for (const finding of options.review ? store.findings().listVisible("issue").filter((entry) => entry.state === "open") : []) {
-      await tool("change.resolveFinding", { findingId: finding.id, verdict: "fixed", comment: "Fixed." }, "implementation", { id: "kaveh", name: "Kaveh", title: "Senior Developer" });
+      await tool("change.resolveFinding", { findingId: finding.id, verdict: "fixed", comment: "Fixed." }, named("implementation"), { id: "kaveh", name: "Kaveh", title: "Senior Developer" });
     }
   };
   /** One review run: a result of its own when the plan names one, otherwise the ordinary one follows. */
@@ -577,9 +610,9 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
     const issue = store.getIssue("issue")!;
     const body = (await host.getChange({ address: "owner/conveyor", id: "github:owner/conveyor#pr-5" })).body ?? "";
     const description = parseManagedSections(body).sections.description;
-    const plan = options.review?.({ count: agentRuns.filter((entry) => entry === "review").length, headSha: host.headSha });
+    const plan = options.review?.({ count: agentRuns.filter((entry) => entry === named("review")).length, headSha: host.headSha });
     if (plan?.finding) {
-      await tool("change.comment", { body: "A problem.", headSha: host.headSha, priority: "P1", ...plan.finding }, "review", { id: "shirin", name: "Shirin", title: "Reviewer" });
+      await tool("change.comment", { body: "A problem.", headSha: host.headSha, priority: "P1", ...plan.finding }, named("review"), { id: "shirin", name: "Shirin", title: "Reviewer" });
     }
     if (plan?.blocked) return { ...envelope("blocked"), stageResult: { ...envelope("").stageResult, outcome: "failure", status: "blocked", summary: "review cannot pass", reason: plan.blocked.replace("{finding}", store.findings().listVisible("issue").find((entry) => entry.state === "open")?.id ?? "none") } };
     if (plan?.status) return { ...envelope(options.agentSummary ?? `review done`), stageResult: { ...envelope("").stageResult, status: plan.status, summary: `review found a problem` } };
@@ -606,8 +639,8 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
       failIfAsked(options, stage, agentRuns, input.signal);
       const reported = options.agentResult?.({ stage, count: agentRuns.filter((entry) => entry === stage).length });
       if (reported) return { ...envelope(`${stage} done`), stageResult: reported };
-      RECORDS[stage]?.(store);
-      if (stage === "planning") {
+      RECORDS[packagedOf(stage)]?.(store);
+      if (packagedOf(stage) === "planning") {
         // tara: the plan item.setTestPlan would record, one case for the criterion.
         const issue = store.getIssue("issue")!;
         const plan = renderTestPlanSection({
@@ -617,7 +650,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
         });
         const body = upsertManagedSection(issue.body, "test-plan", plan, parseManagedSections(issue.body).revision);
         store.upsertIssue({ ...issue, body, sourceUpdatedAt: new Date().toISOString() });
-      } else if (stage === "implementation") {
+      } else if (packagedOf(stage) === "implementation") {
         implementationRuns += 1;
         await closeFindings();
         if (implementationRuns === 1) {
@@ -625,7 +658,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
           await writeFile(path.join(input.workspace, "feature.txt"), "feature\n");
           await git(input.workspace, "add", "feature.txt");
           await git(input.workspace, "commit", "-m", "Add the feature");
-          const run = store.listRunsForStage("issue", "implementation", "producer")[0];
+          const run = store.listRunsForStage("issue", named("implementation"), "producer")[0];
           if (!run) throw new Error("the implementation tool call requires its active run");
           const actor = { id: "kaveh", name: "Kaveh", title: "Senior Developer" };
           await dispatchTool(
@@ -633,7 +666,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
               name: "change.recordCriterionTests",
               input: { criteria: [{ criterionId: "works", tests: [{ name: "feature", file: "feature.txt", caseId: "works.1" }] }] },
               actor,
-              grant: { runId: run.id, stageId: "implementation", issueScoped: true, actor, tasks: new Set(["change.recordCriterionTests"]) },
+              grant: { runId: run.id, stageId: named("implementation"), issueScoped: true, actor, tasks: new Set(["change.recordCriterionTests"]) },
             },
             {
               registry: createTaskRegistry(),
@@ -662,7 +695,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
           if (options.ciFailsFirstHead !== undefined) ci.runs = [{ id: "2", name: "Tests", url: "https://ci.test/2", state: "passed", canRerun: false, hasLog: true }];
         } else if (options.requireDescription) {
           // kaveh: follows the criterion's request through the granted agent tool, not a human body edit.
-          const run = store.listRunsForStage("issue", "implementation", "producer")[0];
+          const run = store.listRunsForStage("issue", named("implementation"), "producer")[0];
           const pullRequest = store.getCurrentPullRequest("issue");
           if (!run || !pullRequest) throw new Error("the implementation tool call requires its active run and pull request");
           const actor = { id: "kaveh", name: "Kaveh", title: "Senior Developer" };
@@ -671,7 +704,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
               name: "change.setMetadata",
               input: { description: REQUIRED_DESCRIPTION },
               actor,
-              grant: { runId: run.id, stageId: "implementation", issueScoped: true, actor, tasks: new Set(["change.setMetadata"]) },
+              grant: { runId: run.id, stageId: named("implementation"), issueScoped: true, actor, tasks: new Set(["change.setMetadata"]) },
             },
             {
               registry: createTaskRegistry(),
@@ -686,7 +719,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
             },
           );
         }
-      } else if (stage === "review") {
+      } else if (packagedOf(stage) === "review") {
         const early = await reviewRun();
         if (early) return early;
       }
@@ -727,16 +760,16 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
 
   store.upsertIssue({
     id: "issue", repositoryId: "conveyor", sourceNumber: 1, sourceUrl: "https://github.com/owner/conveyor/issues/1",
-    title: "Add the feature", body: "A feature request.", sourceState: "open", labels: ["conveyor", "conveyor:refinement"],
+    title: "Add the feature", body: "A feature request.", sourceState: "open", labels: ["conveyor", `conveyor:${named("refinement")}`],
     sourceUpdatedAt: "2026-01-01T00:00:00Z",
   });
   sourceIssue = {
     id: "issue", number: 1, url: "https://github.com/owner/conveyor/issues/1", title: "Add the feature", body: "A feature request.",
-    state: "open", labels: ["conveyor", "conveyor:refinement"], updatedAt: "2026-01-01T00:00:00Z",
+    state: "open", labels: ["conveyor", `conveyor:${named("refinement")}`], updatedAt: "2026-01-01T00:00:00Z",
   };
-  store.setIssueProjection("issue", { stage: "refinement", state: "active", warning: null });
+  store.setIssueProjection("issue", { stage: named("refinement"), state: "active", warning: null });
   store.setQueueRank("issue", store.nextQueueRank());
-  store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: config.hash });
+  store.setStageState({ issueId: "issue", stageId: named("refinement"), status: "ready", feedbackCycle: 0, configHash: config.hash });
 
   const executed: string[] = [];
   const world: DeliveryWorld = {

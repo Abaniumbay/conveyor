@@ -19,7 +19,7 @@ const at = (base: string, hours: number) => new Date(Date.parse(base) + hours * 
 
 const config = {
   repositories: { alpha: { pipeline: "delivery" }, beta: { pipeline: "delivery" } },
-  pipelines: { delivery: { stages: [{ id: "implementation" }, { id: "review", name: "Code review" }, { id: "cleanup" }] } },
+  pipelines: { delivery: { stages: [{ id: "implementation" }, { id: "review", name: "Code review", exitGate: [{ task: "change.findingsResolved" }] }, { id: "cleanup" }] } },
 } as unknown as ConveyorConfig;
 
 async function world() {

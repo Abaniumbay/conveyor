@@ -8,7 +8,7 @@ import path from "node:path";
 import { parse, stringify } from "yaml";
 
 import { CliError, EXIT, parseArgs } from "../../src/cli/args";
-import { checkConfig } from "../../src/cli/commands/config";
+import { checkConfig, inspectSandboxedScriptSteps } from "../../src/cli/commands/config";
 import { homeLayout, loadConfig } from "../../src/config/load";
 import { resolveRunAccess } from "../../src/config/run-access";
 import { PLUGINS } from "../../src/cli/plugins";
@@ -24,6 +24,7 @@ import { ConsoleSink, log } from "../../src/log/logger";
 import { verifyPassword } from "../../src/web/auth";
 import { referenceConfigDirectory } from "../config/reference-fixture";
 import { DIRECTORY_SIZE_PROGRAMS, isUnder, observeDirectoryWalks } from "../support/directory-walks";
+import { renamedStages } from "../support/delivery-world";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { until } from "../support/wait";
 
@@ -1718,6 +1719,46 @@ describe("config check native script steps", () => {
     const packaged = await cli("config", "check", "--json", "--home", defaults);
     expect(JSON.parse(packaged.out)).toMatchObject({ valid: true, scriptSteps: [] });
     expect((await cli("config", "check", "--home", defaults)).out).not.toContain("host execution");
+  });
+});
+
+describe("config check of the packaged placeholder steps under stage names the user chose", () => {
+  const entrypointOf = (root: string) => path.join(root, "config/conveyor.yaml");
+  /** The packaged stage list, its two placeholder steps at their materialised paths, with the stages renamed as `renames` says, and the home's loaded configuration. */
+  async function renamedHome(renames: Record<string, string>): Promise<{ root: string; config: Awaited<ReturnType<typeof loadConfig>>; placeholders: Record<string, string> }> {
+    const root = await initialisedHome();
+    await writeFile(path.join(root, "config/repositories/app.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: ${await temporary()}\n`);
+    const plan = JSON.parse((await cli("config", "check", "--json", "--home", root)).out).plans[0].stages as Array<{ actions: Array<{ id: string; with: { script: string } }> }>;
+    const script = (step: string) => plan.flatMap((stage) => stage.actions).find((action) => action.id === step)!.with.script;
+    const packaged = parse(await readFile(path.join(import.meta.dir, "../../examples/config/stages.yaml"), "utf8")) as Array<{ id: string; actions: Array<{ id: string; with?: Record<string, unknown> }> }>;
+    for (const action of packaged.flatMap((stage) => stage.actions)) {
+      if (action.id === "deployScript" || action.id === "verifyScript") action.with = { ...action.with, script: script(action.id), interpreter: [INTERPRETER] };
+    }
+    const entrypoint = entrypointOf(root);
+    await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("stages: !include builtin:stages.yaml", stringify({ stages: renamedStages(packaged, renames) }).trimEnd()));
+    return { root, config: await loadConfig(entrypoint, undefined, { home: root }), placeholders: { deployScript: script("deployScript"), verifyScript: script("verifyScript") } };
+  }
+
+  test.each([
+    ["AC-27.1: the deploy placeholder in a renamed stage", { deploy: "ship" }],
+    ["AC-28.1: the verify placeholder in a renamed stage", { verify: "smoke" }],
+    ["AC-28.2: the placeholders in stages whose names are swapped", { deploy: "verify", verify: "deploy" }],
+    ["every stage renamed", { deploy: "ship", verify: "smoke", review: "inspect" }],
+  ])("%s is not checked", async (_name, renames) => {
+    const { root, config } = await renamedHome(renames);
+    expect(config.plans[0]!.stages.flatMap((stage) => stage.actions).filter((action) => action.task === "script.run")).toHaveLength(2);
+    expect(inspectSandboxedScriptSteps(config, root)).toEqual({ checked: 0, errors: [] });
+  });
+
+  test("AC-29.1: a step the repository defines itself at a placeholder path is checked as a local script", async () => {
+    const { root, config, placeholders } = await renamedHome({ deploy: "ship" });
+    expect(inspectSandboxedScriptSteps(config, root).checked).toBe(0);
+    const repository = path.join(root, "config/repositories/app.yaml");
+    await writeFile(repository, `${await readFile(repository, "utf8")}overrides: { stages: { ship: { actions: { deployScript: { with: { script: ${placeholders.deployScript}, interpreter: [${INTERPRETER}], recovery: reconcile } } } } } }\n`);
+    const overridden = { root, config: await loadConfig(entrypointOf(root), undefined, { home: root }) };
+    // The override's script is the packaged file's path, but the step is the repository's own: it is counted and its setup checked.
+    const inspected = inspectSandboxedScriptSteps(overridden.config, overridden.root);
+    expect(inspected.checked).toBe(1);
   });
 });
 
