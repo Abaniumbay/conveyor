@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, jest, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -231,10 +231,28 @@ describe("stopping", () => {
       ),
     );
     await started(w);
-    const before = Date.now();
+    // The grace the world configures is 2 s. From here the test's timers keep the time, and the clock moves
+    // a step at a time, so the step cannot end earlier than the grace unless the stop request alone ended it.
+    const GRACE_MS = 2_000;
+    const STEP_MS = 100;
+    let ended = false;
+    void step.then(() => { ended = true; });
+    jest.useFakeTimers();
     stop.abort();
+    let elapsed = 0;
+    try {
+      await until(() => {
+        if (ended) return true;
+        jest.advanceTimersByTime(STEP_MS);
+        elapsed += STEP_MS;
+        return false;
+      });
+    } finally {
+      jest.useRealTimers();
+    }
     expect((await step).message).toContain("interrupted");
-    expect(Date.now() - before).toBeLessThan(10_000);
+    expect(elapsed).toBeGreaterThanOrEqual(GRACE_MS);
+    await until(async () => JSON.stringify(await w.leftovers()) === JSON.stringify(NOTHING));
     expect(await w.leftovers()).toEqual(NOTHING);
     // AC-2.2: the container that ignored the stop request was started with the init process.
     const initRuns = await w.runs();
@@ -697,7 +715,8 @@ describe("refusing", () => {
     await until(() => w.presence(w.identity.workerId) === "lost");
     w.restore();
     await until(() => w.presence(w.identity.workerId) === "connected");
-    await Bun.sleep(100);
+    // A run on the connection that came back is handled after anything the worker did when it connected.
+    expect(resultOf(await w.run(OK)).passed).toBe(true);
     expect(await w.cached()).toEqual(cached);
   });
 

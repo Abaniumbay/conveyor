@@ -18,13 +18,8 @@ const MACHINES = Object.fromEntries(["pi", "arm", "intel", "no-engine"].map((nam
 /** A job of that repository. */
 export const jobRequest = (id: string, needs: Partial<JobRequest> = {}): JobRequest => ({ id, origin: { repositoryId: "repo", itemId: "repo:1", stageId: "verify", stepId: "check" }, ...needs });
 
-/** Waits for a condition; the limit only guards against a hang. */
-export async function until(condition: () => boolean): Promise<void> {
-  for (let waited = 0; !condition(); waited += 5) {
-    if (waited > 20_000) throw new Error("the condition never held");
-    await Bun.sleep(5);
-  }
-}
+import { until } from "./wait";
+export { until };
 
 /**
  * A coordinator behind a proxy that can be cut, as a reverse proxy or the network would. A cut is noticed at once; the
