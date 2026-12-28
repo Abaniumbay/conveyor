@@ -85,6 +85,7 @@ import type { DashboardSources, LiveIssueStatus } from "./dashboard-sources";
 import type { WebSources } from "./web-sources";
 import { CALL_SOURCES, CallMeter, withCallSource, type CallSource, type ProviderCallMeter } from "../source/calls";
 import type { FindingType } from "../db/review-findings";
+import { setLongTimeout, type LongTimeout } from "./long-timeout";
 import { BOARD_APPROVAL_TASK_ID, ENTRY_APPROVAL_TASK_ID, type BoardApprovalResolver, type ManualGateResolver, type ManualGateWaitingNotifier } from "../engine/stage-executor";
 
 const FOLLOW_UP_GATE_TASK = "item.followUps";
@@ -219,7 +220,7 @@ export class ConveyorService {
   readonly #ciMemory = createCiGateMemory();
   readonly #ciProviders = new Map<string, CiProvider>();
   /** Fires an advisory CI poll at the earliest wake-up of an active watch. */
-  #advisoryTimer: ReturnType<typeof setTimeout> | null = null;
+  #advisoryTimer: LongTimeout | null = null;
   readonly #advisoryWatches: AdvisoryCiWatches;
   #advisoryPolling = false;
   #shuttingDown = false;
@@ -230,7 +231,7 @@ export class ConveyorService {
   readonly #retries: ItemRetries;
   /** The options an owner chooses for a stopped item, and the retries chosen for later. */
   #stopChoices!: StopChoices;
-  #stopRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  #stopRetryTimer: LongTimeout | null = null;
   /** Relationships, roll-up stages and completion. */
   readonly #rollups: Rollups;
   #retentionTimer: ReturnType<typeof setInterval> | null = null;
@@ -721,9 +722,9 @@ export class ConveyorService {
     if (this.#retentionTimer) clearInterval(this.#retentionTimer);
     this.#retentionTimer = null;
     this.#scheduler.close();
-    if (this.#advisoryTimer) clearTimeout(this.#advisoryTimer);
+    this.#advisoryTimer?.clear();
     this.#advisoryTimer = null;
-    if (this.#stopRetryTimer) clearTimeout(this.#stopRetryTimer);
+    this.#stopRetryTimer?.clear();
     this.#stopRetryTimer = null;
     if (this.#githubCallTimer) clearInterval(this.#githubCallTimer);
     this.#githubCallTimer = null;
@@ -1067,11 +1068,11 @@ export class ConveyorService {
     this.#advisoryPolling = true;
     try { await withCallSource("advisory", () => this.#advisoryWatches.pollDueWatches(Date.now())); }
     finally { this.#advisoryPolling = false; }
-    if (this.#advisoryTimer) clearTimeout(this.#advisoryTimer);
+    this.#advisoryTimer?.clear();
     this.#advisoryTimer = null;
     const next = this.#advisoryWatches.nextWakeAt();
     if (next === null || this.#shuttingDown) return;
-    this.#advisoryTimer = setTimeout(() => {
+    this.#advisoryTimer = setLongTimeout(() => {
       this.#advisoryTimer = null;
       this.#timerFired("advisory-ci");
       void this.pollAdvisoryCi().catch(() => {});
@@ -2868,11 +2869,11 @@ export class ConveyorService {
 
   /** One timer for the earliest retry chosen for later; it is read from the store, so a restart loses none. */
   #armStopRetryTimer(): void {
-    if (this.#stopRetryTimer) clearTimeout(this.#stopRetryTimer);
+    this.#stopRetryTimer?.clear();
     this.#stopRetryTimer = null;
     const next = this.#stopChoices.nextRunAt();
     if (next === null || this.#shuttingDown) return;
-    this.#stopRetryTimer = setTimeout(() => {
+    this.#stopRetryTimer = setLongTimeout(() => {
       this.#stopRetryTimer = null;
       void this.runDueRetries().catch((error) => log.warn("Retries chosen for later failed", {}, error));
     }, Math.max(0, Date.parse(next) - Date.now()) + 50);

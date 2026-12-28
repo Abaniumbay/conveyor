@@ -79,3 +79,17 @@ export async function onControlledClock<T>(operation: () => Promise<T>, step = 5
     setSystemTime();
   }
 }
+
+/**
+ * Records the delay of every timer set from now, passing each on to the timer functions that are installed (the test's fake ones);
+ * `restore` puts those back, and a test must call it when it ends.
+ */
+export function recordTimerDelays(): { delays: number[]; restore: () => void } {
+  const delays: number[] = [];
+  const installed = globalThis.setTimeout;
+  globalThis.setTimeout = ((handler: () => void, ms?: number, ...rest: unknown[]) => {
+    delays.push(ms ?? 0);
+    return (installed as (...args: unknown[]) => unknown)(handler, ms, ...rest);
+  }) as unknown as typeof setTimeout;
+  return { delays, restore: () => { globalThis.setTimeout = installed; } };
+}

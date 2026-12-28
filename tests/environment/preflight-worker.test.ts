@@ -6,7 +6,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import { EnvironmentChecker } from "../../src/environment/checker";
 import { environmentTargets } from "../../src/environment/targets";
 import { remoteWorld } from "../support/remote-world";
-import { onControlledClock, until } from "../support/wait";
+import { advanceUntil, onControlledClock, until } from "../support/wait";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { jest.useRealTimers(); while (cleanups.length) await cleanups.pop()!(); });
@@ -159,19 +159,17 @@ describe("what a worker can and cannot check", () => {
     jest.useFakeTimers();
     const passing = checkerOf(world, { timeLimitMs: 300 }).pass();
     await until(async () => (await world.podman.calls()).some((call) => call[0] === "run" && call.includes("--pod")));
-    // The limit, and the margin the check adds to it for the worker's own answer.
-    jest.advanceTimersByTime(300 + 300);
-    // The clock is not moved again and not handed back before the pass has ended: a timer that the abort's
-    // follow-up sets later would be dropped by switching to real timers too early.
+    // The limit is reached by moving the clock. What the abort sets afterwards (the engine's removal of the pod and its
+    // container, whose time limit and retry pause are timers of the worker) is reached by moving it again, until the pass
+    // has ended and nothing is left: a timer set after one move is never stranded by a clock that stopped.
+    const gone = { containers: [], pods: [], folders: [], leases: 0 };
     let ended = false;
     void passing.finally(() => { ended = true; });
-    await until(() => ended);
+    await advanceUntil(async () => ended && JSON.stringify(await world.leftovers()) === JSON.stringify(gone), 100);
     jest.useRealTimers();
     await passing;
     expect(scriptCheck(world)?.result).toBe("inconclusive");
     expect(problems(world)).toEqual([]);
-    const gone = { containers: [], pods: [], folders: [], leases: 0 };
-    await until(async () => JSON.stringify(await world.leftovers()) === JSON.stringify(gone));
     expect(await world.leftovers()).toEqual(gone);
   });
 

@@ -22,7 +22,8 @@ import { parseManagedSections } from "../../../src/source/managed-sections";
 import { dashboardOf, dashboardViews, webDependenciesOf } from "../../support/dashboard";
 import { pluginContext, PluginRegistry } from "../../../src/core/plugins";
 import { PLUGINS } from "../../../src/plugins";
-import { until as waitUntil, advance, advanceUntil } from "../../support/wait";
+import { until as waitUntil, advance, advanceUntil, afterReactions } from "../../support/wait";
+import type { SystemStatusViewModel } from "../../../src/web/types";
 
 const temporaryDirectories: string[] = [];
 
@@ -3643,28 +3644,80 @@ describe("the load of each worker on the dashboard and on its page", () => {
     w.store.close();
   });
 
-  test("a load report recorded while a dashboard listens reaches it as a patch with the new load [AC-1.2]", async () => {
-    jest.useFakeTimers();
+  /**
+   * A dashboard feed over the real views whose status read is a promise the test settles itself, on a clock the test moves.
+   * Nothing in a run waits on how long a real memory or disk read takes: every step is a clock move or a settled read.
+   */
+  async function listening() {
     const w = await world();
     const pi = w.join("pi");
+    const status = await w.views.systemStatus();
+    jest.useFakeTimers();
+    const reads: Array<() => void> = [];
     const feed = new DashboardFeed({
       build: () => normalizeDashboard(w.views.dashboard("", { ...DASHBOARD_SNAPSHOT_SELECTION })),
-      status: () => w.views.systemStatus(),
+      status: () => new Promise<SystemStatusViewModel>((resolve) => { reads.push(() => resolve(status)); }),
       signature: () => w.views.loadSignature(),
       settleMs: 5, maxWaitMs: 20, statusIntervalMs: 10,
     });
     const model = feed.snapshot().model;
     const loadOf = () => model.system.workers!.find(({ name }) => name === "pi")!.load;
-    expect(loadOf()).toBeNull();
-    const subscription = feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
+    const kinds: string[] = [];
+    const subscription = feed.subscribe((message) => {
+      kinds.push(message.kind);
+      if (message.kind === "patch") applyDashboardPatch(model, message.patch);
+    });
+    /** Settles every read that is pending and lets what waited on it run. */
+    const release = async () => {
+      for (const resolve of reads.splice(0)) resolve();
+      await afterReactions();
+    };
+    const record = () => w.store.workers().recordLoad(pi.id, sample(0.6, 3 * GIB, 120 * GIB), ago(60_000));
+    const finish = () => {
+      subscription.unsubscribe();
+      feed.close();
+      w.store.close();
+    };
+    return { loadOf, kinds, release, record, finish, pending: () => reads.length };
+  }
+
+  test("a load report recorded while a dashboard listens reaches it as a patch with the new load [AC-1.2]", async () => {
+    const d = await listening();
+    expect(d.loadOf()).toBeNull();
     await advance(0);
-    w.store.workers().recordLoad(pi.id, sample(0.6, 3 * GIB, 120 * GIB), ago(60_000));
+    expect(d.pending()).toBe(1);
+    d.record(); // the first read is still unsettled
+    await d.release();
     await advance(10);
-    await advance(20);
-    subscription.unsubscribe();
-    feed.close();
-    expect(loadOf()).toMatchObject({ at: ago(60_000), cpuLoad: 0.6, memoryUsedBytes: 3 * GIB });
-    w.store.close();
+    expect(d.pending()).toBe(1);
+    await d.release();
+    await advance(5);
+    expect(d.loadOf()).toMatchObject({ at: ago(60_000), cpuLoad: 0.6, memoryUsedBytes: 3 * GIB });
+    d.finish();
+  });
+
+  test("the same patch arrives when the first status read had settled before the report was recorded [AC-1.2]", async () => {
+    const d = await listening();
+    await advance(0);
+    await d.release();
+    d.record(); // the next status timer is already armed
+    await advance(10);
+    await d.release();
+    await advance(5);
+    expect(d.loadOf()).toMatchObject({ at: ago(60_000), cpuLoad: 0.6, memoryUsedBytes: 3 * GIB });
+    d.finish();
+  });
+
+  test("with no report recorded the same steps deliver no load patch [AC-1.2]", async () => {
+    const d = await listening();
+    await advance(0);
+    await d.release();
+    await advance(10);
+    await d.release();
+    await advance(5);
+    expect(d.loadOf()).toBeNull();
+    expect(d.kinds).not.toContain("patch");
+    d.finish();
   });
 });
 

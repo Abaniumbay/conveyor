@@ -7,6 +7,7 @@ import { ConveyorStore } from "../../src/db/store";
 import type { SchedulerCandidate } from "../../src/core/scheduler";
 import { compileRepositories } from "../../src/tasks/plan";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
+import { recordTimerDelays } from "../support/wait";
 import { itemWorld, type ItemWorld } from "../support/item-world";
 import { finishedIdsRead, plansOf, recordStatements, rowsRead, seedFinishedHistory, unindexedScans } from "../support/finished-history";
 
@@ -227,6 +228,94 @@ describe("wake-ups", () => {
     scheduler.schedule();
     scheduler.close();
     jest.advanceTimersByTime(61_000);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+  });
+
+  /** The longest delay the timer API takes; a longer one overflows and fires after 1 ms. */
+  const MAX_DELAY_MS = 2_147_483_647;
+  /** Records every delay given to the test's timers; the real function is back after each test. */
+  const delaysGiven = (): number[] => {
+    const recording = recordTimerDelays();
+    restoreTimers = recording.restore;
+    return recording.delays;
+  };
+  let restoreTimers = () => {};
+  afterEach(() => { restoreTimers(); restoreTimers = () => {}; });
+
+  test("a wake-up further away than the timer limit does not fire early, and no delay beyond the limit is given", async () => {
+    const { scheduler, calls, ready, park } = await setup();
+    control();
+    const due = T0 + MAX_DELAY_MS + 1_000;
+    park(ready(1), new Date(due).toISOString());
+    const delays = delaysGiven();
+    scheduler.schedule();
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+    jest.advanceTimersByTime(MAX_DELAY_MS);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+    jest.advanceTimersByTime(1_000 - 1);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+    expect(delays.length).toBeGreaterThan(0);
+    expect(Math.max(...delays)).toBeLessThanOrEqual(MAX_DELAY_MS);
+  });
+
+  test("a wake-up in 2099 does not fire within 30 days and no delay beyond the limit is given", async () => {
+    const { scheduler, calls, ready, park } = await setup();
+    control();
+    park(ready(1), "2099-09-29T03:12:00Z");
+    const delays = delaysGiven();
+    scheduler.schedule();
+    jest.advanceTimersByTime(30 * 24 * 3_600_000);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+    expect(Math.max(...delays)).toBeLessThanOrEqual(MAX_DELAY_MS);
+  });
+
+  test("a wake-up exactly at the timer limit does not fire early", async () => {
+    const { scheduler, calls, ready, park } = await setup();
+    control();
+    park(ready(1), new Date(T0 + MAX_DELAY_MS).toISOString());
+    const delays = delaysGiven();
+    scheduler.schedule();
+    jest.advanceTimersByTime(MAX_DELAY_MS - 1);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+    expect(Math.max(...delays)).toBeLessThanOrEqual(MAX_DELAY_MS);
+  });
+
+  test("a wake-up further away than the timer limit runs a pass, once, when the clock reaches it", async () => {
+    const { scheduler, calls, ready, park } = await setup();
+    control();
+    const id = ready(1);
+    park(id, new Date(T0 + MAX_DELAY_MS + 1_000).toISOString());
+    scheduler.schedule();
+    jest.advanceTimersByTime(MAX_DELAY_MS);
+    expect(calls.timers).toBe(0);
+    jest.advanceTimersByTime(1_000 + WAKE_MARGIN_MS);
+    expect(calls).toMatchObject({ launched: [id], timers: 1 });
+    jest.advanceTimersByTime(60_000);
+    expect(calls.timers).toBe(1);
+  });
+
+  test("a wake-up more than two timer limits away runs a pass only when the clock reaches it", async () => {
+    const { scheduler, calls, ready, park } = await setup();
+    control();
+    const id = ready(1);
+    park(id, new Date(T0 + 2 * MAX_DELAY_MS + 5_000).toISOString());
+    scheduler.schedule();
+    jest.advanceTimersByTime(MAX_DELAY_MS);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+    jest.advanceTimersByTime(MAX_DELAY_MS);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+    jest.advanceTimersByTime(5_000 + WAKE_MARGIN_MS);
+    expect(calls).toMatchObject({ launched: [id], timers: 1 });
+  });
+
+  test("closing while a wake-up beyond the timer limit is armed leaves no timer that fires later", async () => {
+    const { scheduler, calls, ready, park } = await setup();
+    control();
+    park(ready(1), new Date(T0 + MAX_DELAY_MS + 1_000).toISOString());
+    scheduler.schedule();
+    scheduler.close();
+    jest.advanceTimersByTime(61_000);
+    jest.advanceTimersByTime(MAX_DELAY_MS);
     expect(calls).toMatchObject({ launched: [], timers: 0 });
   });
 

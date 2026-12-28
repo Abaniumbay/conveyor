@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,13 +8,17 @@ import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
 import type { GitHubAdapter } from "../../src/plugins/github/shared/adapter";
+import { afterReactions, recordTimerDelays } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
+  setSystemTime();
   await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
-test("advisory ci.start reports the result under the starting stage without touching stage state", async () => {
+/** A service over a one-repository store whose CI provider answers from `runs`. */
+async function advisoryWorld() {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-advisory-svc-"));
   directories.push(root);
   const repositoryPath = path.join(root, "repo");
@@ -58,6 +62,12 @@ repositories:
     pollAdvisoryCi(): Promise<void>;
   };
 
+  return { store, service, internals, runs, repositoryPath, config };
+}
+
+test("advisory ci.start reports the result under the starting stage without touching stage state", async () => {
+  const { store, service, internals, runs, repositoryPath } = await advisoryWorld();
+  const before = JSON.stringify(store.getStageState("issue"));
   let now = Date.parse("2026-01-01T00:00:00.000Z");
   const clock = spyOn(Date, "now").mockImplementation(() => now);
   try {
@@ -78,5 +88,37 @@ repositories:
   expect(JSON.stringify(store.getStageState("issue"))).toBe(before);
   // Each poll refreshed the stored indicator for the watched head.
   expect(store.listIndicators("issue")).toMatchObject([{ id: "ci", headSha: "abcdef1234", state: "passing", progress: "1/1" }]);
+  await service.close();
+});
+
+test("a watch due further away than the timer limit is polled when its time comes, with no delay beyond the limit", async () => {
+  const { store, service, internals, repositoryPath } = await advisoryWorld();
+  const MAX_DELAY_MS = 2_147_483_647;
+  const start = Date.parse("2030-01-01T00:00:00.000Z");
+  const due = start + MAX_DELAY_MS + 1_000;
+  jest.useFakeTimers();
+  setSystemTime(new Date(start));
+  const recording = recordTimerDelays();
+  const polls = spyOn(service as unknown as { pollAdvisoryCi(): Promise<void> }, "pollAdvisoryCi");
+  try {
+    internals.taskDeps("issue", { id: "repo", address: "owner/repo", folder: repositoryPath, baseBranch: "main" })
+      .ci.watchAdvisory({ itemId: "issue", headSha: "abcdef1234", stage: "implementation", changeId: "5", changeUrl: "https://x/pull/5" });
+    store.sqlite().query("UPDATE advisory_ci_watches SET wake_at = ?").run(new Date(due).toISOString());
+    await internals.pollAdvisoryCi();
+    const before = polls.mock.calls.length;
+    jest.advanceTimersByTime(MAX_DELAY_MS);
+    jest.advanceTimersByTime(1_000 - 1);
+    expect(polls).toHaveBeenCalledTimes(before);
+    expect(Math.max(...recording.delays)).toBeLessThanOrEqual(MAX_DELAY_MS);
+    jest.advanceTimersByTime(1 + 50);
+    expect(polls).toHaveBeenCalledTimes(before + 1);
+    jest.useRealTimers();
+    await afterReactions();
+  } finally {
+    recording.restore();
+    polls.mockRestore();
+    jest.useRealTimers();
+    setSystemTime();
+  }
   await service.close();
 });
