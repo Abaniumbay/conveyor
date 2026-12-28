@@ -124,7 +124,6 @@ test("AC-1.1/AC-2.1/AC-6.2: without forwards NO_PROXY and no_proxy list exactly 
 const TOKEN = "per-run-token-1234";
 const PROBES = `
 import net from "node:net";
-const timeout = (ms) => new Promise((resolve) => { const timer = setTimeout(() => resolve({ error: "timeout" }), ms); timer.unref(); });
 export function via(proxyUrl, host) {
 
   const url = new URL(proxyUrl);
@@ -132,6 +131,8 @@ export function via(proxyUrl, host) {
     const socket = net.connect(Number(url.port), url.hostname);
     let raw = "";
     socket.on("error", (error) => resolve({ error: error.code ?? String(error) }));
+    // A connection that ends without an answer is an answer: the probe never waits on a clock.
+    socket.on("close", () => resolve({ error: "closed" }));
     socket.on("data", (chunk) => {
       raw += chunk.toString();
       if (raw.startsWith("HTTP/1.1 200") && !raw.includes("pong:")) return socket.write("ping");
@@ -141,7 +142,7 @@ export function via(proxyUrl, host) {
     const auth = url.username ? "Proxy-Authorization: Basic " + Buffer.from(url.username + ":" + url.password).toString("base64") + "\\r\\n" : "";
     socket.write("CONNECT " + host + ":443 HTTP/1.1\\r\\nHost: " + host + ":443\\r\\n" + auth + "\\r\\n");
   });
-  return Promise.race([attempt, timeout(3000)]);
+  return attempt;
 }
 export function direct(host, port) {
   const attempt = new Promise((resolve) => {
@@ -149,7 +150,7 @@ export function direct(host, port) {
     socket.on("connect", () => { socket.destroy(); resolve({ connected: true }); });
     socket.on("error", (error) => resolve({ error: error.code ?? String(error) }));
   });
-  return Promise.race([attempt, timeout(3000)]);
+  return attempt;
 }
 `;
 

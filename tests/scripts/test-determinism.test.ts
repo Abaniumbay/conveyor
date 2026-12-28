@@ -40,15 +40,43 @@ const lineRule = (matches: (line: string, lines: string[], index: number) => boo
 const indentOf = (line: string) => line.length - line.trimStart().length;
 
 // ---- AC-1: no wall-clock budget for a prerequisite -------------------------------------------------------------
+/** The text of the call that opens at `lines[index]`'s first `Promise.race(`, to its matching parenthesis, however many lines it spans. */
+function raceArguments(lines: string[], index: number): string {
+  const text = lines.slice(index, index + 40).join("\n");
+  const open = text.indexOf("Promise.race(");
+  if (open < 0) return "";
+  let depth = 0;
+  for (let at = open + "Promise.race".length; at < text.length; at += 1) {
+    if (text[at] === "(") depth += 1;
+    else if (text[at] === ")" && (depth -= 1) === 0) return text.slice(open, at + 1);
+  }
+  return text.slice(open);
+}
+const SLEEPS = /\b(?:Bun\.)?sleep\(|\bsetTimeout\(/;
+/**
+ * A race against a timer: the timer is written in the race, or is a name the race takes that was bound to one just
+ * above (`const timeout = Bun.sleep(5_000)` or `new Promise((r) => setTimeout(r, 5_000))`, on one line or several).
+ */
 export function raceAgainstSleep(lines: string[], index: number): boolean {
   if (!/Promise\.race\(/.test(lines[index]!)) return false;
-  return lines.slice(index, index + 6).some((line) => /\b(?:Bun\.)?sleep\(/.test(line) || /setTimeout\(/.test(line));
+  const args = raceArguments(lines, index);
+  if (SLEEPS.test(args)) return true;
+  const above = lines.slice(Math.max(0, index - 25), index).join("\n");
+  for (const name of new Set(args.replace(/Promise\.race\(/, "").match(/\b[A-Za-z_$][\w$]*\b/g) ?? [])) {
+    const binding = new RegExp(`\\b(?:const|let|var) ${name.replace(/\$/g, "\\$")}\\b[^;]*?;`, "s").exec(above);
+    if (binding && SLEEPS.test(binding[0])) return true;
+  }
+  return false;
 }
 export function timedOutLoop(line: string, lines: string[] = [line], index = 0): boolean {
   const near = lines.slice(index, index + 6).join("\n");
   return /throw new (?:Error|\w*Error)\([^)]*(?:timed out waiting|not met in time|timed out after|did not [^)]* within \$\{)/i.test(line)
     || (/\battempts? < \d/.test(line) && /Bun\.sleep\(|setTimeout\(/.test(near))
     || (/\bconst deadline = Date\.now\(\) \+ [\d_]+/.test(line))
+    // Counted loops with another spelling of the counter, and a loop on the time that passed since a start.
+    || (/\bfor \(let \w+ = (?:0|1); \w+ <=? [\d_]{2,}; (?:\w+\+\+|\+\+\w+|\w+ \+= 1)\) \{\s*$/.test(line) && /\bawait (?:Bun\.)?sleep\(|\bawait new Promise[^\n]*setTimeout\(/.test(near))
+    || (/\bwhile \(\w+(?:--| -= 1)? > 0\)|\bwhile \(--?\w+ > 0\)/.test(line) && /Bun\.sleep\(|setTimeout\(|\bsleep\(/.test(near) && /throw|return false|break/.test(near))
+    || /\bwhile \((?:Date|performance)\.now\(\) - \w+ [<>]=? [\w_.]+\)/.test(line)
     || (/= Date\.now\(\) \+ [\w_]+/.test(line) && /Date\.now\(\) [<>]/.test(near))
     || /\b(?:const|let) (?:end|deadline|until|limit|stop)\w* = Date\.now\(\) \+ /.test(line)
     || /while \(Date\.now\(\) < /.test(line)
@@ -285,6 +313,21 @@ describe("deterministic tests", () => {
     ]) expect(timedOutLoop(line), line).toBe(true);
     for (const line of ["while (!(await condition())) await Bun.sleep(10);", "await arrived;", "const timer = setTimeout(finish, 40);"]) expect(timedOutLoop(line), line).toBe(false);
     expect(raceAgainstSleep(["await Promise.race([a, b]);"], 0)).toBe(false);
+    for (const spelling of [
+      ["for (let tries = 0; tries < 100; tries++) {", "  if (ready()) return;", "  await Bun.sleep(10);", "}", 'throw new Error("not ready");'],
+      ["while (Date.now() - began < 4_000) {", "  if (ready()) return;", "  await Bun.sleep(10);", "}"],
+      ["let remaining = 50;", "while (remaining-- > 0) {", "  if (ready()) return;", "  await Bun.sleep(10);", "}", 'throw new Error("late");'],
+    ]) expect(spelling.some((line, at) => timedOutLoop(line, spelling, at)), spelling.join("\n")).toBe(true);
+    // The same loop with no counter and no deadline waits for the state, however long it takes.
+    const control = ["while (!ready()) {", "  await Bun.sleep(10);", "}"];
+    expect(control.some((line, at) => timedOutLoop(line, control, at))).toBe(false);
+    // The timer on a line of its own, far from the race's first line.
+    expect(raceAgainstSleep(["const outcome = await Promise.race([", "  arrived,", "  other,", "  prepared,", "  settled,", "  Bun.sleep(5_000).then(() => null),", "]);"], 0)).toBe(true);
+    // The timer bound to a name above, and taken by name.
+    expect(raceAgainstSleep(["const timeout = new Promise<never>((_, reject) =>", "  setTimeout(() => reject(new Error(\"late\")), 5_000));", "const answer = await Promise.race([arrived, timeout]);"], 2)).toBe(true);
+    expect(raceAgainstSleep(["const giveUp = Bun.sleep(5_000);", "await Promise.race([arrived, giveUp]);"], 1)).toBe(true);
+    // A race between two events, one of them bound above, is not a budget.
+    expect(raceAgainstSleep(["const closed = new Promise<void>((resolve) => socket.once(\"close\", () => resolve()));", "await Promise.race([arrived, closed]);"], 1)).toBe(false);
   });
 
   test("AC-2.1 the pause rule recognises a fixed pause and spares a budget-free loop", () => {
