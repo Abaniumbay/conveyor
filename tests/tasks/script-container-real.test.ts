@@ -203,12 +203,10 @@ for (const engine of ENGINES) {
       const reader = child.stdout.getReader();
       const decoder = new TextDecoder();
       let output = "";
-      /** Waits until the command printed `marker`: it is running then. */
-      const printed = async (marker: string, waitMs = 30_000) => {
-        const end = Date.now() + waitMs;
+      /** Waits until the command printed `marker`: it is running then. No time budget: the hang guard of the test bounds it. */
+      const printed = async (marker: string) => {
         while (!output.includes(marker)) {
-          const chunk = await Promise.race([reader.read(), Bun.sleep(Math.max(end - Date.now(), 1)).then(() => null)]);
-          if (chunk === null) throw new Error(`the command did not print "${marker}" within ${waitMs}ms: ${output}`);
+          const chunk = await reader.read();
           if (chunk.done) throw new Error(`the container ended before it printed "${marker}": ${output}${await new Response(child.stderr).text()}`);
           output += decoder.decode(chunk.value);
         }
@@ -279,7 +277,7 @@ for (const engine of ENGINES) {
       expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
     });
 
-    for (const [what, command] of [["a command", `: > "\${TMPDIR:-/tmp}/armed"\nexec sleep 300`, false], ["a command that ignores the stop request", `trap '' TERM\n: > "\${TMPDIR:-/tmp}/armed"\nwhile :; do sleep 1; done`, true]] as const) {
+    for (const [what, command, resists] of [["a command", `: > "\${TMPDIR:-/tmp}/armed"\nexec sleep 300`, false], ["a command that ignores the stop request", `trap ': > "\${TMPDIR:-/tmp}/termed"' TERM\n: > "\${TMPDIR:-/tmp}/armed"\nwhile :; do sleep 1; done`, true]] as const) {
       test(`AC-7.1: interrupting a step that runs ${what} on this host ends it within the grace and leaves no container`, async () => {
         // The path of the base tests of a change, through the public task: its production launch, supervision and cleanup.
         const base = await shortTemporaryDirectory("cv-stop-", { visibleInSandbox: true });
@@ -340,10 +338,9 @@ for (const engine of ENGINES) {
           instance: { id: "base-tests", stage: "implementation", idempotencyKey: `stop-${process.pid}-${Date.now()}`, resumed: false },
         }).then(() => null, (error: unknown) => error);
         let id = "";
-        // Runs first (before the store is closed and the fixture deleted), whatever failed earlier: stop the task, wait for it within a bound, then remove every container of this fixture, captured or not.
+        // Runs first (before the store is closed and the fixture deleted), whatever failed earlier: remove every container of this fixture, captured or not, so a task stuck on its container is released, then wait for the task.
         cleanups.unshift(async () => {
           stop.abort();
-          await task;
           // The captured id is removed whether or not discovery works.
           const known = id ? [id] : [];
           let discovered: string[] = [];
@@ -351,6 +348,7 @@ for (const engine of ENGINES) {
           for (const candidate of new Set([...known, ...discovered])) {
             await removeContainer(engine, engine, candidate, environment, 30_000).catch(() => undefined);
           }
+          await task;
         });
         // Running: a new container exists, its PID 1 is the engine's init process and the workload has signalled that it is armed (past its trap).
         const armed = (candidate: string) => Bun.spawnSync([engine, "exec", candidate, "sh", "-c", `test -e "\${TMPDIR:-/tmp}/armed" && cat /proc/1/comm`], { stdout: "pipe", stderr: "pipe" });
@@ -363,7 +361,15 @@ for (const engine of ENGINES) {
         const inside = armed(id);
         expect(inside.exitCode).toBe(0);
         expect(inside.stdout.toString().split("\n")[0]).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
+        let settled = false;
+        void task.then(() => { settled = true; });
         stop.abort();
+        if (resists) {
+          // The stop request reached the workload (it recorded it) and the workload kept running: the task has not ended, so it waits for the grace and then forces the stop.
+          const received = () => Bun.spawnSync([engine, "exec", id, "sh", "-c", `test -e "\${TMPDIR:-/tmp}/termed"`], { stdout: "pipe", stderr: "pipe" }).exitCode === 0;
+          await waitUntil(received);
+          expect(settled).toBe(false);
+        }
         // From the abort to the end of the task, which includes its own cleanup of the container.
         const error = await task;
         // Checked before any fallback teardown: the production task itself left no container behind.

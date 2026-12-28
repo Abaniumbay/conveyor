@@ -34,8 +34,7 @@ const PROBE = `
   const exchange = (step) => new Promise((resolve) => {
     const socket = net.connect(step.port, "127.0.0.1");
     let raw = "";
-    const finish = () => { clearTimeout(timer); socket.destroy(); resolve(raw); };
-    const timer = setTimeout(finish, 4000);
+    const finish = () => { socket.destroy(); resolve(raw); };
     socket.on("connect", () => socket.write(step.raw));
     socket.on("data", (chunk) => { raw += chunk.toString(); if (step.raw.startsWith("CONNECT") && raw.includes("\\r\\n\\r\\n")) finish(); });
     socket.on("close", finish);
@@ -315,7 +314,8 @@ describeSandbox("credential relay in a real bubblewrap run", () => {
     }
 
     test("another host is refused without dialing", () => refusedWithoutDialing("other.example.com:443"));
-    test("the relay's own upstream host is refused without dialing", () => refusedWithoutDialing("relay-upstream.example.com:443"));
+    // The host and port the relay itself is configured to reach (`relay.upstream` in egressNetwork).
+    test("the relay's own upstream host is refused without dialing", () => refusedWithoutDialing(`localhost:${server.port}`));
     test("an IP literal is refused without dialing", () => refusedWithoutDialing("203.0.113.9:443"));
 
     test("the relay is not an open proxy: absolute-form targets and CONNECT never reach another host", async () => {

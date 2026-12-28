@@ -14,7 +14,7 @@ import { variableArguments } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { BRANCH, git, NOTHING, OK, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
-import { advanceUntil } from "../support/wait";
+import { advance, advanceUntil, until } from "../support/wait";
 import { until } from "../support/worker-world";
 
 setDefaultTimeout(60_000);
@@ -225,29 +225,34 @@ describe("stopping", () => {
   test("a script that ignores the stop request is killed after the grace and its pod is still removed", async () => {
     const w = await world();
     const stop = new AbortController();
+    // The trap is in place before the script says it started, and it records each stop request it receives.
     const step = failure(
       w.run(
-        `cat > /dev/null; echo started >> ${w.seen}/starts; trap '' TERM; while true; do sleep 0.05; done`,
+        `trap 'echo term >> ${w.seen}/terms' TERM; cat > /dev/null; echo started >> ${w.seen}/starts; while true; do sleep 0.05; done`,
         { signal: stop.signal },
       ),
     );
     await started(w);
-    // The grace the world configures is 2 s. From here the test's timers keep the time, and the clock moves
-    // a step at a time, so the step cannot end earlier than the grace unless the stop request alone ended it.
+    // The grace the world configures is 2 s. From here the test's timers keep the time and only the test moves them.
     const GRACE_MS = 2_000;
-    const STEP_MS = 100;
     let ended = false;
     void step.then(() => { ended = true; });
+    const forcedRemovals = async () =>
+      (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "rm" && call.join(" ").includes("--force --time 0"));
     jest.useFakeTimers();
-    stop.abort();
-    let elapsed = 0;
     try {
-      elapsed = await advanceUntil(() => ended, STEP_MS);
+      stop.abort();
+      // The stop request was delivered to the script, which ignored it: no forced removal exists and the step has not ended.
+      await until(() => existsSync(`${w.seen}/terms`));
+      await advance(GRACE_MS - 1);
+      expect(ended).toBe(false);
+      expect(await forcedRemovals()).toEqual([]);
+      // The grace ends here and the step is stopped by force.
+      await advanceUntil(() => ended, 1);
     } finally {
       jest.useRealTimers();
     }
     expect((await step).message).toContain("interrupted");
-    expect(elapsed).toBeGreaterThanOrEqual(GRACE_MS);
     await until(async () => JSON.stringify(await w.leftovers()) === JSON.stringify(NOTHING));
     expect(await w.leftovers()).toEqual(NOTHING);
     // AC-2.2: the container that ignored the stop request was started with the init process.

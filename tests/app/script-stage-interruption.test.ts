@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
@@ -15,6 +15,10 @@ afterEach(async () => {
   await world?.close();
   world = null;
 });
+
+const alive = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
 
 test("records an interrupted deploy before a SIGTERM-responsive descendant can hold stdout open", async () => {
   world = await deliveryWorld({
@@ -37,11 +41,15 @@ test("records an interrupted deploy before a SIGTERM-responsive descendant can h
 
   await w.service.postIssueMessage("issue", "Start deploy", "operator");
   await until(() => existsSync(path.join(folder, "script-ready")));
+  const descendant = Number(await readFile(path.join(folder, "script-ready"), "utf8"));
+  expect(descendant).toBeGreaterThan(0);
 
   await w.service.pauseIssue("issue", "operator");
   await until(() => w.store.getStageState("issue")?.status === "interrupted");
 
-  // The test has not let the script's descendant go, so the script's own completion was still held back.
+  // The stop signal reached the descendant (the whole process group) and ended it; the test never let it go, so
+  // its own completion was still held back when the interruption was recorded and when it ended.
+  await until(() => !alive(descendant));
   expect(existsSync(path.join(folder, "release"))).toBe(false);
   expect(w.store.getStageState("issue")).toMatchObject({ stageId: "deploy", status: "interrupted" });
 });
