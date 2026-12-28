@@ -542,7 +542,7 @@ conveyor rollback --restore-backup    # also restore the database saved before t
 
 If the newer release migrated the database, plain `rollback` refuses: the older release cannot run
 on the newer schema. `--restore-backup` restores the pre-upgrade backup, which loses what was
-recorded since the upgrade. The newest five backups are kept.
+recorded since the upgrade. The newest two backups are kept: each is as large as the database, and `rollback` only needs the latest upgrade's.
 
 **Conveyor delivering itself.** A deploy stage that upgrades the running Conveyor must not wait for
 the drain, because the drain would wait for that very stage. Its script runs
