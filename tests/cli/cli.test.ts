@@ -1784,6 +1784,14 @@ describe("config check of the packaged placeholder steps under stage names the u
     expect(text.out + text.err).toContain("mine");
     expect(text.out + text.err).toContain("deployScript");
   });
+  test("AC-29.1: a repository override at the packaged path that changes the step's settings is checked as the operator's own", async () => {
+    const { root, placeholders } = await renamedHome({ deploy: "ship" });
+    const repository = path.join(root, "config/repositories/app.yaml");
+    await writeFile(repository, `${await readFile(repository, "utf8")}overrides: { stages: { ship: { actions: { deployScript: { with: { script: ${placeholders.deployScript}, interpreter: [${MISSING}-other], recovery: reconcile } } } } } }\n`);
+    const { text, json, parsed } = await check(root);
+    expect([text.code, json.code]).toEqual([EXIT.config, EXIT.config]);
+    expect(parsed.sandboxSetupErrors).toEqual([expect.objectContaining({ repository: "app", stage: "ship", step: "deployScript" })]);
+  });
 });
 
 describe("config check for steps that go to a worker", () => {

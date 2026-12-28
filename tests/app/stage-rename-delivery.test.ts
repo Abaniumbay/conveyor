@@ -429,9 +429,49 @@ describe("AC-25, AC-26 and AC-31: the cause of a stop follows the deploy step", 
     expect(causes(w)).toEqual([{ stage_id: "deploy", cause: "Other" }]);
   });
 
+  test("AC-31.1: an unchanged deployment that has a script stage before it after the merge still records Deploy, and the preflight Other", async () => {
+    const failed = await open({ preflightBeforeDeploy: true, deployScript: FAIL });
+    await stopped(failed);
+    expect(causes(failed)).toEqual([{ stage_id: "deploy", cause: "Deploy" }]);
+    const early = await open({ preflightBeforeDeploy: true, verifyScript: FAIL });
+    await stopped(early);
+    expect(causes(early)).toEqual([{ stage_id: "preflight", cause: "Other" }]);
+  });
+
   test("AC-31.1: the packaged deploy stage with a repository override of its script still records Deploy", async () => {
     const w = await open({ deployScript: FAIL });
     await stopped(w);
     expect(causes(w)).toEqual([{ stage_id: "deploy", cause: "Deploy" }]);
+  });
+});
+
+describe("AC-30.2: the packaged legacy pipelines, loaded unchanged, keep the roles they had", () => {
+  const FAIL = `await Bun.stdin.text();\nconsole.log(JSON.stringify({ outcome: "failure", summary: "boom" }));\n`;
+  const RETURN = { outcome: "failure" as const, status: "return-to-planning", summary: "return", reason: "Wrong case", metrics: {} };
+
+  test("a finding without a priority is refused in the review stage and one with a priority is recorded", async () => {
+    const results: Array<{ output?: Output; error?: string }> = [];
+    const w = await open({ legacyPipelines: true, onAgent: async (event) => {
+      if (event.stage !== "review") return;
+      results.push(await call(worlds[0]!, "change.comment", finding(worlds[0]!, { path: "feature.txt", line: 1 }), "review"));
+      results.push(await call(worlds[0]!, "change.comment", finding(worlds[0]!, { path: "feature.txt", line: 1, priority: "P2" }), "review"));
+    } });
+    await w.drive(40, () => results.length === 2);
+    expect(results[0]!.error).toContain("A review finding needs a priority");
+    expect(results[1]!.error).toBeUndefined();
+    expect(w.store.findings().list("issue").map((entry) => entry.priority)).toEqual(["P2"]);
+  });
+
+  test("a return to planning has no destination, since the pipeline has no planning stage", async () => {
+    const w = await open({ legacyPipelines: true, agentResult: (event) => event.stage === "implementation" && event.count === 1 ? RETURN as never : undefined });
+    await w.drive(40, () => w.store.getStageState("issue")?.status === "error");
+    expect(w.store.listStageTransitions("issue").some((transition) => transition.kind === "correction")).toBe(false);
+    expect(w.store.getStageState("issue")).toMatchObject({ stageId: "implementation", status: "error" });
+  });
+
+  test("a failing deployment stops with the cause Deploy", async () => {
+    const w = await open({ legacyPipelines: true, deployScript: FAIL });
+    await w.drive(40, () => w.store.getStageState("issue")?.status === "needs-intervention");
+    expect(w.store.sqlite().query("SELECT from_stage AS stage_id, cause FROM stage_transitions WHERE kind = 'stopped' AND status = 'completed'").all()).toEqual([{ stage_id: "deploy", cause: "Deploy" }]);
   });
 });

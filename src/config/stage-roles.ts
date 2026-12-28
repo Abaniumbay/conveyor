@@ -4,7 +4,7 @@
 /** The part of a configured or compiled stage that decides its role. */
 export interface RoleStage {
   id: string;
-  actions?: readonly { id?: string | undefined; task: string }[] | undefined;
+  actions?: readonly { id?: string | undefined; task: string; with?: unknown }[] | undefined;
   exitGate?: readonly { task: string }[] | undefined;
 }
 
@@ -20,10 +20,18 @@ const ROLE_TASK: Record<Exclude<StageRole, "deployment">, string> = {
 const tasksOf = (stage: RoleStage): readonly { id?: string | undefined; task: string }[] => [...(stage.actions ?? []), ...(stage.exitGate ?? [])];
 const hasAction = (stage: RoleStage, task: string): boolean => (stage.actions ?? []).some((action) => action.task === task);
 
-/** The deployment stage of a pipeline: the first stage that runs a script after the stage that merges the change. Verify scripts run after it. */
+/** Whether the stage runs a script that reconciles after a crash: a deployment changes the world, so it is not replayed blindly; a check or verification is. */
+const reconciles = (stage: RoleStage): boolean =>
+  (stage.actions ?? []).some((action) => action.task === "script.run" && (action.with as { recovery?: string } | undefined)?.recovery === "reconcile");
+
+/**
+ * The deployment stage of a pipeline: among the stages that run a script after the stage that merges the change, the one that reconciles
+ * after a crash, or else the first. Scripts that only check run in stages before or after it.
+ */
 function deploymentStage<T extends RoleStage>(stages: readonly T[]): T | undefined {
   const merge = stages.findIndex((stage) => hasAction(stage, "change.merge"));
-  return merge < 0 ? undefined : stages.slice(merge + 1).find((stage) => hasAction(stage, "script.run"));
+  const scripts = merge < 0 ? [] : stages.slice(merge + 1).filter((stage) => hasAction(stage, "script.run"));
+  return scripts.find(reconciles) ?? scripts[0];
 }
 
 /**

@@ -296,7 +296,7 @@ interface RenamableTask { with?: { after?: unknown; [key: string]: unknown }; on
 interface RenamableStage { id: string; actions?: RenamableTask[]; "exit-gate"?: RenamableTask[] }
 
 /** The packaged stage list with the check-only stages a test asks for; the packaged `quality` stage is their model. */
-async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean }): Promise<unknown[]> {
+async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean; preflightBeforeDeploy?: boolean }): Promise<unknown[]> {
   const packaged = (parse(await readFile(path.join(EXAMPLES, "config/stages.yaml"), "utf8")) as Array<{ id: string; "exit-gate"?: unknown[] }>).map((stage) =>
     // The check goes first in review's exit gate, so a failure of it is the one that decides.
     options.codeGuard && stage.id === "review" ? { ...stage, "exit-gate": [{ id: "codeUnchanged", task: "change.codeUnchanged", onFail: { return: options.codeGuard.return } }, ...stage["exit-gate"]!] } : stage);
@@ -305,9 +305,11 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
   // Two check-only stages with names of their own, the second guarding the code and returning to the first.
   const polish = { ...quality, id: "polish", "exit-gate": [{ id: "pushed", task: "workspace.pushed" }] };
   const audit = { ...quality, id: "audit", "exit-gate": [{ id: "codeUnchanged", task: "change.codeUnchanged", onFail: { return: "polish" } }] };
+  // A script stage of its own after the merge, ahead of the deployment: it checks and replays safely.
+  const preflight = { ...quality, id: "preflight", actions: [{ id: "preflightScript", task: "script.run", with: { script: "./stages/verify.ts", recovery: "replay-safe" } }], "exit-gate": [{ id: "preflighted", task: "script.succeeded", with: { run: "preflightScript" }, onFail: { stop: "needs-intervention" } }] };
   const stages = packaged.flatMap((stage) => stage.id === "review"
     ? [...(options.ciGateStage ? [ciGate] : []), ...(options.codeGuardStages ? [polish, audit] : []), stage]
-    : [stage]);
+    : stage.id === "deploy" && options.preflightBeforeDeploy ? [preflight, stage] : [stage]);
   const withChecks = stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
   return options.renameStages ? renamedStages(withChecks as RenamableStage[], options.renameStages) : withChecks;
 }
@@ -315,9 +317,9 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
 async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
   interruptGrace?: string; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
-  renameStages?: Record<string, string>;
+  renameStages?: Record<string, string>; preflightBeforeDeploy?: boolean; legacyPipelines?: boolean;
 }): Promise<string> {
-  const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages || options.renameStages ? await stagesWith(options) : null;
+  const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages || options.renameStages || options.preflightBeforeDeploy ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeFile(entrypoint, [
     stringify({
@@ -335,7 +337,8 @@ async function writeConfiguration(root: string, directory: string, repository: u
       repositories: { conveyor: repository },
       ...(ownStages ? { stages: ownStages } : {}),
     }),
-    ...["providers", "harnesses", "agents", ...(ownStages ? [] : ["stages"])].map((section) => `${section}: !include builtin:${section}.yaml`),
+    // The deprecated `pipelines:` mode carries the packaged reference pipeline in place of the stage list.
+    ...["providers", "harnesses", "agents", ...(options.legacyPipelines ? ["pipelines"] : ownStages ? [] : ["stages"])].map((section) => `${section}: !include builtin:${section}.yaml`),
     "",
   ].join("\n"));
   return entrypoint;
@@ -391,6 +394,10 @@ export interface DeliveryWorldOptions {
   /** CI fails the first head with this log; the implementation attempt that follows pushes a new head, which passes. */
   ciFailsFirstHead?: string;
   deployScript?: string;
+  /** Runs the packaged legacy `pipelines:` configuration (pipeline `delivery`), unchanged, in place of the stage list. */
+  legacyPipelines?: boolean;
+  /** Puts a script stage `preflight` (replay-safe) directly before the deployment stage, whose deploy step keeps the packaged `reconcile` recovery. */
+  preflightBeforeDeploy?: boolean;
   /** The verify script, in place of the one that logs and succeeds. */
   verifyScript?: string;
   /**
@@ -485,7 +492,8 @@ function stageOverrides(root: string, options: DeliveryWorldOptions, named: (pac
   return {
     stages: {
       ...(options.ciGateOnFail ? { [named("implementation")]: { "exit-gate": { ciGate: { onFail: options.ciGateOnFail } } } } : {}),
-      [named("deploy")]: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe", ...scriptMode } } } },
+      ...(options.preflightBeforeDeploy ? { preflight: { actions: { preflightScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } } } : {}),
+      [named("deploy")]: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: options.preflightBeforeDeploy ? "reconcile" : "replay-safe", ...scriptMode } } } },
       [named("verify")]: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
     },
   };
@@ -516,6 +524,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
   const repository = { ...example.repositories.service, address: "owner/conveyor", folder, ...(options.baseTests ? { settings: await baseTestsSetting(root, example.repositories.service.settings) } : {}) };
   repository.ci = { ...repository.ci, flaky: { maxReruns: options.ciReruns ?? 0, fileIssues: true } };
   if (options.ci) repository.ci = { ...repository.ci, ...(options.ci.mode ? { mode: options.ci.mode } : {}), ...(options.ci.quality ? { quality: options.ci.quality } : {}) };
+  if (options.legacyPipelines) repository.pipeline = "delivery";
   repository.overrides = stageOverrides(root, options, named);
   const entrypoint = await writeConfiguration(root, directory, repository, options);
   const config = await loadConfig(entrypoint, undefined, { home: root });
@@ -660,7 +669,8 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
       const reported = options.agentResult?.({ stage, count: agentRuns.filter((entry) => entry === stage).length });
       if (reported) return { ...envelope(`${stage} done`), stageResult: reported };
       RECORDS[packagedOf(stage)]?.(store);
-      if (packagedOf(stage) === "planning") {
+      // The legacy pipeline has no planning stage, so its plan is recorded where the item is refined.
+      if (packagedOf(stage) === (options.legacyPipelines ? "refinement" : "planning")) {
         // tara: the plan item.setTestPlan would record, one case for the criterion.
         const issue = store.getIssue("issue")!;
         const plan = renderTestPlanSection({
