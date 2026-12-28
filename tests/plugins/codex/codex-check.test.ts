@@ -140,7 +140,9 @@ describeSandbox("runCodexCheck", () => {
       exitCode: 0,
       stderr: "",
     });
-    expect(typeof result.durationMs).toBe("number");
+    // A whole number of milliseconds that is not negative: a reversed or missing measurement is not.
+    expect(Number.isInteger(result.durationMs)).toBe(true);
+    expect(result.durationMs).toBe(Math.max(0, result.durationMs));
 
     const invocation = JSON.parse(await readFile(files.capture, "utf8")) as {
       args: string[];
