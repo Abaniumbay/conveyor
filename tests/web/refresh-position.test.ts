@@ -1524,28 +1524,44 @@ describe("dashboard live refresh position", () => {
       await animated.waitForFunction(() => document.body.classList.contains("board-motion"));
       const cellsHeight = () => animated.evaluate(() => document.getElementById("family-family-cells")!.getBoundingClientRect().height);
       const open = await cellsHeight();
-      // The row's own transition is held halfway (its clock is the page's animation, not wall time), then run to its end.
-      const heldHalfway = () => animated.evaluate(() => {
-        const cells = document.getElementById("family-family-cells")!;
-        const transition = cells.parentElement!.getAnimations().find((found) => (found as CSSTransition).transitionProperty === "grid-template-rows")!;
+      // The row's own transition is caught and paused the moment the page creates it (before it has run a frame), so
+      // it is held at the point the test sets and then taken to its end: its clock is the test's, not wall time.
+      await animated.evaluate(() => {
+        const held: CSSTransition[] = [];
+        (window as unknown as { __held: CSSTransition[] }).__held = held;
+        document.addEventListener("transitionrun", (event) => {
+          for (const animation of (event.target as Element).getAnimations()) {
+            if (animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows" && !held.includes(animation)) { animation.pause(); held.push(animation); }
+          }
+        }, true);
+      });
+      const caught = (count: number) => animated.waitForFunction((wanted) => (window as unknown as { __held: CSSTransition[] }).__held.length === wanted, count);
+      /** Sets the caught transition `index` to `fraction` of its duration, and reports the row's height there. */
+      const heldAt = (index: number, fraction: number) => animated.evaluate(([at, part]) => {
+        const transition = (window as unknown as { __held: CSSTransition[] }).__held[at!]!;
         transition.pause();
-        transition.currentTime = Number(transition.effect!.getComputedTiming().duration) / 2;
-        return cells.getBoundingClientRect().height;
-      });
-      const settled = () => animated.evaluate(async () => {
-        const running = document.getAnimations();
-        for (const animation of running) { try { animation.finish(); } catch { /* an animation without an end */ } }
-        await Promise.all(running.map((animation) => animation.finished.then(() => undefined, () => undefined)));
-      });
+        transition.currentTime = Number(transition.effect!.getComputedTiming().duration) * part!;
+        return document.getElementById("family-family-cells")!.getBoundingClientRect().height;
+      }, [index, fraction] as const);
+      const finished = (index: number) => animated.evaluate(async (at) => {
+        const transition = (window as unknown as { __held: CSSTransition[] }).__held[at]!;
+        transition.finish();
+        await transition.finished.then(() => undefined, () => undefined);
+      }, index);
       await animated.locator('[data-row-fold="family-family"]').click();
-      const midway = await heldHalfway();
+      await caught(1);
+      const midway = await heldAt(0, 0.5);
       expect(open).toBeGreaterThan(50);
       expect(midway).toBeGreaterThan(0);
       expect(midway).toBeLessThan(open);
-      await settled();
+      await finished(0);
       expect(await cellsHeight()).toBe(0);
       await animated.locator('[data-row-fold="family-family"]').click();
-      await settled();
+      await caught(2);
+      const reopening = await heldAt(1, 0.5);
+      expect(reopening).toBeGreaterThan(0);
+      expect(reopening).toBeLessThan(open);
+      await finished(1);
       expect(await cellsHeight()).toBe(open);
 
       // On a phone a family's cards are indented under the parent band, the bottom row's are not, and
