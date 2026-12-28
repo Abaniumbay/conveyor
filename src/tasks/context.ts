@@ -124,11 +124,16 @@ export interface TaskContext {
  * Engine bookkeeping that must survive a restart. `stale` are snapshot keys an act
  * invalidated and no load has refreshed yet. `returns` counts cross-stage `return`
  * routes since the item last left the pipeline; the next stage to start carries it
- * in its first cursor and the maxReturns guard compares against it.
+ * in its first cursor and the maxReturns guard compares against it. `returnsByStage` is the
+ * same count by the stage that sent the item back (absent in a context saved before it was
+ * kept: those returns have no recorded stage). `plan` identifies the test plan the count
+ * belongs to; a stage that starts under a different plan starts the count at zero.
  */
 export interface EngineState {
   stale: SnapshotKey[];
   returns: number;
+  returnsByStage?: Record<string, number>;
+  plan?: string;
 }
 
 export interface RunContext {

@@ -353,6 +353,24 @@ export function renderTestPlanSection(plan: TestPlan): string {
 }
 
 /**
+ * Identifies the recorded test plan: a replacement plan has another identity; no plan is the empty
+ * string. It hashes the parsed plan, so formatting or line endings do not change it. A body whose
+ * markers cannot be read has one fixed identity, so a broken marker neither stops a stage nor
+ * counts as a plan change.
+ */
+export function testPlanIdentity(body: string): string {
+  let section: string | undefined;
+  try {
+    section = parseManagedSections(body).sections["test-plan"];
+  } catch {
+    return "unreadable";
+  }
+  if (section === undefined) return "";
+  const plan = testPlanOf(body);
+  return createHash("sha256").update(plan ? JSON.stringify(plan) : section.replace(/\r\n/g, "\n")).digest("hex");
+}
+
+/**
  * The recorded test plan of an issue body, or null when none was recorded or the section cannot be
  * read. This is the one reader of the section; implementers, reviewers and the handover use it.
  */

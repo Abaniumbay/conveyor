@@ -1244,3 +1244,131 @@ describe("the stops the executor makes, explained with no Operator", () => {
     expect(view.whatHappened.trim()).not.toBe("");
   });
 });
+
+describe("return limit accounting", () => {
+  const stages = () => ["implementation", "ci-gate", "review"] as const;
+  const planFor = (h: Awaited<ReturnType<typeof harness>>) =>
+    pipeline(...stages().map((id) => stage(id, [ct(h.registry, "act", "test.act")], [ct(h.registry, "gate", "test.check")])));
+  /** One failing visit of a stage: a fresh stage entry whose gate fails with a return to implementation. */
+  const bounce = async (h: Awaited<ReturnType<typeof harness>>, stageId: string, exec = h.executorFor()) => {
+    h.activate();
+    h.world.checkResult.gate = () => fail("red", { route: { return: "implementation" } });
+    return h.run(planFor(h), stageId, exec);
+  };
+  const reasonOf = (outcome: StageOutcome) => (outcome as { reason: string }).reason;
+
+  test("AC-3.1 AC-2.2 the stop reason names each sending stage with its own count, and a new head changes neither", async () => {
+    const h = await harness({ maxReturns: 5 });
+    for (const [i, id] of ["ci-gate", "ci-gate", "ci-gate", "ci-gate", "review"].entries()) {
+      h.world.changeSha = `sha-${i}`; // a new head under the same plan
+      expect((await bounce(h, id)).kind).toBe("correction");
+    }
+    const outcome = await bounce(h, "review");
+    expect(outcome).toMatchObject({ kind: "stopped", state: "blocked", cause: "Return limit" });
+    const reason = reasonOf(outcome);
+    expect(reason).toMatch(/ci-gate\D+4/);
+    expect(reason).toMatch(/review\D+1/);
+    expect(reason).toContain("maxReturns 5");
+    expect(reason).toContain("last failure: red");
+    expect(reason).not.toContain("review already returned 5 times");
+  });
+
+  test("AC-2.1 a new head keeps the used returns so the limit trips at the same total", async () => {
+    const h = await harness({ maxReturns: 3 });
+    for (const id of ["ci-gate", "ci-gate", "review"]) {
+      h.world.changeSha = `head-${id}-${h.journal.getContext("issue-1")?.context.engine?.returns ?? 0}`;
+      expect((await bounce(h, id)).kind).toBe("correction");
+    }
+    h.world.changeSha = "head-final";
+    const outcome = await bounce(h, "review");
+    expect(outcome).toMatchObject({ kind: "stopped", cause: "Return limit" });
+    expect(reasonOf(outcome)).toContain("3 returns used");
+  });
+
+  test("AC-3.2 one sending stage is named alone with the full count", async () => {
+    const h = await harness({ maxReturns: 2 });
+    await bounce(h, "review");
+    await bounce(h, "review");
+    const reason = reasonOf(await bounce(h, "review"));
+    expect(reason).toContain("review 2");
+    expect(reason).not.toContain("ci-gate");
+  });
+
+  test("AC-3.4 a stop starts a fresh budget for the total and the per-stage counts", async () => {
+    const h = await harness({ maxReturns: 2 });
+    await bounce(h, "ci-gate");
+    await bounce(h, "ci-gate");
+    expect((await bounce(h, "ci-gate")).kind).toBe("stopped");
+    await bounce(h, "review");
+    await bounce(h, "review");
+    const reason = reasonOf(await bounce(h, "review"));
+    expect(reason).toContain("review 2");
+    expect(reason).not.toContain("ci-gate");
+  });
+
+  test("AC-3.5 failed checks all use returns: nothing is excluded", async () => {
+    const h = await harness({ maxReturns: 2 });
+    expect((await bounce(h, "ci-gate")).kind).toBe("correction");
+    expect((await bounce(h, "ci-gate")).kind).toBe("correction");
+    const outcome = await bounce(h, "ci-gate");
+    expect(outcome).toMatchObject({ kind: "stopped", cause: "Return limit" });
+    expect(reasonOf(outcome)).toContain("ci-gate 2");
+  });
+
+  test("AC-4.1 the used returns and their stages survive a restart on the same database", async () => {
+    const h = await harness({ maxReturns: 3 });
+    await bounce(h, "ci-gate");
+    await bounce(h, "ci-gate");
+    await bounce(h, "review");
+    const journal = new ExecutionStore(h.store.sqlite(), { now: h.now });
+    const outcome = await bounce(h, "review", h.executorFor(journal));
+    expect(outcome).toMatchObject({ kind: "stopped", cause: "Return limit" });
+    expect(reasonOf(outcome)).toMatch(/ci-gate 2/);
+    expect(reasonOf(outcome)).toMatch(/review 1/);
+  });
+
+  test("AC-4.3 a context saved without per-stage counts still loads and counts its returns", async () => {
+    const h = await harness({ maxReturns: 5 });
+    h.activate();
+    const first = await h.run(planFor(h), "review");
+    expect(first.kind).toBe("advance");
+    const stored = h.journal.getContext("issue-1")!;
+    h.journal.saveContext("issue-1", { ...stored.context, engine: { stale: [], returns: 4 } }, {
+      stage: "review", taskInstanceId: "x", expectedEpoch: h.journal.stageEpoch("issue-1"),
+    });
+    expect((await bounce(h, "review")).kind).toBe("correction");
+    const outcome = await bounce(h, "review");
+    expect(outcome).toMatchObject({ kind: "stopped", cause: "Return limit" });
+    expect(reasonOf(outcome)).toContain("5 returns used");
+  });
+
+  test("AC-1.1 AC-1.2 a stage entered under a different test plan starts with no used returns and names only the new plan's returns", async () => {
+    const h = await harness({ maxReturns: 3 });
+    const withPlan = (testPlanId: string) => (id: string) => {
+      h.activate();
+      h.world.checkResult.gate = () => fail("red", { route: { return: "implementation" } });
+      return h.executorFor().execute({ issueId: "issue-1", pipeline: planFor(h), stageId: id, baseContext: baseContext(), deps: {}, testPlanId });
+    };
+    const old = withPlan("plan-a");
+    await old("ci-gate");
+    await old("ci-gate");
+    const replaced = withPlan("plan-b");
+    for (let i = 0; i < 3; i++) expect((await replaced("review")).kind).toBe("correction");
+    const outcome = await replaced("review");
+    expect(outcome).toMatchObject({ kind: "stopped", cause: "Return limit" });
+    expect(reasonOf(outcome)).toContain("review 3");
+    expect(reasonOf(outcome)).not.toContain("ci-gate");
+  });
+
+  test("AC-1.3 the same plan id does not reset the count", async () => {
+    const h = await harness({ maxReturns: 2 });
+    const run = (id: string) => {
+      h.activate();
+      h.world.checkResult.gate = () => fail("red", { route: { return: "implementation" } });
+      return h.executorFor().execute({ issueId: "issue-1", pipeline: planFor(h), stageId: id, baseContext: baseContext(), deps: {}, testPlanId: "plan-a" });
+    };
+    await run("ci-gate");
+    await run("review");
+    expect((await run("review")).kind).toBe("stopped");
+  });
+});
