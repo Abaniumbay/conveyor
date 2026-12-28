@@ -52,6 +52,9 @@ case "$1" in
       [ -f "${dir}/fail-network" ] && { echo "network setup refused" >&2; exit 1; }
       mkdir -p "${dir}/containers"; : > "${dir}/containers/$holder"
       [ -f "${dir}/slow-network" ] && sleep 5
+      # A client that passes the stop signal on to its container and stays. Its number and its trap are in place before it
+      # says it is ready, so whoever waited for that finds both.
+      [ -f "${dir}/holder-lingers" ] && { echo $$ > "${dir}/holder-pid"; trap '' TERM INT; echo conveyor-bridge-ready; exec sleep 300; }
       echo conveyor-bridge-ready
       cat > /dev/null
       rm -f "${dir}/containers/$holder"; exit 0

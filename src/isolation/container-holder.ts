@@ -105,7 +105,10 @@ export async function startHolder(options: HolderOptions): Promise<Holder> {
       holder?.stdin.end();
       if (holder) await removeContainer(engine.engine, engine.executable, name, engine.env, engine.timeoutMs);
     } finally {
-      holder?.kill();
+      // Only the engine's client is left to end. An ordinary signal is passed on to the container, so a client whose
+      // container could not be removed lives on and keeps its starter's process from ever ending.
+      holder?.kill("SIGKILL");
+      await holder?.exited;
     }
   };
   // Calls at the same time share one removal; a failed one is never replayed, the next call removes afresh.

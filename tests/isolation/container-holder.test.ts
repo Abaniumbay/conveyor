@@ -66,6 +66,25 @@ describe("startHolder", () => {
     await again.close();
   });
 
+  test("a client that ignores the stop signal is gone when close returns, also when its container could not be removed", async () => {
+    for (const engine of ENGINES) {
+      const fake = await fakeEngines(cleanups, { bubblewrap: false });
+      const directory = await shortTemporaryDirectory("cv-hold-", { visibleInSandbox: true });
+      cleanups.push(() => rm(directory, { recursive: true, force: true }));
+      await mkdir(directory, { recursive: true });
+      await fake.flag("holder-lingers");
+      await fake.flag("rm-fails");
+      const holder = await startHolder({
+        directory, forwards: [],
+        engine: { engine, executable: path.join(fake.bin, engine), env: { PATH: fake.bin }, image: IMAGE, platform: HOST, user: { uid: 1000, gid: 1000 }, timeoutMs: 5_000, readyTimeoutMs: 5_000 },
+      });
+      const pid = Number(await Bun.file(path.join(fake.dir, "holder-pid")).text());
+      cleanups.push(() => { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } });
+      await expect(holder.close()).rejects.toThrow();
+      expect(() => process.kill(pid, 0)).toThrow();
+    }
+  });
+
   test("AC-1.4: closing a holder whose removal hangs but whose container is gone completes", async () => {
     const { fake, holder } = await start("podman");
     await rm(path.join(fake.dir, "containers", holder.name));
