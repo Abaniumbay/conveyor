@@ -1,8 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 
 import { LiveStore, type LiveEventSource, type LiveState } from "../../../src/web/app/store";
 import type { DashboardModel } from "../../../src/web/model";
-import { afterReactions } from "../../support/wait";
+import { afterReactions, advance } from "../../support/wait";
 
 function model(title = "Item 1"): DashboardModel {
   return {
@@ -156,21 +156,29 @@ describe("LiveStore", () => {
   });
 
   test("waits longer after each failed restart", async () => {
-    const { store, requests, streams } = setup([snapshot(7), { status: 500 }, { status: 500 }, snapshot(8)]);
-    await store.start();
-    streams[0]!.readyState = 2;
-    streams[0]!.onerror?.(new Event("error"));
-    await afterReactions();
-    expect(requests).toHaveLength(2);
-    // A pending retry is not doubled by a check.
-    store.check();
-    expect(streams).toHaveLength(1);
-    await Bun.sleep(1_100);
-    expect(requests).toHaveLength(3);
-    await Bun.sleep(1_100);
-    expect(requests).toHaveLength(3);
-    await Bun.sleep(1_000);
-    expect(requests).toHaveLength(4);
-    expect(streams[1]?.url).toBe("/api/v1/stream?after=8");
-  }, 10_000);
+    // The retry timer runs on the test's fake clock: the delays are 1 s, then 2 s, to the millisecond.
+    jest.useFakeTimers();
+    try {
+      const { store, requests, streams } = setup([snapshot(7), { status: 500 }, { status: 500 }, snapshot(8)]);
+      await store.start();
+      streams[0]!.readyState = 2;
+      streams[0]!.onerror?.(new Event("error"));
+      await afterReactions();
+      expect(requests).toHaveLength(2);
+      // A pending retry is not doubled by a check.
+      store.check();
+      expect(streams).toHaveLength(1);
+      await advance(999);
+      expect(requests).toHaveLength(2);
+      await advance(1);
+      expect(requests).toHaveLength(3);
+      await advance(1_999);
+      expect(requests).toHaveLength(3);
+      await advance(1);
+      expect(requests).toHaveLength(4);
+      expect(streams[1]?.url).toBe("/api/v1/stream?after=8");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

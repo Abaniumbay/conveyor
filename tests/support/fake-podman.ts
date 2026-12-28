@@ -20,7 +20,7 @@ if (existsSync(directory + "/failing.json")) {
       // A client that never answers has already made its container: it is in its pod when the wait ends.
       const at = argv.indexOf("--name");
       if (command === "run" && at >= 0) writeFileSync(directory + "/containers/" + argv[at + 1], JSON.stringify({ pid: null, owner: null, network: null, pod: rest.includes("--pod") ? rest[rest.indexOf("--pod") + 1] : null, mounts: [] }));
-      await Bun.sleep(600_000);
+      await new Promise<never>(() => setInterval(() => {}, 1 << 30));
     }
     console.error("Error: " + failure.message);
     process.exit(failure.code);
@@ -47,7 +47,7 @@ const PODS = `if (command === "pod") {
   }
   if (action === "rm") {
     if (!existsSync(pods + name)) { console.error("Error: no such pod " + name); process.exit(1); }
-    if (!rest.includes("--time")) await Bun.sleep(10_000);
+    if (!rest.includes("--time")) await new Promise(() => setInterval(() => {}, 1 << 30));
     // The pod takes its containers with it.
     for (const member of readdirSync(containers)) if (read(containers + member).pod === name) { killed(containers + member); rmSync(containers + member, { force: true }); }
     rmSync(pods + name, { force: true });
@@ -224,7 +224,7 @@ if (command === "rm") {
   const file = containers + rest.at(-1);
   if (!existsSync(file)) { console.error("Error: no such container " + rest.at(-1)); process.exit(1); }
   // As the real one: without a time it waits ten seconds for a container that does not stop when asked.
-  if (!rest.includes("--time")) await Bun.sleep(10_000);
+  if (!rest.includes("--time")) await new Promise(() => setInterval(() => {}, 1 << 30));
   const { pid } = JSON.parse(readFileSync(file, "utf8"));
   const uses = (name) => { try { return JSON.parse(readFileSync(containers + name, "utf8")).network === "container:" + rest.at(-1); } catch { return false; } };
   if (readdirSync(containers).some(uses)) { console.error("Error: container " + rest.at(-1) + " has dependent containers which must be removed before it"); process.exit(2); }

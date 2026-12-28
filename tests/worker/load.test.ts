@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { mkdtemp, readFile, rm, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,9 +10,11 @@ import {
   coordinatorMessageSchema, LOAD_MAX_SAMPLES, LOAD_RETENTION_MS, MAX_CPU_LOAD, MAX_LOAD_BYTES, WORKER_LOAD_INTERVAL_MS, WORKER_PROTOCOL_VERSION, workerMessageSchema,
 } from "../../src/worker/protocol";
 import { jobRequest, until, WORKER_FACTS as FACTS, workerWorld } from "../support/worker-world";
+import { advance, afterReactions } from "../support/wait";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -82,24 +84,29 @@ describe("a worker's load report", () => {
   });
 
   test("AC-1.3: the interval is at least a minute, also when a faster one is asked for", async () => {
-    const w = await world({ heartbeatMs: 100 });
+    const w = await world({ heartbeatMs: 600_000 });
     const identity = await joined(w);
     let calls = 0;
+    // The report timer runs on the test's fake clock: it is moved to just before the minimum, then to it.
+    jest.useFakeTimers();
     await w.start(identity, { loadSampler: () => { calls += 1; return SAMPLE; }, loadIntervalMs: 10 }).connected();
     await until(() => w.store.workers().get(identity.workerId)!.load !== null);
-    await Bun.sleep(1_000);
     expect(WORKER_LOAD_INTERVAL_MS).toBeGreaterThanOrEqual(60_000);
+    await advance(WORKER_LOAD_INTERVAL_MS - 1);
     expect(calls).toBe(1);
-    const now = new Date().toISOString();
-    expect(w.store.workers().loadHistory(identity.workerId, { from: "1970-01-01T00:00:00.000Z", to: now })).toHaveLength(1);
+    await advance(1);
+    await until(() => calls === 2);
+    await until(() => w.store.workers().loadHistory(identity.workerId, { from: "1970-01-01T00:00:00.000Z", to: new Date(Date.now() + 1).toISOString() }).length === 2);
   });
 
   test("AC-1.4: a sampler that throws or returns nothing sends nothing and keeps the connection", async () => {
     for (const loadSampler of [() => { throw new Error("no statfs"); }, () => null]) {
       const w = await world({ heartbeatMs: 100 });
       const identity = await joined(w);
-      await w.start(identity, { loadSampler }).connected();
-      await Bun.sleep(350);
+      let asked = 0;
+      await w.start(identity, { loadSampler: () => { asked += 1; return loadSampler(); } }).connected();
+      await until(() => asked >= 1);
+      await afterReactions();
       expect(w.presence(identity.workerId)).toBe("connected");
       expect(w.store.workers().get(identity.workerId)!.load).toBeNull();
     }
@@ -120,7 +127,6 @@ describe("the coordinator's message schema", () => {
     const peer = await speak(w, await joined(w));
     for (let i = 0; i < 3; i += 1) peer.send({ ...REPORT, cpuLoad: i / 10 });
     await peer.sync();
-    await Bun.sleep(300);
     expect(peer.socket.readyState).toBe(WebSocket.OPEN);
     const after = peer.frames.slice(peer.frames.findIndex((frame) => frame.type === "welcome") + 1);
     expect(after).toEqual([{ type: "renewed", sequence: 0, jobs: 0 }]);
@@ -135,7 +141,6 @@ describe("a worker without load values", () => {
     expect(peer.frames.some((frame) => frame.type === "refused")).toBe(false);
     for (let sequence = 0; sequence < 6; sequence += 1) {
       await peer.sync(sequence);
-      await Bun.sleep(100);
       expect(w.presence(identity.workerId)).toBe("connected");
     }
     expect(w.store.workers().get(identity.workerId)!.load).toBeNull();

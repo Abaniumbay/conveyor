@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,10 +13,11 @@ import { GitHubAdapter, type GitHubTransport, type GitHubTransportRequest } from
 import { renderDashboard } from "../support/render-dashboard";
 import { githubPlugins } from "../support/plugins";
 import { dashboardViews } from "../support/dashboard";
-import { until as waitUntil, afterReactions } from "../support/wait";
+import { until as waitUntil, afterReactions, advance } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -564,11 +565,13 @@ describe("persisted wake-ups", () => {
   });
 
   test("closing the service cancels delayed infrastructure retries", async () => {
+    jest.useFakeTimers();
     const { first } = await setup();
     const internals = first.service as unknown as { retryLater(issueId: string, delayMs: number): void };
     internals.retryLater("issue", 10);
     await first.service.close();
-    await Bun.sleep(25);
+    await advance(25);
+    expect(first.executed).toEqual([]);
   });
 
   test("reconciliation resetting the warning does not lose a parked item's status line", async () => {
@@ -1002,7 +1005,7 @@ describe("an item that waits for its environment", () => {
     const { first, check } = await waitingForEnvironment();
     // Only one of two prerequisites passes: the shared problem stays open, and the item is still looked at, to wait again with the one that remains.
     check(["command:npm"]);
-    await Bun.sleep(50);
+    await waitUntil(() => first.executed.length > 0);
     expect(first.executed).toEqual(["issue"]);
     await first.service.close();
   });

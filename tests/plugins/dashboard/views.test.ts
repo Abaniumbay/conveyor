@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,7 +22,7 @@ import { parseManagedSections } from "../../../src/source/managed-sections";
 import { dashboardOf, dashboardViews, webDependenciesOf } from "../../support/dashboard";
 import { pluginContext, PluginRegistry } from "../../../src/core/plugins";
 import { PLUGINS } from "../../../src/plugins";
-import { until as waitUntil } from "../../support/wait";
+import { until as waitUntil, advance, advanceUntil } from "../../support/wait";
 
 const temporaryDirectories: string[] = [];
 
@@ -31,6 +31,7 @@ const shippedHarnesses = (config: ConveyorConfig) =>
   new PluginRegistry(PLUGINS.filter((plugin) => plugin.role === "harness"), pluginContext(config)).harnesses();
 
 afterEach(async () => {
+  jest.useRealTimers();
   log.configure({ sinks: [new ConsoleSink()] });
   await Promise.all(temporaryDirectories.splice(0).map((directory) =>
     rm(directory, { recursive: true, force: true }),
@@ -3635,6 +3636,7 @@ describe("the load of each worker on the dashboard and on its page", () => {
   });
 
   test("a load report recorded while a dashboard listens reaches it as a patch with the new load [AC-1.2]", async () => {
+    jest.useFakeTimers();
     const w = await world();
     const pi = w.join("pi");
     const feed = new DashboardFeed({
@@ -3647,9 +3649,10 @@ describe("the load of each worker on the dashboard and on its page", () => {
     const loadOf = () => model.system.workers!.find(({ name }) => name === "pi")!.load;
     expect(loadOf()).toBeNull();
     const subscription = feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
-    await Bun.sleep(40);
+    await advance(0);
     w.store.workers().recordLoad(pi.id, sample(0.6, 3 * GIB, 120 * GIB), ago(60_000));
-    await Bun.sleep(150);
+    await advance(10);
+    await advance(20);
     subscription.unsubscribe();
     feed.close();
     expect(loadOf()).toMatchObject({ at: ago(60_000), cpuLoad: 0.6, memoryUsedBytes: 3 * GIB });
@@ -3786,20 +3789,21 @@ describe("items that wait too long for their source in Needs you", () => {
   });
 
   test("AC-5.4: an open dashboard is sent the item when only time has passed, and its removal when the wait ends", async () => {
+    jest.useFakeTimers();
     const w = await world();
     w.add("waiting", 14);
     const model = w.feed.snapshot().model;
     // The feed compares what no event reports on each status read, the first of them at once.
     const open = () => w.feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
     const until = async (needsYou: boolean) => {
-      await waitUntil(() => !(model.items.waiting!.needsYou !== needsYou));
+      await advanceUntil(() => model.items.waiting!.needsYou === needsYou, 100);
       return model.items.waiting!.needsYou;
     };
     const first = open();
     // Let the rebuild that adding the item caused pass, so that only time can cause the next one.
-    await Bun.sleep(700);
+    for (let step = 0; step < 35; step += 1) await advance(20);
     const builds = w.feed.builds;
-    await Bun.sleep(400);
+    for (let step = 0; step < 20; step += 1) await advance(20);
     expect(w.feed.builds).toBe(builds);
     expect(model.items.waiting!.needsYou).toBe(false);
     first.unsubscribe();
