@@ -111,7 +111,7 @@ test("AC-2.1 the downloaded and stored artifact names carry the job's Bun versio
 test("AC-3.1 AC-4.1 AC-5.1 both coverage steps use the downloaded report as a guarded baseline", async () => {
   const steps = (await workflow()).jobs.check!.steps;
   const downloadIndex = steps.findIndex((step) => step.name === "Download latest main LCOV");
-  const dir = steps[downloadIndex]!.with!.path;
+  const dir = steps[downloadIndex]!.with!.path!;
   const escaped = dir.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   const guarded = new RegExp(`if \\[\\[ -e ${escaped}/lcov\\.info \\]\\]; then\\s+baseline=\\(--baseline-lcov ${escaped}/lcov\\.info\\)\\s+fi`);
   for (const [name, command] of [
