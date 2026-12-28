@@ -153,9 +153,9 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
       throw new Error(`cannot create an egress socket at ${socket}: path is longer than ${MAX_SOCKET_PATH} bytes; use a shorter settings.artifacts directory`);
     }
   }
-  // What the run asks for is checked before the engine is asked anything; then whatever can fail before anything starts (service user, image, engine) fails first.
-  if (container && options.filesystem) validateAgentMounts(container, options.filesystem);
+  // Whatever can fail before anything starts (service user, image, engine) fails first.
   const prepared = container ? await prepareAgentContainer(container) : undefined;
+  if (container && options.filesystem) validateAgentMounts(container, options.filesystem);
   await mkdir(directory, { recursive: true });
   const token = randomBytes(32).toString("base64url");
   const seams = { ...(policy.resolve ? { resolve: policy.resolve } : {}), ...(policy.dial ? { dial: policy.dial } : {}) };
