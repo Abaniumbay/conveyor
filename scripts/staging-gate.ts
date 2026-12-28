@@ -4,6 +4,9 @@
 //
 //   bun run scripts/staging-gate.ts --conveyor <executable> --home <staging home> --sample <owner/repo>
 //     --repository <configured id> --source <owner/repo of Conveyor> [--worker-commit-file <path>] [--settings-home <dir>]...
+//     --dashboard <staging dashboard address> --dashboard-user <account> [--container-sample <owner/repo> --container-repository <configured id>]
+//
+// The dashboard account's password is read from the environment variable STAGING_GATE_DASHBOARD_PASSWORD, never from the command line.
 
 import { readFile } from "node:fs/promises";
 
@@ -16,6 +19,12 @@ export interface Outcome {
   transitions: Transition[];
   /** Attempts of the latest CI run of the item's change; null when it has none. */
   ciAttempts: number | null;
+  /** The item's explanation's what-happened sentence; empty or absent when it did not stop. */
+  whatHappened?: string;
+  /** Whether a change of the item was merged; absent when the scenario does not read it. */
+  merged?: boolean;
+  /** Who cleared the item's stop, as the dashboard's report records it; null when none did; absent when the scenario does not read it. */
+  clearedBy?: string | null;
 }
 
 export interface Scenario {
@@ -23,6 +32,10 @@ export interface Scenario {
   title: (tag: string) => string;
   body: (tag: string) => string;
   labels: string[];
+  /** The sample repository the item is created in: the main one unless this says otherwise. */
+  sample?: "container";
+  /** Facts beyond the item's state that the check reads. */
+  facts?: Array<"merged" | "clearedBy">;
   /** What is wrong with the outcome; empty when the scenario passed. */
   check: (outcome: Outcome) => string[];
 }
@@ -39,6 +52,31 @@ const probeFailure = (words: string[]) => (outcome: Outcome) => expectThat([
   [stops(outcome) === 1, `it stopped ${stops(outcome)} times`],
   ...words.map((word): [boolean, string] => [outcome.why.includes(word), `why does not show "${word}"`]),
 ]);
+
+/** What the container engine reports when it cannot prepare the image (`<engine> could not pull image <reference> ...`). */
+export const CONTAINER_START_ERROR = "could not pull image";
+/** The image reference of the staging sample repository whose container cannot start; no registry holds it. */
+export const MISSING_IMAGE = "example.com/conveyor-staging/does-not-exist:never";
+/** The line the staging deploy script writes before it fails. */
+export const DEPLOY_ERROR_LINE = "ERROR: staging deploy: the target refused the release";
+/** What an item's why says when the return limit stopped it. */
+export const RETURN_LIMIT_SENTENCE = "sent back the maximum number of times";
+/** What the code host reports when a branch has nothing to open a pull request for. */
+export const NOTHING_TO_CHANGE = "nothing to open a pull request for";
+/** The line the sample's CI step writes the one time it fails for an item the Operator clears. */
+export const CLEARS_ERROR_LINE = "ERROR: staging scenario: this check fails once";
+
+const lastStop = (outcome: Outcome) => outcome.transitions.filter((transition) => transition.kind === "stopped").at(-1);
+/** The line of the failure that sent the item back last: its `ERROR:` line, else its whole reason. */
+function lastSendBackLine(outcome: Outcome): string | null {
+  const reason = outcome.transitions.filter((transition) => transition.kind === "correction").at(-1)?.reason?.trim();
+  if (!reason) return null;
+  return reason.split("\n").map((line) => line.trim()).find((line) => line.includes("ERROR:")) ?? reason;
+}
+const notStopped = (outcome: Outcome): Array<[boolean, string]> => [
+  [outcome.state === "stopped", `the item is ${outcome.state}, not stopped`],
+  [stops(outcome) === 1, `it stopped ${stops(outcome)} times`],
+];
 
 export const SCENARIOS: Scenario[] = [
   {
@@ -66,7 +104,125 @@ export const SCENARIOS: Scenario[] = [
       [outcome.ciAttempts === 1, `the CI run has ${outcome.ciAttempts} attempts, not 1`],
     ]),
   },
+  {
+    id: "container-cannot-start", labels: [], sample: "container", title: (tag) => `Add \`greet ${command(tag, "ct")}\` command`, body: (tag) => feature(command(tag, "ct")),
+    check: probeFailure([CONTAINER_START_ERROR, "does-not-exist"]),
+  },
+  {
+    id: "deploy-fails", labels: ["deploy-fail"], title: (tag) => `Add \`greet ${command(tag, "dp")}\` command`, body: (tag) => feature(command(tag, "dp")),
+    check: (outcome) => {
+      const stoppedAt = lastStop(outcome)?.fromStage;
+      return expectThat([
+        ...notStopped(outcome),
+        [stoppedAt === undefined || stoppedAt === "deploy", `it stopped at ${stoppedAt}, not at deploy`],
+        [outcome.why.includes(DEPLOY_ERROR_LINE), `why does not show "${DEPLOY_ERROR_LINE}"`],
+      ]);
+    },
+  },
+  {
+    id: "review-limit", labels: ["review-limit"], title: (tag) => `Add \`greet ${command(tag, "rl")}\` command`, body: (tag) => feature(command(tag, "rl")),
+    check: (outcome) => {
+      const line = lastSendBackLine(outcome);
+      return expectThat([
+        ...notStopped(outcome),
+        [(outcome.whatHappened ?? "").includes(RETURN_LIMIT_SENTENCE), `the stop is not a return-limit stop: what happened is "${outcome.whatHappened ?? ""}"`],
+        [line !== null, "the item was never sent back"],
+        [line === null || outcome.why.includes(line), `why does not show the failure that sent it back last ("${line}")`],
+      ]);
+    },
+  },
+  {
+    id: "nothing-to-change", labels: [], facts: ["merged"], title: (tag) => `Make \`greet hello\` print \`Hello, <name>!\` ${tag}`,
+    body: () => "The sample already does this. Change nothing: report that there is nothing to change.",
+    check: (outcome) => expectThat([
+      ...notStopped(outcome),
+      [outcome.merged !== true, "a change was merged although there was nothing to change"],
+      [outcome.why.includes(NOTHING_TO_CHANGE), `why does not show "${NOTHING_TO_CHANGE}"`],
+    ]),
+  },
+  {
+    id: "operator-clears-stop", labels: ["operator-clears-stop"], facts: ["clearedBy"], title: (tag) => `Add \`greet ${command(tag, "op")}\` command`, body: (tag) => feature(command(tag, "op")),
+    check: (outcome) => expectThat([
+      [isDone(outcome), `the item is ${outcome.state} at ${outcome.stage}, not done`],
+      [stops(outcome) === 1, `it stopped ${stops(outcome)} times`],
+      [outcome.clearedBy === "Operator", `the stop was cleared by ${outcome.clearedBy ?? "nobody"}, not the Operator`],
+      [outcome.transitions.some((transition) => transition.kind === "stopped" && (transition.reason ?? "").includes(CLEARS_ERROR_LINE)), `the recorded stop reason does not show "${CLEARS_ERROR_LINE}"`],
+    ]),
+  },
 ];
+
+/** The dashboard's Why of a stopped item must be the why Conveyor recorded, whitespace ignored. */
+export function dashboardProblems(scenarioId: string, outcome: Outcome, shownWhy: string | null): string[] {
+  if (outcome.state !== "stopped") return [];
+  const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
+  if (shownWhy === null || collapse(shownWhy) === "") return [`${scenarioId}: the dashboard shows no Why for the stopped item`];
+  return collapse(shownWhy) === collapse(outcome.why) ? [] : [`${scenarioId}: the dashboard's Why is not the recorded why`];
+}
+
+/** Reads the dashboard for every item that ended stopped, and only those; the problems of each, prefixed with its scenario. */
+export async function dashboardChecks(items: Array<{ id: string; outcome: Outcome }>, read: (id: string) => Promise<string | null>): Promise<string[]> {
+  const problems: string[] = [];
+  for (const { id, outcome } of items) {
+    if (outcome.state === "stopped") problems.push(...dashboardProblems(id, outcome, await read(id)));
+  }
+  return problems;
+}
+
+export interface DashboardAccount { address: string; username: string; password: string }
+export interface DashboardSession {
+  /** The text of the Why on the item's page, or null when the page shows none. */
+  why(repository: string, number: number): Promise<string | null>;
+  /** The actor that cleared the item's stop according to the dashboard's report, or null when no cleared stop is listed for it. */
+  clearedBy(repository: string, number: number): Promise<string | null>;
+  close(): Promise<void>;
+}
+
+/** Signs in to the dashboard in Chromium; rejects with a message that names the failed sign-in. The password is never part of a message. */
+export async function openDashboard(account: DashboardAccount): Promise<DashboardSession> {
+  const { chromium } = await import("playwright");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const base = account.address.replace(/\/+$/, "");
+    await page.goto(`${base}/login`, { timeout: 30_000 });
+    await page.locator('input[name="username"]').fill(account.username);
+    await page.locator('input[name="password"]').fill(account.password);
+    const [response] = await Promise.all([
+      page.waitForResponse((candidate) => candidate.request().method() === "POST" && new URL(candidate.url()).pathname === "/login", { timeout: 30_000 }),
+      page.locator('button[type="submit"]').click(),
+    ]);
+    if (response.status() >= 400) throw new Error(`cannot sign in to the dashboard at ${base} as ${account.username}: it answered ${response.status()}, the credentials were not accepted`);
+    await page.waitForLoadState("load");
+    return {
+      async why(repository, number) {
+        await page.goto(`${base}/issues/${encodeURIComponent(repository)}/${number}`, { timeout: 30_000 });
+        const why = page.locator('[data-stop-part="why"]').first();
+        try { await why.waitFor({ state: "attached", timeout: 15_000 }); } catch { return null; }
+        return await why.textContent();
+      },
+      async clearedBy(repository, number) {
+        for (const actor of ["Operator", "Person", "Conveyor", "Not recorded"]) {
+          const query = new URLSearchParams({ period: "7d", repository, figure: "actor-stops", value: actor });
+          const answer = await page.request.get(`${base}/api/v1/reports/drilldown?${query}`);
+          if (!answer.ok()) throw new Error(`the dashboard's report of stops cleared by ${actor} answered ${answer.status()}`);
+          const entries = ((await answer.json()) as { drilldown: { entries: Array<{ repository: string; number: number }> } }).drilldown.entries;
+          if (entries.some((entry) => entry.repository === repository && entry.number === number)) return actor;
+        }
+        return null;
+      },
+      close: () => browser.close(),
+    };
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+}
+
+/** The Why Chromium shows on an item's dashboard page, signed in with `account`. */
+export async function readDashboardWhy(account: DashboardAccount, repository: string, number: number): Promise<string | null> {
+  const session = await openDashboard(account);
+  try { return await session.why(repository, number); } finally { await session.close(); }
+}
 
 async function run(argv: string[]): Promise<{ code: number; out: string; err: string }> {
   const child = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe" });
@@ -80,9 +236,20 @@ async function must(argv: string[]): Promise<string> {
   return result.out;
 }
 
-function options(argv: string[]) {
+const OPTION_NAMES = [
+  "--conveyor", "--home", "--sample", "--repository", "--source", "--worker-commit-file", "--settings-home",
+  "--dashboard", "--dashboard-user", "--container-sample", "--container-repository",
+];
+/** The variable that holds the dashboard account's password: a password on the command line would show in the process list. */
+export const PASSWORD_VARIABLE = "STAGING_GATE_DASHBOARD_PASSWORD";
+
+export function options(argv: string[]) {
   const values = new Map<string, string[]>();
-  for (let index = 0; index < argv.length; index += 2) values.set(argv[index]!, [...(values.get(argv[index]!) ?? []), argv[index + 1]!]);
+  for (let index = 0; index < argv.length; index += 2) {
+    const name = argv[index]!;
+    if (!OPTION_NAMES.includes(name)) throw new Error(`unknown option ${name}`);
+    values.set(name, [...(values.get(name) ?? []), argv[index + 1] ?? ""]);
+  }
   const one = (name: string): string => {
     const value = values.get(name)?.[0];
     if (!value) throw new Error(`missing ${name}`);
@@ -91,11 +258,21 @@ function options(argv: string[]) {
   return {
     conveyor: one("--conveyor"), home: one("--home"), sample: one("--sample"), repository: one("--repository"), source: one("--source"),
     workerCommitFile: values.get("--worker-commit-file")?.[0] ?? null, settingsHomes: values.get("--settings-home") ?? [],
+    dashboard: values.get("--dashboard")?.[0] ?? null, dashboardUser: values.get("--dashboard-user")?.[0] ?? null,
+    containerSample: values.get("--container-sample")?.[0] ?? null, containerRepository: values.get("--container-repository")?.[0] ?? null,
   };
 }
 type Options = ReturnType<typeof options>;
 
 const MINUTE = 60_000;
+
+/** The dashboard account the gate signs in with; a missing part is a problem, never a skipped check. */
+function dashboardAccount(at: Options): DashboardAccount {
+  const password = process.env[PASSWORD_VARIABLE];
+  const missing = [at.dashboard ? null : "--dashboard", at.dashboardUser ? null : "--dashboard-user", password ? null : PASSWORD_VARIABLE].filter((name) => name !== null);
+  if (missing.length > 0) throw new Error(`the dashboard account is not given: ${missing.join(", ")} missing`);
+  return { address: at.dashboard!, username: at.dashboardUser!, password: password! };
+}
 
 /** Waits until the coordinator and, when a file records it, the worker run `commit`. */
 async function awaitBuild(at: Options, commit: string): Promise<void> {
@@ -114,9 +291,18 @@ async function outcomeOf(at: Options, issue: number): Promise<Outcome> {
   const item = `${at.repository}:${issue}`;
   const shown = await run([at.conveyor, "item", "show", item, "--home", at.home, "--json"]);
   if (shown.code !== 0) return { stage: null, state: null, why: "", transitions: [], ciAttempts: null };
-  const view = JSON.parse(shown.out) as { stage: string | null; state: string | null; explanation: { why?: string } | null };
+  const view = JSON.parse(shown.out) as { stage: string | null; state: string | null; explanation: { why?: string; whatHappened?: string } | null };
   const history = JSON.parse(await must([at.conveyor, "item", "history", item, "--home", at.home, "--json"])) as { transitions: Transition[] };
-  return { stage: view.stage, state: view.state, why: view.explanation?.why ?? "", transitions: history.transitions, ciAttempts: await ciAttempts(at, issue) };
+  return {
+    stage: view.stage, state: view.state, why: view.explanation?.why ?? "", whatHappened: view.explanation?.whatHappened ?? "",
+    transitions: history.transitions, ciAttempts: await ciAttempts(at, issue),
+  };
+}
+
+/** Whether a pull request of the item's branch was merged. */
+async function wasMerged(at: Options, issue: number): Promise<boolean> {
+  const merged = JSON.parse(await must(["gh", "pr", "list", "-R", at.sample, "--state", "merged", "-L", "30", "--json", "headRefName"])) as Array<{ headRefName: string }>;
+  return merged.some((entry) => entry.headRefName.startsWith(`conveyor/${issue}-`));
 }
 
 async function ciAttempts(at: Options, issue: number): Promise<number | null> {
@@ -133,27 +319,43 @@ async function createItem(at: Options, scenario: Scenario, tag: string): Promise
   return Number(url.split("/").at(-1));
 }
 
+/** The options of the sample repository a scenario's item lives in; null when the staging setup for it was not given. */
+function siteOf(at: Options, scenario: Scenario): Options | null {
+  if (scenario.sample !== "container") return at;
+  return at.containerSample && at.containerRepository ? { ...at, sample: at.containerSample, repository: at.containerRepository } : null;
+}
+
+interface Pending { scenario: Scenario; site: Options | null; issue: number; outcome?: Outcome }
+
 /** Creates one item per scenario, waits for each to finish or stop, and returns what was wrong with each. */
-async function scenarios(at: Options, tag: string): Promise<string[]> {
-  const items: Array<{ scenario: Scenario; issue: number; outcome?: Outcome }> = [];
-  for (const scenario of SCENARIOS) items.push({ scenario, issue: await createItem(at, scenario, tag) });
+async function scenarios(at: Options, tag: string, dashboard: DashboardSession): Promise<string[]> {
+  const items: Pending[] = [];
+  for (const scenario of SCENARIOS) {
+    const site = siteOf(at, scenario);
+    items.push({ scenario, site, issue: site ? await createItem(site, scenario, tag) : 0 });
+  }
   const deadline = Date.now() + 60 * MINUTE;
-  while (items.some((item) => !item.outcome) && Date.now() < deadline) {
+  const open = (item: Pending) => item.site !== null && !item.outcome;
+  while (items.some(open) && Date.now() < deadline) {
     await Bun.sleep(30_000);
-    for (const item of items) {
-      if (item.outcome) continue;
-      const outcome = await outcomeOf(at, item.issue);
-      if (settled(outcome)) item.outcome = outcome;
+    for (const item of items.filter(open)) {
+      const outcome = await outcomeOf(item.site!, item.issue);
+      if (!settled(outcome)) continue;
+      if (item.scenario.facts?.includes("merged")) outcome.merged = await wasMerged(item.site!, item.issue);
+      if (item.scenario.facts?.includes("clearedBy")) outcome.clearedBy = await dashboard.clearedBy(item.site!.repository, item.issue);
+      item.outcome = outcome;
     }
   }
   const problems: string[] = [];
-  for (const { scenario, issue, outcome } of items) {
-    const found = outcome ? scenario.check(outcome) : ["it did not finish or stop within an hour"];
+  for (const { scenario, site, issue, outcome } of items) {
+    const found = !site ? ["--container-sample and --container-repository are needed for this scenario"]
+      : outcome ? [...scenario.check(outcome), ...await dashboardChecks([{ id: scenario.id, outcome }], () => dashboard.why(site.repository, issue))] : ["it did not finish or stop within an hour"];
     console.log(`${found.length === 0 ? "pass" : "FAIL"}  ${scenario.id}  #${issue}${found.map((problem) => `\n        ${problem}`).join("")}`);
     problems.push(...found.map((problem) => `${scenario.id} (#${issue}): ${problem}`));
+    if (!site) continue;
     // Closed either way, so the next run starts from a clean board; the history stays on the item.
-    await run(["gh", "issue", "close", String(issue), "-R", at.sample, "--comment", "Staging scenario finished."]);
-    await closeChanges(at, issue);
+    await run(["gh", "issue", "close", String(issue), "-R", site.sample, "--comment", "Staging scenario finished."]);
+    await closeChanges(site, issue);
   }
   return problems;
 }
@@ -187,7 +389,8 @@ async function main(): Promise<number> {
   let problems: string[];
   try {
     await awaitBuild(at, commit);
-    problems = [...await settingsProblems(at), ...await scenarios(at, tag)];
+    const dashboard = await openDashboard(dashboardAccount(at));
+    try { problems = [...await settingsProblems(at), ...await scenarios(at, tag, dashboard)]; } finally { await dashboard.close(); }
   } catch (error) {
     problems = [error instanceof Error ? error.message : String(error)];
   }
