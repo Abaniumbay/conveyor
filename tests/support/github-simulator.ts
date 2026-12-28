@@ -69,6 +69,22 @@ export interface SimulatedRepository {
   permissions: Map<string, string>;
 }
 
+/** An issue's events as GitHub's events API returns them; without a recorded history each label reads as added by `maintainer` long ago. */
+function eventsOf(issue: SimulatedIssue): unknown[] {
+  if (issue.events) {
+    return issue.events.map((event) => ({
+      id: event.id, event: event.event, label: { name: event.label }, actor: event.login === null ? null : { login: event.login }, created_at: event.createdAt,
+    }));
+  }
+  return issue.labels.map((name, index) => ({
+    id: index + 1, event: "labeled", label: { name }, actor: { login: "maintainer" }, created_at: "2026-01-01T00:00:00Z",
+  }));
+}
+
+function permissionOf(repository: SimulatedRepository, login: string): { permission: string } {
+  return { permission: repository.permissions.get(decodeURIComponent(login).toLowerCase()) ?? "write" };
+}
+
 const notFound = (request: GitHubTransportRequest) =>
   new GitHubTransportError(`GitHub API ${request.method} ${request.path} failed: Not Found (HTTP 404)`, 1, "gh: Not Found (HTTP 404)");
 
@@ -242,14 +258,7 @@ export class GitHubSimulator implements GitHubTransport {
     if ((match = /^issues\/(\d+)\/events$/.exec(rest)) && method === "GET") {
       const issue = issueOf(match[1]!);
       if (!issue) return notFound(request);
-      if (issue.events) {
-        return issue.events.map((event) => ({
-          id: event.id, event: event.event, label: { name: event.label }, actor: event.login === null ? null : { login: event.login }, created_at: event.createdAt,
-        }));
-      }
-      return issue.labels.map((name, index) => ({
-        id: index + 1, event: "labeled", label: { name }, actor: { login: "maintainer" }, created_at: "2026-01-01T00:00:00Z",
-      }));
+      return eventsOf(issue);
     }
     if ((match = /^issues\/(\d+)\/sub_issues$/.exec(rest)) && method === "GET") {
       const issue = issueOf(match[1]!);
@@ -304,9 +313,7 @@ export class GitHubSimulator implements GitHubTransport {
       }
       return notFound(request);
     }
-    if ((match = /^collaborators\/([^/]+)\/permission$/.exec(rest)) && method === "GET") {
-      return { permission: repository.permissions.get(decodeURIComponent(match[1]!).toLowerCase()) ?? "write" };
-    }
+    if ((match = /^collaborators\/([^/]+)\/permission$/.exec(rest)) && method === "GET") return permissionOf(repository, match[1]!);
     if (rest === "labels") {
       if (method === "GET") return [...repository.labels].map((name) => ({ name }));
       if (method === "POST") {

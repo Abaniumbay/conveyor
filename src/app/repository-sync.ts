@@ -536,8 +536,7 @@ export class RepositorySync {
       const listing = this.#issueListing(id, kind);
       // Nothing delivers a polled repository's changes, so what the mirror holds about it can hide a
       // label added since: read the listing and the issues' event histories from GitHub.
-      const polled = kind === "full" && this.#deps.webhooks.url(id) === null;
-      if (polled) this.#deps.source.forgetIssueReads?.(repository.address);
+      this.#forgetPolledReads(id, kind, repository.address);
       const result = await reconcileRepository({
         ...this.#reconcileInput(id, repository),
         onApply: (prior, sourceIssue) => {
@@ -694,6 +693,10 @@ export class RepositorySync {
    * repository: since its previous listing in this run, or after a restart since the newest change it
    * stored. `finish` records a successful read.
    */
+  #forgetPolledReads(id: string, kind: "full" | "changed", address: string): void {
+    if (kind === "full" && this.#deps.webhooks.url(id) === null) this.#deps.source.forgetIssueReads?.(address);
+  }
+
   #issueListing(repositoryId: string, mode: "full" | "changed"): { since?: string; finish(): void } {
     const startedAt = Date.now();
     const since = mode === "changed" ? this.#issueListings.get(repositoryId)?.since ?? this.#storedSince(repositoryId) : undefined;

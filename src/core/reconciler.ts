@@ -98,6 +98,33 @@ function itemFields(input: ReconcileRepositoryInput, sourceIssue: SourceIssue) {
   return { repository: input.repository.id, item: `${input.repository.id}:${sourceIssue.number}` };
 }
 
+async function readProvenance(input: ReconcileRepositoryInput, sourceIssue: SourceIssue) {
+  try {
+    return await input.source.getIssueProvenance(input.repository.address, sourceIssue.number, input.labels.enrollment);
+  } catch (error) {
+    log.warn("Enrollment provenance could not be read", itemFields(input, sourceIssue), error);
+    throw error;
+  }
+}
+
+async function listIssues(input: ReconcileRepositoryInput) {
+  try {
+    return await input.source.listIssues(input.repository.address, input.since !== undefined ? { since: input.since } : {});
+  } catch (error) {
+    log.warn("Issue listing could not be fetched", { repository: input.repository.id }, error);
+    throw error;
+  }
+}
+
+function blockedEnrollmentWarning(input: ReconcileRepositoryInput, sourceIssue: SourceIssue, provenance: SourceEventActor | "unchanged" | null, decision: TrustDecision): string {
+  const actor = provenance === "unchanged" ? null : provenance;
+  const fields = itemFields(input, sourceIssue);
+  if (decision.unavailable) log.warn("Enrollment blocked: the labeler's permission could not be verified", { ...fields, labeler: actor?.login }, decision.error);
+  else if (actor === null || actor.login === null) log.warn("Enrollment blocked: the label has no verifiable actor", fields);
+  else log.warn("Enrollment blocked: the labeler is untrusted", { ...fields, labeler: actor.login });
+  return enrollmentWarning(actor, decision.unavailable);
+}
+
 function enrollmentWarning(actor: SourceEventActor | null, unavailable: boolean): string {
   if (unavailable) return "Enrollment blocked: the conveyor label actor could not be verified.";
   if (actor === null || actor.login === null) return "Enrollment blocked: the conveyor label has no verifiable actor.";
@@ -147,20 +174,13 @@ async function acceptedSnapshot(input: ReconcileRepositoryInput, sourceIssue: So
   // an outage so the caller retries without replacing the existing projection.
   const provenance: { enrollment: SourceEventActor | "unchanged" | null; title: SourceEventActor | "unchanged" | null; body: SourceEventActor | "unchanged" | null } = answered
     ? delivered
-    : await input.source.getIssueProvenance(input.repository.address, sourceIssue.number, input.labels.enrollment).catch((error: unknown) => {
-      log.warn("Enrollment provenance could not be read", itemFields(input, sourceIssue), error);
-      throw error;
-    });
+    : await readProvenance(input, sourceIssue);
   const enrollment: TrustDecision = provenance.enrollment === "unchanged" ? { trusted: true, unavailable: false } : await decideTrust(input, provenance.enrollment);
   if (!enrollment.trusted) {
-    const actor = provenance.enrollment === "unchanged" ? null : provenance.enrollment;
-    if (enrollment.unavailable) log.warn("Enrollment blocked: the labeler's permission could not be verified", { ...itemFields(input, sourceIssue), labeler: actor?.login }, enrollment.error);
-    else if (actor === null || actor.login === null) log.warn("Enrollment blocked: the label has no verifiable actor", itemFields(input, sourceIssue));
-    else log.warn("Enrollment blocked: the labeler is untrusted", { ...itemFields(input, sourceIssue), labeler: actor.login });
     return {
       title: prior?.title ?? "", body: prior?.body ?? "", acceptedTextAt: prior?.acceptedTextAt ?? null,
       enrollmentTrusted: false,
-      warnings: [enrollmentWarning(provenance.enrollment === "unchanged" ? null : provenance.enrollment, enrollment.unavailable)],
+      warnings: [blockedEnrollmentWarning(input, sourceIssue, provenance.enrollment, enrollment)],
     };
   }
   if (prior === null || prior === undefined || prior.acceptedTextAt === null || prior.acceptedTextAt === undefined) {
@@ -269,10 +289,7 @@ export async function reconcileRepository(
 
   let sourceIssues = input.issues
     ? [...input.issues]
-    : await input.source.listIssues(input.repository.address, input.since !== undefined ? { since: input.since } : {}).catch((error: unknown) => {
-      log.warn("Issue listing could not be fetched", { repository: input.repository.id }, error);
-      throw error;
-    });
+    : await listIssues(input);
   const goneNumbers: number[] = [];
   if (input.includeIssueNumbers && input.includeIssueNumbers.length > 0) {
     if (!input.source.getIssue) throw new Error("source adapter cannot refresh webhook-named issues");
