@@ -3,6 +3,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { explainStop } from "../../src/core/stop-explanation";
 import type { CommandActor } from "../../src/commands/bus";
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
+import { until as waitUntil } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
 afterEach(async () => { setSystemTime(); await world?.close(); world = null; });
@@ -11,12 +12,8 @@ const OWNER: CommandActor = { kind: "user", id: "owner", name: "owner", role: "s
 const T0 = new Date("2026-12-26T12:00:00Z");
 const minutes = (count: number) => new Date(T0.getTime() + count * 60_000);
 
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 300; attempt += 1) {
-    if (condition()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 /** The prompts the agent of `stage` was started with. */
@@ -139,7 +136,7 @@ describe("choosing an option of a stop, through the real service and a counting 
     const after = { prompts: w.prompts.length, writes: w.labelWrites.length, messages: w.store.listConversationMessages("issue").length };
     setSystemTime(minutes(31));
     await w.service.runDueRetries();
-    await Bun.sleep(100);
+    await w.store.events().settled();
     expect({ prompts: w.prompts.length, writes: w.labelWrites.length, messages: w.store.listConversationMessages("issue").length }).toEqual(after);
     expect(w.store.stopExplanations().nextRunAt()).toBeNull();
   });
@@ -152,7 +149,7 @@ describe("choosing an option of a stop, through the real service and a counting 
     await w.service.pauseIssue("issue", "owner");
     setSystemTime(minutes(31));
     await w.service.runDueRetries();
-    await Bun.sleep(100);
+    await w.store.events().settled();
     expect(w.prompts).toEqual([]);
     expect(w.store.getIssue("issue")).toMatchObject({ projectedState: "paused" });
   });

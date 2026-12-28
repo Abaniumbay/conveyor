@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,9 +15,11 @@ import type { GitHubAdapter } from "../../src/plugins/github/shared/adapter";
 import { githubPlugins } from "../support/plugins";
 import { dashboardViews } from "../support/dashboard";
 import { finishedIdsRead, recordStatements, seedFinishedHistory } from "../support/finished-history";
+import { afterReactions } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
+  setSystemTime();
   log.configure({ sinks: [new ConsoleSink()] });
   await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
@@ -523,7 +525,7 @@ test("a workflow_run webhook for the current head updates the stored indicator a
   parkCiGate(w.store, new Date(Date.now() + 60_000).toISOString());
   expect(w.card()?.waiting).toMatchObject({ kind: "waiting", reason: "Waiting for CI at head1: build." });
   const revision = dashboardViews(w.service).dashboard("csrf").revision;
-  await Bun.sleep(3);
+  setSystemTime(new Date(Date.now() + 3));
   w.state.runs = [run("build", "passed", { completedAt: "2026-01-01T00:01:00Z" })];
   await w.deliver("workflow_run", workflowRun("head1"));
   expect(w.indicator()).toMatchObject({ state: "passing", progress: "1/1" });
@@ -591,7 +593,7 @@ test("concurrent status refreshes for an issue share one source-comment write", 
   w.service.itemSource.upsertStatusComment = async (...args) => {
     active += 1;
     maximum = Math.max(maximum, active);
-    await Bun.sleep(5);
+    await afterReactions();
     active -= 1;
     return upsert(...args);
   };
@@ -763,7 +765,7 @@ test("a finished CI run updates the indicator and the status comment without rec
   const comments = w.statusComments.length;
   w.state.runs = [run("build", "passed")];
   await w.deliver("workflow_run", workflowRun("head1"));
-  await Bun.sleep(20);
+  await w.store.events().settled();
   expect({ indicator: w.indicator()?.state, listings: w.state.issueListings - listings, commented: w.statusComments.length > comments })
     .toEqual({ indicator: "passing", listings: 0, commented: true });
   await w.service.close();

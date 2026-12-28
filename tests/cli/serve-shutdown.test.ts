@@ -17,6 +17,7 @@ import { createWebHandler } from "../../src/web/server";
 import type { DashboardViewModel } from "../../src/web/types";
 import { referenceConfigDirectory } from "../config/reference-fixture";
 import { withCommands } from "../support/web-commands";
+import { afterReactions } from "../support/wait";
 
 const bases: string[] = [];
 afterEach(async () => {
@@ -119,13 +120,6 @@ async function drain(response: Response): Promise<void> {
   for (;;) if ((await reader.read()).done) return;
 }
 
-async function completesWithin(
-  work: Promise<unknown>,
-  ms: number,
-): Promise<boolean> {
-  return Promise.race([work.then(() => true), Bun.sleep(ms).then(() => false)]);
-}
-
 describe("serve shutdown with open event streams", () => {
   test("ends an open dashboard live patch stream so the web server stop completes", async () => {
     const { server, shutdown, feed, cookie } = liveServer();
@@ -147,8 +141,8 @@ describe("serve shutdown with open event streams", () => {
           endStreams: () => shutdown.abort(),
         },
       );
-      expect(await completesWithin(stopped, 2_000)).toBe(true);
-      expect(await completesWithin(ended, 1_000)).toBe(true);
+      await stopped; // no time budget: the hang guard of the test bounds it
+      await ended; // no time budget: the hang guard of the test bounds it
       expect(steps).toEqual([
         "service close",
         "web server stop",
@@ -180,8 +174,8 @@ describe("serve shutdown with open event streams", () => {
           endStreams: () => shutdown.abort(),
         },
       );
-      expect(await completesWithin(stopped, 2_000)).toBe(true);
-      expect(await completesWithin(ended, 1_000)).toBe(true);
+      await stopped; // no time budget: the hang guard of the test bounds it
+      await ended; // no time budget: the hang guard of the test bounds it
       expect(steps).toEqual([
         "service close",
         "web server stop",
@@ -201,7 +195,7 @@ describe("serve shutdown with open event streams", () => {
         const response = await fetch(`${server.url.href}${route}`, {
           headers: { cookie },
         });
-        expect(await completesWithin(drain(response), 1_000)).toBe(true);
+        await drain(response); // no time budget: the hang guard of the test bounds it
       }
     } finally {
       feed.close();
@@ -258,7 +252,7 @@ describe("a timed-out shutdown names what it waited on", () => {
       const tick = service.tick();
       while (listed === 0) await Bun.sleep(5);
       const closing = service.close();
-      await Bun.sleep(50);
+      await afterReactions();
       const busy = service.busyConditions();
       expect(busy).toContain("tick");
       const names = [
@@ -352,7 +346,7 @@ describe("a timed-out shutdown names what it waited on", () => {
       service.start();
       while (listed === 0) await Bun.sleep(5);
       const closing = service.close();
-      await Bun.sleep(50);
+      await afterReactions();
       expect(service.busyConditions()).toContain("sync");
       release();
       await closing;

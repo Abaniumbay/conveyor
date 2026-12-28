@@ -15,6 +15,7 @@ import { EMPTY_USAGE, UNAVAILABLE_COST, type RunEnvelope } from "../../src/runne
 import type { HarnessResumeInput } from "../../src/tasks/context";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { dashboardViews } from "../support/dashboard";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterAll(async () => {
@@ -292,8 +293,7 @@ describe("agent.run through the service", () => {
         service.store.setIssueProjection(issue.id, { stage: "refinement", state: "needs-input", warning: null });
       };
       service.start();
-      const deadline = Date.now() + 1_000;
-      while (resumed.length === 0 && Date.now() < deadline) await Bun.sleep(5);
+      await waitUntil(() => resumed.length !== 0);
 
       expect(service.startupStatus()).toEqual({ state: "ready", repository: null, phase: null });
       expect(resumed).toEqual(["issue"]);
@@ -573,7 +573,7 @@ describe("agent.run through the service", () => {
     w.store.replaceRelationships("child", { parentId: "issue", siblingOrder: 1 }, []);
 
     w.schedule();
-    await Bun.sleep(10);
+    await w.service.tick();
 
     expect(w.calls).toHaveLength(1);
     expect(journal.getCursor("issue")).toMatchObject({ list: "exit-gate", taskInstanceId: "item.criteriaDefined", state: "pending" });
@@ -838,7 +838,7 @@ describe("agent.run through the service", () => {
     w.store.replaceRelationships("child", { parentId: "issue", siblingOrder: 1 }, []);
 
     w.schedule();
-    await Bun.sleep(20);
+    await w.service.tick();
     expect(w.calls).toHaveLength(0);
 
     w.store.replaceRelationships("child", null, []);

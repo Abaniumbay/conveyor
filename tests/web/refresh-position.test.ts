@@ -485,7 +485,7 @@ describe("dashboard live refresh position", () => {
         const sources = (window as typeof window & { dashboardEventSources: EventSource[] }).dashboardEventSources;
         sources.at(-1)?.close();
       });
-      await Bun.sleep(100);
+      await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
       title = "Missed while hidden";
       revision = "reconnect-2";
       await server.published();
@@ -1332,7 +1332,6 @@ describe("dashboard live refresh position", () => {
       const doneResponse = doneSearch((parameters) => parameters.get("q") === "#245");
       await page.locator('[data-filter-search]').fill("#245");
       await doneResponse;
-      await Bun.sleep(350);
       expect(doneQueries).toEqual(["Find", "#245"]);
       expect(await page.locator('article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
       expect(await page.locator('article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
@@ -1525,16 +1524,44 @@ describe("dashboard live refresh position", () => {
       await animated.waitForFunction(() => document.body.classList.contains("board-motion"));
       const cellsHeight = () => animated.evaluate(() => document.getElementById("family-family-cells")!.getBoundingClientRect().height);
       const open = await cellsHeight();
+      // The row's own transition is caught and paused the moment the page creates it (before it has run a frame), so
+      // it is held at the point the test sets and then taken to its end: its clock is the test's, not wall time.
+      await animated.evaluate(() => {
+        const held: CSSTransition[] = [];
+        (window as unknown as { __held: CSSTransition[] }).__held = held;
+        document.addEventListener("transitionrun", (event) => {
+          for (const animation of (event.target as Element).getAnimations()) {
+            if (animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows" && !held.includes(animation)) { animation.pause(); held.push(animation); }
+          }
+        }, true);
+      });
+      const caught = (count: number) => animated.waitForFunction((wanted) => (window as unknown as { __held: CSSTransition[] }).__held.length === wanted, count);
+      /** Sets the caught transition `index` to `fraction` of its duration, and reports the row's height there. */
+      const heldAt = (index: number, fraction: number) => animated.evaluate(([at, part]) => {
+        const transition = (window as unknown as { __held: CSSTransition[] }).__held[at!]!;
+        transition.pause();
+        transition.currentTime = Number(transition.effect!.getComputedTiming().duration) * part!;
+        return document.getElementById("family-family-cells")!.getBoundingClientRect().height;
+      }, [index, fraction] as const);
+      const finished = (index: number) => animated.evaluate(async (at) => {
+        const transition = (window as unknown as { __held: CSSTransition[] }).__held[at]!;
+        transition.finish();
+        await transition.finished.then(() => undefined, () => undefined);
+      }, index);
       await animated.locator('[data-row-fold="family-family"]').click();
-      await animated.waitForTimeout(80);
-      const midway = await cellsHeight();
-      await animated.waitForTimeout(400);
+      await caught(1);
+      const midway = await heldAt(0, 0.5);
       expect(open).toBeGreaterThan(50);
       expect(midway).toBeGreaterThan(0);
       expect(midway).toBeLessThan(open);
+      await finished(0);
       expect(await cellsHeight()).toBe(0);
       await animated.locator('[data-row-fold="family-family"]').click();
-      await animated.waitForTimeout(400);
+      await caught(2);
+      const reopening = await heldAt(1, 0.5);
+      expect(reopening).toBeGreaterThan(0);
+      expect(reopening).toBeLessThan(open);
+      await finished(1);
       expect(await cellsHeight()).toBe(open);
 
       // On a phone a family's cards are indented under the parent band, the bottom row's are not, and
@@ -1618,31 +1645,60 @@ describe("dashboard live refresh position", () => {
       server.stop(true);
     }
   }, 30_000);
-  test("an answer shows that it is sending, then the board refreshes in place", async () => {
-    let finishAnswer: (() => void) | undefined;
+  /** A dashboard whose answer request is held at the server: `arrived` resolves when it reaches it, `finish` lets it complete. */
+  function heldAnswer() {
+    let finish!: () => void;
+    let arrive!: () => void;
+    const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
     let revision = "revision-1";
     let answered = false;
     const question = { id: "q-1", issueId: "card-1", repository: "sample", repositoryColor: 1, issueNumber: 3, issueTitle: "Card", prompt: "Which database?", reason: "It decides the schema.", options: [{ id: "postgres", label: "PostgreSQL" }], allowFreeText: false };
     const build = () => ({ ...dashboard(revision, [issue("card-1", 3, "Card")]), questions: answered ? [] : [question] });
     const server = startDashboard({
       dashboard: build, revision: () => revision,
-      answerQuestion: () => new Promise<void>((resolve) => { finishAnswer = () => { answered = true; revision = "revision-2"; resolve(); }; }),
+      answerQuestion: async () => { arrive(); await finished; answered = true; revision = "revision-2"; },
     });
+    return { server, arrived, finish };
+  }
+
+  /** Opens the page on the question with the option chosen and a marker on the page, and clicks the answer button. */
+  async function sendAnswer(port: number) {
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+    await signIn(page, port);
+    await openFold(page, "needs-you");
+    await page.evaluate(() => { (document.querySelector("main.dashboard") as unknown as { untouched: boolean }).untouched = true; });
+    await page.locator('input[name="answer"][value="postgres"]').check();
+    await page.locator(".answer-button").click();
+    return page;
+  }
+
+  test("while an answer is held at the server its button shows that it is sending", async () => {
+    const { server, arrived, finish } = heldAnswer();
     try {
-      browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
-      await signIn(page, server.port);
-      await openFold(page, "needs-you");
-      await page.evaluate(() => { (document.querySelector("main.dashboard") as unknown as { untouched: boolean }).untouched = true; });
-      await page.locator('input[name="answer"][value="postgres"]').check();
-      await page.locator(".answer-button").click();
+      const page = await sendAnswer(server.port!);
+      await arrived;
       await page.waitForFunction(() => document.querySelector(".answer-button")?.textContent === "Answering…");
       expect(await page.locator(".answer-button").isDisabled()).toBe(true);
-      finishAnswer?.();
+      finish();
+    } finally {
+      finish();
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("when the held answer completes the board refreshes in place", async () => {
+    const { server, arrived, finish } = heldAnswer();
+    try {
+      const page = await sendAnswer(server.port!);
+      await arrived;
+      finish();
       await page.waitForFunction(() => !document.querySelector(".needs-you-item--question"));
       // Patched in place: the page was not reloaded.
       expect(await page.evaluate(() => (document.querySelector("main.dashboard") as unknown as { untouched?: boolean }).untouched === true)).toBe(true);
     } finally {
+      finish();
       server.stop(true);
     }
   }, 30_000);

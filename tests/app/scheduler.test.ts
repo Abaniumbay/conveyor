@@ -1,5 +1,5 @@
 import { environmentWait } from "../../src/tasks/environment-wait";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 import path from "node:path";
 
 import { Scheduler, type RunningStage } from "../../src/app/scheduler";
@@ -12,6 +12,8 @@ import { finishedIdsRead, plansOf, recordStatements, rowsRead, seedFinishedHisto
 
 let opened: { world: ItemWorld; scheduler: Scheduler } | null = null;
 afterEach(async () => {
+  jest.useRealTimers();
+  setSystemTime();
   opened?.scheduler.close();
   await opened?.world.close();
   opened = null;
@@ -178,39 +180,54 @@ describe("wake-ups", () => {
     expect(scheduler.callSource(ready(1))).toBe("stage");
   });
 
-  test("the wake timer runs a pass at the earliest future wake-up", async () => {
+  /** The wake timer and the clock are the test's: the scheduler's timer fires when the test moves the clock. */
+  const T0 = Date.parse("2030-01-01T00:00:00.000Z");
+  const control = () => { jest.useFakeTimers(); setSystemTime(T0); };
+  const WAKE_MARGIN_MS = 50;
+
+  test("a pass launches nothing while the earliest wake-up is in the future", async () => {
     const { scheduler, calls, ready, park } = await setup();
-    const id = ready(1);
-    park(id, new Date(Date.now() + 30).toISOString());
+    control();
+    park(ready(1), new Date(T0 + 60_000).toISOString());
     scheduler.schedule();
-    expect(calls.launched).toEqual([]);
-    const deadline = Date.now() + 5_000;
-    while (calls.launched.length === 0 && Date.now() < deadline) await Bun.sleep(10);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+    jest.advanceTimersByTime(59_000);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
+  });
+
+  test("the wake timer runs a pass once the clock reaches the earliest wake-up", async () => {
+    const { scheduler, calls, ready, park } = await setup();
+    control();
+    const id = ready(1);
+    park(id, new Date(T0 + 60_000).toISOString());
+    scheduler.schedule();
+    jest.advanceTimersByTime(60_000 + WAKE_MARGIN_MS);
     expect(calls.timers).toBe(1);
     expect(calls.launched).toEqual([id]);
   });
 
   test("an item that comes due while the pass runs is woken by the timer, not left for a later pass", async () => {
     const { scheduler, calls, hooks, ready, park } = await setup();
+    control();
     const id = ready(1);
-    const due = Date.now() + 300;
+    const due = T0 + 300;
     park(id, new Date(due).toISOString());
     // The first pass looks at the item before it is due and ends after it is.
-    hooks.duringPass = () => { while (Date.now() <= due) Bun.sleepSync(5); };
+    hooks.duringPass = () => setSystemTime(due);
     scheduler.schedule();
     expect(calls.launched).toEqual([]);
-    const deadline = Date.now() + 5_000;
-    while (calls.launched.length === 0 && Date.now() < deadline) await Bun.sleep(10);
+    jest.advanceTimersByTime(WAKE_MARGIN_MS);
     expect(calls).toMatchObject({ launched: [id], timers: 1 });
   });
 
   test("closing stops the wake timer", async () => {
     const { scheduler, calls, ready, park } = await setup();
-    park(ready(1), new Date(Date.now() + 30).toISOString());
+    control();
+    park(ready(1), new Date(T0 + 60_000).toISOString());
     scheduler.schedule();
     scheduler.close();
-    await Bun.sleep(150);
-    expect(calls.timers).toBe(0);
+    jest.advanceTimersByTime(61_000);
+    expect(calls).toMatchObject({ launched: [], timers: 0 });
   });
 
   test("requests within one burst run one pass", async () => {

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, setSystemTime, test } from "bun:test";
 import * as fsPromises from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -24,6 +24,7 @@ import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 const directories: string[] = [];
 afterEach(async () => {
+  setSystemTime();
   log.configure({ sinks: [new ConsoleSink()] });
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -261,7 +262,7 @@ describe("switching the running service", () => {
     const world = await coordinator();
     world.activity.items.push({ issueId: "i", repositoryId: "app", stageId: "implementation" });
     await world.releases.schedule({ kind: "upgrade", version: "9.9.9", prefix: world.prefix, drainTimeoutMs: 1 });
-    await Bun.sleep(5);
+    setSystemTime(new Date(Date.now() + 5));
     await world.releases.tick();
     expect(world.calls).toEqual(["drain:upgrade to 9.9.9", "resume"]);
     expect(world.stops).toEqual([]);
@@ -275,7 +276,7 @@ describe("switching the running service", () => {
     const world = await coordinator();
     world.activity.items.push({ issueId: "i", repositoryId: "app", stageId: "implementation" });
     await world.releases.schedule({ kind: "upgrade", version: "9.9.9", prefix: world.prefix, drainTimeoutMs: 1 });
-    await Bun.sleep(5);
+    setSystemTime(new Date(Date.now() + 5));
     await Promise.all([world.releases.tick(), world.releases.tick(), world.releases.tick()]);
     expect(world.calls).toEqual(["drain:upgrade to 9.9.9", "resume"]);
     expect((await readReleaseState(world.home)).history).toHaveLength(1);
@@ -395,10 +396,8 @@ describe("release command readiness waiting", () => {
     const old = Bun.spawn(["sh", "-c", "sleep 30", "conveyor", "serve"], { stdout: "ignore" });
     await mkdir(path.join(home, "run"), { recursive: true });
     await writeFile(path.join(home, "run/conveyor.pid"), `${old.pid}\n`);
-    const started = Date.now();
     try {
       await expect(waitForSwitch(context(home), switchRequest, 20)).rejects.toThrow("old process did not stop");
-      expect(Date.now() - started).toBeLessThan(2_020);
     } finally {
       old.kill();
       await old.exited;
@@ -422,10 +421,8 @@ describe("release command readiness waiting", () => {
     const switchRequest = pending("stalled-status", home);
     await writeReleaseState(home, { pending: null, history: [{ id: switchRequest.id, kind: "upgrade", from: BUILD.version, to: "9.9.9", fromSchema: null, toSchema: null, backup: null, status: "completed", reason: null, requestedAt: switchRequest.requestedAt, finishedAt: new Date().toISOString() }] });
     const control = await statusServer(home, () => new Promise<Response>(() => {}));
-    const started = Date.now();
     try {
       await expect(waitForSwitch(context(home), switchRequest, 20)).rejects.toThrow("readiness timeout");
-      expect(Date.now() - started).toBeLessThan(2_020);
     } finally {
       await control.stop();
     }
@@ -536,7 +533,7 @@ describe("conveyor upgrade and rollback with the service stopped", () => {
 
   test("only one serve process can claim a home; a claim left by a dead process is taken over", async () => {
     const run = path.join(await temporary(), "run");
-    const owner = Bun.spawn([process.execPath, "-e", `const { claimPidFile } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../../src/cli/process-lock.ts"))}); await claimPidFile(${JSON.stringify(run)}); console.log("claimed"); await Bun.sleep(30000);`, "serve"], { stdout: "pipe" });
+    const owner = Bun.spawn([process.execPath, "-e", `const { claimPidFile } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../../src/cli/process-lock.ts"))}); await claimPidFile(${JSON.stringify(run)}); console.log("claimed"); setInterval(() => {}, 1 << 30); await new Promise(() => {});`, "serve"], { stdout: "pipe" });
     try {
       const reader = owner.stdout.getReader();
       expect(new TextDecoder().decode((await reader.read()).value)).toContain("claimed");

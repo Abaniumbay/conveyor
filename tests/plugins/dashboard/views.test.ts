@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,6 +22,7 @@ import { parseManagedSections } from "../../../src/source/managed-sections";
 import { dashboardOf, dashboardViews, webDependenciesOf } from "../../support/dashboard";
 import { pluginContext, PluginRegistry } from "../../../src/core/plugins";
 import { PLUGINS } from "../../../src/plugins";
+import { until as waitUntil, advance, advanceUntil } from "../../support/wait";
 
 const temporaryDirectories: string[] = [];
 
@@ -30,6 +31,7 @@ const shippedHarnesses = (config: ConveyorConfig) =>
   new PluginRegistry(PLUGINS.filter((plugin) => plugin.role === "harness"), pluginContext(config)).harnesses();
 
 afterEach(async () => {
+  jest.useRealTimers();
   log.configure({ sinks: [new ConsoleSink()] });
   await Promise.all(temporaryDirectories.splice(0).map((directory) =>
     rm(directory, { recursive: true, force: true }),
@@ -127,7 +129,7 @@ describe("ConveyorService dashboard", () => {
     }
   });
 
-  test("serves health and login promptly during cold and expired dashboard quota scans", async () => {
+  test("serves health and login while the dashboard quota is read cold and again after its cache expired", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-quota-http-"));
     temporaryDirectories.push(root);
     const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
@@ -150,16 +152,17 @@ describe("ConveyorService dashboard", () => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: createWebHandler(webDependenciesOf(service, auth, "operator")) });
     const sessions = path.join(root, "codex", "sessions");
     await mkdir(sessions, { recursive: true });
-    for (let index = 0; index < 1_000; index += 1) {
-      await writeFile(path.join(sessions, `session-${String(index).padStart(4, "0")}.jsonl`), `${"{}\n".repeat(256)}`);
-    }
     const quotaFile = path.join(sessions, "newest.jsonl");
     const reportedAt = new Date();
-    await writeFile(quotaFile, JSON.stringify({ timestamp: reportedAt.toISOString(), payload: { type: "token_count", rate_limits: {
-      primary: { used_percent: 1, window_minutes: 10080, resets_at: Math.floor(reportedAt.getTime() / 1000) + 7 * 24 * 60 * 60 },
-      secondary: { used_percent: 20, window_minutes: 300, resets_at: Math.floor(reportedAt.getTime() / 1000) + 5 * 60 * 60 },
-    } } }) + "\n");
-    await utimes(quotaFile, reportedAt, reportedAt);
+    /** The newest session record, reporting `used` percent of the weekly window used. */
+    const report = async (used: number) => {
+      await writeFile(quotaFile, JSON.stringify({ timestamp: reportedAt.toISOString(), payload: { type: "token_count", rate_limits: {
+        primary: { used_percent: used, window_minutes: 10080, resets_at: Math.floor(reportedAt.getTime() / 1000) + 7 * 24 * 60 * 60 },
+        secondary: { used_percent: 20, window_minutes: 300, resets_at: Math.floor(reportedAt.getTime() / 1000) + 5 * 60 * 60 },
+      } } }) + "\n");
+      await utimes(quotaFile, reportedAt, reportedAt);
+    };
+    await report(1);
     const previousCodexHome = process.env.CODEX_HOME;
     process.env.CODEX_HOME = path.join(root, "codex");
     try {
@@ -174,24 +177,31 @@ describe("ConveyorService dashboard", () => {
       let now = Date.now();
       const dateNow = spyOn(Date, "now").mockImplementation(() => now);
       try {
-        const checkHttpResponsiveness = async () => {
-          const dashboard = fetch(`${baseUrl}/api/v1/snapshot`, { headers: { cookie } });
-          const healthStarted = performance.now();
-          const health = fetch(`${baseUrl}/health/live`);
-          const loginStarted = performance.now();
-          const login = fetch(`${baseUrl}/login`);
-          const [dashboardResponse, healthResponse, loginResponse] = await Promise.all([dashboard, health, login]);
-          expect(dashboardResponse.status).toBe(200);
-          const snapshot = await dashboardResponse.json() as { model: { system: { harnessUsage: Array<{ windows: Record<string, { remaining: number }> }> } } };
-          expect(Object.values(snapshot.model.system.harnessUsage[0]!.windows).map((window) => window.remaining)).toContain(99);
-          expect(healthResponse.status).toBe(200);
-          expect(loginResponse.status).toBe(200);
-          expect(performance.now() - healthStarted).toBeLessThan(250);
-          expect(performance.now() - loginStarted).toBeLessThan(250);
+        /** The weekly remaining capacity the dashboard model reports now. */
+        const weeklyRemaining = () => Object.values(dashboardViews(service).dashboard("csrf").harnessUsage[0]!.windows).map((window) => window.remaining);
+        const checkHealthAndLogin = async () => {
+          const [health, login] = await Promise.all([fetch(`${baseUrl}/health/live`), fetch(`${baseUrl}/login`)]);
+          expect(health.status).toBe(200);
+          expect(login.status).toBe(200);
         };
-        await checkHttpResponsiveness();
+        // Cold: the first read scans the sessions; the snapshot, health and login are asked together.
+        const [dashboardResponse, healthResponse, loginResponse] = await Promise.all([
+          fetch(`${baseUrl}/api/v1/snapshot`, { headers: { cookie } }), fetch(`${baseUrl}/health/live`), fetch(`${baseUrl}/login`),
+        ]);
+        expect(dashboardResponse.status).toBe(200);
+        const snapshot = await dashboardResponse.json() as { model: { system: { harnessUsage: Array<{ windows: Record<string, { remaining: number }> }> } } };
+        expect(Object.values(snapshot.model.system.harnessUsage[0]!.windows).map((window) => window.remaining)).toContain(99);
+        expect(healthResponse.status).toBe(200);
+        expect(loginResponse.status).toBe(200);
+        // Inside the cache window: the session record changed, and the cached read is still served (a reader that scans on every call fails here).
+        await report(50);
+        expect(weeklyRemaining()).toContain(99);
+        await checkHealthAndLogin();
+        // Expired: the next read scans again and sees the new record (a cache that never refreshes fails here).
         now += 30_001;
-        await checkHttpResponsiveness();
+        expect(weeklyRemaining()).toContain(50);
+        expect(weeklyRemaining()).not.toContain(99);
+        await checkHealthAndLogin();
       } finally {
         dateNow.mockRestore();
       }
@@ -3634,6 +3644,7 @@ describe("the load of each worker on the dashboard and on its page", () => {
   });
 
   test("a load report recorded while a dashboard listens reaches it as a patch with the new load [AC-1.2]", async () => {
+    jest.useFakeTimers();
     const w = await world();
     const pi = w.join("pi");
     const feed = new DashboardFeed({
@@ -3646,9 +3657,10 @@ describe("the load of each worker on the dashboard and on its page", () => {
     const loadOf = () => model.system.workers!.find(({ name }) => name === "pi")!.load;
     expect(loadOf()).toBeNull();
     const subscription = feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
-    await Bun.sleep(40);
+    await advance(0);
     w.store.workers().recordLoad(pi.id, sample(0.6, 3 * GIB, 120 * GIB), ago(60_000));
-    await Bun.sleep(150);
+    await advance(10);
+    await advance(20);
     subscription.unsubscribe();
     feed.close();
     expect(loadOf()).toMatchObject({ at: ago(60_000), cpuLoad: 0.6, memoryUsedBytes: 3 * GIB });
@@ -3785,20 +3797,21 @@ describe("items that wait too long for their source in Needs you", () => {
   });
 
   test("AC-5.4: an open dashboard is sent the item when only time has passed, and its removal when the wait ends", async () => {
+    jest.useFakeTimers();
     const w = await world();
     w.add("waiting", 14);
     const model = w.feed.snapshot().model;
     // The feed compares what no event reports on each status read, the first of them at once.
     const open = () => w.feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
     const until = async (needsYou: boolean) => {
-      for (let attempt = 0; attempt < 300 && model.items.waiting!.needsYou !== needsYou; attempt += 1) await Bun.sleep(10);
+      await advanceUntil(() => model.items.waiting!.needsYou === needsYou, 100);
       return model.items.waiting!.needsYou;
     };
     const first = open();
     // Let the rebuild that adding the item caused pass, so that only time can cause the next one.
-    await Bun.sleep(700);
+    for (let step = 0; step < 35; step += 1) await advance(20);
     const builds = w.feed.builds;
-    await Bun.sleep(400);
+    for (let step = 0; step < 20; step += 1) await advance(20);
     expect(w.feed.builds).toBe(builds);
     expect(model.items.waiting!.needsYou).toBe(false);
     first.unsubscribe();

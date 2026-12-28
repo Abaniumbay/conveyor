@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import { ItemRetries, type ScheduledRetryCheck } from "../../src/app/retry";
 import { withEventContext } from "../../src/events/context";
@@ -7,7 +7,7 @@ import { itemWorld, type ItemWorld } from "../support/item-world";
 import { finishedIdsRead, recordStatements, seedFinishedHistory } from "../support/finished-history";
 
 let opened: ItemWorld | null = null;
-afterEach(async () => { await opened?.close(); opened = null; });
+afterEach(async () => { setSystemTime(); await opened?.close(); opened = null; });
 
 async function setup(options: { live?: Set<string>; running?: Set<string>; createsChildren?: boolean; checks?: Map<string, ScheduledRetryCheck>; echoDuringWrite?: boolean } = {}) {
   const current = await itemWorld();
@@ -206,7 +206,7 @@ describe("item retries", () => {
     await expect(retries.scheduledRetry("run-1", issueId, "", "the token was rotated"))
       .rejects.toThrow("scheduled retry evidence must quote source content added after the recorded stop");
 
-    await Bun.sleep(5);
+    setSystemTime(new Date(Date.now() + 5));
     world.store.appendConversationMessage({
       issueId, runId: null, stageId: "implementation", actorType: "user", actorId: "maintainer", actorName: "maintainer", actorTitle: null,
       message: "Done: the token was rotated.",

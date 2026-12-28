@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -11,10 +11,12 @@ import { commandOf } from "../../support/container-command";
 import { ENGINES, fakeEngines, forwardsOf, HOST, IMAGE, mountsOf, valueOf, values, type Engine } from "../../support/fake-container-engine";
 import { git } from "../../support/delivery-world";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { onControlledClock, until as waitUntil, settle } from "../../support/wait";
 
 setDefaultTimeout(30_000);
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
+  jest.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -32,7 +34,7 @@ async function world(options: { engine?: Engine; sandbox?: "read-only" | "worksp
   await writeFile(path.join(dirs["claude-config"]!, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: SECRET } }));
   const marker = path.join(base, "ran-on-host");
   const stateLocations = [dirs.root!, path.join(base, "state"), path.join(base, "state/artifacts"), path.join(base, "state/logs"), path.join(base, "state/workspaces")].map(resolveFilesystemPath);
-  const container: AgentContainer = { engine: options.engine ?? "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 200, readyTimeoutMs: 1_000, stateLocations, ...options.container };
+  const container: AgentContainer = { engine: options.engine ?? "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations, ...options.container };
   // The service's MCP socket is live: the holder is only asked to reach a socket that exists.
   const mcpSocket = path.join(dirs["state/artifacts/run"]!, "..", "mcp.sock");
   const listener = Bun.listen({ unix: mcpSocket, socket: { data() {}, open() {}, close() {} } });
@@ -125,6 +127,8 @@ describe("a Claude Code run with an image starts in a container", () => {
     const error = await rejection(w.run({ command: inState }));
     expect(error).toBeInstanceOf(ContainerSetupError);
     expect(error!.message).toContain("protected service location");
+    // Neither the harness nor the run network's holder was started: the engine received no run call at all.
+    expect((await w.fake.calls()).filter((call) => / run /.test(call))).toEqual([]);
     expect(await w.fake.runs()).toHaveLength(0);
     expect(await w.fake.bwrap()).toBe("");
   });
@@ -282,7 +286,8 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(existsSync(path.join(failing.dirs["state/artifacts/run"]!, "net", "relay.sock"))).toBe(false);
     const slow = await world({ container: { readyTimeoutMs: 100 } });
     await slow.fake.flag("slow-network");
-    expect((await rejection(slow.run()))?.message).toContain("did not start listening");
+    // The holder's readiness limit is the test's clock, which moves until the run was refused.
+    expect((await onControlledClock(() => rejection(slow.run()), 100))?.message).toContain("did not start listening");
     // The same artifacts directory is usable by a later run.
     await rm(path.join(slow.fake.dir, "slow-network"));
     expect((await slow.run()).stageResult.summary).toBe("in a container");
@@ -323,7 +328,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     await w.fake.behave(`: > "${w.fake.dir}/ready"; exec sleep 30`);
     const controller = new AbortController();
     const running = rejection(w.run({ signal: controller.signal, interruptGraceMs: 100 }));
-    for (let attempt = 0; attempt < 100 && !existsSync(path.join(w.fake.dir, "ready")); attempt++) await Bun.sleep(50);
+    await waitUntil(() => existsSync(path.join(w.fake.dir, "ready")));
     controller.abort();
     const error = (await running) as ClaudeCodeRunnerError;
     expect(error.kind).toBe("interrupted");
@@ -335,7 +340,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     await stuck.fake.flag("rm-fails");
     const abort = new AbortController();
     const second = rejection(stuck.run({ signal: abort.signal, interruptGraceMs: 100 }));
-    for (let attempt = 0; attempt < 100 && !existsSync(path.join(stuck.fake.dir, "ready")); attempt++) await Bun.sleep(50);
+    await waitUntil(() => existsSync(path.join(stuck.fake.dir, "ready")));
     abort.abort();
     const failure = await second;
     expect(failure).toBeInstanceOf(ContainerSetupError);
@@ -358,9 +363,11 @@ describe("a Claude Code run with an image starts in a container", () => {
     await hung.fake.flag("rm-hangs");
     const abort = new AbortController();
     const running = rejection(hung.run({ signal: abort.signal, interruptGraceMs: 100 }));
-    for (let attempt = 0; attempt < 100 && !existsSync(path.join(hung.fake.dir, "ready")); attempt++) await Bun.sleep(50);
+    await waitUntil(() => existsSync(path.join(hung.fake.dir, "ready")));
+    jest.useFakeTimers();
     abort.abort();
-    expect(await running).toBeInstanceOf(ContainerSetupError);
+    expect(await settle(running)).toBeInstanceOf(ContainerSetupError);
+    jest.useRealTimers();
 
     // A client that exits by itself leaves a container the engine already removed: "No such container" is not an error.
     const finished = await world();

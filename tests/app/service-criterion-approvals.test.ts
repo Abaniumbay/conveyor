@@ -11,6 +11,7 @@ import { CriterionApprovals, criterionTextHash } from "../../src/db/review-recor
 import { githubPlugins } from "../support/plugins";
 import type { TaskContext } from "../../src/tasks/context";
 import { dashboardViews } from "../support/dashboard";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -111,17 +112,14 @@ repositories:
 }
 
 async function eventually(assertion: () => void): Promise<void> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+  await waitUntil(() => {
     try {
       assertion();
-      return;
-    } catch (error) {
-      lastError = error;
-      await Bun.sleep(5);
+      return true;
+    } catch {
+      return false;
     }
-  }
-  throw lastError;
+  });
 }
 
 test("projects only source-current approvals after head and approval events with CI disabled", async () => {

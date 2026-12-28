@@ -32,7 +32,7 @@ describe("a Codex run with an image starts in a container", () => {
 for argument in "$@"; do [ "$previous" = "-o" ] && out="$argument"; previous="$argument"; done
 echo '{"version":1,"outcome":"success","status":"done","summary":"codex in a container","reason":null,"metrics":{},"artifacts":[]}' > "$out"
 echo '{"type":"thread.started","thread_id":"t1"}'`);
-    const container: AgentContainer = { engine: "podman", image: { reference: IMAGE, pull: "missing" }, graceMs: 200, readyTimeoutMs: 1_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
+    const container: AgentContainer = { engine: "podman", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
     const envelope = await runCodex({
       command: codex, workspace, artifactsDirectory: artifacts, prompt: "go", sandbox: "workspace-write", automaticApprovals: true,
       mcp: { command: codex, args: ["mcp"] }, env: { ...defaultRunVariables(), CODEX_HOME: codexHome },
@@ -67,7 +67,7 @@ echo '{"type":"thread.started","thread_id":"t1"}'`);
 for argument in "$@"; do [ "$previous" = "-o" ] && out="$argument"; previous="$argument"; done
 echo '{"version":1,"outcome":"success","status":"done","summary":"ok","reason":null,"metrics":{},"artifacts":[]}' > "$out"
 echo '{"type":"thread.started","thread_id":"t1"}'; grep -rlE "REAL-ACCESS|REAL-REFRESH-1|REAL-API-KEY" "${base}/artifacts" > "${fake.dir}/seen-leaks"; true`);
-    const container: AgentContainer = { engine: "podman", image: { reference: IMAGE, pull: "missing" }, graceMs: 200, readyTimeoutMs: 1_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
+    const container: AgentContainer = { engine: "podman", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
     const outcome = await runCodex({
       command: codex, workspace, artifactsDirectory: artifacts, prompt: "go", sandbox: "workspace-write", automaticApprovals: true,
       mcp: { command: codex, args: ["mcp"] }, env: { ...defaultRunVariables(), CODEX_HOME: codexHome, ...options.variables },
@@ -127,7 +127,7 @@ for argument in "$@"; do [ "$previous" = "-o" ] && out="$argument"; previous="$a
 echo '{"version":1,"outcome":"success","status":"done","summary":"ok","reason":null,"metrics":{},"artifacts":[]}' > "$out"
 echo '{"type":"thread.started","thread_id":"t1"}'`);
     const stateLocations = [codexHome, ...(state ? [path.join(release, state)] : [])].map(resolveFilesystemPath);
-    const container: AgentContainer = { engine: "podman", image: { reference: IMAGE, pull: "missing" }, graceMs: 200, readyTimeoutMs: 1_000, stateLocations };
+    const container: AgentContainer = { engine: "podman", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations };
     const error = await runCodex({
       command: codex, workspace, artifactsDirectory: artifacts, prompt: "go", sandbox: "workspace-write", automaticApprovals: true,
       mcp: { command: mcp, args: ["mcp"] }, env: { ...defaultRunVariables(), CODEX_HOME: codexHome }, egress: { httpsHosts: [] }, container,

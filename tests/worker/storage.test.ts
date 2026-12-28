@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { fakePodman } from "../support/fake-podman";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
+  setSystemTime();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -34,7 +35,7 @@ async function world() {
 async function job(storage: WorkerStorage, image: string, volume?: string) {
   await storage.use("job", { image, volume });
   storage.done("job");
-  await Bun.sleep(2);
+  setSystemTime(new Date(Date.now() + 2));
 }
 
 describe("what jobs leave in a worker's container engine", () => {
@@ -61,7 +62,7 @@ describe("what jobs leave in a worker's container engine", () => {
   test("what a running job uses stays, however old or large it is", async () => {
     const { storage, podman } = await world();
     await storage.use("running", { image: "old", volume: CACHE });
-    await Bun.sleep(2);
+    setSystemTime(new Date(Date.now() + 2));
     await storage.sweep({ maxBytes: 0, maxAgeMs: 0 });
     await storage.keepOnly([]);
     expect(await podman.kept()).toEqual(["old", "new", "foreign", CACHE]);

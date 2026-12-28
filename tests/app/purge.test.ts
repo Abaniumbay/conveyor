@@ -10,6 +10,7 @@ import { createWorkspace } from "../../src/workspace/lifecycle";
 import { deliveryWorld, git, type DeliveryWorld } from "../support/delivery-world";
 import { dashboardViews } from "../support/dashboard";
 import { itemWorld, type ItemWorld } from "../support/item-world";
+import { until as waitUntil } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
 afterEach(async () => { await world?.close(); world = null; });
@@ -21,12 +22,8 @@ const HANGING_DEPLOY = [
   'await new Promise<never>(() => {});',
 ].join("\n");
 
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 300; attempt += 1) {
-    if (condition()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 function alive(pid: number): boolean {
@@ -50,7 +47,7 @@ function rowsOf(w: DeliveryWorld, issueId: string): Record<string, number> {
 
 /** An item with a deploy script running in its real workspace, plus a todo, a question and a relationship. */
 async function runningItem(options: { onGithubCall?: (method: string) => void | Promise<void>; deployScript?: string } = {}): Promise<{ w: DeliveryWorld; pid: number; workspacePath: string; branch: string }> {
-  world = await deliveryWorld({ interruptGrace: "50ms", publicLifecycle: true, ...options, deployScript: options.deployScript ?? HANGING_DEPLOY });
+  world = await deliveryWorld({ publicLifecycle: true, ...options, deployScript: options.deployScript ?? HANGING_DEPLOY });
   const w = world;
   w.store.setIssueProjection("issue", { stage: "deploy", state: "active", warning: null });
   w.editLabelsOnGitHub(() => ["conveyor", "conveyor:deploy"]);
@@ -133,15 +130,12 @@ describe("purging an item that lost its Conveyor labels", () => {
     await until(() => reached, "the sync to hold the repository lock");
     writeFileSync(path.join(workspacePath, "script-release"), "");
     await until(() => w.store.getStageState("issue")?.stageId === "verify", "the stage to end");
-    await Bun.sleep(100);
 
-    // The purge only needs the agent gone; it must finish while the lock is still held.
-    const purge = w.service.purgeItem("issue");
-    const outcome = await Promise.race([purge.then(() => "purged"), Bun.sleep(3000).then(() => "stalled")]);
+    // The purge only needs the agent gone; it must finish while the lock is still held. If it waited
+    // for the lock, this would never settle and the test's hang guard would fail it.
+    await w.service.purgeItem("issue");
     open();
     await sync;
-    await purge;
-    expect(outcome).toBe("purged");
   }, 15_000);
 
   test("the event log keeps the item's events after the purge", async () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,9 +8,11 @@ import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
+import { until as waitUntil, advance, advanceUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
   setSystemTime();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -112,12 +114,13 @@ repositories:
   return { service, store, fake };
 }
 
-async function until(condition: () => boolean, what: string, timeoutMs = 4_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(5);
-  }
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
+}
+
+/** Moves the fake clock `ms` in small steps, letting what each step started run before the next. */
+async function move(ms: number): Promise<void> {
+  for (let spent = 0; spent < ms; spent += 10) await advance(10);
 }
 
 describe("GitHub outage wait", () => {
@@ -241,18 +244,20 @@ describe("GitHub outage wait", () => {
   });
 
   test("a failed timeout stop keeps the item waiting instead of stranding it", async () => {
+    // The outage wait limit and the probe timer run on the test's fake clock.
+    jest.useFakeTimers();
     const { service, store, fake } = await setup("github: { outageWaitLimit: 100ms }\n");
     try {
       await service.tick();
-      await Bun.sleep(400);
+      await move(400);
       // Still no GitHub: the stop could not be written, yet the item keeps waiting and probing.
       expect(fake.labelWrites).toEqual([]);
       expect(service.githubOutage()?.waitingItems).toEqual(["issue"]);
       const probes = fake.probes;
-      await Bun.sleep(150);
+      await move(150);
       expect(fake.probes).toBeGreaterThan(probes);
       fake.labelFailure = null;
-      await until(() => fake.labelWrites.some((labels) => labels.includes("conveyor:needs-intervention")), "the stop to land after recovery");
+      await advanceUntil(() => fake.labelWrites.some((labels) => labels.includes("conveyor:needs-intervention")), 10);
       expect(store.getIssue("issue")?.projectedStage).toBe("implementation");
     } finally {
       await service.close();
@@ -260,13 +265,14 @@ describe("GitHub outage wait", () => {
   });
 
   test("a paused item is not touched by its pending outage probe", async () => {
+    jest.useFakeTimers();
     const { service, store, fake } = await setup();
     try {
       await service.tick();
-      await until(() => fake.probes >= 1, "a probe");
+      await advanceUntil(() => fake.probes >= 1, 10);
       store.setIssueProjection("issue", { stage: "implementation", state: "paused", warning: null });
       const probes = fake.probes;
-      await Bun.sleep(200);
+      await move(200);
       expect(store.getIssue("issue")?.projectedState).toBe("paused");
       expect(fake.probes).toBeLessThanOrEqual(probes + 1);
       expect(service.githubOutage()).toBeNull();

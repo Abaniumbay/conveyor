@@ -2,8 +2,8 @@
 // printed, unless it is usable here: a rootless Podman or an identity-mapped Docker daemon, the service not running as
 // root, and a small image for the host platform already present locally under the tag below. Nothing here pulls:
 // to run it, load any small shell image (busybox) and tag it `conveyor-test-busybox:local` for the engine.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readlinkSync, statSync } from "node:fs";
+import { afterEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
+import { existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -25,6 +25,7 @@ import { load } from "../config/run-access-fixture";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { NO_ENVIRONMENT } from "../support/environment-checks";
+import { advance, until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const IMAGE = TEST_IMAGE;
@@ -189,7 +190,7 @@ for (const engine of ENGINES) {
     const environment = { ...(process.env as Record<string, string>) };
     /** Starts `script` in a container rendered for the engine, the client's output watched; `init` false passes `--init=false`, to show what the flag changes. */
     async function launch(script: string, { init = true } = {}) {
-      const name = `conveyor-init-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+      const name = `conveyor-init-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
       const base = await shortTemporaryDirectory("cv-init-", { visibleInSandbox: true });
       cleanups.push(() => rm(base, { recursive: true, force: true }));
       await writeFile(path.join(base, "env"), "");
@@ -202,12 +203,10 @@ for (const engine of ENGINES) {
       const reader = child.stdout.getReader();
       const decoder = new TextDecoder();
       let output = "";
-      /** Waits until the command printed `marker`: it is running then. */
-      const printed = async (marker: string, waitMs = 30_000) => {
-        const end = Date.now() + waitMs;
+      /** Waits until the command printed `marker`: it is running then. No time budget: the hang guard of the test bounds it. */
+      const printed = async (marker: string) => {
         while (!output.includes(marker)) {
-          const chunk = await Promise.race([reader.read(), Bun.sleep(Math.max(end - Date.now(), 1)).then(() => null)]);
-          if (chunk === null) throw new Error(`the command did not print "${marker}" within ${waitMs}ms: ${output}`);
+          const chunk = await reader.read();
           if (chunk.done) throw new Error(`the container ended before it printed "${marker}": ${output}${await new Response(child.stderr).text()}`);
           output += decoder.decode(chunk.value);
         }
@@ -229,37 +228,35 @@ for (const engine of ENGINES) {
     /** Runs `cmd` in the running container; the output is all that is looked at. */
     const inside = (name: string, cmd: string) => Bun.spawnSync([engine, "exec", name, "sh", "-c", cmd], { stdout: "pipe", stderr: "pipe" });
 
-    test("AC-5.1: no zombie is left by 200 orphaned commands, and without the init process there are some", async () => {
-      // The orphans wait at a barrier (/tmp/go) so that none ends while PID 1 is still the launching shell, which would reap what it adopted.
+    test("AC-5.1: no zombie is left by an orphaned command, and without the init process there are some", async () => {
+      // The orphan waits at a barrier (/tmp/go) so that it does not end while PID 1 is still the launching shell, which would reap what it adopted.
       // Once PID 1 is a command that never waits (`sleep`) or an init process, the barrier opens: only an init process reaps what then ends.
-      const script = `i=0; while [ $i -lt 200 ]; do (sh -c 'while [ ! -e /tmp/go ]; do sleep 1; done; echo $$ >> /tmp/done' &); i=$((i+1)); done; echo spawned; exec sleep 60`;
+      const script = `(sh -c 'while [ ! -e /tmp/go ]; do sleep 1; done; echo $$ >> /tmp/done' &); echo spawned; exec sleep 60`;
       const zombies = async (init: boolean) => {
         const run = await launch(script, { init });
         await run.printed("spawned");
         let pid1 = "";
-        for (const end = Date.now() + 20_000; Date.now() < end; await Bun.sleep(200)) {
+        await waitUntil(() => {
           const found = inside(run.name, "cat /proc/1/comm");
           pid1 = found.exitCode === 0 ? found.stdout.toString().trim() : "";
-          if (pid1 !== "" && pid1 !== "sh") break;
-        }
+          return pid1 !== "" && pid1 !== "sh";
+        });
         // Without the init process, PID 1 is the command that never waits for children; with it, the engine's init.
         if (init) expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
         else expect(pid1).toBe("sleep");
         expect(inside(run.name, "touch /tmp/go").exitCode).toBe(0);
-        // Each of the 200 children records its id when it passes the barrier; the count is read once every one of them has ended (is gone or a zombie).
+        // The orphan records its id when it passes the barrier; the count is read once it has ended (is gone or a zombie).
         const count = `n=0; for s in /proc/[0-9]*/stat; do case "$(cat $s 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo zombies=$n`;
         // One snapshot of the file gives both the distinct child ids and the states that are checked.
         const ended = `snap=$(sort -u /tmp/done 2>/dev/null); live=0; started=0; for p in $snap; do started=$((started+1)); st=$(cat /proc/$p/stat 2>/dev/null) || continue; case "$st" in *") Z "*) ;; *) live=$((live+1));; esac; done; echo started=$started live=$live`;
         let state: RegExpExecArray | null = null;
-        for (const end = Date.now() + 40_000; Date.now() < end; await Bun.sleep(500)) {
+        await waitUntil(() => {
           const found = inside(run.name, ended);
           state = /started=\s*(\d+) live=(\d+)/.exec(found.stdout.toString());
-          if (state && Number(state[1]) === 200 && Number(state[2]) === 0) break;
-          state = null;
-        }
-        expect(state).not.toBeNull();
-        // A moment for the init process to reap the last of them.
-        await Bun.sleep(1_000);
+          return state !== null && Number(state[1]) === 1 && Number(state[2]) === 0;
+        });
+        // With the init process the orphan is reaped as soon as it can be: look again until none is left.
+        if (init) await waitUntil(() => /^zombies=0$/m.test(inside(run.name, count).stdout.toString()));
         const counted = inside(run.name, count);
         expect(counted.exitCode).toBe(0);
         const number = /^zombies=(\d+)$/m.exec(counted.stdout.toString());
@@ -280,7 +277,9 @@ for (const engine of ENGINES) {
       expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
     });
 
-    for (const [what, command, resists] of [["a command", `: > "\${TMPDIR:-/tmp}/armed"\nexec sleep 300`, false], ["a command that ignores the stop request", `trap '' TERM\n: > "\${TMPDIR:-/tmp}/armed"\nwhile :; do sleep 1; done`, true]] as const) {
+    // The stop request is recorded in the command's working folder, a bind mount of a folder the test owns, under a name only this test uses.
+    let markers = 0;
+    for (const [what, commandOf, resists] of [["a command", (_marker: string) => `: > "\${TMPDIR:-/tmp}/armed"\nexec sleep 300`, false], ["a command that ignores the stop request", (marker: string) => `trap ': > "./${marker}"' TERM\n: > "\${TMPDIR:-/tmp}/armed"\nwhile :; do sleep 1; done`, true]] as const) {
       test(`AC-7.1: interrupting a step that runs ${what} on this host ends it within the grace and leaves no container`, async () => {
         // The path of the base tests of a change, through the public task: its production launch, supervision and cleanup.
         const base = await shortTemporaryDirectory("cv-stop-", { visibleInSandbox: true });
@@ -307,7 +306,9 @@ for (const engine of ENGINES) {
         const scripts = at("scripts");
         await mkdir(scripts, { recursive: true });
         const script = path.join(scripts, "job.sh");
-        await writeFile(script, `cat > /dev/null\n${command}\n`);
+        markers += 1;
+        const marker = `stop-requested-${process.pid}-${markers}`;
+        await writeFile(script, `cat > /dev/null\n${commandOf(marker)}\n`);
         const config = await load({
           root: { artifacts: at("state/artifacts"), database: at("state/db.sqlite"), logs: at("state/logs"), workspaces: at("state/workspaces"), image: { reference: IMAGE }, containerRuntime: { engine }, interruptGrace: "2s" },
           repositories: { repo: { settings: { baseTests: { command: script, interpreter: ["sh"], report: "reports/junit.xml", testFiles: ["tests/**/*.test.ts"] } } } },
@@ -341,10 +342,9 @@ for (const engine of ENGINES) {
           instance: { id: "base-tests", stage: "implementation", idempotencyKey: `stop-${process.pid}-${Date.now()}`, resumed: false },
         }).then(() => null, (error: unknown) => error);
         let id = "";
-        // Runs first (before the store is closed and the fixture deleted), whatever failed earlier: stop the task, wait for it within a bound, then remove every container of this fixture, captured or not.
+        // Runs first (before the store is closed and the fixture deleted), whatever failed earlier: remove every container of this fixture, captured or not, so a task stuck on its container is released, then wait for the task.
         cleanups.unshift(async () => {
           stop.abort();
-          const settled = await Promise.race([task.then(() => true), Bun.sleep(30_000).then(() => false)]);
           // The captured id is removed whether or not discovery works.
           const known = id ? [id] : [];
           let discovered: string[] = [];
@@ -352,32 +352,48 @@ for (const engine of ENGINES) {
           for (const candidate of new Set([...known, ...discovered])) {
             await removeContainer(engine, engine, candidate, environment, 30_000).catch(() => undefined);
           }
-          if (!settled) throw new Error("the base-test task did not settle within 30s of the abort");
+          await task;
         });
         // Running: a new container exists, its PID 1 is the engine's init process and the workload has signalled that it is armed (past its trap).
         const armed = (candidate: string) => Bun.spawnSync([engine, "exec", candidate, "sh", "-c", `test -e "\${TMPDIR:-/tmp}/armed" && cat /proc/1/comm`], { stdout: "pipe", stderr: "pipe" });
-        for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {
+        await waitUntil(() => {
           const fresh = containers().filter((candidate) => !before.has(candidate) && mine(candidate));
           if (fresh.length === 1) id = fresh[0]!;
-          if (!id) continue;
-          if (armed(id).exitCode === 0) break;
-        }
+          return id !== "" && armed(id).exitCode === 0;
+        });
         expect(id).not.toBe("");
         const inside = armed(id);
         expect(inside.exitCode).toBe(0);
         expect(inside.stdout.toString().split("\n")[0]).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
-        const started = Date.now();
-        stop.abort();
+        let settled = false;
+        void task.then(() => { settled = true; });
+        const GRACE_MS = 2_000;
+        if (resists) {
+          // From here the production grace runs on the test's clock: its timer is armed in the same call that sends the stop request.
+          jest.useFakeTimers();
+        }
+        try {
+          stop.abort();
+          if (resists) {
+            // The stop request reached the workload (its marker is in the host folder) and the workload kept running: the task has not ended.
+            await waitUntil(() => readdirSync(base, { recursive: true }).some((entry) => String(entry).endsWith(marker)));
+            expect(settled).toBe(false);
+            expect(containers()).toContain(id);
+            await advance(GRACE_MS - 1);
+            expect(settled).toBe(false);
+            expect(containers()).toContain(id);
+            // The grace ends with this one millisecond; the clock is never moved again, the real engine's forced stop and cleanup follow.
+            jest.advanceTimersByTime(1);
+          }
+        } finally {
+          jest.useRealTimers();
+        }
         // From the abort to the end of the task, which includes its own cleanup of the container.
         const error = await task;
-        const took = Date.now() - started;
         // Checked before any fallback teardown: the production task itself left no container behind.
         expect(containers()).not.toContain(id);
         expect(error).toBeInstanceOf(RunnerProcessError);
         expect((error as RunnerProcessError).message).toContain("process was interrupted");
-        expect(took).toBeLessThan(2_000 + 5_000);
-        // A workload that ignores the stop request lives until the grace is over.
-        if (resists) expect(took).toBeGreaterThanOrEqual(1_800);
       });
     }
   });

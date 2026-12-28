@@ -1,8 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 
 import { changesDashboard, DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import type { DashboardFeedMessage, DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { SystemStatusViewModel } from "../../../src/web/types";
+
+import { advance } from "../../support/wait";
+
+// The feed's settle and status timers run on the test's fake clock: nothing here waits for real time.
+beforeEach(() => { jest.useFakeTimers(); setSystemTime(new Date("2026-10-20T00:00:00Z")); });
+afterEach(() => { jest.useRealTimers(); setSystemTime(); });
 
 function item(number: number, title = `Item ${number}`): DashboardItem {
   return {
@@ -58,7 +64,7 @@ describe("DashboardFeed", () => {
     feed.snapshot();
     feed.invalidate();
     feed.invalidate();
-    await Bun.sleep(40);
+    await advance(40);
     expect(feed.builds).toBe(1);
     feed.close();
   });
@@ -69,7 +75,7 @@ describe("DashboardFeed", () => {
     const dashboards = [listen(feed), listen(feed), listen(feed)];
     state.items = [item(1, "Renamed"), item(2)];
     for (let i = 0; i < 5; i += 1) feed.invalidate();
-    await Bun.sleep(40);
+    await advance(40);
     expect(feed.builds).toBe(2);
     for (const dashboard of dashboards) {
       expect(dashboard.patches()).toEqual([{ seq: expect.any(Number), entity: "item", id: "item-1", op: "upsert", data: { title: "Renamed" } }]);
@@ -82,7 +88,7 @@ describe("DashboardFeed", () => {
     feed.snapshot();
     const dashboard = listen(feed);
     feed.invalidate();
-    await Bun.sleep(40);
+    await advance(40);
     expect(feed.builds).toBe(2);
     expect(dashboard.patches()).toEqual([]);
     feed.close();
@@ -126,10 +132,12 @@ describe("DashboardFeed", () => {
     });
     const { feed } = setup({ status });
     const dashboard = listen(feed);
-    await Bun.sleep(50);
+    await advance(0);
+    expect(dashboard.messages.filter((message) => message.kind === "status")).toHaveLength(1);
+    await advance(10);
     expect(dashboard.messages.filter((message) => message.kind === "status")).toHaveLength(1);
     used = 2;
-    await Bun.sleep(50);
+    await advance(10);
     expect(dashboard.messages.filter((message) => message.kind === "status")).toHaveLength(2);
     expect(feed.status?.memory.usedBytes).toBe(2);
     feed.close();
@@ -193,10 +201,11 @@ describe("a change that raises no event (#919)", () => {
     feed.snapshot();
     const messages: DashboardFeedMessage[] = [];
     const subscription = feed.subscribe((message) => messages.push(message));
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await advance(0);
     state.items = [item(1, "Changed")];
     signature = "b";
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await advance(10);
+    await advance(20);
     subscription.unsubscribe();
     feed.close();
     expect(messages.some((message) => message.kind === "patch")).toBe(true);

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -15,10 +15,12 @@ import { startScriptConfinement } from "../../src/isolation/script-launch";
 import { startScriptLaunch } from "../../src/isolation/script-network";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { advance, until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
+  jest.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -126,7 +128,9 @@ esac
     const { fake, base, started } = await net0(egress);
     expect(JSON.stringify(started.environment)).not.toMatch(/conveyor:|8123|mcp|relay/i);
     expect(readdirSync(path.join(base, "net")).sort()).toEqual(["data.sock", "holder-environment"]);
-    expect((await fake.calls()).join("\n")).not.toMatch(/8123|mcp|control/i);
+    // The engine's calls name the test's own random folders, whose letters can spell "mcp": look at the call without them.
+    const calls = (await fake.calls()).join("\n").replaceAll(base, "<base>").replaceAll(path.dirname(fake.executable), "<engine>");
+    expect(calls).not.toMatch(/8123|mcp|control/i);
   });
 
   test("AC-6.3: a socket path that is too long is refused before anything starts", async () => {
@@ -157,11 +161,25 @@ esac
     const { egress } = await policy(["api.example.com"]);
     const dir = await directory("cv-cns-");
     const executable = path.join(dir, "engine");
-    writeFileSync(executable, `#!/bin/sh\ncase "$1" in run) exec sleep 30 ;; esac\nexit 0\n`);
+    const started = path.join(dir, "started");
+    // The holder starts, says so in a file and then holds without ever listening.
+    writeFileSync(executable, `#!/bin/sh\ncase "$1" in run) : > "${started}"; exec sleep 30 ;; esac\nexit 0\n`);
     chmodSync(executable, 0o755);
-    const started = Date.now();
-    await expect(startContainerNetwork({ ...options(executable, path.join(await directory(), "net"), egress), engine: { ...options(executable, "", egress).engine, readyTimeoutMs: 300 } })).rejects.toThrow(/did not start listening within 300ms/);
-    expect(Date.now() - started).toBeLessThan(10_000);
+    jest.useFakeTimers();
+    try {
+      const starting = startContainerNetwork({ ...options(executable, path.join(await directory(), "net"), egress), engine: { ...options(executable, "", egress).engine, readyTimeoutMs: 300 } });
+      const outcome = starting.then(() => "started", (error: Error) => error);
+      let settled = false;
+      void outcome.then(() => { settled = true; });
+      // The holder runs and is held: on the test's clock the bound is not reached until the clock moves.
+      await waitUntil(() => existsSync(started));
+      await advance(299);
+      expect(settled).toBe(false);
+      await advance(1);
+      expect(String(await outcome)).toMatch(/did not start listening within 300ms/);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("AC-6.4: close removes the holder and the sockets, is repeatable, ends live connections and frees the directory; two live networks on one directory are refused", async () => {
@@ -198,7 +216,7 @@ for (const engine of REAL_ENGINES) {
         engine: { engine, executable, env, image: TEST_IMAGE, platform: hostPlatform(), user: USER, timeoutMs: 30_000, readyTimeoutMs: 30_000 },
       });
       cleanups.push(() => network.close());
-      const name = `conveyor-probe-${Math.random().toString(16).slice(2, 10)}`;
+      const name = `conveyor-probe-${crypto.randomUUID().slice(0, 8)}`;
       cleanups.push(() => removeContainer(engine, executable, name, env, 10_000));
       const environmentFile = path.join(base, "environment");
       const environment = withoutInheritedProxies(engine, { ...network.environment, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" });
@@ -280,7 +298,7 @@ done`;
     // The step's own pod: another Conveyor on this machine has pods too.
     const pod = launch.argv[launch.argv.indexOf("--pod") + 1]!;
     const child = Bun.spawn(launch.argv, { env: launch.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    await Bun.sleep(1_500);
+    await waitUntil(() => pods().includes(pod));
     const during = pods();
     const [stdout] = await Promise.all([new Response(child.stdout).text(), child.exited]);
     await launch.close();

@@ -21,10 +21,22 @@ import { webDependenciesOf } from "../support/dashboard";
 import { recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../support/relay-upstream";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 const unavailable = bwrapUnavailableReason();
 if (unavailable) console.warn(`SKIPPED Operator-on-Claude-Code tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
 const describeSandbox = unavailable ? describe.skip : describe;
+
+/**
+ * A pipe the run's process holds open for writing for as long as it lives. Reading it to its end shows that exact
+ * process (inside its own PID namespace) has ended, whatever its number is on the host.
+ */
+async function lifeline(directory: string): Promise<void> {
+  const fifo = path.join(directory, "lifeline");
+  await waitUntil(async () => !!(await stat(directory).catch(() => null)));
+  await Bun.spawn(["mkfifo", fifo]).exited;
+  await readFile(fifo);
+}
 
 const REAL_TOKEN = "real-login-access-token-1090";
 const STOP = "stop-1";
@@ -302,23 +314,23 @@ finish("read only");` });
 
   test("AC-15.2: interrupting a running stop-summary run stops its process and leaves no run running", async () => {
     const f = await fixture({ body: `
-const beat = () => fs.writeFileSync(path.join(runDir, "heartbeat"), String(Date.now()));
-beat();
-setInterval(beat, 50);
+const lifeline = path.join(runDir, "lifeline");
+while (!fs.existsSync(lifeline)) await Bun.sleep(5);
+fs.openSync(lifeline, "w");
+fs.writeFileSync(path.join(runDir, "heartbeat"), "1");
 await Bun.sleep(1e9);` });
     f.seed("item", 1, "Add search");
     f.stop(STOP);
     const databasePath = path.join(f.root, "conveyor.sqlite");
     let runId = "";
     const beat = async () => (runId ? (await stat(path.join(f.dir(runId), "heartbeat")).catch(() => null))?.mtimeMs ?? 0 : 0);
-    for (let waited = 0; (await beat()) === 0 && waited < 300; waited += 1) {
-      runId = f.runs()[0]?.id ?? "";
-      await Bun.sleep(50);
-    }
+    await waitUntil(() => f.runs().length > 0);
+    runId = f.runs()[0]!.id;
+    const ended = lifeline(f.dir(runId));
+    await waitUntil(async () => (await beat()) !== 0);
     await f.close();
-    const after = await beat();
-    await Bun.sleep(500);
-    expect(await beat()).toBe(after);
+    // The run's process ended with the service: the write end of its lifeline closed.
+    await ended;
     const reopened = await ConveyorStore.open(databasePath);
     cleanups.push(async () => reopened.close());
     expect(reopened.getRun(runId)!.status).not.toBe("running");
@@ -416,7 +428,7 @@ while (!fs.existsSync(path.join(runDir, "release"))) await Bun.sleep(50);
 finish("Released.");` });
     await expect(f.service.startSteering("")).rejects.toThrow("between 1 and 12000 characters");
     const runId = await f.service.startSteering("x");
-    for (let waited = 0; (await f.started()).length === 0 && waited < 300; waited += 1) await Bun.sleep(50);
+    await waitUntil(async () => (await f.started()).length > 0);
     await expect(f.service.startSteering("y")).rejects.toThrow("A steering agent is already running");
     expect(await f.started()).toHaveLength(1);
     await writeFile(path.join(f.dir(runId), "release"), "");
@@ -461,19 +473,19 @@ finish("Wrote.");` });
 
   test("AC-15.1: interrupting a running request stops its process and records the run as interrupted", async () => {
     const f = await fixture({ body: `
-const beat = () => fs.writeFileSync(path.join(runDir, "heartbeat"), String(Date.now()));
-beat();
-setInterval(beat, 50);
+const lifeline = path.join(runDir, "lifeline");
+while (!fs.existsSync(lifeline)) await Bun.sleep(5);
+fs.openSync(lifeline, "w");
+fs.writeFileSync(path.join(runDir, "heartbeat"), "1");
 await Bun.sleep(1e9);` });
     const databasePath = path.join(f.root, "conveyor.sqlite");
     const runId = await f.service.startSteering("Wait");
     const beat = async () => (await stat(path.join(f.dir(runId), "heartbeat")).catch(() => null))?.mtimeMs ?? 0;
-    for (let waited = 0; (await beat()) === 0 && waited < 300; waited += 1) await Bun.sleep(50);
-    expect(await beat()).toBeGreaterThan(0);
+    const ended = lifeline(f.dir(runId));
+    await waitUntil(async () => (await beat()) !== 0);
     await f.close();
-    const after = await beat();
-    await Bun.sleep(500);
-    expect(await beat()).toBe(after);
+    // The run's process ended with the service: the write end of its lifeline closed.
+    await ended;
     const reopened = await ConveyorStore.open(databasePath);
     cleanups.push(async () => reopened.close());
     const run = reopened.getRun(runId)!;

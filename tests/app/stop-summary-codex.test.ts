@@ -10,6 +10,7 @@ import { codexHarness } from "../../src/plugins/codex/harness";
 import { bwrapUnavailableReason } from "../support/bwrap";
 import { dashboardViews } from "../support/dashboard";
 import { renderDashboard } from "../support/render-dashboard";
+import { until as waitUntil } from "../support/wait";
 
 const unavailable = bwrapUnavailableReason();
 if (unavailable) console.warn(`SKIPPED stop-summary Codex tests: \`bwrap\` is unavailable (${unavailable})`);
@@ -148,7 +149,6 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     const f = await fixture(ALWAYS_FAILING);
     f.stop("stop-1");
     await f.finish();
-    await Bun.sleep(300);
     await f.finish();
     expect(await f.invocations()).toHaveLength(1);
     expect(f.store.listRunsByKind("steering", 100)).toHaveLength(1);
@@ -168,12 +168,11 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     f.stop("stop-1");
     await f.store.events().settled();
     let runDirectory = "";
-    for (let attempt = 0; attempt < 500 && !runDirectory; attempt++) {
+    await waitUntil(async () => {
       const [started] = await f.invocations();
       if (started) runDirectory = path.dirname(started.cwd);
-      else await Bun.sleep(20);
-    }
-    expect(runDirectory).not.toBe("");
+      return runDirectory !== "";
+    });
     const during = dashboardViews(f.service).issueActivity("item")!;
     expect(during.runs).toHaveLength(1);
     expect(during.runs[0]).toMatchObject({ kind: "steering", status: "running" });

@@ -20,7 +20,7 @@ if (existsSync(directory + "/failing.json")) {
       // A client that never answers has already made its container: it is in its pod when the wait ends.
       const at = argv.indexOf("--name");
       if (command === "run" && at >= 0) writeFileSync(directory + "/containers/" + argv[at + 1], JSON.stringify({ pid: null, owner: null, network: null, pod: rest.includes("--pod") ? rest[rest.indexOf("--pod") + 1] : null, mounts: [] }));
-      await Bun.sleep(600_000);
+      await new Promise<never>(() => setInterval(() => {}, 1 << 30));
     }
     console.error("Error: " + failure.message);
     process.exit(failure.code);
@@ -47,7 +47,7 @@ const PODS = `if (command === "pod") {
   }
   if (action === "rm") {
     if (!existsSync(pods + name)) { console.error("Error: no such pod " + name); process.exit(1); }
-    if (!rest.includes("--time")) await Bun.sleep(10_000);
+    if (!rest.includes("--time")) await new Promise(() => setInterval(() => {}, 1 << 30));
     // The pod takes its containers with it.
     for (const member of readdirSync(containers)) if (read(containers + member).pod === name) { killed(containers + member); rmSync(containers + member, { force: true }); }
     rmSync(pods + name, { force: true });
@@ -127,11 +127,9 @@ if (memory) {
   if (memory.peak && capture) writeFileSync(capture[0] + "/memory.peak", memory.peak);
 }
 if (pids) {
-  // The engine's watcher is given the time it needs to look; the cgroup then goes with the container, as with --rm.
-  for (let waited = 0; !existsSync(cgroup + "/inspected") && waited < 5000; waited += 20) await Bun.sleep(20);
-  await Bun.sleep(300);
+  // The container stays until the engine's watcher has asked for its cgroup; the cgroup then stays as it is, so the watcher can read it whenever it looks (a read is not awaited: a file system may not record reads). It goes with the fake's own folder.
+  while (!existsSync(cgroup + "/inspected")) await Bun.sleep(20);
 }
-if (pids) rmSync(cgroup, { recursive: true, force: true });
 `;
 
 /** The part of the stand-in that runs a command in a container. */
@@ -224,7 +222,7 @@ if (command === "rm") {
   const file = containers + rest.at(-1);
   if (!existsSync(file)) { console.error("Error: no such container " + rest.at(-1)); process.exit(1); }
   // As the real one: without a time it waits ten seconds for a container that does not stop when asked.
-  if (!rest.includes("--time")) await Bun.sleep(10_000);
+  if (!rest.includes("--time")) await new Promise(() => setInterval(() => {}, 1 << 30));
   const { pid } = JSON.parse(readFileSync(file, "utf8"));
   const uses = (name) => { try { return JSON.parse(readFileSync(containers + name, "utf8")).network === "container:" + rest.at(-1); } catch { return false; } };
   if (readdirSync(containers).some(uses)) { console.error("Error: container " + rest.at(-1) + " has dependent containers which must be removed before it"); process.exit(2); }

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,9 +13,11 @@ import { GitHubAdapter, type GitHubTransport, type GitHubTransportRequest } from
 import { renderDashboard } from "../support/render-dashboard";
 import { githubPlugins } from "../support/plugins";
 import { dashboardViews } from "../support/dashboard";
+import { until as waitUntil, afterReactions, advance } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -428,8 +430,7 @@ describe("persisted wake-ups", () => {
     expect(second.executed).toEqual([]);
 
     // The armed timer fires a schedule pass at the wake-up time.
-    const deadline = Date.now() + 5_000;
-    while (second.executed.length === 0 && Date.now() < deadline) await Bun.sleep(50);
+    await waitUntil(() => second.executed.length !== 0);
     expect(second.executed).toEqual(["issue"]);
     await second.service.close();
   });
@@ -474,7 +475,7 @@ describe("persisted wake-ups", () => {
     first.store.setStageState({ issueId: "holder", stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: config.hash });
     schedule(first.service);
     expect(first.executed).toEqual(["issue"]);
-    await Bun.sleep(0);
+    await afterReactions();
     await internals.updateStatusComment("issue");
     expect(first.statusComments.at(-1)).not.toContain("Queued");
     expect(first.statusComments.at(-1)).not.toContain("global runner slots 1/1 busy: #2");
@@ -538,12 +539,8 @@ describe("persisted wake-ups", () => {
     expect(dashboardViews(first.service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 20, runId: null, issueId: "issue" }).selectedIssue?.waiting)
       .toMatchObject({ kind: "waiting", reason: "Execution failed: runner unavailable" });
 
-    const deadline = Date.now() + 1_000;
-    let status = first.service.liveIssueStatus("issue");
-    while (status === null && Date.now() < deadline) {
-      await Bun.sleep(10);
-      status = first.service.liveIssueStatus("issue");
-    }
+    await waitUntil(() => first.service.liveIssueStatus("issue") !== null);
+    const status = first.service.liveIssueStatus("issue");
     expect(status).not.toBeNull();
     expect(status).toMatchObject({ kind: "queued", reason: expect.stringContaining("global runner slots 1/1 busy: #2") });
     expect(String(status?.reason)).not.toContain("Execution failed");
@@ -556,12 +553,8 @@ describe("persisted wake-ups", () => {
     await service.tick();
 
     const query = { view: "board" as const, column: null, page: 1, doneLimit: 20, runId: null, issueId: "issue" };
-    const deadline = Date.now() + 1_000;
-    let dashboard = dashboardViews(service).dashboard("csrf", query);
-    while (dashboard.selectedIssue?.waiting?.kind !== "waiting" && Date.now() < deadline) {
-      await Bun.sleep(10);
-      dashboard = dashboardViews(service).dashboard("csrf", query);
-    }
+    await waitUntil(() => dashboardViews(service).dashboard("csrf", query).selectedIssue?.waiting?.kind === "waiting");
+    const dashboard = dashboardViews(service).dashboard("csrf", query);
     expect(dashboard.selectedIssue?.waiting).toMatchObject({
       kind: "waiting",
       reason: `Execution failed: CI check "Tests" never started: ${annotation}`,
@@ -572,11 +565,13 @@ describe("persisted wake-ups", () => {
   });
 
   test("closing the service cancels delayed infrastructure retries", async () => {
+    jest.useFakeTimers();
     const { first } = await setup();
     const internals = first.service as unknown as { retryLater(issueId: string, delayMs: number): void };
     internals.retryLater("issue", 10);
     await first.service.close();
-    await Bun.sleep(25);
+    await advance(25);
+    expect(first.executed).toEqual([]);
   });
 
   test("reconciliation resetting the warning does not lose a parked item's status line", async () => {
@@ -888,10 +883,10 @@ describe("steps on workers", () => {
   test("an item gives its runner up while its step is on a worker, and the next item starts at once", async () => {
     const { first, workers, worker } = await scriptNext("runScript", true);
     workers.grantLease(worker, "other", { repositoryId: "repo", itemId: "another", stageId: "implementation", stepId: "runScript" });
-    await Bun.sleep(0);
+    await afterReactions();
     expect(first.executed).toEqual([]);
     workers.grantLease(worker, "job", { repositoryId: "repo", itemId: "holder", stageId: "implementation", stepId: "runScript" });
-    await Bun.sleep(0);
+    await afterReactions();
     expect(first.executed).toEqual(["issue"]);
     await first.service.close();
   });
@@ -913,7 +908,7 @@ describe("steps on workers", () => {
     const workers = first.store.workers();
     workers.createEnrollment("pi", "hash", new Date(Date.now() + 60_000).toISOString());
     workers.setPresence(workers.join("hash", "key")!.id, "connected");
-    await Bun.sleep(0);
+    await afterReactions();
     expect(first.executed).toEqual(["issue"]);
     await first.service.close();
   });
@@ -1010,7 +1005,7 @@ describe("an item that waits for its environment", () => {
     const { first, check } = await waitingForEnvironment();
     // Only one of two prerequisites passes: the shared problem stays open, and the item is still looked at, to wait again with the one that remains.
     check(["command:npm"]);
-    await Bun.sleep(50);
+    await waitUntil(() => first.executed.length > 0);
     expect(first.executed).toEqual(["issue"]);
     await first.service.close();
   });
@@ -1019,7 +1014,7 @@ describe("an item that waits for its environment", () => {
     const { first } = await waitingForEnvironment();
     const key = { repositoryId: "repo", environment: "script" as const, workerId: "w1" };
     first.store.environmentChecks().record({ ...key, fingerprint: "f", imageId: "", startedAt: new Date().toISOString(), result: "inconclusive", prerequisites: [] });
-    await Bun.sleep(0);
+    await afterReactions();
     expect(first.executed).toEqual([]);
     await first.service.close();
   });

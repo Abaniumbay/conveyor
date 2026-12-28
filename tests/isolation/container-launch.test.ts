@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { until } from "../support/wait";
 
 import { assertServiceUser, CONTAINER_WORKSPACE, MEMORY_CAPTURE_FILE, MEMORY_CAPTURE_TARGET, createPod, dockerIdentityProblem, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
 import { commandOf } from "../support/container-command";
@@ -179,21 +180,33 @@ describe("renderContainerArgv", () => {
 
 describe("removeContainer", () => {
   const cleanups: Array<() => Promise<unknown> | unknown> = [];
-  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+  afterEach(async () => { jest.useRealTimers(); for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+  /** The fake engine and what removes a container from it; a test whose removal hangs moves the clock itself. */
   const setup = async (engine: Engine, flags: string[] = [], registered = false) => {
     const fake = await fakeEngines(cleanups, { bubblewrap: false });
     for (const flag of flags) await fake.flag(flag);
     if (registered) { await mkdir(path.join(fake.dir, "containers"), { recursive: true }); await writeFile(path.join(fake.dir, "containers", "conveyor-net-aaaa"), ""); }
-    const run = async () => { const started = performance.now(); try { await removeContainer(engine, path.join(fake.bin, engine), "conveyor-net-aaaa", { PATH: fake.bin }, 300); return { error: null, ms: performance.now() - started }; } catch (error) { return { error: (error as Error).message, ms: performance.now() - started }; } };
-    return { fake, run };
+    const run = () => removeContainer(engine, path.join(fake.bin, engine), "conveyor-net-aaaa", { PATH: fake.bin }, 300).then(() => null, (error: Error) => error.message);
+    const calledWith = async (word: string) => (await fake.calls()).filter((call) => call.split(" ")[1] === word).length;
+    /** Moves the clock to the deadline of each of the two removals that never answer, and the pause between them. */
+    const pastBothRemovals = async () => {
+      await until(async () => (await calledWith("rm")) === 1);
+      jest.advanceTimersByTime(300);
+      await until(() => jest.getTimerCount() === 1);
+      jest.advanceTimersByTime(100);
+      await until(async () => (await calledWith("rm")) === 2);
+      jest.advanceTimersByTime(300);
+    };
+    return { fake, run, calledWith, pastBothRemovals };
   };
 
   for (const engine of ENGINES) {
     test(`AC-1.1: ${engine}: a removal that never answers counts as done once the engine says the container is gone`, async () => {
-      const { fake, run } = await setup(engine, ["rm-hangs"]);
-      const result = await run();
-      expect(result.error).toBeNull();
-      expect(result.ms).toBeLessThan(5_000);
+      const { fake, run, pastBothRemovals } = await setup(engine, ["rm-hangs"]);
+      jest.useFakeTimers();
+      const removal = run();
+      await pastBothRemovals();
+      expect(await removal).toBeNull();
       const calls = (await fake.calls()).map((call) => call.split(" ")[1]);
       expect(calls.at(-1)).toBe("inspect");
       expect(calls).toContain("rm");
@@ -201,25 +214,40 @@ describe("removeContainer", () => {
     });
   }
 
-  test("AC-1.2: an absence the engine does not confirm is never taken for a removal", async () => {
-    const exists = await setup("podman", ["rm-hangs"], true);
-    expect((await exists.run()).error).toMatch(/could not be removed: no answer within 300ms/);
-    const hangs = await setup("podman", ["rm-hangs", "inspect-hangs"], true);
-    const stuck = await hangs.run();
-    expect(stuck.error).toMatch(/could not be removed: no answer within 300ms/);
-    expect(stuck.ms).toBeLessThan(5_000);
-    const refused = await setup("podman", ["rm-hangs", "inspect-fails"]);
-    expect((await refused.run()).error).toMatch(/could not be removed: no answer within 300ms/);
+  test("AC-1.2: a removal that never answers, with an inspection that reaches its deadline, is not taken for a removal", async () => {
+    const { run, pastBothRemovals, calledWith } = await setup("podman", ["rm-hangs", "inspect-hangs"], true);
+    jest.useFakeTimers();
+    const removal = run();
+    await pastBothRemovals();
+    await until(async () => (await calledWith("inspect")) === 1);
+    jest.advanceTimersByTime(300);
+    expect(await removal).toMatch(/could not be removed: no answer within 300ms/);
+  });
+
+  test("AC-1.2: a removal that never answers, with an inspection that says the container exists, is not taken for a removal", async () => {
+    const { fake, run, pastBothRemovals } = await setup("podman", ["rm-hangs"], true);
+    jest.useFakeTimers();
+    const removal = run();
+    await pastBothRemovals();
+    expect(await removal).toMatch(/could not be removed: no answer within 300ms/);
+    expect(fake.containers()).toEqual(["conveyor-net-aaaa"]);
+  });
+
+  test("AC-1.2: a removal that never answers, with an inspection the engine refuses, is not taken for a removal", async () => {
+    const { run, pastBothRemovals } = await setup("podman", ["rm-hangs", "inspect-fails"]);
+    jest.useFakeTimers();
+    const removal = run();
+    await pastBothRemovals();
+    expect(await removal).toMatch(/could not be removed: no answer within 300ms/);
   });
 
   test("AC-1.3: a removal that exits 0 or finds no container is done, one that fails on an existing container is not", async () => {
     const registered = await setup("podman", [], true);
-    expect((await registered.run()).error).toBeNull();
+    expect(await registered.run()).toBeNull();
     expect(registered.fake.containers()).toEqual([]);
-    expect((await (await setup("docker")).run()).error).toBeNull();
+    expect(await (await setup("docker")).run()).toBeNull();
     const busy = await setup("podman", ["rm-fails"], true);
-    const result = await busy.run();
-    expect(result.error).toMatch(/could not be removed: device busy/);
+    expect(await busy.run()).toMatch(/could not be removed: device busy/);
     expect(busy.fake.containers()).toEqual(["conveyor-net-aaaa"]);
   });
 });

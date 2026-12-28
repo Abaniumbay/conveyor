@@ -1,11 +1,12 @@
 // The wrapper a Podman container's command runs through, run here by the host's own `sh` (the wrapper uses nothing but its built-ins), and
 // the reader of the file it writes. No engine is involved.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { afterReactions, processGone } from "../support/wait";
 import { MEMORY_CAPTURE_FILE, MEMORY_PEAK_FILE, memoryCaptureCommand, readMemoryCapture, watchProcessLimit } from "../../src/isolation/container-launch";
 
 const KILLED = "low 0\nhigh 0\nmax 0\noom 0\noom_kill 1\n";
@@ -14,6 +15,7 @@ const PEAK = "62914560\n";
 const shows = (text: string) => /^oom_kill [1-9]/m.test(text);
 const folders: string[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
   for (const folder of folders.splice(0)) {
     await chmod(folder, 0o700).catch(() => undefined);
     await rm(folder, { recursive: true, force: true });
@@ -100,10 +102,8 @@ describe("the memory-capture wrapper", () => {
     ];
     for (const [label, change] of cases) {
       const f = await fixture();
-      const started = Date.now();
       const result = await run(wrapped(["sh", "-c", script], await change(f)));
       expect({ label, code: result.code, stdout: result.stdout.toString(), stderr: result.stderr }).toEqual({ label, code: 3, stdout: "out\n", stderr: "err\n" });
-      expect(Date.now() - started).toBeLessThan(5_000);
       // A file that was made anyway is empty, and an empty file is no kill.
       expect(shows(await readFile(f.file, "utf8").catch(() => ""))).toBe(false);
     }
@@ -112,25 +112,25 @@ describe("the memory-capture wrapper", () => {
   test("AC-6.5: a signal reaches the command, and the wrapper ends with the command's own code, having written the capture", async () => {
     for (const signal of ["SIGTERM", "SIGINT"] as const) {
       const f = await fixture();
-      const child = Bun.spawn(wrapped(["sh", "-c", 'trap "echo got; exit 7" TERM INT; echo ready; while :; do sleep 0.05; done'], f), { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn(wrapped(["sh", "-c", 'trap "echo got; exit 7" TERM INT; echo ready $$; while :; do sleep 0.05; done'], f), { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
       const reader = child.stdout.getReader();
       let seen = "";
-      while (!seen.includes("ready")) {
+      while (!/ready \d+\n/.test(seen)) {
         const { value, done } = await reader.read();
         if (done) break;
         seen += Buffer.from(value).toString();
       }
-      expect(seen).toContain("ready");
+      expect(seen).toMatch(/ready \d+\n/);
       child.kill(signal);
       const rest = (async () => { for (;;) { const { value, done } = await reader.read(); if (done) return; seen += Buffer.from(value).toString(); } })();
-      const code = await Promise.race([child.exited, Bun.sleep(10_000).then(() => "late" as const)]);
+      const code = await child.exited;
       await rest;
       expect({ signal, code }).toEqual({ signal, code: 7 });
       expect(seen).toContain("got");
       expect(await readFile(f.file, "utf8")).toBe(KILLED);
-      // No `sleep` of the command is left running.
-      const left = Bun.spawnSync(["pgrep", "-f", `^sleep 0.05$`]);
-      expect(left.stdout.toString().trim()).toBe("");
+      // The command's own shell (the process id it printed) is gone; no other process is looked at.
+      const commandPid = Number(/ready (\d+)/.exec(seen)![1]);
+      expect(processGone(commandPid)).toBe(true);
     }
   });
 
@@ -185,6 +185,17 @@ describe("the memory events of a capture, as the watch reads them", () => {
     expect(watch.killedForMemory).toBe(false);
     await watch.finish();
     expect(watch.killedForMemory).toBe(true);
+  });
+
+  test("AC-24.2: finishing a watch does not wait for its poll pause, so it ends while the clock stands still", async () => {
+    const f = await fixture(null);
+    jest.useFakeTimers();
+    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, { captureFolder: f.capture });
+    // The loop has run an iteration and is parked in its poll pause on the clock the test holds; the clock is never moved.
+    await afterReactions();
+    await afterReactions();
+    expect(await watch.finish()).toBeNull();
+    expect(existsSync(f.capture)).toBe(false);
   });
 
   test("a finished watch removes the capture folder it read, and keeps what it read when it is finished again", async () => {

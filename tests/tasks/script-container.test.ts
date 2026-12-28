@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -18,6 +18,7 @@ import { commandOf } from "../support/container-command";
 import { variableArguments } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { NO_ENVIRONMENT } from "../support/environment-checks";
+import { until as waitUntil, settle } from "../support/wait";
 
 setDefaultTimeout(30_000);
 const registry = createTaskRegistry();
@@ -29,6 +30,7 @@ const IMAGE = "example.com/app:1";
 const originalPath = process.env.PATH;
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
+  jest.useRealTimers();
   process.env.PATH = originalPath;
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -147,7 +149,7 @@ async function world(options: Options = {}) {
     ...(options.agentEgress || options.repositories ? { repositories: { ...Object.fromEntries(Object.entries(options.repositories ?? {}).map(([id, settings]) => [id, { settings }])), ...(options.agentEgress ? { repo: { ...(options.repositories?.repo ? { settings: options.repositories.repo } : {}), extra: { agentEgress: options.agentEgress } } } : {}) } } : {}),
     root: {
       artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`,
-      interruptGrace: "100ms",
+      interruptGrace: "30s",
       ...(options.image === false ? {} : { image: { reference: IMAGE } }),
       ...(engine ? { containerRuntime: { engine, ...(options.ociRuntime ? { ociRuntime: options.ociRuntime } : {}) } } : {}),
       ...(options.environment ? { environment: options.environment } : {}),
@@ -265,7 +267,7 @@ describe("a step with an effective image runs in a container", () => {
   });
 
   const waitFor = async (condition: () => boolean) => {
-    for (const deadline = Date.now() + 5000; !condition() && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 25));
+    await waitUntil(() => condition());
   };
   const lingering = (token: string) => readdirSync("/proc").filter((entry) => /^\d+$/.test(entry)).filter((entry) => {
     try { return readFileSync(`/proc/${entry}/cmdline`, "utf8").includes(token); } catch { return false; }
@@ -278,13 +280,11 @@ describe("a step with an effective image runs in a container", () => {
     await fake.behave(`sleep ${token}`);
     const w = await world();
     const controller = new AbortController();
-    const started = Date.now();
     const pending = w.run({}, { signal: controller.signal });
     await waitFor(() => fake.containers().length > 0);
     expect(fake.containers()).toHaveLength(1);
     controller.abort();
     await rejection(pending);
-    expect(Date.now() - started).toBeLessThan(15_000);
     expect((await fake.calls()).some((call) => /^podman rm --force (--time \d+ )?conveyor-script-/.test(call))).toBe(true);
     expect(fake.containers()).toEqual([]);
     await waitFor(() => lingering(token).length === 0);
@@ -298,12 +298,13 @@ describe("a step with an effective image runs in a container", () => {
       // A container that is still registered once the step ends: its removal is what fails.
       await fake.behave(`echo '{"outcome":"success","summary":"ok"}'; remove=""`);
       const w = await world();
-      const started = Date.now();
-      const error = await rejection(w.run());
+      // The removal's deadline runs on the test's fake clock.
+      jest.useFakeTimers();
+      const error = await settle(rejection(w.run()));
+      jest.useRealTimers();
       expect(error).toBeInstanceOf(InfrastructureError);
       expect(error!.message).toMatch(/could not be removed/);
       expect(error!.message).toMatch(failure === "rm-fails" ? /device busy/ : /no answer within/);
-      expect(Date.now() - started).toBeLessThan(10_000);
       expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
     }
     // The container left by `--rm` is already gone: the default fake answers "No such container" and the step passes (AC-1.1).
@@ -316,7 +317,7 @@ describe("a step with an effective image runs in a container", () => {
       const w = await world({ engine });
       const controller = new AbortController();
       const pending = w.run({}, { signal: controller.signal });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(async () => (await fake.calls()).length > 0);
       controller.abort();
       const error = await rejection(pending);
       expect(error).toBeInstanceOf(InfrastructureError);

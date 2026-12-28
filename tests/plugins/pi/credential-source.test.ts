@@ -1,17 +1,19 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { PI_CODEX_CLIENT_ID } from "../../../src/plugins/pi/credential-source";
+import { PI_CODEX_CLIENT_ID, piCredentialSource } from "../../../src/plugins/pi/credential-source";
 import { planPiRoute, type PiRoute } from "../../../src/plugins/pi/routing";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../../support/relay-upstream";
+import { until as waitUntil } from "../../support/wait";
 
 const directories: string[] = [];
 const servers: RelayUpstream[] = [];
 afterEach(async () => {
+  setSystemTime();
   await Promise.all(servers.splice(0).map((server) => server.close()));
   await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
@@ -34,6 +36,20 @@ async function endpoint(answer: (body: string, count: number) => { status: numbe
   servers.push(server);
   const tokens = () => server.requests.filter((request) => request.url === "/oauth/token");
   return { server, tokens, seams: { refreshUrl: `https://localhost:${server.port}/oauth/token`, ca: server.cert } };
+}
+
+/**
+ * Credential sources over one login, that count each time one reads the clock. A caller reads it once when it finds the
+ * token expired, just before it joins the refresh, and the refresh in flight reads it once more: `joined()` is the
+ * number of callers that have joined it besides the first.
+ */
+function sources(directories: string[], seams: { refreshUrl: string; ca: string }) {
+  let reads = 0;
+  const credentials = directories.map((directory) => piCredentialSource({
+    serviceDirectory: directory, provider: "openai-codex", accountId: undefined, tokenUrl: seams.refreshUrl, ca: seams.ca,
+    now: () => { reads += 1; return Date.now(); },
+  }));
+  return { credentials, joined: () => Math.max(0, reads - 2) };
 }
 
 async function route(directory: string, seams?: { refreshUrl: string; ca: string }): Promise<Extract<PiRoute, { routed: true }>> {
@@ -94,21 +110,27 @@ describe("planPiRoute for the openai-codex subscription", () => {
     expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].refresh).toBe("real-refresh-1");
   });
 
-  test("AC-4.2: distinct routes over one file share a single refresh, for many simultaneous requests", async () => {
+  test("AC-4.2: distinct sources over one file share a single refresh, for many simultaneous requests", async () => {
     const { directory } = await service({ "openai-codex": login(Date.now() - HOUR) });
-    // The one answer is held until all six calls have started: none can have seen a refreshed record.
+    // The one answer is held until all six calls have found the old token and joined the refresh in flight: none can have seen a refreshed record.
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const answers = await endpoint((_, count) => (count === 1 ? { status: 200, body: issued(), gate } : { status: 400, body: '{"error":"invalid_grant"}' }));
-    const routes = [await route(directory, answers.seams), await route(directory, answers.seams)];
-    const calls = routes.flatMap(({ policy }) => [policy.credential(), policy.credential(), policy.credential()]);
+    const { credentials, joined } = sources([directory, directory], answers.seams);
+    const first = credentials[0]!();
+    await waitUntil(() => answers.tokens().length === 1);
+    const others = [credentials[0]!(), credentials[0]!(), credentials[1]!(), credentials[1]!(), credentials[1]!()];
+    await waitUntil(() => joined() >= others.length);
     release();
-    const results = await Promise.all(calls);
-    expect(results).toEqual(Array(6).fill("new-access"));
+    const results = await Promise.all([first, ...others]);
+    expect([...results]).toEqual(["new-access", "new-access", "new-access", "new-access", "new-access", "new-access"]);
     expect(answers.tokens()).toHaveLength(1);
   });
 
   test("AC-5.1/AC-6.1: the refreshed record keeps pi's login format and every other entry, written atomically with mode 0600", async () => {
+    // The clock is the test's: the token is issued at this instant, so its expiry is known exactly.
+    const issuedAt = Date.parse("2030-01-01T00:00:00.000Z");
+    setSystemTime(new Date(issuedAt));
     const before = {
       openai: { type: "api_key", key: "sk-openai-other" },
       "openai-codex": login(Date.now() - HOUR, { accountId: "acct-1", x: 1 }),
@@ -124,7 +146,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     expect(others).toEqual(othersBefore);
     expect(Object.keys(after)).toEqual(Object.keys(before));
     expect(refreshed).toMatchObject({ type: "oauth", access: "new-access", refresh: "new-refresh", accountId: "acct-1", x: 1 });
-    expect(Math.abs(refreshed.expires - (Date.now() + HOUR))).toBeLessThan(10_000);
+    expect(refreshed.expires).toBe(issuedAt + HOUR);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(await readdir(directory)).toEqual(["auth.json"]);
   });
@@ -159,7 +181,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     const answers = await endpoint(() => ({ status: 200, body: issued() }));
     await mkdir(`${file}.lock`);
     const pending = (await route(directory, answers.seams)).policy.credential();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await waitUntil(() => answers.tokens().length > 0);
     expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].access).toBe("old-access");
     await rm(`${file}.lock`, { recursive: true });
     expect(await pending).toBe("new-access");
@@ -253,9 +275,18 @@ describe("planPiRoute for the openai-codex subscription", () => {
       aliases.push(alias);
     }
     // A rotating refresh token: a second request with the old one is refused.
-    const answers = await endpoint((_body, count) => (count === 1 ? { status: 200, body: issued(), delayMs: 200 } : { status: 400, body: "{}" }));
-    const routes = await Promise.all([directory, ...aliases].map((alias) => route(alias, answers.seams)));
-    expect(await Promise.all(routes.map((planned) => planned.policy.credential()))).toEqual(["new-access", "new-access", "new-access"]);
+    // The refresh is held at the endpoint until the other callers have been started.
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const answers = await endpoint((_body, count) => (count === 1 ? { status: 200, body: issued(), gate } : { status: 400, body: "{}" }));
+    const { credentials, joined } = sources([directory, ...aliases], answers.seams);
+    const first = credentials[0]!();
+    await waitUntil(() => answers.tokens().length === 1);
+    const others = credentials.slice(1).map((credential) => credential());
+    // The answer is held until the other callers have found the old token and joined the refresh in flight.
+    await waitUntil(() => joined() >= others.length);
+    open();
+    expect(await Promise.all([first, ...others])).toEqual(["new-access", "new-access", "new-access"]);
     expect(answers.tokens()).toHaveLength(1);
   });
 
@@ -266,7 +297,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     const age = (seconds: number) => utimesSync(`${file}.lock`, new Date(Date.now() - seconds * 1000), new Date(Date.now() - seconds * 1000));
     age(20);
     const pending = (await route(directory, answers.seams)).policy.credential();
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await waitUntil(() => answers.tokens().length > 0);
     expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].access).toBe("old-access");
     age(40);
     expect(await pending).toBe("new-access");
@@ -290,7 +321,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     const { policy } = await route(directory);
     await rm(file);
     execFileSync("mkfifo", [file]);
-    await expect(Promise.race([Promise.resolve(policy.credential()), new Promise((_, reject) => setTimeout(() => reject(new Error("hung")), 3000))])).rejects.toThrow(/not a regular file/);
+    await expect(Promise.resolve(policy.credential())).rejects.toThrow(/not a regular file/);
     expect(await planPiRoute({ provider: "openai-codex", serviceDirectory: directory, variables: {} })).toEqual({ routed: false });
   });
 
@@ -308,13 +339,20 @@ describe("planPiRoute for the openai-codex subscription", () => {
     const { directory, file } = await service({ "openai-codex": login(Date.now() - HOUR) });
     const answers = await endpoint((body) => (body.includes("new-refresh") ? { status: 200, body: issued({ access_token: "newer-access", expires_in: 3600 }) } : { status: 200, body: issued({ expires_in: 1 }) }));
     await mkdir(`${file}.lock`);
-    const { policy } = await route(directory, answers.seams);
-    const pending = Promise.resolve(policy.credential());
+    // The clock is the test's: it reads the time at which the token was issued, then moves past its one second.
+    let clock = Date.now();
+    const stamped = Promise.withResolvers<void>();
+    const credential = piCredentialSource({
+      serviceDirectory: directory, provider: "openai-codex", accountId: undefined, tokenUrl: answers.seams.refreshUrl, ca: answers.seams.ca,
+      now: () => { if (answers.tokens().length > 0) stamped.resolve(); return clock; },
+    });
+    const pending = Promise.resolve(credential());
     const settled = pending.then(() => undefined, (error: unknown) => error);
-    await new Promise((resolve) => setTimeout(resolve, 1300));
+    await stamped.promise;
+    clock += 2_000;
     await rm(`${file}.lock`, { recursive: true });
     expect(String(await settled)).toMatch(/expired/);
     expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].refresh).toBe("new-refresh");
-    expect(await policy.credential()).toBe("newer-access");
+    expect(await credential()).toBe("newer-access");
   });
 });

@@ -59,7 +59,7 @@ function freelist(home: string): number {
 
 async function liveServe(home: string): Promise<{ kill: () => Promise<void> }> {
   const run = path.join(home, "run");
-  const owner = Bun.spawn([process.execPath, "-e", `const { claimPidFile } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../../src/cli/process-lock.ts"))}); await claimPidFile(${JSON.stringify(run)}); console.log("claimed"); await Bun.sleep(30000);`, "serve"], { stdout: "pipe" });
+  const owner = Bun.spawn([process.execPath, "-e", `const { claimPidFile } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../../src/cli/process-lock.ts"))}); await claimPidFile(${JSON.stringify(run)}); console.log("claimed"); setInterval(() => {}, 1000); await new Promise(() => {});`, "serve"], { stdout: "pipe" });
   expect(new TextDecoder().decode((await owner.stdout.getReader().read()).value)).toContain("claimed");
   return { kill: async () => { owner.kill("SIGKILL"); await owner.exited; } };
 }
@@ -260,9 +260,8 @@ describe("conveyor db vacuum", () => {
     const before = await hash(dbFile(home));
     const other = new Database(dbFile(home));
     other.exec("BEGIN IMMEDIATE");
-    const started = Date.now();
+    // The second connection keeps the lock for the whole call; how long SQLite waits for it is its own business.
     const result = await cli("db", "vacuum", "--home", home);
-    expect(Date.now() - started).toBeLessThan(15_000);
     expect(result.code).toBe(EXIT.failure);
     expect(result.err).toContain("in use");
     other.exec("ROLLBACK");

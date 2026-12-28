@@ -8,6 +8,7 @@ import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { claudeArguments, claudeSchema, clearClaudeCodeHome, runClaudeCode, type ClaudeCodeRunInput } from "../../../src/plugins/claude-code/claude-code";
 import { bwrapUnavailableReason } from "../../support/bwrap";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { until as waitUntil } from "../../support/wait";
 
 const directories: string[] = [];
 const bwrapUnavailable = bwrapUnavailableReason();
@@ -260,7 +261,7 @@ exec tail -f /dev/null
     const controller = new AbortController();
     const ready = path.join(run.root, "ready");
     const execution = run.run({ READY: ready }, { signal: controller.signal, interruptGraceMs: STOP_GRACE_MS });
-    for (let attempt = 0; attempt < 100 && !existsSync(ready); attempt++) await Bun.sleep(5);
+    await waitUntil(() => existsSync(ready));
     expect(existsSync(path.join(run.artifactsDirectory, "home", "tool-state"))).toBe(true);
 
     controller.abort();
@@ -347,7 +348,7 @@ exec tail -f /dev/null
     await mkdir(outside);
 
     const execution = run.run({ OUTSIDE: outside, READY: ready }, { signal: controller.signal, interruptGraceMs: STOP_GRACE_MS });
-    for (let attempt = 0; attempt < 100 && !existsSync(ready); attempt++) await Bun.sleep(5);
+    await waitUntil(() => existsSync(ready));
     controller.abort();
 
     await expect(execution).rejects.toMatchObject({

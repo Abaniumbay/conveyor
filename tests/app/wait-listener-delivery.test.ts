@@ -9,6 +9,7 @@ import { GitHubReadCache } from "../../src/plugins/github/shared/read-cache";
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
 import { GitHubSimulator } from "../support/github-simulator";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
 let dir: string | null = null;
@@ -68,8 +69,7 @@ async function emitCompletion(w: DeliveryWorld, conclusion: string): Promise<voi
 }
 
 async function becomesDue(w: DeliveryWorld): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (Date.parse(w.store.executions().getCursor("issue")!.wakeAt!) > Date.now() && Date.now() < deadline) await Bun.sleep(20);
+  await waitUntil(() => !(Date.parse(w.store.executions().getCursor("issue")!.wakeAt!) > Date.now()));
   expect(Date.parse(w.store.executions().getCursor("issue")!.wakeAt!)).toBeLessThanOrEqual(Date.now());
 }
 
@@ -88,8 +88,7 @@ test("AC-8.1 a woken CI wait re-reads the source and stays pending while it is s
   await emitCompletion(w, "success");
   await w.drive(1).catch(() => undefined);
   // The service itself may be the one that re-reads: wait until it has parked the item again.
-  const deadline = Date.now() + 5_000;
-  while ((reads() <= before || Date.parse(w.store.executions().getCursor("issue")?.wakeAt ?? "") <= Date.now()) && Date.now() < deadline) await Bun.sleep(20);
+  await waitUntil(() => !((reads() <= before || Date.parse(w.store.executions().getCursor("issue")?.wakeAt ?? "") <= Date.now())));
 
   expect(reads()).toBeGreaterThan(before);
   expect(w.store.executions().getCursor("issue")?.state).toBe("pending");

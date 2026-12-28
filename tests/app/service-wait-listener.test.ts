@@ -8,6 +8,7 @@ import { ConveyorService } from "../../src/app/service";
 import type { GitHubAdapter } from "../../src/plugins/github/shared/adapter";
 import { ciTopic } from "../../src/events/topics";
 import { itemWorld, type ItemWorld } from "../support/item-world";
+import { until as waitUntil } from "../support/wait";
 
 let world: ItemWorld | null = null;
 let service: ConveyorService | null = null;
@@ -37,23 +38,21 @@ test("AC-9.1 the service starts the listener for a pending wait and stops it wit
   const wakeAt = new Date(Date.now() + 60_000).toISOString();
   service = new ConveyorService(world.config, world.store, {} as unknown as GitHubAdapter, { waitEvents: githubEventListener({ forgetChange: () => {}, forgetRepository: () => {} }, { command: gh }) });
   service.start();
-  await Bun.sleep(200);
+  await world.store.events().settled();
   // No wait is pending yet: nothing listens.
   expect(await spawns()).toEqual([]);
 
   const { record } = journal.planExecution({ itemId: "issue-1", stage: "review", stageEpoch: epoch, attempt: 1, list: "exit-gate", taskInstanceId: "gate" });
   journal.markPending(record.id, { wakeAt, deadlineAt: null, waitFor: { topics: [ciTopic("owner/my-app", SHA)], kind: "ci" } }, epoch);
   journal.saveCursor({ issueId: "issue-1", stage: "review", stageEpoch: epoch, attempt: 1, returns: 0, list: "exit-gate", taskInstanceId: "gate", state: "pending", feedback: null, pendingSince: null, wakeAt, deadlineAt: null }, epoch);
-  const deadline = Date.now() + 4_000;
-  while ((await spawns()).length === 0 && Date.now() < deadline) await Bun.sleep(20);
+  await waitUntil(async () => (await spawns()).length > 0);
   expect(await spawns()).toHaveLength(1);
   const pid = Number((await spawns())[0]!.split(" ")[0]);
   expect(alive(pid)).toBe(true);
 
   await service.close();
   service = null;
-  const stopped = Date.now() + 4_000;
-  while (alive(pid) && Date.now() < stopped) await Bun.sleep(20);
+  await waitUntil(() => !(alive(pid)));
   expect(alive(pid)).toBe(false);
   expect(await spawns()).toHaveLength(1);
 });

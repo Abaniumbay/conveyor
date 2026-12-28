@@ -1,10 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 
 import { dashboardOf, dashboardViews } from "../../support/dashboard";
 import { renderDashboard } from "../../support/render-dashboard";
 import { cleanFixtures, fixture, id, WORKERS } from "../../support/machines-fixture";
+import { advance } from "../../support/wait";
 
 cleanFixtures();
+// The feed's settle timer runs on the test's fake clock.
+afterEach(() => { jest.useRealTimers(); });
 
 describe("the machine of a running step", () => {
   test("AC-1.1 AC-3.1 a card and an Active work entry name the worker whose lease runs the step", async () => {
@@ -86,15 +89,18 @@ describe("the machine of a running step", () => {
   });
 
   test("AC-1.6 AC-3.1 an open dashboard is patched when a local step replaces the leased one", async () => {
+    jest.useFakeTimers();
     const t = await fixture();
     const pi = t.worker("pi");
     const issueId = t.running(31);
     t.lease(pi.id, 31);
     const { feed } = dashboardOf(t.service);
     // Let the events of the setup settle, so only the step change below can invalidate the feed.
-    await Bun.sleep(600);
+    await t.store.events().settled();
+    await advance(600);
     feed.snapshot();
-    await Bun.sleep(600);
+    await t.store.events().settled();
+    await advance(600);
     const messages: unknown[] = [];
     const subscription = feed.subscribe((message) => messages.push(message), null);
     // The lease stays active; only the current step changes, as the executor records it.
@@ -102,7 +108,8 @@ describe("the machine of a running step", () => {
     const epoch = journal.stageEpoch(issueId);
     journal.planExecution({ itemId: issueId, stage: "refinement", stageEpoch: epoch, attempt: 1, list: "actions", taskInstanceId: "localScript" });
     t.current(31, "localScript");
-    await Bun.sleep(1_500);
+    await t.store.events().settled();
+    await advance(1_500);
     subscription.unsubscribe();
     const text = JSON.stringify(messages);
     expect(text).toContain('"machine":"coordinator"');
@@ -111,19 +118,23 @@ describe("the machine of a running step", () => {
   });
 
   test("AC-1.6 AC-3.1 an open dashboard is patched when execution leaves the leased step, before the next task is planned", async () => {
+    jest.useFakeTimers();
     const t = await fixture();
     const pi = t.worker("pi");
     t.running(31);
     t.lease(pi.id, 31);
     const { feed } = dashboardOf(t.service);
-    await Bun.sleep(600);
+    await t.store.events().settled();
+    await advance(600);
     feed.snapshot();
-    await Bun.sleep(600);
+    await t.store.events().settled();
+    await advance(600);
     const messages: unknown[] = [];
     const subscription = feed.subscribe((message) => messages.push(message), null);
     // The lease stays active; the cursor moves to the exit gate and nothing else is recorded.
     t.current(31, null);
-    await Bun.sleep(1_500);
+    await t.store.events().settled();
+    await advance(1_500);
     subscription.unsubscribe();
     const patches = messages.flatMap((message) => ((message as { kind: string; patch?: { entity: string; id: string; data: Record<string, unknown> } }).kind === "patch" ? [(message as { patch: { entity: string; id: string; data: Record<string, unknown> } }).patch] : []));
     const item = patches.find((patch) => patch.entity === "item" && patch.id === id(31));

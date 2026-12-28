@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { ConveyorStore } from "../../src/db/store";
 
 const directories: string[] = [];
 afterEach(async () => {
+  setSystemTime();
   await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
@@ -146,11 +147,11 @@ describe("stored indicators", () => {
     const { store } = await open();
     observeCi(store, input());
     const first = store.dashboardRevision();
-    await Bun.sleep(3);
+    setSystemTime(new Date(Date.now() + 3));
     observeCi(store, input({ now: new Date("2026-01-01T00:20:00Z") }));
     expect(store.dashboardRevision()).toBe(first);
     expect(store.listIndicators("i1")[0]!.observedAt).toBe("2026-01-01T00:20:00.000Z");
-    await Bun.sleep(3);
+    setSystemTime(new Date(Date.now() + 3));
     observeCi(store, input({ runs: [run("a", "passed")] }));
     expect(store.dashboardRevision()).not.toBe(first);
     store.close();

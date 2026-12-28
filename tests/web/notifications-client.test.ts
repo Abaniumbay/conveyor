@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { notificationClient } from "../../src/web/notifications-client";
+import { afterReactions } from "../support/wait";
 
 function harness(options: { publicKey: string | null; permission?: string; requestResult?: string; subscribeError?: Error; preferences?: Record<string, boolean> }) {
   const status = { textContent: "" };
@@ -63,7 +64,7 @@ function harness(options: { publicKey: string | null; permission?: string; reque
 describe("notification settings client", () => {
   test("does not ask for permission on page load and reports missing server push configuration", async () => {
     const page = harness({ publicKey: null });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await afterReactions();
     expect(page.permissionRequests()).toBe(0);
     expect(page.status.textContent).toContain("server has no push keys configured");
     page.fields[0]!.checked = true;
@@ -75,7 +76,7 @@ describe("notification settings client", () => {
 
   test("reports denied permission and subscription failures without saving preferences", async () => {
     const denied = harness({ publicKey: "public-key", permission: "denied" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await afterReactions();
     denied.fields[0]!.checked = true;
     await denied.submit();
     expect(denied.permissionRequests()).toBe(0);
@@ -84,7 +85,7 @@ describe("notification settings client", () => {
     expect(denied.requests.some((request) => request.method === "POST")).toBe(false);
 
     const failedSubscription = harness({ publicKey: "public-key", requestResult: "granted", subscribeError: new Error("subscription refused") });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await afterReactions();
     failedSubscription.fields[0]!.checked = true;
     await failedSubscription.submit();
     expect(failedSubscription.permissionRequests()).toBe(1);
@@ -100,7 +101,7 @@ describe("notification settings client", () => {
       permission: "granted",
       preferences: { questions: true, stopped: false, done: false },
     });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await afterReactions();
 
     expect(page.permissionRequests()).toBe(0);
     expect(page.requests.filter((request) => request.url === "/api/notifications/subscriptions" && request.method === "POST")).toHaveLength(1);
@@ -113,7 +114,7 @@ describe("notification settings client", () => {
       permission: "default",
       preferences: { questions: true, stopped: false, done: false },
     });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await afterReactions();
 
     expect(page.permissionRequests()).toBe(0);
     expect(page.requests.some((request) => request.url === "/api/notifications/subscriptions" && request.method === "POST")).toBe(false);
@@ -127,7 +128,7 @@ describe("notification settings client", () => {
       subscribeError: new Error("subscription endpoint unavailable"),
       preferences: { questions: true, stopped: false, done: false },
     });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await afterReactions();
 
     expect(page.status.textContent).toContain("inactive in this browser");
     expect(page.status.textContent).toContain("subscription endpoint unavailable");

@@ -24,7 +24,7 @@ afterEach(async () => {
 
 /** A container of the test image started from the rendered launch, with the capture folder of its own; nothing watches it. */
 async function start(command: string[], options: { memory?: boolean; mounts?: { source: string; target: string }[]; image?: string } = {}) {
-  const name = `conveyor-capture-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  const name = `conveyor-capture-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
   const base = await shortTemporaryDirectory("cv-capture-", { visibleInSandbox: true });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const capture = path.join(base, "capture");
@@ -66,16 +66,14 @@ const reason = unusableReason(ENGINE);
       const run = await start(["sh", "-c", 'trap "echo got; exit 7" TERM INT; echo ready; while :; do sleep 0.05; done']);
       const reader = run.child.stdout.getReader();
       let seen = "";
-      const deadline = Date.now() + 30_000;
-      while (!seen.includes("ready") && Date.now() < deadline) {
-        const chunk = await Promise.race([reader.read(), Bun.sleep(1_000).then(() => null)]);
-        if (chunk === null) continue;
+      while (!seen.includes("ready")) {
+        const chunk = await reader.read();
         if (chunk.done) break;
         seen += Buffer.from(chunk.value).toString();
       }
       expect(seen).toContain("ready");
       run.child.kill(signal);
-      const code = await Promise.race([run.child.exited, Bun.sleep(10_000).then(() => "late" as const)]);
+      const code = await run.child.exited;
       expect({ signal, code }).toEqual({ signal, code: 7 });
       for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) seen += Buffer.from(chunk.value).toString();
       expect(seen).toContain("got");

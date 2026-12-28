@@ -7,6 +7,7 @@ import type { EventType, StoredEvent } from "../../src/events/catalogue";
 import type { SourceIssue } from "../../src/source/types";
 import { itemWorld, type ItemWorld } from "../support/item-world";
 import { finishedIdsRead, plansOf, recordStatements, rowsRead, seedFinishedHistory, unindexedScans } from "../support/finished-history";
+import { until as waitUntil, afterReactions } from "../support/wait";
 
 let opened: ItemWorld | null = null;
 afterEach(async () => { await opened?.close(); opened = null; });
@@ -20,7 +21,7 @@ async function setup(options: { webhook?: boolean } = {}) {
     recovered: [] as string[], scratch: 0, answers: 0, ciEvents: [] as string[], listings: [] as Array<string | undefined>,
     order: [] as string[], issueReads: [] as string[], provenance: [] as number[],
   };
-  const failures = { issue: null as number | null, listing: null as Error | null, labels: null as Error | null, relationships: null as Error | null, relationshipDelay: 0, gone: new Set<number>() };
+  const failures = { issue: null as number | null, listing: null as Error | null, labels: null as Error | null, relationships: null as Error | null, relationshipGate: null as Promise<void> | null, gone: new Set<number>() };
   const source = {
     ...world.items.client,
     listIssues: async (_address: string, listing?: { since?: string }) => {
@@ -70,7 +71,7 @@ async function setup(options: { webhook?: boolean } = {}) {
     relabelOldPausedItems: async () => {},
     reconcileRelationships: async (_repositoryId, _address, scope) => {
       calls.relationships.push(scope === null ? null : [...scope]);
-      if (failures.relationshipDelay) await Bun.sleep(failures.relationshipDelay);
+      if (failures.relationshipGate) await failures.relationshipGate;
       if (failures.relationships) throw failures.relationships;
       calls.order.push("relationships");
     },
@@ -114,7 +115,7 @@ describe("repository locks", () => {
     const second = sync.withRepositoryLock("repo", async () => { order.push("second"); });
     const other = sync.withRepositoryLock("other", async () => { order.push("other"); });
     await other;
-    await Bun.sleep(5);
+    await afterReactions();
     expect(order).toEqual(["first", "nested", "other"]);
     release();
     await Promise.all([first, second]);
@@ -127,7 +128,7 @@ describe("repository locks", () => {
     let inner: Promise<void> | undefined;
     await sync.withRepositoryLock("repo", async () => {
       inner = sync.outsideLocks(() => sync.withRepositoryLock("repo", async () => { order.push("outside"); }));
-      await Bun.sleep(5);
+      await afterReactions();
       order.push("held");
     });
     await inner;
@@ -233,7 +234,7 @@ describe("reconciling", () => {
     let pass!: Promise<void>;
     await sync.withRepositoryLock("repo", async () => {
       pass = sync.outsideLocks(() => sync.reconcileAll({ skipFresh: true }));
-      await Bun.sleep(5);
+      await afterReactions();
       setStatus("ready");
     });
     await pass;
@@ -358,8 +359,7 @@ describe("onboarding and the startup pass", () => {
     expect(sync.repositoryReady("repo")).toBe(false);
     sync.beginStartupPass();
     expect(sync.busy).toBe(true);
-    const deadline = Date.now() + 5_000;
-    while (sync.startupRunning && Date.now() < deadline) await Bun.sleep(5);
+    await waitUntil(() => !(sync.startupRunning));
     expect(sync.startupStatus()).toEqual({ state: "ready", repository: null, phase: null });
     expect(sync.ready()).toBe(true);
     expect(calls.scratch).toBe(1);
@@ -490,8 +490,15 @@ describe("loading relationships on a delivery", () => {
   test("a discovered item has its relationships reloaded, awaited, before the scheduler runs", async () => {
     const { world, sync, calls, failures } = await setup();
     const issue = world.items.add(5, ["conveyor", "conveyor:implementation"]);
-    failures.relationshipDelay = 20;
+    // The relationship read is held at its outer edge once it has been asked for.
+    let release!: () => void;
+    failures.relationshipGate = new Promise<void>((resolve) => { release = resolve; });
     sync.reactToObservation(labeled(5, issue));
+    await waitUntil(() => calls.relationships.length === 1);
+    // While the read is held the scheduler has not run, and nothing else has been recorded.
+    expect(calls.scheduled).toBe(0);
+    expect(calls.order).toEqual([]);
+    release();
     await sync.webhooksSettled();
     expect(calls.relationships).toEqual([[5]]);
     expect(calls.order).toEqual(["relationships", "schedule", "refresh"]);

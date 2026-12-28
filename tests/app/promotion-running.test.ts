@@ -5,6 +5,7 @@ import path from "node:path";
 
 import type { CommandActor } from "../../src/commands/bus";
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
+import { until as waitUntil } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
 afterEach(async () => { await world?.close(); world = null; });
@@ -19,17 +20,13 @@ const WAITING_DEPLOY = [
   'while (!existsSync("script-release")) await Bun.sleep(20);',
 ].join("\n");
 
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 300; attempt += 1) {
-    if (condition()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 /** Item `issue` runs its deploy step through the public service; item `queued` waits for the one slot. */
 async function running() {
-  world = await deliveryWorld({ interruptGrace: "50ms", publicLifecycle: true, deployScript: WAITING_DEPLOY });
+  world = await deliveryWorld({ interruptGrace: "30s", publicLifecycle: true, deployScript: WAITING_DEPLOY });
   const w = world;
   w.store.setIssueProjection("issue", { stage: "deploy", state: "active", warning: null });
   w.editLabelsOnGitHub(() => ["conveyor", "conveyor:deploy"]);
@@ -59,7 +56,7 @@ describe("promoting while another item runs", () => {
     expect(before.alive).toBe(true);
 
     await w.service.commands.dispatch("item.promote", { issueId: "queued" }, operator);
-    await Bun.sleep(100);
+    await w.store.events().settled();
     expect(w.store.promotionOf("queued")).toBe(1);
     expect(snapshot()).toEqual(before);
     expect(w.store.getStageState("queued")?.status).toBe("ready");
@@ -67,7 +64,7 @@ describe("promoting while another item runs", () => {
 
     await w.service.commands.dispatch("item.promote", { issueId: "issue" }, operator);
     await w.service.commands.dispatch("item.unpromote", { issueId: "issue" }, operator);
-    await Bun.sleep(100);
+    await w.store.events().settled();
     expect(snapshot()).toEqual(before);
 
     // Nothing may start the queued item once the step ends: this world has no source issue for it.

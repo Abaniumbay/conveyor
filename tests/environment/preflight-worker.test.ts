@@ -1,13 +1,15 @@
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 
 import { EnvironmentChecker } from "../../src/environment/checker";
+import { environmentTargets } from "../../src/environment/targets";
 import { remoteWorld } from "../support/remote-world";
+import { onControlledClock, until } from "../support/wait";
 
 const cleanups: (() => unknown)[] = [];
-afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
+afterEach(async () => { jest.useRealTimers(); while (cleanups.length) await cleanups.pop()!(); });
 
 const checkerOf = (world: Awaited<ReturnType<typeof remoteWorld>>, extra: { timeLimitMs?: number; now?: () => number; login?: () => Promise<"valid" | "expired" | "unknown"> } = {}) =>
   new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution, ...extra });
@@ -153,12 +155,24 @@ describe("what a worker can and cannot check", () => {
   test("AC-31.1 a check that reaches its time limit ends inconclusive and leaves nothing behind", async () => {
     const world = await remoteWorld(cleanups, {});
     await world.podman.failing("run --pod", { hangs: true });
-    const started = Date.now();
-    await checkerOf(world, { timeLimitMs: 300 }).pass();
-    expect(Date.now() - started).toBeLessThan(5_000);
+    // The check's time limit runs on the test's timers: it is reached when the test moves them.
+    jest.useFakeTimers();
+    const passing = checkerOf(world, { timeLimitMs: 300 }).pass();
+    await until(async () => (await world.podman.calls()).some((call) => call[0] === "run" && call.includes("--pod")));
+    // The limit, and the margin the check adds to it for the worker's own answer.
+    jest.advanceTimersByTime(300 + 300);
+    // The clock is not moved again and not handed back before the pass has ended: a timer that the abort's
+    // follow-up sets later would be dropped by switching to real timers too early.
+    let ended = false;
+    void passing.finally(() => { ended = true; });
+    await until(() => ended);
+    jest.useRealTimers();
+    await passing;
     expect(scriptCheck(world)?.result).toBe("inconclusive");
     expect(problems(world)).toEqual([]);
-    expect(await world.leftovers()).toEqual({ containers: [], pods: [], folders: [], leases: 0 });
+    const gone = { containers: [], pods: [], folders: [], leases: 0 };
+    await until(async () => JSON.stringify(await world.leftovers()) === JSON.stringify(gone));
+    expect(await world.leftovers()).toEqual(gone);
   });
 
   test("AC-7.2 AC-1.2 without a worker nothing is checked and nothing runs on the coordinator", async () => {
@@ -180,7 +194,7 @@ describe("memory", () => {
 });
 
 const service = (extra: Record<string, unknown> = {}) => ({
-  image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "100ms", timeout: "5s" }, values: {}, ...extra,
+  image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: {}, ...extra,
 });
 
 describe("more of what a worker checks", () => {
@@ -220,7 +234,7 @@ describe("more of what a worker checks", () => {
   test("AC-20.1 a required service whose readiness fails in the job's pod is named, and nothing is left", async () => {
     const world = await remoteWorld(cleanups, { services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }) }, extra: { requires: { services: ["postgres"] } } });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(world).pass();
+    await onControlledClock(() => checkerOf(world).pass());
     expect(problems(world).map((problem) => problem.prerequisite)).toContain("service:postgres");
     const calls = await world.podman.calls();
     // The readiness ran in the pod that was made for the check, and that pod is gone.
@@ -234,11 +248,12 @@ describe("more of what a worker checks", () => {
 
   test("AC-20.1 AC-37.1 only the service that was observed failing is a problem: a healthy service, the sandbox and the commands are still checked", async () => {
     const world = await remoteWorld(cleanups, {
-      services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }), redis: service({ ports: [6379], readiness: { command: ["true"], interval: "50ms", timeout: "300ms" } }) },
+      services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }), // The healthy service has a deadline the controlled clock cannot reach while the engine answers, however slowly.
+      redis: service({ ports: [6379], readiness: { command: ["true"], interval: "50ms", timeout: "10m" } }) },
       extra: { requires: { services: ["postgres", "redis"], commands: { sh: "any", "no-such-dart": "any" } } },
     });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(world).pass();
+    await onControlledClock(() => checkerOf(world).pass());
     const ids = problems(world).map((problem) => problem.prerequisite).filter((id) => !id.startsWith("harness:"));
     expect(ids).toContain("service:postgres");
     expect(ids).not.toContain("service:redis");
@@ -257,10 +272,33 @@ describe("more of what a worker checks", () => {
       extra: { requires: { services: ["postgres", "redis"] } },
     });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(world).pass();
+    await onControlledClock(() => checkerOf(world).pass());
     const ids = problems(world).map((problem) => problem.prerequisite);
     expect(ids).toContain("service:postgres");
     expect(ids).toContain("service:redis");
+  });
+
+  test("AC-23.2 a service that is slow to answer in real time is not timed out while the test's clock stands still", async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), "conveyor-slow-ready-"));
+    cleanups.push(() => rm(folder, { recursive: true, force: true }));
+    const release = path.join(folder, "release");
+    // The limit (300 ms) is the test's: the clock is installed, never moved, and the engine's answer is held until the test lets it go.
+    const world = await remoteWorld(cleanups, {
+      services: { postgres: service({ readiness: { command: ["sh", "-c", `while [ ! -e ${release} ]; do sleep 0.02; done`], interval: "50ms", timeout: "300ms" } }) },
+      extra: { requires: { services: ["postgres"] } },
+    });
+    await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+    jest.useFakeTimers();
+    const passing = checkerOf(world).pass();
+    await until(async () => (await world.podman.calls()).some((call) => call[0] === "exec"));
+    // Several real turns pass with the clock still: on the old step-per-turn driver this would have spent the limit.
+    let turns = 0;
+    await until(() => (turns += 1) > 20);
+    await writeFile(release, "");
+    await passing;
+    jest.useRealTimers();
+    expect(problems(world).filter((problem) => problem.prerequisite.startsWith("service:"))).toEqual([]);
+    expect(scriptCheck(world)?.prerequisites.find((one) => one.id === "service:postgres")?.status).toBe("passed");
   });
 
   test("AC-20.2 a service that becomes ready on the third attempt passes", async () => {
@@ -268,11 +306,11 @@ describe("more of what a worker checks", () => {
     cleanups.push(() => rm(path.dirname(seen), { recursive: true, force: true }));
     const counter = seen;
     const again = await remoteWorld(cleanups, {
-      services: { postgres: service({ readiness: { command: ["sh", "-c", `echo x >> ${counter}; [ $(wc -l < ${counter}) -ge 3 ]`], interval: "50ms", timeout: "10s" } }) },
+      services: { postgres: service({ readiness: { command: ["sh", "-c", `echo x >> ${counter}; [ $(wc -l < ${counter}) -ge 3 ]`], interval: "50ms", timeout: "10m" } }) },
       extra: { requires: { services: ["postgres"] } },
     });
     await again.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(again).pass();
+    await onControlledClock(() => checkerOf(again, { timeLimitMs: 300_000 }).pass());
     expect(problems(again).filter((problem) => problem.prerequisite.startsWith("service:"))).toEqual([]);
   });
 });
@@ -396,7 +434,7 @@ describe("placing a job away from a worker with the problem", () => {
     });
     store = world.store;
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await checkerOf(world).pass();
+    await onControlledClock(() => checkerOf(world).pass());
     expect(problems(world).map((problem) => problem.prerequisite)).toContain("service:postgres");
     // The production request carries the step's services to the placement: the step that lists one waits, the one that lists none runs.
     expect(await world.run(success, { settings: { services: ["postgres"] } })).toMatchObject({ status: "pending", message: expect.stringContaining("postgres") });
@@ -421,20 +459,38 @@ describe("a repository that asks nothing more", () => {
 
 
 describe("a change that selects only one environment", () => {
-  test("a change of the agent's own network policy rechecks the agent environment and leaves the script environment's record untouched", async () => {
+  /** Two passes over a repository whose agent's network policy changes between them; no check can end on its time limit. */
+  async function changeAgentPolicy() {
     const world = await remoteWorld(cleanups, { agentEgress: { httpsHosts: ["allowed.example.com"] } });
+    // The checker keeps its production time limit (120 s), which is longer than any test may run, so no check ends inconclusive.
     const checker = checkerOf(world);
     await checker.pass();
     const history = (environment: "agent" | "script") => world.store.environmentChecks().history("repo").filter((check) => check.environment === environment);
     expect(history("agent")).toHaveLength(1);
     expect(history("script")).toHaveLength(1);
-    const scriptBefore = history("script")[0]!;
+    const before = { agent: history("agent")[0]!, script: history("script")[0]! };
     const agent = Object.values(world.config.agents).find((one) => one.runner !== undefined)!;
     (agent as { httpsHosts?: string[] }).httpsHosts = ["agent-only.example.com"];
     await checker.pass();
+    return { world, history, before };
+  }
+
+  test("a change of the agent's own network policy rechecks the agent environment with a new fingerprint", async () => {
+    const { world, history, before } = await changeAgentPolicy();
     expect(history("agent")).toHaveLength(2);
-    expect(history("agent")[0]!.fingerprint).not.toBe(history("agent")[1]!.fingerprint);
+    // The newest record is the new one, whatever order the two were stored in.
+    const newest = history("agent").find((check) => check.fingerprint !== before.agent.fingerprint);
+    expect(newest).toBeDefined();
+    // The new record carries the fingerprint the public target selection gives the changed configuration.
+    const target = environmentTargets(world.config).find((one) => one.environment === "agent");
+    expect(newest!.fingerprint).toBe(target!.fingerprint);
+    expect(new Set(history("agent").map((check) => check.fingerprint)).size).toBe(2);
+    expect(history("agent").filter((check) => check.fingerprint === before.agent.fingerprint)).toEqual([before.agent]);
+  });
+
+  test("a change of the agent's own network policy leaves the script environment's record untouched", async () => {
+    const { history, before } = await changeAgentPolicy();
     expect(history("script")).toHaveLength(1);
-    expect(history("script")[0]).toEqual(scriptBefore);
+    expect(history("script")[0]).toEqual(before.script);
   });
 });

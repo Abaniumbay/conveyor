@@ -22,6 +22,7 @@ import type { ChangeContext, TaskContext } from "../../src/tasks/context";
 import { InfrastructureError, runTask, TaskInputError, type TaskResult } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 import { FINDING_TYPES } from "../../src/engine/finding-types";
+import { afterReactions } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -3188,7 +3189,7 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     await atWrite;
     expect(byCase(w, "a")).toEqual(["AC-1.1:does work:tests/a.test.ts"]);
     const removal = rm(w, { criterionId: "a", caseId: "AC-1.1" });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await afterReactions();
     release();
     expect((await recording).status).toBe("pass");
     expect((await removal).status).toBe("pass");

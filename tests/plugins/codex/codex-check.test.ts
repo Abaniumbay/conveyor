@@ -9,6 +9,7 @@ import { CodexRunnerError } from "../../../src/plugins/codex/codex";
 import { checkResultSchema, runCodexCheck } from "../../../src/plugins/codex/codex-check";
 import { bwrapUnavailableReason } from "../../support/bwrap";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { until as waitUntil } from "../../support/wait";
 
 const temporaryDirectories: string[] = [];
 const unavailable = bwrapUnavailableReason();
@@ -30,7 +31,7 @@ async function fixture(source: string) {
 }
 
 async function waitForCapturedPaths(capture: string): Promise<{ tmpdir: string; home: string }> {
-  for (let attempts = 0; !existsSync(capture) && attempts < 3_000; attempts += 1) await Bun.sleep(10);
+  await waitUntil(() => existsSync(capture));
   if (!existsSync(capture)) throw new Error("fake Codex did not record its disposable paths");
   return JSON.parse(await readFile(capture, "utf8")) as { tmpdir: string; home: string };
 }
@@ -240,13 +241,14 @@ describeSandbox("runCodexCheck", () => {
 
   const HANG_GUARD_MS = 20_000;
   const ignoreSigterm = 'process.on("SIGTERM", () => {});\n';
-  const hold = "await Bun.sleep(600_000);\n";
+  const hold = "setInterval(() => {}, 1 << 30);\nawait new Promise(() => {});\n";
   // The descendant ignores SIGTERM and keeps the pipes open; its argv carries the marker so the test can find it from the host.
   const descendant = `
-    Bun.spawn(["bun", "-e", "process.on('SIGTERM', () => {}); await Bun.write(process.argv[1], 'up'); await Bun.sleep(600_000);", process.env.PIDFILE!], {
+    Bun.spawn(["bun", "-e", "process.on('SIGTERM', () => {}); await Bun.write(process.argv[1], 'up'); setInterval(() => {}, 1 << 30); await new Promise(() => {});", process.env.PIDFILE!], {
       stdout: "inherit", stderr: "inherit",
     });
-    await Bun.sleep(600_000);
+    setInterval(() => {}, 1 << 30);
+    await new Promise(() => {});
   `;
   const base = (files: Awaited<ReturnType<typeof fixture>>) => ({
     command: files.executable,
@@ -269,12 +271,12 @@ describeSandbox("runCodexCheck", () => {
     });
   }
   async function waitForDescendant(marker: string): Promise<void> {
-    for (let attempts = 0; !existsSync(marker) && attempts < 1_000; attempts += 1) await Bun.sleep(10);
+    await waitUntil(() => existsSync(marker));
     expect(existsSync(marker)).toBe(true);
     expect(hostPids(marker).length).toBeGreaterThan(0);
   }
   async function expectGone(marker: string): Promise<void> {
-    for (let attempts = 0; hostPids(marker).length > 0 && attempts < 500; attempts += 1) await Bun.sleep(10);
+    await waitUntil(() => !(hostPids(marker).length > 0));
     expect(hostPids(marker)).toEqual([]);
   }
 

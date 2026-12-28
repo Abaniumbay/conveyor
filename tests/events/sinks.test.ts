@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,9 +8,11 @@ import { EventBus } from "../../src/events/bus";
 import type { StoredEvent } from "../../src/events/catalogue";
 import { JsonlEventSink, SinkRunner, type EventSink, type SinkSelection } from "../../src/events/sinks";
 import { ConsoleSink, log, type LogRecord } from "../../src/log/logger";
+import { advanceUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
   log.configure({ sinks: [new ConsoleSink()] });
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -65,6 +67,7 @@ describe("SinkRunner", () => {
   });
 
   test("the cursor moves only after a delivery succeeded", async () => {
+    jest.useFakeTimers();
     const { store, bus, change } = await world();
     change();
     const sink = new Collecting();
@@ -73,7 +76,7 @@ describe("SinkRunner", () => {
     runner.start(bus);
     await runner.idle();
     expect(store.events().consumerCursor("collecting")).toBeNull();
-    await Bun.sleep(30);
+    await advanceUntil(() => store.events().consumerCursor("collecting") === store.events().latestSeq(), 5);
     await runner.idle();
     expect(store.events().consumerCursor("collecting")).toBe(store.events().latestSeq());
     await runner.stop();
@@ -81,6 +84,7 @@ describe("SinkRunner", () => {
   });
 
   test("a failing sink is retried with backoff and never blocks recording", async () => {
+    jest.useFakeTimers();
     const { store, bus, change, records } = await world();
     const sink = new Collecting();
     sink.failures = 2;
@@ -89,7 +93,7 @@ describe("SinkRunner", () => {
     change();
     await store.events().settled();
     expect(store.events().latestSeq()).toBeGreaterThan(0);
-    await Bun.sleep(60);
+    await advanceUntil(() => sink.received.length === store.events().read().length, 5);
     await runner.idle();
     expect(sink.received).toEqual(store.events().read().map((event) => event.seq));
     expect(records.filter((record) => record.message === "Event sink delivery failed; retrying").map((record) => record.retryInMs)).toEqual([5, 10]);

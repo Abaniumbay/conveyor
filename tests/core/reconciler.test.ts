@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -21,6 +21,7 @@ async function openStore(database?: string): Promise<ConveyorStore> {
 }
 
 afterEach(async () => {
+  setSystemTime();
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) =>
       rm(directory, { recursive: true, force: true }),
@@ -673,7 +674,7 @@ describe("reconcileRepository", () => {
     current = [issue(1, ["conveyor", "conveyor:implementation"]), issue(2, ["conveyor", "conveyor:implementation"])];
     await reconcileRepository({ ...common, source });
     expect(edits()).toEqual(["github:owner/repo#1"]);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    setSystemTime(new Date(Date.now() + 5));
     current = [issue(1, ["conveyor", "conveyor:implementation"]), issue(2, ["conveyor", "conveyor:review"])];
     await reconcileRepository({ ...common, source });
     current = [issue(1, ["conveyor", "conveyor:implementation"]), issue(2, ["conveyor", "conveyor:implementation"])];

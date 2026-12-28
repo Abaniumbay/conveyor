@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, jest, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,7 +14,7 @@ import { variableArguments } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { BRANCH, git, NOTHING, OK, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
-import { until } from "../support/worker-world";
+import { advance, until } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const registry = createTaskRegistry();
@@ -224,17 +224,38 @@ describe("stopping", () => {
   test("a script that ignores the stop request is killed after the grace and its pod is still removed", async () => {
     const w = await world();
     const stop = new AbortController();
+    // The trap is in place before the script says it started, and it records each stop request it receives.
     const step = failure(
       w.run(
-        `cat > /dev/null; echo started >> ${w.seen}/starts; trap '' TERM; while true; do sleep 0.05; done`,
+        `trap 'echo term >> ${w.seen}/terms' TERM; cat > /dev/null; echo started >> ${w.seen}/starts; while true; do sleep 0.05; done`,
         { signal: stop.signal },
       ),
     );
     await started(w);
-    const before = Date.now();
-    stop.abort();
+    // The grace the world configures is 2 s. From here the test's timers keep the time and only the test moves them.
+    const GRACE_MS = 2_000;
+    let ended = false;
+    void step.then(() => { ended = true; });
+    const forcedRemovals = async () =>
+      (await w.podman.calls()).filter((call) => call[0] === "pod" && call[1] === "rm" && call.join(" ").includes("--force --time 0"));
+    jest.useFakeTimers();
+    try {
+      stop.abort();
+      // The stop request was delivered to the script, which ignored it: no forced removal exists and the step has not ended.
+      await until(() => existsSync(`${w.seen}/terms`));
+      await advance(GRACE_MS - 1);
+      expect(ended).toBe(false);
+      expect(await forcedRemovals()).toEqual([]);
+      // The grace ends with this one millisecond. From here the clock is never moved again: the forced stop and its removal
+      // must follow on their own, so a worker that waits twice the grace never gets there.
+      jest.advanceTimersByTime(1);
+    } finally {
+      jest.useRealTimers();
+    }
+    await until(async () => (await forcedRemovals()).length > 0);
+    await until(() => ended);
     expect((await step).message).toContain("interrupted");
-    expect(Date.now() - before).toBeLessThan(10_000);
+    await until(async () => JSON.stringify(await w.leftovers()) === JSON.stringify(NOTHING));
     expect(await w.leftovers()).toEqual(NOTHING);
     // AC-2.2: the container that ignored the stop request was started with the init process.
     const initRuns = await w.runs();
@@ -697,7 +718,8 @@ describe("refusing", () => {
     await until(() => w.presence(w.identity.workerId) === "lost");
     w.restore();
     await until(() => w.presence(w.identity.workerId) === "connected");
-    await Bun.sleep(100);
+    // A run on the connection that came back is handled after anything the worker did when it connected.
+    expect(resultOf(await w.run(OK)).passed).toBe(true);
     expect(await w.cached()).toEqual(cached);
   });
 

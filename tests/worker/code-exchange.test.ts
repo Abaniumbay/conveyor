@@ -45,7 +45,7 @@ async function world() {
   await writeFile(path.join(main, "kept.txt"), "kept\n");
   await writeFile(path.join(main, "gone.txt"), "gone\n");
   await writeFile(path.join(main, ".gitignore"), "dist/\n");
-  await writeFile(path.join(main, "big.txt"), Array.from({ length: 60_000 }, () => Math.random().toString(36)).join("\n"));
+  await writeFile(path.join(main, "big.txt"), Array.from({ length: 60_000 }, (_, index) => ((index + 1) * 2_654_435_761 % 4_294_967_296).toString(36)).join("\n"));
   git(main, "add", "-A");
   git(main, "commit", "-qm", "initial");
   git(main, "push", "-q", "origin", "main");
@@ -281,7 +281,7 @@ describe("a returned bundle is refused and the worktree stays as it was", () => 
 
   test("when it is larger than the limit, as announced or as sent", async () => {
     const w = await prepared();
-    await commitIn(w.jobFolder("job-1"), "new.txt", Array.from({ length: 5_000 }, () => Math.random().toString(36)).join("\n"));
+    await commitIn(w.jobFolder("job-1"), "new.txt", Array.from({ length: 5_000 }, (_, index) => ((index + 7) * 2_246_822_519 % 4_294_967_296).toString(36)).join("\n"));
     await expect(w.receive(w.receipt, { maxBytes: 10_000 })).rejects.toThrow("the limit is 10000");
     expect(await w.state()).toEqual(w.before);
     // Announcing less than is sent truncates the bundle, which then is not usable.

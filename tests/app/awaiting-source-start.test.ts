@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { isEventOf } from "../../src/events/catalogue";
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
+import { until } from "../support/wait";
 
 type WorldOptions = NonNullable<Parameters<typeof deliveryWorld>[0]>;
 
@@ -29,19 +30,9 @@ function hold() {
   return {
     release,
     wait: () => { arrive(); return gate; },
-    /** Resolves once the service stops here; fails when it does not come. */
-    arrived: async (what: string) => {
-      if (!await Promise.race([reached, Bun.sleep(5_000).then(() => false)])) throw new Error(`Timed out waiting for ${what}`);
-    },
+    /** Resolves once the service stops here. */
+    arrived: async (_what: string) => { await reached; },
   };
-}
-
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 500; attempt += 1) {
-    if (condition()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
 }
 
 const stageState = (w: DeliveryWorld) => w.store.getStageState("issue");
@@ -102,7 +93,7 @@ function expectAwaiting(w: DeliveryWorld, stage: string): void {
 async function advancedAndWaiting(setup: Setup) {
   const result = await refinementWorld({ readAfterWriteFails: true, ...setup });
   await start(result.w);
-  await until(() => stageState(result.w)?.status === "awaiting-source" && idle(result.w), "the advance to commit");
+  await until(() => stageState(result.w)?.status === "awaiting-source" && idle(result.w));
   expectAwaiting(result.w, "refinement-review");
   return result;
 }
@@ -116,11 +107,11 @@ async function advancedAfterItsDelivery(setup: Setup) {
   await write.arrived("the label write");
   // The delivery stops the run it finds at the wrong stage and waits for it, so it settles only once the write returned.
   const delivered = w.deliverIssueEvent("labeled", "adv-1");
-  await until(() => w.store.getIssue("issue")?.projectedStage === "refinement-review", "the delivery to reach the projection");
+  await until(() => w.store.getIssue("issue")?.projectedStage === "refinement-review");
   expect(stageState(w)).toMatchObject({ stageId: "refinement", status: "running" });
   write.release();
   await delivered;
-  await until(() => idle(w), "the refinement run to end");
+  await until(() => idle(w));
   expectAwaiting(w, "refinement-review");
   return result;
 }
@@ -143,15 +134,19 @@ describe("an advance whose label delivery was handled while the previous stage s
     await w.service.tick();
     await next.arrived("refinement-review to run");
     const epoch = executionEpoch(w);
+    const planned = plannedAt(w, "refinement-review").length;
+    expect(planned).toBeGreaterThan(0);
 
     await w.service.tick();
     await w.service.tick();
-    await Bun.sleep(100);
+    // A pass starts its stages before it returns, so only the held stage is in flight.
+    expect(w.service.activeWork().items).toEqual([{ issueId: "issue", repositoryId: "conveyor", stageId: "refinement-review" }]);
 
     expect(w.agentRuns).toEqual(["refinement", "refinement-review"]);
     expect(runsOf(w, "refinement-review")).toHaveLength(1);
     expect(stageState(w)).toMatchObject({ stageId: "refinement-review", status: "running" });
     expect(executionEpoch(w)).toBe(epoch);
+    expect(plannedAt(w, "refinement-review")).toHaveLength(planned);
   });
 
   test.each(["review", "ci-gate", "merge"])("AC-1.3: the first tick after the advance into %s runs it", async (stage) => {
@@ -166,15 +161,15 @@ describe("an advance whose label delivery was handled while the previous stage s
     await start(w);
     await write.arrived("the label write");
     const delivered = w.deliverIssueEvent("labeled", "adv-1");
-    await until(() => w.store.getIssue("issue")?.projectedStage === stage, "the delivery to reach the projection");
+    await until(() => w.store.getIssue("issue")?.projectedStage === stage);
     expect(stageState(w)).toMatchObject({ stageId: before, status: "running" });
     write.release();
     await delivered;
-    await until(() => idle(w), `the ${before} run to end`);
+    await until(() => idle(w));
     expectAwaiting(w, stage);
 
     await w.service.tick();
-    await until(() => plannedAt(w, stage).length > 0, `${stage} to run`);
+    await until(() => plannedAt(w, stage).length > 0);
 
     // Without a change to act on the stage stops or returns, so only its own wait is asserted over.
     expect(stageState(w)).not.toMatchObject({ stageId: stage, status: "awaiting-source" });
@@ -202,7 +197,7 @@ describe("an advance whose label delivery is handled after it committed", () => 
     const epoch = executionEpoch(w);
 
     await w.deliverIssueEvent("labeled", "adv-2");
-    await Bun.sleep(100);
+    expect(w.service.activeWork().items).toEqual([{ issueId: "issue", repositoryId: "conveyor", stageId: "refinement-review" }]);
 
     expect(w.agentRuns).toEqual(["refinement", "refinement-review"]);
     expect(runsOf(w, "refinement-review")).toHaveLength(1);
@@ -235,7 +230,6 @@ describe("an advance whose label delivery never arrives", () => {
     w.store.setStageState({ issueId: "issue", stageId: "review", status: "awaiting-source", feedbackCycle: 0, configHash: w.config.hash });
 
     await w.service.tick();
-    await Bun.sleep(100);
 
     expectAwaiting(w, "review");
     expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: "refinement", projectedState: "active" });
@@ -253,10 +247,9 @@ describe("an advance whose label delivery never arrives", () => {
       },
     });
     await start(w);
-    await until(() => failed > 0 && idle(w), "the label write to fail");
+    await until(() => failed > 0 && idle(w));
 
     await w.service.tick();
-    await Bun.sleep(100);
 
     expect(w.store.sqlite().query("SELECT DISTINCT status FROM source_mutations WHERE operation = 'issue.labels.replace'").all()).toEqual([{ status: "failed" }]);
     expect(w.agentRuns).not.toContain("refinement-review");
@@ -288,7 +281,7 @@ describe("an advance in a polling repository", () => {
     expect(stageState(w)).toMatchObject({ stageId: "refinement", status: "running" });
     expect(plannedAt(w, "refinement-review")).toEqual([]);
     write.release();
-    await until(() => idle(w), "the refinement run to end");
+    await until(() => idle(w));
     expectAwaiting(w, "refinement-review");
 
     await w.service.tick();
@@ -304,7 +297,6 @@ describe("a paused item that waits for its new stage", () => {
 
   async function expectNotStarted(w: DeliveryWorld): Promise<void> {
     await w.service.tick();
-    await Bun.sleep(100);
     expectAwaiting(w, "refinement-review");
     expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: "refinement-review", projectedState: "paused" });
     expect(w.agentRuns).toEqual(["refinement"]);

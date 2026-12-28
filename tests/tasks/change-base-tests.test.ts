@@ -14,6 +14,7 @@ import { load, type Lists } from "../config/run-access-fixture";
 import { bwrapUnavailableReason } from "../support/bwrap";
 import { dashboardViews } from "../support/dashboard";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 const unavailable = bwrapUnavailableReason();
 if (unavailable) console.warn(`SKIPPED base-test tests that run in Bubblewrap: \`bwrap\` is unavailable (${unavailable})`);
@@ -108,7 +109,7 @@ async function world(options: Options = {}) {
   const setting = options.setting === false ? undefined : { command: PROBE, report: REPORT, testFiles: ["tests/**/*.test.ts"], ...options.setting };
   const plan = { log, ...(typeof options.plan === "function" ? options.plan(dir) : options.plan) };
   const config = await load({
-    root: { artifacts: at("state/artifacts"), database: at("state/db.sqlite"), logs: at("state/logs"), workspaces: at("state/workspaces"), interruptGrace: "200ms", ...options.root },
+    root: { artifacts: at("state/artifacts"), database: at("state/db.sqlite"), logs: at("state/logs"), workspaces: at("state/workspaces"), interruptGrace: "30s", ...options.root },
     repositories: {
       repo: {
         settings: {
@@ -132,7 +133,7 @@ async function world(options: Options = {}) {
   }) as unknown as TaskDeps;
   const context = { repository: { id: "repo", address: "owner/repo", folder: seed, baseBranch: "main", ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 1, taskInstanceId: "base-tests" } } as never;
   const run = (signal?: AbortSignal) => runTask(registry.require("change.baseTestsRun"), {
-    context, deps: deps(signal), config: {}, instance: { id: "base-tests", stage: "implementation", idempotencyKey: `key-${Math.random()}`, resumed: false },
+    context, deps: deps(signal), config: {}, instance: { id: "base-tests", stage: "implementation", idempotencyKey: `key-${crypto.randomUUID()}`, resumed: false },
   });
   const entries = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { request: { tests: Array<{ file: string; name: string }>; report: string }; cwd: string; seen: Record<string, string | null>; readable: Record<string, boolean>; ownWrite: boolean | null; connected: boolean | null }) : []);
   return {
@@ -396,7 +397,7 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
     const w = await world({ plan: (dir) => ({ report: OK_REPORT, started: `${dir}/probe/started`, gate: `${dir}/probe/gate` }) });
     const service = new ConveyorService(w.config, w.store, {} as never);
     const pending = w.run();
-    for (let tries = 0; !existsSync(w.at("probe/started")) && tries < 600; tries += 1) await Bun.sleep(50);
+    await waitUntil(() => existsSync(w.at("probe/started")));
     const [running] = dashboardViews(service).issueActivity(ITEM)!.runs;
     expect(running).toMatchObject({ kind: "script", finishedAt: null, outcome: null });
     expect(running!.startedAt).toEqual(expect.any(String));
@@ -413,7 +414,7 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
     const w = await world({ plan: (dir) => ({ started: `${dir}/probe/started`, gate: `${dir}/probe/never` }) });
     const controller = new AbortController();
     const pending = w.run(controller.signal).catch((error: unknown) => error);
-    for (let tries = 0; !existsSync(w.at("probe/started")) && tries < 600; tries += 1) await Bun.sleep(50);
+    await waitUntil(() => existsSync(w.at("probe/started")));
     controller.abort();
     await pending;
     expect(dashboardViews(new ConveyorService(w.config, w.store, {} as never)).issueActivity(ITEM)!.runs[0]).toMatchObject({ outcome: "interrupted", finishedAt: expect.any(String) });

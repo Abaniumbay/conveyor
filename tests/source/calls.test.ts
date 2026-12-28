@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
 import { CallMeter, currentCallSource, withCallSource } from "../../src/source/calls";
+import { afterReactions } from "../support/wait";
 
 describe("withCallSource", () => {
   test("the source follows asynchronous work and nested sources win", async () => {
     expect(currentCallSource()).toBe("other");
     const seen = await withCallSource("tick", async () => {
-      await Bun.sleep(1);
-      const inner = await withCallSource("webhook", async () => { await Bun.sleep(1); return currentCallSource(); });
+      await afterReactions();
+      const inner = await withCallSource("webhook", async () => { await afterReactions(); return currentCallSource(); });
       return [currentCallSource(), inner];
     });
     expect(seen).toEqual(["tick", "webhook"]);

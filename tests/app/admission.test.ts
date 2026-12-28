@@ -4,6 +4,7 @@ import { Admission } from "../../src/app/admission";
 import { RepositoryPausedError } from "../../src/core/repository-pause";
 import { log, type LogRecord } from "../../src/log/logger";
 import { itemWorld, type ItemWorld } from "../support/item-world";
+import { afterReactions } from "../support/wait";
 
 let opened: ItemWorld | null = null;
 afterEach(async () => { await opened?.close(); opened = null; });
@@ -72,7 +73,7 @@ describe("repository pause", () => {
     world.items.add(1, ["conveyor", "conveyor:implementation"], "closed");
     world.seed(1, { stage: "implementation", state: "closed" });
     admission.pauseRepository("repo", "", "maintainer");
-    await Bun.sleep(5);
+    await afterReactions();
     await expect(admission.resumeRepository("missing")).rejects.toThrow("repository not found");
     await admission.resumeRepository("repo");
     expect(world.store.repositoryPause("repo")).toBeNull();

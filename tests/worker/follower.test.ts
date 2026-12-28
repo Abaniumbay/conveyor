@@ -9,6 +9,7 @@ import { ReleaseFollower } from "../../src/worker/follower";
 import { WORKER_PROTOCOL_VERSION } from "../../src/worker/protocol";
 import { fakeRelease } from "../support/fake-release";
 import { until, WORKER_FACTS, workerWorld } from "../support/worker-world";
+import { afterReactions } from "../support/wait";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -69,8 +70,8 @@ describe("a worker follows the coordinator's release", () => {
     await w.publish("1.1.0");
     await until(() => w.presence(w.identity.workerId) === "draining");
     expect(w.coordinator.grant(w.identity.workerId, "job-2")).toBeNull();
-    // A heartbeat later it still waits for the job.
-    await Bun.sleep(2 * HEARTBEAT_MS);
+    // Once the worker is draining and every reaction to that has run, it still waits for the job.
+    await afterReactions();
     expect(await currentVersion(w.prefix)).toBe("1.0.0");
     w.worker.client.release(lease.id);
     await w.switched;

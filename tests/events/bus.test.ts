@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { EventBus } from "../../src/events/bus";
 import type { StoredEvent } from "../../src/events/catalogue";
 import { ConsoleSink, log, type LogRecord } from "../../src/log/logger";
+import { afterReactions } from "../support/wait";
 
 afterEach(() => log.configure({ sinks: [new ConsoleSink()] }));
 
@@ -15,7 +16,7 @@ describe("EventBus", () => {
   test("runs the subscribers of an event in registration order, awaiting each", async () => {
     const bus = new EventBus();
     const order: string[] = [];
-    bus.subscribe("item.offboarded", "first", async () => { await Bun.sleep(5); order.push("first"); });
+    bus.subscribe("item.offboarded", "first", async () => { await afterReactions(); order.push("first"); });
     bus.subscribe("*", "second", () => { order.push("second"); });
     bus.subscribe("item.enrolled", "other", () => { order.push("other"); });
     await bus.dispatch(event("item.offboarded"));

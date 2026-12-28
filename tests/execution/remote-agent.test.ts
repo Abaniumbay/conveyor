@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, jest, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -18,6 +18,7 @@ import { agentWorld, SECRET, type AgentWorldOptions } from "../support/remote-ag
 import { agentSpecSchema, PREPARE_AGENT } from "../../src/worker/job-protocol";
 import { parse } from "yaml";
 import { until } from "../support/worker-world";
+import { advance, onControlledClock, settle, until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const registry = createTaskRegistry();
@@ -398,7 +399,7 @@ describe("the pod of an agent run on a worker", () => {
     expect((await w.leftovers()).leases).toBe(1);
     await w.podman.healthy();
     // The job's own stop tries again, and now the pod goes.
-    for (let tries = 0; tries < 100 && (await w.leftovers()).leases > 0; tries++) await Bun.sleep(100);
+    await waitUntil(async () => (await w.leftovers()).leases <= 0);
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
@@ -429,7 +430,7 @@ describe("the pod of an agent run on a worker", () => {
     w.cut();
     expect((await running).message).toContain("was lost");
     w.restore();
-    for (let wait = 0; wait < 100 && JSON.stringify(await w.leftovers()) !== JSON.stringify(NOTHING); wait++) await Bun.sleep(50);
+    await waitUntil(async () => JSON.stringify(await w.leftovers()) === JSON.stringify(NOTHING));
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 });
@@ -823,7 +824,7 @@ describe("the writable folders of an MCP server on a worker", () => {
     const error = await running;
     expect(error).toBeInstanceOf(InfrastructureError);
     w.restore();
-    for (let waited = 0; (await w.leftovers()).folders.length > 0 && waited < 20_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    await waitUntil(async () => (await w.leftovers()).folders.length === 0);
     expect(await folderFiles(w)).toEqual([]);
     expect(existsSync(path.join(w.workspace, ".serena", "cache", "index"))).toBe(false);
   });
@@ -1000,7 +1001,7 @@ describe("the PATH of an agent run on a worker (#992)", () => {
 describe("services of an agent run on a worker", () => {
   type World = Awaited<ReturnType<typeof world>>;
   const service = (extra: Record<string, unknown> = {}) => ({
-    image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "100ms", timeout: "5s" }, values: {}, ...extra,
+    image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: {}, ...extra,
   });
   const ask = (port: number) => `bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}; cat <&3"`;
   /** What the agent's shell command at port 5432 gets, as the harness runs a command: through the shell prefix. */
@@ -1066,19 +1067,44 @@ describe("services of an agent run on a worker", () => {
 
   test("AC-3.3 the harness starts only after every service is ready", async () => {
     const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: { command: ["sh", "-c", `test -e ${seen}/ready`], interval: "100ms", timeout: "20s" } }) }), stage: { services: ["postgres"] } });
-    const running = w.run(`cat > /dev/null\n${claudeResult()}`);
-    await Bun.sleep(1_000);
-    expect(await w.starts()).toBe(0);
-    expect(await runsOf(w, "conveyor-agent-")).toEqual([]);
-    expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
-    await w.tell("ready");
-    expect((await running).status).toBe("pass");
+    // The readiness limits and pauses are the test's clock; it moves only once the service is ready.
+    setSystemTime(new Date("2030-01-01T00:00:00.000Z"));
+    jest.useFakeTimers();
+    // The pause between two checks is the one timer of exactly the interval; it is counted when it is set.
+    let pauses = 0;
+    const timers = globalThis.setTimeout;
+    globalThis.setTimeout = ((handler: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms === 100) pauses += 1;
+      return timers(handler, ms, ...args);
+    }) as typeof setTimeout;
+    try {
+      const running = w.run(`cat > /dev/null\n${claudeResult()}`);
+      const checks = async () => (await w.podman.calls()).filter((call) => call[0] === "exec").length;
+      // The first check fails (the file is not there) and the scheduler waits for the clock; no harness has started.
+      await waitUntil(async () => (await checks()) === 1);
+      expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
+      expect(await w.starts()).toBe(0);
+      expect(await runsOf(w, "conveyor-agent-")).toEqual([]);
+      // The clock reaches the interval once the pause is set: the service is checked again, still not ready, and still no harness.
+      await waitUntil(() => pauses >= 1);
+      await advance(100);
+      await waitUntil(async () => (await checks()) === 2);
+      expect(await w.starts()).toBe(0);
+      expect(await runsOf(w, "conveyor-agent-")).toEqual([]);
+      await w.tell("ready");
+      expect((await settle(running, 100)).status).toBe("pass");
+    } finally {
+      globalThis.setTimeout = timers;
+      jest.useRealTimers();
+      setSystemTime();
+    }
     expect(await w.starts()).toBe(1);
   });
 
   test("AC-4.5 a service that is never ready ends the run as a setup failure that names it, before the harness starts", async () => {
     const w = await world({ services: { postgres: service({ readiness: { command: ["false"], interval: "200ms", timeout: "2s" } }) }, stage: { services: ["postgres"] } });
-    const error = await failure(w.run(claudeResult()));
+    // The service's own limit is on the test's clock, which moves until the run ended.
+    const error = await onControlledClock(() => failure(w.run(claudeResult())), 100);
     expect(error).toBeInstanceOf(InfrastructureError);
     expect(error.message).toContain("postgres");
     expect(await w.starts()).toBe(0);

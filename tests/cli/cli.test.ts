@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { existsSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { chmod, cp, mkdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -24,6 +25,7 @@ import { verifyPassword } from "../../src/web/auth";
 import { referenceConfigDirectory } from "../config/reference-fixture";
 import { DIRECTORY_SIZE_PROGRAMS, isUnder, observeDirectoryWalks } from "../support/directory-walks";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until } from "../support/wait";
 
 const LEGACY = path.resolve(import.meta.dir, "../fixtures/legacy-pipeline");
 const EXAMPLES = path.resolve(import.meta.dir, "../../examples/config");
@@ -72,18 +74,19 @@ async function mode(file: string): Promise<number> {
 }
 
 async function waitFor(check: () => boolean, message: string): Promise<void> {
-  for (let attempt = 0; attempt < 100 && !check(); attempt += 1) await Bun.sleep(10);
-  if (!check()) throw new Error(message);
+  await until(check);
 }
 
 async function waitForControlSocket(home: string, serving?: Promise<{ code: number; out: string; err: string }>): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const live = await fetch("http://x/v1/status", { unix: path.join(home, "run/control.sock") }).then((response) => response.ok, () => false);
-    if (live) return;
-    await Bun.sleep(10);
-  }
-  const result = serving ? await Promise.race([serving, Bun.sleep(1).then(() => null)]) : null;
-  throw new Error(`control socket did not start${result ? `: ${JSON.stringify(result)}` : ""}`);
+  // A service that ended before it listened never will.
+  let ended: { code: number; out: string; err: string } | null = null;
+  void serving?.then((result) => { ended = result; });
+  let live = false;
+  await until(async () => {
+    live = await fetch("http://x/v1/status", { unix: path.join(home, "run/control.sock") }).then((response) => response.ok, () => false);
+    return live || ended !== null;
+  });
+  if (!live) throw new Error(`control socket did not start: ${JSON.stringify(ended)}`);
 }
 
 async function configureFreeDashboardPort(home: string): Promise<void> {
@@ -996,10 +999,10 @@ pipeline: delivery
         // in the log the SIGTERM below reaches the shutdown handler.
         const logFile = path.join(home, "logs/conveyor.log");
         let text = "";
-        for (let attempt = 0; attempt < 300 && !text.includes("started"); attempt += 1) {
+        await until(async () => {
           text = await readFile(logFile, "utf8").catch(() => "");
-          if (!text.includes("started")) await Bun.sleep(100);
-        }
+          return text.includes("started");
+        });
         expect(text).toContain("conveyor config migrate --stages");
         expect(text).toContain("conveyor.yaml");
         expect(text).toContain("started");
@@ -1229,13 +1232,11 @@ describe("conveyor serve", () => {
     await writeFile(path.join(home, "state/releases.json"), "{ not json");
     const serving = cli("serve", "--home", home);
     try {
-      let live = false;
-      for (let attempt = 0; attempt < 100 && !live; attempt += 1) {
-        live = await fetch(`http://127.0.0.1:${port}/health/live`).then((response) => response.ok, () => false);
-        if (!live) await Bun.sleep(100);
-      }
-      expect(live).toBe(true);
-      expect(await readFile(path.join(home, "logs/conveyor.log"), "utf8")).toContain("Could not record the outcome of the last release switch");
+      await until(() => fetch(`http://127.0.0.1:${port}/health/live`).then((response) => response.ok, () => false));
+      // The stop signal is only handled once the service has logged that it started.
+      const logFile = path.join(home, "logs/conveyor.log");
+      await until(async () => (await readFile(logFile, "utf8").catch(() => "")).includes(" started"));
+      expect(await readFile(logFile, "utf8")).toContain("Could not record the outcome of the last release switch");
     } finally {
       process.emit("SIGTERM");
       expect((await serving).code).toBe(EXIT.ok);
@@ -2688,16 +2689,32 @@ exit 2
     expect((await container(root, "container runtime")).map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "ok"]]);
   }, 120_000);
 
-  test("an engine whose info hangs past the deadline with open output pipes fails within it", async () => {
+  test("an engine whose info hangs past the deadline with open output pipes is reported as not answering", async () => {
     const root = await home({}, "docker");
     await fakes({});
     const bin = process.env.PATH!;
     await symlink(Bun.which("sleep", { PATH: originalPath ?? "" })!, path.join(bin, "sleep"));
-    await writeFile(path.join(bin, "docker"), "#!/bin/sh\nsleep 5 &\nsleep 5\n");
+    // Both the engine and a helper it leaves behind keep the output pipes open until the test lets them go.
+    const started = path.join(bin, "info-started");
+    const release = path.join(bin, "info-release");
+    const wait = `while [ ! -e '${release}' ]; do sleep 0.05; done`;
+    await writeFile(path.join(bin, "docker"), `#!/bin/sh\n: > '${started}'\n( ${wait} ) &\n${wait}\n`);
     await chmod(path.join(bin, "docker"), 0o755);
-    const started = Date.now();
-    const checks = (await doctorChecks(root, path.join(root, "config/conveyor.yaml"), async () => false, undefined, undefined, { containerProbeTimeoutMs: 500 })).filter((check) => check.name.startsWith("container"));
-    expect(Date.now() - started).toBeLessThan(4_500);
+    // The probe's deadline runs on the test's timers: it is reached when the test moves them.
+    jest.useFakeTimers();
+    let answered = false;
+    const probing = doctorChecks(root, path.join(root, "config/conveyor.yaml"), async () => false, undefined, undefined, { containerProbeTimeoutMs: 500 }).finally(() => { answered = true; });
+    let all: Awaited<typeof probing>;
+    try {
+      await until(() => existsSync(started));
+      expect(answered).toBe(false);
+      jest.advanceTimersByTime(500);
+      all = await probing;
+    } finally {
+      jest.useRealTimers();
+      await writeFile(release, "");
+    }
+    const checks = all.filter((check) => check.name.startsWith("container"));
     expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
     expect(checks[0]!.detail).toContain("did not answer");
     expect(checks[0]!.fix).toBeTruthy();
@@ -3173,13 +3190,17 @@ describe("conveyor status disk reporting without walking directories", () => {
 
   test("AC-2.3: a stopped coordinator does not wait on slow measurement", async () => {
     const home = await initialisedHome();
-    const walks = await observe({ duScript: "sleep 10; echo '0 x'" });
-    const started = Date.now();
-    const result = await cli("status", "--home", home, "--json");
-    expect(Date.now() - started).toBeLessThan(3000);
-    expect(result.code).toBe(EXIT.unavailable);
-    expect(Array.isArray((JSON.parse(result.out) as { filesystems: unknown }).filesystems)).toBe(true);
-    expect(await walks.duRuns()).toEqual([]);
+    // A measurement that was started would not end until the test lets it: it never answers on its own.
+    const release = path.join(home, "du-release");
+    const walks = await observe({ duScript: `while [ ! -e '${release}' ]; do sleep 0.05; done; echo '0 x'` });
+    try {
+      const result = await cli("status", "--home", home, "--json");
+      expect(result.code).toBe(EXIT.unavailable);
+      expect(Array.isArray((JSON.parse(result.out) as { filesystems: unknown }).filesystems)).toBe(true);
+      expect(await walks.duRuns()).toEqual([]);
+    } finally {
+      await writeFile(release, "");
+    }
   });
 
   const stoppedStatus = async (home: string) => JSON.parse((await cli("status", "--home", home, "--json")).out) as {

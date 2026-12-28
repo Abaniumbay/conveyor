@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
+import { until as waitUntil } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
 afterEach(async () => { await world?.close(); world = null; });
@@ -15,17 +16,13 @@ const HANGING_DEPLOY = [
   'await new Promise<never>(() => {});',
 ].join("\n");
 
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    if (condition()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 /** A deploy script that never finishes, started through the public service so a real process runs. */
 async function runningDeploy(): Promise<{ w: DeliveryWorld; ready: string }> {
-  world = await deliveryWorld({ interruptGrace: "50ms", publicLifecycle: true, deployScript: HANGING_DEPLOY });
+  world = await deliveryWorld({ interruptGrace: "30s", publicLifecycle: true, deployScript: HANGING_DEPLOY });
   const w = world;
   w.store.setIssueProjection("issue", { stage: "deploy", state: "active", warning: null });
   w.editLabelsOnGitHub(() => ["conveyor", "conveyor:deploy"]);
@@ -107,7 +104,7 @@ describe("the conveyor:paused label", () => {
     w.store.setStageState({ issueId: "issue", stageId, status, feedbackCycle: 0, configHash: w.config.hash });
 
     await w.service.tick();
-    await Bun.sleep(100);
+    await w.store.events().settled();
 
     expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: stageId, projectedState: "paused" });
     expect(w.store.getStageState("issue")).toMatchObject({ stageId, status });
@@ -120,7 +117,7 @@ describe("the conveyor:paused label", () => {
 
 describe("a person's pause while the environment recovers", () => {
   test("AC-40.1 the recovery of a problem does not start a paused item; it starts once the pause is lifted", async () => {
-    world = await deliveryWorld({ interruptGrace: "50ms", publicLifecycle: true, deployScript: HANGING_DEPLOY });
+    world = await deliveryWorld({ interruptGrace: "30s", publicLifecycle: true, deployScript: HANGING_DEPLOY });
     const w = world;
     const ready = path.join(w.root, "repos", "conveyor", "script-ready");
     w.store.setIssueProjection("issue", { stage: "deploy", state: "active", warning: null });
@@ -137,7 +134,7 @@ describe("a person's pause while the environment recovers", () => {
     checks.wait("issue", problem!.id);
     checks.record({ ...key, result: "healthy", prerequisites: [{ id: "command:dart", status: "passed", detail: "ok" }] });
     expect(w.store.events().read({ type: "environment.problemResolved" })).toHaveLength(1);
-    await Bun.sleep(300);
+    await w.store.events().settled();
     await w.service.syncRepository("conveyor");
     expect(existsSync(ready)).toBe(false);
     expect(w.store.getIssue("issue")).toMatchObject({ projectedState: "paused" });

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1768,20 +1768,15 @@ describe("dashboard snapshot and patch stream", () => {
     return { handler, feed, state, adminCookie: cookie(admin), readerCookie: cookie(reader) };
   }
 
-  async function readUntil(response: Response, done: (text: string) => boolean, timeoutMs = 2_000): Promise<string> {
+  async function readUntil(response: Response, done: (text: string) => boolean): Promise<string> {
     const reader = response.body!.getReader();
     let text = "";
     try {
-      await Promise.race([
-        (async () => {
-          while (!done(text)) {
-            const next = await reader.read();
-            if (next.done) return;
-            text += new TextDecoder().decode(next.value);
-          }
-        })(),
-        Bun.sleep(timeoutMs).then(() => { throw new Error(`stream timed out with: ${text}`); }),
-      ]);
+      while (!done(text)) {
+        const next = await reader.read();
+        if (next.done) break;
+        text += new TextDecoder().decode(next.value);
+      }
     } finally {
       await reader.cancel();
     }
@@ -1848,14 +1843,18 @@ describe("dashboard snapshot and patch stream", () => {
   });
 
   test("sends EventSource-observable keep-alives at least every five seconds", async () => {
-    const { handler, feed, readerCookie } = liveSetup();
-    const stream = await handler(new Request("http://localhost/api/v1/stream", { headers: { cookie: readerCookie } }));
-    const started = performance.now();
-    // One keep-alive opens the stream; the second is the first heartbeat.
-    const text = await readUntil(stream, (received) => (received.match(/event: keep-alive\ndata: \{\}\n\n/g) ?? []).length >= 2, 5_500);
-    expect((text.match(/event: keep-alive/g) ?? []).length).toBeGreaterThanOrEqual(2);
-    expect(performance.now() - started).toBeLessThan(5_000);
-    feed.close();
+    jest.useFakeTimers();
+    try {
+      const { handler, feed, readerCookie } = liveSetup();
+      const stream = await handler(new Request("http://localhost/api/v1/stream", { headers: { cookie: readerCookie } }));
+      // One keep-alive opens the stream; the second is the first heartbeat, due after four seconds of the stream's own clock.
+      jest.advanceTimersByTime(4_000);
+      const text = await readUntil(stream, (received) => (received.match(/event: keep-alive\ndata: \{\}\n\n/g) ?? []).length >= 2);
+      expect((text.match(/event: keep-alive/g) ?? []).length).toBeGreaterThanOrEqual(2);
+      feed.close();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("keeps superuser entities out of a regular user's stream", async () => {

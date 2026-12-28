@@ -179,7 +179,7 @@ async function piWorld(options: Options = {}) {
   await writeFile(path.join(fake.dir, "scenario.json"), JSON.stringify(scenario));
   await writeFile(path.join(fake.dir, "container.ts"), CONTAINER_PROCESS);
   await fake.behave(options.process === false ? `cat "${fake.dir}/events.jsonl"` : `FAKE_DIR="${fake.dir}" ENVFILE="$envfile" bun "${fake.dir}/container.ts" || status=1`);
-  const container: AgentContainer = { engine: "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 200, readyTimeoutMs: 1_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
+  const container: AgentContainer = { engine: "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
   const egress = options.egress === null ? {} : { egress: { ...(options.egress ?? { httpsHosts: [], controlPlaneHosts: ["api.openai.com"] }), ...(model ? { resolve: async () => ["203.0.113.1"], dial: () => net.connect((model.address() as net.AddressInfo).port, "127.0.0.1") } : {}) } };
   const baseUrl = `https://localhost:${upstream.port}`;
   const command = pi.command;
@@ -499,7 +499,7 @@ describe("a pi login that cannot be routed fails a container run's setup", () =>
     const base = await shortTemporaryDirectory("cv-pin-", { visibleInSandbox: true, socketPath: "artifacts/run/net/relay.sock" });
     cleanups.push(() => rm(base, { recursive: true, force: true }));
     await Promise.all(["ws", "artifacts/run", "service-pi"].map((name) => mkdir(path.join(base, name), { recursive: true })));
-    const container: AgentContainer = { engine: "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 200, readyTimeoutMs: 1_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
+    const container: AgentContainer = { engine: "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
     const command = "/nonexistent/pi";
     const error = await runPi({
       command, workspace: path.join(base, "ws"), artifactsDirectory: path.join(base, "artifacts/run"), prompt: "go", sandbox: "workspace-write", automaticApprovals: false,
@@ -561,7 +561,7 @@ describe("a pi agent run takes its image from the configured launch path", () =>
     const instructions = dir("root/kaveh.md");
     await writeFile(instructions, "You are Kaveh.");
     const config = await load({
-      root: { database: dir("db/db.sqlite"), logs: dir("state/logs"), workspaces: dir("state/workspaces"), artifacts: dir("artifacts"), interruptGrace: "200ms", containerRuntime: { engine: "docker" }, ...levels.root },
+      root: { database: dir("db/db.sqlite"), logs: dir("state/logs"), workspaces: dir("state/workspaces"), artifacts: dir("artifacts"), interruptGrace: "30s", containerRuntime: { engine: "docker" }, ...levels.root },
       repositories: { repo: levels.repo ? { settings: levels.repo } : {}, other: levels.other ? { settings: levels.other } : {} },
       stagesOf: { repo: { implementation: levels.stage ?? {}, review: {} } },
       agents: { kaveh: { extra: { instructions, name: "Kaveh", title: "Implementer" } } },
