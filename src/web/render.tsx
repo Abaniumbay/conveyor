@@ -19,6 +19,7 @@ import type {
   GraphRelationshipViewModel,
   IssueCardViewModel,
   IssueCriterionViewModel,
+  IssueTestPlanViewModel,
   IssueRelationViewModel,
   RecentActivityType,
   RepositoryDashboardSummary,
@@ -219,6 +220,23 @@ export interface LiveDetails {
 /** The application provides each open item's tabs; without it (a test rendering a page) they are empty and Summary is shown. */
 export const LiveDetailsContext = createContext<((issue: IssueCardViewModel) => LiveDetails) | null>(null);
 
+function itemFacts(issue: IssueCardViewModel): { label: string; value: string }[] {
+  return [
+    issue.activity ? { label: "Current step", value: issue.activity } : null,
+    !(issue.blocked || issue.stopExplanation) && issue.reason ? { label: "Source note", value: issue.reason } : null,
+    issue.cost ? { label: "Usage", value: issue.cost } : null,
+    issue.duration ? { label: "Duration", value: issue.duration } : null,
+  ].filter((fact): fact is { label: string; value: string } => fact !== null);
+}
+
+function constraintGroupsOf(issue: IssueCardViewModel): { label: string; items: readonly string[] }[] {
+  return [
+    { label: "Must not touch", items: issue.testPlan?.constraints.mustNotTouch ?? [] },
+    { label: "Reuse", items: issue.testPlan?.constraints.reuse ?? [] },
+    { label: "Red lines", items: issue.testPlan?.constraints.redLines ?? [] },
+  ].filter((group) => group.items.length > 0);
+}
+
 function DetailsDialog({ issue, id, selected = false, canManage = false }: { issue: IssueCardViewModel; id: string; selected?: boolean; canManage?: boolean }) {
   const live = useContext(LiveDetailsContext)?.(issue) ?? null;
   const shown: DetailTab = live?.tab ?? "summary";
@@ -226,26 +244,15 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
   const hiddenUnless = (tab: DetailTab) => shown !== tab;
   const url = safeUrl(issue.url);
   const stageBadge = issue.stageBadge;
-  const facts = [
-    issue.activity ? { label: "Current step", value: issue.activity } : null,
-    !(issue.blocked || issue.stopExplanation) && issue.reason ? { label: "Source note", value: issue.reason } : null,
-    issue.cost ? { label: "Usage", value: issue.cost } : null,
-    issue.duration ? { label: "Duration", value: issue.duration } : null,
-  ].filter((fact): fact is { label: string; value: string } => fact !== null);
-  const waitingGates = issue.manualGates?.filter((gate) => gate.waiting).length ?? 0;
+  const facts = itemFacts(issue);
   const approvedCriteria = issue.acceptanceCriteria.filter((criterion) => criterion.approved).length;
-  const constraintGroups = [
-    { label: "Must not touch", items: issue.testPlan?.constraints.mustNotTouch ?? [] },
-    { label: "Reuse", items: issue.testPlan?.constraints.reuse ?? [] },
-    { label: "Red lines", items: issue.testPlan?.constraints.redLines ?? [] },
-  ].filter((group) => group.items.length > 0);
+  const constraintGroups = constraintGroupsOf(issue);
   const constraintCount = constraintGroups.reduce((sum, group) => sum + group.items.length, 0);
   const rollup = issue.children.length > 0;
   const shownCriteria = rollup ? [] : issue.acceptanceCriteria;
   const shownIds = new Set(shownCriteria.map((criterion) => criterion.id));
   const casesFor = (criterionId: string) => issue.testPlan?.cases.filter((testCase) => testCase.criterionId === criterionId) ?? [];
   const strayCases = issue.testPlan?.cases.filter((testCase) => !shownIds.has(testCase.criterionId)) ?? [];
-  const strayGroups = [...new Set(strayCases.map((testCase) => testCase.criterionId))].map((criterionId) => ({ id: criterionId, cases: strayCases.filter((testCase) => testCase.criterionId === criterionId) }));
   const summaryId = `${id}-summary`;
   const conversationId = `${id}-conversation`;
   const journeyId = `${id}-journey`;
@@ -312,110 +319,20 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
           <span role="status" aria-live="polite" data-resume-rollup-status />
         </form>}
         {issue.waiting && <WaitingLine issue={issue} className="waiting-detail" />}
-        {(issue.blocked || issue.stopExplanation) && (
-          <SummarySection name="blocking-reason" class="blocked-summary" title="Blocking reason" meta={blockingHeadline(issue)} open>
-            {issue.stopExplanation && <StopExplanation issue={issue} explanation={issue.stopExplanation} canManage={canManage} />}
-            {issue.reason
-              ? <Fragment>
-                {!issue.stopExplanation && <p class="blocked-summary-text">{issue.stopHeadline ?? reasonSummary(issue.reason)}</p>}
-                <button type="button" class="action-button action-button--secondary" data-full-result-open={`${id}-full-result`} aria-haspopup="dialog">View full result</button>
-              </Fragment>
-              : <p class="blocked-summary-text">Conveyor received a stopped state, but no reason was recorded. Add the concrete blocker and required action in Conversation before resuming this item.</p>}
-            {issue.stoppedRollup && <p>Children can keep running while this parent waits.</p>}
-          </SummarySection>
-        )}
-        {facts.length > 0 && <SummarySection name="item-facts" class="details-facts-section" title="Item facts" meta={facts.map((fact) => fact.label).join(", ")} open>
-          <dl class="details-facts">
-            {facts.map((fact) => <Fragment key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></Fragment>)}
-          </dl>
-        </SummarySection>}
+        {(issue.blocked || issue.stopExplanation) && <BlockingReasonSection issue={issue} id={id} canManage={canManage} />}
+        {facts.length > 0 && <ItemFactsSection facts={facts} />}
         <Relationships issue={issue} />
         <IndicatorDetails issue={issue} />
-        {issue.manualGates && issue.manualGates.length > 0 && (
-          <SummarySection name="manual-gates" class="criteria" title="Manual gate approvals" meta={`${waitingGates} waiting`} open={waitingGates > 0}>
-            <ul class="criteria-list">{issue.manualGates.map((gate) => (
-              <li key={`${gate.stageId}:${gate.kind}:${gate.gateId ?? "board"}`}>
-                <strong>{gate.kind === "board" ? gate.stageId : gate.kind === "entry" ? `${gate.stageId} · Entry approval` : gate.kind === "follow-up" ? `${gate.stageId} · Follow-ups` : `${gate.stageId} · ${gate.gateId}`}</strong>{" "}
-                <span>{gate.kind === "board" ? (gate.required ? "Board approval required" : "No board approval required") : gate.kind === "entry" ? "Configured entry approval" : gate.kind === "follow-up" ? "Follow-up acknowledgement required" : "Configured manual requirement"}</span>
-                {gate.waiting && <p>{gate.kind === "board" ? "Waiting for board approval" : gate.kind === "entry" ? "Waiting for configured entry approval." : gate.kind === "follow-up" ? "Waiting for follow-up acknowledgement." : `Waiting for configured manual gate \"${gate.gateId}\".`}</p>}
-                {gate.kind === "follow-up" && gate.notes?.map((note) => <p key={note}>{note}</p>)}
-                {gate.approvedBy && <p>Approved by {gate.approvedBy}{gate.approvedAt ? ` at ${new Date(gate.approvedAt).toLocaleString()}` : ""}.</p>}
-                {canManage && <div class="manual-gate-actions">
-                  {gate.kind === "board" && <form method="post" action="/manual-gates/requirement" data-manual-gate-form>
-                    <input type="hidden" name="csrf" value={issue.csrfToken ?? ""} />
-                    <input type="hidden" name="issueId" value={issue.id} />
-                    <input type="hidden" name="stageId" value={gate.stageId} />
-                    <input type="hidden" name="required" value={gate.required ? "false" : "true"} />
-                    <button type="submit" class="manual-gate-switch" role="switch" aria-checked={gate.required ? "true" : "false"}><span class="switch-track" aria-hidden="true"><span class="switch-knob" /></span><span>Require board approval before leaving {gate.stageId}</span></button>
-                  </form>}
-                  {gate.waiting && <form method="post" action="/manual-gates/approve" data-manual-gate-form>
-                    <input type="hidden" name="csrf" value={issue.csrfToken ?? ""} />
-                    <input type="hidden" name="issueId" value={issue.id} />
-                    <input type="hidden" name="stageId" value={gate.stageId} />
-                    {gate.gateId !== null && <input type="hidden" name="gateId" value={gate.gateId} />}
-                    {gate.headSha !== undefined && <input type="hidden" name="headSha" value={gate.headSha} />}
-                    <button type="submit" class="manual-gate-approve action-button action-button--secondary">{gate.kind === "follow-up" ? "Done" : "Approve"}</button>
-                  </form>}
-                  <p class="manual-gate-status" role="status" data-manual-gate-status />
-                </div>}
-              </li>
-            ))}</ul>
-          </SummarySection>
-        )}
+        {issue.manualGates && issue.manualGates.length > 0 && <ManualGatesSection issue={issue} gates={issue.manualGates} canManage={canManage} />}
         <TodoChecklist issue={issue} />
         {!rollup && <SummarySection name="acceptance-criteria" class="criteria" title="Acceptance criteria" meta={`${approvedCriteria} of ${issue.acceptanceCriteria.length} approved`}>
           <p class="criterion-guidance">Marker key: the first check is an implementer-linked test; the second is reviewer approval.</p>
           {issue.acceptanceCriteria.length > 0
-            ? <ul class="criteria-list criterion-list">{issue.acceptanceCriteria.map((criterion) => {
-              const state = criterionState(criterion);
-              const approvedWithoutTests = !criterion.manual && criterion.approved && criterion.tests.length === 0;
-              return (
-              <li key={criterion.id}>
-                <details class="criterion-evidence" data-criterion-id={criterion.id}>
-                  <summary class="criterion-summary">
-                    <span class={`criterion-state ${state.className}`} aria-label={state.label}>
-                      <span aria-hidden="true">{state.mark}</span> {state.label}
-                    </span>
-                    <span class="criterion-text">{criterion.text}</span>
-                    <span class="criterion-evidence-summary">
-                      <span class="criterion-test-count">{criterion.tests.length} linked test{criterion.tests.length === 1 ? "" : "s"}</span>
-                      {approvedWithoutTests && <span class="criterion-no-tests">No test linked</span>}
-                    </span>
-                  </summary>
-                  {criterion.baseSatisfiedReason && <p class="criterion-base-satisfied">Already satisfied on base: {criterion.baseSatisfiedReason}</p>}
-                  {criterion.manual
-                    ? <p class="criterion-empty">manual</p>
-                    : criterion.tests.length === 0
-                    ? <p class="criterion-empty">no tests linked</p>
-                    : <ul class="criterion-tests">{criterion.tests.map((test, index) => {
-                      const sourceUrl = safeUrl(test.sourceUrl);
-                      const location = `${test.file}${test.line === null ? "" : `:${test.line}`}`;
-                      return <li class="criterion-test" key={`${test.name}:${test.file}:${index}`}>
-                        <strong>{test.name}</strong>
-                        {sourceUrl ? <a class="criterion-test-location" href={sourceUrl}>{location}</a> : <span class="criterion-test-location">{location}</span>}
-                        {test.description && <span class="criterion-test-description">{test.description}</span>}
-                      </li>;
-                    })}</ul>}
-                  <TestCases cases={casesFor(criterion.id)} />
-                </details>
-              </li>
-              );
-            })}</ul>
+            ? <ul class="criteria-list criterion-list">{issue.acceptanceCriteria.map((criterion) => <CriterionRow key={criterion.id} criterion={criterion} cases={casesFor(criterion.id)} />)}</ul>
             : <p class="details-empty">No acceptance criteria recorded.</p>}
         </SummarySection>}
-        {constraintCount > 0 && <SummarySection name="constraints" class="criteria test-plan-constraints" title="Constraints" meta={plural(constraintCount, "constraint")}>
-          {constraintGroups.map((group) => (
-            <div key={group.label}><strong>{group.label}</strong><ul class="criteria-list">{group.items.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
-          ))}
-        </SummarySection>}
-        {strayCases.length > 0 && <SummarySection name="test-plan" class="criteria test-plan" title="Test plan" meta={plural(strayCases.length, "case")}>
-          {strayGroups.map((group) => (
-            <div class="test-plan-criterion" key={group.id} data-test-plan-criterion={group.id}>
-              <h4>{group.id}</h4>
-              <TestCases cases={group.cases} />
-            </div>
-          ))}
-        </SummarySection>}
+        {constraintCount > 0 && <ConstraintsSection groups={constraintGroups} count={constraintCount} />}
+        {strayCases.length > 0 && <TestPlanFallback cases={strayCases} />}
         {(issue.issueType || issue.issueFields.length > 0) && (
           <SummarySection name="issue-fields" class="source-labels issue-metadata" title="Issue type and fields" meta={plural((issue.issueType ? 1 : 0) + issue.issueFields.length, "field")}>
             <div>
@@ -509,6 +426,126 @@ function TodoProgress({ issue }: { issue: IssueCardViewModel }) {
       <span class="todo-progress-count">{todos.finished}/{todos.total}</span>
       {todos.current && <span class="todo-progress-current" title={todos.current}>{todos.current}</span>}
     </div>
+  );
+}
+
+function ManualGatesSection({ issue, gates, canManage }: { issue: IssueCardViewModel; gates: NonNullable<IssueCardViewModel["manualGates"]>; canManage: boolean }) {
+  const waiting = gates.filter((gate) => gate.waiting).length;
+  return (
+    <SummarySection name="manual-gates" class="criteria" title="Manual gate approvals" meta={`${waiting} waiting`} open={waiting > 0}>
+      <ul class="criteria-list">{gates.map((gate) => (
+        <li key={`${gate.stageId}:${gate.kind}:${gate.gateId ?? "board"}`}>
+          <strong>{gate.kind === "board" ? gate.stageId : gate.kind === "entry" ? `${gate.stageId} · Entry approval` : gate.kind === "follow-up" ? `${gate.stageId} · Follow-ups` : `${gate.stageId} · ${gate.gateId}`}</strong>{" "}
+          <span>{gate.kind === "board" ? (gate.required ? "Board approval required" : "No board approval required") : gate.kind === "entry" ? "Configured entry approval" : gate.kind === "follow-up" ? "Follow-up acknowledgement required" : "Configured manual requirement"}</span>
+          {gate.waiting && <p>{gate.kind === "board" ? "Waiting for board approval" : gate.kind === "entry" ? "Waiting for configured entry approval." : gate.kind === "follow-up" ? "Waiting for follow-up acknowledgement." : `Waiting for configured manual gate \"${gate.gateId}\".`}</p>}
+          {gate.kind === "follow-up" && gate.notes?.map((note) => <p key={note}>{note}</p>)}
+          {gate.approvedBy && <p>Approved by {gate.approvedBy}{gate.approvedAt ? ` at ${new Date(gate.approvedAt).toLocaleString()}` : ""}.</p>}
+          {canManage && <div class="manual-gate-actions">
+            {gate.kind === "board" && <form method="post" action="/manual-gates/requirement" data-manual-gate-form>
+              <input type="hidden" name="csrf" value={issue.csrfToken ?? ""} />
+              <input type="hidden" name="issueId" value={issue.id} />
+              <input type="hidden" name="stageId" value={gate.stageId} />
+              <input type="hidden" name="required" value={gate.required ? "false" : "true"} />
+              <button type="submit" class="manual-gate-switch" role="switch" aria-checked={gate.required ? "true" : "false"}><span class="switch-track" aria-hidden="true"><span class="switch-knob" /></span><span>Require board approval before leaving {gate.stageId}</span></button>
+            </form>}
+            {gate.waiting && <form method="post" action="/manual-gates/approve" data-manual-gate-form>
+              <input type="hidden" name="csrf" value={issue.csrfToken ?? ""} />
+              <input type="hidden" name="issueId" value={issue.id} />
+              <input type="hidden" name="stageId" value={gate.stageId} />
+              {gate.gateId !== null && <input type="hidden" name="gateId" value={gate.gateId} />}
+              {gate.headSha !== undefined && <input type="hidden" name="headSha" value={gate.headSha} />}
+              <button type="submit" class="manual-gate-approve action-button action-button--secondary">{gate.kind === "follow-up" ? "Done" : "Approve"}</button>
+            </form>}
+            <p class="manual-gate-status" role="status" data-manual-gate-status />
+          </div>}
+        </li>
+      ))}</ul>
+    </SummarySection>
+  );
+}
+
+function BlockingReasonSection({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
+  return (
+    <SummarySection name="blocking-reason" class="blocked-summary" title="Blocking reason" meta={blockingHeadline(issue)} open>
+      {issue.stopExplanation && <StopExplanation issue={issue} explanation={issue.stopExplanation} canManage={canManage} />}
+      {issue.reason
+        ? <Fragment>
+          {!issue.stopExplanation && <p class="blocked-summary-text">{issue.stopHeadline ?? reasonSummary(issue.reason)}</p>}
+          <button type="button" class="action-button action-button--secondary" data-full-result-open={`${id}-full-result`} aria-haspopup="dialog">View full result</button>
+        </Fragment>
+        : <p class="blocked-summary-text">Conveyor received a stopped state, but no reason was recorded. Add the concrete blocker and required action in Conversation before resuming this item.</p>}
+      {issue.stoppedRollup && <p>Children can keep running while this parent waits.</p>}
+    </SummarySection>
+  );
+}
+
+function ItemFactsSection({ facts }: { facts: { label: string; value: string }[] }) {
+  return (
+    <SummarySection name="item-facts" class="details-facts-section" title="Item facts" meta={facts.map((fact) => fact.label).join(", ")} open>
+      <dl class="details-facts">
+        {facts.map((fact) => <Fragment key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></Fragment>)}
+      </dl>
+    </SummarySection>
+  );
+}
+
+function CriterionRow({ criterion, cases }: { criterion: IssueCriterionViewModel; cases: readonly { id: string; kind: string; proves: string }[] }) {
+  const state = criterionState(criterion);
+  const approvedWithoutTests = !criterion.manual && criterion.approved && criterion.tests.length === 0;
+  return (
+    <li key={criterion.id}>
+      <details class="criterion-evidence" data-criterion-id={criterion.id}>
+        <summary class="criterion-summary">
+          <span class={`criterion-state ${state.className}`} aria-label={state.label}>
+            <span aria-hidden="true">{state.mark}</span> {state.label}
+          </span>
+          <span class="criterion-text">{criterion.text}</span>
+          <span class="criterion-evidence-summary">
+            <span class="criterion-test-count">{criterion.tests.length} linked test{criterion.tests.length === 1 ? "" : "s"}</span>
+            {approvedWithoutTests && <span class="criterion-no-tests">No test linked</span>}
+          </span>
+        </summary>
+        {criterion.baseSatisfiedReason && <p class="criterion-base-satisfied">Already satisfied on base: {criterion.baseSatisfiedReason}</p>}
+        {criterion.manual
+          ? <p class="criterion-empty">manual</p>
+          : criterion.tests.length === 0
+          ? <p class="criterion-empty">no tests linked</p>
+          : <ul class="criterion-tests">{criterion.tests.map((test, index) => {
+            const sourceUrl = safeUrl(test.sourceUrl);
+            const location = `${test.file}${test.line === null ? "" : `:${test.line}`}`;
+            return <li class="criterion-test" key={`${test.name}:${test.file}:${index}`}>
+              <strong>{test.name}</strong>
+              {sourceUrl ? <a class="criterion-test-location" href={sourceUrl}>{location}</a> : <span class="criterion-test-location">{location}</span>}
+              {test.description && <span class="criterion-test-description">{test.description}</span>}
+            </li>;
+          })}</ul>}
+        <TestCases cases={cases} />
+      </details>
+    </li>
+  );
+}
+
+function ConstraintsSection({ groups, count }: { groups: { label: string; items: readonly string[] }[]; count: number }) {
+  return (
+    <SummarySection name="constraints" class="criteria test-plan-constraints" title="Constraints" meta={plural(count, "constraint")}>
+      {groups.map((group) => (
+        <div key={group.label}><strong>{group.label}</strong><ul class="criteria-list">{group.items.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
+      ))}
+    </SummarySection>
+  );
+}
+
+function TestPlanFallback({ cases }: { cases: readonly (IssueTestPlanViewModel["cases"][number])[] }) {
+  const groups = [...new Set(cases.map((testCase) => testCase.criterionId))].map((criterionId) => ({ id: criterionId, cases: cases.filter((testCase) => testCase.criterionId === criterionId) }));
+  return (
+    <SummarySection name="test-plan" class="criteria test-plan" title="Test plan" meta={plural(cases.length, "case")}>
+      {groups.map((group) => (
+        <div class="test-plan-criterion" key={group.id} data-test-plan-criterion={group.id}>
+          <h4>{group.id}</h4>
+          <TestCases cases={group.cases} />
+        </div>
+      ))}
+    </SummarySection>
   );
 }
 
