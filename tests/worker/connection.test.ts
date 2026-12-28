@@ -722,8 +722,8 @@ describe("a stop that cannot finish", () => {
     await until(() => calls.length === 1);
     w.cut();
     await until(() => w.presence(w.identity.workerId) === "lost");
-    // The worker notices the cut as well.
-    await afterReactions();
+    // The worker notices the cut as well: its next attempt to reach the coordinator fails and says so.
+    await w.reach(() => w.all.some(({ record }) => record.message === "The connection to the coordinator failed"));
     gate.resolve();
     await w.reach(() => w.worker.client.leases().length === 0);
     w.restore();

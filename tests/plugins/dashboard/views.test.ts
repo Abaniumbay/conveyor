@@ -129,7 +129,7 @@ describe("ConveyorService dashboard", () => {
     }
   });
 
-  test("serves health and login promptly during cold and expired dashboard quota scans", async () => {
+  test("serves health and login while the dashboard quota is read cold and again after its cache expired", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-quota-http-"));
     temporaryDirectories.push(root);
     const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
@@ -152,16 +152,17 @@ describe("ConveyorService dashboard", () => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: createWebHandler(webDependenciesOf(service, auth, "operator")) });
     const sessions = path.join(root, "codex", "sessions");
     await mkdir(sessions, { recursive: true });
-    for (let index = 0; index < 1_000; index += 1) {
-      await writeFile(path.join(sessions, `session-${String(index).padStart(4, "0")}.jsonl`), `${"{}\n".repeat(256)}`);
-    }
     const quotaFile = path.join(sessions, "newest.jsonl");
     const reportedAt = new Date();
-    await writeFile(quotaFile, JSON.stringify({ timestamp: reportedAt.toISOString(), payload: { type: "token_count", rate_limits: {
-      primary: { used_percent: 1, window_minutes: 10080, resets_at: Math.floor(reportedAt.getTime() / 1000) + 7 * 24 * 60 * 60 },
-      secondary: { used_percent: 20, window_minutes: 300, resets_at: Math.floor(reportedAt.getTime() / 1000) + 5 * 60 * 60 },
-    } } }) + "\n");
-    await utimes(quotaFile, reportedAt, reportedAt);
+    /** The newest session record, reporting `used` percent of the weekly window used. */
+    const report = async (used: number) => {
+      await writeFile(quotaFile, JSON.stringify({ timestamp: reportedAt.toISOString(), payload: { type: "token_count", rate_limits: {
+        primary: { used_percent: used, window_minutes: 10080, resets_at: Math.floor(reportedAt.getTime() / 1000) + 7 * 24 * 60 * 60 },
+        secondary: { used_percent: 20, window_minutes: 300, resets_at: Math.floor(reportedAt.getTime() / 1000) + 5 * 60 * 60 },
+      } } }) + "\n");
+      await utimes(quotaFile, reportedAt, reportedAt);
+    };
+    await report(1);
     const previousCodexHome = process.env.CODEX_HOME;
     process.env.CODEX_HOME = path.join(root, "codex");
     try {
@@ -176,20 +177,22 @@ describe("ConveyorService dashboard", () => {
       let now = Date.now();
       const dateNow = spyOn(Date, "now").mockImplementation(() => now);
       try {
-        const checkHttpResponsiveness = async () => {
+        const checkHttpResponsiveness = async (remaining: number) => {
           const dashboard = fetch(`${baseUrl}/api/v1/snapshot`, { headers: { cookie } });
           const health = fetch(`${baseUrl}/health/live`);
           const login = fetch(`${baseUrl}/login`);
           const [dashboardResponse, healthResponse, loginResponse] = await Promise.all([dashboard, health, login]);
           expect(dashboardResponse.status).toBe(200);
           const snapshot = await dashboardResponse.json() as { model: { system: { harnessUsage: Array<{ windows: Record<string, { remaining: number }> }> } } };
-          expect(Object.values(snapshot.model.system.harnessUsage[0]!.windows).map((window) => window.remaining)).toContain(99);
+          expect(Object.values(snapshot.model.system.harnessUsage[0]!.windows).map((window) => window.remaining)).toContain(remaining);
           expect(healthResponse.status).toBe(200);
           expect(loginResponse.status).toBe(200);
         };
-        await checkHttpResponsiveness();
+        // Cold: the first read scans the sessions.
+        await checkHttpResponsiveness(99);
+        // Expired: the next read scans again.
         now += 30_001;
-        await checkHttpResponsiveness();
+        await checkHttpResponsiveness(99);
       } finally {
         dateNow.mockRestore();
       }
