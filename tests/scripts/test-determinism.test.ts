@@ -105,7 +105,8 @@ const SHORT_DEADLINE = [
   /\binterval: "\d{1,3}ms"/, /\breadiness:.*\btimeout: "[12]s"/, /\bremoveContainer\([^)]*,\s*\d{2,3}\)/,
   /\breadyTimeoutMs: \d{1,3}\b/, /\bstartupTimeoutSec: 0\.\d+/, /\bstopBudgetMs: \d{1,3}\b/, /\bstopRetryMs: \d{1,3}\b/,
 ];
-const CONTROLLED_CLOCK = /setSystemTime|useFakeTimers|[oO]nControlledClock\(|\bcontrolClock\(|\bnow: |\bschedule: /;
+// A clock the case controls: the system time or the timers made fake, or a `now`/`schedule` handed in that is not the real clock.
+const CONTROLLED_CLOCK = /setSystemTime\(|\buseFakeTimers\(|[oO]nControlledClock\(|\bcontrolClock\(|\bnow: \(\) => (?!(?:Date|performance)\.now\(\))|\bschedule: \(/;
 export function shortDeadline(line: string): boolean {
   return SHORT_DEADLINE.some((pattern) => pattern.test(line));
 }
@@ -155,10 +156,16 @@ export function disabled(line: string): boolean {
   if (/\b(?:process\.)?env\.CI\b(?!\s*=[^=])|\benv\["CI"\]/.test(line) && !/\bthrow\b/.test(line)) return true;
   if (/\bCI\b/.test(line) && /\b(?:describe|test|it)\.skip(?:If)?\b/.test(line)) return true;
   if (!/\b(?:describe|test|it)\.skip(?:If)?\b/.test(line)) return false;
-  // Allowed: `cond ? describe.skip : describe`, `cond ? describe : describe.skip` and `describe.skipIf(cond)(...)` / `test.skipIf(cond)`.
+  // Allowed: `cond ? describe.skip : describe`, `cond ? describe : describe.skip` and `describe.skipIf(cond)(...)`, where the
+  // condition is only a probe of what this machine has (a tool, an engine, the account) and never a literal or the environment.
   const choice = /\?\s*(?:describe|test|it)\.skip\s*:\s*(?:describe|test|it)\b|\?\s*(?:describe|test|it)\s*:\s*(?:describe|test|it)\.skip\b/.test(line);
-  const conditional = /\b(?:describe|test|it)\.skipIf\([^)]+\)/.test(line);
-  return !(choice || conditional);
+  const conditional = /\b(?:describe|test|it)\.skipIf\(/.test(line);
+  if (!(choice || conditional)) return true;
+  const condition = conditional
+    ? /\.skipIf\((.*?)\)\s*\(/.exec(line)?.[1] ?? ""
+    : /(?:^|[=(,]\s*)\(?([^?]+?)\)?\s*\?\s*(?:describe|test|it)/.exec(line)?.[1] ?? "";
+  const probe = /\b(?:bwrapUnavailable\w*|unavailable\w*|unusable\w*|\w*[rR]eason\w*|podman|asRoot|realPi|busybox)\b|Bun\.which\(|process\.getuid\?\.\(\) === 0|existsSync\(\w+\)/.test(condition);
+  return !probe || /\bprocess\.env\b|\benv\.|\b(?:true|false)\b/.test(condition) || condition.trim() === "";
 }
 const DISABLED = lineRule((line) => disabled(line));
 
@@ -221,6 +228,33 @@ const REQUIRED_TOKENS: Record<string, Array<{ any: string[]; times?: number }>> 
   "control/control.test.ts": [{ any: ["serveControlSocket(", "running("], times: 3 }],
   "plugins/codex/agent-environment.test.ts": [{ any: ["runCodex("] }, { any: ["runCodexCheck("] }, { any: ["runCodexSteering("] }],
 };
+/** The text of the test titled `prefix...` in `text`, with the body of any local helper function it calls: what that one case runs. */
+export function caseText(text: string, prefix: string): string | null {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => new RegExp(`^\\s*(?:test|it)\\(\\s*["'\`]${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(line));
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < lines.length && !(lines[end]!.trim() !== "" && indentOf(lines[end]!) <= indentOf(lines[start]!))) end += 1;
+  const body = lines.slice(start, end + 1).join("\n");
+  const called = [...body.matchAll(/\b([a-z]\w*)\(/g)].map((match) => match[1]!).filter((name) => !["test", "it", "expect", "await", "async", "world"].includes(name));
+  const helpers = [...new Set(called)].flatMap((name) => {
+    const at = lines.findIndex((line) => new RegExp(`^\\s*(?:async )?function ${name}\\(`).test(line));
+    if (at < 0) return [];
+    let close = at + 1;
+    while (close < lines.length && !(lines[close]!.trim() !== "" && indentOf(lines[close]!) <= indentOf(lines[at]!))) close += 1;
+    return [lines.slice(at, close + 1).join("\n")];
+  });
+  return [body, ...helpers].join("\n");
+}
+/** The cases of the wait listener that the plan names: each starts the real listener over a spawned fake gh itself. */
+const LISTENER_CASES = ["AC-2.1 ", "AC-2.2 ", "AC-2.3 ", "AC-3.1 ", "AC-3.2 ", "AC-3.3 ", "AC-3.4 ", "AC-7.2 the delay doubles", "AC-7.2 the delay returns", "AC-7.3 ", "AC-8.4 "];
+export function listenerCaseGaps(text: string, cases: string[] = LISTENER_CASES): string[] {
+  return cases.flatMap((prefix) => {
+    const body = caseText(code(text), prefix);
+    if (body === null) return [`${prefix}: no such case`];
+    return ["w.listener(", "w.fakeGh("].filter((token) => !body.includes(token)).map((token) => `${prefix}: no ${token}`);
+  });
+}
 const countOf = (text: string, token: string) => text.split(token).length - 1;
 
 // ---- AC-10.2: each scenario that was split is a test of its own, once; the old combined ones are gone -----------------
@@ -269,6 +303,10 @@ describe("deterministic tests", () => {
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  test("AC-7.1 each named wait-listener case starts the real listener over a spawned fake gh itself", async () => {
+    expect(listenerCaseGaps(await readFile(path.join(TESTS, "app/wait-listener.test.ts"), "utf8"))).toEqual([]);
   });
 
   test("AC-9.1 no time limit was raised", async () => {
@@ -330,6 +368,20 @@ describe("deterministic tests", () => {
     expect(raceAgainstSleep(["const closed = new Promise<void>((resolve) => socket.once(\"close\", () => resolve()));", "await Promise.race([arrived, closed]);"], 1)).toBe(false);
   });
 
+  test("AC-7.1 the listener rule needs the calls in the case itself, not elsewhere in the file", () => {
+    const direct = [
+      'test("AC-2.1 a completed check suite wakes", async () => {', "  const w = await world();", "  w.listener(await w.fakeGh(emit(w.dir)));", "});", "",
+      'test("AC-2.2 a check suite that has not completed wakes nothing", async () => {', "  await w.dispatcher.wake(topic);", "});", "",
+      'test("AC-3.1 a review wakes the change wait", () => prWake("review.submitted"));', "",
+      "async function prWake(kind: string) {", "  w.listener(await w.fakeGh(emit(w.dir)));", "}",
+    ].join("\n");
+    expect(listenerCaseGaps(direct, ["AC-2.1 ", "AC-3.1 "])).toEqual([]);
+    // The calls are in other cases of the file, and in unused code: the case that dispatches directly is caught.
+    expect(listenerCaseGaps(direct, ["AC-2.2 "])).toEqual(["AC-2.2 : no w.listener(", "AC-2.2 : no w.fakeGh("]);
+    expect(listenerCaseGaps(`${direct}\n// w.listener(w.fakeGh(x))`, ["AC-2.2 "]).length).toBe(2);
+    expect(listenerCaseGaps(direct, ["AC-9.9 "])).toEqual(["AC-9.9 : no such case"]);
+  });
+
   test("AC-2.1 the pause rule recognises a fixed pause and spares a budget-free loop", () => {
     for (const line of [
       "await Bun.sleep(100);", "await quiet(250);", "await new Promise((r) => setTimeout(r, 50));",
@@ -352,6 +404,15 @@ describe("deterministic tests", () => {
       'test("real", async () => {', '  run({ timeLimitMs: 300 });', "});",
     ];
     expect(SHORT_DEADLINES(file, file.join("\n"))).toEqual([7]);
+    // A `now` that reads the real clock, and a timestamp that is not a clock, control nothing.
+    const real = ['test("real clock", async () => {', "  const checker = make({ timeLimitMs: 300, now: Date.now });", "});"];
+    expect(SHORT_DEADLINES(real, real.join("\n"))).toEqual([2]);
+    const readsReal = ['test("reads the real clock", async () => {', "  const checker = make({ timeLimitMs: 300, now: () => Date.now() });", "});"];
+    expect(SHORT_DEADLINES(readsReal, readsReal.join("\n"))).toEqual([2]);
+    const unrelated = ['test("a fixture with a now field", async () => {', '  const record = { now: "2026-01-01T00:00:00Z" };', "  run({ timeLimitMs: 300 });", "});"];
+    expect(SHORT_DEADLINES(unrelated, unrelated.join("\n"))).toEqual([3]);
+    const injected = ['test("own clock", async () => {', "  let at = 0;", "  run({ timeLimitMs: 300, now: () => at });", "});"];
+    expect(SHORT_DEADLINES(injected, injected.join("\n"))).toEqual([]);
     const helper = ["function make() {", "  return { readyTimeoutMs: 300 };", "}", 'test("t", () => {', "  setSystemTime(new Date());", "  make();", "});"];
     expect(SHORT_DEADLINES(helper, helper.join("\n"))).toEqual([2]);
   });
@@ -377,6 +438,9 @@ describe("deterministic tests", () => {
     for (const line of [
       'test.skip("unavailable in CI", async () => {});', "if (!process.env.CI) test(\"x\", () => {});", "const run = process.env.CI ? test.skip : test;",
       'test.only("x", () => {});', 'test.todo("x");', 'xit("x", () => {});', 'describe.skip("slow", () => {});', 'test.skipIf(process.env.CI)("x", () => {});',
+      'test.skipIf(true)("x", async () => {});', 'test.skipIf(false)("x", async () => {});', 'test.skipIf(process.env.SLOW_RUNNER !== undefined)("x", async () => {});',
+      'test.skipIf(slowMachine)("x", async () => {});', "const run = flaky ? test.skip : test;", "const run = true ? test.skip : test;",
+      'test.skipIf(unavailable || process.env.FAST)("x", async () => {});', 'test.skipIf()("x", async () => {});',
     ]) expect(disabled(line), line).toBe(true);
     for (const line of [
       "const describeSandbox = unavailable ? describe.skip : describe;", "const testSetup = Bun.which(\"bwrap\") ? test : test.skip;",
