@@ -836,6 +836,19 @@ describe("item tools", () => {
       expect(testPlanIdentity(w.store.getIssue("i2")!.body)).toBe(other);
     });
 
+    test("a body with a broken managed marker has a fixed plan identity instead of throwing", () => {
+      const broken = "Text\n<!-- conveyor:test-plan:start -->\nno end marker";
+      expect(() => parseManagedSections(broken)).toThrow();
+      expect(testPlanIdentity(broken)).toBe(testPlanIdentity(`${broken} edited`));
+    });
+
+    test("a plan has the same identity whatever the line endings of its section", async () => {
+      const w = await world(); w.add("i1", 5, { body });
+      await tool("item.setTestPlan", w.deps(), { cases: [kase("AC-1.1", "AC-1")], constraints });
+      const stored = w.store.getIssue("i1")!.body;
+      expect(testPlanIdentity(stored.replace(/\n/g, "\r\n"))).toBe(testPlanIdentity(stored));
+    });
+
     test("setTestPlan refuses a repeated case id and names it", async () => {
       const w = await world(); w.add("i1", 5, { body });
       await expect(tool("item.setTestPlan", w.deps(), { cases: [kase("AC-1.1", "AC-1"), kase("AC-1.1", "AC-2")], constraints })).rejects.toThrow("AC-1.1");

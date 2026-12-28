@@ -1259,8 +1259,8 @@ describe("return limit accounting", () => {
 
   test("AC-3.1 AC-2.2 the stop reason names each sending stage with its own count, and a new head changes neither", async () => {
     const h = await harness({ maxReturns: 5 });
-    for (const id of ["ci-gate", "ci-gate", "ci-gate", "ci-gate", "review"]) {
-      h.world.changeSha = `sha-${Math.random()}`; // a new head under the same plan
+    for (const [i, id] of ["ci-gate", "ci-gate", "ci-gate", "ci-gate", "review"].entries()) {
+      h.world.changeSha = `sha-${i}`; // a new head under the same plan
       expect((await bounce(h, id)).kind).toBe("correction");
     }
     const outcome = await bounce(h, "review");
