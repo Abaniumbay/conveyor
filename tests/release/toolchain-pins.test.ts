@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readdir, readFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
 
@@ -129,3 +130,67 @@ test("docs name Bun 1.5, not Bun 1.4", async () => {
     expect(text, file).not.toMatch(/Bun 1\.4|\) 1\.4\.|oven\/bun:1\.4/);
   }
 });
+
+const advisoryFloors: Array<[string, string, number]> = [
+  ["hono", "4.13.16", 4],
+  ["@hono/node-server", "2.1.6", 2],
+  ["body-parser", "2.4.0", 2],
+  ["cross-spawn", "7.1.1", 7],
+  ["fast-uri", "3.1.9", 3],
+  ["ip-address", "10.7.4", 10],
+  ["qs", "6.16.1", 6],
+];
+
+function resolutions(lock: string, name: string): string[] {
+  const escaped = name.replace(/[/@]/g, "\\$&");
+  const re = new RegExp(`^\\s*"(?:[^"]*/)?${escaped}": \\["${escaped}@(\\d+\\.\\d+\\.\\d+)"`, "gm");
+  return [...lock.matchAll(re)].map((m) => m[1]!);
+}
+
+const atLeast = (a: string, b: string) => {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return (x[i] ?? 0) > (y[i] ?? 0);
+  return true;
+};
+
+for (const [name, floor, major] of advisoryFloors) {
+  test(`bun.lock resolves every ${name} at ${floor} or newer on major ${major}`, async () => {
+    const found = resolutions(await read("bun.lock"), name);
+    expect(found.length, `${name} has no resolution in bun.lock`).toBeGreaterThan(0);
+    for (const v of found) {
+      expect(atLeast(v, floor), `${name}@${v} is below ${floor}`).toBe(true);
+      expect(Number(v.split(".")[0]), `${name}@${v} left major ${major}`).toBe(major);
+    }
+  });
+}
+
+test("the Tests and typecheck job installs only with a frozen lockfile", async () => {
+  const wf = parse(await read(".github/workflows/check.yml")) as {
+    jobs: Record<string, { name?: string; steps: Array<{ run?: string }> }>;
+  };
+  const job = Object.values(wf.jobs).find((j) => j.name === "Tests and typecheck");
+  expect(job).toBeDefined();
+  const installs = job!.steps.map((s) => s.run ?? "").filter((r) => /\bbun install\b/.test(r));
+  expect(installs).toContain("bun install --frozen-lockfile");
+  for (const r of installs) expect(r).toContain("--frozen-lockfile");
+});
+
+test("the committed bun.lock installs unchanged under --frozen-lockfile", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lock-"));
+  try {
+    for (const f of ["package.json", "bun.lock", "bunfig.toml"]) {
+      await copyFile(path.join(root, f), path.join(dir, f)).catch(() => {});
+    }
+    const before = await readFile(path.join(dir, "bun.lock"), "utf8");
+    const p = Bun.spawnSync(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(p.exitCode, p.stderr.toString()).toBe(0);
+    expect(await readFile(path.join(dir, "bun.lock"), "utf8")).toBe(before);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 180000);
