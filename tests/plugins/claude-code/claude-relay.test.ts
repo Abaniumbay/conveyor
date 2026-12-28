@@ -437,7 +437,7 @@ capture.listing = listing;`,
         config: { ".credentials.json": LOGIN("fixture-file-token-1") },
         body: `${REQUEST}
 fs.writeFileSync(artifacts + "/ready", "1");
-await waitUntil(() => fs.existsSync(artifacts + "/go"));
+while (!fs.existsSync(artifacts + "/go")) await new Promise((resolve) => setTimeout(resolve, 5));
 capture.second = await relay("/v1/messages", { headers: authorized(), body: "{}" });`,
         during: async ({ artifacts, config }) => {
           await waitUntil(async () => !!(await stat(path.join(artifacts, "ready")).catch(() => null)));
