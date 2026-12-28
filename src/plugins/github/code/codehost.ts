@@ -267,6 +267,7 @@ export class GitHubCodeHost implements CodeHost {
       if (!result) throw error;
       refused = result;
     }
+    refused = await this.outdatedWhenBehind(input, refused);
     // Conveyor merges without waiting for GitHub to compute mergeability. A refusal as "not
     // mergeable" while it is still computing is no conflict: the merge is tried again later. The
     // state is read afresh: a copy taken while GitHub was computing would hide a conflict forever.
@@ -275,6 +276,13 @@ export class GitHubCodeHost implements CodeHost {
       throw new InfrastructureError("GitHub has not computed whether the change is mergeable yet; the merge is tried again.");
     }
     return refused;
+  }
+
+  /** A required check "expected" on a branch behind its base (strict up-to-date policy) is cured by updating the branch. */
+  private async outdatedWhenBehind(input: { address: string; id: string }, refused: MergeChangeResult): Promise<MergeChangeResult> {
+    if (refused.merged || refused.refusal !== "blocked" || !/required status check/i.test(refused.reason ?? "")) return refused;
+    const behind = await this.github.pullRequestBehindBase(input.address, reference(input.address, input.id));
+    return behind ? { ...refused, refusal: "outdated" } : refused;
   }
 
   async setChangeChecklist(input: { address: string; id: string; markdown: string }): Promise<void> {

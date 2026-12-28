@@ -16,6 +16,19 @@ class FakeTransport implements GitHubTransport {
   }
 }
 
+/** Answers by method and path, so a test does not depend on which read finds out that the branch is behind. */
+class RoutedTransport implements GitHubTransport {
+  readonly requests: GitHubTransportRequest[] = [];
+  constructor(private readonly routes: Record<string, unknown>) {}
+  async request<T>(request: GitHubTransportRequest): Promise<T> {
+    this.requests.push(request);
+    const response = this.routes[`${request.method} ${request.path}`];
+    if (response instanceof Error) throw response;
+    if (response === undefined) throw new Error(`unexpected GitHub request ${request.method} ${request.path}`);
+    return response as T;
+  }
+}
+
 function pull(number: number, state = "open") {
   return {
     number, html_url: `https://github.com/owner/repo/pull/${number}`, state,
@@ -138,8 +151,7 @@ describe("CodeHost contract: GitHub", () => {
     for (const [message, refusal] of [
       ["Pull request is not mergeable because it has conflicts.", "conflict"],
       ["This branch is out of date with the base branch.", "outdated"],
-      ["Pull request is not mergeable: required status check is expected.", "blocked"],
-    ] as const) {
+      ] as const) {
       // A conflict is confirmed by one read of the change, which reports it as not mergeable.
       const host = new GitHubCodeHost(new GitHubAdapter(new FakeTransport([pull(8), { merged: false, message }, ...(refusal === "conflict" ? [{ ...pull(8), mergeable_state: "dirty" }] : [])]), "conveyor"));
       await expect(host.mergeChange({ address: "owner/repo", id: "github:owner/repo#pr-8", method: "squash" }))
@@ -180,6 +192,60 @@ describe("CodeHost contract: GitHub", () => {
     const unavailable = new GitHubCodeHost(new GitHubAdapter(new FakeTransport([pull(8), new GitHubTransportError("gh failed", 1, "HTTP 502")]), "conveyor"));
     await expect(unavailable.mergeChange({ address: "owner/repo", id: "github:owner/repo#pr-8", method: "squash" }))
       .rejects.toThrow("gh failed");
+  });
+
+  describe("a required check that is expected", () => {
+    const required = 'gh: Repository rule violations found\n\nRequired status check "build" is expected. (HTTP 405)';
+    const merge = (host: GitHubCodeHost, expectedHeadSha?: string) =>
+      host.mergeChange({ address: "owner/repo", id: "github:owner/repo#pr-8", method: "squash", ...(expectedHeadSha ? { expectedHeadSha } : {}) });
+    const hostFor = (outcome: unknown, behindBy: number, base = "main") => {
+      const transport = new RoutedTransport({
+        "GET repos/owner/repo/pulls/8": { ...pull(8), mergeable_state: behindBy > 0 ? "behind" : "blocked", base: { ref: base } },
+        "PUT repos/owner/repo/pulls/8/merge": outcome,
+        [`GET repos/owner/repo/compare/${encodeURIComponent(base)}...abc123`]: { status: behindBy > 0 ? "diverged" : "ahead", ahead_by: 1, behind_by: behindBy },
+      });
+      return { transport, host: new GitHubCodeHost(new GitHubAdapter(transport, "conveyor")) };
+    };
+    const thrown = (stderr: string) => new GitHubTransportError("gh failed", 1, stderr);
+
+    test("is outdated when the base has commits the head lacks (AC-1.1)", async () => {
+      const { host } = hostFor(thrown(required), 1);
+      await expect(merge(host, "abc123")).resolves.toEqual({ merged: false, refusal: "outdated", reason: required });
+    });
+
+    test("reads behind for the change's own base (AC-1.2)", async () => {
+      const { host, transport } = hostFor(thrown(required), 2, "release/1");
+      await expect(merge(host, "abc123")).resolves.toMatchObject({ merged: false, refusal: "outdated" });
+      expect(transport.requests.some((r) => r.path.includes("release%2F1"))).toBe(true);
+      expect(transport.requests.some((r) => r.path.includes("compare/main"))).toBe(false);
+    });
+
+    test("stays blocked, message untouched, when the head contains the base (AC-2.1)", async () => {
+      const { host } = hostFor(thrown(required), 0);
+      await expect(merge(host, "abc123")).resolves.toEqual({ merged: false, refusal: "blocked", reason: required });
+    });
+
+    test("a not-merged response is outdated when behind (AC-3.1)", async () => {
+      const message = 'Required status check "build" is expected.';
+      const { host } = hostFor({ merged: false, message }, 1);
+      await expect(merge(host)).resolves.toEqual({ merged: false, refusal: "outdated", reason: message });
+    });
+
+    test("a not-merged response stays blocked when not behind (AC-3.2)", async () => {
+      const message = "Pull request is not mergeable: required status check is expected.";
+      const { host } = hostFor({ merged: false, message }, 0);
+      await expect(merge(host)).resolves.toEqual({ merged: false, refusal: "blocked", reason: message });
+    });
+
+    test("other policy refusals stay blocked on a behind branch (AC-4.1, AC-4.2)", async () => {
+      for (const stderr of [
+        "gh: Resource not accessible by integration (HTTP 403)",
+        "gh: Branch protection rules prevent this merge. (HTTP 405)",
+      ]) {
+        const { host } = hostFor(thrown(stderr), 3);
+        await expect(merge(host)).resolves.toEqual({ merged: false, refusal: "blocked", reason: stderr });
+      }
+    });
   });
 
   test("maps GitHub mergeable_state to mergeable true, false or unknown (null)", async () => {

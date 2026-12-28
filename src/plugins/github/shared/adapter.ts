@@ -1656,6 +1656,20 @@ export class GitHubAdapter implements ItemSourceClient {
     return comparison.merge_base_commit?.sha ?? null;
   }
 
+  /** Whether the base branch has commits the pull request's head does not contain, as GitHub reports it now. */
+  async pullRequestBehindBase(address: string, pullRequestNumber: number): Promise<boolean> {
+    this.forgetChange(address, pullRequestNumber);
+    const pull = await this.readPullRequest(address, pullRequestNumber);
+    const base = pull.base?.ref;
+    const head = pull.head?.sha;
+    if (!base || !head) return false;
+    const comparison = await this.transport.request<{ behind_by?: number }>({
+      method: "GET",
+      path: `repos/${address}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
+    });
+    return (comparison.behind_by ?? 0) > 0;
+  }
+
   async listWorkflowArtifacts(address: string, runId: number): Promise<GitHubActionsArtifact[]> {
     const response = await this.transport.request<{ artifacts?: GitHubActionsArtifact[] }>({
       method: "GET",
