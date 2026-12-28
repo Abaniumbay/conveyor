@@ -24,4 +24,30 @@ describe("the Deploy stop cause", () => {
     }
     expect(found).toEqual([]);
   });
+  test("AC-14.1: only tests that store, correct or name the cause Deploy mention it", async () => {
+    const files = (await readdir(path.join(ROOT, "tests"), { recursive: true })).filter((file) => file.endsWith(".ts") || file.endsWith(".tsx"));
+    const allowed = new Set([
+      "db/stop-causes.test.ts",
+      "tasks/stop-cause.test.ts",
+      "control/control.test.ts",
+      "web/render.test.ts",
+      "web/app/derive.test.ts",
+      "app/delivery-report.test.ts",
+      "web/delivery-report.test.ts",
+      "docs/deploy-cause.test.ts",
+    ]);
+    const found: string[] = [];
+    for (const file of files) {
+      const source = await readFile(path.join(ROOT, "tests", file), "utf8");
+      if (!allowed.has(file) && /cause[^\n]{0,40}["']Deploy["']/.test(source)) found.push(file);
+    }
+    expect(found).toEqual([]);
+  });
+
+  test("AC-15.1: the configuration schema and packaged configuration have no deploy setting", async () => {
+    const files = [...(await readdir(path.join(ROOT, "src/config"), { recursive: true })).map((f) => `src/config/${f}`), ...(await readdir(path.join(ROOT, "examples/config"))).map((f) => `examples/config/${f}`)].filter((f) => /\.(ts|ya?ml)$/.test(f));
+    const found: string[] = [];
+    for (const file of files) if (/deployStage|deploymentStage|deployCause|stopCauseDeploy/i.test(await readFile(path.join(ROOT, file), "utf8"))) found.push(file);
+    expect(found).toEqual([]);
+  });
 });
