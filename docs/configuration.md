@@ -372,6 +372,9 @@ stays the source of truth: the copy saves requests and is never trusted past its
   its new stage label: it is read afresh every `settings.reconcileInterval`, so a label delivery that
   came too early or was lost does not hold it. A repository without a managed webhook (polling) is
   still read in full every `settings.reconcileInterval`, and its waits poll at their `wait.poll`.
+  That read takes the issue listing, and the event history of each issue that changed, from GitHub
+  rather than from the copy, so a label added on GitHub is seen at the next read. A blocked enrollment
+  and a failed listing or history read are logged with the repository and issue.
 
 How long each kind of data is used before it is read again:
 

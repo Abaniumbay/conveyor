@@ -64,7 +64,7 @@ export interface RepositorySyncDeps {
   config: ConveyorConfig;
   store: ItemStore & JournalStore & EvidenceStore & RunLogStore & ConversationStore & EventStore;
   source: Pick<IssueSourceAdapter, "getIssue"> & Pick<ItemMetadata, "getIssueFieldValues">
-    & Pick<ItemSourceAdmin, "repositoryVisibility"> & Pick<SourceCache, "forgetRepository" | "forgetIssue">;
+    & Pick<ItemSourceAdmin, "repositoryVisibility"> & Pick<SourceCache, "forgetRepository" | "forgetIssue" | "forgetIssueReads">;
   /** The item source fenced at the repository's pause. */
   fencedSource: (repositoryId: string) => Pick<IssueSourceAdapter, "listIssues" | "getIssueProvenance" | "getIssue">
     & Pick<ItemSourceAdmin, "ensureLabels"> & Pick<ItemLifecycle, "createIssue">;
@@ -534,6 +534,9 @@ export class RepositorySync {
       const before = new Map<string, { body: string; sourceUpdatedAt: string }>();
       const applied: number[] = [];
       const listing = this.#issueListing(id, kind);
+      // Nothing delivers a polled repository's changes, so what the mirror holds about it can hide a
+      // label added since: read the listing and the issues' event histories from GitHub.
+      this.#forgetPolledReads(id, kind, repository.address);
       const result = await reconcileRepository({
         ...this.#reconcileInput(id, repository),
         onApply: (prior, sourceIssue) => {
@@ -690,6 +693,10 @@ export class RepositorySync {
    * repository: since its previous listing in this run, or after a restart since the newest change it
    * stored. `finish` records a successful read.
    */
+  #forgetPolledReads(id: string, kind: "full" | "changed", address: string): void {
+    if (kind === "full" && this.#deps.webhooks.url(id) === null) this.#deps.source.forgetIssueReads?.(address);
+  }
+
   #issueListing(repositoryId: string, mode: "full" | "changed"): { since?: string; finish(): void } {
     const startedAt = Date.now();
     const since = mode === "changed" ? this.#issueListings.get(repositoryId)?.since ?? this.#storedSince(repositoryId) : undefined;

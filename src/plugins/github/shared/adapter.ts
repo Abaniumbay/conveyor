@@ -426,11 +426,12 @@ interface CachingTransport extends GitHubTransport {
   forgetRepository(address: string): void;
   forgetChange(address: string, number: number): void;
   forgetIssue(address: string, number: number): void;
+  forgetIssueReads(address: string): void;
   useStorage(storage: GitHubMirrorStorage, lifetimes?: GitHubCacheLifetimes): void;
 }
 
 const caching = (transport: GitHubTransport): transport is CachingTransport =>
-  "applyDelivery" in transport && "forgetRepository" in transport && "forgetChange" in transport && "forgetIssue" in transport;
+  "applyDelivery" in transport && "forgetRepository" in transport && "forgetChange" in transport && "forgetIssue" in transport && "forgetIssueReads" in transport;
 
 /**
  * The reasons GitHub gives in the body of a refused request, which `gh` writes to stdout; its own line says only
@@ -473,6 +474,11 @@ export class GitHubAdapter implements ItemSourceClient {
   /** Drops a repository's cached reads, when there is a cache, so its next reads go to GitHub. */
   forgetRepository(address: string): void {
     if (caching(this.transport)) this.transport.forgetRepository(address);
+  }
+
+  /** Drops a repository's cached issue listings and event histories, when there is a cache, so the next reads go to GitHub. */
+  forgetIssueReads(address: string): void {
+    if (caching(this.transport)) this.transport.forgetIssueReads(address);
   }
 
   /** Drops a pull request's cached reads, when there is a cache, so the next read goes to GitHub. */

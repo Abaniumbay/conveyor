@@ -14,6 +14,20 @@ export interface SimulatedIssue {
   blockedBy: number[];
   subIssues: number[];
   comments: Array<{ id: number; body: string }>;
+  /**
+   * The issue's event history, as GitHub's events API returns it. Without it, each label reads as
+   * added by `maintainer` long ago.
+   */
+  events?: SimulatedIssueEvent[];
+}
+
+/** One entry of an issue's event history; a null `login` is an actor GitHub cannot name (a deleted account). */
+export interface SimulatedIssueEvent {
+  id: number;
+  event: "labeled" | "unlabeled";
+  label: string;
+  login: string | null;
+  createdAt: string;
 }
 
 export interface SimulatedCheckRun {
@@ -51,6 +65,24 @@ export interface SimulatedRepository {
   pings: number;
   /** Pull request conversations, which GitHub serves through the issues API. */
   pullConversations: Map<number, SimulatedIssue>;
+  /** What the permission route answers per login (lower case); `write` for a login not named. */
+  permissions: Map<string, string>;
+}
+
+/** An issue's events as GitHub's events API returns them; without a recorded history each label reads as added by `maintainer` long ago. */
+function eventsOf(issue: SimulatedIssue): unknown[] {
+  if (issue.events) {
+    return issue.events.map((event) => ({
+      id: event.id, event: event.event, label: { name: event.label }, actor: event.login === null ? null : { login: event.login }, created_at: event.createdAt,
+    }));
+  }
+  return issue.labels.map((name, index) => ({
+    id: index + 1, event: "labeled", label: { name }, actor: { login: "maintainer" }, created_at: "2026-01-01T00:00:00Z",
+  }));
+}
+
+function permissionOf(repository: SimulatedRepository, login: string): { permission: string } {
+  return { permission: repository.permissions.get(decodeURIComponent(login).toLowerCase()) ?? "write" };
 }
 
 const notFound = (request: GitHubTransportRequest) =>
@@ -63,13 +95,14 @@ export class GitHubSimulator implements GitHubTransport {
   /** Requests the simulator does not model; a run with any is not a valid measurement. */
   readonly unhandled: string[] = [];
   #nextId = 1_000;
+  readonly #failures = new Set<RegExp>();
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
   repository(address: string): SimulatedRepository {
     let repository = this.repositories.get(address.toLowerCase());
     if (!repository) {
-      repository = { address, issues: new Map(), pulls: new Map(), checkRuns: new Map(), labels: new Set(), hooks: [], pullConversations: new Map(), hookDeliveries: new Map(), redeliveries: [], pings: 0 };
+      repository = { address, issues: new Map(), pulls: new Map(), checkRuns: new Map(), labels: new Set(), hooks: [], pullConversations: new Map(), hookDeliveries: new Map(), redeliveries: [], pings: 0, permissions: new Map() };
       this.repositories.set(address.toLowerCase(), repository);
     }
     return repository;
@@ -105,8 +138,37 @@ export class GitHubSimulator implements GitHubTransport {
     Object.assign(issue, change, { updatedAt: this.now().toISOString() });
   }
 
+  /** Adds `label` to an issue the way a person would, with the `labeled` event GitHub records (a null login is an actor it cannot name). */
+  labelIssue(address: string, number: number, label: string, login: string | null): void {
+    const issue = this.repository(address).issues.get(number);
+    if (!issue) throw new Error(`no simulated issue ${address}#${number}`);
+    issue.events ??= issue.labels.map((name) => ({ id: this.#nextId++, event: "labeled" as const, label: name, login: "maintainer", createdAt: "2026-01-01T00:00:00Z" }));
+    issue.events.push({ id: this.#nextId++, event: "labeled", label, login, createdAt: this.now().toISOString() });
+    issue.labels = [...new Set([...issue.labels, label])];
+    issue.updatedAt = this.now().toISOString();
+  }
+
+  /** Removes `label` from an issue the way a person would, with the `unlabeled` event GitHub records. */
+  unlabelIssue(address: string, number: number, label: string, login: string | null): void {
+    const issue = this.repository(address).issues.get(number);
+    if (!issue) throw new Error(`no simulated issue ${address}#${number}`);
+    issue.events ??= issue.labels.map((name) => ({ id: this.#nextId++, event: "labeled" as const, label: name, login: "maintainer", createdAt: "2026-01-01T00:00:00Z" }));
+    issue.events.push({ id: this.#nextId++, event: "unlabeled", label, login, createdAt: this.now().toISOString() });
+    issue.labels = issue.labels.filter((name) => name !== label);
+    issue.updatedAt = this.now().toISOString();
+  }
+
+  /** Makes every request whose path matches answer HTTP 502 until the returned function is called. */
+  failRoute(path: RegExp): () => void {
+    this.#failures.add(path);
+    return () => { this.#failures.delete(path); };
+  }
+
   async request<T>(request: GitHubTransportRequest): Promise<T> {
     this.requests.push(request);
+    if ([...this.#failures].some((pattern) => pattern.test(request.path))) {
+      throw new GitHubTransportError(`GitHub API ${request.method} ${request.path} failed: Bad Gateway (HTTP 502)`, 1, "gh: Bad Gateway (HTTP 502)");
+    }
     const result = this.#route(request);
     if (result === UNHANDLED) {
       this.unhandled.push(`${request.method} ${request.path}`);
@@ -196,9 +258,7 @@ export class GitHubSimulator implements GitHubTransport {
     if ((match = /^issues\/(\d+)\/events$/.exec(rest)) && method === "GET") {
       const issue = issueOf(match[1]!);
       if (!issue) return notFound(request);
-      return issue.labels.map((name, index) => ({
-        id: index + 1, event: "labeled", label: { name }, actor: { login: "maintainer" }, created_at: "2026-01-01T00:00:00Z",
-      }));
+      return eventsOf(issue);
     }
     if ((match = /^issues\/(\d+)\/sub_issues$/.exec(rest)) && method === "GET") {
       const issue = issueOf(match[1]!);
@@ -253,7 +313,7 @@ export class GitHubSimulator implements GitHubTransport {
       }
       return notFound(request);
     }
-    if ((match = /^collaborators\/[^/]+\/permission$/.exec(rest)) && method === "GET") return { permission: "write" };
+    if ((match = /^collaborators\/([^/]+)\/permission$/.exec(rest)) && method === "GET") return permissionOf(repository, match[1]!);
     if (rest === "labels") {
       if (method === "GET") return [...repository.labels].map((name) => ({ name }));
       if (method === "POST") {
