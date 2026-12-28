@@ -10,6 +10,7 @@ import { runCodex } from "../../../src/plugins/codex/codex";
 import { runCodexCheck } from "../../../src/plugins/codex/codex-check";
 import { runCodexSteering } from "../../../src/plugins/codex/codex-steering";
 import { bwrapUnavailableReason } from "../../support/bwrap";
+import { until } from "../../support/wait";
 
 const directories: string[] = [];
 const saved = { ...process.env };
@@ -49,7 +50,7 @@ async function fixture() {
       await Bun.write(process.env.LOCK_READY, "locked");
     }
     if (process.env.KIND === "fail") process.exit(3);
-    if (process.env.KIND === "wait") await Bun.sleep(2_000);
+    if (process.env.KIND === "wait") { setInterval(() => {}, 1 << 30); await new Promise(() => {}); }
     const output = args[args.indexOf("-o") + 1];
     if (output && process.env.KIND === "run") await Bun.write(output, JSON.stringify({ version: 1, outcome: "success", status: "done", summary: "s", reason: null, metrics: {}, artifacts: [] }));
     if (output && process.env.KIND === "check") await Bun.write(output, JSON.stringify({ version: 1, decision: "pass", status: "done", reason: "ok", evidence: [], requiredFixes: [], criteria: [] }));
@@ -125,7 +126,7 @@ describeSandbox("agent environment", () => {
       ...common, command: files.executable, workspace: files.workspace, artifactsDirectory: files.artifacts,
       env: { ...defaultRunVariables(), ENV_CAPTURE: files.capture, KIND: "wait" }, signal: controller.signal, interruptGraceMs: 20,
     });
-    for (let attempts = 0; !existsSync(files.capture) && attempts < 20; attempts += 1) await Bun.sleep(10);
+    await until(() => existsSync(files.capture));
     const env = JSON.parse(await readFile(files.capture, "utf8")) as Captured;
     expect(existsSync(env.HOME!)).toBe(true);
 
@@ -158,43 +159,46 @@ describeSandbox("agent environment", () => {
     await expectCredentialFree(files);
   });
 
-  test("retains Codex results and events when private-home cleanup fails", async () => {
-    for (const kind of ["run", "check", "steer"] as const) {
-      const files = await fixture();
-      const events: unknown[] = [];
-      let cleanupError: string | undefined;
-      try {
-        const input = {
-          ...common,
-          command: files.executable,
-          workspace: files.workspace,
-          artifactsDirectory: files.artifacts,
-          env: { ...defaultRunVariables(), ENV_CAPTURE: files.capture, KIND: kind, LOCK_HOME: "true" },
-          onEvent: (event: unknown) => events.push(event),
-        };
-        if (kind === "run") {
-          const result = await runCodex(input);
-          cleanupError = result.cleanupError;
-          expect(result.stageResult.summary).toBe("s");
-        } else if (kind === "check") {
-          const result = await runCodexCheck(input);
-          cleanupError = result.cleanupError;
-          expect(result.decision).toBe("pass");
-        } else {
-          const result = await runCodexSteering(input);
-          cleanupError = result.cleanupError;
-          expect(result.summary).toBe("done");
-        }
-      } finally {
-        await chmod(files.artifacts, 0o700);
+  /** A run that finished while the private home could not be removed keeps its result and its events and says why. */
+  async function retainsResultsWhenCleanupFails(kind: "run" | "check" | "steer") {
+    const files = await fixture();
+    const events: unknown[] = [];
+    let cleanupError: string | undefined;
+    try {
+      const input = {
+        ...common,
+        command: files.executable,
+        workspace: files.workspace,
+        artifactsDirectory: files.artifacts,
+        env: { ...defaultRunVariables(), ENV_CAPTURE: files.capture, KIND: kind, LOCK_HOME: "true" },
+        onEvent: (event: unknown) => events.push(event),
+      };
+      if (kind === "run") {
+        const result = await runCodex(input);
+        cleanupError = result.cleanupError;
+        expect(result.stageResult.summary).toBe("s");
+      } else if (kind === "check") {
+        const result = await runCodexCheck(input);
+        cleanupError = result.cleanupError;
+        expect(result.decision).toBe("pass");
+      } else {
+        const result = await runCodexSteering(input);
+        cleanupError = result.cleanupError;
+        expect(result.summary).toBe("done");
       }
-      const env = JSON.parse(await readFile(files.capture, "utf8")) as Captured;
-      expect(cleanupError).toContain("private home");
-      expect(events).toContainEqual(expect.objectContaining({ type: "item.completed" }));
-      expect(existsSync(env.HOME!)).toBe(true);
-      if (kind !== "steer") expect((await readdir(files.artifacts)).some((entry) => entry.startsWith("codex-"))).toBe(true);
+    } finally {
+      await chmod(files.artifacts, 0o700);
     }
-  });
+    const env = JSON.parse(await readFile(files.capture, "utf8")) as Captured;
+    expect(cleanupError).toContain("private home");
+    expect(events).toContainEqual(expect.objectContaining({ type: "item.completed" }));
+    expect(existsSync(env.HOME!)).toBe(true);
+    if (kind !== "steer") expect((await readdir(files.artifacts)).some((entry) => entry.startsWith("codex-"))).toBe(true);
+  }
+
+  test("retains a Codex producer run's results and events when private-home cleanup fails", () => retainsResultsWhenCleanupFails("run"));
+  test("retains a Codex check run's results and events when private-home cleanup fails", () => retainsResultsWhenCleanupFails("check"));
+  test("retains a Codex steering run's results and events when private-home cleanup fails", () => retainsResultsWhenCleanupFails("steer"));
 
   test("runCodexSteering cleans homes after failure and interruption", async () => {
     for (const [kind, expectedKind] of [["fail", "process"], ["wait", "interrupted"]] as const) {
@@ -209,7 +213,7 @@ describeSandbox("agent environment", () => {
         ...(kind === "wait" ? { signal: controller.signal, interruptGraceMs: 20 } : {}),
       });
       if (kind === "wait") {
-        for (let attempts = 0; !existsSync(files.capture) && attempts < 20; attempts += 1) await Bun.sleep(10);
+        await until(() => existsSync(files.capture));
         controller.abort();
       }
       await expect(run).rejects.toMatchObject({ kind: expectedKind });
@@ -218,64 +222,71 @@ describeSandbox("agent environment", () => {
     }
   });
 
-  test("preserves interruption errors when private-home cleanup fails", async () => {
-    for (const kind of ["run", "check", "steer"] as const) {
-      const files = await fixture();
-      const controller = new AbortController();
-      const lockReady = path.join(files.workspace, "home-locked");
-      const input = {
-        ...common,
-        command: files.executable,
-        workspace: files.workspace,
-        artifactsDirectory: files.artifacts,
-        env: { ...defaultRunVariables(), ENV_CAPTURE: files.capture, KIND: "wait", LOCK_HOME: "true", LOCK_READY: lockReady },
-        signal: controller.signal,
-        interruptGraceMs: 20,
-      };
-      const run = kind === "run"
-        ? runCodex(input)
-        : kind === "check"
-          ? runCodexCheck(input)
-          : runCodexSteering(input);
-      for (let attempts = 0; !existsSync(lockReady) && attempts < 20; attempts += 1) await Bun.sleep(10);
-      expect(existsSync(lockReady)).toBe(true);
-      controller.abort();
-      try {
-        await expect(run).rejects.toMatchObject({ kind: "interrupted", cleanupError: expect.stringContaining("private home") });
-      } finally {
-        await chmod(files.artifacts, 0o700);
-      }
-      const env = JSON.parse(await readFile(files.capture, "utf8")) as Captured;
-      expect(existsSync(env.HOME!)).toBe(true);
+  /** A run interrupted after its harness locked the private home is rejected as interrupted, with the cleanup error attached. */
+  async function interruptedWithLockedHome(kind: "run" | "check" | "steer") {
+    const files = await fixture();
+    const controller = new AbortController();
+    const lockReady = path.join(files.workspace, "home-locked");
+    const input = {
+      ...common,
+      command: files.executable,
+      workspace: files.workspace,
+      artifactsDirectory: files.artifacts,
+      env: { ...defaultRunVariables(), ENV_CAPTURE: files.capture, KIND: "wait", LOCK_HOME: "true", LOCK_READY: lockReady },
+      signal: controller.signal,
+      interruptGraceMs: 20,
+    };
+    const run = kind === "run"
+      ? runCodex(input)
+      : kind === "check"
+        ? runCodexCheck(input)
+        : runCodexSteering(input);
+    // The harness writes this file once it locked the home; it then waits until the run kills it.
+    await until(() => existsSync(lockReady));
+    controller.abort();
+    try {
+      await expect(run).rejects.toMatchObject({ kind: "interrupted", cleanupError: expect.stringContaining("private home") });
+    } finally {
+      await chmod(files.artifacts, 0o700);
     }
-  });
+    const env = JSON.parse(await readFile(files.capture, "utf8")) as Captured;
+    expect(existsSync(env.HOME!)).toBe(true);
+  }
 
-  test("Codex producer, check, and steering consume only resolved launch paths", async () => {
-    for (const kind of ["run", "check", "steer"] as const) {
-      const files = await fixture();
-      const link = path.join(files.directory, "link");
-      const allowedRoot = path.join(files.directory, "allowed-root");
-      await symlink(files.directory, link);
-      await symlink(path.join(process.cwd(), "src"), allowedRoot);
-      const linked = {
-        workspace: path.join(link, "workspace"),
-        artifactsDirectory: path.join(link, "artifacts", "run-1"),
-        temporaryDirectory: path.join(link, "scratch"),
-        writableRoots: [allowedRoot, path.join(link, "missing")],
-        env: { ...defaultRunVariables(), ENV_CAPTURE: path.join(link, "artifacts", "run-1", "env.json"), KIND: kind },
-      };
-      if (kind === "run") await runCodex({ ...common, command: files.executable, ...linked });
-      else if (kind === "check") await runCodexCheck({ ...common, command: files.executable, ...linked });
-      else await runCodexSteering({ ...common, command: files.executable, ...linked });
+  test("a Codex producer run interrupted with its private home locked is interrupted and carries the cleanup error", () => interruptedWithLockedHome("run"));
+  test("a Codex check run interrupted with its private home locked is interrupted and carries the cleanup error", () => interruptedWithLockedHome("check"));
+  test("a Codex steering run interrupted with its private home locked is interrupted and carries the cleanup error", () => interruptedWithLockedHome("steer"));
 
-      const env = JSON.parse(await readFile(files.capture, "utf8")) as Captured;
-      expect(env.RUN_CWD).toBe(resolveFilesystemPath(files.workspace));
-      expect(env.HOME).toBe(resolveFilesystemPath(path.join(files.artifacts, "home")));
-      expect(env.TMPDIR).toBe(resolveFilesystemPath(path.join(files.directory, "scratch")));
-      expect(env.ENV_CAPTURE).toBe(resolveFilesystemPath(files.capture));
-      expect(env.RUN_ARGS).not.toContain(link);
-      expect(env.RUN_ARGS).not.toContain(allowedRoot);
-      expect(env.RUN_ARGS).toContain(resolveFilesystemPath(allowedRoot));
-    }
-  });
+  /** A run given paths through symbolic links hands its harness only the resolved paths. */
+  async function consumesResolvedPaths(kind: "run" | "check" | "steer") {
+    const files = await fixture();
+    const link = path.join(files.directory, "link");
+    const allowedRoot = path.join(files.directory, "allowed-root");
+    await symlink(files.directory, link);
+    // The repository's own sources, found from this file and not from the folder the tests were started in.
+    await symlink(path.resolve(import.meta.dir, "../../../src"), allowedRoot);
+    const linked = {
+      workspace: path.join(link, "workspace"),
+      artifactsDirectory: path.join(link, "artifacts", "run-1"),
+      temporaryDirectory: path.join(link, "scratch"),
+      writableRoots: [allowedRoot, path.join(link, "missing")],
+      env: { ...defaultRunVariables(), ENV_CAPTURE: path.join(link, "artifacts", "run-1", "env.json"), KIND: kind },
+    };
+    if (kind === "run") await runCodex({ ...common, command: files.executable, ...linked });
+    else if (kind === "check") await runCodexCheck({ ...common, command: files.executable, ...linked });
+    else await runCodexSteering({ ...common, command: files.executable, ...linked });
+
+    const env = JSON.parse(await readFile(files.capture, "utf8")) as Captured;
+    expect(env.RUN_CWD).toBe(resolveFilesystemPath(files.workspace));
+    expect(env.HOME).toBe(resolveFilesystemPath(path.join(files.artifacts, "home")));
+    expect(env.TMPDIR).toBe(resolveFilesystemPath(path.join(files.directory, "scratch")));
+    expect(env.ENV_CAPTURE).toBe(resolveFilesystemPath(files.capture));
+    expect(env.RUN_ARGS).not.toContain(link);
+    expect(env.RUN_ARGS).not.toContain(allowedRoot);
+    expect(env.RUN_ARGS).toContain(resolveFilesystemPath(allowedRoot));
+  }
+
+  test("a Codex producer run consumes only resolved launch paths", () => consumesResolvedPaths("run"));
+  test("a Codex check run consumes only resolved launch paths", () => consumesResolvedPaths("check"));
+  test("a Codex steering run consumes only resolved launch paths", () => consumesResolvedPaths("steer"));
 });
