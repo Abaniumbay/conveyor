@@ -1650,7 +1650,7 @@ describe("dashboard live refresh position", () => {
   test("while an answer is held at the server its button shows that it is sending", async () => {
     const { server, arrived, finish } = heldAnswer();
     try {
-      const page = await sendAnswer(server.port);
+      const page = await sendAnswer(server.port!);
       await arrived;
       await page.waitForFunction(() => document.querySelector(".answer-button")?.textContent === "Answering…");
       expect(await page.locator(".answer-button").isDisabled()).toBe(true);
@@ -1664,7 +1664,7 @@ describe("dashboard live refresh position", () => {
   test("when the held answer completes the board refreshes in place", async () => {
     const { server, arrived, finish } = heldAnswer();
     try {
-      const page = await sendAnswer(server.port);
+      const page = await sendAnswer(server.port!);
       await arrived;
       finish();
       await page.waitForFunction(() => !document.querySelector(".needs-you-item--question"));

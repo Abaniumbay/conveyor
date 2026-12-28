@@ -95,9 +95,10 @@ describeSandbox("credential relay in a real bubblewrap run", () => {
   const extras: Array<() => Promise<void>> = [];
   let counter = 0;
 
-  async function start(policy: Partial<AgentNetworkPolicy> = {}): Promise<RunNetwork> {
+  /** Starts a run network; one given its own `root` is closed by the test that owns it, and is not shared. */
+  async function start(policy: Partial<AgentNetworkPolicy> = {}, root: { directory: string; own: true } | undefined = undefined): Promise<RunNetwork> {
     const network = await startRunNetwork({
-      directory: path.join(directory, `n${counter++}`),
+      directory: path.join(root?.directory ?? directory, `n${counter++}`),
       policy: {
         httpsHosts: [],
         controlPlaneHosts: [],
@@ -105,7 +106,7 @@ describeSandbox("credential relay in a real bubblewrap run", () => {
         ...policy,
       },
     });
-    networks.push(network);
+    if (!root) networks.push(network);
     return network;
   }
 
@@ -270,11 +271,15 @@ describeSandbox("credential relay in a real bubblewrap run", () => {
   });
 
   describe("a run with agentEgress", () => {
+    /** A run network of one test, with its own sockets in a folder of its own that no other test removes. */
     async function egressNetwork(dialed: string[]): Promise<RunNetwork> {
       const allowed = net.createServer((socket) => socket.on("error", () => {}));
       await new Promise<void>((resolve) => allowed.listen(0, "127.0.0.1", resolve));
       extras.push(() => new Promise<void>((resolve) => allowed.close(() => resolve())));
-      return start({
+      const own = await shortTemporaryDirectory("conveyor-relay-eg-", { socketPath: "n10/control.sock", visibleInSandbox: true });
+      let network: RunNetwork | undefined;
+      extras.push(async () => { await network?.close(); await rm(own, { recursive: true, force: true }); });
+      network = await start({
         httpsHosts: ["allowed.example.com"],
         controlPlaneHosts: ["model.example.com"],
         relay: { upstream: `https://localhost:${server.port}/v1`, credential: () => credential, ca: certificate.cert },
@@ -283,7 +288,8 @@ describeSandbox("credential relay in a real bubblewrap run", () => {
           dialed.push(address);
           return net.connect((allowed.address() as net.AddressInfo).port, "127.0.0.1");
         },
-      });
+      }, { directory: own, own: true });
+      return network;
     }
     const connect = (target: string): string => `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`;
 
@@ -299,17 +305,18 @@ describeSandbox("credential relay in a real bubblewrap run", () => {
       expect(responses[1]).toContain("200 Connection Established");
     });
 
-    test("other hosts, the relay's own upstream host and IP literals are still refused without dialing", async () => {
+    /** One CONNECT through the data proxy to a host that was not declared: it is refused with 403 and nothing is dialed. */
+    async function refusedWithoutDialing(target: string): Promise<void> {
       const dialed: string[] = [];
       const network = await egressNetwork(dialed);
-      const { responses } = await probe(network, [
-        { port: dataPort(network), raw: connect("other.example.com:443") },
-        { port: dataPort(network), raw: connect("relay-upstream.example.com:443") },
-        { port: dataPort(network), raw: connect("203.0.113.9:443") },
-      ]);
-      expect(responses.map(statusOf)).toEqual([403, 403, 403]);
+      const { responses } = await probe(network, [{ port: dataPort(network), raw: connect(target) }]);
+      expect(statusOf(responses[0]!)).toBe(403);
       expect(dialed).toEqual([]);
-    });
+    }
+
+    test("another host is refused without dialing", () => refusedWithoutDialing("other.example.com:443"));
+    test("the relay's own upstream host is refused without dialing", () => refusedWithoutDialing("relay-upstream.example.com:443"));
+    test("an IP literal is refused without dialing", () => refusedWithoutDialing("203.0.113.9:443"));
 
     test("the relay is not an open proxy: absolute-form targets and CONNECT never reach another host", async () => {
       const other = await startRelayUpstream();
