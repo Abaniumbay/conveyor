@@ -313,6 +313,8 @@ describe("services of a script step on a worker", () => {
       // The check ends only when the test says so: the run's interruption does not wait for it.
       const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: { command: ["sh", "-c", `echo reached >> ${seen}/checking; while [ ! -e ${seen}/check-release ]; do sleep 0.05; done`], interval: "1s", timeout: "60s" } }) }) });
       cleanups.push(() => writeFile(`${w.seen}/check-release`, ""));
+      // The check's own limit is on the test's clock, which does not move: only the interruption can end the step.
+      controlClock(1000);
       const stop = new AbortController();
       const step = failure(w.run(starting(w), { ...using, signal: stop.signal }));
       // The check command itself reported that it runs and waits for its release.
@@ -320,6 +322,7 @@ describe("services of a script step on a worker", () => {
       stop.abort();
       expect((await step).message).toContain("interrupted");
       expect(existsSync(`${w.seen}/check-release`)).toBe(false);
+      jest.useRealTimers();
       await until(() => w.store.workers().activeLeases().length === 0);
       expect(existsSync(`${w.seen}/starts`)).toBe(false);
       expect(await w.runs()).toEqual([]);
