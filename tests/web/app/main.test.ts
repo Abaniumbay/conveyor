@@ -596,19 +596,16 @@ describe("dashboard application", () => {
     try {
       browser = await chromium.launch();
       const page = await browser.newPage();
-      // The page's event stream, seen from the browser: the server's own keep-alive is the event waited for.
-      const devtools = await page.context().newCDPSession(page);
-      await devtools.send("Network.enable");
-      const keepAlive = new Promise<void>((resolve) => {
-        devtools.on("Network.eventSourceMessageReceived", (message) => { if (message.eventName === "keep-alive") resolve(); });
-      });
+      // The page's clock is the test's: its timers (the five-second stream check among them) run only when the test moves it.
+      await page.clock.install();
       await signIn(page, app.url);
       await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.textContent === "Connected");
+      // The observer is in place before the clock moves.
       const requests: string[] = [];
       page.on("request", (request) => requests.push(request.url()));
 
-      // The server's heartbeat has reached the page, so the page has had its reason to ask for something and did not.
-      await keepAlive;
+      // Longer than the stream check's period: it has run (twice with this much time), and the page asked for nothing.
+      await page.clock.runFor(11_000);
 
       expect(requests).toEqual([]);
       expect(await page.locator("[data-connection-state]").textContent()).toBe("Connected");
