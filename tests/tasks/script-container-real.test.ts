@@ -2,8 +2,8 @@
 // printed, unless it is usable here: a rootless Podman or an identity-mapped Docker daemon, the service not running as
 // root, and a small image for the host platform already present locally under the tag below. Nothing here pulls:
 // to run it, load any small shell image (busybox) and tag it `conveyor-test-busybox:local` for the engine.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readlinkSync, statSync } from "node:fs";
+import { afterEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
+import { existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -25,7 +25,7 @@ import { load } from "../config/run-access-fixture";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { NO_ENVIRONMENT } from "../support/environment-checks";
-import { until as waitUntil } from "../support/wait";
+import { advance, until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const IMAGE = TEST_IMAGE;
@@ -277,7 +277,9 @@ for (const engine of ENGINES) {
       expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
     });
 
-    for (const [what, command, resists] of [["a command", `: > "\${TMPDIR:-/tmp}/armed"\nexec sleep 300`, false], ["a command that ignores the stop request", `trap ': > "\${TMPDIR:-/tmp}/termed"' TERM\n: > "\${TMPDIR:-/tmp}/armed"\nwhile :; do sleep 1; done`, true]] as const) {
+    // The stop request is recorded in the command's working folder, a bind mount of a folder the test owns, under a name only this test uses.
+    let markers = 0;
+    for (const [what, commandOf, resists] of [["a command", (_marker: string) => `: > "\${TMPDIR:-/tmp}/armed"\nexec sleep 300`, false], ["a command that ignores the stop request", (marker: string) => `trap ': > "./${marker}"' TERM\n: > "\${TMPDIR:-/tmp}/armed"\nwhile :; do sleep 1; done`, true]] as const) {
       test(`AC-7.1: interrupting a step that runs ${what} on this host ends it within the grace and leaves no container`, async () => {
         // The path of the base tests of a change, through the public task: its production launch, supervision and cleanup.
         const base = await shortTemporaryDirectory("cv-stop-", { visibleInSandbox: true });
@@ -304,7 +306,9 @@ for (const engine of ENGINES) {
         const scripts = at("scripts");
         await mkdir(scripts, { recursive: true });
         const script = path.join(scripts, "job.sh");
-        await writeFile(script, `cat > /dev/null\n${command}\n`);
+        markers += 1;
+        const marker = `stop-requested-${process.pid}-${markers}`;
+        await writeFile(script, `cat > /dev/null\n${commandOf(marker)}\n`);
         const config = await load({
           root: { artifacts: at("state/artifacts"), database: at("state/db.sqlite"), logs: at("state/logs"), workspaces: at("state/workspaces"), image: { reference: IMAGE }, containerRuntime: { engine }, interruptGrace: "2s" },
           repositories: { repo: { settings: { baseTests: { command: script, interpreter: ["sh"], report: "reports/junit.xml", testFiles: ["tests/**/*.test.ts"] } } } },
@@ -363,12 +367,26 @@ for (const engine of ENGINES) {
         expect(inside.stdout.toString().split("\n")[0]).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
         let settled = false;
         void task.then(() => { settled = true; });
-        stop.abort();
+        const GRACE_MS = 2_000;
         if (resists) {
-          // The stop request reached the workload (it recorded it) and the workload kept running: the task has not ended, so it waits for the grace and then forces the stop.
-          const received = () => Bun.spawnSync([engine, "exec", id, "sh", "-c", `test -e "\${TMPDIR:-/tmp}/termed"`], { stdout: "pipe", stderr: "pipe" }).exitCode === 0;
-          await waitUntil(received);
-          expect(settled).toBe(false);
+          // From here the production grace runs on the test's clock: its timer is armed in the same call that sends the stop request.
+          jest.useFakeTimers();
+        }
+        try {
+          stop.abort();
+          if (resists) {
+            // The stop request reached the workload (its marker is in the host folder) and the workload kept running: the task has not ended.
+            await waitUntil(() => readdirSync(base, { recursive: true }).some((entry) => String(entry).endsWith(marker)));
+            expect(settled).toBe(false);
+            expect(containers()).toContain(id);
+            await advance(GRACE_MS - 1);
+            expect(settled).toBe(false);
+            expect(containers()).toContain(id);
+            // The grace ends with this one millisecond; the clock is never moved again, the real engine's forced stop and cleanup follow.
+            jest.advanceTimersByTime(1);
+          }
+        } finally {
+          jest.useRealTimers();
         }
         // From the abort to the end of the task, which includes its own cleanup of the container.
         const error = await task;

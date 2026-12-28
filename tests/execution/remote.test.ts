@@ -14,7 +14,7 @@ import { variableArguments } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { BRANCH, git, NOTHING, OK, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
-import { advance, advanceUntil, until } from "../support/wait";
+import { advance, until } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const registry = createTaskRegistry();
@@ -246,11 +246,14 @@ describe("stopping", () => {
       await advance(GRACE_MS - 1);
       expect(ended).toBe(false);
       expect(await forcedRemovals()).toEqual([]);
-      // The grace ends here and the step is stopped by force.
-      await advanceUntil(() => ended, 1);
+      // The grace ends with this one millisecond. From here the clock is never moved again: the forced stop and its removal
+      // must follow on their own, so a worker that waits twice the grace never gets there.
+      jest.advanceTimersByTime(1);
     } finally {
       jest.useRealTimers();
     }
+    await until(async () => (await forcedRemovals()).length > 0);
+    await until(() => ended);
     expect((await step).message).toContain("interrupted");
     await until(async () => JSON.stringify(await w.leftovers()) === JSON.stringify(NOTHING));
     expect(await w.leftovers()).toEqual(NOTHING);
