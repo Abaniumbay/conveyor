@@ -5,6 +5,7 @@ name: Screenshots
 # differ between machines. Runs only for changes that can affect the screenshots.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "src/web/**"
       - "src/plugins/dashboard/**"
@@ -32,11 +33,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: screenshots-${{ github.event.pull_request.number || github.sha }}
+  group: screenshots-${{ github.event.pull_request.number || github.sha }}-${{ github.event.label.name || 'push' }}
   cancel-in-progress: true
 
 jobs:
   screenshots:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || (github.event.action != 'labeled' && !startsWith(github.head_ref, 'conveyor/'))
     name: Check dashboard screenshots
     runs-on: ubuntu-latest
     timeout-minutes: 15
