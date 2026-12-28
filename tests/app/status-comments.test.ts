@@ -7,6 +7,7 @@ import type { LiveIssueStatus } from "../../src/app/dashboard-sources";
 import { StatusCommentWriter } from "../../src/app/status-comments";
 import { explainStop, fallbackSentence } from "../../src/core/stop-explanation";
 import { ConveyorStore } from "../../src/db/store";
+import { afterReactions } from "../support/wait";
 
 const directories: string[] = [];
 const stores: ConveyorStore[] = [];
@@ -197,7 +198,7 @@ describe("status comments", () => {
     retitle("Add full-text search");
     const next = comments.update("issue");
     while (upserts.length === 0) await Bun.sleep(1);
-    await Bun.sleep(1);
+    await afterReactions();
     expect(upserts).toHaveLength(1);
     expect(comments.busy).toBe(true);
     release();

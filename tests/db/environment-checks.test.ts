@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { ConveyorStore } from "../../src/db/store";
 
 const directories: string[] = [];
 afterEach(async () => {
+  setSystemTime();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -41,7 +42,7 @@ describe("environment problems", () => {
     const store = await ConveyorStore.open(await file());
     store.environmentChecks().record(check("command:dart"));
     const [first] = store.environmentChecks().openProblems("app");
-    await Bun.sleep(5);
+    setSystemTime(new Date(Date.now() + 5));
     store.environmentChecks().wait("app:9", first!.id);
     store.environmentChecks().record(check("command:dart"));
     const [again] = store.environmentChecks().openProblems("app");

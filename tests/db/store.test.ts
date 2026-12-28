@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -25,6 +25,7 @@ async function openStore(): Promise<ConveyorStore> {
 }
 
 afterEach(async () => {
+  setSystemTime();
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) =>
       rm(directory, { recursive: true, force: true }),
@@ -661,7 +662,7 @@ describe("ConveyorStore", () => {
     expect(store.getIssue("issue")!.projectionChangedAt).toBe(unchangedAt);
     expect(store.listRecoveryCandidates("repo", unchangedAt).map((issue) => issue.id)).toEqual(["issue"]);
 
-    await Bun.sleep(2);
+    setSystemTime(new Date(Date.now() + 2));
     store.setIssueProjection("issue", { stage: "review", state: "blocked", warning: "Waiting on a dependency" });
 
     expect(store.listRecoveryCandidates("repo", unchangedAt)).toEqual([]);
@@ -991,7 +992,7 @@ describe("ConveyorStore", () => {
     });
 
     const board = store.dashboardRevision();
-    await Bun.sleep(2);
+    setSystemTime(new Date(Date.now() + 2));
     store.upsertIssue(issue);
     store.setIssueProjection("issue-1", { stage: "implementation", state: "active", warning: null });
     store.setStageState({

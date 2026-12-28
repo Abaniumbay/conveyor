@@ -206,7 +206,8 @@ describe("runJsonProcess", () => {
 
   test("terminates a process that exceeds its configured timeout", async () => {
     const filename = await script(`
-      await Bun.sleep(10_000);
+      setInterval(() => {}, 1 << 30);
+      await new Promise(() => {});
       console.log("never reached");
     `);
 
@@ -345,7 +346,6 @@ describe("runJsonProcess", () => {
     });
 
     await waitForFile(pidFile);
-    await Bun.sleep(20);
     controller.abort();
     await expect(execution).rejects.toThrow(/interrupted/i);
   });
@@ -484,12 +484,9 @@ function hostProcessesWith(token: string): string[] {
   });
 }
 
-async function eventually(condition: () => boolean, ms = 3000): Promise<boolean> {
-  for (const deadline = Date.now() + ms; Date.now() < deadline;) {
-    if (condition()) return true;
-    await Bun.sleep(25);
-  }
-  return condition();
+async function eventually(condition: () => boolean): Promise<boolean> {
+  await waitUntil(condition);
+  return true;
 }
 
 describeSandbox("runProcess timeout over the sandboxed script launch", () => {

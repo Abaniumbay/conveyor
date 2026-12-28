@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, setSystemTime, test } from "bun:test";
 import * as fsPromises from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -24,6 +24,7 @@ import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
 const directories: string[] = [];
 afterEach(async () => {
+  setSystemTime();
   log.configure({ sinks: [new ConsoleSink()] });
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -261,7 +262,7 @@ describe("switching the running service", () => {
     const world = await coordinator();
     world.activity.items.push({ issueId: "i", repositoryId: "app", stageId: "implementation" });
     await world.releases.schedule({ kind: "upgrade", version: "9.9.9", prefix: world.prefix, drainTimeoutMs: 1 });
-    await Bun.sleep(5);
+    setSystemTime(new Date(Date.now() + 5));
     await world.releases.tick();
     expect(world.calls).toEqual(["drain:upgrade to 9.9.9", "resume"]);
     expect(world.stops).toEqual([]);
@@ -275,7 +276,7 @@ describe("switching the running service", () => {
     const world = await coordinator();
     world.activity.items.push({ issueId: "i", repositoryId: "app", stageId: "implementation" });
     await world.releases.schedule({ kind: "upgrade", version: "9.9.9", prefix: world.prefix, drainTimeoutMs: 1 });
-    await Bun.sleep(5);
+    setSystemTime(new Date(Date.now() + 5));
     await Promise.all([world.releases.tick(), world.releases.tick(), world.releases.tick()]);
     expect(world.calls).toEqual(["drain:upgrade to 9.9.9", "resume"]);
     expect((await readReleaseState(world.home)).history).toHaveLength(1);

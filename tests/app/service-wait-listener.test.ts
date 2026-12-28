@@ -38,7 +38,7 @@ test("AC-9.1 the service starts the listener for a pending wait and stops it wit
   const wakeAt = new Date(Date.now() + 60_000).toISOString();
   service = new ConveyorService(world.config, world.store, {} as unknown as GitHubAdapter, { waitEvents: githubEventListener({ forgetChange: () => {}, forgetRepository: () => {} }, { command: gh }) });
   service.start();
-  await Bun.sleep(200);
+  await world.store.events().settled();
   // No wait is pending yet: nothing listens.
   expect(await spawns()).toEqual([]);
 

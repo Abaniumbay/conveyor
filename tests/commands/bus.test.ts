@@ -6,6 +6,7 @@ import { COMMANDS } from "../../src/commands/registry";
 import { migrations } from "../../src/db/migrations";
 import { eventLog } from "../../src/db/event-log";
 import { currentCallSource } from "../../src/source/calls";
+import { afterReactions } from "../support/wait";
 
 const superuser: CommandActor = { kind: "user", id: "admin-1", name: "admin", role: "superuser" };
 const user: CommandActor = { kind: "user", id: "user-1", name: "someone", role: "user" };
@@ -91,7 +92,7 @@ describe("CommandBus", () => {
     const { commands } = bus();
     let source = "";
     commands.handle("admission.resume", async () => {
-      await Bun.sleep(1);
+      await afterReactions();
       source = currentCallSource();
       return true;
     });

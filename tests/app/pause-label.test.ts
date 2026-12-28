@@ -104,7 +104,7 @@ describe("the conveyor:paused label", () => {
     w.store.setStageState({ issueId: "issue", stageId, status, feedbackCycle: 0, configHash: w.config.hash });
 
     await w.service.tick();
-    await Bun.sleep(100);
+    await w.store.events().settled();
 
     expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: stageId, projectedState: "paused" });
     expect(w.store.getStageState("issue")).toMatchObject({ stageId, status });
@@ -134,7 +134,7 @@ describe("a person's pause while the environment recovers", () => {
     checks.wait("issue", problem!.id);
     checks.record({ ...key, result: "healthy", prerequisites: [{ id: "command:dart", status: "passed", detail: "ok" }] });
     expect(w.store.events().read({ type: "environment.problemResolved" })).toHaveLength(1);
-    await Bun.sleep(300);
+    await w.store.events().settled();
     await w.service.syncRepository("conveyor");
     expect(existsSync(ready)).toBe(false);
     expect(w.store.getIssue("issue")).toMatchObject({ projectedState: "paused" });

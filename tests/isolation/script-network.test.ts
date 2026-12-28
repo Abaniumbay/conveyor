@@ -14,6 +14,7 @@ import { bwrapUnavailableReason } from "../support/bwrap";
 import { itemConfig } from "../support/item-world";
 import { startRelayUpstream } from "../support/relay-upstream";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { afterReactions, until as waitUntil } from "../support/wait";
 
 const unavailable = bwrapUnavailableReason();
 const describeSandbox = unavailable ? describe.skip : describe;
@@ -79,12 +80,9 @@ async function listenUnix(socket: string, label: string): Promise<{ connections:
   return { connections: echo.connections };
 }
 
-async function until(condition: () => boolean, ms = 5000): Promise<boolean> {
-  for (const deadline = Date.now() + ms; Date.now() < deadline;) {
-    if (condition()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  return condition();
+async function until(condition: () => boolean): Promise<boolean> {
+  await waitUntil(condition);
+  return true;
 }
 
 /** Sends `ping` from the host to a Unix socket and returns the reply line. */
@@ -589,7 +587,7 @@ describeSandbox("script launch cleanup", () => {
     expect(await until(() => requested)).toBe(true);
     await started.close();
     release(["203.0.113.7"]);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await afterReactions();
     expect(offline.dialed).toEqual([]);
     client.destroy();
   });

@@ -14,6 +14,7 @@ import type { TaskDeps } from "../../src/tasks/deps";
 import { checkSandboxedScriptSetup, startSandboxedScript } from "../../src/tasks/script-sandbox";
 import { load, type Levels } from "../config/run-access-fixture";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(30_000);
 
@@ -107,12 +108,9 @@ function processesWith(token: string): string[] {
   });
 }
 
-async function eventually(condition: () => boolean, ms = 3000): Promise<boolean> {
-  for (const deadline = Date.now() + ms; Date.now() < deadline;) {
-    if (condition()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  return condition();
+async function eventually(condition: () => boolean): Promise<boolean> {
+  await waitUntil(condition);
+  return true;
 }
 
 const PROBE = `

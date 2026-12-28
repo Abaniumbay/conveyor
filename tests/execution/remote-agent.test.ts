@@ -824,7 +824,7 @@ describe("the writable folders of an MCP server on a worker", () => {
     const error = await running;
     expect(error).toBeInstanceOf(InfrastructureError);
     w.restore();
-    for (let waited = 0; (await w.leftovers()).folders.length > 0 && waited < 20_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    await waitUntil(async () => (await w.leftovers()).folders.length === 0);
     expect(await folderFiles(w)).toEqual([]);
     expect(existsSync(path.join(w.workspace, ".serena", "cache", "index"))).toBe(false);
   });
