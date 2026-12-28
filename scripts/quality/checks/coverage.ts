@@ -2,6 +2,7 @@
 // scripts/check-changed-coverage.ts against the limits file and main's LCOV report.
 
 import { checkChangedCoverage } from "../../check-changed-coverage";
+import { MINIMUM_TOTAL_COVERAGE } from "../../check-changed-coverage";
 import type { QualityCheck, Violation } from "../contract";
 
 const FALLBACK_FILE = "coverage/lcov.info";
@@ -24,7 +25,7 @@ const check: QualityCheck = async ({ root, base, limits, lcov, baselineLcov }) =
     violations.push({
       file: first?.file ?? FALLBACK_FILE,
       ...(first ? { line: first.line } : {}),
-      message: `Total line coverage ${result.baseline.current.percentage.toFixed(1)}% is ${result.baseline.drop.toFixed(1)} percentage points below main's ${result.baseline.baseline.percentage.toFixed(1)}% (maximum drop 0.1).`,
+      message: `Total line coverage ${result.baseline.current.percentage.toFixed(1)}% is ${result.baseline.drop.toFixed(1)} percentage points below main's ${result.baseline.baseline.percentage.toFixed(1)}% (minimum ${MINIMUM_TOTAL_COVERAGE}%, below it a drop of at most 0.1).`,
     });
   }
   const verdict = `Changed-line coverage ${result.covered}/${result.total} (${result.percentage.toFixed(1)}%), limit ${limit}%.`;

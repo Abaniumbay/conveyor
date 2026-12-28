@@ -161,9 +161,9 @@ test("AC-3.2 a drop of exactly 0.1 points is within tolerance", async () => {
 });
 
 test("AC-4.1 a total drop fails even when changed lines pass, stating both totals", async () => {
-  const check = await runCheck(await REWRITE(), lcov("src/covered.ts", [1, 1, 1, 1, 0]), lcov("src/covered.ts", [1, 1, 1, 1, 1]));
+  const check = await runCheck(await thousand(), bulk(600), bulk(1000));
   expect(check.status).toBe("fail");
-  expect(check.violations.some((violation) => violation.message.includes("80.0%") && violation.message.includes("100.0%"))).toBe(true);
+  expect(check.violations.some((violation) => violation.message.includes("60.0%") && violation.message.includes("100.0%"))).toBe(true);
 });
 
 test("AC-4.2 a drop just beyond 0.1 points fails", async () => {
