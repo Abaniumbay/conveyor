@@ -80,8 +80,8 @@ describe("a role follows the tasks, never the id", () => {
   });
 });
 
-describe("AC-30.2: an installation on the packaged legacy pipelines, loaded unchanged, keeps its roles", () => {
-  test("the loaded pipeline gives review, deployment and refinement to the stages that had them, and has no planning stage to return to", async () => {
+describe("an installation on the packaged legacy pipelines", () => {
+  test("AC-30.2: an installation on the packaged legacy pipelines, loaded unchanged, keeps its roles the loaded pipeline gives review, deployment and refinement to the stages that had them, and has no planning stage to return to", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "stage-roles-legacy-"));
     try {
       const folder = path.join(root, "repo");
