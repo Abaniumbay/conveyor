@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import * as fsPromises from "node:fs/promises";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { REFRESH_MARGIN_MS } from "../../../src/plugins/claude-code/login-refres
 import { FRESH, answerWith, startRefreshEndpoint, type RefreshAnswer, type RefreshCall, type RefreshEndpoint } from "../../support/refresh-endpoint";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../../support/relay-upstream";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { until } from "../../support/wait";
 
 const PLACEHOLDER = "relay-placeholder";
 let certificate: Awaited<ReturnType<typeof throwawayCertificate>>;
@@ -19,8 +21,31 @@ beforeAll(async () => {
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
+  setSystemTime();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
+
+/**
+ * Counts the reads of a login file that have finished. A request reads the file before it joins a refresh that is under
+ * way, so once the reads of all the requests finished, every one of them has joined or started it.
+ */
+function watchReads(file: string) {
+  const real = fsPromises.readFile;
+  let finished = 0;
+  const spy = spyOn(fsPromises, "readFile").mockImplementation(((target: unknown, ...rest: unknown[]) => {
+    const read = (real as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    return target === file ? read.then((content) => { finished += 1; return content; }) : read;
+  }) as never);
+  cleanups.push(async () => { spy.mockRestore(); });
+  return { finished: () => finished };
+}
+
+/** Holds the first refresh at the endpoint until `open`, and answers the first call with `first`, the later ones with a fresh login. */
+function heldRefresh(first: RefreshAnswer) {
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  return { open, answer: async (_call: RefreshCall, number: number): Promise<RefreshAnswer> => { if (number === 1) { await gate; return first; } return answerWith(FRESH); } };
+}
 
 const oauth = (accessToken: string, expiresAt: number, extra: Record<string, unknown> = {}) => ({ accessToken, refreshToken: "refresh-1", expiresAt, scopes: ["user:inference"], subscriptionType: "max", ...extra });
 const EXPIRED = () => oauth("expired-access", Date.now() - 60_000);
@@ -112,12 +137,14 @@ describe("a Claude Code login refreshed on the host", () => {
   });
 
   test("AC-4.1: the refreshed login keeps its other fields, its mode and leaves no temporary file", async () => {
+    const now = Date.now();
+    setSystemTime(new Date(now));
     const w = await world({ claudeAiOauth: EXPIRED(), mcpOAuth: { srv: { token: "keep" } } });
     const original = (await w.login()).claudeAiOauth;
     await w.send(await w.relay());
     const after = await w.login();
     expect(after.claudeAiOauth).toMatchObject({ accessToken: "fresh-access", refreshToken: "refresh-2", scopes: ["user:inference"], subscriptionType: "max" });
-    expect(Math.abs((after.claudeAiOauth.expiresAt as number) - (Date.now() + 28800 * 1000))).toBeLessThan(5_000);
+    expect(after.claudeAiOauth.expiresAt).toBe(now + 28800 * 1000);
     expect(after.claudeAiOauth.expiresAt).not.toBe(original.expiresAt);
     expect(after.mcpOAuth).toEqual({ srv: { token: "keep" } });
     expect((await stat(w.file)).mode & 0o777).toBe(0o600);
@@ -142,17 +169,26 @@ describe("a Claude Code login refreshed on the host", () => {
   });
 
   test("AC-4.2: an answer without a refresh token keeps the stored one", async () => {
+    const now = Date.now();
+    setSystemTime(new Date(now));
     const w = await world({ claudeAiOauth: EXPIRED() }, () => answerWith({ access_token: "fresh-access", expires_in: 3600 }));
     await w.send(await w.relay());
     const { claudeAiOauth } = await w.login();
     expect(claudeAiOauth).toMatchObject({ accessToken: "fresh-access", refreshToken: "refresh-1", subscriptionType: "max" });
-    expect(Math.abs((claudeAiOauth.expiresAt as number) - (Date.now() + 3600 * 1000))).toBeLessThan(5_000);
+    expect(claudeAiOauth.expiresAt).toBe(now + 3600 * 1000);
   });
 
   test("AC-6.1: concurrent requests on an expired token refresh once and all use the refreshed token", async () => {
-    const w = await world({ claudeAiOauth: EXPIRED() }, (_call, number) => (number === 1 ? answerWith(FRESH, 300) : { status: 400, body: "{}" }));
+    const held = heldRefresh(answerWith(FRESH));
+    const w = await world({ claudeAiOauth: EXPIRED() }, (call, number) => (number === 1 ? held.answer(call, 1) : { status: 400, body: "{}" }));
+    const reads = watchReads(w.file);
     const socket = await w.relay();
-    const replies = await Promise.all(Array.from({ length: 8 }, () => w.send(socket)));
+    const sent = Array.from({ length: 8 }, () => w.send(socket));
+    // The first request reads the login twice, each of the other seven once: all eight are waiting on the one refresh.
+    await w.refresh.received(1);
+    await until(() => reads.finished() >= 9);
+    held.open();
+    const replies = await Promise.all(sent);
     expect(replies.map((reply) => reply.status)).toEqual(Array(8).fill(200));
     expect(w.refresh.calls).toHaveLength(1);
     expect(w.tokens()).toEqual(Array(8).fill("Bearer fresh-access"));
@@ -160,21 +196,48 @@ describe("a Claude Code login refreshed on the host", () => {
   });
 
   test("AC-6.2: two relays on the same login refresh it once", async () => {
-    const w = await world({ claudeAiOauth: EXPIRED() }, (_call, number) => (number === 1 ? answerWith(FRESH, 300) : { status: 400, body: "{}" }));
+    const held = heldRefresh(answerWith(FRESH));
+    const w = await world({ claudeAiOauth: EXPIRED() }, (call, number) => (number === 1 ? held.answer(call, 1) : { status: 400, body: "{}" }));
+    const reads = watchReads(w.file);
     const [first, second] = [await w.relay(), await w.relay()];
-    const replies = await Promise.all([w.send(first), w.send(second)]);
+    const sent = [w.send(first), w.send(second)];
+    await w.refresh.received(1);
+    await until(() => reads.finished() >= 3);
+    held.open();
+    const replies = await Promise.all(sent);
     expect(replies.map((reply) => reply.status)).toEqual([200, 200]);
     expect(w.refresh.calls).toHaveLength(1);
     expect(w.tokens()).toEqual(["Bearer fresh-access", "Bearer fresh-access"]);
     expect((await w.login()).claudeAiOauth.refreshToken).toBe("refresh-2");
   });
 
-  test("AC-6.3: a failed refresh is shared by the waiters and the next request tries again", async () => {
-    const w = await world({ claudeAiOauth: EXPIRED() }, (_call, number) => (number === 1 ? { status: 503 } : answerWith(FRESH)));
+  /** Three requests wait on one refresh that fails; the refresh is held until all three are waiting on it. */
+  async function threeWaitersOnAFailingRefresh() {
+    const held = heldRefresh({ status: 503 });
+    const w = await world({ claudeAiOauth: EXPIRED() }, held.answer);
+    const reads = watchReads(w.file);
     const socket = await w.relay();
-    const failed = await Promise.all([w.send(socket), w.send(socket), w.send(socket)]);
+    const sent = [w.send(socket), w.send(socket), w.send(socket)];
+    // The first request reads the login twice, the other two once each: all three are waiting on the one refresh.
+    await w.refresh.received(1);
+    await until(() => reads.finished() >= 4);
+    held.open();
+    return { w, socket, failed: await Promise.all(sent) };
+  }
+
+  test("AC-6.3: three requests waiting on one failed refresh each get a server error", async () => {
+    const { failed } = await threeWaitersOnAFailingRefresh();
     expect(failed.every((reply) => reply.status >= 500)).toBe(true);
+  });
+
+  test("AC-6.3: the three requests share one refresh call and nothing goes upstream with the expired token", async () => {
+    const { w } = await threeWaitersOnAFailingRefresh();
+    expect(w.refresh.calls).toHaveLength(1);
     expect(w.upstream.requests).toEqual([]);
+  });
+
+  test("AC-6.3: the next request after a failed refresh tries again and is forwarded with the refreshed token", async () => {
+    const { w, socket } = await threeWaitersOnAFailingRefresh();
     expect((await w.send(socket)).status).toBe(200);
     expect(w.tokens()).toEqual(["Bearer fresh-access"]);
     expect(w.refresh.calls).toHaveLength(2);

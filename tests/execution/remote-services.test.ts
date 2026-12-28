@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, jest, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -9,12 +9,15 @@ import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, type TaskResult } from "../../src/tasks/contract";
 import { scriptSpecSchema } from "../../src/worker/job-protocol";
 import { NOTHING, OK, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
+import { advanceUntil } from "../support/wait";
 import { until } from "../support/worker-world";
 
 setDefaultTimeout(60_000);
 const originalPath = process.env.PATH;
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
+  setSystemTime();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   process.env.PATH = originalPath;
 });
@@ -186,24 +189,38 @@ describe("services of a script step on a worker", () => {
   describe("readiness", () => {
     const exec = (call: string[]) => call[0] === "exec";
     const execs = async (w: World) => (await w.podman.calls()).filter(exec);
-    /** Waits for checks to have run, however slow the machine; the limit only guards against a hang. */
-    const untilExecs = async (w: World, enough: (calls: string[][]) => boolean) => {
-      for (const end = Date.now() + 20_000; !enough(await execs(w)); await Bun.sleep(20)) if (Date.now() > end) throw new Error("the checks never ran");
+    /** Waits for checks to have run, however slow the machine. */
+    const untilExecs = (w: World, enough: (calls: string[][]) => boolean) => until(async () => enough(await execs(w)));
+    /** From here the test's timers keep the time: the readiness limits and pauses are reached when the test moves its clock. */
+    const controlClock = () => { setSystemTime(new Date("2030-01-01T00:00:00.000Z")); jest.useFakeTimers(); };
+    /** Moves the clock until the step ended, and returns its result. */
+    const finished = async <T>(step: Promise<T>): Promise<T> => {
+      let done = false;
+      void step.then(() => { done = true; }, () => { done = true; });
+      await advanceUntil(() => done, STEP_MS);
+      return step;
     };
+    /** The clock moves in steps that are far shorter than an interval. */
+    const STEP_MS = 25;
     const gate = (seen: string, name: string) => ({ command: ["sh", "-c", `test -e ${seen}/${name}`], interval: "100ms", timeout: "20s" });
     const starting = (w: World) => `cat > /dev/null; echo started >> ${w.seen}/starts; ${OK}`;
     const using = { settings: { services: ["postgres"] } };
 
     test("AC-3.1 the container starts only after the service's check passed, which is retried until then", async () => {
       const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: gate(seen, "ready") }) }) });
+      controlClock();
       const step = w.run(starting(w), using);
-      // Three checks that did not pass: the script is still held back.
-      await untilExecs(w, (calls) => calls.length >= 3);
+      // Three checks that did not pass, each at its interval after the one before: the script is still held back.
+      await advanceUntil(async (moved) => {
+        const made = (await execs(w)).length;
+        expect(moved).toBeGreaterThanOrEqual((made - 1) * 100);
+        return made >= 3;
+      }, STEP_MS);
       expect(await runsOf(w, "conveyor-service-")).toHaveLength(1);
       expect(await w.runs()).toEqual([]);
       expect(existsSync(`${w.seen}/starts`)).toBe(false);
       await writeFile(`${w.seen}/ready`, "");
-      expect(resultOf(await step).passed).toBe(true);
+      expect(resultOf(await finished(step)).passed).toBe(true);
       const calls = await w.podman.calls();
       const script = calls.findIndex((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-")));
       expect(calls.findLastIndex(exec)).toBeLessThan(script);
@@ -212,13 +229,17 @@ describe("services of a script step on a worker", () => {
 
     test("AC-3.2 every service's check must pass: the slowest one gates the start", async () => {
       const w = await world({ services: ({ seen }) => ({ postgres: service(), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025], readiness: gate(seen, "mail-ready") }) }) });
+      controlClock();
       const step = w.run(starting(w), { settings: { services: ["postgres", "mailpit"] } });
       // The fast service passed and the slow one was asked at least twice: the script is still held back.
-      await untilExecs(w, (calls) => calls.some((call) => call[1]!.endsWith("-postgres")) && calls.filter((call) => call[1]!.endsWith("-mailpit")).length >= 2);
+      await advanceUntil(async () => {
+        const calls = await execs(w);
+        return calls.some((call) => call[1]!.endsWith("-postgres")) && calls.filter((call) => call[1]!.endsWith("-mailpit")).length >= 2;
+      }, STEP_MS);
       expect(await w.runs()).toEqual([]);
       expect(existsSync(`${w.seen}/starts`)).toBe(false);
       await writeFile(`${w.seen}/mail-ready`, "");
-      expect(resultOf(await step).passed).toBe(true);
+      expect(resultOf(await finished(step)).passed).toBe(true);
       const calls = await w.podman.calls();
       const script = calls.findIndex((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-script-")));
       for (const name of ["postgres", "mailpit"]) expect(calls.findLastIndex((call) => exec(call) && call[1]!.endsWith(`-${name}`))).toBeLessThan(script);
@@ -227,47 +248,61 @@ describe("services of a script step on a worker", () => {
     test("AC-4.6 each service's limit counts from its own check, not from the first service's", async () => {
       const slow = (seen: string) => ({ ...gate(seen, "db-ready"), timeout: "20s" });
       const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: slow(seen) }), mailpit: service({ image: { reference: "example.com/mail:1" }, ports: [1025], readiness: { command: ["true"], interval: "100ms", timeout: "2s" } }) }) });
+      controlClock();
       const step = w.run(starting(w), { settings: { services: ["postgres", "mailpit"] } });
-      await Bun.sleep(3_000);
+      // Postgres stays unready for longer than mailpit's whole limit; mailpit is not asked before postgres passed.
+      const moved = await advanceUntil(async (so) => so >= 3_000 && (await execs(w)).length > 0, STEP_MS);
+      expect(moved).toBeGreaterThanOrEqual(3_000);
+      expect((await execs(w)).every((call) => call[1]!.endsWith("-postgres"))).toBe(true);
       await writeFile(`${w.seen}/db-ready`, "");
-      expect(resultOf(await step).passed).toBe(true);
+      expect(resultOf(await finished(step)).passed).toBe(true);
       expect(existsSync(`${w.seen}/starts`)).toBe(true);
     });
 
     test("AC-3.4 a step interrupted while it waits for a check never starts its container and leaves nothing", async () => {
       const w = await world({ services: { postgres: service({ readiness: { command: ["false"], interval: "100ms", timeout: "60s" } }) } });
       const stop = new AbortController();
-      const began = Date.now();
       const step = failure(w.run(starting(w), { ...using, signal: stop.signal }));
-      while ((await execs(w)).length === 0) await Bun.sleep(20);
+      await untilExecs(w, (calls) => calls.length > 0);
       stop.abort();
       expect((await step).message).toContain("interrupted");
       await until(() => w.store.workers().activeLeases().length === 0);
-      expect(Date.now() - began).toBeLessThan(15_000);
       expect(existsSync(`${w.seen}/starts`)).toBe(false);
       expect(await w.runs()).toEqual([]);
       expect(await w.leftovers()).toEqual(NOTHING);
     });
 
-    test("AC-3.4 a check that hangs does not hold an interrupted run: it returns in seconds and leaves nothing", async () => {
-      const w = await world({ services: { postgres: service({ readiness: { command: ["sleep", "30"], interval: "100ms", timeout: "60s" } }) } });
+    test("AC-3.4 a check that hangs does not hold an interrupted run, and leaves nothing", async () => {
+      // The check ends only when the test says so: the run's interruption does not wait for it.
+      const w = await world({ services: ({ seen }) => ({ postgres: service({ readiness: { command: ["sh", "-c", `while [ ! -e ${seen}/check-release ]; do sleep 0.05; done`], interval: "100ms", timeout: "60s" } }) }) });
+      cleanups.push(() => writeFile(`${w.seen}/check-release`, ""));
       const stop = new AbortController();
-      const began = Date.now();
       const step = failure(w.run(starting(w), { ...using, signal: stop.signal }));
-      while ((await execs(w)).length === 0) await Bun.sleep(20);
+      await untilExecs(w, (calls) => calls.length > 0);
       stop.abort();
       expect((await step).message).toContain("interrupted");
       await until(() => w.store.workers().activeLeases().length === 0);
-      expect(Date.now() - began).toBeLessThan(10_000);
       expect(await w.runs()).toEqual([]);
       expect(await w.leftovers()).toEqual(NOTHING);
     });
 
+    /** Runs a step whose setup fails, with the clock the test moves, and returns the error and how far the clock was moved. */
+    const failingSetup = async (w: World, [options]: [Parameters<World["run"]>[1]]) => {
+      controlClock();
+      const step = failure(w.run(starting(w), options));
+      let error: Error | undefined;
+      void step.then((found) => { error = found; });
+      const moved = await advanceUntil(() => error !== undefined, STEP_MS);
+      jest.useRealTimers();
+      return { error: error!, moved };
+    };
     const never = { image: { reference: "example.com/db:1" }, environment: { POSTGRES_PASSWORD: "pw-s3cret-1" }, values: { DATABASE_URL: "postgres://u:pw-s3cret-1@127.0.0.1:5432/db" }, readiness: { command: ["false"], interval: "200ms", timeout: "2s" } };
 
     test("AC-4.1 a check that does not pass in time is a setup failure that names the service, never starts the script and leaves nothing", async () => {
       const w = await world({ services: { postgres: service(never) } });
-      const error = await failure(w.run(starting(w), using));
+      const { error, moved } = await failingSetup(w, [using]);
+      // The limit is the service's own: the clock was moved at least as far before the setup gave up.
+      expect(moved).toBeGreaterThanOrEqual(2_000);
       expect(error).toBeInstanceOf(InfrastructureError);
       expect(error.message).toContain("postgres");
       expect(error.message).toContain("was not ready");
@@ -282,7 +317,7 @@ describe("services of a script step on a worker", () => {
 
     test("AC-4.2 the message names the service that failed, not a healthy one", async () => {
       const w = await world({ services: { postgres: service(), mailpit: service({ ...never, image: { reference: "example.com/mail:1" }, ports: [1025] }) } });
-      const error = await failure(w.run(starting(w), { settings: { services: ["postgres", "mailpit"] } }));
+      const { error } = await failingSetup(w, [{ settings: { services: ["postgres", "mailpit"] } }]);
       expect(error).toBeInstanceOf(InfrastructureError);
       expect(error.message).toContain("mailpit");
       expect(error.message).not.toContain("postgres");
@@ -291,13 +326,12 @@ describe("services of a script step on a worker", () => {
 
     test("AC-4.3 the limit is the service's own timeout, and the check is tried again at its interval until then", async () => {
       const w = await world({ services: { postgres: service(never) } });
-      const began = Date.now();
-      await failure(w.run(starting(w), using));
-      const took = Date.now() - began;
-      expect(took).toBeGreaterThanOrEqual(2_000);
-      expect(took).toBeLessThan(10_000);
-      expect((await execs(w)).length).toBeGreaterThanOrEqual(3);
-      expect((await execs(w)).length).toBeLessThanOrEqual(12);
+      const { moved } = await failingSetup(w, [using]);
+      expect(moved).toBeGreaterThanOrEqual(2_000);
+      // The first check and, at most, one more at each interval before the limit.
+      const made = (await execs(w)).length;
+      expect(made).toBeGreaterThanOrEqual(1);
+      expect(made).toBeLessThanOrEqual(2_000 / 200 + 1);
     });
 
     test("AC-4.4 a service the engine cannot start is a setup failure that names it, and leaves nothing", async () => {

@@ -14,6 +14,7 @@ import { variableArguments } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { BRANCH, git, NOTHING, OK, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
+import { advanceUntil } from "../support/wait";
 import { until } from "../support/worker-world";
 
 setDefaultTimeout(60_000);
@@ -241,12 +242,7 @@ describe("stopping", () => {
     stop.abort();
     let elapsed = 0;
     try {
-      await until(() => {
-        if (ended) return true;
-        jest.advanceTimersByTime(STEP_MS);
-        elapsed += STEP_MS;
-        return false;
-      });
+      elapsed = await advanceUntil(() => ended, STEP_MS);
     } finally {
       jest.useRealTimers();
     }

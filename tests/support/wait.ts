@@ -1,6 +1,7 @@
 // Waiting in tests: for a state that will be observable, never for a length of time. A wait has no
 // budget of its own; Bun's per-test limit is the only bound, so a machine's speed cannot fail it.
 
+import { jest } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 
 // Taken when this module loads, so a test that fakes the timers can still wait.
@@ -22,3 +23,19 @@ export function childPids(): number[] {
 
 /** Resolves after every promise reaction already queued has run. */
 export const afterReactions = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+
+/**
+ * Moves the clock of a test that uses fake timers forward `step` ms at a time, a turn of the event loop apart,
+ * until `done` holds; returns how far it moved. What the code under test does at a deadline happens when the
+ * clock reaches it, so it cannot happen earlier than the distance the clock was moved, however slow the machine.
+ */
+export async function advanceUntil(done: (moved: number) => boolean | Promise<boolean>, step: number): Promise<number> {
+  let moved = 0;
+  await until(async () => {
+    if (await done(moved)) return true;
+    jest.advanceTimersByTime(step);
+    moved += step;
+    return false;
+  });
+  return moved;
+}
