@@ -19,7 +19,7 @@ import { ManualGateApprovals } from "./manual-gates";
 import { migrations } from "./migrations";
 import { ReportQueries } from "./reports";
 import { ReviewFindings } from "./review-findings";
-import { CriterionApprovals, ReviewBaselines } from "./review-records";
+import { CriterionApprovals, ReviewBaselines, StageEntryBaselines } from "./review-records";
 import { ReviewThreads } from "./review-threads";
 import { ReviewRounds } from "./review-rounds";
 import { ItemTodos } from "./todos";
@@ -490,6 +490,7 @@ export class ConveyorStore {
   readonly #findings: ReviewFindings;
   readonly #criterionApprovals: CriterionApprovals;
   readonly #reviewBaselines: ReviewBaselines;
+  readonly #stageEntryBaselines: StageEntryBaselines;
   readonly #reviewThreads: ReviewThreads;
   readonly #reviewRounds: ReviewRounds;
   readonly #manualGates: ManualGateApprovals;
@@ -512,6 +513,7 @@ export class ConveyorStore {
     this.#findings = new ReviewFindings(database);
     this.#criterionApprovals = new CriterionApprovals(database);
     this.#reviewBaselines = new ReviewBaselines(database);
+    this.#stageEntryBaselines = new StageEntryBaselines(database);
     this.#reviewThreads = new ReviewThreads(database);
     this.#reviewRounds = new ReviewRounds(database);
     this.#manualGates = new ManualGateApprovals(database);
@@ -586,6 +588,11 @@ export class ConveyorStore {
   /** The head of each item's last completed review. */
   reviewBaselines(): ReviewBaselines {
     return this.#reviewBaselines;
+  }
+
+  /** The commits each item had when it entered its current stage. */
+  stageEntryBaselines(): StageEntryBaselines {
+    return this.#stageEntryBaselines;
   }
 
   /** The recorded review-thread evidence of each item's change. */
@@ -2335,6 +2342,8 @@ export class ConveyorStore {
         executionEpoch,
         now(),
       );
+    // The starting point belongs to one visit of one stage: leaving the stage, by any path, ends it.
+    if (before?.stage_id !== state.stageId) this.#stageEntryBaselines.clear(state.issueId);
     if (before?.stage_id !== state.stageId || before.status !== state.status || before.feedback_cycle !== state.feedbackCycle) {
       this.#events.append("stage.stateChanged", { stageId: state.stageId, status: state.status, feedbackCycle: state.feedbackCycle }, { issueId: state.issueId });
     }

@@ -15,13 +15,14 @@ import { defineGroup, fail, pass, pending, type TaskArgs, type TaskDefinition } 
 import { checkCriterion, criterionTestsPassed, criterionTestsVerified, criteriaChecked, criteriaInSync, criteriaView, projectedChecklist, recordCriterionTests, syncChecklist, uncheckCriterion, type ChangeCriteriaDeps } from "./change-criteria";
 import { findingsResolved, findingsView, reviewThreadsResolved, findingTools, advisoryTasks, policyOf, importNativeReview, type ChangeFindingsDeps } from "./change-findings";
 import type { TaskDeps, TaskStore } from "./deps";
+import { codeUnchanged, type ChangeCodeDeps } from "./change-code";
 import { reviewScopeOf, unknownScope } from "./review-scope";
 
 /**
  * What the change group uses: its criterion and finding tasks' dependencies, the stored change and
  * workspace, the delivery state and the whole code host (opening a change pushes the branch too).
  */
-export type ChangeTaskDeps = ChangeCriteriaDeps & ChangeFindingsDeps & Pick<TaskDeps, "delivery"> & {
+export type ChangeTaskDeps = ChangeCriteriaDeps & ChangeFindingsDeps & ChangeCodeDeps & Pick<TaskDeps, "delivery"> & {
   store: Pick<TaskStore, "getActiveWorkspace" | "getIssue" | "getCurrentPullRequest" | "reviewThreads" | "reviewRounds" | "upsertPullRequest" | "listConversationMessages">;
   codeHost?: CodeHost | null;
 };
@@ -285,4 +286,4 @@ const setMetadata: TaskDefinition<unknown, z.output<typeof metadataInput>, Deps>
   },
 };
 
-export const changeGroup = defineGroup<ChangeTaskDeps>("change", [load, ensure, merge, headUnchanged, mergeable, merged, criteriaInSync, criteriaChecked, criterionTestsVerified, criterionTestsPassed, get, setMetadata, checkCriterion, uncheckCriterion, recordCriterionTests, findingsResolved, reviewThreadsResolved, ...findingTools, ...advisoryTasks]);
+export const changeGroup = defineGroup<ChangeTaskDeps>("change", [load, ensure, merge, headUnchanged, codeUnchanged, mergeable, merged, criteriaInSync, criteriaChecked, criterionTestsVerified, criterionTestsPassed, get, setMetadata, checkCriterion, uncheckCriterion, recordCriterionTests, findingsResolved, reviewThreadsResolved, ...findingTools, ...advisoryTasks]);

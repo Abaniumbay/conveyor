@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
 import { isNativeStage } from "../config/schema";
-import type { PipelineDependencies } from "../core/pipeline";
+import type { PipelineDependencies, StageExecutionResult } from "../core/pipeline";
 import { RepositoryPausedError } from "../core/repository-pause";
 import { testPlanIdentity } from "../source/managed-sections";
 import { applyStageTransition, type TransitionSource } from "../core/transition";
@@ -14,6 +14,7 @@ import { createTaskRegistry } from "../tasks/catalogue";
 import type { TaskDeps } from "../tasks/deps";
 import type { LegacyRuntime } from "../tasks/legacy";
 import { displayName } from "../tasks/agent-support";
+import type { StageEntryHeads } from "../db/review-records";
 import { compilePipeline, stagePlanHash, type CompiledPipeline, type CompiledStage } from "../tasks/plan";
 import { createWorkspace } from "../workspace/lifecycle";
 import type { WorkspaceManager } from "../workspace/manager";
@@ -126,13 +127,7 @@ export class IssueExecutor {
       feedbackCycle: state.feedbackCycle,
       configHash: config.hash,
     });
-    const runtimeRepository = {
-      id: repositoryId,
-      source: repository.source,
-      address: repository.address,
-      folder: repository.folder,
-      baseBranch: repository.baseBranch,
-    };
+    const runtimeRepository = { id: repositoryId, source: repository.source, address: repository.address, folder: repository.folder, baseBranch: repository.baseBranch };
     const refreshDeliveryState = async (): Promise<RuntimeDeliveryState> => {
       if (this.dependencies.loadDeliveryState) {
         return this.dependencies.loadDeliveryState(issue, runtimeRepository);
@@ -238,6 +233,7 @@ export class IssueExecutor {
         address: repository.address,
         configHash: config.hash,
         transitionId,
+        entryHeads: await this.#enteredHeads(issue, runtimeRepository, plan, result),
         issue,
         stages: pipeline.stages.map((candidate) => candidate.id),
         labels: config.labels,
@@ -326,6 +322,39 @@ export class IssueExecutor {
       }
       throw error;
     }
+  }
+
+  /** The commits the item holds as a stage result moves it into another stage; they are recorded with the move, once per entry. */
+  async #enteredHeads(
+    issue: StoredIssue,
+    repository: { id: string; address: string; folder: string; baseBranch: string },
+    plan: CompiledPipeline,
+    result: StageExecutionResult,
+  ): Promise<StageEntryHeads | null> {
+    const entering = result.kind === "advance" ? result.nextStageId : result.kind === "correction" ? result.targetStageId : null;
+    return entering ? this.#entryHeads(issue, repository, plan, entering) : null;
+  }
+
+  /** The commits the item holds as it enters `stageId`, when a task of that stage compares the code with them; null when none does. */
+  async #entryHeads(
+    issue: StoredIssue,
+    repository: { id: string; address: string; folder: string; baseBranch: string },
+    plan: CompiledPipeline,
+    stageId: string,
+  ): Promise<StageEntryHeads | null> {
+    const stage = plan.stages.find((candidate) => candidate.id === stageId);
+    const registry = createTaskRegistry();
+    const compares = stage?.exitGate.concat(stage.actions).some((task) => registry.get(task.task)?.stageEntryGuard === true);
+    if (!compares) return null;
+    const git = this.dependencies.taskDeps?.(issue, repository).git;
+    if (!git) return null;
+    const workspace = this.dependencies.store.getActiveWorkspace(issue.id);
+    if (!workspace) return { stage: stageId, worktreeHead: null, publishedHead: null };
+    return {
+      stage: stageId,
+      worktreeHead: await git.revParse(workspace.path, "HEAD"),
+      publishedHead: await git.remoteBranchHead(workspace.path, workspace.branch),
+    };
   }
 
   /**

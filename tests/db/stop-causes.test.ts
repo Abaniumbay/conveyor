@@ -144,7 +144,7 @@ describe("stop causes", () => {
     store.sqlite().exec("DROP INDEX stage_transitions_kind_idx; ALTER TABLE stage_transitions DROP COLUMN cause; ALTER TABLE stage_transitions DROP COLUMN gate; ALTER TABLE step_executions DROP COLUMN code_ref; DROP TABLE check_executions; DROP TABLE stop_clearances; DELETE FROM schema_migrations WHERE version >= 78;");
     store.close();
     const migrated = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
-    expect(migrated.schemaVersion()).toBe(78);
+    expect(migrated.schemaVersion()).toBe(79);
     const config = { settings: { stopFreeTarget: 90 }, repositories: { repo: { pipeline: "p" } }, pipelines: { p: { stages: [] } } } as unknown as ConveyorConfig;
     const { delivery } = buildReport({ store: migrated, config, period: "30d", repository: null, now: new Date("2026-12-26T00:00:00.000Z") });
     expect(delivery.stopFree).toEqual({ count: 0, of: 1, share: 0 });

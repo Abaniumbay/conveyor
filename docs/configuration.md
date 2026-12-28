@@ -1263,6 +1263,21 @@ Write the entry as above: it needs no `manual: true`. `with.paths` is required a
 
 The gate reads the code host's complete list of changed paths for the head under review. Added, modified and deleted paths count, and both sides of a rename. When no path matches, the gate passes and no approval is asked for. When one does, the gate waits for a superuser to approve on the board, and the waiting message names every matching path. An approval is for the head it was shown for: a new head is checked again, a head that still touches a protected path waits for its own approval, and a form submitted for an earlier head is refused. A list the code host cannot confirm as complete, because the head moved or the read failed, is not a pass: the stage retries like any other infrastructure failure. The receipt records the account and time, survives a restart and is valid only for that stage visit.
 
+### Code unchanged during a stage
+
+`change.codeUnchanged` fails when the item's committed code changed while the item was in the stage, so a stage that may change code (a review whose agent can push a fix) sends the item back for another look instead of letting it move on. It is opt-in: no packaged stage uses it. Put it in the exit gate of the stage and name the stage that takes the item back with the usual `onFail`:
+
+```yaml
+- id: review
+  exit-gate:
+    - { id: codeUnchanged, task: change.codeUnchanged, onFail: { return: implementation } }
+    - { id: findings, task: change.findingsResolved, onFail: { return: implementation } }
+```
+
+The stage and the stage it returns to are both your own names; nothing in Conveyor knows them. `onFail.return` must name an earlier stage than the one with the check: `config check` rejects the same stage, a later stage and a stage that is not in the pipeline, also when a repository's `overrides` set the route. Other gates may still return to a later stage. A return uses one of `settings.maxReturns`, like any other return, and an item that has used them stops as `blocked` with the return-limit reason.
+
+Conveyor records the item's commits when it enters the stage: the head of its workspace, and the head published on its branch. Every new entry takes a new starting point; a retry, a restart and a run that failed or was interrupted never move it, so a commit such a run left behind still counts. At the gate the check compares each with its head now, whoever made the commits (an agent, a script or a person) and whether they are pushed or only in the workspace. Uncommitted edits do not count. A rebase that only brings in base-branch commits does not count either; a rebase that also changes the item's own code does, and so do a deleted file, a changed binary file and a changed file mode. The failure message names the two commits, the one at stage entry first and the one evaluated at the gate, so the stage that receives the item can read just that difference. A comparison that cannot be made (a commit that no longer exists, an item without a workspace) fails and never passes.
+
 ### Manual stage-entry approval
 
 Set `approval: manual` on a **native** stage to pause it before its first action. The board shows

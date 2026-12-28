@@ -896,6 +896,7 @@ task change.advisoryProjected
 task change.baseTestsFailed
 task change.baseTestsRun
 task change.checkCriterion
+task change.codeUnchanged
 task change.comment
 task change.criteriaChecked
 task change.criteriaInSync

@@ -269,20 +269,30 @@ async function baseTestsSetting(root: string, settings: Record<string, unknown> 
   return { ...settings, baseTests: { command, report: "reports/junit.xml", testFiles: ["feature.txt"] } };
 }
 
+/** Puts `change.codeUnchanged` into the review stage's exit gate, returning to `return` when the code changed. */
+interface CodeGuardOption { return: string }
+
 /** The packaged stage list with the check-only stages a test asks for; the packaged `quality` stage is their model. */
-async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean }): Promise<unknown[]> {
-  const packaged = parse(await readFile(path.join(EXAMPLES, "config/stages.yaml"), "utf8")) as Array<{ id: string }>;
+async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean }): Promise<unknown[]> {
+  const packaged = (parse(await readFile(path.join(EXAMPLES, "config/stages.yaml"), "utf8")) as Array<{ id: string; "exit-gate"?: unknown[] }>).map((stage) =>
+    // The check goes first in review's exit gate, so a failure of it is the one that decides.
+    options.codeGuard && stage.id === "review" ? { ...stage, "exit-gate": [{ id: "codeUnchanged", task: "change.codeUnchanged", onFail: { return: options.codeGuard.return } }, ...stage["exit-gate"]!] } : stage);
   const quality = packaged.find((stage) => stage.id === "quality")!;
   const ciGate = { ...quality, id: "ci-gate", "exit-gate": [{ id: "ciGate", task: "ci.passed", wait: { timeout: "3h", poll: "1m" } }] };
-  const stages = options.ciGateStage ? packaged.flatMap((stage) => stage.id === "review" ? [ciGate, stage] : [stage]) : packaged;
+  // Two check-only stages with names of their own, the second guarding the code and returning to the first.
+  const polish = { ...quality, id: "polish", "exit-gate": [{ id: "pushed", task: "workspace.pushed" }] };
+  const audit = { ...quality, id: "audit", "exit-gate": [{ id: "codeUnchanged", task: "change.codeUnchanged", onFail: { return: "polish" } }] };
+  const stages = packaged.flatMap((stage) => stage.id === "review"
+    ? [...(options.ciGateStage ? [ciGate] : []), ...(options.codeGuardStages ? [polish, audit] : []), stage]
+    : [stage]);
   return stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
 }
 
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
 async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
-  interruptGrace?: string; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean;
+  interruptGrace?: string; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
 }): Promise<string> {
-  const ownStages = options.ciGateStage || options.checkOnlyStageBefore ? await stagesWith(options) : null;
+  const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeFile(entrypoint, [
     stringify({
@@ -377,6 +387,10 @@ export interface DeliveryWorldOptions {
   ciGateOnFail?: { return: string };
   /** Adds a check-only `ci-gate` stage before review, as a repository that gates on CI in its own stage does. */
   ciGateStage?: boolean;
+  /** Adds the code guard check, `change.codeUnchanged`, as the first gate of the review stage; a change returns the item to `return`. */
+  codeGuard?: CodeGuardOption;
+  /** Inserts, before review, the check-only stages `polish` and `audit`; the gate of `audit` is the code guard returning to `polish`. */
+  codeGuardStages?: boolean;
   /** Every agent invocation fails with this error before doing any work, as a crashed runner does. */
   agentFailure?: Error;
   /** Fails the agent run that starts as `stage` for the `count`th time, as a crashed runner does. */
