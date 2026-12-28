@@ -1,10 +1,18 @@
 import { expect, test } from "bun:test";
-import { readdir, readFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
 
 const root = path.resolve(import.meta.dir, "../..");
 const read = (file: string) => readFile(path.join(root, file), "utf8");
+
+const gte = (a: string, b: string) => {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return (x[i] ?? 0) > (y[i] ?? 0);
+  return true;
+};
 
 type Step = { uses?: string; with?: Record<string, unknown> };
 
@@ -91,13 +99,6 @@ test("bun.lock agrees with package.json and resolves at or above each floor", as
   };
   const lock = await read("bun.lock");
   const workspace = lock.slice(lock.indexOf('"workspaces"'), lock.indexOf('"packages"'));
-  const ver = (s: string) => s.split(".").map(Number);
-  const gte = (a: string, b: string) => {
-    const x = ver(a);
-    const y = ver(b);
-    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return (x[i] ?? 0) > (y[i] ?? 0);
-    return true;
-  };
   for (const deps of [pkg.dependencies, pkg.devDependencies]) {
     for (const [name, spec] of Object.entries(deps)) {
       expect(workspace, name).toContain(`"${name}": "${spec}"`);
@@ -129,3 +130,100 @@ test("docs name Bun 1.5, not Bun 1.4", async () => {
     expect(text, file).not.toMatch(/Bun 1\.4|\) 1\.4\.|oven\/bun:1\.4/);
   }
 });
+
+function resolutions(lock: string, name: string): string[] {
+  const escaped = name.replace(/[/@]/g, "\\$&");
+  const re = new RegExp(`^\\s*"(?:[^"]*/)?${escaped}": \\["${escaped}@([^"]+)"`, "gm");
+  return [...lock.matchAll(re)].map((m) => m[1]!);
+}
+
+async function expectFloor(name: string, floor: string, major?: number): Promise<void> {
+  const found = resolutions(await read("bun.lock"), name);
+  expect(found.length, `${name} has no resolution in bun.lock`).toBeGreaterThan(0);
+  for (const v of found) {
+    expect(v, `${name}@${v} has an unsupported version format`).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(gte(v, floor), `${name}@${v} is below ${floor}`).toBe(true);
+    if (major !== undefined) expect(Number(v.split(".")[0]), `${name}@${v} left major ${major}`).toBe(major);
+  }
+}
+
+test("bun.lock resolves every hono at 4.13.16 or newer on major 4", async () => {
+  await expectFloor("hono", "4.13.16", 4);
+});
+
+test("bun.lock resolves every @hono/node-server at 2.1.6 or newer on major 2", async () => {
+  await expectFloor("@hono/node-server", "2.1.6", 2);
+});
+
+test("bun.lock resolves every body-parser at 2.4.0 or newer on major 2", async () => {
+  await expectFloor("body-parser", "2.4.0", 2);
+});
+
+test("bun.lock resolves every cross-spawn at 7.1.1 or newer", async () => {
+  await expectFloor("cross-spawn", "7.1.1");
+});
+
+test("bun.lock resolves every fast-uri at 3.1.9 or newer on major 3", async () => {
+  await expectFloor("fast-uri", "3.1.9", 3);
+});
+
+test("bun.lock resolves every ip-address at 10.7.4 or newer", async () => {
+  await expectFloor("ip-address", "10.7.4");
+});
+
+test("bun.lock resolves every qs at 6.16.1 or newer on major 6", async () => {
+  await expectFloor("qs", "6.16.1", 6);
+});
+
+test("the locked @hono/node-server peer range admits the resolved hono", async () => {
+  const lock = await read("bun.lock");
+  const peer = lock.match(/"@hono\/node-server": \["@hono\/node-server@[^"]+", "", \{ "peerDependencies": \{ "hono": "([^"]+)" \}/);
+  expect(peer, "@hono/node-server hono peer range missing from bun.lock").not.toBeNull();
+  const honoVersions = resolutions(lock, "hono");
+  expect(honoVersions.length).toBeGreaterThan(0);
+  const alternatives = peer![1]!.split("||").map((a) => a.trim());
+  for (const v of honoVersions) {
+    const m = Number(v.split(".")[0]);
+    expect(m, `hono@${v} must stay on 4.x`).toBe(4);
+    const admitted = alternatives.some((alt) => alt.match(/^\^(\d+)(?:\.|$)/)?.[1] === String(m));
+    expect(admitted, `peer range "${peer![1]}" does not admit hono@${v}`).toBe(true);
+  }
+});
+
+test("the Tests and typecheck job installs only with a frozen lockfile", async () => {
+  const wf = parse(await read(".github/workflows/check.yml")) as {
+    jobs: Record<string, { name?: string; steps: Array<{ run?: string }> }>;
+  };
+  const job = Object.values(wf.jobs).find((j) => j.name === "Tests and typecheck");
+  expect(job).toBeDefined();
+  const commands = job!.steps
+    .flatMap((s) => (s.run ?? "").split(/\n|&&|\|\||;/))
+    .map((c) => c.trim())
+    .filter((c) => /\bbun install\b/.test(c));
+  expect(commands).toContain("bun install --frozen-lockfile");
+  for (const c of commands) expect(c, `install without frozen lockfile: ${c}`).toContain("--frozen-lockfile");
+});
+
+test("the committed bun.lock installs unchanged under --frozen-lockfile", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lock-"));
+  try {
+    for (const f of ["package.json", "bun.lock", "bunfig.toml"]) {
+      await copyFile(path.join(root, f), path.join(dir, f));
+    }
+    const before = await readFile(path.join(dir, "bun.lock"), "utf8");
+    const p = Bun.spawnSync(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const stderr = p.stderr.toString();
+    if (p.exitCode !== 0 && /ConnectionRefused|ConnectionClosed|FailedToOpenSocket|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|Unable to connect|network is unreachable/i.test(stderr)) {
+      console.warn(`SKIPPED: npm registry unreachable, frozen install not verified: ${stderr.slice(0, 300)}`);
+      return;
+    }
+    expect(p.exitCode, stderr).toBe(0);
+    expect(await readFile(path.join(dir, "bun.lock"), "utf8")).toBe(before);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 180000);
