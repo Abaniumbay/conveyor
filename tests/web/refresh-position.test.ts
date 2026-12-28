@@ -2069,6 +2069,7 @@ describe("dashboard live refresh position", () => {
       commandDelay = 1_000;
       await page.locator('article.issue[data-issue-id="switch"] .card-open').click();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open] .manual-gate-switch"));
+      await page.locator('dialog.issue-details[open] [data-summary-section="manual-gates"] > summary').click();
       await page.locator("dialog.issue-details[open] .manual-gate-switch").click();
       await Promise.all([page.waitForURL("**/board"), page.keyboard.press("Escape")]);
       await page.locator('article.issue[data-issue-id="next"] .card-open').click();
