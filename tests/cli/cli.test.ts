@@ -1784,6 +1784,17 @@ describe("config check of the packaged placeholder steps under stage names the u
     expect(text.out + text.err).toContain("mine");
     expect(text.out + text.err).toContain("deployScript");
   });
+  test("AC-29.1: a local pipeline's step with the packaged stage and step ids is checked although another pipeline declares the placeholder", async () => {
+    const { root, entrypoint, placeholders } = await renamedHome({ deploy: "ship" });
+    const own = `{ id: ship, concurrency: 1, actions: [{ id: deployScript, task: script.run, with: { script: ${placeholders.deployScript}, interpreter: [${MISSING}], recovery: reconcile } }], exit-gate: [{ id: done, task: script.succeeded, with: { run: deployScript } }] }`;
+    // `stages:` and `pipelines:` cannot be mixed, so the packaged list becomes a pipeline of its own beside the operator's.
+    await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace(/stages: (!include \S+)/, `pipelines:\n  packaged: { stages: $1 }\n  own: { stages: [${own}] }`));
+    const repository = path.join(root, "config/repositories/app.yaml");
+    await writeFile(repository, `${await readFile(repository, "utf8")}pipeline: own\n`);
+    const { text, json, parsed } = await check(root);
+    expect([text.code, json.code]).toEqual([EXIT.config, EXIT.config]);
+    expect(parsed.sandboxSetupErrors).toEqual([expect.objectContaining({ repository: "app", stage: "ship", step: "deployScript" })]);
+  });
   test("AC-29.1: a repository override at the packaged path that changes the step's settings is checked as the operator's own", async () => {
     const { root, placeholders } = await renamedHome({ deploy: "ship" });
     const repository = path.join(root, "config/repositories/app.yaml");

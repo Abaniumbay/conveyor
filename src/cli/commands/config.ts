@@ -5,7 +5,7 @@ import { stringify } from "yaml";
 import { BUILTIN_FILES, builtinDigest } from "../../config/builtin";
 import { redactSecrets } from "../../config/compose";
 import { isNativeStage, STAGES_PIPELINE } from "../../config/schema";
-import { ConfigError, loadConfig, type ConveyorConfig } from "../../config/load";
+import { ConfigError, loadConfig, stepKey, type ConveyorConfig } from "../../config/load";
 import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
 import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
@@ -222,7 +222,7 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
       const parsed = definition.config!.safeParse(action.with);
       if (!parsed.success) return [];
       const step = parsed.data as { script: string; interpreter?: string[]; readableFiles?: string[]; settings?: never };
-      if (declaredByDefaults.has(`${stage}/${action.id}`) && path.dirname(resolveFilesystemPath(path.resolve(folder, step.script))) === packagedRoot && !overridden.has(`${repository}/${stage}/${action.id}`)) return [];
+      if (declaredByDefaults.has(stepKey([config.repositories[repository]?.pipeline ?? "", stage, action.id])) && path.dirname(resolveFilesystemPath(path.resolve(folder, step.script))) === packagedRoot && !overridden.has(stepKey([repository, stage, action.id]))) return [];
       checked += 1;
       const failure = checkSandboxedScriptSetup({
         config, repositoryId: repository, repositoryFolder: folder, workspace: null, stageId: stage,

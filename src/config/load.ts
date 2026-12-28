@@ -16,7 +16,7 @@ import { ConfigError, safeYamlDiagnostic } from "./errors";
 import { materialiseImport, parseImportSpec, type ImportSpec, type ResolvedImport } from "./import";
 import { protectedServiceLocations, resolveToolchainPaths } from "../isolation/toolchain-paths";
 import { normalizeRoleDocuments } from "./roles";
-import { configSchema, fieldIssues, removedKeyIssues, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, type ConveyorConfigData, type McpServers, type ProviderEntry } from "./schema";
+import { configSchema, fieldIssues, removedKeyIssues, harnessLevelSettingsSchema, isHarnessRunner, isNativeStage, JSON_PROCESS_RUNNER, STAGES_PIPELINE, type ConveyorConfigData, type McpServers, type ProviderEntry } from "./schema";
 import { mcpServerErrors, mcpServerLevels, mcpServersWithheld, stageAgents, unreadableMcpServerWarnings } from "./mcp-servers";
 import type { HarnessProfile } from "../harness/types";
 import type { HarnessPlugin, Plugin } from "../core/plugins";
@@ -46,9 +46,9 @@ export interface ConveyorConfig extends ConveyorConfigData {
   root: string;
   /** Compiled plans of the native-only repositories (empty when compilation is skipped). */
   plans: CompiledPipeline[];
-  /** The script steps (`<stage id>/<step id>`) declared by the packaged defaults rather than written by the operator. */
+  /** The script steps (`stepKey([pipeline, stage id, step id])`) declared by the packaged defaults rather than written by the operator. */
   packagedScriptSteps?: string[];
-  /** The script steps (`<repository>/<stage id>/<step id>`) a repository override sets `with` for: the operator configured them explicitly. */
+  /** The script steps (`stepKey([repository, stage id, step id])`) a repository override sets `with` for: the operator configured them explicitly. */
   overriddenScriptSteps?: string[];
   /** The pinned reference-configuration import, when the local files declare one. */
   import?: Pick<ResolvedImport, "repository" | "ref" | "path" | "sha">;
@@ -887,9 +887,9 @@ export function homeLayout(home: string): Record<"database" | "logs" | "workspac
 }
 
 /** The merged configuration document before validation: every file read, paths resolved, defaults applied. */
-/** The script steps (`<stage id>/<step id>`) a document declares in a file under `packaged.root`, the packaged defaults the home materialises. */
+/** The script steps (`[pipeline, stage id, step id]` keys) a document declares in a file under `packaged.root`, the packaged defaults the home materialises. */
 function recordPackagedSteps(document: ConfigurationDocument, baseOf: BaseDirectory, packaged: { root: string; steps: Set<string> }): void {
-  const lists = [{ stages: document.stages, path: ["stages"] }, ...Object.entries(isObject(document.pipelines) ? document.pipelines : {}).map(([name, pipeline]) => ({ stages: isObject(pipeline) ? pipeline.stages : undefined, path: ["pipelines", name, "stages"] }))];
+  const lists = [{ pipeline: STAGES_PIPELINE, stages: document.stages, path: ["stages"] }, ...Object.entries(isObject(document.pipelines) ? document.pipelines : {}).map(([name, pipeline]) => ({ pipeline: name, stages: isObject(pipeline) ? pipeline.stages : undefined, path: ["pipelines", name, "stages"] }))];
   for (const list of lists.filter((entry) => Array.isArray(entry.stages))) {
     for (const [index, stage] of (list.stages as unknown[]).entries()) {
       for (const group of isObject(stage) ? (["actions", "exit-gate"] as const) : []) {
@@ -897,7 +897,7 @@ function recordPackagedSteps(document: ConfigurationDocument, baseOf: BaseDirect
         for (const [position, entry] of (Array.isArray(entries) ? entries : []).entries()) {
           const base = baseOf([...list.path, String(index), group, String(position), "with", "script"]);
           if (isObject(entry) && entry.task === "script.run" && typeof entry.id === "string" && (base + path.sep).startsWith(packaged.root + path.sep)) {
-            packaged.steps.add(`${(stage as Record<string, unknown>).id}/${entry.id}`);
+            packaged.steps.add(stepKey([list.pipeline, String((stage as Record<string, unknown>).id), entry.id]));
           }
         }
       }
@@ -905,13 +905,16 @@ function recordPackagedSteps(document: ConfigurationDocument, baseOf: BaseDirect
   }
 }
 
-/** The steps (`<repository>/<stage id>/<step id>`) that a repository's stage overrides give settings. */
+/** An unambiguous key for a script step, whatever characters its parts hold. */
+export const stepKey = (parts: string[]): string => JSON.stringify(parts);
+
+/** The steps (`[repository, stage id, step id]` keys) that a repository's stage overrides give settings. */
 function overriddenSteps(merged: ConfigurationDocument): string[] {
   const repositories = isObject(merged.repositories) ? Object.entries(merged.repositories) : [];
   return repositories.flatMap(([name, repository]) =>
     Object.entries(isObject(repository) && isObject(repository.overrides) && isObject(repository.overrides.stages) ? repository.overrides.stages : {}).flatMap(([stageId, stage]) =>
       (["actions", "exit-gate"] as const).flatMap((group) =>
-        Object.entries(isObject(stage) && isObject(stage[group]) ? (stage[group] as Record<string, unknown>) : {}).flatMap(([stepId, override]) => (isObject(override) && override.with !== undefined ? [`${name}/${stageId}/${stepId}`] : [])),
+        Object.entries(isObject(stage) && isObject(stage[group]) ? (stage[group] as Record<string, unknown>) : {}).flatMap(([stepId, override]) => (isObject(override) && override.with !== undefined ? [stepKey([name, stageId, stepId])] : [])),
       ),
     ),
   );
