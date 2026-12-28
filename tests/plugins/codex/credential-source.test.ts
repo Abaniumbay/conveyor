@@ -105,11 +105,15 @@ describe("codexCredentialSource", () => {
     const { tokens, tokenUrl, ca } = await endpoint((_body, count) => count === 1
       ? { status: 200, body: issued(newAccess, "REAL-REFRESH-2"), gate }
       : { status: 400, body: '{"error":"invalid_grant"}' });
-    const source = codexCredentialSource({ serviceHome, mode: "chatgpt", tokenUrl, ca });
+    // Each caller reads the clock once when it finds the token stale, just before it joins the one refresh, and the refresh itself reads it once.
+    let reads = 0;
+    const source = codexCredentialSource({ serviceHome, mode: "chatgpt", tokenUrl, ca, now: () => { reads += 1; return Date.now(); } });
 
     const first = source();
     await until(() => tokens().length === 1);
     const others = [source(), source(), source()];
+    // The answer is held until every other caller has found the old token and joined the refresh in flight.
+    await until(() => reads >= 2 + others.length);
     open();
     const results = await Promise.all([first, ...others]);
     expect(results).toEqual([newAccess, newAccess, newAccess, newAccess]);
@@ -126,11 +130,14 @@ describe("codexCredentialSource", () => {
     const { tokens, tokenUrl, ca } = await endpoint((_body, count) => count === 1
       ? { status: 200, body: issued(newAccess, "REAL-REFRESH-2"), gate }
       : { status: 400, body: '{"error":"invalid_grant"}' });
-    const sources = [1, 2, 3].map(() => codexCredentialSource({ serviceHome, mode: "chatgpt", tokenUrl, ca }));
+    let reads = 0;
+    const sources = [1, 2, 3].map(() => codexCredentialSource({ serviceHome, mode: "chatgpt", tokenUrl, ca, now: () => { reads += 1; return Date.now(); } }));
 
     const first = sources[0]!();
     await until(() => tokens().length === 1);
     const others = sources.slice(1).map((source) => source());
+    // The answer is held until the other sources have found the old token and joined the refresh in flight.
+    await until(() => reads >= 2 + others.length);
     open();
     const results = await Promise.all([first, ...others]);
     expect(results).toEqual([newAccess, newAccess, newAccess]);

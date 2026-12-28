@@ -37,6 +37,20 @@ async function endpoint(answer: (body: string, count: number) => { status: numbe
   return { server, tokens, seams: { refreshUrl: `https://localhost:${server.port}/oauth/token`, ca: server.cert } };
 }
 
+/**
+ * Credential sources over one login, that count each time one reads the clock. A caller reads it once when it finds the
+ * token expired, just before it joins the refresh, and the refresh in flight reads it once more: `joined()` is the
+ * number of callers that have joined it besides the first.
+ */
+function sources(directories: string[], seams: { refreshUrl: string; ca: string }) {
+  let reads = 0;
+  const credentials = directories.map((directory) => piCredentialSource({
+    serviceDirectory: directory, provider: "openai-codex", accountId: undefined, tokenUrl: seams.refreshUrl, ca: seams.ca,
+    now: () => { reads += 1; return Date.now(); },
+  }));
+  return { credentials, joined: () => Math.max(0, reads - 2) };
+}
+
 async function route(directory: string, seams?: { refreshUrl: string; ca: string }): Promise<Extract<PiRoute, { routed: true }>> {
   const planned = await planPiRoute({ provider: "openai-codex", serviceDirectory: directory, variables: {}, seams });
   if (!planned.routed) throw new Error("expected a routed subscription login");
@@ -95,16 +109,19 @@ describe("planPiRoute for the openai-codex subscription", () => {
     expect(JSON.parse(await readFile(file, "utf8"))["openai-codex"].refresh).toBe("real-refresh-1");
   });
 
-  test("AC-4.2: distinct routes over one file share a single refresh, for many simultaneous requests", async () => {
+  test("AC-4.2: distinct sources over one file share a single refresh, for many simultaneous requests", async () => {
     const { directory } = await service({ "openai-codex": login(Date.now() - HOUR) });
-    // The one answer is held until all six calls have started: none can have seen a refreshed record.
+    // The one answer is held until all six calls have found the old token and joined the refresh in flight: none can have seen a refreshed record.
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const answers = await endpoint((_, count) => (count === 1 ? { status: 200, body: issued(), gate } : { status: 400, body: '{"error":"invalid_grant"}' }));
-    const routes = [await route(directory, answers.seams), await route(directory, answers.seams)];
-    const calls = routes.flatMap(({ policy }) => [policy.credential(), policy.credential(), policy.credential()]);
+    const { credentials, joined } = sources([directory, directory], answers.seams);
+    const first = credentials[0]!();
+    await waitUntil(() => answers.tokens().length === 1);
+    const others = [credentials[0]!(), credentials[0]!(), credentials[1]!(), credentials[1]!(), credentials[1]!()];
+    await waitUntil(() => joined() >= others.length);
     release();
-    const results = await Promise.all(calls);
+    const results = await Promise.all([first, ...others]);
     expect(results).toEqual(Array(6).fill("new-access"));
     expect(answers.tokens()).toHaveLength(1);
   });
@@ -258,10 +275,12 @@ describe("planPiRoute for the openai-codex subscription", () => {
     let open!: () => void;
     const gate = new Promise<void>((resolve) => { open = resolve; });
     const answers = await endpoint((_body, count) => (count === 1 ? { status: 200, body: issued(), gate } : { status: 400, body: "{}" }));
-    const routes = await Promise.all([directory, ...aliases].map((alias) => route(alias, answers.seams)));
-    const first = routes[0]!.policy.credential();
+    const { credentials, joined } = sources([directory, ...aliases], answers.seams);
+    const first = credentials[0]!();
     await waitUntil(() => answers.tokens().length === 1);
-    const others = routes.slice(1).map((planned) => planned.policy.credential());
+    const others = credentials.slice(1).map((credential) => credential());
+    // The answer is held until the other callers have found the old token and joined the refresh in flight.
+    await waitUntil(() => joined() >= others.length);
     open();
     expect(await Promise.all([first, ...others])).toEqual(["new-access", "new-access", "new-access"]);
     expect(answers.tokens()).toHaveLength(1);

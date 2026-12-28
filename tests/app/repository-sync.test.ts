@@ -21,7 +21,7 @@ async function setup(options: { webhook?: boolean } = {}) {
     recovered: [] as string[], scratch: 0, answers: 0, ciEvents: [] as string[], listings: [] as Array<string | undefined>,
     order: [] as string[], issueReads: [] as string[], provenance: [] as number[],
   };
-  const failures = { issue: null as number | null, listing: null as Error | null, labels: null as Error | null, relationships: null as Error | null, relationshipDelay: 0, gone: new Set<number>() };
+  const failures = { issue: null as number | null, listing: null as Error | null, labels: null as Error | null, relationships: null as Error | null, relationshipGate: null as Promise<void> | null, gone: new Set<number>() };
   const source = {
     ...world.items.client,
     listIssues: async (_address: string, listing?: { since?: string }) => {
@@ -71,7 +71,7 @@ async function setup(options: { webhook?: boolean } = {}) {
     relabelOldPausedItems: async () => {},
     reconcileRelationships: async (_repositoryId, _address, scope) => {
       calls.relationships.push(scope === null ? null : [...scope]);
-      if (failures.relationshipDelay) await Bun.sleep(failures.relationshipDelay);
+      if (failures.relationshipGate) await failures.relationshipGate;
       if (failures.relationships) throw failures.relationships;
       calls.order.push("relationships");
     },
@@ -490,8 +490,15 @@ describe("loading relationships on a delivery", () => {
   test("a discovered item has its relationships reloaded, awaited, before the scheduler runs", async () => {
     const { world, sync, calls, failures } = await setup();
     const issue = world.items.add(5, ["conveyor", "conveyor:implementation"]);
-    failures.relationshipDelay = 20;
+    // The relationship read is held at its outer edge once it has been asked for.
+    let release!: () => void;
+    failures.relationshipGate = new Promise<void>((resolve) => { release = resolve; });
     sync.reactToObservation(labeled(5, issue));
+    await waitUntil(() => calls.relationships.length === 1);
+    // While the read is held the scheduler has not run, and nothing else has been recorded.
+    expect(calls.scheduled).toBe(0);
+    expect(calls.order).toEqual([]);
+    release();
     await sync.webhooksSettled();
     expect(calls.relationships).toEqual([[5]]);
     expect(calls.order).toEqual(["relationships", "schedule", "refresh"]);

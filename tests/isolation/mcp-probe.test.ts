@@ -1,12 +1,15 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, jest, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 
 import { probeMcpServer, probeMcpServers } from "../../src/isolation/mcp-probe";
 import { bwrapUnavailableReason } from "../support/bwrap";
+import { advance, until } from "../support/wait";
 
 const directories: string[] = [];
+afterEach(() => { jest.useRealTimers(); });
 afterAll(async () => { await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true }))); });
 
 async function script(source: string): Promise<{ command: string; args: string[]; env: Record<string, string> }> {
@@ -36,9 +39,21 @@ describe("probeMcpServer", () => {
   });
 
   test("a server that never answers initialize is reported as not answering within its startup timeout", async () => {
-    const server = await script(`setInterval(() => {}, 1000);`);
-    const result = await probeMcpServer({ ...server, startupTimeoutSec: 0.3 }, { cwd: tmpdir() });
-    expect(result).toEqual({ ok: false, reason: "timeout", detail: "did not answer initialize within 0.3s" });
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-mcp-"));
+    directories.push(directory);
+    const ready = path.join(directory, "ready");
+    // The server says it runs and then holds: it never answers and never ends before the probe stops it.
+    const server = await script(`require("fs").writeFileSync(${JSON.stringify(ready)}, ""); setInterval(() => {}, 1000);`);
+    jest.useFakeTimers();
+    const probing = probeMcpServer({ ...server, startupTimeoutSec: 0.3 }, { cwd: tmpdir() });
+    let result: Awaited<typeof probing> | undefined;
+    void probing.then((found) => { result = found; });
+    // Running and held: the startup timeout has not been reached on the test's clock, so there is no result yet.
+    await until(() => existsSync(ready));
+    await advance(299);
+    expect(result).toBeUndefined();
+    await advance(1);
+    expect(await probing).toEqual({ ok: false, reason: "timeout", detail: "did not answer initialize within 0.3s" });
   });
 
   test("a server that answers initialize passes", async () => {
@@ -61,12 +76,25 @@ describe("probeMcpServer", () => {
 });
 
 describe("probeMcpServer deadline", () => {
-  test("a server that closes its output but keeps running is reported within the startup timeout", async () => {
-    const result = await probeMcpServer(
-      { command: "/bin/sh", args: ["-c", "exec 1>&-; sleep 5"], env: {}, startupTimeoutSec: 0.3 },
-      { cwd: tmpdir() },
-    );
-    expect(result.ok).toBe(false);
+  test("a server that closes its output but keeps running is reported at the startup timeout", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-mcp-"));
+    directories.push(directory);
+    const [ready, release] = [path.join(directory, "ready"), path.join(directory, "release")];
+    // It closes its output, says so, and keeps running until the test lets it go (or the probe stops it).
+    const held = `exec 1>&-; : > ${ready}; while [ ! -e ${release} ]; do sleep 0.05; done`;
+    jest.useFakeTimers();
+    const probing = probeMcpServer({ command: "/bin/sh", args: ["-c", held], env: {}, startupTimeoutSec: 0.3 }, { cwd: tmpdir() });
+    let result: Awaited<typeof probing> | undefined;
+    void probing.then((found) => { result = found; });
+    try {
+      await until(() => existsSync(ready));
+      await advance(299);
+      expect(result).toBeUndefined();
+      await advance(1);
+      expect(await probing).toMatchObject({ ok: false, reason: "timeout" });
+    } finally {
+      await writeFile(release, "");
+    }
   });
 });
 

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -15,11 +15,12 @@ import { startScriptConfinement } from "../../src/isolation/script-launch";
 import { startScriptLaunch } from "../../src/isolation/script-network";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
-import { until as waitUntil } from "../support/wait";
+import { advance, until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
+  jest.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -158,9 +159,25 @@ esac
     const { egress } = await policy(["api.example.com"]);
     const dir = await directory("cv-cns-");
     const executable = path.join(dir, "engine");
-    writeFileSync(executable, `#!/bin/sh\ncase "$1" in run) exec sleep 30 ;; esac\nexit 0\n`);
+    const started = path.join(dir, "started");
+    // The holder starts, says so in a file and then holds without ever listening.
+    writeFileSync(executable, `#!/bin/sh\ncase "$1" in run) : > "${started}"; exec sleep 30 ;; esac\nexit 0\n`);
     chmodSync(executable, 0o755);
-    await expect(startContainerNetwork({ ...options(executable, path.join(await directory(), "net"), egress), engine: { ...options(executable, "", egress).engine, readyTimeoutMs: 300 } })).rejects.toThrow(/did not start listening within 300ms/);
+    jest.useFakeTimers();
+    try {
+      const starting = startContainerNetwork({ ...options(executable, path.join(await directory(), "net"), egress), engine: { ...options(executable, "", egress).engine, readyTimeoutMs: 300 } });
+      const outcome = starting.then(() => "started", (error: Error) => error);
+      let settled = false;
+      void outcome.then(() => { settled = true; });
+      // The holder runs and is held: on the test's clock the bound is not reached until the clock moves.
+      await waitUntil(() => existsSync(started));
+      await advance(299);
+      expect(settled).toBe(false);
+      await advance(1);
+      expect(String(await outcome)).toMatch(/did not start listening within 300ms/);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("AC-6.4: close removes the holder and the sockets, is repeatable, ends live connections and frees the directory; two live networks on one directory are refused", async () => {
