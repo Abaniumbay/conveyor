@@ -309,7 +309,7 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
     ? [...(options.ciGateStage ? [ciGate] : []), ...(options.codeGuardStages ? [polish, audit] : []), stage]
     : [stage]);
   const withChecks = stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
-  return options.renameStages ? renamedStages(withChecks, options.renameStages) : withChecks;
+  return options.renameStages ? renamedStages(withChecks as RenamableStage[], options.renameStages) : withChecks;
 }
 
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
