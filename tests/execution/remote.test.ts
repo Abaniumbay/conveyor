@@ -1146,7 +1146,7 @@ describe("a step on a worker whose container was killed for memory", () => {
   const FAILED = `cat > /dev/null; printf '{"outcome":"failure","summary":"bad","reason":"two tests failed"}'`;
   const CRASH = "cat > /dev/null; echo broken >&2; exit 3";
   const STOPPED = { status: "fail", route: { stop: "needs-intervention" } };
-  const killed = async (options: RemoteWorldOptions = { root: { resources: { memory: "64MiB" } } }, kills: { count?: number; only?: string[] } = {}) => {
+  const killed = async (options: RemoteWorldOptions = { root: { resources: { memory: "64MiB" } } }, kills: Parameters<Awaited<ReturnType<typeof world>>["podman"]["killsForMemory"]>[0] = {}) => {
     const w = await world(options);
     await w.podman.killsForMemory(kills);
     return w;
@@ -1174,7 +1174,7 @@ describe("a step on a worker whose container was killed for memory", () => {
     // An observation that cannot tell stops too, and says what the kill was.
     const undecided = await (await killed()).run(observed(`{"state":"indeterminate","reason":"cannot tell"}`), { recovery: "reconcile", resumed: true }) as { message: string };
     expect(undecided).toMatchObject(STOPPED);
-    expect(undecided.message).toMatch(/out of memory/i);
+    expect(undecided.message).toContain("a process was killed because memory ran out");
     expect(undecided.message).toContain("settings.resources.memory");
     // Without a kill, and with a valid success, the observation keeps its ways.
     const clean = await world({});
@@ -1188,13 +1188,18 @@ describe("a step on a worker whose container was killed for memory", () => {
     expect(await w.run(FAILED)).toMatchObject(STOPPED);
   });
 
-  test("AC-3.1, AC-6.1: the reason says that an out-of-memory kill was the cause and which setting to raise, for a crash and a reported failure", async () => {
+  test("AC-2.1, AC-3.1: the reason says that a process was killed because memory ran out, gives the limit and the peak and says which setting to raise, for a crash and a reported failure", async () => {
     for (const body of [CRASH, FAILED]) {
       const w = await killed();
-      const { message } = await w.run(body) as { message: string };
-      expect(message).toMatch(/out of memory/i);
-      expect(message).toMatch(/killed/i);
+      const outcome = await w.run(body) as { message: string };
+      expect(outcome).toMatchObject(STOPPED);
+      const { message } = outcome;
+      expect(message).toContain("a process was killed because memory ran out");
+      expect(message).toContain("limit 64MiB");
+      expect(message).toContain("peak 60MiB");
       expect(message).toContain("settings.resources.memory");
+      expect(message).not.toMatch(/container ran out of memory/i);
+      expect(warnings(w)).toHaveLength(1);
       expect(message).not.toMatch(/process exited with code 3/);
       expect(message).not.toMatch(/uncommitted changes/);
     }
@@ -1224,20 +1229,38 @@ describe("a step on a worker whose container was killed for memory", () => {
     expect(run![run!.indexOf("--memory") + 1]).toBe("1073741824b");
   });
 
-  test("AC-8.1: a script that reports success still passes, with its result unchanged, and the gate passes", async () => {
+  test("AC-2.6: a recorded kill whose peak was not recorded, or is garbled, says the peak is not known and the event holds null", async () => {
+    for (const peak of [false, "garbled\n"] as const) {
+      const w = await killed(undefined, { peak });
+      const { message } = await w.run("cat > /dev/null; exit 3") as { message: string };
+      expect(message).toContain("a process was killed because memory ran out");
+      expect(message).toContain("limit 64MiB");
+      expect(message).toContain("peak not known");
+      expect(message).not.toMatch(/peak \d/);
+      expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ memory: 64 * 1024 ** 2, peak: null }]);
+    }
+  });
+
+  test("AC-1.1, AC-8.1: a script that reports success still passes, with its result unchanged, and the gate passes", async () => {
     const w = await killed();
     const outcome = await w.run(`cat > /dev/null; ${OK}`);
+    expect(JSON.stringify(outcome)).not.toMatch(/memory/i);
+    expect(await w.leftovers()).toEqual(NOTHING);
+    expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(outcome).toMatchObject({ status: "pass", output: { passed: true, outputTail: `{"outcome":"success","summary":"ok"}` } });
     const gate = await runTask(registry.require("script.succeeded"), { config: { run: "check" }, context: { script: { results: { check: (outcome as { output: unknown }).output } } } as never, deps: {} as never, instance: { id: "gate", stage: "implementation", idempotencyKey: "k", resumed: false } });
     expect(gate).toMatchObject({ status: "pass" });
   });
 
-  test("AC-9.1: a success after kills leaves one warning of the step in the history and the execution stays done", async () => {
+  test("AC-1.1, AC-12.2: a success after one kill or after three leaves one warning of the step with the limit and the recorded peak, read after the container ended, and the execution stays done", async () => {
+    const one = await killed();
+    await one.run(`cat > /dev/null; ${OK}`);
+    expect(warnings(one).map(({ payload }) => payload)).toMatchObject([{ kind: "script", memory: 64 * 1024 ** 2, peak: 60 * 1024 ** 2 }]);
     const w = await killed({ root: { resources: { memory: "64MiB" } } }, { count: 3 });
     await w.run(`cat > /dev/null; ${OK}`);
     const events = warnings(w);
     expect(events).toHaveLength(1);
-    expect(events[0]?.payload).toMatchObject({ kind: "script", stage: "implementation", memory: 64 * 1024 ** 2 });
+    expect(events[0]?.payload).toMatchObject({ kind: "script", stage: "implementation", memory: 64 * 1024 ** 2, peak: 60 * 1024 ** 2 });
     const [execution] = w.executions();
     expect(events[0]?.payload).toMatchObject({ executionId: execution?.id });
     expect(execution?.outcome).toBe("done");
@@ -1334,19 +1357,26 @@ describe("a step on a worker whose container was killed for memory", () => {
     expect(warnings(w)).toHaveLength(1);
   });
 
-  test("AC-2.1: the exit 137 of the killed process itself, with a recorded kill, stops for intervention with one container and one warning", async () => {
-    const w = await killed();
-    const { message } = await w.run("cat > /dev/null; kill -9 $$") as { message: string };
-    expect(await w.runs()).toHaveLength(1);
-    expect(message).toMatch(/out of memory/i);
-    expect(message).toContain("64MiB");
-    expect(message).toContain("settings.resources.memory");
-    expect(warnings(w)).toHaveLength(1);
+  test("AC-2.1: a nonzero exit, and the exit 137 of the killed process itself, with a recorded kill, stop for intervention with one container and one warning each", async () => {
+    for (const script of ["cat > /dev/null; echo broken >&2; exit 3", "cat > /dev/null; kill -9 $$"]) {
+      const w = await killed();
+      const outcome = await w.run(script) as { message: string };
+      expect(outcome).toMatchObject(STOPPED);
+      expect(await w.runs()).toHaveLength(1);
+      expect(outcome.message).toContain("a process was killed because memory ran out");
+      expect(outcome.message).toContain("limit 64MiB");
+      expect(outcome.message).toContain("peak 60MiB");
+      expect(outcome.message).toContain("settings.resources.memory");
+      expect(outcome.message).not.toMatch(/container ran out of memory/i);
+      expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ memory: 64 * 1024 ** 2, peak: 60 * 1024 ** 2 }]);
+    }
   });
 
   test("AC-12.1: a kill that only the container's cgroup shows is not reported, and the result stays as the script gave it", async () => {
     const w = await world({ root: { resources: { memory: "64MiB" } } });
-    await w.podman.killsForMemory({ record: false, cgroup: true });
+    // The pids fixture holds the cgroup until the watch has asked for it (a limit that is never reached), so the events below were readable from outside.
+    await w.podman.reachesProcessLimit({ limit: 100, count: 0 });
+    await w.podman.killsForMemory({ record: "oom 0\noom_kill 0\n", peak: false, cgroup: "oom 1\noom_kill 1\n" });
     expect(await w.run(`cat > /dev/null; ${OK}`)).toMatchObject({ status: "pass", output: { passed: true } });
     expect(warnings(w)).toEqual([]);
   });
@@ -1354,7 +1384,7 @@ describe("a step on a worker whose container was killed for memory", () => {
   test("AC-12.4: a container that hit its process limit still reports the limit, and a memory kill in its cgroup does not make it look like a memory failure", async () => {
     const w = await world({ root: { resources: { memory: "64MiB" } } });
     await w.podman.reachesProcessLimit({ limit: 512 });
-    await w.podman.killsForMemory({ record: false, cgroup: true });
+    await w.podman.killsForMemory({ record: false, peak: false, cgroup: "oom 1\noom_kill 1\n" });
     const end = await ended(w, CRASH) as { message: string };
     expect(end.message).toMatch(/process limit/i);
     expect(end.message).toContain("512");

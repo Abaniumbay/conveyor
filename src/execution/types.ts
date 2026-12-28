@@ -29,6 +29,8 @@ export interface ProcessLimitWatch {
   finish(): Promise<number | null>;
   /** Whether the container's memory controller killed a process of it during the run; known once `finish` returned. */
   readonly killedForMemory: boolean;
+  /** The highest memory use in bytes the container recorded; null when it recorded none. Known once `finish` returned. */
+  readonly memoryPeak: number | null;
 }
 
 /** A started process: its output as it is written, its end, and the two ways to stop it. */
@@ -41,6 +43,8 @@ export interface ExecutionProcess {
   readonly processLimit?: number | null | undefined;
   /** Once it exited: whether its container killed a process of it for exceeding the container's memory limit, whatever the exit code. */
   readonly memoryKilled?: boolean | undefined;
+  /** With a memory kill: the highest memory use in bytes its container recorded; null or absent when it recorded none. */
+  readonly memoryPeak?: number | null | undefined;
   /** Asks the process to stop; safe after it ended. */
   terminate(): void;
   /** Ends the process at once; safe after it ended. */

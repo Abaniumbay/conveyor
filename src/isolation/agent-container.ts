@@ -467,7 +467,7 @@ export function agentContainerLaunch(options: {
     },
     watchProcessLimit() {
       if (!name) throw new Error("the harness's container has not started");
-      return watchProcessLimit(container.engine, prepared.executable, name, prepared.env, { captureFolder: captureFolder(), memoryLimit: container.resources?.memory });
+      return watchProcessLimit(container.engine, prepared.executable, name, prepared.env, { captureFolder: captureFolder() });
     },
     async execute(command) {
       if (!name) throw new Error("the harness's container has not started");
@@ -482,9 +482,8 @@ export function agentContainerLaunch(options: {
       } catch (error) {
         throw setup(error);
       } finally {
+        // The memory capture stays: closing happens when the process ends, before the worker has read it; the watch removes it once it has.
         await rm(environmentFile, { force: true });
-        const memoryCapture = name === undefined ? undefined : captureFolder();
-        if (memoryCapture !== undefined) await rm(memoryCapture, { recursive: true, force: true });
       }
     },
   };

@@ -446,8 +446,8 @@ function factsView(facts: StopFacts, stopId: string, stage: string | null, state
       };
     case "out-of-memory":
       return {
-        whatHappened: "A script step stopped because its container ran out of memory.",
-        cause: `A process in the step's container was killed because the container ran out of memory${facts.memory ? ` (limit ${facts.memory})` : ""}.`, certainty: "certain",
+        whatHappened: "A script step stopped because a process in its container was killed because memory ran out.",
+        cause: `A process in the step's container was killed because memory ran out (limit ${facts.memory ?? "not known"}, peak ${facts.peak ?? "not known"}).`, certainty: "certain",
         whoActs: "You: raise settings.resources.memory for the step, its stage, the repository or the root, then retry the item.",
         options: specOptions(stopId, revision(), stage, [
           { label: "Pause", kind: "pause", cost: PAUSE_COST, recommended: "The step would be killed again until the memory limit is raised; pause, raise it, then retry." },

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { assertServiceUser, CONTAINER_WORKSPACE, MEMORY_CAPTURE_FILE, MEMORY_CAPTURE_TARGET, createPod, dockerIdentityProblem, killedForOwnLimit, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
+import { assertServiceUser, CONTAINER_WORKSPACE, MEMORY_CAPTURE_FILE, MEMORY_CAPTURE_TARGET, createPod, dockerIdentityProblem, removeContainer, removeContainerArgv, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies, type ContainerLaunchSpec } from "../../src/isolation/container-launch";
 import { commandOf } from "../support/container-command";
 import { ENGINES, fakeEngines, type Engine } from "../support/fake-container-engine";
 import { fakePodman } from "../support/fake-podman";
@@ -30,16 +30,6 @@ describe("dockerIdentityProblem", () => {
 
   test("refuses output it cannot read instead of assuming the mapping", () => {
     for (const output of ["", "null", "not json"]) expect(dockerIdentityProblem(output)).toContain("unknown");
-  });
-});
-
-describe("killedForOwnLimit", () => {
-  test("a kill counts when the container's own limit was reached, and not when the kernel's OOM killer came from elsewhere", () => {
-    expect(killedForOwnLimit("low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\n")).toBe(true);
-    // A victim of an out-of-memory of the host or of an ancestor cgroup: the container never reached its own limit.
-    expect(killedForOwnLimit("low 0\nhigh 0\nmax 0\noom 0\noom_kill 1\n")).toBe(false);
-    expect(killedForOwnLimit("low 0\nhigh 0\nmax 3\noom 1\noom_kill 0\n")).toBe(false);
-    expect(killedForOwnLimit("")).toBe(false);
   });
 });
 

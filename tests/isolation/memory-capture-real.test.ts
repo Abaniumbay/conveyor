@@ -47,16 +47,18 @@ const reason = unusableReason(ENGINE);
 (reason ? describe.skip : describe)("the memory events a real podman container writes when its command ends", () => {
   test("AC-1.4: a container that ends without a kill hands its record to the host: the capture is written inside the real container, the container is gone, and no kill is reported", async () => {
     const run = await start(["sh", "-c", "echo hi; exit 3"]);
-    const watch = watchProcessLimit(ENGINE, ENGINE, run.name, environment(), { captureFolder: run.capture, memoryLimit: MEMORY });
+    const watch = watchProcessLimit(ENGINE, ENGINE, run.name, environment(), { captureFolder: run.capture });
     expect(await run.child.exited, await run.stderr()).toBe(3);
     expect(await run.stdout()).toBe("hi\n");
     const events = await run.read();
     expect(events).toMatch(/^oom_kill 0$/m);
     expect(events).toMatch(/^oom 0$/m);
-    expect((await readFile(path.join(run.capture, MEMORY_PEAK_FILE), "utf8")).trim()).toMatch(/^\d+$/);
+    const peak = (await readFile(path.join(run.capture, MEMORY_PEAK_FILE), "utf8")).trim();
+    expect(peak).toMatch(/^[1-9]\d*$/);
     expect(run.gone()).toBe(true);
     await watch.finish();
     expect(watch.killedForMemory).toBe(false);
+    expect(watch.memoryPeak).toBe(Number(peak));
   });
 
   test("AC-6.5: a signal to the engine client reaches the command, which ends the container with its own code, and the capture is written", async () => {

@@ -108,14 +108,14 @@ const isRun = name.startsWith("conveyor-agent-") || name.startsWith("conveyor-sc
 const pids = isRun && existsSync(directory + "/pids.json") ? read(directory + "/pids.json") : null;
 // A run container of a test that made the kernel kill processes of it for memory (every one, or those whose name, arguments or environment contain each of \`only\`): when its command ends it writes the fixed record text into its capture folder, as the wrapper does, and the engine's monitor writes an empty \`oom\` file into its own working directory.
 const memory = isRun && existsSync(directory + "/memory.json") && read(directory + "/memory.json").only.every((part) => [name, ...argv, variables].join("\\n").includes(part)) ? read(directory + "/memory.json") : null;
-if (pids || (memory && memory.cgroup)) mkdirSync(cgroup, { recursive: true });
+if (pids || (memory && memory.cgroup !== null)) mkdirSync(cgroup, { recursive: true });
 if (pids) {
   writeFileSync(cgroup + "/pids.events", "max " + pids.count + "\\n");
   writeFileSync(cgroup + "/pids.max", pids.limit + "\\n");
 }
 if (memory) {
-  // A cgroup that holds a kill nobody may read from outside: the kill is known only from the record.
-  if (memory.cgroup) writeFileSync(cgroup + "/memory.events", memory.record);
+  // A cgroup that holds its own text, which nothing may read from outside: a kill is known only from the record. It stays, as nothing here decides when a reader looks.
+  if (memory.cgroup !== null) writeFileSync(cgroup + "/memory.events", memory.cgroup);
   writeFileSync("oom", "");
 }
 `;
@@ -124,13 +124,14 @@ const CGROUP_TEARDOWN = `const code = await child.exited;
 if (memory) {
   const capture = mounts.find(([, target]) => target === "/conveyor/memory-capture");
   if (memory.record && capture) writeFileSync(capture[0] + "/memory.events", memory.record);
+  if (memory.peak && capture) writeFileSync(capture[0] + "/memory.peak", memory.peak);
 }
 if (pids) {
   // The engine's watcher is given the time it needs to look; the cgroup then goes with the container, as with --rm.
   for (let waited = 0; !existsSync(cgroup + "/inspected") && waited < 5000; waited += 20) await Bun.sleep(20);
   await Bun.sleep(300);
 }
-if (pids || memory?.cgroup) rmSync(cgroup, { recursive: true, force: true });
+if (pids) rmSync(cgroup, { recursive: true, force: true });
 `;
 
 /** The part of the stand-in that runs a command in a container. */
@@ -329,8 +330,8 @@ export async function fakePodman(directory: string) {
     },
     /** From now on the run containers (not the holders and probes) report that their pids controller rejected `count` forks and that their limit is `limit`; a count of zero is a limit never reached. */
     reachesProcessLimit: (reached: { limit: number; count?: number }) => writeFile(path.join(directory, "pids.json"), JSON.stringify({ limit: reached.limit, count: reached.count ?? 1 })),
-    /** From now on the run containers (only those whose name, arguments or environment contain each of \`only\`) write a FIXED record text, by default the events of \`count\` killed processes, into their capture folder when their command ends, and the engine's monitor writes an empty \`oom\` file into the working directory of its client. \`record\` replaces the text (false: none is written); \`cgroup\` also makes a cgroup that holds the record, which nothing may read. */
-    killsForMemory: (killed: { count?: number; only?: string[]; record?: string | false; cgroup?: boolean } = {}) => writeFile(path.join(directory, "memory.json"), JSON.stringify({ only: killed.only ?? [], record: killed.record === false ? "" : killed.record ?? `low 0\nhigh 0\nmax 0\noom ${killed.count ?? 1}\noom_kill ${killed.count ?? 1}\n`, cgroup: killed.cgroup ?? false })),
+    /** From now on the run containers (only those whose name, arguments or environment contain each of \`only\`) write a FIXED record text, by default the events of \`count\` killed processes, into their capture folder when their command ends, and the engine's monitor writes an empty \`oom\` file into the working directory of its client. \`record\` replaces the events text and \`peak\` the peak text (default 62914560, 60 MiB; false: none is written); \`cgroup\` makes a cgroup, reachable through inspect, whose memory.events holds that text, which nothing may read. */
+    killsForMemory: (killed: { count?: number; only?: string[]; record?: string | false; peak?: string | false; cgroup?: string } = {}) => writeFile(path.join(directory, "memory.json"), JSON.stringify({ only: killed.only ?? [], record: killed.record === false ? "" : killed.record ?? `low 0\nhigh 0\nmax 0\noom ${killed.count ?? 1}\noom_kill ${killed.count ?? 1}\n`, peak: killed.peak === false ? "" : killed.peak ?? "62914560\n", cgroup: killed.cgroup ?? null })),
     /** The run containers are not killed for memory again. */
     staysWithinMemory: () => rm(path.join(directory, "memory.json"), { force: true }),
     /** The run containers report nothing about a process limit again. */

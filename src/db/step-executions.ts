@@ -136,14 +136,14 @@ export class StepExecutions {
     })();
   }
 
-  /** Records the warning that a process of the step's container was killed for memory; once per execution. `memory` is the container's limit in bytes. */
-  memoryKilled(id: string, memory: number | null): void {
+  /** Records the warning that a process of the step's container was killed for memory; once per execution. `memory` is the container's limit in bytes, `peak` the highest use its record shows; each is null when not known. */
+  memoryKilled(id: string, memory: number | null, peak: number | null): void {
     this.#db.transaction(() => {
       const row = this.#db.query("SELECT item_id, stage_id, kind, run_id FROM step_executions WHERE id = ?").get(id) as { item_id: string; stage_id: string; kind: "agent" | "script"; run_id: string | null } | null;
       if (!row) return;
       const recorded = this.#db.query("SELECT 1 FROM events WHERE type = 'step.memoryKilled' AND issue_id = ? AND json_extract(payload_json, '$.executionId') = ?").get(row.item_id, id);
       if (recorded) return;
-      eventLog(this.#db).append("step.memoryKilled", { executionId: id, kind: row.kind, stage: row.stage_id, runId: row.run_id, memory: memory !== null && memory > 0 ? memory : null }, { issueId: row.item_id });
+      eventLog(this.#db).append("step.memoryKilled", { executionId: id, kind: row.kind, stage: row.stage_id, runId: row.run_id, memory: memory !== null && memory > 0 ? memory : null, peak: peak !== null && peak > 0 ? peak : null }, { issueId: row.item_id });
     })();
   }
 

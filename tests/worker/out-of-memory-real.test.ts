@@ -31,7 +31,11 @@ const reason = unusableReason(REAL_ENGINES[0]);
     const outcome = await w.run(`cat > /dev/null; ${ALLOCATE}; ${KILLED}; ${NO_OOM}; ${OK}`);
     expect(outcome).toMatchObject({ status: "pass", output: { passed: true } });
     const warnings = w.store.events().read({ issueId: "i1" }).filter((event) => event.type === "step.memoryKilled");
-    expect(warnings.map(({ payload }) => payload)).toMatchObject([{ kind: "script", memory: 64 * 1024 ** 2 }]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.payload).toMatchObject({ kind: "script", memory: 64 * 1024 ** 2 });
+    // The record's peak is a positive whole number; how close it is to the limit is not asserted.
+    const { peak } = warnings[0]!.payload as { peak: number };
+    expect(Number.isInteger(peak) && peak > 0).toBe(true);
     expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
     expect(Bun.spawnSync(["find", w.base, "-name", "oom", "-type", "f"]).stdout.toString()).toBe("");

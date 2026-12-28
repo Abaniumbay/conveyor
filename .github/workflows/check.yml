@@ -70,7 +70,7 @@ jobs:
           retention-days: 30
       - name: Download latest main LCOV
         if: github.event_name == 'pull_request'
-        uses: dawidd6/action-download-artifact@v28
+        uses: dawidd6/action-download-artifact@v22
         with:
           workflow: check.yml
           branch: main

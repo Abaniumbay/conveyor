@@ -3,7 +3,7 @@
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -341,23 +341,14 @@ const CGROUP_ROOT = "/sys/fs/cgroup";
 const INSPECT_MS = 5_000;
 const ASK_MS = 100;
 
-/** Whether a cgroup's `memory.events` says the cgroup itself reached its limit (`oom`) and the kernel then killed a process of it (`oom_kill`); a kill by an OOM of the host or an ancestor does not count. */
-export const killedForOwnLimit = (events: string): boolean => Number(/^oom (\d+)$/m.exec(events)?.[1] ?? 0) > 0 && Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0;
+/** Whether a container's memory record (a cgroup's `memory.events`) shows that the kernel killed a process of it for memory: `oom_kill` above 0. Nothing else decides, not the peak, not the limit. */
+const recordShowsKill = (events: string): boolean => Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0;
 
-/**
- * Whether the captured events and the highest memory use say the container reached its memory limit. A container's own view of its cgroup
- * is a child of the cgroup that carries the limit (`libpod-<id>.scope/container`), so a kill for that limit shows there as `oom_kill` with
- * `oom 0`: it counts when the container's highest use reached 90% of the limit, which a kill of the host's own memory pressure would not.
- */
-export function killedAtLimit(events: string, peak: string | null, limit: number | undefined): boolean {
-  if (killedForOwnLimit(events)) return true;
-  if (peak === null || limit === undefined || !(limit > 0)) return false;
-  const used = /^\d+$/.test(peak.trim()) ? Number(peak.trim()) : 0;
-  return Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0 && used >= limit * 0.9;
-}
+/** The peak the container recorded: a whole positive number of bytes, or null when the file is missing or says anything else. */
+const recordedPeak = (text: string | null): number | null => (text !== null && /^\d+$/.test(text.trim()) && Number(text.trim()) > 0 ? Number(text.trim()) : null);
 
-/** Where a watch looks for the container beside its name: the engine's id and pid files, the folder the container copies its memory events to, and its memory limit. */
-export interface ProcessLimitSources { captureFolder?: string | undefined; memoryLimit?: number | undefined }
+/** Where a watch looks for the container's own record: the folder the container writes its memory events and peak into when its command ends. */
+export interface ProcessLimitSources { captureFolder?: string | undefined }
 
 /**
  * Watches a Podman container: the forks its pids controller rejected (`pids.events`, `max N`, against the limit in `pids.max`), sampled
@@ -366,12 +357,13 @@ export interface ProcessLimitSources { captureFolder?: string | undefined; memor
  * events into `captureFolder` before it exits, and `finish()` reads that file once the container has ended. A watch never fails the run.
  */
 export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, sources: ProcessLimitSources = {}): ProcessLimitWatch {
-  const { captureFolder, memoryLimit } = sources;
+  const { captureFolder } = sources;
   const stopped = new AbortController();
   let folder: string | null = null;
   let limit: number | null = null;
   let rejected = false;
   let killed = false;
+  let peak: number | null = null;
   const sample = async (): Promise<void> => {
     if (folder === null) return;
     const [events, max] = await Promise.all([
@@ -411,11 +403,18 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
       await sample().catch(() => undefined);
       // The container wrote its own events when its command ended, before it exited: the file is complete now that the process has ended.
       const captured = engine === "podman" && captureFolder !== undefined ? readMemoryCapture(captureFolder) : null;
-      if (captured !== null && killedAtLimit(captured, readMemoryCapture(captureFolder!, MEMORY_PEAK_FILE), memoryLimit)) killed = true;
+      if (captured !== null && recordShowsKill(captured)) killed = true;
+      const recorded = engine === "podman" && captureFolder !== undefined ? recordedPeak(readMemoryCapture(captureFolder, MEMORY_PEAK_FILE)) : null;
+      if (recorded !== null) peak = recorded;
+      // Read: the folder has done its work. The run's own cleanup must not remove it before this, so removing it is the reader's job (the job's folder holds what is left).
+      if (captureFolder !== undefined && engine === "podman") rmSync(captureFolder, { recursive: true, force: true });
       return rejected ? limit : null;
     },
     get killedForMemory() {
       return killed;
+    },
+    get memoryPeak() {
+      return peak;
     },
   };
 }

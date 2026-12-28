@@ -855,7 +855,7 @@ describe("the run network of a container", () => {
     expect(init!.message).toContain("memory-kill capture");
     await fake.behave("echo 'Error: crun: executable file `bun` not found in $PATH' >&2; status=127");
     const other = await rejection(w.run());
-    expect(other!.message).toMatch(/could not start \(exit 127\): .*bun/);
+    expect(other!.message).toMatch(/exited 127 in the podman container: .*bun/);
     expect(other!.message).not.toContain("has no shell");
   });
 

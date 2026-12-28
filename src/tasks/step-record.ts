@@ -23,7 +23,7 @@ export interface StepRecord {
    * Whether a process of the step's container was killed for exceeding its memory limit (asked once the processes ended). The
    * first time it is true the warning is recorded in the item's history; asking again records nothing more.
    */
-  killedForMemory(): { memory: number | null } | null;
+  killedForMemory(): { memory: number | null; peak: number | null } | null;
   /** Ends the record, once. `error` says how a failed step failed; a step without one is done. */
   end(how: { error?: unknown; signal?: AbortSignal | undefined; interrupted?: boolean }): void;
 }
@@ -58,12 +58,13 @@ export function recordStep(store: StepRecordStore, backend: ExecutionBackend | u
     log.warn("The start of a step could not be recorded", { item: start.itemId, stage: start.stageId }, error);
   }
   const processes: { process: ExecutionProcess; memory: number | undefined }[] = [];
-  const killedForMemory = (): { memory: number | null } | null => {
+  const killedForMemory = (): { memory: number | null; peak: number | null } | null => {
     const killed = processes.find(({ process }) => process.memoryKilled === true);
     if (!killed) return null;
     const memory = killed.memory ?? null;
-    guarded("memory warning", (execution) => store.stepExecutions().memoryKilled(execution, memory));
-    return { memory };
+    const peak = killed.process.memoryPeak ?? null;
+    guarded("memory warning", (execution) => store.stepExecutions().memoryKilled(execution, memory, peak));
+    return { memory, peak };
   };
   return {
     id,

@@ -25,6 +25,11 @@ describe("the Real Podman job", () => {
     expect(job["timeout-minutes"]).toBe(30);
     expect(job.env?.CONVEYOR_REQUIRE_REAL_ENGINE).toBe("podman");
     const real = steps.find((step) => step.name === "Run the real-Podman tests")!;
+    // One plain command line: no loop, list, pipe or second command in any shape, over any number of lines.
+    const lines = real.run!.trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^bun test( --timeout \d+)?( tests\/[\w./-]+\.test\.ts)+$/);
+    expect(real.run!.match(/\bbun test\b/g)).toHaveLength(1);
     for (const file of REAL_FILES) expect(real.run!.split(/\s+/).filter((word) => word === file)).toHaveLength(1);
     expect(existsSync(path.join(root, "scripts/repeat-test.sh"))).toBe(false);
     expect(existsSync(path.join(root, "tests/scripts/real-podman-repeat.test.ts"))).toBe(false);
