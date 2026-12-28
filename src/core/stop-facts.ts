@@ -24,8 +24,8 @@ export const stopFactsSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ci-rerun-failed"), checks: z.array(z.string()).min(1) }).strict(),
   /** Known flaky tests (display names) that still fail with the reruns spent. */
   z.object({ kind: z.literal("flaky-tests"), tests: z.array(z.string()).min(1) }).strict(),
-  /** A script step's container ran out of memory; `memory` is its limit as configured, null when the kill did not report it. */
-  z.object({ kind: z.literal("out-of-memory"), memory: z.string().nullable() }).strict(),
+  /** A script step's container record showed a memory kill; `memory` is the job's limit as configured and `peak` the recorded highest use, each null when not known. */
+  z.object({ kind: z.literal("out-of-memory"), memory: z.string().nullable(), peak: z.string().nullable().optional() }).strict(),
   /** The stage failed outside its tasks `attempts` times in a row. */
   z.object({ kind: z.literal("repeated-failures"), attempts: z.number().int().positive(), lastError: z.string() }).strict(),
   /** GitHub stayed unavailable since `since` for longer than the wait limit. */

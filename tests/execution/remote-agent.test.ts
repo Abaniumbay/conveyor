@@ -3,13 +3,15 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { localBackend } from "../../src/execution/local";
 import { log, type LogRecord } from "../../src/log/logger";
-import { jobPodKey, podName } from "../../src/isolation/container-launch";
+import { jobPodKey, MEMORY_CAPTURE_TARGET, podName } from "../../src/isolation/container-launch";
 import { remoteJobId } from "../../src/tasks/agent-placement";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError } from "../../src/tasks/contract";
 import { buildReport } from "../../src/app/reports";
 import { joinCoordinator } from "../../src/worker/client";
+import { commandOf } from "../support/container-command";
 import { forwardsOf, mountsOf, variableArguments } from "../support/fake-container-engine";
 import { BRANCH, git, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
 import { agentWorld, SECRET, type AgentWorldOptions } from "../support/remote-agent-world";
@@ -1238,19 +1240,69 @@ describe("an agent run whose container had a process killed for memory", () => {
   /** Records the prompt the harness reads on its stdin. */
   const recording = (name: string, rest: string) => `cat > ${"$SEEN"}/${name}; ${rest}`;
 
+  /** The job's limit, which the warning carries. */
+  const limited = () => world({ root: { resources: { memory: "64MiB" } } });
+
   const successfulRun = async (agent: string, scenario: string) => {
-    const w = await world();
+    const w = await limited();
     await w.podman.killsForMemory({ count: 2 });
     const outcome = await w.run(scenario, { agents: [agent] });
     expect(outcome.status).toBe("pass");
-    expect(JSON.stringify(outcome)).not.toMatch(/out of memory/i);
+    expect(JSON.stringify(outcome)).not.toMatch(/memory/i);
     const runs = w.runsOf();
     expect(runs.map(({ status }) => status)).toEqual(["succeeded"]);
-    expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: runs[0]!.id, stage: "implementation" }]);
+    expect(warnings(w).map(({ payload }) => payload)).toEqual([{ executionId: expect.any(String), kind: "agent", runId: runs[0]!.id, stage: "implementation", memory: 64 * 1024 ** 2, peak: 60 * 1024 ** 2 }]);
     expect(await w.leftovers()).toEqual(NOTHING);
     expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
     expect(git(w.workspace, "status", "--porcelain")).toBe("");
   };
+
+  test("AC-4.3: the harness runs through the memory-capture wrapper with a capture folder of its own, and a kill seen only there is still reported", async () => {
+    const w = await world();
+    // No cgroup is made: only the record the container wrote itself tells of the kill.
+    await w.podman.killsForMemory();
+    const outcome = await w.run(`cat > /dev/null; ${claudeResult()}`);
+    expect(outcome.status).toBe("pass");
+    expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: w.runsOf()[0]!.id }]);
+    const [run] = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
+    const tail = run!.slice(run!.indexOf("example.com/app:1") + 1);
+    expect(commandOf("podman", tail)).toContain("--output-format");
+    const sources = run!.flatMap((argument, index) => (run![index - 1] === "--volume" ? [argument.split(":")[0]!] : []));
+    const capture = run!.find((argument) => argument.endsWith(`:${MEMORY_CAPTURE_TARGET}`))!.split(":")[0]!;
+    // Only a folder made for the capture is mounted: neither the run's private folder (it holds the environment file) nor a parent of it.
+    expect(path.basename(capture)).toMatch(/^conveyor-agent-.*\.capture$/);
+    for (const source of sources) {
+      if (source !== capture) expect(path.resolve(capture).startsWith(`${path.resolve(source)}/`)).toBe(false);
+    }
+    expect(existsSync(capture)).toBe(false);
+    expect(await w.leftovers()).toEqual(NOTHING);
+  });
+
+  test("AC-4.4, AC-5.3: the record of an agent run is still there after the exit cleanup has run to its end, for a run that exits 0 and for one that exits 3, and the watch removes it once read", async () => {
+    for (const exit of [0, 3]) {
+      const w = await world();
+      await w.podman.killsForMemory();
+      await writeFile(w.dir("scenario.sh"), `cat > /dev/null; echo ran; exit ${exit}\n`);
+      const [artifacts, home, scratch] = ["job", "job/home", "job-scratch"].map(w.dir) as [string, string, string];
+      await Promise.all([home, scratch].map((directory) => mkdir(directory, { recursive: true })));
+      const prepared = await localBackend.agent({
+        filesystem: { command: "claude", env: {}, workspace: w.workspace, artifacts, home, scratch },
+        directory: path.join(artifacts, "net"),
+        network: { httpsHosts: [], controlPlaneHosts: [] },
+        container: { engine: "podman", image: { reference: "example.com/app:1", pull: "missing" }, graceMs: 2_000, stateLocations: [] },
+        launch: ({ command }) => ({ argv: [command], environment: { HOME: home } }),
+      });
+      const watch = prepared.container!.watchProcessLimit!();
+      const child = prepared.start("");
+      expect(await new Response(child.stdout).text()).toBe("ran\n");
+      expect(await child.exited).toBe(exit);
+      // The close the process's exit already started, awaited to its end: nothing of the run is left but the record.
+      await prepared.close();
+      await watch.finish();
+      expect({ exit, killed: watch.killedForMemory, peak: watch.memoryPeak }).toEqual({ exit, killed: true, peak: 62914560 });
+      expect((await readdir(path.join(artifacts, "net")).catch(() => [])).filter((name) => name.endsWith(".capture"))).toEqual([]);
+    }
+  });
 
   test("AC-10.1: a successful run passes the agent step for Claude Code and for Codex", async () => {
     await successfulRun("kaveh", scenarios[0][1]);
@@ -1271,18 +1323,33 @@ describe("an agent run whose container had a process killed for memory", () => {
 
   test("AC-12.1, AC-15.2: a crash after a kill fails with its exit code and leaves one warning", async () => {
     for (const agent of ["kaveh", "codex"]) {
-      const w = await world();
+      const w = await limited();
       await w.podman.killsForMemory();
       const error = await failure(w.run("cat > /dev/null; echo crashed >&2; exit 133", { agents: [agent] }));
       expect(error.message).toContain("exited with code 133");
-      expect(error.message).toMatch(/out of memory/i);
+      expect(error.message).toContain("a process in its container was killed because memory ran out");
+      expect(error.message).not.toMatch(/container ran out of memory/i);
       const runs = w.runsOf();
       expect(runs.map(({ status }) => status)).toEqual(["failed"]);
       // The run's stored failure says it too, beside the exit it came from.
-      expect(JSON.stringify(runs[0])).toMatch(/exited with code 133[^"]*out of memory/i);
-      expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: runs[0]!.id }]);
+      expect(JSON.stringify(runs[0])).toMatch(/exited with code 133[^"]*a process in its container was killed because memory ran out/i);
+      expect(warnings(w).map(({ payload }) => payload)).toMatchObject([{ kind: "agent", runId: runs[0]!.id, memory: 64 * 1024 ** 2, peak: 60 * 1024 ** 2 }]);
       expect(git(w.workspace, "status", "--porcelain")).toBe("");
     }
+  });
+
+  test("AC-5.1: a crash with exit 3 after a kill names the exit and the kill, and leaves one warning with the limit and the peak", async () => {
+    const w = await limited();
+    await w.podman.killsForMemory({ record: "low 0\nhigh 0\nmax 0\noom 0\noom_kill 1\n", peak: "62914560\n" });
+    const error = await failure(w.run("cat > /dev/null; exit 3"));
+    expect(error.message).toContain("exited with code 3");
+    expect(error.message).toContain("a process in its container was killed because memory ran out");
+    expect(error.message).not.toMatch(/container ran out of memory/i);
+    const runs = w.runsOf();
+    expect(runs.map(({ status }) => status)).toEqual(["failed"]);
+    expect(warnings(w).map(({ payload }) => payload)).toEqual([{ executionId: expect.any(String), kind: "agent", runId: runs[0]!.id, stage: "implementation", memory: 64 * 1024 ** 2, peak: 60 * 1024 ** 2 }]);
+    expect(existsSync(path.join(w.workspace, "oom"))).toBe(false);
+    expect(git(w.workspace, "status", "--porcelain", "--untracked-files=all")).toBe("");
   });
 
   test("AC-12.1: a blocked result after a kill keeps its outcome and leaves one warning", async () => {
@@ -1302,10 +1369,11 @@ describe("an agent run whose container had a process killed for memory", () => {
     await w.run(recording("prompt-2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-2", attempt: 2, feedback: FEEDBACK });
     const second = await prompts("prompt-2");
     expect(second).toContain(FEEDBACK.message);
-    expect(second).toMatch(/out of memory/i);
+    expect(second).toContain("was killed because memory ran out");
+    expect(second).not.toMatch(/memory limit/i);
     expect(second).toMatch(/previous run/i);
     await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 3, feedback: FEEDBACK });
-    expect(await prompts("prompt-3")).not.toMatch(/out of memory|memory limit|killed/i);
+    expect(await prompts("prompt-3")).not.toMatch(/memory ran out|memory limit|killed/i);
     expect(warnings(w)).toHaveLength(1);
   });
 
@@ -1315,7 +1383,7 @@ describe("an agent run whose container had a process killed for memory", () => {
     await failure(w.run("cat > /dev/null; exit 133", { key: "key-1" }));
     await w.podman.staysWithinMemory();
     await w.run(recording("prompt-2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-2", attempt: 2, feedback: FEEDBACK });
-    expect(await w.note("prompt-2")).toMatch(/previous run[\s\S]*out of memory|out of memory[\s\S]*previous run/i);
+    expect(await w.note("prompt-2")).toMatch(/previous run[\s\S]*memory ran out|memory ran out[\s\S]*previous run/i);
   });
 
   test("AC-13.1: a retry after a crash that left no feedback of its own is told about the kill", async () => {
@@ -1324,9 +1392,9 @@ describe("an agent run whose container had a process killed for memory", () => {
     await failure(w.run("cat > /dev/null; exit 133", { key: "key-1" }));
     await w.podman.staysWithinMemory();
     await w.run(recording("prompt-2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-2", attempt: 2 });
-    expect(await w.note("prompt-2")).toMatch(/previous run[\s\S]*out of memory|out of memory[\s\S]*previous run/i);
+    expect(await w.note("prompt-2")).toMatch(/previous run[\s\S]*memory ran out|memory ran out[\s\S]*previous run/i);
     await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 3 });
-    expect(await w.note("prompt-3")).not.toMatch(/out of memory|memory limit|killed/i);
+    expect(await w.note("prompt-3")).not.toMatch(/memory ran out|memory limit|killed/i);
   });
 
   test("AC-13.2: the prompt of a run after a kill-free run is the one a world without any kill builds", async () => {
@@ -1343,7 +1411,7 @@ describe("an agent run whose container had a process killed for memory", () => {
     const after = await promptAfter(true);
     // The kill-free run in between ends the note: the prompt that follows is the one a world without any kill builds (but for its own folders and times).
     const same = (text: string) => text.replace(/cv-rem-\w+/g, "world").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "time").replace(/[0-9a-f]{40}/g, "sha").replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "id").replace(/\s+/g, " ");
-    expect(clean.second).not.toMatch(/out of memory/i);
+    expect(clean.second).not.toMatch(/memory ran out/i);
     // The feedback block as the code before this change built it (taken from the prompt of that code), byte for byte.
     const BASELINE_FEEDBACK = `  "attempt": 2,\n  "feedback": {\n    "from": {\n      "stage": "implementation",\n      "taskInstanceId": "pushed"\n    },\n    "message": "Workspace has uncommitted changes"\n  },\n  "handover": {`;
     expect(clean.second).toContain(BASELINE_FEEDBACK);
@@ -1358,7 +1426,7 @@ describe("an agent run whose container had a process killed for memory", () => {
     await w.run(recording("prompt-2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-2", attempt: 2, feedback: FEEDBACK });
     const prompt = await w.note("prompt-2");
     expect(prompt).toContain(FEEDBACK.message);
-    expect(prompt).not.toMatch(/out of memory|memory limit|killed/i);
+    expect(prompt).not.toMatch(/memory ran out|memory limit|killed/i);
   });
 
   test("AC-16.2, AC-17.2, AC-25.1: a repository's oom file keeps its content and its place", async () => {
@@ -1383,7 +1451,7 @@ describe("an agent run whose container had a process killed for memory", () => {
     expect((await w.run(`cat > /dev/null; ${claudeResult()}`)).status).toBe("pass");
     expect((await failure(w.run("cat > /dev/null; exit 133", { key: "key-2" }))).message).not.toMatch(/memory/i);
     await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 2, feedback: FEEDBACK });
-    expect(await w.note("prompt-3")).not.toMatch(/out of memory|memory limit|killed/i);
+    expect(await w.note("prompt-3")).not.toMatch(/memory ran out|memory limit|killed/i);
     expect(warnings(w)).toEqual([]);
     expect(await readFile(path.join(w.workspace, "oom"), "utf8")).toBe("tracked original\n");
   });
@@ -1395,7 +1463,7 @@ describe("an agent run whose container had a process killed for memory", () => {
     expect(error.message).not.toMatch(/memory/i);
     await failure(w.run("cat > /dev/null; exit 133", { key: "key-2" }));
     await w.run(recording("prompt-3", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-3", attempt: 2, feedback: FEEDBACK });
-    expect(await w.note("prompt-3")).not.toMatch(/out of memory|memory limit|killed/i);
+    expect(await w.note("prompt-3")).not.toMatch(/memory ran out|memory limit|killed/i);
     expect(warnings(w)).toEqual([]);
   });
 
@@ -1420,7 +1488,7 @@ describe("an agent run whose container had a process killed for memory", () => {
     // The other item is told nothing of a memory kill in its next run.
     await w.podman.staysWithinMemory();
     await w.run(recording("prompt-i2", claudeResult()).replaceAll("$SEEN", w.seen), { key: "key-c", attempt: 2, issueId: "i2", feedback: FEEDBACK });
-    expect(await w.note("prompt-i2")).not.toMatch(/out of memory|memory limit|killed/i);
+    expect(await w.note("prompt-i2")).not.toMatch(/memory ran out|memory limit|killed/i);
   });
 
   test("AC-21.2: an agent run and a script step in their containers at the same time: only the killed one is diagnosed", async () => {

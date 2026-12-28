@@ -6,6 +6,7 @@ import { ContainerSetupError, type AgentContainer } from "../../../src/isolation
 import { resolveFilesystemPath } from "../../../src/core/paths";
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { runCodex } from "../../../src/plugins/codex/codex";
+import { commandOf } from "../../support/container-command";
 import { chatgptRecord, writeLogin } from "../../support/codex-login";
 import { fakeEngines, IMAGE, mountsOf, valueOf } from "../../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
@@ -43,7 +44,7 @@ echo '{"type":"thread.started","thread_id":"t1"}'`);
     expect(runs).toHaveLength(1);
     const argv = runs[0]!;
     expect(argv[argv.indexOf("--env-file") + 2]).toBe(IMAGE);
-    expect(argv[argv.indexOf("--env-file") + 3]).toBe(resolveFilesystemPath(codex));
+    expect(commandOf("podman", argv.slice(argv.indexOf("--env-file") + 3))[0]).toBe(resolveFilesystemPath(codex));
     expect(valueOf(argv, "--workdir")).toBe("/workspace");
     expect(mountsOf(argv)).toContainEqual({ source: resolveFilesystemPath(workspace), target: "/workspace", readOnly: false });
     // The schema and the result directory are the only parts of the artifacts the container is given besides its own home and scratch.

@@ -810,6 +810,7 @@ event-field step.finished outcome
 event-field step.memoryKilled executionId
 event-field step.memoryKilled kind
 event-field step.memoryKilled memory
+event-field step.memoryKilled peak
 event-field step.memoryKilled runId
 event-field step.memoryKilled stage
 event-field step.placed executionId

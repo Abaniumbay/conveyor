@@ -109,7 +109,7 @@ function harnessOf(runs: string[]): Harness {
  * `remoteWorld`: only the container engine (the fake podman, which reports a memory kill when asked) and the agent's
  * harness are stand-ins.
  */
-export async function setup(script: string, killed: boolean, stages: keyof typeof STAGES, scope: { cleanups: (() => unknown)[]; directories: string[]; world?: RemoteWorldOptions; image?: string; memory?: string | null }) {
+export async function setup(script: string, killed: boolean, stages: keyof typeof STAGES, scope: { cleanups: (() => unknown)[]; directories: string[]; world?: RemoteWorldOptions; image?: string; memory?: string | null; /** What the killed container records (see `killsForMemory`). */ kill?: Parameters<Awaited<ReturnType<typeof remoteWorld>>["podman"]["killsForMemory"]>[0] }) {
   const { directories, image = "example.com/app:1" } = scope;
   const w = await remoteWorld(scope.cleanups, { harnesses: { codex: "0.50.0" }, ...scope.world });
   // The worker says it has the harness, so its executable is there: an environment check looks for it.
@@ -129,7 +129,7 @@ export async function setup(script: string, killed: boolean, stages: keyof typeo
   config.workers = w.config.workers;
   const store = await ConveyorStore.open(config.settings.database);
   store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: w.repository, configHash: config.hash });
-  if (killed && !scope.world?.realEngine) await w.podman.killsForMemory();
+  if (killed && !scope.world?.realEngine) await w.podman.killsForMemory(scope.kill);
   const labelWrites: string[][] = [];
   const harnessRuns: string[] = [];
   const service = new ConveyorService(config, store, sourceHost(store, labelWrites) as never, { execution: w.execution, harnesses: { codex: harnessOf(harnessRuns) } });

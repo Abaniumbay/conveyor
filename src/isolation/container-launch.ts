@@ -3,8 +3,8 @@
 // and never edits an argument list; `renderContainerArgv` is the one place that turns it into engine arguments.
 
 import { createHash } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { closeSync, constants, fstatSync, openSync, readSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ProcessLimitWatch } from "../execution/types";
@@ -44,8 +44,6 @@ export interface ContainerLaunchSpec {
   name: string;
   /** The Podman pod the container runs in; the pod brings no network of its own (see `createPod`). */
   pod?: string | undefined;
-  /** Podman writes the container's id to this file when it creates the container: the memory watch finds the container's cgroup by it, long before the engine could be asked. */
-  cidfile?: string | undefined;
   /** Who started it: a worker finds the containers its last process left behind by this. */
   owner?: string | undefined;
   image: string;
@@ -63,8 +61,71 @@ export interface ContainerLaunchSpec {
   user: { uid: number; gid: number };
   /** What the container gets at most: bytes of memory and CPUs. */
   resources?: { memory?: number | undefined; cpus?: number | undefined } | undefined;
+  /**
+   * A dedicated host folder (Podman only) that the container writes its own `memory.events` to when its command ends, so a kill for memory
+   * is known even when `--rm` has removed the container's cgroup before the host could read it. Nothing else of the run is in it.
+   */
+  memoryCapture?: string | undefined;
   /** The interpreter and its arguments, then the script's container path; resolved inside the image. */
   command: readonly string[];
+}
+
+/** Where the capture folder is mounted in the container. */
+export const MEMORY_CAPTURE_TARGET = "/conveyor/memory-capture";
+/** The name of the capture file in the capture folder. */
+export const MEMORY_CAPTURE_FILE = "memory.events";
+/** Where a container sees its own memory accounting. */
+export const MEMORY_EVENTS_SOURCE = "/sys/fs/cgroup/memory.events";
+/** The name of the file the highest memory use of the container is captured to, and where the container sees it. */
+export const MEMORY_PEAK_FILE = "memory.peak";
+export const MEMORY_PEAK_SOURCE = "/sys/fs/cgroup/memory.peak";
+
+/**
+ * The command a Podman container runs so that its own memory events are copied to `file` once `command` ended, whatever its exit: `/bin/sh` runs
+ * the command with its stdin, forwards the signals it gets, and ends with the command's own exit code. Only `sh` built-ins are used, the
+ * command stays separate words of the argument list, and a copy that fails changes nothing (the wrapper prints nothing of its own).
+ */
+export function memoryCaptureCommand(command: readonly string[], file: string, source: string = MEMORY_EVENTS_SOURCE, peakFile: string = `${file.replace(/[^/]*$/, "")}${MEMORY_PEAK_FILE}`, peakSource: string = MEMORY_PEAK_SOURCE): string[] {
+  for (const entry of [file, source, peakFile, peakSource]) {
+    if (!/^[A-Za-z0-9_.\/-]+$/.test(entry)) throw new Error(`the memory capture path cannot be passed to a shell: ${entry}`);
+  }
+  // The command runs in the background so the wrapper can trap signals while it waits; stdin is moved to fd 3 first because a background
+  // command otherwise gets /dev/null. A shell starts a background command with INT and QUIT ignored, and nothing built in undoes that,
+  // so those two reach the command as TERM, which ends it as well. The script is one line: a line break in an argument would not survive every tool that lists a command line.
+  const script = [
+    "exec 3<&0",
+    '( exec "$@" ) <&3 3<&- & pid=$!',
+    "exec 3<&-",
+    ...[["TERM", "TERM"], ["INT", "TERM"], ["QUIT", "TERM"], ["HUP", "HUP"]].map(([received, sent]) => `trap 'kill -s ${sent} "$pid" 2>/dev/null' ${received}`),
+    'wait "$pid" 2>/dev/null; code=$?',
+    'while kill -0 "$pid" 2>/dev/null; do wait "$pid" 2>/dev/null; code=$?; done',
+    ...[[source, file], [peakSource, peakFile]].map(([from, to]) => `( while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done < '${from}' > '${to}' ) 2>/dev/null`),
+    'exit "$code"',
+  ].join("; ");
+  return [SHELL, "-c", script, "sh", ...command];
+}
+
+/** The shell the wrapper runs in, by its path: the container's own PATH may name none of the image's folders. */
+const SHELL = "/bin/sh";
+
+/** The most of the capture file that is read: a real `memory.events` is a few hundred bytes. */
+const CAPTURE_LIMIT = 4096;
+
+/** The text of the capture file in `folder`, or null when there is none, it is not a small regular file of that folder, or it cannot be read. Never follows a link. */
+export function readMemoryCapture(folder: string, file: string = MEMORY_CAPTURE_FILE): string | null {
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(path.join(folder, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile() || stat.size > CAPTURE_LIMIT) return null;
+    const buffer = Buffer.alloc(stat.size);
+    const length = readSync(descriptor, buffer, 0, stat.size, 0);
+    return buffer.toString("utf8", 0, length);
+  } catch {
+    return null;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
 }
 
 export const OWNER_LABEL = "conveyor.owner";
@@ -118,9 +179,11 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
   // Rootless Podman maps the service uid to root in the container unless told to keep it; Docker takes the uid as given.
   // Podman 4 accepts the user namespace only on the pod (see `createPod`), so a container that joins one leaves it out.
   const userns = spec.engine === "podman" ? [...(spec.pod ? [] : ["--userns=keep-id"]), "--http-proxy=false"] : [];
+  const capture = spec.engine === "podman" && spec.memoryCapture !== undefined;
+  const mounts = capture ? [...spec.mounts, { source: spec.memoryCapture!, target: MEMORY_CAPTURE_TARGET, readOnly: false }] : spec.mounts;
   return [
     ...global,
-    "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.engine === "podman" && spec.cidfile ? ["--cidfile", spec.cidfile] : []), ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
+    "run", "--rm", "--interactive", "--init", "--name", spec.name, ...(spec.pod ? ["--pod", spec.pod] : []), ...(spec.owner ? ["--label", `${OWNER_LABEL}=${spec.owner}`] : []),
     ...runtime,
     ...userns, "--user", `${spec.user.uid}:${spec.user.gid}`,
     "--security-opt", "no-new-privileges",
@@ -133,10 +196,10 @@ export function renderContainerArgv(spec: ContainerLaunchSpec): string[] {
     "--entrypoint", "",
     ...networkArguments(spec.network),
     "--workdir", spec.workdir,
-    ...spec.mounts.flatMap((mount) => ["--volume", mountArgument(mount)]),
+    ...mounts.flatMap((mount) => ["--volume", mountArgument(mount)]),
     "--env-file", spec.environmentFile,
     spec.image,
-    ...spec.command,
+    ...(capture ? memoryCaptureCommand(spec.command, `${MEMORY_CAPTURE_TARGET}/${MEMORY_CAPTURE_FILE}`) : spec.command),
   ];
 }
 
@@ -275,86 +338,43 @@ export async function removeOwnedContainers(executable: string, owner: string, e
 
 /** Where the kernel mounts the control groups; the engine reports a container's cgroup relative to it. */
 const CGROUP_ROOT = "/sys/fs/cgroup";
-const FIND_MS = 5;
 const INSPECT_MS = 5_000;
 const ASK_MS = 100;
-const SEARCH_DEPTH = 8;
-const SEARCH_LIMIT = 4_000;
-/** Where the last container's cgroup was found: the next one is most likely beside it. */
-let lastParent: string | null = null;
 
-/** The cgroup folder of a Podman container by its id (`libpod-<id>.scope` under systemd, `libpod-<id>` otherwise), or null while it does not exist. */
-async function findContainerCgroup(id: string): Promise<string | null> {
-  const names = new Set([`libpod-${id}.scope`, `libpod-${id}`]);
-  if (lastParent !== null) {
-    for (const name of names) {
-      const folder = path.join(lastParent, name);
-      if (await readFile(path.join(folder, "memory.events")).then(() => true, () => false)) return folder;
-    }
-  }
-  let visited = 0;
-  let level = [CGROUP_ROOT];
-  for (let depth = 0; depth < SEARCH_DEPTH && level.length > 0 && visited < SEARCH_LIMIT; depth++) {
-    const next: string[] = [];
-    for (const folder of level) {
-      const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        visited++;
-        if (names.has(entry.name)) {
-          lastParent = folder;
-          return path.join(folder, entry.name);
-        }
-        next.push(path.join(folder, entry.name));
-      }
-    }
-    level = next;
-  }
-  return null;
-}
+/** Whether a container's memory record (a cgroup's `memory.events`) shows that the kernel killed a process of it for memory: `oom_kill` above 0. Nothing else decides, not the peak, not the limit. */
+const recordShowsKill = (events: string): boolean => Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0;
 
-/** Whether a cgroup's `memory.events` says the cgroup itself reached its limit (`oom`) and the kernel then killed a process of it (`oom_kill`); a kill by an OOM of the host or an ancestor does not count. */
-export const killedForOwnLimit = (events: string): boolean => Number(/^oom (\d+)$/m.exec(events)?.[1] ?? 0) > 0 && Number(/^oom_kill (\d+)$/m.exec(events)?.[1] ?? 0) > 0;
+/** The peak the container recorded: a whole positive number of bytes, or null when the file is missing or says anything else. */
+const recordedPeak = (text: string | null): number | null => (text !== null && /^\d+$/.test(text.trim()) && Number(text.trim()) > 0 ? Number(text.trim()) : null);
+
+/** Where a watch looks for the container's own record: the folder the container writes its memory events and peak into when its command ends. */
+export interface ProcessLimitSources { captureFolder?: string | undefined }
 
 /**
- * Watches a Podman container's own kernel accounting: the forks its pids controller rejected (`pids.events`, `max N`, against
- * the limit in `pids.max`) and the processes its memory controller killed because the container reached its own limit
- * (`memory.events`, `oom` and `oom_kill`). `--rm` removes the container and its cgroup the moment the command ends, so they are
- * sampled while it runs, on every change the kernel reports of the memory events, and once more when the watch is finished. The
- * container's cgroup is found by its id from `cidfile` (a file system search, so it is there almost at once) and by asking the
- * engine; a container that ends before either found it is not seen. A watch never fails the run.
+ * Watches a Podman container: the forks its pids controller rejected (`pids.events`, `max N`, against the limit in `pids.max`), sampled
+ * while it runs, and the processes its memory controller killed because the container reached its own limit. A memory kill is never
+ * sampled from outside: `--rm` removes the container's cgroup the moment its command ends, so the container itself writes its memory
+ * events into `captureFolder` before it exits, and `finish()` reads that file once the container has ended. A watch never fails the run.
  */
-export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, cidfile?: string): ProcessLimitWatch {
+export function watchProcessLimit(engine: ContainerEngine, executable: string, name: string, env: Record<string, string>, sources: ProcessLimitSources = {}): ProcessLimitWatch {
+  const { captureFolder } = sources;
   const stopped = new AbortController();
   let folder: string | null = null;
-  let scope: string | null = null;
   let limit: number | null = null;
   let rejected = false;
   let killed = false;
-  const watchers: FSWatcher[] = [];
+  let peak: number | null = null;
   const sample = async (): Promise<void> => {
-    const memoryFolders = [...new Set([folder, scope].filter((entry): entry is string => entry !== null))];
-    const [events, max, ...memory] = await Promise.all([
-      folder === null ? null : readFile(path.join(folder, "pids.events"), "utf8").catch(() => null),
-      folder === null ? null : readFile(path.join(folder, "pids.max"), "utf8").catch(() => null),
-      ...memoryFolders.map((entry) => readFile(path.join(entry, "memory.events"), "utf8").catch(() => null)),
+    if (folder === null) return;
+    const [events, max] = await Promise.all([
+      readFile(path.join(folder, "pids.events"), "utf8").catch(() => null),
+      readFile(path.join(folder, "pids.max"), "utf8").catch(() => null),
     ]);
     // The limit is kept from the last time it could be read.
     const value = max === null ? NaN : Number(max.trim());
     if (Number.isInteger(value) && value > 0) limit = value;
     const count = events === null ? 0 : Number(/^max (\d+)$/m.exec(events)?.[1] ?? 0);
     if (count > 0) rejected = true;
-    if (memory.some((text) => text !== null && killedForOwnLimit(text))) killed = true;
-  };
-  // The kernel reports a change of the memory events at once, so a kill right before the container ends is still read.
-  const follow = (cgroup: string): void => {
-    try {
-      const watcher = watch(path.join(cgroup, "memory.events"), () => void sample().catch(() => undefined));
-      watcher.on("error", () => undefined);
-      watchers.push(watcher);
-    } catch {
-      // The sampling goes on without it.
-    }
   };
   let asking = false;
   let askedAt = 0;
@@ -364,39 +384,37 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
     try {
       const found = await runEngine(executable, ["inspect", "--type", "container", "--format", "{{.State.CgroupPath}}", name], env, INSPECT_MS, stopped.signal);
       const cgroup = found.code === 0 ? found.stdout.trim() : "";
-      if (cgroup && folder === null) {
-        folder = path.join(CGROUP_ROOT, cgroup);
-        follow(folder);
-      }
+      if (cgroup && folder === null) folder = path.join(CGROUP_ROOT, cgroup);
     } finally {
       asking = false;
     }
   };
-  const find = async (): Promise<void> => {
-    const id = cidfile === undefined ? "" : (await readFile(cidfile, "utf8").catch(() => "")).trim();
-    if (!/^[0-9a-f]{12,}$/.test(id)) return;
-    scope = await findContainerCgroup(id);
-    if (scope !== null) follow(scope);
-  };
   const watching = engine !== "podman" ? Promise.resolve() : (async () => {
     while (!stopped.signal.aborted) {
-      if (scope === null && cidfile !== undefined) await find();
       if (folder === null && !asking && Date.now() - askedAt >= ASK_MS) void ask().catch(() => undefined);
       await sample();
-      // The container's cgroup goes with the container, a few milliseconds after a command that ends right after its kill: the sampling is as tight as the search.
-      await Bun.sleep(FIND_MS);
+      await Bun.sleep(5);
     }
   })().catch(() => undefined);
   return {
     async finish() {
       stopped.abort();
       await watching;
-      for (const watcher of watchers) watcher.close();
       await sample().catch(() => undefined);
+      // The container wrote its own events when its command ended, before it exited: the file is complete now that the process has ended.
+      const captured = engine === "podman" && captureFolder !== undefined ? readMemoryCapture(captureFolder) : null;
+      if (captured !== null && recordShowsKill(captured)) killed = true;
+      const recorded = engine === "podman" && captureFolder !== undefined ? recordedPeak(readMemoryCapture(captureFolder, MEMORY_PEAK_FILE)) : null;
+      if (recorded !== null) peak = recorded;
+      // Read: the folder has done its work. The run's own cleanup must not remove it before this, so removing it is the reader's job (the job's folder holds what is left).
+      if (captureFolder !== undefined && engine === "podman") rmSync(captureFolder, { recursive: true, force: true });
       return rejected ? limit : null;
     },
     get killedForMemory() {
       return killed;
+    },
+    get memoryPeak() {
+      return peak;
     },
   };
 }

@@ -10,7 +10,7 @@
 // infrastructure error. The service's own state is never mounted to do this.
 
 import { randomBytes } from "node:crypto";
-import { accessSync, constants, existsSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -425,19 +425,23 @@ export function agentContainerLaunch(options: {
   const skip = new Set(options.forwarded.flatMap((socket) => [path.resolve(socket), resolveFilesystemPath(socket)]));
   const environmentFile = path.join(path.resolve(options.directory), "harness-environment");
   let name: string | undefined;
+  /** The folder the container writes its own memory events to (Podman only): not the run's own folder, which holds the environment file. */
+  const captureFolder = () => (container.engine === "podman" ? path.join(path.resolve(options.directory), `${name}.capture`) : undefined);
   const start = ({ environment, argv, filesystem }: Parameters<AgentContainerLaunch["command"]>[0]): SandboxedCommand => {
     const { mounts } = agentMounts(container, filesystem, skip);
     const inContainer = workspaceMapper(resolveFilesystemPath(filesystem.workspace));
     const variables = withoutInheritedProxies(container.engine, Object.fromEntries(Object.entries(environment).map(([key, value]) => [key, inContainer(value)])));
     name = `conveyor-agent-${randomBytes(6).toString("hex")}`;
     writeFileSync(environmentFile, renderEnvironmentFile(variables), { mode: 0o600 });
+    const memoryCapture = captureFolder();
+    if (memoryCapture !== undefined) mkdirSync(memoryCapture, { recursive: true, mode: 0o700 });
     const spec: ContainerLaunchSpec = {
       engine: container.engine,
       ociRuntime: container.ociRuntime,
       owner: container.owner,
       resources: container.resources,
       name,
-      cidfile: path.join(path.resolve(options.directory), `${name}.cid`),
+      memoryCapture,
       pod: container.pod,
       image: container.image.reference,
       platform: prepared.platform,
@@ -463,7 +467,7 @@ export function agentContainerLaunch(options: {
     },
     watchProcessLimit() {
       if (!name) throw new Error("the harness's container has not started");
-      return watchProcessLimit(container.engine, prepared.executable, name, prepared.env, path.join(path.resolve(options.directory), `${name}.cid`));
+      return watchProcessLimit(container.engine, prepared.executable, name, prepared.env, { captureFolder: captureFolder() });
     },
     async execute(command) {
       if (!name) throw new Error("the harness's container has not started");
@@ -478,6 +482,7 @@ export function agentContainerLaunch(options: {
       } catch (error) {
         throw setup(error);
       } finally {
+        // The memory capture stays: closing happens when the process ends, before the worker has read it; the watch removes it once it has.
         await rm(environmentFile, { force: true });
       }
     },

@@ -218,17 +218,19 @@ describe("run, conversation and review events", () => {
     expect(during(() => { steps.reuse({ ...step, attemptKey: "key-3" }, original); }).map(({ type }) => type)).toEqual(["step.reused"]);
     expect(steps.keptResult(step)).toMatchObject({ executionId: original, fingerprint: "f", result: { passed: true } });
   });
-  test("AC-9.2: a memory kill is recorded once per execution, with the limit and no text", async () => {
+  test("AC-1.8: a memory kill is recorded once per execution, with the limit and the recorded peak (null when not known) and no text", async () => {
     const { store, during } = await world();
     const steps = store.stepExecutions();
     const first = steps.start({ itemId: ISSUE, stageId: "review", stepId: "check", kind: "script", machine: { kind: "coordinator" } });
-    expect(during(() => steps.memoryKilled(first, 64 * 1024 ** 2)).map(({ type, payload }) => ({ type, payload }))).toEqual([
-      { type: "step.memoryKilled", payload: { executionId: first, kind: "script", stage: "review", runId: null, memory: 64 * 1024 ** 2 } },
+    expect(during(() => steps.memoryKilled(first, 64 * 1024 ** 2, 60 * 1024 ** 2)).map(({ type, payload }) => ({ type, payload }))).toEqual([
+      { type: "step.memoryKilled", payload: { executionId: first, kind: "script", stage: "review", runId: null, memory: 67108864, peak: 62914560 } },
     ]);
-    expect(during(() => steps.memoryKilled(first, 64 * 1024 ** 2))).toEqual([]);
-    expect(during(() => steps.memoryKilled("unknown", null))).toEqual([]);
+    expect(during(() => steps.memoryKilled(first, 64 * 1024 ** 2, 60 * 1024 ** 2))).toEqual([]);
+    const other = steps.start({ itemId: ISSUE, stageId: "review", stepId: "second", kind: "script", machine: { kind: "coordinator" } });
+    expect(during(() => steps.memoryKilled(other, 64 * 1024 ** 2, null)).map(({ payload }) => payload)).toEqual([{ executionId: other, kind: "script", stage: "review", runId: null, memory: 67108864, peak: null }]);
+    expect(during(() => steps.memoryKilled("unknown", null, null))).toEqual([]);
     const run = steps.start({ itemId: ISSUE, stageId: "review", stepId: null, kind: "agent", runId: "run-1", machine: { kind: "coordinator" } });
-    expect(during(() => steps.memoryKilled(run, 0)).map(({ payload }) => payload)).toEqual([{ executionId: run, kind: "agent", stage: "review", runId: "run-1", memory: null }]);
+    expect(during(() => steps.memoryKilled(run, 0, 0)).map(({ payload }) => payload)).toEqual([{ executionId: run, kind: "agent", stage: "review", runId: "run-1", memory: null, peak: null }]);
     expect(steps.previousRunKilledForMemory(ISSUE, "run-2")).toBe(true);
     expect(steps.previousRunKilledForMemory(ISSUE, "run-1")).toBe(false);
   });

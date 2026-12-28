@@ -16,6 +16,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { InfrastructureError, runTask } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 import { cliGit } from "../../src/workspace/git";
+import { commandOf } from "../support/container-command";
 import { assistant, installFakePi, piEvents, VALID_RESULT } from "../support/fake-pi";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../support/relay-upstream";
 import { BRANCH, NOTHING, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
@@ -365,7 +366,7 @@ describe("a relayed pi login on a worker", () => {
     const mounts = mountsOf(call!);
     // The worker's own pi, run by the worker's interpreter, both read-only, in the configured image.
     expect(call).toContain("example.com/app:1");
-    expect(call!.slice(call!.indexOf("example.com/app:1") + 1, call!.indexOf("example.com/app:1") + 3)).toEqual([process.execPath, `${w.pi.packageRoot}/dist/bundle/cli.js`]);
+    expect(commandOf("podman", call!.slice(call!.indexOf("example.com/app:1") + 1)).slice(0, 2)).toEqual([process.execPath, `${w.pi.packageRoot}/dist/bundle/cli.js`]);
     expect(mounts).toContain(`${process.execPath}:${process.execPath}:ro`);
     expect(mounts.some((mount) => mount.startsWith(`${w.pi.packageRoot}:`) && mount.endsWith(":ro"))).toBe(true);
     expect(mounts.some((mount) => mount.endsWith(":/conveyor/bin/conveyor:ro"))).toBe(true);

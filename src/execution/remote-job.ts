@@ -114,6 +114,8 @@ export class RemoteProcess implements ExecutionProcess {
   processLimit: number | null = null;
   /** Whether the worker saw its container kill a process of the run for exceeding the memory limit. */
   memoryKilled = false;
+  /** The highest memory use the worker saw the container record, sent with a memory kill; null when it recorded none. */
+  memoryPeak: number | null = null;
   #stop: StopRequest | null = null;
   #stream: MultiplexedStream | null = null;
   #started = false;
@@ -136,10 +138,11 @@ export class RemoteProcess implements ExecutionProcess {
     this.stderr = output("stderr");
     this.exited = this.#end.promise;
     acrossConnections(job, RUN_JOB, (stream) => this.#follow(stream)).then(
-      async ({ exit, processLimit, memoryKilled }) => {
+      async ({ exit, processLimit, memoryKilled, memoryPeak }) => {
         this.exitCode = exit;
         this.processLimit = processLimit ?? null;
         this.memoryKilled = memoryKilled === true;
+        this.memoryPeak = memoryKilled === true ? (memoryPeak ?? null) : null;
         clearTimeout(this.#giveUp);
         await bringBack();
         this.#settle(() => this.#end.resolve(exit));
@@ -169,7 +172,7 @@ export class RemoteProcess implements ExecutionProcess {
     if (this.#stream) void say(this.#stream, { stop }).catch(() => undefined);
   }
 
-  async #follow(stream: MultiplexedStream): Promise<{ exit: number; processLimit?: number | undefined; memoryKilled?: true | undefined }> {
+  async #follow(stream: MultiplexedStream): Promise<{ exit: number; processLimit?: number | undefined; memoryKilled?: true | undefined; memoryPeak?: number | undefined }> {
     const incoming = new Incoming(stream);
     await say(stream, { job: this.id, input: this.#started ? null : this.input.byteLength, from: this.#received });
     if (!this.#started) await stream.write(this.input);

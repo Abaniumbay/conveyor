@@ -54,6 +54,17 @@ const EX_TEMPFAIL = 75;
 /** What `docker run` and `podman run` exit with when the container could not be created or its command invoked. */
 const ENGINE_FAILURES = [125, 126, 127];
 
+/**
+ * A Podman container's command runs through `/bin/sh` (the memory-kill capture), which an image without a shell cannot start: the engine
+ * says so itself (exit 125 to 127), or its init process does (exit 1, "failed to exec pid1").
+ */
+function throwIfShellMissing(container: { engine: string } | undefined, error: unknown, subject: string, image: string | undefined): void {
+  if (container?.engine !== "podman" || !(error instanceof RunnerProcessError) || error.stdout.trim() !== "") return;
+  const engineSaid = error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && /\/bin\/sh/.test(error.stderr) && /not found|no such file/i.test(error.stderr);
+  if (!engineSaid && !/failed to exec pid1: No such file or directory/i.test(error.stderr)) return;
+  throw new InfrastructureError(`${subject} could not start: the image${image ? ` ${image}` : ""} has no shell (/bin/sh), which the memory-kill capture of a container step needs: use an image that has /bin/sh`, { cause: error });
+}
+
 /** The request as a containerized script sees it: the working folder is `/workspace`, as that is the only place it exists there. */
 function inContainer(input: Record<string, unknown>, hasWorkspace: boolean): Record<string, unknown> {
   const repository = (value: unknown) => (value && typeof value === "object" ? { ...value, folder: CONTAINER_WORKSPACE } : value);
@@ -341,7 +352,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "script.run",
   kind: "act",
   description:
-    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes passes this task unless the memory kill described at the end of this text applies; the bounded result is captured per instance in `script`. A sandboxed step goes to a connected worker, which runs it in a rootless Podman container over its own copy of the working folder (the working folder is mounted read-write at `/workspace`, the working directory, the script is mounted read-only, and the container uses the repository's `agentEgress` network policy); it waits while no worker fits and never starts on the coordinator. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names its container image, set at the root, a repository, a native stage or the step, the most specific level winning; a sandboxed step without an effective image is a configuration error. `sandbox: false` runs the script directly on the service host and needs no image. `reuse: unchanged-inputs` opts the step in to reusing its last successful result: a script eligible for reuse depends only on the code inputs and its effective configuration, and the step does not start again while none of them changed. The code inputs are the commit HEAD names, the index, every working file that is tracked or not ignored (content, additions and removals), the merge base with the repository's base branch and the content of the script file; the effective configuration is the recovery mode, interpreter, the step's settings, the resolved image, resources, access lists, services, package cache, network policy and environment, and, for a step on a worker, the image that worker's engine selects. Only a successful result of the same item and step is reused (never a failure, an interrupted or a lost run), and a reuse is recorded in the item's history with the original execution. Reuse is opt-in: without `reuse` the step runs every time. A step on a worker is reused only when the worker it would be placed on selects the image its success ran from (`pull: always` pulls first, as a run would; another policy fetches nothing, and an image that worker does not hold yet is not reused); a worker that cannot say runs it. A `reconcile` step that resumes observes first and never takes a stored result. A `replay-safe` step whose failure names a failed test (a runner line such as `(fail) Suite > test`) is applied again before the failure is returned, once for an unknown test and up to `ci.flaky.maxReruns` for known flaky ones; the tests that failed in one execution and not in another on the same code inputs are recorded as flaky. A `reconcile` step is never applied again by this policy. Inputs that cannot be established (not a Git worktree, an unresolved base branch, an unreadable script, Git fails) run the step again. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the coordinator in a container or Bubblewrap. When the kernel kills a process of the step's container because it ran out of memory and the step then fails (a non-zero exit or a reported failure), the item stops for intervention with a reason that names the step and the memory limit and tells you to raise `settings.resources.memory`; the failure is neither retried nor routed, and the agent is not sent back. A step that succeeds in spite of such a kill passes, with a warning in the item's history.",
+    "Runs `<interpreter> <script>` (default `bun run <script>`) in the workspace (or the repository folder) with the script protocol on stdin. `replay-safe` scripts are applied every time; `reconcile` scripts are applied on the first run and, after a restart, observed first and applied only when not yet applied (an indeterminate observation stops for intervention). A script that completes passes this task unless the memory kill described at the end of this text applies; the bounded result is captured per instance in `script`. A sandboxed step goes to a connected worker, which runs it in a rootless Podman container over its own copy of the working folder (the working folder is mounted read-write at `/workspace`, the working directory, the script is mounted read-only, and the container uses the repository's `agentEgress` network policy); it waits while no worker fits and never starts on the coordinator. `settings.image` (`reference`, `pull`: `missing` or `always`, `platform`: `linux/amd64` or `linux/arm64`) names its container image, set at the root, a repository, a native stage or the step, the most specific level winning; a sandboxed step without an effective image is a configuration error. `sandbox: false` runs the script directly on the service host and needs no image. `reuse: unchanged-inputs` opts the step in to reusing its last successful result: a script eligible for reuse depends only on the code inputs and its effective configuration, and the step does not start again while none of them changed. The code inputs are the commit HEAD names, the index, every working file that is tracked or not ignored (content, additions and removals), the merge base with the repository's base branch and the content of the script file; the effective configuration is the recovery mode, interpreter, the step's settings, the resolved image, resources, access lists, services, package cache, network policy and environment, and, for a step on a worker, the image that worker's engine selects. Only a successful result of the same item and step is reused (never a failure, an interrupted or a lost run), and a reuse is recorded in the item's history with the original execution. Reuse is opt-in: without `reuse` the step runs every time. A step on a worker is reused only when the worker it would be placed on selects the image its success ran from (`pull: always` pulls first, as a run would; another policy fetches nothing, and an image that worker does not hold yet is not reused); a worker that cannot say runs it. A `reconcile` step that resumes observes first and never takes a stored result. A `replay-safe` step whose failure names a failed test (a runner line such as `(fail) Suite > test`) is applied again before the failure is returned, once for an unknown test and up to `ci.flaky.maxReruns` for known flaky ones; the tests that failed in one execution and not in another on the same code inputs are recorded as flaky. A `reconcile` step is never applied again by this policy. Inputs that cannot be established (not a Git worktree, an unresolved base branch, an unreadable script, Git fails) run the step again. A failure to prepare the image or start the container is an infrastructure error; the script never runs on the coordinator in a container or Bubblewrap. When the kernel kills a process of the step's container because memory ran out, as the container's own record shows, and the step then fails (a non-zero exit or a reported failure), the item stops for intervention with a reason that names the step, the job's memory limit and the recorded peak (or says the peak is not known) and tells you to raise `settings.resources.memory`; the failure is neither retried nor routed, and the agent is not sent back. A step that succeeds in spite of such a kill passes, with a warning in the item's history.",
   reads: ["repository", "run"],
   writes: ["script"],
   invalidates: [],
@@ -423,6 +434,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
           log.warn("The code a script step ran on could not be recorded", { item: step.itemId, stage: step.stageId }, error);
         }
       }
+      let imageReference: string | undefined;
       const prepare = async (): Promise<PreparedExecution> => {
       let prepared: PreparedExecution;
       if (config.sandbox === false) {
@@ -432,7 +444,9 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         });
       } else {
         try {
-          prepared = await backend.script(await confined());
+          const job = await confined();
+          if (job.confinement === "container") imageReference = job.image.reference;
+          prepared = await backend.script(job);
         } catch (error) {
           if (error instanceof NoWorkerError) throw error;
           // A setup failure is infrastructure: it never runs the script on the host and records no result.
@@ -453,6 +467,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         });
       } catch (error) {
         failed = true;
+        throwIfShellMissing(container, error, `script.run ${phase}: the podman container for ${config.script}`, imageReference);
         throw scriptProcessError(error, { phase, script: config.script, engine: container?.engine ?? null });
       } finally {
         try {
@@ -503,7 +518,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         log.warn("The result of a script step could not be kept for reuse", { item: step.itemId, stage: step.stageId }, error);
       }
     };
-    const stopForMemory = (killed: { memory: number | null } | null) => fail(memoryStopReason(instance.id, killed?.memory), { route: { stop: "needs-intervention" }, facts: { kind: "out-of-memory", memory: killed?.memory ? memoryLimitText(killed.memory) : null } });
+    const stopForMemory = (killed: { memory: number | null; peak: number | null } | null) => fail(memoryStopReason(instance.id, killed?.memory, killed?.peak), { route: { stop: "needs-intervention" }, facts: { kind: "out-of-memory", memory: killed?.memory ? memoryLimitText(killed.memory) : null, peak: killed?.peak ? memoryLimitText(killed.peak) : null } });
     const launch = async (keepResult = true): Promise<{ stop: TaskResult } | { result: ScriptResult }> => {
       const { stdout, killed, stopped } = await call("apply");
       if (stopped) return { stop: stopForMemory(killed) };
