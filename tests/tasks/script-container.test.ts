@@ -18,6 +18,7 @@ import { commandOf } from "../support/container-command";
 import { variableArguments } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { NO_ENVIRONMENT } from "../support/environment-checks";
+import { until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(30_000);
 const registry = createTaskRegistry();
@@ -265,7 +266,7 @@ describe("a step with an effective image runs in a container", () => {
   });
 
   const waitFor = async (condition: () => boolean) => {
-    for (const deadline = Date.now() + 5000; !condition() && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 25));
+    await waitUntil(() => condition());
   };
   const lingering = (token: string) => readdirSync("/proc").filter((entry) => /^\d+$/.test(entry)).filter((entry) => {
     try { return readFileSync(`/proc/${entry}/cmdline`, "utf8").includes(token); } catch { return false; }

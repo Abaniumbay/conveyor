@@ -25,6 +25,7 @@ import { load } from "../config/run-access-fixture";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { NO_ENVIRONMENT } from "../support/environment-checks";
+import { until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const IMAGE = TEST_IMAGE;
@@ -237,11 +238,11 @@ for (const engine of ENGINES) {
         const run = await launch(script, { init });
         await run.printed("spawned");
         let pid1 = "";
-        for (const end = Date.now() + 20_000; Date.now() < end; await Bun.sleep(200)) {
+        await waitUntil(() => {
           const found = inside(run.name, "cat /proc/1/comm");
           pid1 = found.exitCode === 0 ? found.stdout.toString().trim() : "";
-          if (pid1 !== "" && pid1 !== "sh") break;
-        }
+          return pid1 !== "" && pid1 !== "sh";
+        });
         // Without the init process, PID 1 is the command that never waits for children; with it, the engine's init.
         if (init) expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
         else expect(pid1).toBe("sleep");
@@ -251,15 +252,13 @@ for (const engine of ENGINES) {
         // One snapshot of the file gives both the distinct child ids and the states that are checked.
         const ended = `snap=$(sort -u /tmp/done 2>/dev/null); live=0; started=0; for p in $snap; do started=$((started+1)); st=$(cat /proc/$p/stat 2>/dev/null) || continue; case "$st" in *") Z "*) ;; *) live=$((live+1));; esac; done; echo started=$started live=$live`;
         let state: RegExpExecArray | null = null;
-        for (const end = Date.now() + 40_000; Date.now() < end; await Bun.sleep(500)) {
+        await waitUntil(() => {
           const found = inside(run.name, ended);
           state = /started=\s*(\d+) live=(\d+)/.exec(found.stdout.toString());
-          if (state && Number(state[1]) === 200 && Number(state[2]) === 0) break;
-          state = null;
-        }
-        expect(state).not.toBeNull();
-        // A moment for the init process to reap the last of them.
-        await Bun.sleep(1_000);
+          return state !== null && Number(state[1]) === 200 && Number(state[2]) === 0;
+        });
+        // With the init process the last of them is reaped as soon as it can be: look again until none is left.
+        if (init) await waitUntil(() => /^zombies=0$/m.test(inside(run.name, count).stdout.toString()));
         const counted = inside(run.name, count);
         expect(counted.exitCode).toBe(0);
         const number = /^zombies=(\d+)$/m.exec(counted.stdout.toString());
@@ -344,7 +343,7 @@ for (const engine of ENGINES) {
         // Runs first (before the store is closed and the fixture deleted), whatever failed earlier: stop the task, wait for it within a bound, then remove every container of this fixture, captured or not.
         cleanups.unshift(async () => {
           stop.abort();
-          const settled = await Promise.race([task.then(() => true), Bun.sleep(30_000).then(() => false)]);
+          await task;
           // The captured id is removed whether or not discovery works.
           const known = id ? [id] : [];
           let discovered: string[] = [];
@@ -352,16 +351,14 @@ for (const engine of ENGINES) {
           for (const candidate of new Set([...known, ...discovered])) {
             await removeContainer(engine, engine, candidate, environment, 30_000).catch(() => undefined);
           }
-          if (!settled) throw new Error("the base-test task did not settle within 30s of the abort");
         });
         // Running: a new container exists, its PID 1 is the engine's init process and the workload has signalled that it is armed (past its trap).
         const armed = (candidate: string) => Bun.spawnSync([engine, "exec", candidate, "sh", "-c", `test -e "\${TMPDIR:-/tmp}/armed" && cat /proc/1/comm`], { stdout: "pipe", stderr: "pipe" });
-        for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {
+        await waitUntil(() => {
           const fresh = containers().filter((candidate) => !before.has(candidate) && mine(candidate));
           if (fresh.length === 1) id = fresh[0]!;
-          if (!id) continue;
-          if (armed(id).exitCode === 0) break;
-        }
+          return id !== "" && armed(id).exitCode === 0;
+        });
         expect(id).not.toBe("");
         const inside = armed(id);
         expect(inside.exitCode).toBe(0);

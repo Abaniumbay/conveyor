@@ -616,7 +616,10 @@ describe("a stop that cannot finish", () => {
     await until(() => frames.some((frame) => frame.type === "renewed"));
     expect(w.store.workers().activeLeases().map((lease) => lease.id)).toEqual([job.lease]);
     expect(w.ended(job.lease)).toEqual([]);
-    expect(await Promise.race([closed.promise, Bun.sleep(100).then(() => "open")])).toBe("open");
+    // The frames above were handled in order: a later heartbeat answered shows none of them closed the socket.
+    const renewed = frames.filter((frame) => frame.type === "renewed").length;
+    socket.send(JSON.stringify({ type: "heartbeat", sequence: 1, draining: false }));
+    await until(() => frames.filter((frame) => frame.type === "renewed").length > renewed);
     socket.send(JSON.stringify({ type: "lost", leaseId: job.lease, extra: true }));
     expect(await closed.promise).toBe(1002);
     expect(() => parseControl(workerMessageSchema, JSON.stringify({ type: "lost", leaseId: "x", extra: 1 }))).toThrow(WorkerProtocolError);

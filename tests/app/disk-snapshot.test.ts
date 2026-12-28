@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { DiskSnapshot, DISK_SNAPSHOT_INTERVAL_MS, type DirectoryMeasure } from "../../src/app/disk-snapshot";
 import { log } from "../../src/log/logger";
+import { until as waitUntil } from "../support/wait";
 
 const MINUTE = 60_000;
 
@@ -197,7 +198,7 @@ describe("DiskSnapshot", () => {
       const directories = { tree: path.join(root, "a"), empty: path.join(root, "empty"), whole: root, missing: path.join(root, "nope") };
       const snapshot = new DiskSnapshot({ directories, schedule: () => () => {} });
       snapshot.start();
-      for (let attempt = 0; attempt < 200 && Object.keys(snapshot.sizes()).length < 3; attempt += 1) await Bun.sleep(20);
+      await waitUntil(() => Object.keys(snapshot.sizes()).length >= 3);
       snapshot.stop();
       const sizes = snapshot.sizes();
       expect(Object.keys(sizes).sort()).toEqual(["empty", "tree", "whole"]);

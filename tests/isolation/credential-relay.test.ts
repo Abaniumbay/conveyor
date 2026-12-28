@@ -7,6 +7,7 @@ import { startCredentialRelay, type CredentialRelayOptions } from "../../src/iso
 import { MAX_SOCKET_PATH, startRunNetwork } from "../../src/isolation/run-network";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../support/relay-upstream";
+import { until as waitUntil } from "../support/wait";
 
 const PLACEHOLDER = "placeholder-for-this-run-0123456789abcdef";
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -86,15 +87,13 @@ describe("credential relay over a real socket", () => {
     const server = await upstream();
     const started = await relay(dir, { upstream: `https://localhost:${server.port}/v1`, ca: server.cert });
     const pending = send(started.socketPath, "/slow").then(() => "answered", () => "destroyed");
-    const deadline = Date.now() + 5000;
-    while (server.requests.length === 0 && Date.now() < deadline) await Bun.sleep(20);
+    await waitUntil(() => server.requests.length !== 0);
     expect(server.requests).toHaveLength(1);
     const begun = Date.now();
     await started.close();
     expect(Date.now() - begun).toBeLessThan(2000);
     expect(await pending).toBe("destroyed");
-    const settled = Date.now() + 2000;
-    while (server.open() > 0 && Date.now() < settled) await Bun.sleep(20);
+    await waitUntil(() => !(server.open() > 0));
     expect(server.open()).toBe(0);
   });
 });

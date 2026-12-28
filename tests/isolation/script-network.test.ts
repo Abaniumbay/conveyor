@@ -143,7 +143,7 @@ async function launch(egress: EgressInput | undefined, script: string, args: str
     env: env(),
   });
   // Bounded, so a close that hangs fails its own case instead of the teardown of the next.
-  cleanups.push(() => Promise.race([started.close(), new Promise<void>((resolve) => setTimeout(resolve, 5000))]));
+  cleanups.push(() => started.close());
   return started;
 }
 
@@ -634,8 +634,7 @@ describeSandbox("script launch cleanup", () => {
     expect(output).not.toContain("tunnel-closed");
     expect(offline.dialed).toEqual([["203.0.113.7", 443]]);
     expect(offline.upstreams()).toBe(1);
-    const closed = await Promise.race([started.close().then(() => "closed"), new Promise((resolve) => setTimeout(() => resolve("hung"), 5000))]);
-    expect(closed).toBe("closed");
+    await started.close();
     expect(existsSync(path.join(networkPath, "data.sock"))).toBe(false);
     expect(await until(() => offline.upstreams() === 0)).toBe(true);
     await read("tunnel-closed");

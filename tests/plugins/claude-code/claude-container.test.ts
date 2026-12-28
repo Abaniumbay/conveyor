@@ -11,6 +11,7 @@ import { commandOf } from "../../support/container-command";
 import { ENGINES, fakeEngines, forwardsOf, HOST, IMAGE, mountsOf, valueOf, values, type Engine } from "../../support/fake-container-engine";
 import { git } from "../../support/delivery-world";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { until as waitUntil } from "../../support/wait";
 
 setDefaultTimeout(30_000);
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
@@ -325,7 +326,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     await w.fake.behave(`: > "${w.fake.dir}/ready"; exec sleep 30`);
     const controller = new AbortController();
     const running = rejection(w.run({ signal: controller.signal, interruptGraceMs: 100 }));
-    for (let attempt = 0; attempt < 100 && !existsSync(path.join(w.fake.dir, "ready")); attempt++) await Bun.sleep(50);
+    await waitUntil(() => existsSync(path.join(w.fake.dir, "ready")));
     controller.abort();
     const error = (await running) as ClaudeCodeRunnerError;
     expect(error.kind).toBe("interrupted");
@@ -337,7 +338,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     await stuck.fake.flag("rm-fails");
     const abort = new AbortController();
     const second = rejection(stuck.run({ signal: abort.signal, interruptGraceMs: 100 }));
-    for (let attempt = 0; attempt < 100 && !existsSync(path.join(stuck.fake.dir, "ready")); attempt++) await Bun.sleep(50);
+    await waitUntil(() => existsSync(path.join(stuck.fake.dir, "ready")));
     abort.abort();
     const failure = await second;
     expect(failure).toBeInstanceOf(ContainerSetupError);
@@ -360,7 +361,7 @@ describe("a Claude Code run with an image starts in a container", () => {
     await hung.fake.flag("rm-hangs");
     const abort = new AbortController();
     const running = rejection(hung.run({ signal: abort.signal, interruptGraceMs: 100 }));
-    for (let attempt = 0; attempt < 100 && !existsSync(path.join(hung.fake.dir, "ready")); attempt++) await Bun.sleep(50);
+    await waitUntil(() => existsSync(path.join(hung.fake.dir, "ready")));
     abort.abort();
     expect(await running).toBeInstanceOf(ContainerSetupError);
 

@@ -7,6 +7,7 @@ import type { EventType, StoredEvent } from "../../src/events/catalogue";
 import type { SourceIssue } from "../../src/source/types";
 import { itemWorld, type ItemWorld } from "../support/item-world";
 import { finishedIdsRead, plansOf, recordStatements, rowsRead, seedFinishedHistory, unindexedScans } from "../support/finished-history";
+import { until as waitUntil } from "../support/wait";
 
 let opened: ItemWorld | null = null;
 afterEach(async () => { await opened?.close(); opened = null; });
@@ -358,8 +359,7 @@ describe("onboarding and the startup pass", () => {
     expect(sync.repositoryReady("repo")).toBe(false);
     sync.beginStartupPass();
     expect(sync.busy).toBe(true);
-    const deadline = Date.now() + 5_000;
-    while (sync.startupRunning && Date.now() < deadline) await Bun.sleep(5);
+    await waitUntil(() => !(sync.startupRunning));
     expect(sync.startupStatus()).toEqual({ state: "ready", repository: null, phase: null });
     expect(sync.ready()).toBe(true);
     expect(calls.scratch).toBe(1);

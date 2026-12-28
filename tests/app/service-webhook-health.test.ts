@@ -11,6 +11,7 @@ import { ConveyorStore } from "../../src/db/store";
 import { ConsoleSink, log, type LogRecord } from "../../src/log/logger";
 import { GitHubTransportError } from "../../src/plugins/github/shared/adapter";
 import { githubPlugins } from "../support/plugins";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -163,7 +164,7 @@ describe("webhook health", () => {
     setSystemTime(new Date("2026-10-17T10:06:00Z"));
     await conveyor.superviseWebhooks();
     await deliver();
-    for (let attempt = 0; attempt < 100 && calls.deliveryListings === 0; attempt += 1) await Bun.sleep(5);
+    await waitUntil(() => calls.deliveryListings !== 0);
     expect(conveyor.webhooksHealthy("app")).toBe(true);
     expect(health()).toEqual([{ healthy: false }, { healthy: true }]);
     expect(calls.deliveryListings).toBe(1);
@@ -196,7 +197,7 @@ describe("missed deliveries", () => {
   test("starting, once the server listens, asks for the deliveries missed while it was down, then pings", async () => {
     const { conveyor, store, calls } = await service({ deliveries: () => [{ id: "11", guid: "g-1", deliveredAt: recent(1), statusCode: 502, redelivery: false }] });
     conveyor.start();
-    for (let attempt = 0; attempt < 100 && calls.pings === 0; attempt += 1) await Bun.sleep(10);
+    await waitUntil(() => calls.pings !== 0);
     expect({ redelivered: calls.redelivered, pings: calls.pings }).toEqual({ redelivered: ["11"], pings: 1 });
     await conveyor.close();
     store.close();

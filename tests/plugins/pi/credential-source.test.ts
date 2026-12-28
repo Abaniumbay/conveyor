@@ -298,7 +298,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     const { policy } = await route(directory);
     await rm(file);
     execFileSync("mkfifo", [file]);
-    await expect(Promise.race([Promise.resolve(policy.credential()), new Promise((_, reject) => setTimeout(() => reject(new Error("hung")), 3000))])).rejects.toThrow(/not a regular file/);
+    await expect(Promise.resolve(policy.credential())).rejects.toThrow(/not a regular file/);
     expect(await planPiRoute({ provider: "openai-codex", serviceDirectory: directory, variables: {} })).toEqual({ routed: false });
   });
 

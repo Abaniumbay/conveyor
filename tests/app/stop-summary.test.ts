@@ -14,6 +14,7 @@ import type { Harness, HarnessRunInput } from "../../src/harness/types";
 import { codexProfile } from "../../src/plugins/codex/profile";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
 import type { RunEnvelope } from "../../src/runner/result";
+import { until as waitUntil } from "../support/wait";
 
 const temporaryDirectories: string[] = [];
 
@@ -166,7 +167,7 @@ describe("stop-summary Operator run", () => {
     const f = await fixture({ run: async () => { await gate; throw new Error("Codex exited with code 1: unavailable"); } });
     f.stop("stop-1");
     await f.store.events().settled();
-    for (let attempt = 0; attempt < 100 && f.calls.length === 0; attempt++) await Bun.sleep(10);
+    await waitUntil(() => f.calls.length !== 0);
     const during = dashboardViews(f.service).issueActivity("item")!;
     expect(during.runs).toHaveLength(1);
     expect(during.runs[0]).toMatchObject({ kind: "steering", status: "running" });
@@ -255,7 +256,7 @@ describe("the stop notification", () => {
     const push = pushWorld(f);
     push.stop("stop-1");
     await f.store.events().settled();
-    for (let attempt = 0; attempt < 100 && f.calls.length === 0; attempt++) await Bun.sleep(10);
+    await waitUntil(() => f.calls.length !== 0);
     await push.deliver();
     expect(push.sent).toEqual([]);
     release();
@@ -275,7 +276,7 @@ describe("the stop notification", () => {
     const push = pushWorld(f);
     push.stop("stop-1", "projection-first");
     await f.store.events().settled();
-    for (let attempt = 0; attempt < 100 && f.calls.length === 0; attempt++) await Bun.sleep(10);
+    await waitUntil(() => f.calls.length !== 0);
     await push.deliver();
     expect(push.sent).toEqual([]);
     release();

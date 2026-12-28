@@ -9,16 +9,13 @@ import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
 import { finishedIdsRead, plansOf, recordStatements, seedFinishedHistory, unindexedScans } from "../support/finished-history";
 
 import { log } from "../../src/log/logger";
+import { until as waitUntil } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
 afterEach(async () => { await world?.close(); world = null; });
 
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 500; attempt += 1) {
-    if (condition()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 async function backlogWorld(options: NonNullable<Parameters<typeof deliveryWorld>[0]>, count = 2000) {

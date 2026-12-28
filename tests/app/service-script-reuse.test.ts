@@ -14,6 +14,7 @@ import { ConveyorStore } from "../../src/db/store";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { workingState } from "../../src/workspace/state";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -55,12 +56,8 @@ async function open(configFile: string) {
   return { config, store, service };
 }
 
-async function until(condition: () => boolean | Promise<boolean>, what: string, timeoutMs = 20_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await condition())) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(10);
-  }
+async function until(condition: () => boolean | Promise<boolean>, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 /** The flaky step answers each of its launches by the next of `sequence` (`fail`: reports failure, so its gate sends the stage back; `hold`: does not end until it is stopped), then succeeds. */

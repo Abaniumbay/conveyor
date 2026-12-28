@@ -10,6 +10,7 @@ import { agentFilesystemCommand, agentFilesystemPlan, privateTmpCommand, sandbox
 import { prepareCodexEnvironment } from "../../src/plugins/codex/home";
 import { bwrapUnavailableReason } from "../support/bwrap";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 const unavailable = bwrapUnavailableReason();
 const describeSandbox = unavailable ? describe.skip : describe;
@@ -372,11 +373,11 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
     const child = Bun.spawn(sandboxed.argv, { env: sandboxed.env });
     // The wrapper's own command line contains the marker too, so wait for the grandchild itself.
     const started = () => Bun.spawnSync(["pgrep", "-x", "-f", marker]).exitCode === 0;
-    for (let i = 0; i < 50 && !started(); i++) await Bun.sleep(100);
+    await waitUntil(() => started());
     expect(started()).toBe(true);
     child.kill(signal);
     await child.exited;
-    for (let i = 0; i < 50 && pgrep(marker); i++) await Bun.sleep(100);
+    await waitUntil(() => !(pgrep(marker)));
     expect(pgrep(marker)).toBe(false);
   });
 

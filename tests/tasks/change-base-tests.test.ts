@@ -14,6 +14,7 @@ import { load, type Lists } from "../config/run-access-fixture";
 import { bwrapUnavailableReason } from "../support/bwrap";
 import { dashboardViews } from "../support/dashboard";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 const unavailable = bwrapUnavailableReason();
 if (unavailable) console.warn(`SKIPPED base-test tests that run in Bubblewrap: \`bwrap\` is unavailable (${unavailable})`);
@@ -396,7 +397,7 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
     const w = await world({ plan: (dir) => ({ report: OK_REPORT, started: `${dir}/probe/started`, gate: `${dir}/probe/gate` }) });
     const service = new ConveyorService(w.config, w.store, {} as never);
     const pending = w.run();
-    for (let tries = 0; !existsSync(w.at("probe/started")) && tries < 600; tries += 1) await Bun.sleep(50);
+    await waitUntil(() => existsSync(w.at("probe/started")));
     const [running] = dashboardViews(service).issueActivity(ITEM)!.runs;
     expect(running).toMatchObject({ kind: "script", finishedAt: null, outcome: null });
     expect(running!.startedAt).toEqual(expect.any(String));
@@ -413,7 +414,7 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
     const w = await world({ plan: (dir) => ({ started: `${dir}/probe/started`, gate: `${dir}/probe/never` }) });
     const controller = new AbortController();
     const pending = w.run(controller.signal).catch((error: unknown) => error);
-    for (let tries = 0; !existsSync(w.at("probe/started")) && tries < 600; tries += 1) await Bun.sleep(50);
+    await waitUntil(() => existsSync(w.at("probe/started")));
     controller.abort();
     await pending;
     expect(dashboardViews(new ConveyorService(w.config, w.store, {} as never)).issueActivity(ITEM)!.runs[0]).toMatchObject({ outcome: "interrupted", finishedAt: expect.any(String) });

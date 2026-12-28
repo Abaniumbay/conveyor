@@ -11,6 +11,7 @@ import { dispatchTool } from "../../src/tasks/dispatch";
 import { cliGit } from "../../src/workspace/git";
 import { dashboardViews } from "../support/dashboard";
 import { deliveryWorld, type DeliveryWorld, type HookEvent } from "../support/delivery-world";
+import { until as waitUntil } from "../support/wait";
 
 // A whole delivery per case can take several seconds on a shared host: the limit is a hang guard.
 const test = (name: string, body: () => Promise<void>) => bunTest(name, body, 120_000);
@@ -191,13 +192,12 @@ describe("review rounds and the priority policy through a whole delivery", () =>
       settings: { retries: { infrastructureAttempts: 5, usageLimitAttempts: 5, minBackoff: "1ms", maxBackoff: "2ms" } },
     });
     const warnings = new Set<string>();
-    const deadline = Date.now() + 30_000;
-    while (w.store.reviewRounds().decided("issue") < 1 && Date.now() < deadline) {
+    while (w.store.reviewRounds().decided("issue") < 1) {
       const state = w.store.getStageState("issue")!;
       if (state.status === "error") {
         // Conveyor's retry timer marks the stage ready again after its backoff; nothing here does.
         warnings.add(w.store.getIssue("issue")!.warning ?? "");
-        await Bun.sleep(5);
+        await waitUntil(() => w.store.getStageState("issue")!.status !== "error");
         continue;
       }
       await w.drive(1).catch(() => {});

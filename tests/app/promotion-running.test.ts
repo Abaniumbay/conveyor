@@ -5,6 +5,7 @@ import path from "node:path";
 
 import type { CommandActor } from "../../src/commands/bus";
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
+import { until as waitUntil } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
 afterEach(async () => { await world?.close(); world = null; });
@@ -19,12 +20,8 @@ const WAITING_DEPLOY = [
   'while (!existsSync("script-release")) await Bun.sleep(20);',
 ].join("\n");
 
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 300; attempt += 1) {
-    if (condition()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 /** Item `issue` runs its deploy step through the public service; item `queued` waits for the one slot. */

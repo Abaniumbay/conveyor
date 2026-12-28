@@ -8,6 +8,7 @@ import { ConveyorService } from "../../src/app/service";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -112,12 +113,8 @@ repositories:
   return { service, store, fake };
 }
 
-async function until(condition: () => boolean, what: string, timeoutMs = 4_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(5);
-  }
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 describe("GitHub outage wait", () => {

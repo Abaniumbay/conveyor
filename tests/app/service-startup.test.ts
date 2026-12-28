@@ -14,6 +14,7 @@ import { createWebAuth, hashPassword } from "../../src/web/auth";
 import { createWebHandler } from "../../src/web/server";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { dashboardViews, webDependenciesOf } from "../support/dashboard";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 
@@ -57,8 +58,7 @@ function config(root: string): ConveyorConfig {
 }
 
 async function waitFor(check: () => boolean): Promise<void> {
-  const deadline = Date.now() + 2_000;
-  while (!check() && Date.now() < deadline) await Bun.sleep(5);
+  await waitUntil(() => check());
   expect(check()).toBe(true);
 }
 

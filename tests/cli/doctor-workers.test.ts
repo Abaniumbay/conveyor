@@ -11,6 +11,7 @@ import { joinCoordinator } from "../../src/worker/client";
 import { machineIdentity, machineSource } from "../../src/worker/machine";
 import { WORKER_FACTS, workerWorld } from "../support/worker-world";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 const cleanups: (() => unknown)[] = [];
 const original = { ...machineSource };
@@ -78,8 +79,7 @@ describe("conveyor doctor on a coordinator with a workers endpoint", () => {
     const { identity, worker } = await w.join("pi", THIS_MACHINE);
     worker.stop.abort();
     await worker.ended.catch(() => undefined);
-    const deadline = Date.now() + 5_000;
-    while (w.presence(identity.workerId) === "connected" && Date.now() < deadline) await Bun.sleep(10);
+    await waitUntil(() => w.presence(identity.workerId) !== "connected");
     expect((await w.own()).checks).toEqual([expect.objectContaining(failing)]);
     w.store.workers().revoke(identity.workerId);
     expect((await w.own()).checks).toEqual([expect.objectContaining(failing)]);
@@ -130,8 +130,7 @@ describe("conveyor doctor on a coordinator with a workers endpoint", () => {
     const own = await w.join("pi", THIS_MACHINE);
     own.worker.stop.abort();
     await own.worker.ended.catch(() => undefined);
-    const deadline = Date.now() + 5_000;
-    while (w.presence(own.identity.workerId) === "connected" && Date.now() < deadline) await Bun.sleep(10);
+    await waitUntil(() => w.presence(own.identity.workerId) !== "connected");
     await w.join("arm", OTHER_MACHINE);
     expect((await w.own()).checks).toEqual([expect.objectContaining(failing)]);
   });

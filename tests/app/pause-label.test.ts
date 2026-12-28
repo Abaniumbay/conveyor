@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
+import { until as waitUntil } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
 afterEach(async () => { await world?.close(); world = null; });
@@ -15,12 +16,8 @@ const HANGING_DEPLOY = [
   'await new Promise<never>(() => {});',
 ].join("\n");
 
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    if (condition()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 /** A deploy script that never finishes, started through the public service so a real process runs. */

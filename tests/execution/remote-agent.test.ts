@@ -18,6 +18,7 @@ import { agentWorld, SECRET, type AgentWorldOptions } from "../support/remote-ag
 import { agentSpecSchema, PREPARE_AGENT } from "../../src/worker/job-protocol";
 import { parse } from "yaml";
 import { until } from "../support/worker-world";
+import { until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const registry = createTaskRegistry();
@@ -398,7 +399,7 @@ describe("the pod of an agent run on a worker", () => {
     expect((await w.leftovers()).leases).toBe(1);
     await w.podman.healthy();
     // The job's own stop tries again, and now the pod goes.
-    for (let tries = 0; tries < 100 && (await w.leftovers()).leases > 0; tries++) await Bun.sleep(100);
+    await waitUntil(async () => (await w.leftovers()).leases <= 0);
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 
@@ -429,7 +430,7 @@ describe("the pod of an agent run on a worker", () => {
     w.cut();
     expect((await running).message).toContain("was lost");
     w.restore();
-    for (let wait = 0; wait < 100 && JSON.stringify(await w.leftovers()) !== JSON.stringify(NOTHING); wait++) await Bun.sleep(50);
+    await waitUntil(async () => JSON.stringify(await w.leftovers()) === JSON.stringify(NOTHING));
     expect(await w.leftovers()).toEqual(NOTHING);
   });
 });

@@ -31,8 +31,10 @@ export class FakeRecoveryCi implements CiProvider {
   fullLogGate: Promise<void> | null = null;
   /** When set, listing the checks of a head waits for it. */
   listGate: Promise<void> | null = null;
+  /** How many listings reached the gate. */
+  listArrivals = 0;
   async start() { return []; }
-  async list(_change: CiChange, commit: string) { if (this.listGate) await this.listGate; return this.byCommit[commit] ?? this.runs; }
+  async list(_change: CiChange, commit: string) { if (this.listGate) { this.listArrivals += 1; await this.listGate; } return this.byCommit[commit] ?? this.runs; }
   async rerun(_change: CiChange, runId: string) {
     this.reruns.push(runId);
     if (this.rerunError) throw this.rerunError;
@@ -135,12 +137,12 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
   const created: Array<{ address: string; title: string; body: string; labels: readonly string[]; number: number }> = [];
   const comments: Array<{ address: string; number: number; body: string }> = [];
   const labelWrites: Array<{ number: number; labels: string[] }> = [];
-  const gates = { getIssue: null as null | Promise<void>, createIssue: null as null | Promise<void>, labels: null as null | Promise<void>, /** When set, only reads of this source issue wait for `getIssue`. */ only: null as null | number };
+  const gates = { getIssue: null as null | Promise<void>, createIssue: null as null | Promise<void>, labels: null as null | Promise<void>, /** How many calls reached a gate that was set. */ arrivals: 0, /** When set, only reads of this source issue wait for `getIssue`. */ only: null as null | number };
   let nextCreated = 100;
   const github = {
     async listIssues(address: string) { return address === "owner/my-app" ? [...sourceIssues.values()] : []; },
     async getIssue(_address: string, number: number) {
-      if (gates.getIssue && (gates.only === null || gates.only === number)) await gates.getIssue;
+      if (gates.getIssue && (gates.only === null || gates.only === number)) { gates.arrivals += 1; await gates.getIssue; }
       const issue = sourceIssues.get(number);
       if (!issue) throw new Error(`no source issue ${number}`);
       return { ...issue, labels: [...issue.labels] };
@@ -151,7 +153,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     async collaboratorPermission() { return "write" as const; },
     async repositoryVisibility() { return "private" as const; },
     async replaceConveyorLabels(_address: string, number: number, labels: readonly string[]) {
-      if (gates.labels) await gates.labels;
+      if (gates.labels) { gates.arrivals += 1; await gates.labels; }
       labelWrites.push({ number, labels: [...labels] });
       const issue = sourceIssues.get(number)!;
       issue.labels = [...labels];
@@ -165,7 +167,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
       return found ? { id: `created-${found.number}`, number: found.number, url: `https://example.com/${found.address}/issues/${found.number}`, title: found.title, body: found.body, state: "open" as const, stateReason: null, labels: [], updatedAt: new Date().toISOString() } : null;
     },
     async createIssue(input: { address: string; title: string; body: string; labels: readonly string[] }) {
-      if (gates.createIssue) await gates.createIssue;
+      if (gates.createIssue) { gates.arrivals += 1; await gates.createIssue; }
       nextCreated += 1;
       created.push({ ...input, number: nextCreated });
       return { id: `created-${nextCreated}`, number: nextCreated, url: `https://example.com/${input.address}/issues/${nextCreated}`, title: input.title, body: input.body, state: "open" as const, stateReason: null, labels: [...input.labels], updatedAt: new Date().toISOString() };
@@ -268,7 +270,12 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     get service() { return live; },
     setBody(next: RunBody) { body = next; },
     seed, stop, stopQuietly, withChange, settle,
-    holdRuns() { const gate = new Promise<void>((resolve) => { release = resolve; }); return { gate, open: () => release?.() }; },
+    /** `started` resolves when a run body first waits on `gate`, so a test can wait for the run to be held. */
+    holdRuns() {
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const reached = Promise.withResolvers<void>();
+      return { get gate() { reached.resolve(); return gate; }, started: reached.promise, open: () => release?.() };
+    },
     /** Closes the service and store and opens both again on the same file. */
     async restart() {
       await live.close();

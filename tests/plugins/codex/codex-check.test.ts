@@ -9,6 +9,7 @@ import { CodexRunnerError } from "../../../src/plugins/codex/codex";
 import { checkResultSchema, runCodexCheck } from "../../../src/plugins/codex/codex-check";
 import { bwrapUnavailableReason } from "../../support/bwrap";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { until as waitUntil } from "../../support/wait";
 
 const temporaryDirectories: string[] = [];
 const unavailable = bwrapUnavailableReason();
@@ -30,7 +31,7 @@ async function fixture(source: string) {
 }
 
 async function waitForCapturedPaths(capture: string): Promise<{ tmpdir: string; home: string }> {
-  for (let attempts = 0; !existsSync(capture) && attempts < 3_000; attempts += 1) await Bun.sleep(10);
+  await waitUntil(() => existsSync(capture));
   if (!existsSync(capture)) throw new Error("fake Codex did not record its disposable paths");
   return JSON.parse(await readFile(capture, "utf8")) as { tmpdir: string; home: string };
 }
@@ -269,12 +270,12 @@ describeSandbox("runCodexCheck", () => {
     });
   }
   async function waitForDescendant(marker: string): Promise<void> {
-    for (let attempts = 0; !existsSync(marker) && attempts < 1_000; attempts += 1) await Bun.sleep(10);
+    await waitUntil(() => existsSync(marker));
     expect(existsSync(marker)).toBe(true);
     expect(hostPids(marker).length).toBeGreaterThan(0);
   }
   async function expectGone(marker: string): Promise<void> {
-    for (let attempts = 0; hostPids(marker).length > 0 && attempts < 500; attempts += 1) await Bun.sleep(10);
+    await waitUntil(() => !(hostPids(marker).length > 0));
     expect(hostPids(marker)).toEqual([]);
   }
 

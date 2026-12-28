@@ -123,7 +123,7 @@ describe("the memory-capture wrapper", () => {
       expect(seen).toContain("ready");
       child.kill(signal);
       const rest = (async () => { for (;;) { const { value, done } = await reader.read(); if (done) return; seen += Buffer.from(value).toString(); } })();
-      const code = await Promise.race([child.exited, Bun.sleep(10_000).then(() => "late" as const)]);
+      const code = await child.exited;
       await rest;
       expect({ signal, code }).toEqual({ signal, code: 7 });
       expect(seen).toContain("got");

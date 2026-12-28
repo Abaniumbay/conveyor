@@ -1,5 +1,5 @@
 import { WORKER_FACTS } from "../support/worker-world";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import { ConveyorStore } from "../../src/db/store";
 import { deliverPushEvents } from "../../src/web/push";
@@ -7,9 +7,10 @@ import { causeKey, externalCauseKey } from "../../src/app/recovery";
 import { codexProfile } from "../../src/plugins/codex/profile";
 import { keepScriptLog } from "../../src/tasks/script-log";
 import { ciRun, recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
+import { until as waitUntil } from "../support/wait";
 
 const worlds: RecoveryWorld[] = [];
-afterEach(async () => { await Promise.all(worlds.splice(0).map((world) => world.close())); });
+afterEach(async () => { setSystemTime(); await Promise.all(worlds.splice(0).map((world) => world.close())); });
 async function make(...args: Parameters<typeof recoveryWorld>): Promise<RecoveryWorld> {
   const world = await recoveryWorld(...args);
   worlds.push(world);
@@ -127,7 +128,7 @@ describe("recovery stop ownership under overlap, and when it is off", () => {
     w.setBody(async () => { await held.gate; });
     w.stop("stop-1", "item");
     await w.service.reconcileAll();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await held.started;
     expect(await w.service.runScheduledOperatorCheck()).toBeNull();
     expect(await w.service.runScheduledOperatorCheck()).toBeNull();
     held.open();
@@ -191,7 +192,7 @@ describe("recovery stop ownership under overlap, and when it is off", () => {
     });
     w.stop("stop-1", "item");
     await w.service.reconcileAll();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await held.started;
     w.store.upsertIssue({ id: "item", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "item", body: "", sourceState: "open", labels: ["conveyor", "conveyor:implementation", "conveyor:blocked", "conveyor:paused"], sourceUpdatedAt: "2026-01-02T00:00:00Z" });
     w.store.setIssueProjection("item", { stage: "implementation", state: "paused", warning: null });
     held.open();
@@ -217,7 +218,7 @@ describe("recovery stop ownership under overlap, and when it is off", () => {
     });
     w.stop("stop-1", "item");
     await w.service.reconcileAll();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await held.started;
     w.store.pauseRepository("repo", "maintenance", "operator");
     held.open();
     await w.settle();
@@ -263,13 +264,13 @@ describe("scope and fences of a recovery run", () => {
       results.push(await attempt("operator.reportStoppedItemOutcome", { itemId: "item", reason: "Needs the owner" }));
     });
     w.stop("stop-1", "item");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await held.started;
     const gate = Promise.withResolvers<void>();
     w.gates.getIssue = gate.promise;
     const manual = w.service.retryIssue("item", "person retries", "maintainer");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitUntil(() => w.gates.arrivals > 0);
     held.open();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitUntil(() => results.length === 4);
     gate.resolve();
     await manual.catch(() => undefined);
     await w.settle();
@@ -291,14 +292,14 @@ describe("scope and fences of a recovery run", () => {
       result = await attempt("operator.retryStoppedItem", retryWith("The release is the stable track."));
     });
     w.stop("stop-1", "item");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await held.started;
     const gate = Promise.withResolvers<void>();
     w.gates.getIssue = gate.promise;
     w.gates.only = 2;
     const manual = w.service.retryIssue("other", "person retries", "maintainer");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitUntil(() => w.gates.arrivals > 0);
     held.open();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitUntil(() => result !== undefined);
     // The person's retry of the other item is still in progress when the Operator's action on this item was accepted.
     expect(result?.ok).toBe(true);
     expect(w.labelWrites.some((write) => write.number === 1)).toBe(true);
@@ -318,13 +319,13 @@ describe("scope and fences of a recovery run", () => {
       result = await attempt("operator.answerItemQuestion", { questionId: question.id, answer: "stable", evidence: "The accepted release is stable." });
     });
     w.stop("stop-1", "item", "Waiting for an answer");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await held.started;
     const gate = Promise.withResolvers<void>();
     w.gates.labels = gate.promise;
     const person = w.service.answerQuestion(question.id, "beta", "web");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitUntil(() => w.gates.arrivals > 0);
     held.open();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitUntil(() => result !== undefined);
     gate.resolve();
     await person.catch(() => undefined);
     await w.settle();
@@ -341,14 +342,14 @@ describe("scope and fences of a recovery run", () => {
       result = await attempt("operator.retryStoppedItem", { itemId: "item", note: "n", evidence: "Added after the stop: use the stable track", });
     });
     w.stop("stop-1", "item");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await held.started;
     const issue = w.sourceIssues.get(1)!;
     issue.body = "Added after the stop: use the stable track";
     issue.updatedAt = "2099-01-01T00:00:00Z";
     const gate = Promise.withResolvers<void>();
     w.gates.getIssue = gate.promise;
     held.open();
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await waitUntil(() => w.gates.arrivals > 0);
     w.gates.getIssue = null;
     await w.service.retryIssue("item", "person resumes", "maintainer");
     gate.resolve();
@@ -381,7 +382,7 @@ describe("scope and fences of a recovery run", () => {
     await first;
     w.store.recordJourneyEvent({ issueId: "item", stage: "implementation", kind: "resumed", reason: "a person retried" });
     w.stop("stop-2", "item", "CI failed: test");
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await waitUntil(() => secondRun === 1);
     held.open();
     await w.settle();
     expect(results.map(errorOf).every((message) => message.includes("superseded"))).toBe(true);
@@ -412,9 +413,9 @@ describe("scope and fences of a recovery run", () => {
     w.store.setIssueProjection("item", { stage: "implementation", state: "active", warning: null });
     w.store.setIssueProjection("item", { stage: "implementation", state: "blocked", warning: "stopped" });
     w.stop("stop-2", "item", "CI failed: test");
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await waitUntil(() => w.runs.length === 2);
     first.open();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitUntil(() => results.length === 2);
     expect(results.map(errorOf).every((message) => message.includes("superseded"))).toBe(true);
     expect(results).toHaveLength(2);
     expect(w.store.recoveryStop("stop-2")?.status).toBe("owned");
@@ -741,17 +742,19 @@ describe("evidence the Operator may retry on", () => {
     const first = w.store.stepExecutions().start({ itemId: "item", stageId: "implementation", stepId: "test", kind: "script" });
     w.store.stepExecutions().finish(first, "failed");
     await keepScriptLog(w.config.settings.artifacts, "item", first, Array.from({ length: 3000 }, (_, index) => `step line ${index + 1}`).join("\n"));
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    setSystemTime(new Date(Date.now() + 5));
     let result: Attempted | undefined;
+    const laterWritten = Promise.withResolvers<void>();
     w.setBody(async ({ attempt }) => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await laterWritten.promise;
       result = await attempt("operator.getFailureLog", { itemId: "item", stepId: "test" });
     });
     w.stop("stop-1", "item");
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    setSystemTime(new Date(Date.now() + 5));
     const later = w.store.stepExecutions().start({ itemId: "item", stageId: "implementation", stepId: "test", kind: "script" });
     w.store.stepExecutions().finish(later, "failed");
     await keepScriptLog(w.config.settings.artifacts, "item", later, "a later attempt");
+    laterWritten.resolve();
     await w.settle();
     const value = (result as { value: { status: string; complete: boolean; content: string } }).value;
     expect(value).toMatchObject({ status: "available", complete: true });
@@ -797,7 +800,7 @@ describe("evidence the Operator may retry on", () => {
     const execution = w.store.stepExecutions().start({ itemId: "item", stageId: "implementation", stepId: "test", kind: "script" });
     w.store.stepExecutions().finish(execution, "failed");
     await keepScriptLog(w.config.settings.artifacts, "item", execution, "(fail) suite > parses the string [1.2ms]\n 1 fail");
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    setSystemTime(new Date(Date.now() + 5));
     w.setBody(async ({ call }) => {
       addedText(w, "The parser must accept an empty string.");
       await call("operator.retryStoppedItem", retryWith("The parser must accept an empty string."));
@@ -1100,7 +1103,7 @@ describe("external cause tracking", () => {
     w.setBody(async ({ call, input }) => { await call("operator.trackExternalCause", outage(input.prompt.includes("Item second") ? "second" : "item")); });
     w.stop("stop-1", "item", "Check build never started");
     w.stop("stop-2", "second", "Check build never started");
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitUntil(() => w.runs.length === 2 && w.gates.arrivals > 0);
     gate.resolve();
     await w.settle();
     expect(w.created).toHaveLength(1);
@@ -1383,7 +1386,7 @@ describe("the Operator's availability", () => {
     expect(w.store.listRecoveryAttempts("item")).toEqual([]);
     await owner.deliver();
     expect(owner.sent).toHaveLength(2);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await w.settle();
     expect(w.runs).toHaveLength(count);
   });
 });
@@ -1444,7 +1447,7 @@ describe("audit and notifications", () => {
     const held = w.holdRuns();
     w.setBody(async () => { await held.gate; });
     w.stop("stop-1", "item");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await held.started;
     await owner.deliver();
     expect(owner.sent).toEqual([]);
     held.open();
@@ -1501,10 +1504,7 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
   const ciUpdated = (w: RecoveryWorld) => w.store.events().append("ci.runUpdated", { repository: "owner/my-app", sha: "head-0001", changes: [5], completed: true }, { repositoryId: "repo" });
   /** A provider that accepts a rerun and keeps showing the original failure until its own result appears. */
   function lazyRerun(w: RecoveryWorld) { w.ci.rerun = async (_change, runId) => { w.ci.reruns.push(runId); }; }
-  async function until(condition: () => boolean, ms = 3_000) {
-    const end = Date.now() + ms;
-    while (!condition() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  const until = (condition: () => boolean) => waitUntil(condition);
 
   test("AC-16.3 an accepted rerun the provider has not shown yet keeps the stop under recovery, and its later green result resumes the item", async () => {
     const w = await make({ recovery: { windowMs: 10_000 } });
@@ -1583,14 +1583,14 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
       result = await attempt("operator.retryStoppedItem", { itemId: "item", note: "n", evidence: "Added after the stop: use the stable track" });
     });
     w.stop("stop-1", "item");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await held.started;
     const issue = w.sourceIssues.get(1)!;
     issue.body = "Added after the stop: use the stable track";
     issue.updatedAt = "2099-01-01T00:00:00Z";
     const gate = Promise.withResolvers<void>();
     w.ci.listGate = gate.promise;
     held.open();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitUntil(() => w.ci.listArrivals > 0);
     // The Operator's call is reading the failure log; a person resumes the item and it stops again.
     w.ci.listGate = null;
     await w.service.retryIssue("item", "person resumes", "maintainer");
@@ -1618,7 +1618,7 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
       results.push(await attempt("operator.getFailureLog", { itemId: "item", checkRunId: "id-build-new" }));
     });
     w.stop("stop-1", "item");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await held.started;
     w.changes.head = "head-0002";
     held.open();
     await w.settle();
@@ -1632,11 +1632,11 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
     const failed = w.store.stepExecutions().start({ itemId: "item", stageId: "implementation", stepId: "test", kind: "script" });
     w.store.stepExecutions().finish(failed, "failed");
     await keepScriptLog(w.config.settings.artifacts, "item", failed, "noise\n(fail) suite > parses the string\nmore");
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    setSystemTime(new Date(Date.now() + 5));
     const cleanup = w.store.stepExecutions().start({ itemId: "item", stageId: "implementation", stepId: "cleanup", kind: "script" });
     w.store.stepExecutions().finish(cleanup, "done");
     await keepScriptLog(w.config.settings.artifacts, "item", cleanup, "cleanup went fine");
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    setSystemTime(new Date(Date.now() + 5));
     const results: Attempted[] = [];
     w.setBody(async ({ attempt }) => {
       results.push(await attempt("operator.getFailureLog", { itemId: "item", stepId: "test" }));
@@ -1732,7 +1732,7 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
     const w = await make({ recovery: { windowMs: 250, fallbackAgent: "standby" } });
     const owner = subscriber(w.store);
     w.seed("item", 1);
-    w.setBody(async ({ agent }) => { if (agent === "primary") await new Promise((resolve) => setTimeout(resolve, 5_000)); });
+    w.setBody(async ({ agent }) => { if (agent === "primary") await new Promise<never>(() => {}); });
     w.stop("stop-1", "item");
     await w.settle();
     expect(w.runs.map((run) => run.agent)).toEqual(["primary"]);

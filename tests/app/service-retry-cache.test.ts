@@ -12,6 +12,7 @@ import { codexProfile } from "../../src/plugins/codex/profile";
 import { EMPTY_USAGE, UNAVAILABLE_COST, type RunEnvelope } from "../../src/runner/result";
 import { GitHubAdapter, type GitHubIssue, type GitHubTransport, type GitHubTransportRequest } from "../../src/plugins/github/shared/adapter";
 import { GitHubReadCache } from "../../src/plugins/github/shared/read-cache";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 
@@ -224,8 +225,7 @@ describe("ConveyorService retry with a held GitHub listing", () => {
 
       expect(restartedStore.getIssue(issueId)).toMatchObject({ projectedStage: "implementation", projectedState: "active" });
       // A hang guard, not a speed requirement: a shared CI host can take seconds to start the run.
-      const deadline = Date.now() + 30_000;
-      while (calls.length === 0 && Date.now() < deadline) await Bun.sleep(10);
+      await waitUntil(() => calls.length !== 0);
       expect(calls).toHaveLength(1);
       expect(calls[0]!.prompt).toContain(feedback.message);
       expect(calls[0]!.prompt).toContain("required-ci-run");
@@ -311,8 +311,7 @@ describe("ConveyorService retry with a held GitHub listing", () => {
 
       expect(restartedService.resumeAdmission()).toBe(true);
       // A hang guard, not a speed requirement: a shared CI host can take seconds to start the run.
-      const deadline = Date.now() + 30_000;
-      while (calls.length === 0 && Date.now() < deadline) await Bun.sleep(10);
+      await waitUntil(() => calls.length !== 0);
       expect(calls).toHaveLength(1);
       expect(calls[0]!.prompt).toContain(feedback.message);
       expect(calls[0]!.prompt).toContain("required-ci-run");

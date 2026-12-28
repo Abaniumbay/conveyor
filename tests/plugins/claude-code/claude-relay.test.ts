@@ -11,6 +11,7 @@ import { answerWith, startRefreshEndpoint, type RefreshAnswer, type RefreshCall,
 import { ClaudeCodeRunnerError } from "../../../src/plugins/claude-code/claude-code";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../../support/relay-upstream";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { until as waitUntil } from "../../support/wait";
 
 const unavailable = bwrapUnavailableReason();
 if (unavailable) console.warn(`SKIPPED Claude relay tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
@@ -436,10 +437,10 @@ capture.listing = listing;`,
         config: { ".credentials.json": LOGIN("fixture-file-token-1") },
         body: `${REQUEST}
 fs.writeFileSync(artifacts + "/ready", "1");
-for (let waited = 0; !fs.existsSync(artifacts + "/go") && waited < 200; waited += 1) await Bun.sleep(50);
+await waitUntil(() => fs.existsSync(artifacts + "/go"));
 capture.second = await relay("/v1/messages", { headers: authorized(), body: "{}" });`,
         during: async ({ artifacts, config }) => {
-          for (let waited = 0; !(await stat(path.join(artifacts, "ready")).catch(() => null)) && waited < 300; waited += 1) await Bun.sleep(50);
+          await waitUntil(async () => !!(await stat(path.join(artifacts, "ready")).catch(() => null)));
           await writeFile(path.join(config, ".credentials.json"), LOGIN("fixture-file-token-2"));
           await writeFile(path.join(artifacts, "go"), "1");
         },

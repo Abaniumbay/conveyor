@@ -22,6 +22,7 @@ import { parseManagedSections } from "../../../src/source/managed-sections";
 import { dashboardOf, dashboardViews, webDependenciesOf } from "../../support/dashboard";
 import { pluginContext, PluginRegistry } from "../../../src/core/plugins";
 import { PLUGINS } from "../../../src/plugins";
+import { until as waitUntil } from "../../support/wait";
 
 const temporaryDirectories: string[] = [];
 
@@ -3791,7 +3792,7 @@ describe("items that wait too long for their source in Needs you", () => {
     // The feed compares what no event reports on each status read, the first of them at once.
     const open = () => w.feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
     const until = async (needsYou: boolean) => {
-      for (let attempt = 0; attempt < 300 && model.items.waiting!.needsYou !== needsYou; attempt += 1) await Bun.sleep(10);
+      await waitUntil(() => !(model.items.waiting!.needsYou !== needsYou));
       return model.items.waiting!.needsYou;
     };
     const first = open();

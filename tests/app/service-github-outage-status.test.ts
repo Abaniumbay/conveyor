@@ -11,6 +11,7 @@ import { createTaskRegistry } from "../../src/tasks/catalogue";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { renderDashboard } from "../support/render-dashboard";
 import { dashboardViews, webDependenciesOf } from "../support/dashboard";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -118,12 +119,8 @@ repositories:
   return { service, store, fake, home, cli, close };
 }
 
-async function until(condition: () => boolean, what: string, timeoutMs = 4_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(5);
-  }
+async function until(condition: () => boolean, _what?: string): Promise<void> {
+  await waitUntil(condition);
 }
 
 const lines = (text: string) => [...text.matchAll(LINE)];

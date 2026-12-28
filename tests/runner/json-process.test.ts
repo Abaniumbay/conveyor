@@ -15,6 +15,7 @@ import { scriptFilesystemPlan } from "../../src/isolation/script-filesystem";
 import { startScriptLaunch } from "../../src/isolation/script-network";
 import { bwrapUnavailableReason } from "../support/bwrap";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
+import { until as waitUntil } from "../support/wait";
 
 /** A script run is given its environment; these tests give it the root default's. */
 const RUN_ENV = defaultRunVariables();
@@ -38,11 +39,7 @@ afterEach(async () => {
 });
 
 async function waitForFile(filename: string): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (await Bun.file(filename).exists()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`timed out waiting for ${filename}`);
+  await waitUntil(() => Bun.file(filename).exists());
 }
 
 async function processIsGone(pid: number): Promise<boolean> {
@@ -56,11 +53,7 @@ async function processIsGone(pid: number): Promise<boolean> {
 }
 
 async function waitForProcessExit(pid: number): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (await processIsGone(pid)) return;
-    await Bun.sleep(10);
-  }
-  throw new Error(`process ${pid} was still running`);
+  await waitUntil(() => processIsGone(pid));
 }
 
 async function processGroup(pid: number): Promise<number> {

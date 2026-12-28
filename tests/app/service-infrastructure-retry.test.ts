@@ -15,6 +15,7 @@ import { ConveyorService } from "../../src/app/service";
 import { deliveryWorld } from "../support/delivery-world";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore, type StoredIssue } from "../../src/db/store";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -181,8 +182,7 @@ describe("infrastructure failures", () => {
       await world.step();
       expect(world.labelWrites).toEqual([]);
       const runs = world.agentRuns.length;
-      const deadline = Date.now() + 5_000;
-      while (world.labelWrites.length === 0 && Date.now() < deadline) await Bun.sleep(20);
+      await waitUntil(() => world.labelWrites.length !== 0);
       expect(world.labelWrites).toHaveLength(1);
       expect(world.labelWrites[0]).toContain("conveyor:error");
       expect(world.agentRuns).toHaveLength(runs);

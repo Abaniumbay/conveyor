@@ -13,6 +13,7 @@ import { GitHubAdapter, type GitHubTransport, type GitHubTransportRequest } from
 import { renderDashboard } from "../support/render-dashboard";
 import { githubPlugins } from "../support/plugins";
 import { dashboardViews } from "../support/dashboard";
+import { until as waitUntil } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -428,8 +429,7 @@ describe("persisted wake-ups", () => {
     expect(second.executed).toEqual([]);
 
     // The armed timer fires a schedule pass at the wake-up time.
-    const deadline = Date.now() + 5_000;
-    while (second.executed.length === 0 && Date.now() < deadline) await Bun.sleep(50);
+    await waitUntil(() => second.executed.length !== 0);
     expect(second.executed).toEqual(["issue"]);
     await second.service.close();
   });
@@ -538,12 +538,8 @@ describe("persisted wake-ups", () => {
     expect(dashboardViews(first.service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 20, runId: null, issueId: "issue" }).selectedIssue?.waiting)
       .toMatchObject({ kind: "waiting", reason: "Execution failed: runner unavailable" });
 
-    const deadline = Date.now() + 1_000;
-    let status = first.service.liveIssueStatus("issue");
-    while (status === null && Date.now() < deadline) {
-      await Bun.sleep(10);
-      status = first.service.liveIssueStatus("issue");
-    }
+    await waitUntil(() => first.service.liveIssueStatus("issue") !== null);
+    const status = first.service.liveIssueStatus("issue");
     expect(status).not.toBeNull();
     expect(status).toMatchObject({ kind: "queued", reason: expect.stringContaining("global runner slots 1/1 busy: #2") });
     expect(String(status?.reason)).not.toContain("Execution failed");
@@ -556,12 +552,8 @@ describe("persisted wake-ups", () => {
     await service.tick();
 
     const query = { view: "board" as const, column: null, page: 1, doneLimit: 20, runId: null, issueId: "issue" };
-    const deadline = Date.now() + 1_000;
-    let dashboard = dashboardViews(service).dashboard("csrf", query);
-    while (dashboard.selectedIssue?.waiting?.kind !== "waiting" && Date.now() < deadline) {
-      await Bun.sleep(10);
-      dashboard = dashboardViews(service).dashboard("csrf", query);
-    }
+    await waitUntil(() => dashboardViews(service).dashboard("csrf", query).selectedIssue?.waiting?.kind === "waiting");
+    const dashboard = dashboardViews(service).dashboard("csrf", query);
     expect(dashboard.selectedIssue?.waiting).toMatchObject({
       kind: "waiting",
       reason: `Execution failed: CI check "Tests" never started: ${annotation}`,

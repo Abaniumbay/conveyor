@@ -307,11 +307,8 @@ describe("repository sync lock", () => {
 
     // A closed delivery is applied under the lock; the merged change then reconciles the closed item, a nested sync.
     await deliver("issues", { action: "closed", issue: issueBody("closed", "One"), sender: { login: "maintainer" } });
-    const settled = await Promise.race([
-      conveyor.webhooksSettled().then(() => "settled"),
-      new Promise<string>((resolve) => setTimeout(() => resolve("deadlock"), 2000)),
-    ]);
-    expect(settled).toBe("settled");
+    // A deadlock leaves this pending until the test's hang guard fails it.
+    await conveyor.webhooksSettled();
     expect(store.getIssue(issue.id)?.sourceState).toBe("closed");
     store.close();
   });

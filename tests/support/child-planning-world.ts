@@ -25,6 +25,7 @@ import { dispatchTool } from "../../src/tasks/dispatch";
 import { criteriaOf } from "../../src/tasks/item";
 import { githubPlugins } from "./plugins";
 import { CRITERIA_BODY, git } from "./delivery-world";
+import { until as waitUntil } from "./wait";
 
 export interface PlanEntry { id: string; title: string; dependsOn?: string[] }
 
@@ -259,13 +260,11 @@ export async function childPlanningWorld(options: ChildPlanningOptions = {}): Pr
   const world: ChildPlanningWorld = {
     root, store, service, source, planningRuns: gate.planningRuns, created,
     releaseNextPlanning() { gate.held.shift()?.(); },
-    async until(condition, what) {
-      for (let attempt = 0; attempt < 400; attempt++) {
+    async until(condition, _what) {
+      await waitUntil(async () => {
         await service.eventsSettled();
-        if (condition()) return;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      throw new Error(`timed out waiting for ${what}`);
+        return condition();
+      });
     },
     async runBreakdown() {
       // The scheduler launches the parent, as it would after a reconcile; nothing else is driven.
