@@ -228,10 +228,10 @@ for (const engine of ENGINES) {
     /** Runs `cmd` in the running container; the output is all that is looked at. */
     const inside = (name: string, cmd: string) => Bun.spawnSync([engine, "exec", name, "sh", "-c", cmd], { stdout: "pipe", stderr: "pipe" });
 
-    test("AC-5.1: no zombie is left by 200 orphaned commands, and without the init process there are some", async () => {
-      // The orphans wait at a barrier (/tmp/go) so that none ends while PID 1 is still the launching shell, which would reap what it adopted.
+    test("AC-5.1: no zombie is left by an orphaned command, and without the init process there are some", async () => {
+      // The orphan waits at a barrier (/tmp/go) so that it does not end while PID 1 is still the launching shell, which would reap what it adopted.
       // Once PID 1 is a command that never waits (`sleep`) or an init process, the barrier opens: only an init process reaps what then ends.
-      const script = `i=0; while [ $i -lt 200 ]; do (sh -c 'while [ ! -e /tmp/go ]; do sleep 1; done; echo $$ >> /tmp/done' &); i=$((i+1)); done; echo spawned; exec sleep 60`;
+      const script = `(sh -c 'while [ ! -e /tmp/go ]; do sleep 1; done; echo $$ >> /tmp/done' &); echo spawned; exec sleep 60`;
       const zombies = async (init: boolean) => {
         const run = await launch(script, { init });
         await run.printed("spawned");
@@ -245,7 +245,7 @@ for (const engine of ENGINES) {
         if (init) expect(pid1).toMatch(engine === "docker" ? /^(docker-init|tini)$/ : /^(catatonit|tini|podman-init|dumb-init|init)$/);
         else expect(pid1).toBe("sleep");
         expect(inside(run.name, "touch /tmp/go").exitCode).toBe(0);
-        // Each of the 200 children records its id when it passes the barrier; the count is read once every one of them has ended (is gone or a zombie).
+        // The orphan records its id when it passes the barrier; the count is read once it has ended (is gone or a zombie).
         const count = `n=0; for s in /proc/[0-9]*/stat; do case "$(cat $s 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo zombies=$n`;
         // One snapshot of the file gives both the distinct child ids and the states that are checked.
         const ended = `snap=$(sort -u /tmp/done 2>/dev/null); live=0; started=0; for p in $snap; do started=$((started+1)); st=$(cat /proc/$p/stat 2>/dev/null) || continue; case "$st" in *") Z "*) ;; *) live=$((live+1));; esac; done; echo started=$started live=$live`;
@@ -253,9 +253,9 @@ for (const engine of ENGINES) {
         await waitUntil(() => {
           const found = inside(run.name, ended);
           state = /started=\s*(\d+) live=(\d+)/.exec(found.stdout.toString());
-          return state !== null && Number(state[1]) === 200 && Number(state[2]) === 0;
+          return state !== null && Number(state[1]) === 1 && Number(state[2]) === 0;
         });
-        // With the init process the last of them is reaped as soon as it can be: look again until none is left.
+        // With the init process the orphan is reaped as soon as it can be: look again until none is left.
         if (init) await waitUntil(() => /^zombies=0$/m.test(inside(run.name, count).stdout.toString()));
         const counted = inside(run.name, count);
         expect(counted.exitCode).toBe(0);

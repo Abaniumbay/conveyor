@@ -140,6 +140,8 @@ export function generatesLoad(line: string, lines: string[] = [line], index = 0)
     || (/\bwhile \(Date\.now\(\) [<>]=? ?\w+/.test(line) && !/await/.test(line) && !waits)
     || (/\bfor \(;;\)/.test(line) && !waits)
     || /\b(?:for|while|until)\b[^\n]*\b(?:bun test|bun run test|\$\{process\.execPath\} test)\b/.test(line)
+    // A counted fan-out of background commands in a generated shell program (`while [ $i -lt 200 ]; do ( ... & ) ...`).
+    || /\b(?:while|until) \[ "?\$\{?\w+\}?"? -(?:lt|le|ne) \d{2,} \][^\n]*&|\bfor \w+ in \$\(seq [^)]*\)[^\n]*&/.test(line)
     || /\bstress(?:-ng)?\s+--|\byes\s*>\s*\/dev\/null|dd if=\/dev\/zero/.test(line);
 }
 const LOAD = lineRule((line, lines, index) => generatesLoad(line, lines, index));
@@ -340,6 +342,8 @@ describe("deterministic tests", () => {
     expect(generatesLoad("for (;;) {", ["for (;;) {", "  spin++;", "}"], 0)).toBe(true);
     expect(generatesLoad("while (true) {", ["while (true) {", "  const chunk = await reader.read();", "}"], 0)).toBe(false);
     expect(generatesLoad("bun test --timeout 60000 --parallel")).toBe(false);
+    expect(generatesLoad("const script = `i=0; while [ $i -lt 200 ]; do (sh -c 'sleep 1' &); i=$((i+1)); done`;")).toBe(true);
+    expect(generatesLoad("const script = `(sh -c 'while [ ! -e /tmp/go ]; do sleep 1; done' &); echo spawned`;")).toBe(false);
   });
 
   test("AC-55.1 the ownership rule recognises shared names and foreign processes, and spares per-test folders", () => {

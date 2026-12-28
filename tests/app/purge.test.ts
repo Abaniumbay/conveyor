@@ -47,7 +47,7 @@ function rowsOf(w: DeliveryWorld, issueId: string): Record<string, number> {
 
 /** An item with a deploy script running in its real workspace, plus a todo, a question and a relationship. */
 async function runningItem(options: { onGithubCall?: (method: string) => void | Promise<void>; deployScript?: string } = {}): Promise<{ w: DeliveryWorld; pid: number; workspacePath: string; branch: string }> {
-  world = await deliveryWorld({ interruptGrace: "30s", publicLifecycle: true, ...options, deployScript: options.deployScript ?? HANGING_DEPLOY });
+  world = await deliveryWorld({ publicLifecycle: true, ...options, deployScript: options.deployScript ?? HANGING_DEPLOY });
   const w = world;
   w.store.setIssueProjection("issue", { stage: "deploy", state: "active", warning: null });
   w.editLabelsOnGitHub(() => ["conveyor", "conveyor:deploy"]);
