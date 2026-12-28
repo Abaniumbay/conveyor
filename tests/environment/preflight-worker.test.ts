@@ -6,7 +6,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import { EnvironmentChecker } from "../../src/environment/checker";
 import { environmentTargets } from "../../src/environment/targets";
 import { remoteWorld } from "../support/remote-world";
-import { onControlledClock, until } from "../support/wait";
+import { advanceUntil, onControlledClock, until } from "../support/wait";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { jest.useRealTimers(); while (cleanups.length) await cleanups.pop()!(); });
@@ -159,19 +159,17 @@ describe("what a worker can and cannot check", () => {
     jest.useFakeTimers();
     const passing = checkerOf(world, { timeLimitMs: 300 }).pass();
     await until(async () => (await world.podman.calls()).some((call) => call[0] === "run" && call.includes("--pod")));
-    // The limit, and the margin the check adds to it for the worker's own answer.
-    jest.advanceTimersByTime(300 + 300);
-    // The clock is not moved again and not handed back before the pass has ended: a timer that the abort's
-    // follow-up sets later would be dropped by switching to real timers too early.
+    // The limit is reached by moving the clock. What the abort sets afterwards (the engine's removal of the pod and its
+    // container, whose time limit and retry pause are timers of the worker) is reached by moving it again, until the pass
+    // has ended and nothing is left: a timer set after one move is never stranded by a clock that stopped.
+    const gone = { containers: [], pods: [], folders: [], leases: 0 };
     let ended = false;
     void passing.finally(() => { ended = true; });
-    await until(() => ended);
+    await advanceUntil(async () => ended && JSON.stringify(await world.leftovers()) === JSON.stringify(gone), 100);
     jest.useRealTimers();
     await passing;
     expect(scriptCheck(world)?.result).toBe("inconclusive");
     expect(problems(world)).toEqual([]);
-    const gone = { containers: [], pods: [], folders: [], leases: 0 };
-    await until(async () => JSON.stringify(await world.leftovers()) === JSON.stringify(gone));
     expect(await world.leftovers()).toEqual(gone);
   });
 
@@ -299,6 +297,24 @@ describe("more of what a worker checks", () => {
     jest.useRealTimers();
     expect(problems(world).filter((problem) => problem.prerequisite.startsWith("service:"))).toEqual([]);
     expect(scriptCheck(world)?.prerequisites.find((one) => one.id === "service:postgres")?.status).toBe("passed");
+  });
+
+  test("AC-23.2 a service that is ready from its first attempt ends the pass with the test's clock never moved", async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), "conveyor-ready-first-"));
+    cleanups.push(() => rm(folder, { recursive: true, force: true }));
+    const release = path.join(folder, "release");
+    await writeFile(release, "");
+    const world = await remoteWorld(cleanups, {
+      services: { postgres: service({ readiness: { command: ["sh", "-c", `while [ ! -e ${release} ]; do sleep 0.02; done`], interval: "50ms", timeout: "300ms" } }) },
+      extra: { requires: { services: ["postgres"] } },
+    });
+    await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+    jest.useFakeTimers();
+    await checkerOf(world).pass();
+    jest.useRealTimers();
+    expect(problems(world).filter((problem) => problem.prerequisite.startsWith("service:"))).toEqual([]);
+    expect(scriptCheck(world)?.prerequisites.find((one) => one.id === "service:postgres")?.status).toBe("passed");
+    expect(await world.leftovers()).toEqual({ containers: [], pods: [], folders: [], leases: 0 });
   });
 
   test("AC-20.2 a service that becomes ready on the third attempt passes", async () => {

@@ -49,7 +49,8 @@ const PODS = `if (command === "pod") {
     if (!existsSync(pods + name)) { console.error("Error: no such pod " + name); process.exit(1); }
     if (!rest.includes("--time")) await new Promise(() => setInterval(() => {}, 1 << 30));
     // The pod takes its containers with it.
-    for (const member of readdirSync(containers)) if (read(containers + member).pod === name) { killed(containers + member); rmSync(containers + member, { force: true }); }
+    // A member that another removal deleted since the listing is gone, as with the real engine; it is not a failure of this one.
+    for (const member of readdirSync(containers)) { try { if (read(containers + member).pod === name) { killed(containers + member); rmSync(containers + member, { force: true }); } } catch {} }
     rmSync(pods + name, { force: true });
     process.exit(0);
   }

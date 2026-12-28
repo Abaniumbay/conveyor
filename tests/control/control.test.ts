@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 import { chmod, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -23,7 +23,7 @@ import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { fakeCommandBus } from "../support/web-commands";
 import { dashboardViews, webDependenciesOf } from "../support/dashboard";
 import { DIRECTORY_SIZE_PROGRAMS, isUnder, observeDirectoryWalks } from "../support/directory-walks";
-import { afterReactions, until } from "../support/wait";
+import { afterReactions, recordTimerDelays, until } from "../support/wait";
 
 const directories: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -1959,6 +1959,36 @@ describe("choosing among a stopped item's options", () => {
     try { await service.runDueRetries(); } finally { setSystemTime(); }
     expect(store.getIssue("issue-1")!.projectedState).not.toBe("blocked");
     expect(messages(store)).toContain(note);
+  });
+
+  test("a retry chosen for a time further away than the timer limit waits for that time and then runs, with no delay beyond the limit", async () => {
+    const { store, service } = await running();
+    const stopId = stop(store, "issue-1");
+    const MAX_DELAY_MS = 2_147_483_647;
+    const start = Date.parse("2030-01-01T00:00:00.000Z");
+    const due = start + MAX_DELAY_MS + 1_000;
+    jest.useFakeTimers();
+    setSystemTime(new Date(start));
+    const recording = recordTimerDelays();
+    try {
+      store.stopExplanations().schedule({ issueId: "issue-1", stopId, note: "Much later", actor: "superuser", runAt: new Date(due).toISOString() });
+      await service.runDueRetries();
+      jest.advanceTimersByTime(MAX_DELAY_MS);
+      await afterReactions();
+      jest.advanceTimersByTime(1_000 - 1);
+      await afterReactions();
+      expect(store.stopExplanations().nextRunAt()).toBe(new Date(due).toISOString());
+      expect(store.getIssue("issue-1")!.projectedState).toBe("blocked");
+      expect(Math.max(...recording.delays)).toBeLessThanOrEqual(MAX_DELAY_MS);
+      jest.advanceTimersByTime(1 + 50);
+      jest.useRealTimers();
+      await until(() => store.stopExplanations().nextRunAt() === null);
+      expect(store.getIssue("issue-1")!.projectedState).not.toBe("blocked");
+    } finally {
+      recording.restore();
+      jest.useRealTimers();
+      setSystemTime();
+    }
   });
 
   test("retry now follows the stopped CI gate's handoff and says so; answering in own words retries the gate itself", async () => {

@@ -2,6 +2,7 @@
 // src/core/scheduler.ts), in-progress limits and their waiters, parked items' wake-ups and the wake
 // timer, the scheduler's trace and the live waiting or queued status the dashboard and CLI show.
 
+import { setLongTimeout, type LongTimeout } from "./long-timeout";
 import type { ConveyorConfig } from "../config/load";
 import { isNativeStage } from "../config/schema";
 import { STOPPED_ISSUE_STATES } from "../core/issue-state";
@@ -99,7 +100,7 @@ export class Scheduler {
   #scheduleRequested = false;
   /** Items an event (not their wake-up time) woke since their stage last started. */
   readonly #wokenEarly = new Set<string>();
-  #wakeTimer: ReturnType<typeof setTimeout> | null = null;
+  #wakeTimer: LongTimeout | null = null;
   #lastDecision = "";
 
   constructor(deps: SchedulerDeps) {
@@ -197,7 +198,7 @@ export class Scheduler {
 
   /** Stops the wake timer. */
   close(): void {
-    if (this.#wakeTimer) clearTimeout(this.#wakeTimer);
+    this.#wakeTimer?.clear();
     this.#wakeTimer = null;
   }
 
@@ -512,12 +513,12 @@ export class Scheduler {
 
   /** Schedules one pass for the earliest wake-up after `since`, the start of the pass that just ran; items due before it were picked up by that pass. */
   #armWakeTimer(since: Date): void {
-    if (this.#wakeTimer) clearTimeout(this.#wakeTimer);
+    this.#wakeTimer?.clear();
     this.#wakeTimer = null;
     if (this.#deps.shuttingDown()) return;
     const next = this.#deps.store.executions().nextWakeupAfter(since);
     if (next === null) return;
-    this.#wakeTimer = setTimeout(() => {
+    this.#wakeTimer = setLongTimeout(() => {
       this.#wakeTimer = null;
       this.#deps.timerFired();
       this.#deps.schedulePass();
