@@ -10,6 +10,33 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.38.0] - 2026-12-28
+
+Merged since v0.37.0:
+
+- Enroll newly labelled GitHub issues on the next poll (#1116)
+- Clear critical and high Bun dependency advisories (#1110)
+- Apply the return limit to the current plan (#1111)
+- Record the testing and error-reporting rules for contributors and agents (#1112)
+- Report out-of-memory kills when Podman containers exit (#1086)
+- Upgrade Check’s main coverage artifact downloader (#1109)
+- Keep two upgrade backups instead of five (#1105)
+- A worker is no longer held back by a container that could not be removed (#1104)
+
+### Changed
+
+- Conveyor now keeps the newest two upgrade backups instead of five. Each is a full copy of the database, and five of them could fill the disk within days of frequent releases. Older ones are removed at the next upgrade.
+
+### Fixed
+
+- A process killed for memory in a Podman container is no longer missed when the container ends right after the kill. A Podman container's command now runs through a small `/bin/sh` wrapper that copies the container's own memory events and highest use to a folder made for it on the host when the command ends, and Conveyor reads that record once the container has exited, so it no longer depends on reading a cgroup that `--rm` removes with the container. The warning (`step.memoryKilled`) and the reason an item stops with now carry the job's memory limit and the recorded peak (or say the peak is not known); Conveyor states only what the record shows and no longer infers whose limit ran out. A worker newer than its coordinator sends the peak only together with a kill, as the kill flag already is. An agent run's record is no longer deleted before the worker has read it. The wrapper forwards TERM and HUP unchanged and passes INT and QUIT on as TERM, and the exit code and streams pass through unchanged; a Podman image without `/bin/sh` can no longer run and fails the step with a message that says so, so such an image needs a shell added.
+
+- A worker no longer stays on the old release after a workspace check whose network container could not be removed: the engine client left behind is ended, so the worker can restart into the new release.
+
+- The Bun lockfile now resolves `hono`, `@hono/node-server`, `body-parser`, `cross-spawn`, `fast-uri`, `ip-address` and `qs` at versions that clear the critical and high advisories in the dependency tree.
+
+- A repository without a managed webhook now enrolls an issue labelled on GitHub at the next periodic read: the read takes the issue listing and the changed issues' event history from GitHub instead of the hour-old copy. A blocked enrollment, an unreadable event history and a failed issue listing are logged with the repository and the issue.
+
 ## [0.37.0] - 2026-12-28
 
 When the Operator explains a stopped item, the exact error now follows its account. A release now needs the staging scenarios to have passed on the commit.
