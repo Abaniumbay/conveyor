@@ -75,7 +75,7 @@ function movedForward(
   return prior >= 0 && current > prior;
 }
 
-type TrustDecision = { trusted: boolean; unavailable: boolean };
+type TrustDecision = { trusted: boolean; unavailable: boolean; error?: unknown };
 
 async function decideTrust(input: ReconcileRepositoryInput, actor: SourceEventActor | null): Promise<TrustDecision> {
   if (actor === null || actor.login === null) return { trusted: false, unavailable: false };
@@ -85,13 +85,17 @@ async function decideTrust(input: ReconcileRepositoryInput, actor: SourceEventAc
       login: actor.login,
       extraTrustedLogins: input.extraTrustedLogins,
     }), unavailable: false };
-  } catch {
-    return { trusted: false, unavailable: true };
+  } catch (error) {
+    return { trusted: false, unavailable: true, error };
   }
 }
 
 function actorName(actor: SourceEventActor | null): string {
   return actor?.login === null || actor === null ? "" : ` by @${actor.login}`;
+}
+
+function itemFields(input: ReconcileRepositoryInput, sourceIssue: SourceIssue) {
+  return { repository: input.repository.id, item: `${input.repository.id}:${sourceIssue.number}` };
 }
 
 function enrollmentWarning(actor: SourceEventActor | null, unavailable: boolean): string {
@@ -143,9 +147,16 @@ async function acceptedSnapshot(input: ReconcileRepositoryInput, sourceIssue: So
   // an outage so the caller retries without replacing the existing projection.
   const provenance: { enrollment: SourceEventActor | "unchanged" | null; title: SourceEventActor | "unchanged" | null; body: SourceEventActor | "unchanged" | null } = answered
     ? delivered
-    : await input.source.getIssueProvenance(input.repository.address, sourceIssue.number, input.labels.enrollment);
-  const enrollment = provenance.enrollment === "unchanged" ? { trusted: true, unavailable: false } : await decideTrust(input, provenance.enrollment);
+    : await input.source.getIssueProvenance(input.repository.address, sourceIssue.number, input.labels.enrollment).catch((error: unknown) => {
+      log.warn("Enrollment provenance could not be read", itemFields(input, sourceIssue), error);
+      throw error;
+    });
+  const enrollment: TrustDecision = provenance.enrollment === "unchanged" ? { trusted: true, unavailable: false } : await decideTrust(input, provenance.enrollment);
   if (!enrollment.trusted) {
+    const actor = provenance.enrollment === "unchanged" ? null : provenance.enrollment;
+    if (enrollment.unavailable) log.warn("Enrollment blocked: the labeler's permission could not be verified", { ...itemFields(input, sourceIssue), labeler: actor?.login }, enrollment.error);
+    else if (actor === null || actor.login === null) log.warn("Enrollment blocked: the label has no verifiable actor", itemFields(input, sourceIssue));
+    else log.warn("Enrollment blocked: the labeler is untrusted", { ...itemFields(input, sourceIssue), labeler: actor.login });
     return {
       title: prior?.title ?? "", body: prior?.body ?? "", acceptedTextAt: prior?.acceptedTextAt ?? null,
       enrollmentTrusted: false,
@@ -258,7 +269,10 @@ export async function reconcileRepository(
 
   let sourceIssues = input.issues
     ? [...input.issues]
-    : await input.source.listIssues(input.repository.address, input.since !== undefined ? { since: input.since } : {});
+    : await input.source.listIssues(input.repository.address, input.since !== undefined ? { since: input.since } : {}).catch((error: unknown) => {
+      log.warn("Issue listing could not be fetched", { repository: input.repository.id }, error);
+      throw error;
+    });
   const goneNumbers: number[] = [];
   if (input.includeIssueNumbers && input.includeIssueNumbers.length > 0) {
     if (!input.source.getIssue) throw new Error("source adapter cannot refresh webhook-named issues");

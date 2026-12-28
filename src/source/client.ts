@@ -84,6 +84,8 @@ export interface SourceCache {
   useMirror?(storage: SourceMirrorStorage, lifetimes?: ConveyorConfig["settings"]["githubCache"]): void;
   /** Drops what was read about a repository, so its next reads go to the source. */
   forgetRepository?(address: string): void;
+  /** Drops the held listings of a repository's items, so the next listing goes to the source. */
+  forgetListing?(address: string): void;
   /** Drops what was read about an item and its listing entries. */
   forgetIssue?(address: string, number: number): void;
   /** Drops what was read about a change request. */

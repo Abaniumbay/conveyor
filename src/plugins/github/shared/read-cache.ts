@@ -235,6 +235,11 @@ export class GitHubReadCache implements GitHubTransport {
     }
   }
 
+  /** Drops the repository's issue listings only, so the next listing goes to GitHub. */
+  forgetListing(address: string): void {
+    this.#dropList(`repos/${address.toLowerCase()}/issues`);
+  }
+
   /** Drops everything held for a repository, so its next reads go to GitHub (Sync now). */
   forgetRepository(address: string): void {
     for (const key of this.#storage.keys(`repos/${address.toLowerCase()}/`)) this.#storage.delete(key);
