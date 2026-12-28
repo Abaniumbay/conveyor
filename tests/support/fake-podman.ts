@@ -112,6 +112,8 @@ if (pids || (memory && memory.cgroup !== null)) mkdirSync(cgroup, { recursive: t
 if (pids) {
   writeFileSync(cgroup + "/pids.events", "max " + pids.count + "\\n");
   writeFileSync(cgroup + "/pids.max", pids.limit + "\\n");
+  // Both files start with an access time older than their modification: the first read by the engine's watcher moves it.
+  for (const file of ["pids.events", "pids.max"]) utimesSync(cgroup + "/" + file, new Date(0), new Date());
 }
 if (memory) {
   // A cgroup that holds its own text, which nothing may read from outside: a kill is known only from the record. It stays, as nothing here decides when a reader looks.
@@ -127,9 +129,9 @@ if (memory) {
   if (memory.peak && capture) writeFileSync(capture[0] + "/memory.peak", memory.peak);
 }
 if (pids) {
-  // The engine's watcher is given the time it needs to look; the cgroup then goes with the container, as with --rm.
-  for (let waited = 0; !existsSync(cgroup + "/inspected") && waited < 5000; waited += 20) await Bun.sleep(20);
-  await Bun.sleep(300);
+  // The cgroup goes with the container, as with --rm, once the engine's watcher has asked for it and read both files.
+  while (!existsSync(cgroup + "/inspected")) await Bun.sleep(20);
+  while (["pids.events", "pids.max"].some((file) => statSync(cgroup + "/" + file).atimeMs <= 0)) await Bun.sleep(20);
 }
 if (pids) rmSync(cgroup, { recursive: true, force: true });
 `;
@@ -200,7 +202,7 @@ if (pod && network?.startsWith("container:")) {
  * one, a container outlives a client that is killed and goes only with `rm`.
  */
 const PROGRAM = (directory: string) => `#!${process.execPath}
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";
 const directory = ${JSON.stringify(directory)};
 const containers = directory + "/containers/";

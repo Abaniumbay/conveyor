@@ -485,7 +485,7 @@ describe("dashboard live refresh position", () => {
         const sources = (window as typeof window & { dashboardEventSources: EventSource[] }).dashboardEventSources;
         sources.at(-1)?.close();
       });
-      await Bun.sleep(100);
+      await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
       title = "Missed while hidden";
       revision = "reconnect-2";
       await server.published();
@@ -1332,7 +1332,6 @@ describe("dashboard live refresh position", () => {
       const doneResponse = doneSearch((parameters) => parameters.get("q") === "#245");
       await page.locator('[data-filter-search]').fill("#245");
       await doneResponse;
-      await Bun.sleep(350);
       expect(doneQueries).toEqual(["Find", "#245"]);
       expect(await page.locator('article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
       expect(await page.locator('article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);

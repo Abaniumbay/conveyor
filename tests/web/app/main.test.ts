@@ -491,7 +491,8 @@ describe("dashboard application", () => {
         nextBefore: null,
       };
       await firstRoute.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(late) });
-      await Bun.sleep(300);
+      // Two frames of the page: what it was going to do with the answer has been done.
+      await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
       expect(await page.locator(".worker-step").evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-step")))).toEqual(["step-1", "step-2", "step-3"]);
     } finally {
       app.stop();
