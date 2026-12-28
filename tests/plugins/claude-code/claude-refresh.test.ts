@@ -211,8 +211,8 @@ describe("a Claude Code login refreshed on the host", () => {
     expect((await w.login()).claudeAiOauth.refreshToken).toBe("refresh-2");
   });
 
-  /** Three requests wait on one refresh that fails; the refresh is held until all three are waiting on it. */
-  async function threeWaitersOnAFailingRefresh() {
+  test("AC-6.3: three requests waiting on one failed refresh each get a server error and share one refresh call, and the next request tries again and is forwarded with the refreshed token", async () => {
+    // Three requests wait on one refresh that fails; the refresh is held until all three are waiting on it. One run shows all three.
     const held = heldRefresh({ status: 503 });
     const w = await world({ claudeAiOauth: EXPIRED() }, held.answer);
     const reads = watchReads(w.file);
@@ -222,22 +222,13 @@ describe("a Claude Code login refreshed on the host", () => {
     await w.refresh.received(1);
     await until(() => reads.finished() >= 4);
     held.open();
-    return { w, socket, failed: await Promise.all(sent) };
-  }
-
-  test("AC-6.3: three requests waiting on one failed refresh each get a server error", async () => {
-    const { failed } = await threeWaitersOnAFailingRefresh();
+    const failed = await Promise.all(sent);
+    // AC-34: each of the three requests gets a server error.
     expect(failed.every((reply) => reply.status >= 500)).toBe(true);
-  });
-
-  test("AC-6.3: the three requests share one refresh call and nothing goes upstream with the expired token", async () => {
-    const { w } = await threeWaitersOnAFailingRefresh();
+    // AC-35: the three requests shared one refresh call and nothing went upstream with the expired token.
     expect(w.refresh.calls).toHaveLength(1);
     expect(w.upstream.requests).toEqual([]);
-  });
-
-  test("AC-6.3: the next request after a failed refresh tries again and is forwarded with the refreshed token", async () => {
-    const { w, socket } = await threeWaitersOnAFailingRefresh();
+    // AC-36: the next request after the failure makes a new refresh call and is forwarded with the refreshed token.
     expect((await w.send(socket)).status).toBe(200);
     expect(w.tokens()).toEqual(["Bearer fresh-access"]);
     expect(w.refresh.calls).toHaveLength(2);
