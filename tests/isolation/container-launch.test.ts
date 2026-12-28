@@ -204,7 +204,7 @@ describe("removeContainer", () => {
     test(`AC-1.1: ${engine}: a removal that never answers counts as done once the engine says the container is gone`, async () => {
       const { fake, run, pastBothRemovals } = await setup(engine, ["rm-hangs"]);
       jest.useFakeTimers();
-    const removal = run();
+      const removal = run();
       await pastBothRemovals();
       expect(await removal).toBeNull();
       const calls = (await fake.calls()).map((call) => call.split(" ")[1]);

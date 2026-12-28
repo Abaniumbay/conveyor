@@ -94,6 +94,8 @@ describe("a worker's load report", () => {
     expect(WORKER_LOAD_INTERVAL_MS).toBeGreaterThanOrEqual(60_000);
     await advance(WORKER_LOAD_INTERVAL_MS - 1);
     expect(calls).toBe(1);
+    // Nothing more was recorded one millisecond before the minimum.
+    expect(w.store.workers().loadHistory(identity.workerId, { from: "1970-01-01T00:00:00.000Z", to: new Date(Date.now() + 1).toISOString() })).toHaveLength(1);
     await advance(1);
     await until(() => calls === 2);
     await until(() => w.store.workers().loadHistory(identity.workerId, { from: "1970-01-01T00:00:00.000Z", to: new Date(Date.now() + 1).toISOString() }).length === 2);

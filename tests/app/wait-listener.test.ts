@@ -431,6 +431,8 @@ describe("gh unavailable or failing", () => {
     const item = w.park("app", 5, [changeTopic("Owner/App", 5)], "change");
     w.listener(await w.fakeGh(`echo 'To get started with GitHub CLI, please run: gh auth login' >&2; exit 4`), { baseMs: 60_000, capMs: 60_000, stableMs: 10_000 });
     await until(() => w.warnings().length === 1);
+    // The restart delay is a minute, so this one warning is the only one there can be.
+    expect(w.warnings()).toHaveLength(1);
     expect(w.warnings()[0]!.exitCode).toBe(4);
     expect(w.warnings()[0]!.cause).toContain("gh auth login");
     expect(w.wakeAt(item.id)).toBe(item.wakeAt);
