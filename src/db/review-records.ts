@@ -92,3 +92,34 @@ export class ReviewBaselines {
     return row?.head_sha ?? null;
   }
 }
+
+/** The commits of an item when it entered its current stage: its worktree head and the head published on its change (null when there was none). */
+export interface StageEntryHeads {
+  stage: string;
+  worktreeHead: string | null;
+  publishedHead: string | null;
+}
+
+/** The starting point of the item's current stage, for the checks that compare the code at the stage's exit with it. */
+export class StageEntryBaselines {
+  readonly #db: Database;
+
+  constructor(database: Database) {
+    this.#db = database;
+  }
+
+  /** Takes a new starting point for the item's entry into `heads.stage`, replacing the one of an earlier entry. */
+  record(issueId: string, heads: StageEntryHeads): void {
+    this.#db
+      .query(`INSERT INTO stage_entry_heads(issue_id, stage, worktree_head, published_head) VALUES (?, ?, ?, ?)
+              ON CONFLICT(issue_id) DO UPDATE SET stage = excluded.stage, worktree_head = excluded.worktree_head, published_head = excluded.published_head`)
+      .run(issueId, heads.stage, heads.worktreeHead, heads.publishedHead);
+  }
+
+  /** The starting point of the item's current entry into `stage`; null when it was not taken, or belongs to another stage. */
+  get(issueId: string, stage: string): StageEntryHeads | null {
+    const row = this.#db.query("SELECT stage, worktree_head, published_head FROM stage_entry_heads WHERE issue_id = ? AND stage = ?")
+      .get(issueId, stage) as { stage: string; worktree_head: string | null; published_head: string | null } | null;
+    return row ? { stage: row.stage, worktreeHead: row.worktree_head, publishedHead: row.published_head } : null;
+  }
+}

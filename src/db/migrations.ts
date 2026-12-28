@@ -1796,4 +1796,17 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 79,
+    sql: `
+      -- The commits an item had when it entered its current stage, set once per entry: a retry, a restart or a failed run never moves them.
+      -- The worktree's head and the change's published head are kept apart, because an item can hold commits that were never pushed.
+      CREATE TABLE IF NOT EXISTS stage_entry_heads (
+        issue_id TEXT PRIMARY KEY REFERENCES issues(id) ON DELETE CASCADE,
+        stage TEXT NOT NULL,
+        worktree_head TEXT,
+        published_head TEXT
+      );
+    `,
+  },
 ];

@@ -25,6 +25,8 @@ export interface GitOps {
   missingPatchCommits(path: string, source: string, candidate: string, base?: string): Promise<string[] | null>;
   /** The item's own changes between two of its heads, by the later head's line numbers, with base-only changes of a rebase excluded. */
   reviewRange(path: string, baseBranch: string, start: string, end: string): Promise<ReviewRangeResult>;
+  /** Whether the item's own committed code differs between two of its heads: deletions, binary and mode changes included, base-only changes of a rebase excluded. */
+  itemChanged(path: string, baseBranch: string, start: string, end: string): Promise<ItemChangeResult>;
   push(path: string, branch: string, options: PushOptions): Promise<void>;
 }
 
@@ -133,6 +135,7 @@ export function createCliGit(options: { pushRetryDelaysMs?: readonly number[] } 
   },
   remoteBranchHead,
   reviewRange,
+  itemChanged,
   async missingPatchCommits(path, source, candidate, base) {
     const object = await run(path, ["rev-parse", "--verify", "--quiet", `${source}^{commit}`]);
     if (object.exitCode === 1) return null;
@@ -259,6 +262,11 @@ export type ReviewRangeResult =
   | { status: "missing"; missing: "start" | "end" | "base" }
   | { status: "error"; message: string };
 
+/** What an item-change read found: whether the code differs, a commit or the base ref git does not have locally, or a git failure. */
+export type ItemChangeResult =
+  | { status: "ok"; changed: boolean }
+  | Exclude<ReviewRangeResult, { status: "ok" }>;
+
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 const QUOTE_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
 
@@ -296,7 +304,32 @@ async function replayed(workspace: string, from: string, fromBase: string, toBas
  * base ref missing locally is told apart from a git failure.
  */
 async function reviewRange(workspace: string, baseBranch: string, start: string, end: string): Promise<ReviewRangeResult> {
-  const error = (message: string): ReviewRangeResult => ({ status: "error", message });
+  const replay = await replayRange(workspace, baseBranch, start, end);
+  if (replay.status !== "ok") return replay;
+  if (replay.tree === null) return { status: "ok", range: { crossesRebase: false, changed: [] } };
+  const diff = await run(workspace, ["-c", "core.quotePath=false", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-renames", replay.tree, replay.to]);
+  if (diff.exitCode !== 0) return { status: "error", message: `git diff failed: ${diff.stderr.trim() || `exit ${diff.exitCode}`}` };
+  return { status: "ok", range: { crossesRebase: replay.crossesRebase, changed: parseChangedLines(diff.stdout) } };
+}
+
+/**
+ * Whether the item's own committed code differs between two of its heads, by the same replay as `reviewRange` but compared as
+ * trees: a deleted file, a changed binary file and a changed mode count, which a diff of line numbers cannot show.
+ */
+async function itemChanged(workspace: string, baseBranch: string, start: string, end: string): Promise<ItemChangeResult> {
+  const replay = await replayRange(workspace, baseBranch, start, end);
+  if (replay.status !== "ok") return replay;
+  if (replay.tree === null) return { status: "ok", changed: false };
+  const diff = await run(workspace, ["diff", "--quiet", "--no-ext-diff", "--no-renames", replay.tree, replay.to]);
+  if (diff.exitCode > 1) return { status: "error", message: `git diff failed: ${diff.stderr.trim() || `exit ${diff.exitCode}`}` };
+  return { status: "ok", changed: diff.exitCode === 1 };
+}
+
+/** The earlier head's own change replayed onto the later head's merge base, with both heads; `tree` is null when the heads are the same commit. */
+async function replayRange(workspace: string, baseBranch: string, start: string, end: string): Promise<
+  { status: "ok"; crossesRebase: boolean; tree: string | null; to: string } | Exclude<ReviewRangeResult, { status: "ok" }>
+> {
+  const error = (message: string) => ({ status: "error" as const, message });
   if (!FULL_SHA.test(start)) return { status: "missing", missing: "start" };
   if (!FULL_SHA.test(end)) return error(`The review head ${end} is not a commit id.`);
   const resolve = async (ref: string) => {
@@ -310,14 +343,12 @@ async function reviewRange(workspace: string, baseBranch: string, start: string,
   const ancestor = await run(workspace, ["merge-base", "--is-ancestor", from, to]);
   if (ancestor.exitCode > 1) return error(`git merge-base failed: ${ancestor.stderr.trim() || `exit ${ancestor.exitCode}`}`);
   const crossesRebase = ancestor.exitCode !== 0;
-  if (from === to) return { status: "ok", range: { crossesRebase: false, changed: [] } };
+  if (from === to) return { status: "ok", crossesRebase: false, tree: null, to };
   const [fromBase, toBase] = await Promise.all([run(workspace, ["merge-base", from, base]), run(workspace, ["merge-base", to, base])]);
   if (fromBase.exitCode !== 0 || toBase.exitCode !== 0) return error(`git merge-base failed: ${(fromBase.stderr || toBase.stderr).trim()}`);
   const replay = await replayed(workspace, from, fromBase.stdout, toBase.stdout);
   if ("message" in replay) return error(replay.message);
-  const diff = await run(workspace, ["-c", "core.quotePath=false", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-renames", replay.tree, to]);
-  if (diff.exitCode !== 0) return error(`git diff failed: ${diff.stderr.trim() || `exit ${diff.exitCode}`}`);
-  return { status: "ok", range: { crossesRebase, changed: parseChangedLines(diff.stdout) } };
+  return { status: "ok", crossesRebase, tree: replay.tree, to };
 }
 
 function parseChangedLines(diff: string): ChangedFile[] {

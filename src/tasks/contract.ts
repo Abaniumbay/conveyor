@@ -138,6 +138,11 @@ export interface TaskDefinition<C = unknown, I = unknown, D = unknown> {
   reviewDecision?: true;
   /** Checks only: a failure here is repaired by the stage's own non-agent actions on the next round, so it is not the agent's to fix. */
   repairedByActions?: boolean;
+  /**
+   * Checks only: compares the item's code at the exit gate with its code when the item entered the stage. The stage's entry
+   * commits are recorded for it, and its `onFail.return` must name an earlier stage, since only one can have the work redone.
+   */
+  stageEntryGuard?: true;
   /** Checks only: permits an idempotent refresh of a derived external projection after verification. */
   refreshesProjection?: true;
   /** Checks only: permits reading an authoritative external source without making writes. */
@@ -187,6 +192,9 @@ export function defineGroup<D>(group: string, definitions: TaskDefinition<any, a
     }
     if (def.refreshesProjection && def.kind !== "check") {
       throw new Error(`${where}: only a check may refresh a projection`);
+    }
+    if (def.stageEntryGuard && def.kind !== "check") {
+      throw new Error(`${where}: only a check may guard a stage's entry`);
     }
     if (def.observesExternal && def.kind !== "check") {
       throw new Error(`${where}: only a check may observe external state`);

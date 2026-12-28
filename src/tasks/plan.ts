@@ -305,6 +305,10 @@ function compileTask(
   if (onFail && "return" in onFail) {
     if (onFail.return === stage.id) errors.push(`${path}: onFail.return must name another stage, not "${stage.id}"`);
     else if (!stageIds.includes(onFail.return)) errors.push(`${path}: onFail.return names unknown stage "${onFail.return}"`);
+    else if (definition.stageEntryGuard && stageIds.indexOf(onFail.return) > stageIds.indexOf(stage.id)) {
+      const origin = override?.onFail === undefined ? "" : ` (repositories.${input.repositoryId}.overrides.stages.${stage.id}.${list}.${entry.id}.onFail)`;
+      errors.push(`${path}: onFail.return${origin} must name an earlier stage than "${stage.id}", not "${onFail.return}", for task ${definition.name}`);
+    }
   }
   if (onFail && "stop" in onFail && !(onFail.stop in config.labels.states)) {
     errors.push(`${path}: onFail.stop names "${onFail.stop}", which is not a configured labels.states key`);

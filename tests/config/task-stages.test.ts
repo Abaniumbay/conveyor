@@ -837,3 +837,53 @@ describe("settings.stopFreeTarget", () => {
     }
   });
 });
+
+describe("change.codeUnchanged configuration", () => {
+  async function compile(body: string) {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-task-stages-"));
+    directories.push(directory);
+    await writeFile(path.join(directory, "config.yml"), HEADER + body);
+    return { config: await loadConfig(directory, createTaskRegistry(), { plugins: PLUGINS }) };
+  }
+
+  /** Stages draft, build and audit with names of their own; `build` guards its code and `draft` may return to a later stage. */
+  const pipeline = (guardFail: string, draftFail = "") => `
+pipelines:
+  default:
+    stages:
+      - { id: draft, concurrency: 1, actions: [], exit-gate: [{ id: pushed, task: workspace.pushed${draftFail} }] }
+      - { id: build, concurrency: 1, actions: [], exit-gate: [{ id: guard, task: change.codeUnchanged, onFail: ${guardFail} }] }
+      - { id: audit, concurrency: 1, actions: [], exit-gate: [{ id: pushed, task: workspace.pushed }] }
+`;
+  const override = (route: string, task = "guard") => repository(`    overrides: { stages: { build: { exit-gate: { ${task}: { onFail: { return: ${route} } } } } } }\n`);
+
+  test("AC-19.1: a route to a later stage is rejected, a route to an earlier one loads", async () => {
+    await expect(compile(pipeline("{ return: audit }") + repository())).rejects.toThrow(/pipelines\.default\.stages\[1\]\.exit-gate.*onFail\.return must name an earlier stage than "build", not "audit"/);
+    const { config } = await compile(pipeline("{ return: draft }") + repository());
+    expect(config.plans[0]!.stages[1]!.exitGate[0]!.onFail).toEqual({ return: "draft" });
+  });
+
+  test("AC-20.1: a route to the guarded stage itself is rejected", async () => {
+    const failure = await compile(pipeline("{ return: build }") + repository()).then(() => null, (error: unknown) => (error as Error).message);
+    expect(failure).toMatch(/onFail\.return must name another stage, not "build"/);
+    expect(failure).not.toMatch(/unknown task/);
+  });
+
+  test("AC-21.1: a route to a stage that is not in the pipeline is rejected", async () => {
+    await expect(compile(pipeline("{ return: ghost }") + repository())).rejects.toThrow(/unknown stage "ghost"/);
+  });
+
+  test("AC-22.1: an override that moves the route to a later stage is rejected; earlier ones and other tasks load", async () => {
+    const base = pipeline("{ return: draft }", ", onFail: { return: audit }");
+    await expect(compile(base + override("audit"))).rejects.toThrow(/repositories\.sample\.overrides\.stages\.build\.exit-gate\.guard\.onFail.*earlier stage.*"audit"/);
+    expect((await compile(base + override("draft"))).config.plans[0]!.stages[1]!.exitGate[0]!.onFail).toEqual({ return: "draft" });
+    const other = repository("    overrides: { stages: { draft: { exit-gate: { pushed: { onFail: { return: audit } } } } } }\n");
+    expect((await compile(pipeline("{ return: draft }") + other)).config.plans[0]!.stages[0]!.exitGate[0]!.onFail).toEqual({ return: "audit" });
+  });
+
+  test("AC-27.1: another gate may still return to a later stage", async () => {
+    const { config } = await compile(pipeline("{ return: draft }", ", onFail: { return: audit }") + repository());
+    expect(config.plans[0]!.stages[0]!.exitGate[0]!.onFail).toEqual({ return: "audit" });
+    expect(config.plans[0]!.stages[1]!.exitGate[0]!.onFail).toEqual({ return: "draft" });
+  });
+});

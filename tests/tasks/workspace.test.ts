@@ -46,6 +46,7 @@ function gitFake(state: {
       return state.missingPatches === undefined ? [] : state.missingPatches;
     },
     reviewRange: async () => ({ status: "missing", missing: "start" }),
+    itemChanged: async () => ({ status: "missing", missing: "start" }),
     push: async (p, branch, options) => {
       calls.push(["push", p, branch, options]);
       if (state.pushError) throw state.pushError;

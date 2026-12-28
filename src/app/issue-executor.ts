@@ -14,6 +14,7 @@ import { createTaskRegistry } from "../tasks/catalogue";
 import type { TaskDeps } from "../tasks/deps";
 import type { LegacyRuntime } from "../tasks/legacy";
 import { displayName } from "../tasks/agent-support";
+import type { StageEntryHeads } from "../db/review-records";
 import { compilePipeline, stagePlanHash, type CompiledPipeline, type CompiledStage } from "../tasks/plan";
 import { createWorkspace } from "../workspace/lifecycle";
 import type { WorkspaceManager } from "../workspace/manager";
@@ -133,6 +134,11 @@ export class IssueExecutor {
       folder: repository.folder,
       baseBranch: repository.baseBranch,
     };
+    // An item that came into this stage some other way than a transition recorded here has no starting point yet: it starts now.
+    if (!store.stageEntryBaselines().get(issue.id, stageId)) {
+      const heads = await this.#entryHeads(issue, runtimeRepository, plan, stageId);
+      if (heads) store.stageEntryBaselines().record(issue.id, heads);
+    }
     const refreshDeliveryState = async (): Promise<RuntimeDeliveryState> => {
       if (this.dependencies.loadDeliveryState) {
         return this.dependencies.loadDeliveryState(issue, runtimeRepository);
@@ -231,6 +237,8 @@ export class IssueExecutor {
         }
         return result;
       }
+      const entering = result.kind === "advance" ? result.nextStageId : result.kind === "correction" ? result.targetStageId : null;
+      const enteringHeads = entering ? await this.#entryHeads(issue, runtimeRepository, plan, entering) : null;
       const transition = await applyStageTransition({
         store,
         source: this.dependencies.source,
@@ -278,6 +286,8 @@ export class IssueExecutor {
         }
         return { kind: "parked", stageId, reason: "pending", wakeAt: null };
       }
+      // The item entered the next stage: its starting point is the code it has now, taken once for this entry.
+      if (enteringHeads) store.stageEntryBaselines().record(issue.id, enteringHeads);
       if (result.kind === "advance" && stage.skipped) {
         store.recordJourneyEvent({ issueId: issue.id, stage: stageId, kind: "skipped", reason: SKIPPED_REASON });
       }
@@ -326,6 +336,28 @@ export class IssueExecutor {
       }
       throw error;
     }
+  }
+
+  /** The commits the item holds as it enters `stageId`, when a task of that stage compares the code with them; null when none does. */
+  async #entryHeads(
+    issue: StoredIssue,
+    repository: { id: string; address: string; folder: string; baseBranch: string },
+    plan: CompiledPipeline,
+    stageId: string,
+  ): Promise<StageEntryHeads | null> {
+    const stage = plan.stages.find((candidate) => candidate.id === stageId);
+    const registry = createTaskRegistry();
+    const compares = stage?.exitGate.concat(stage.actions).some((task) => registry.get(task.task)?.stageEntryGuard === true);
+    if (!compares) return null;
+    const git = this.dependencies.taskDeps?.(issue, repository).git;
+    if (!git) return null;
+    const workspace = this.dependencies.store.getActiveWorkspace(issue.id);
+    if (!workspace) return { stage: stageId, worktreeHead: null, publishedHead: null };
+    return {
+      stage: stageId,
+      worktreeHead: await git.revParse(workspace.path, "HEAD"),
+      publishedHead: await git.remoteBranchHead(workspace.path, workspace.branch),
+    };
   }
 
   /**
