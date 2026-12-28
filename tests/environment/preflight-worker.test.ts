@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, jest, test } from "bun:test";
 
 import { EnvironmentChecker } from "../../src/environment/checker";
+import { environmentTargets } from "../../src/environment/targets";
 import { remoteWorld } from "../support/remote-world";
 import { onControlledClock, until } from "../support/wait";
 
@@ -11,7 +12,7 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => { jest.useRealTimers(); while (cleanups.length) await cleanups.pop()!(); });
 
 const checkerOf = (world: Awaited<ReturnType<typeof remoteWorld>>, extra: { timeLimitMs?: number; now?: () => number; login?: () => Promise<"valid" | "expired" | "unknown"> } = {}) =>
-  new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution, timeLimitMs: 300_000, ...extra });
+  new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution, ...extra });
 
 describe("the preflight on the selected worker", () => {
   test("AC-1.1 AC-7.1 a repository is checked on its worker with no item queued, never on the coordinator", async () => {
@@ -433,8 +434,7 @@ describe("a change that selects only one environment", () => {
   /** Two passes over a repository whose agent's network policy changes between them; no check can end on its time limit. */
   async function changeAgentPolicy() {
     const world = await remoteWorld(cleanups, { agentEgress: { httpsHosts: ["allowed.example.com"] } });
-    // No limit is reached, so no check ends inconclusive and is due again for that reason.
-    jest.useFakeTimers();
+    // The checker keeps its production time limit (120 s), which is longer than any test may run, so no check ends inconclusive.
     const checker = checkerOf(world);
     await checker.pass();
     const history = (environment: "agent" | "script") => world.store.environmentChecks().history("repo").filter((check) => check.environment === environment);
@@ -444,15 +444,18 @@ describe("a change that selects only one environment", () => {
     const agent = Object.values(world.config.agents).find((one) => one.runner !== undefined)!;
     (agent as { httpsHosts?: string[] }).httpsHosts = ["agent-only.example.com"];
     await checker.pass();
-    return { history, before };
+    return { world, history, before };
   }
 
   test("a change of the agent's own network policy rechecks the agent environment with a new fingerprint", async () => {
-    const { history, before } = await changeAgentPolicy();
+    const { world, history, before } = await changeAgentPolicy();
     expect(history("agent")).toHaveLength(2);
     // The newest record is the new one, whatever order the two were stored in.
     const newest = history("agent").find((check) => check.fingerprint !== before.agent.fingerprint);
     expect(newest).toBeDefined();
+    // The new record carries the fingerprint the public target selection gives the changed configuration.
+    const target = environmentTargets(world.config).find((one) => one.environment === "agent");
+    expect(newest!.fingerprint).toBe(target!.fingerprint);
     expect(new Set(history("agent").map((check) => check.fingerprint)).size).toBe(2);
     expect(history("agent").filter((check) => check.fingerprint === before.agent.fingerprint)).toEqual([before.agent]);
   });
