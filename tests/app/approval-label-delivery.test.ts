@@ -164,8 +164,9 @@ describe("AC-7, AC-8: a label that arrives while the item leaves the stage", () 
   test("AC-8.1 a label first seen after the move out of review was recorded does not undo it", async () => {
     let added = false;
     world = await deliveryWorld({
-      afterLabelWrite: async (labels) => {
-        if (added || !labels.includes("conveyor:merge")) return;
+      // The window between the move being recorded as pending and its label write: the source still shows review.
+      beforeLabelWrite: async (requested) => {
+        if (added || !requested.includes("conveyor:merge")) return;
         added = true;
         world!.editLabelsOnGitHub((current) => [...current, label("review")]);
         await world!.service.syncRepository("conveyor");
@@ -177,6 +178,32 @@ describe("AC-7, AC-8: a label that arrives while the item leaves the stage", () 
     expect(w.store.getIssue("issue")!.projectedStage).toBe("merge");
     expect(parked(w, "review")()).toBe(false);
     expect(w.store.sqlite().query("SELECT COUNT(*) AS count FROM board_approvals").get()).toEqual({ count: 0 });
+  });
+
+  test("AC-8.2 a label first seen while the move out of review is pending does not fence review's exit gate", async () => {
+    let epochBefore: number | null = null;
+    let epochAfter: number | null = null;
+    world = await deliveryWorld({
+      onHostCall: async (method) => {
+        const cursor = world?.store.executions().getCursor("issue");
+        if (epochBefore !== null || method !== "listReviewThreadStates" || cursor?.stage !== "review" || cursor.list !== "exit-gate") return;
+        epochBefore = cursor.stageEpoch;
+        // The move out of review is already recorded; its label write has not happened, so the source still shows review.
+        world!.store.beginStageTransition({
+          id: "pending-review-move", issueId: "issue", fromStage: "review", toStage: "merge", kind: "advance", sourceMutationId: null,
+          detail: { reason: "advance", requiredFixes: [], resultStatus: null, actor: { name: "Conveyor", title: "Orchestrator" } },
+        });
+        world!.editLabelsOnGitHub((current) => [...current, label("review")]);
+        await world!.service.syncRepository("conveyor");
+        epochAfter = world!.store.executions().getCursor("issue")!.stageEpoch;
+        world!.store.failStageTransition("pending-review-move");
+      },
+    });
+    const w = world;
+    await w.drive(80, () => epochAfter !== null);
+
+    expect(epochBefore).not.toBeNull();
+    expect(epochAfter).toBe(epochBefore);
   });
 });
 

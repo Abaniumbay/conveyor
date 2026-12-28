@@ -109,7 +109,7 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
       eligible: false,
       stage: null,
       state: null,
-      warnings: []
+      warnings: [],
     };
   }
 
@@ -181,7 +181,7 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
       eligible: false,
       stage,
       state,
-      warnings
+      warnings,
     };
   }
 
@@ -192,7 +192,7 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
       eligible: false,
       stage,
       state,
-      warnings: ["issue was closed before a correlated Conveyor PR merge"]
+      warnings: ["issue was closed before a correlated Conveyor PR merge"],
     };
   }
 

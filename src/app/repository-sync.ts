@@ -3,10 +3,10 @@
 // reaction to what webhook deliveries observed. Syncs of one repository run one at a time behind
 // its lock; GitHub stays authoritative and the store holds its projection.
 
-import { approvalLabelOf } from "../core/issue-state";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ConveyorConfig } from "../config/load";
+import { approvalLabelOf } from "../core/issue-state";
 import { reconcileRepository, type DeliveredActors, type ReconcileRepositoryInput } from "../core/reconciler";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { ConversationStore, EventStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";

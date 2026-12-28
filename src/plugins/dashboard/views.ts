@@ -1437,7 +1437,6 @@ export class DashboardViews {
       !["paused", "done", "unlisted", "inconsistent", "rejected"].includes(issue.projectedState ?? "");
   }
 
-  /** Whether an open paused item can safely be resumed by removing the paused label. */
   /** The warning for each approval label of the item that names no stage of its pipeline; none when all are known. */
   #approvalWarnings(issue: StoredIssue): { approvalWarnings?: string[] } {
     const repository = this.#config.repositories[issue.repositoryId];
@@ -1446,6 +1445,7 @@ export class DashboardViews {
     return warnings.length > 0 ? { approvalWarnings: warnings } : {};
   }
 
+  /** Whether an open paused item can safely be resumed by removing the paused label. */
   #resumablePausedIssue(issue: StoredIssue, running: boolean): boolean {
     return issue.sourceState === "open" && issue.projectedState === "paused" &&
       issue.labels.includes(this.#config.labels.metadata.paused) && !running;

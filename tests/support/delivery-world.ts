@@ -428,6 +428,8 @@ export interface DeliveryWorldOptions {
   onGithubCall?: (method: string) => void | Promise<void>;
   /** Conveyor manages the repository's webhook, so periodic ticks do not read the repository. Default: polling. */
   managedWebhook?: boolean; steering?: boolean; // `steering` configures the Operator (`web.steering`), as continuing blocked work needs
+  /** Called with the labels the engine asks to write, before GitHub carries them and after the move they belong to was recorded as pending. */
+  beforeLabelWrite?: (requested: readonly string[]) => void | Promise<void>;
   /** Called once GitHub carries the labels the engine wrote, before the engine learns that the write succeeded. */
   afterLabelWrite?: (labels: readonly string[]) => void | Promise<void>;
   /** Puts a check-only stage `before-<stage>`, whose gate passes at once, directly before each of these stages. */
@@ -593,6 +595,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
   const github = {
     replaceConveyorLabels: async (_address: string, number: number, requested: string[], preserveLabels: readonly string[] = []) => {
       if (!sourceIssue || sourceIssue.number !== number) throw new Error(`unknown source issue ${number}`);
+      await options.beforeLabelWrite?.(requested);
       // Same contract as GitHubAdapter: a preserved label keeps its current presence and
       // cannot be added or removed through the requested list.
       const preserve = new Set(preserveLabels);
