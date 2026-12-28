@@ -5,9 +5,6 @@
 import type { TaskStore } from "./deps";
 import type { ChangedFile, GitOps } from "../workspace/git";
 
-/** The stage whose agent runs are reviews: the baseline moves only when one completes. */
-export const REVIEW_STAGE = "review";
-
 export type ReviewScope =
   | {
     kind: "whole-change";

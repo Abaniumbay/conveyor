@@ -9,6 +9,7 @@
 // the item leaves the pipeline (a reset on every normal advance would let an
 // implementation -> review -> implementation loop defeat the guard).
 
+import { hasRole } from "../config/stage-roles";
 import type { StageExecutionResult } from "../core/pipeline";
 import type { StopCause } from "../core/stop-cause";
 import type { StopFacts } from "../core/stop-facts";
@@ -108,11 +109,11 @@ export interface ExecuteInput {
 /** The gates that stop an item for want of acceptance-criterion evidence. */
 const MISSING_EVIDENCE_TASKS = new Set(["change.criterionTestsVerified", "change.criterionTestsPassed", "change.criteriaChecked"]);
 
-/** What a stop is recorded as when its task names no cause: a stop in the deploy stage is a deploy stop, missing evidence is its own. */
-function causeOfTask(task: string, stageId: string): StopCause {
+/** What a stop is recorded as when its task names no cause: a stop in a stage configured for deployment is a deploy stop, missing evidence is its own. */
+function causeOfTask(task: string, stage: CompiledStage, stages: readonly CompiledStage[]): StopCause {
   if (task === "item.dependenciesMet") return "Dependency";
-  if (stageId === "deploy") return "Deploy";
-  return MISSING_EVIDENCE_TASKS.has(task) ? "Missing evidence" : "Other";
+  if (MISSING_EVIDENCE_TASKS.has(task)) return "Missing evidence";
+  return hasRole(stage, "deployment", stages) ? "Deploy" : "Other";
 }
 
 /** The gate or step that fails an item: a script step by its own id, any other task by its name. */
@@ -122,8 +123,8 @@ function gateOf(task: CompiledTask): string {
 
 const returnGate = (failure: { gate?: string | undefined }, task: CompiledTask): string => failure.gate ?? task.task;
 
-const stopCause = (named: StopCause | undefined, failure: { cause?: StopCause | undefined }, task: CompiledTask, stage: CompiledStage): StopCause =>
-  named ?? failure.cause ?? causeOfTask(task.task, stage.id);
+const stopCause = (named: StopCause | undefined, failure: { cause?: StopCause | undefined }, task: CompiledTask, stage: CompiledStage, stages: readonly CompiledStage[]): StopCause =>
+  named ?? failure.cause ?? causeOfTask(task.task, stage, stages);
 
 type List = "actions" | "exit-gate";
 type Step =
@@ -467,7 +468,7 @@ export class StageExecutor {
       this.#persist(run, task.id);
       return finish(
         {
-          kind: "stopped", stageId: stage.id, state, reason, requiredFixes, feedbackCycles: cursor.attempt - 1, result, cause: stopCause(cause, failure, task, stage),
+          kind: "stopped", stageId: stage.id, state, reason, requiredFixes, feedbackCycles: cursor.attempt - 1, result, cause: stopCause(cause, failure, task, stage, run.input.pipeline.stages),
           ...(facts ?? failure.facts ? { facts: (facts ?? failure.facts)! } : {}),
           ...(retry === null ? {} : { retryTargetStage: retry.targetStage, retryFeedback: retry.feedback }),
         },

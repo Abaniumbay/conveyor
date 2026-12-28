@@ -250,6 +250,9 @@ describe("control socket", () => {
 describe("finding report", () => {
   async function seeded() {
     const world = await running();
+    // The report counts the runs of the stage the configuration marks as the review stage: the one with the review decision gate.
+    const { pipelines } = world.service.controlSources().config;
+    pipelines.default!.stages.push({ id: "review", actions: [], exitGate: [{ task: "change.findingsResolved" }] } as never);
     const db = world.store.sqlite();
     const run = (id: string, issueId: string, startedAt: string) => db.query("INSERT INTO runs(id, issue_id, stage_id, attempt, kind, status, config_hash, started_at, finished_at) VALUES (?, ?, 'review', 1, 'reviewer', 'succeeded', 'h', ?, ?)").run(id, issueId, startedAt, startedAt);
     const finding = (id: string, issueId: string, runId: string, type: string, at: string) => db.query("INSERT INTO findings(id, issue_id, run_id, provider_key, author, source, head_sha, state, body, created_at, type) VALUES (?, ?, ?, NULL, 'reviewer', 'agent', 'sha', 'open', 'b', ?, ?)").run(id, issueId, runId, at, type);
@@ -269,6 +272,19 @@ describe("finding report", () => {
     expect(result.out).toContain("Review rounds: 2");
     expect(result.out).toMatch(/bug\s+2\s+2\s+100\.0%/);
     expect(result.out).toMatch(/docs\s+1\s+1\s+50\.0%/);
+  });
+
+  test("AC-14.1: the review rounds are the runs of the configured review stage, whatever its id", async () => {
+    const { cli, store, service } = await seeded();
+    // Rename the configured review stage and the runs stored under it, as a configuration with another id and its history has them.
+    const stage = service.controlSources().config.pipelines.default!.stages.find((entry) => "exitGate" in entry && entry.exitGate?.some((task) => task.task === "change.findingsResolved"))!;
+    stage.id = "inspect";
+    store.sqlite().query("UPDATE runs SET stage_id = 'inspect'").run();
+    const result = await cli("report", "findings", "--json");
+    expect(JSON.parse(result.out)).toMatchObject({ total: 3, reviewRounds: 2 });
+    const { buildFindingReport } = await import("../../src/app/finding-report");
+    expect(JSON.parse(result.out)).toEqual(JSON.parse(JSON.stringify(buildFindingReport(store, { config: service.controlSources().config }))));
+    expect(buildFindingReport(store).reviewRounds).toBe(0);
   });
 
   test("--json emits the shared report", async () => {

@@ -125,6 +125,15 @@ blocking review finding.
    violations: never add an entry to it. When you remove a violation, delete its entry. New code
    that couples to a provider, harness or SQLite directly is a blocking review finding even where
    the test cannot see it (GitHub concepts such as labels or issue numbers in core logic).
+10. **Stage names belong to the user's configuration.** Whoever configures Conveyor decides which
+    stages a pipeline has and what they are called. Code never decides anything by a stage name:
+    behaviour comes from what the stage is configured with, its tasks and settings, read through
+    `src/config/stage-roles.ts` (the review stage is the one with the review decision gate, the
+    merge stage the one with `change.merge`, and so on). Do not compare a stage id with a literal,
+    a constant or a set of names; use the id the configuration or the item gives you.
+    `tests/scripts/stage-name-guard.test.ts` fails on a hard-coded stage name in `src/`; stored
+    data, migrations and the legacy configuration import (`src/db/`, `src/config/migrate*.ts`,
+    `src/config/legacy/`) may name old stages.
 
 ## 5. How to make common changes
 

@@ -5,7 +5,7 @@ import { stringify } from "yaml";
 import { BUILTIN_FILES, builtinDigest } from "../../config/builtin";
 import { redactSecrets } from "../../config/compose";
 import { isNativeStage, STAGES_PIPELINE } from "../../config/schema";
-import { ConfigError, loadConfig, type ConveyorConfig } from "../../config/load";
+import { ConfigError, loadConfig, stepKey, type ConveyorConfig } from "../../config/load";
 import { migrateConfiguration } from "../../config/migrate";
 import { migrateStages } from "../../config/migrate-stages";
 import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
@@ -200,9 +200,12 @@ export function sandboxSetupErrors(config: ConveyorConfig, home: string): Sandbo
 
 /** What the setup check inspects: the number of sandboxed script steps it looked at (packaged placeholders and unparsable steps are not), and the script and agent steps it rejects. */
 export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string): { checked: number; errors: SandboxSetupError[] } {
-  // The packaged stages name two placeholder scripts under the materialised defaults; a repository replaces them, so they are not checked.
-  const packagedRoot = path.join(home, "state/builtin", builtinDigest(), "stages");
-  const packaged = new Map(["deploy", "verify"].map((name) => [`${name}/${name}Script`, resolveFilesystemPath(path.join(packagedRoot, `${name}.ts`))]));
+  // The packaged stages declare placeholder scripts under the materialised defaults; a repository replaces them, so they are not checked.
+  // A step is a packaged placeholder when the packaged defaults declared it (whatever the stage is called) and it still runs a file of the materialised defaults.
+  // A step the operator wrote is checked, wherever its script is.
+  const packagedRoot = resolveFilesystemPath(path.join(home, "state/builtin", builtinDigest(), "stages"));
+  const declaredByDefaults = new Set(config.packagedScriptSteps ?? []);
+  const overridden = new Set(config.overriddenScriptSteps ?? []);
   // The loader expands `~/` in values the diagnostics print, so a secret is also redacted in its expanded form.
   const secrets = (config.secrets ?? []).flatMap((secret) => (secret === "~" || secret.startsWith("~/") ? [secret, path.join(homedir(), secret.slice(1))] : [secret]));
   const definition = createTaskRegistry().require("script.run");
@@ -219,7 +222,7 @@ export function inspectSandboxedScriptSteps(config: ConveyorConfig, home: string
       const parsed = definition.config!.safeParse(action.with);
       if (!parsed.success) return [];
       const step = parsed.data as { script: string; interpreter?: string[]; readableFiles?: string[]; settings?: never };
-      if (packaged.get(`${stage}/${action.id}`) === resolveFilesystemPath(path.resolve(folder, step.script))) return [];
+      if (declaredByDefaults.has(stepKey([config.repositories[repository]?.pipeline ?? "", stage, action.id])) && path.dirname(resolveFilesystemPath(path.resolve(folder, step.script))) === packagedRoot && !overridden.has(stepKey([repository, stage, action.id]))) return [];
       checked += 1;
       const failure = checkSandboxedScriptSetup({
         config, repositoryId: repository, repositoryFolder: folder, workspace: null, stageId: stage,

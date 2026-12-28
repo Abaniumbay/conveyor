@@ -14,6 +14,7 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { pipelineStages, stageWithRole } from "../config/stage-roles";
 import { resolveRunAccess } from "../config/run-access";
 import { resolveMcpServers, type ResolvedMcpServer } from "../config/mcp-servers";
 import { agentRunVariables, commandVariables } from "../config/run-environment";
@@ -65,8 +66,6 @@ export type AgentTaskDeps = HandoverDeps
 type Deps = AgentTaskDeps;
 
 const KIND = "producer";
-const PLANNING_STAGE = "planning";
-const REFINEMENT_STAGE = "refinement";
 const runConfig = z
   .object({
     agent: z.string().min(1, "agent must name a configured agent").optional(),
@@ -129,14 +128,14 @@ function outcomeOf(deps: Deps, runIds: string[], agentId: string, result: RunEnv
     }
     return pass(captured);
   }
-  const returnStage = status === RETURN_TO_PLANNING ? PLANNING_STAGE : status === RETURN_TO_REFINEMENT ? REFINEMENT_STAGE : null;
-  if (returnStage) {
-    if (!reason?.trim()) return fail(`Agent asked to return to the ${returnStage} stage without a reason: a reason is required`, { route: { stop: "error" } });
-    const stages = deps.config.pipelines?.[deps.config.repositories?.[deps.repository.id]?.pipeline ?? ""]?.stages ?? [];
-    if (!stages.some((stage) => stage.id === returnStage)) {
-      return fail(`Cannot return to the ${returnStage} stage: the configured stages have no ${returnStage} stage`, { route: { stop: "error" } });
+  const role = status === RETURN_TO_PLANNING ? "planning" : status === RETURN_TO_REFINEMENT ? "refinement" : null;
+  if (role) {
+    if (!reason?.trim()) return fail(`Agent asked to return to the ${role} stage without a reason: a reason is required`, { route: { stop: "error" } });
+    const destination = stageWithRole(pipelineStages(deps.config, deps.repository.id), role);
+    if (!destination) {
+      return fail(`Cannot return to the ${role} stage: the configured stages have no ${role} stage`, { route: { stop: "error" } });
     }
-    return fail(reason.trim(), { route: { return: returnStage } });
+    return fail(reason.trim(), { route: { return: destination.id } });
   }
   if ((AGENT_STOP_STATUSES as readonly string[]).includes(status)) return stopOrContinue(deps, context, status, summary, reason, result.stageResult.stopExplanation);
   if (outcome === "success") return pass(captured);
@@ -202,7 +201,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "agent.run",
   kind: "act",
   description:
-    "Runs a configured agent (`agent`, or `agents` in order of preference: the next runs when one's harness cannot) through its harness in the item's workspace (creating or re-attaching it when needed) and captures `{ agentId, status, summary, reason, sessionId, runId }` in `agent`. `needs-input` parks the action until the question is answered, then continues the agent's session when the harness supports resuming and otherwise starts a fresh attempt that carries the question and answer. `blocked` and `rejected` stop with the agent's reason, except that with `settings.continueBlockedWork` on and `web.steering` configured a `blocked` result whose reason names only findings, failing tests or unsatisfied acceptance criteria that the item's recorded evidence (open findings, failed CI runs of the current head, criteria not approved for it) still shows, with no external prerequisite or decision reserved for a person, returns to the stage that corrects them (the `onFail` return of the matching exit gate, else this stage) as a correction carrying that evidence, using one return of `settings.maxReturns`, `return-to-planning` (with a non-empty reason) returns the item to the `planning` stage as a correction carrying the reason (refused when there is no reason or the stages have no `planning` stage), `return-to-refinement` (a planning agent whose criteria must change; with a non-empty reason) returns the item to the `refinement` stage as a correction carrying the reason (refused when there is no reason or the stages have no `refinement` stage), a stopping `blocked` or `rejected` result may carry `stopExplanation` (`cause` and two to four `options`, each with `label`, `description`, `recommended` and `recommendedReason`, exactly one recommended with a reason; a result that breaks these rules is an invalid result): the cause and the options, in the agent's order, become the stop's explanation and its choices, and the chosen option's label and description go to the next run; `changes-requested` passes (the exit gate decides) when the item has an open finding, including imported findings or findings from earlier runs, and otherwise stops as an error. An invalid structured result is returned to the same agent once, in the same session, with the validation message; a second one ends the attempt as an infrastructure error retried with the executor's backoff. Only a harness that cannot run (usage limit, process failure or missing CLI) falls back to the next agent; workspace, MCP and protocol errors do not.",
+    "Runs a configured agent (`agent`, or `agents` in order of preference: the next runs when one's harness cannot) through its harness in the item's workspace (creating or re-attaching it when needed) and captures `{ agentId, status, summary, reason, sessionId, runId }` in `agent`. `needs-input` parks the action until the question is answered, then continues the agent's session when the harness supports resuming and otherwise starts a fresh attempt that carries the question and answer. `blocked` and `rejected` stop with the agent's reason, except that with `settings.continueBlockedWork` on and `web.steering` configured a `blocked` result whose reason names only findings, failing tests or unsatisfied acceptance criteria that the item's recorded evidence (open findings, failed CI runs of the current head, criteria not approved for it) still shows, with no external prerequisite or decision reserved for a person, returns to the stage that corrects them (the `onFail` return of the matching exit gate, else this stage) as a correction carrying that evidence, using one return of `settings.maxReturns`, `return-to-planning` (with a non-empty reason) returns the item to the planning stage (the first stage whose tasks include `item.testPlanComplete`, under any id) as a correction carrying the reason (refused when there is no reason or the stages have no such stage), `return-to-refinement` (a planning agent whose criteria must change; with a non-empty reason) returns the item to the refinement stage (the first stage whose tasks include `item.criteriaDefined`, under any id) as a correction carrying the reason (refused when there is no reason or the stages have no such stage), a stopping `blocked` or `rejected` result may carry `stopExplanation` (`cause` and two to four `options`, each with `label`, `description`, `recommended` and `recommendedReason`, exactly one recommended with a reason; a result that breaks these rules is an invalid result): the cause and the options, in the agent's order, become the stop's explanation and its choices, and the chosen option's label and description go to the next run; `changes-requested` passes (the exit gate decides) when the item has an open finding, including imported findings or findings from earlier runs, and otherwise stops as an error. An invalid structured result is returned to the same agent once, in the same session, with the validation message; a second one ends the attempt as an infrastructure error retried with the executor's backoff. Only a harness that cannot run (usage limit, process failure or missing CLI) falls back to the next agent; workspace, MCP and protocol errors do not.",
   reads: ["run"],
   continuationReads: ["item", "change", "ci"],
   writes: ["agent"],

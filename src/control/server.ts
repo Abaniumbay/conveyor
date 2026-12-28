@@ -328,6 +328,20 @@ function registerControlCommands(sources: ControlSources, info: ControlInfo, hoo
   }
 }
 
+/** The findings report the query asks for: one repository and a start date are optional. */
+function findingsReport(sources: ControlSources, url: URL): Response {
+  const repository = url.searchParams.get("repository");
+  if (repository !== null && !sources.config.repositories[repository]) throw new ControlError(`no configured repository ${repository}`, 400);
+  const sinceText = url.searchParams.get("since");
+  const since = sinceText === null ? null : parseSince(sinceText);
+  if (sinceText !== null && since === null) throw new ControlError(`since must be an ISO 8601 date or timestamp, not ${sinceText}`, 400);
+  return json(buildFindingReport(sources.store, {
+    config: sources.config,
+    ...(repository !== null ? { repositoryId: repository } : {}),
+    ...(since !== null ? { since } : {}),
+  }));
+}
+
 function plainRead(route: string, sources: ControlSources, info: ControlInfo, url: URL): Response | undefined {
   if (route === "GET /v1/status") return json(status(sources, info));
   if (route === "GET /v1/environments") return json(environmentsOf(sources));
@@ -344,17 +358,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
       const plain = plainRead(route, sources, info, url);
       if (plain) return plain;
       if (route === "GET /v1/github-calls") return json(await sources.githubCallReport());
-      if (route === "GET /v1/reports/findings") {
-        const repository = url.searchParams.get("repository");
-        if (repository !== null && !sources.config.repositories[repository]) throw new ControlError(`no configured repository ${repository}`, 400);
-        const sinceText = url.searchParams.get("since");
-        const since = sinceText === null ? null : parseSince(sinceText);
-        if (sinceText !== null && since === null) throw new ControlError(`since must be an ISO 8601 date or timestamp, not ${sinceText}`, 400);
-        return json(buildFindingReport(sources.store, {
-          ...(repository !== null ? { repositoryId: repository } : {}),
-          ...(since !== null ? { since } : {}),
-        }));
-      }
+      if (route === "GET /v1/reports/findings") return findingsReport(sources, url);
       if (route === "GET /v1/questions") {
         return json(sources.store.listOpenQuestions()
           .filter((question) => sources.store.getIssue(question.issueId)?.projectedState !== "unlisted")

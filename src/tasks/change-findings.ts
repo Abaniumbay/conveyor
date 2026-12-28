@@ -14,7 +14,8 @@ import { threadIsOpen } from "../db/review-threads";
 import type { ChangeContext } from "./context";
 import { fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
-import { inScope, outOfScopeMessage, REVIEW_STAGE, reviewScopeOf } from "./review-scope";
+import { stageIdHasRole } from "../config/stage-roles";
+import { inScope, outOfScopeMessage, reviewScopeOf } from "./review-scope";
 import { citedLookups, lookupIds, lookupText, unknownLookups } from "./release-citations";
 
 /** What the finding tasks of the change group use: findings, review threads, their source mutations and the code host's review projection. */
@@ -267,8 +268,8 @@ export async function importNativeReview(deps: Deps, changeId: string, headSha: 
 }
 
 /** Why a finding's priority is refused, or null when it is valid. Checked before anything is recorded or projected. */
-function priorityRefusal(type: string, priority: string | null, escalation: string | null, stage: string | undefined): string | null {
-  if (priority === null && stage === REVIEW_STAGE) return "A review finding needs a priority: pass priority P1, P2 or P3 next to its type";
+function priorityRefusal(type: string, priority: string | null, escalation: string | null, review: boolean): string | null {
+  if (priority === null && review) return "A review finding needs a priority: pass priority P1, P2 or P3 next to its type";
   if (type === "security" && priority !== null && priority !== "P1") return `A security finding is always P1; it cannot be ${priority}`;
   if (type === "performance" && (priority === "P1" || priority === "P2") && escalation === null) {
     return `A performance finding above P3 needs an escalation explaining why it matters more; ${priority} was given without one`;
@@ -303,16 +304,20 @@ const comment: TaskDefinition<unknown, CommentInput, Deps> = {
   // A re-review holds a new finding on a line to the lines the item changed in its range; only security is exempt.
   // Asked before the call is journaled: a refusal records nothing.
   async refuse({ deps, input, stage }) {
-    if (stage !== REVIEW_STAGE || !input || input.path === undefined || (input.type ?? DEFAULT_FINDING_TYPE) === "security") return null;
-    const scope = await reviewScopeOf(deps, input.headSha);
-    return scope.kind === "range" && !inScope(scope, input.path, input.line) ? outOfScopeMessage(scope, input.path, input.line) : null;
+    if (!stageIdHasRole(deps.config, deps.repository.id, stage, "review") || !input) return null;
+    // A finding the range holds out is refused for that first; a review finding must then carry a valid priority, before anything is journaled.
+    if (input.path !== undefined && (input.type ?? DEFAULT_FINDING_TYPE) !== "security") {
+      const scope = await reviewScopeOf(deps, input.headSha);
+      if (scope.kind === "range" && !inScope(scope, input.path, input.line)) return outOfScopeMessage(scope, input.path, input.line);
+    }
+    return priorityRefusal(input.type ?? DEFAULT_FINDING_TYPE, input.priority ?? null, input.escalation?.trim() || null, true);
   },
   async run(args: TaskArgs<unknown, CommentInput, Deps>) {
     const { deps, input } = args;
     const type = input!.type ?? DEFAULT_FINDING_TYPE;
     const priority = input!.priority ?? null;
     const escalation = input!.escalation?.trim() || null;
-    const refused = priorityRefusal(type, priority, escalation, args.instance?.stage);
+    const refused = priorityRefusal(type, priority, escalation, stageIdHasRole(deps.config, deps.repository.id, args.instance?.stage, "review"));
     if (refused) return fail(refused);
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
     if (!stored) return fail(NO_CHANGE);

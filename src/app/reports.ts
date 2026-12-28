@@ -227,8 +227,8 @@ const byCount = (counts: Record<string, number>, order: (a: string, b: string) =
   Object.entries(counts).map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count || order(a.key, b.key));
 
 /** The shared finding report as view rows: types in taxonomy order, others by count, weeks newest first. */
-function findings(store: ReportStore, repository: string | null, since: string | null): ReportFindings {
-  const report = buildFindingReport(store, { ...(repository ? { repositoryId: repository } : {}), ...(since ? { since } : {}) });
+function findings(store: ReportStore, config: ConveyorConfig, repository: string | null, since: string | null): ReportFindings {
+  const report = buildFindingReport(store, { config, ...(repository ? { repositoryId: repository } : {}), ...(since ? { since } : {}) });
   const byKey = (a: string, b: string) => a.localeCompare(b);
   return {
     total: report.total,
@@ -305,7 +305,7 @@ export function buildReport(input: {
     byStage: stages(scope, since, now, input.config, scopeRepositories),
     byMachine: machines(input.store, input.repository, since, now, repositories),
     items: input.repository ? itemRows(scope, since) : [],
-    findings: findings(input.store, input.repository, since),
+    findings: findings(input.store, input.config, input.repository, since),
     importedWithoutHistory: facts.filter((item) => imported(item) && (!input.repository || item.issue.repository_id === input.repository)).length,
     generatedAt: nowDate.toISOString(),
   };
