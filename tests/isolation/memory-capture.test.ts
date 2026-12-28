@@ -1,12 +1,12 @@
 // The wrapper a Podman container's command runs through, run here by the host's own `sh` (the wrapper uses nothing but its built-ins), and
 // the reader of the file it writes. No engine is involved.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { processGone } from "../support/wait";
+import { afterReactions, processGone } from "../support/wait";
 import { MEMORY_CAPTURE_FILE, MEMORY_PEAK_FILE, memoryCaptureCommand, readMemoryCapture, watchProcessLimit } from "../../src/isolation/container-launch";
 
 const KILLED = "low 0\nhigh 0\nmax 0\noom 0\noom_kill 1\n";
@@ -15,6 +15,7 @@ const PEAK = "62914560\n";
 const shows = (text: string) => /^oom_kill [1-9]/m.test(text);
 const folders: string[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
   for (const folder of folders.splice(0)) {
     await chmod(folder, 0o700).catch(() => undefined);
     await rm(folder, { recursive: true, force: true });
@@ -184,6 +185,17 @@ describe("the memory events of a capture, as the watch reads them", () => {
     expect(watch.killedForMemory).toBe(false);
     await watch.finish();
     expect(watch.killedForMemory).toBe(true);
+  });
+
+  test("AC-24.2: finishing a watch does not wait for its poll pause, so it ends while the clock stands still", async () => {
+    const f = await fixture(null);
+    jest.useFakeTimers();
+    const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, { captureFolder: f.capture });
+    // The loop has run an iteration and is parked in its poll pause on the clock the test holds; the clock is never moved.
+    await afterReactions();
+    await afterReactions();
+    expect(await watch.finish()).toBeNull();
+    expect(existsSync(f.capture)).toBe(false);
   });
 
   test("a finished watch removes the capture folder it read, and keeps what it read when it is finished again", async () => {

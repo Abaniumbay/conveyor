@@ -389,11 +389,13 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
       asking = false;
     }
   };
+  // Created once: the poll pause ends when finish() aborts the watch instead of waiting for its sleep.
+  const aborted = new Promise<void>((resolve) => stopped.signal.addEventListener("abort", () => resolve(), { once: true }));
   const watching = engine !== "podman" ? Promise.resolve() : (async () => {
     while (!stopped.signal.aborted) {
       if (folder === null && !asking && Date.now() - askedAt >= ASK_MS) void ask().catch(() => undefined);
       await sample();
-      await Bun.sleep(5);
+      await Promise.race([Bun.sleep(5), aborted]);
     }
   })().catch(() => undefined);
   return {
