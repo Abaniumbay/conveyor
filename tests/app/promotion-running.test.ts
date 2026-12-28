@@ -56,7 +56,7 @@ describe("promoting while another item runs", () => {
     expect(before.alive).toBe(true);
 
     await w.service.commands.dispatch("item.promote", { issueId: "queued" }, operator);
-    await Bun.sleep(100);
+    await w.store.events().settled();
     expect(w.store.promotionOf("queued")).toBe(1);
     expect(snapshot()).toEqual(before);
     expect(w.store.getStageState("queued")?.status).toBe("ready");
@@ -64,7 +64,7 @@ describe("promoting while another item runs", () => {
 
     await w.service.commands.dispatch("item.promote", { issueId: "issue" }, operator);
     await w.service.commands.dispatch("item.unpromote", { issueId: "issue" }, operator);
-    await Bun.sleep(100);
+    await w.store.events().settled();
     expect(snapshot()).toEqual(before);
 
     // Nothing may start the queued item once the step ends: this world has no source issue for it.

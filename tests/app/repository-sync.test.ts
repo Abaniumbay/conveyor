@@ -7,7 +7,7 @@ import type { EventType, StoredEvent } from "../../src/events/catalogue";
 import type { SourceIssue } from "../../src/source/types";
 import { itemWorld, type ItemWorld } from "../support/item-world";
 import { finishedIdsRead, plansOf, recordStatements, rowsRead, seedFinishedHistory, unindexedScans } from "../support/finished-history";
-import { until as waitUntil } from "../support/wait";
+import { until as waitUntil, afterReactions } from "../support/wait";
 
 let opened: ItemWorld | null = null;
 afterEach(async () => { await opened?.close(); opened = null; });
@@ -115,7 +115,7 @@ describe("repository locks", () => {
     const second = sync.withRepositoryLock("repo", async () => { order.push("second"); });
     const other = sync.withRepositoryLock("other", async () => { order.push("other"); });
     await other;
-    await Bun.sleep(5);
+    await afterReactions();
     expect(order).toEqual(["first", "nested", "other"]);
     release();
     await Promise.all([first, second]);
@@ -128,7 +128,7 @@ describe("repository locks", () => {
     let inner: Promise<void> | undefined;
     await sync.withRepositoryLock("repo", async () => {
       inner = sync.outsideLocks(() => sync.withRepositoryLock("repo", async () => { order.push("outside"); }));
-      await Bun.sleep(5);
+      await afterReactions();
       order.push("held");
     });
     await inner;
@@ -234,7 +234,7 @@ describe("reconciling", () => {
     let pass!: Promise<void>;
     await sync.withRepositoryLock("repo", async () => {
       pass = sync.outsideLocks(() => sync.reconcileAll({ skipFresh: true }));
-      await Bun.sleep(5);
+      await afterReactions();
       setStatus("ready");
     });
     await pass;

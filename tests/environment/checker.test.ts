@@ -11,6 +11,7 @@ import { ConveyorStore } from "../../src/db/store";
 import type { PreflightAnswer } from "../../src/worker/job-protocol";
 import { load } from "../config/run-access-fixture";
 import { localBackend } from "../../src/execution/local";
+import { afterReactions } from "../support/wait";
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
@@ -218,7 +219,7 @@ describe("a job that is first to use an environment", () => {
     const checker = checkerOf(w, execution, () => Date.now());
     let waited = 0;
     const jobs = [checker.settled("repo", "script"), checker.settled("repo", "script")].map((job) => job.then(() => { waited += 1; }));
-    await Bun.sleep(30);
+    await afterReactions();
     expect(waited).toBe(0);
     release(answer());
     await Promise.all(jobs);

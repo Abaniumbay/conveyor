@@ -17,6 +17,7 @@ import { createWebHandler } from "../../src/web/server";
 import type { DashboardViewModel } from "../../src/web/types";
 import { referenceConfigDirectory } from "../config/reference-fixture";
 import { withCommands } from "../support/web-commands";
+import { afterReactions } from "../support/wait";
 
 const bases: string[] = [];
 afterEach(async () => {
@@ -258,7 +259,7 @@ describe("a timed-out shutdown names what it waited on", () => {
       const tick = service.tick();
       while (listed === 0) await Bun.sleep(5);
       const closing = service.close();
-      await Bun.sleep(50);
+      await afterReactions();
       const busy = service.busyConditions();
       expect(busy).toContain("tick");
       const names = [
@@ -352,7 +353,7 @@ describe("a timed-out shutdown names what it waited on", () => {
       service.start();
       while (listed === 0) await Bun.sleep(5);
       const closing = service.close();
-      await Bun.sleep(50);
+      await afterReactions();
       expect(service.busyConditions()).toContain("sync");
       release();
       await closing;

@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { Harness } from "../../src/harness/types";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
 import { recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
+import { until as waitUntil } from "../support/wait";
 
 const worlds: RecoveryWorld[] = [];
 afterEach(async () => { await Promise.all(worlds.splice(0).map((world) => world.close())); });
@@ -14,7 +15,7 @@ test("AC-6.2: a recovery agent whose harness cannot run the Operator starts no r
   w.seed("item", 1);
   w.stop("stop-1", "item");
   // Failing runs are retried until the recovery window (1.5 s here) ends; then the stop goes to the owner.
-  for (let waited = 0; w.store.recoveryStop("stop-1")?.status !== "handed-over" && waited < 200; waited += 1) { await Bun.sleep(50); await w.settle(); }
+  await waitUntil(async () => { await w.settle(); return w.store.recoveryStop("stop-1")?.status === "handed-over"; });
   expect(w.store.listRunsByKind("steering", 10).filter((run) => w.store.getRun(run.id)?.status === "succeeded")).toEqual([]);
   expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
 });

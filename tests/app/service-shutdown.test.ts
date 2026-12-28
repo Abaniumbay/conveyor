@@ -9,6 +9,7 @@ import { loadConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
 import { ConsoleSink, log } from "../../src/log/logger";
 import { referenceConfigDirectory } from "../config/reference-fixture";
+import { afterReactions, until as waitUntil } from "../support/wait";
 
 const bases: string[] = [];
 afterEach(async () => {
@@ -66,7 +67,7 @@ describe("ConveyorService shutdown", () => {
       while (listed === 0) await Bun.sleep(5);
       let closed = false;
       const closing = service.close().then(() => { closed = true; });
-      await Bun.sleep(50);
+      await afterReactions();
       expect(closed).toBe(false);
       release();
       await tick;
@@ -100,7 +101,7 @@ describe("ConveyorService shutdown", () => {
       while (listed === 0) await Bun.sleep(5);
       let closed = false;
       const closing = service.close().then(() => { closed = true; });
-      await Bun.sleep(50);
+      await afterReactions();
       expect(closed).toBe(false);
       expect(listed).toBe(1);
 
@@ -128,8 +129,7 @@ describe("ConveyorService shutdown", () => {
     const service = new ConveyorService(config, store, github as never);
     try {
       service.start();
-      // A hang guard, not a deadline: the timer fires every 10 ms.
-      for (let waited = 0; store.events().read({ type: "timer.fired" }).length === 0 && waited < 5_000; waited += 5) await Bun.sleep(5);
+      await waitUntil(() => store.events().read({ type: "timer.fired" }).length > 0);
       expect(store.events().read({ type: "timer.fired" })[0]).toMatchObject({ class: "trace", payload: { timer: "reconcile" } });
     } finally {
       await service.close();
@@ -166,7 +166,7 @@ describe("ConveyorService shutdown", () => {
 
       releaseStartup?.();
       while (listed < 2) await Bun.sleep(5);
-      await Bun.sleep(50);
+      await afterReactions();
 
       expect(service.isReady()).toBe(true);
       expect(listed).toBe(2);

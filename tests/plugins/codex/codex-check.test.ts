@@ -241,13 +241,14 @@ describeSandbox("runCodexCheck", () => {
 
   const HANG_GUARD_MS = 20_000;
   const ignoreSigterm = 'process.on("SIGTERM", () => {});\n';
-  const hold = "await Bun.sleep(600_000);\n";
+  const hold = "setInterval(() => {}, 1 << 30);\nawait new Promise(() => {});\n";
   // The descendant ignores SIGTERM and keeps the pipes open; its argv carries the marker so the test can find it from the host.
   const descendant = `
-    Bun.spawn(["bun", "-e", "process.on('SIGTERM', () => {}); await Bun.write(process.argv[1], 'up'); await Bun.sleep(600_000);", process.env.PIDFILE!], {
+    Bun.spawn(["bun", "-e", "process.on('SIGTERM', () => {}); await Bun.write(process.argv[1], 'up'); setInterval(() => {}, 1 << 30); await new Promise(() => {});", process.env.PIDFILE!], {
       stdout: "inherit", stderr: "inherit",
     });
-    await Bun.sleep(600_000);
+    setInterval(() => {}, 1 << 30);
+    await new Promise(() => {});
   `;
   const base = (files: Awaited<ReturnType<typeof fixture>>) => ({
     command: files.executable,

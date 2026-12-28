@@ -149,7 +149,6 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     const f = await fixture(ALWAYS_FAILING);
     f.stop("stop-1");
     await f.finish();
-    await Bun.sleep(300);
     await f.finish();
     expect(await f.invocations()).toHaveLength(1);
     expect(f.store.listRunsByKind("steering", 100)).toHaveLength(1);

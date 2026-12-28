@@ -513,7 +513,7 @@ ${inFlight ? "    inFlight: { limit: 1, from: implementation }" : ""}
     try {
       service.start();
       await waitFor(() => service.isReady());
-      await Bun.sleep(50);
+      await store.events().settled();
       expect(executed).not.toContain("issue");
       expect(store.getStageState("issue")?.status).toBe("waiting-in-flight");
       const card = dashboardViews(service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 20, runId: null, issueId: "issue" }).selectedIssue;

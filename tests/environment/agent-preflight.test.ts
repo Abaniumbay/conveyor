@@ -3,6 +3,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 
 import { joinCoordinator } from "../../src/worker/client";
 import { agentWorld } from "../support/remote-agent-world";
+import { until as waitUntil } from "../support/wait";
 
 setDefaultTimeout(60_000);
 const cleanups: (() => unknown)[] = [];
@@ -49,10 +50,7 @@ describe("the preflight of an agent run", () => {
     await w.startWorker(pi, path.join(w.base, "second"), {});
     const running = w.run(`${w.wait("go")}; cat > /dev/null; printf '%s\\n' '${result}'`);
     // The check holds in the harness's start through the run's launch, which waits for the test.
-    for (let waited = 0; (await w.starts()) === 0; waited += 20) {
-      if (waited > 20_000) throw new Error("the harness check never started");
-      await Bun.sleep(20);
-    }
+    await waitUntil(async () => (await w.starts()) > 0);
     const during = (await w.podman.calls()).filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-agent-")));
     const isProbe = (call: string[]) => call.some((argument) => /^conveyor-pod-agentcheck-/.test(argument));
     expect(during.filter((call) => !isProbe(call) && call.some((argument) => argument.startsWith("conveyor-agent-")))).toEqual([]);

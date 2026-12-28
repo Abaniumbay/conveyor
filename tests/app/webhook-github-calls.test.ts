@@ -760,7 +760,6 @@ describe("GitHub calls made for webhook deliveries", () => {
     await conveyor.webhooksSettled();
     await deliver("issues", { action: "labeled", issue: { number: 2 } });
     await conveyor.webhooksSettled();
-    await Bun.sleep(10);
     expect(calls.statusWrites).toEqual([{ issue: 1, known: undefined }]);
     store.close();
   });
