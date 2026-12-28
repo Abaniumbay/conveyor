@@ -15,7 +15,6 @@ import { fakePodman } from "../support/fake-podman";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { BRANCH, git, NOTHING, OK, remoteWorld, type RemoteWorldOptions } from "../support/remote-world";
 import { advance, advanceUntil, until } from "../support/wait";
-import { until } from "../support/worker-world";
 
 setDefaultTimeout(60_000);
 const registry = createTaskRegistry();

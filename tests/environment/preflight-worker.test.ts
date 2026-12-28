@@ -11,7 +11,7 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => { jest.useRealTimers(); while (cleanups.length) await cleanups.pop()!(); });
 
 const checkerOf = (world: Awaited<ReturnType<typeof remoteWorld>>, extra: { timeLimitMs?: number; now?: () => number; login?: () => Promise<"valid" | "expired" | "unknown"> } = {}) =>
-  new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution, ...extra });
+  new EnvironmentChecker({ config: () => world.config, checks: () => world.store.environmentChecks(), execution: world.execution, timeLimitMs: 300_000, ...extra });
 
 describe("the preflight on the selected worker", () => {
   test("AC-1.1 AC-7.1 a repository is checked on its worker with no item queued, never on the coordinator", async () => {
@@ -229,7 +229,7 @@ describe("more of what a worker checks", () => {
   test("AC-20.1 a required service whose readiness fails in the job's pod is named, and nothing is left", async () => {
     const world = await remoteWorld(cleanups, { services: { postgres: service({ readiness: { command: ["false"], interval: "50ms", timeout: "300ms" } }) }, extra: { requires: { services: ["postgres"] } } });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await onControlledClock(() => checkerOf(world, { timeLimitMs: 300_000 }).pass());
+    await onControlledClock(() => checkerOf(world).pass());
     expect(problems(world).map((problem) => problem.prerequisite)).toContain("service:postgres");
     const calls = await world.podman.calls();
     // The readiness ran in the pod that was made for the check, and that pod is gone.
@@ -247,7 +247,7 @@ describe("more of what a worker checks", () => {
       extra: { requires: { services: ["postgres", "redis"], commands: { sh: "any", "no-such-dart": "any" } } },
     });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await onControlledClock(() => checkerOf(world, { timeLimitMs: 300_000 }).pass());
+    await onControlledClock(() => checkerOf(world).pass());
     const ids = problems(world).map((problem) => problem.prerequisite).filter((id) => !id.startsWith("harness:"));
     expect(ids).toContain("service:postgres");
     expect(ids).not.toContain("service:redis");
@@ -266,7 +266,7 @@ describe("more of what a worker checks", () => {
       extra: { requires: { services: ["postgres", "redis"] } },
     });
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await onControlledClock(() => checkerOf(world, { timeLimitMs: 300_000 }).pass());
+    await onControlledClock(() => checkerOf(world).pass());
     const ids = problems(world).map((problem) => problem.prerequisite);
     expect(ids).toContain("service:postgres");
     expect(ids).toContain("service:redis");
@@ -405,7 +405,7 @@ describe("placing a job away from a worker with the problem", () => {
     });
     store = world.store;
     await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
-    await onControlledClock(() => checkerOf(world, { timeLimitMs: 300_000 }).pass());
+    await onControlledClock(() => checkerOf(world).pass());
     expect(problems(world).map((problem) => problem.prerequisite)).toContain("service:postgres");
     // The production request carries the step's services to the placement: the step that lists one waits, the one that lists none runs.
     expect(await world.run(success, { settings: { services: ["postgres"] } })).toMatchObject({ status: "pending", message: expect.stringContaining("postgres") });

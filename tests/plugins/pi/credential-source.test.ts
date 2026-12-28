@@ -122,7 +122,7 @@ describe("planPiRoute for the openai-codex subscription", () => {
     await waitUntil(() => joined() >= others.length);
     release();
     const results = await Promise.all([first, ...others]);
-    expect(results).toEqual(Array(6).fill("new-access"));
+    expect([...results]).toEqual(["new-access", "new-access", "new-access", "new-access", "new-access", "new-access"]);
     expect(answers.tokens()).toHaveLength(1);
   });
 

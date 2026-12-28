@@ -110,7 +110,7 @@ describe("the memory-capture wrapper", () => {
   test("AC-6.5: a signal reaches the command, and the wrapper ends with the command's own code, having written the capture", async () => {
     for (const signal of ["SIGTERM", "SIGINT"] as const) {
       const f = await fixture();
-      const child = Bun.spawn(wrapped(["sh", "-c", 'trap "echo got; exit 7" TERM INT; echo ready; while :; do sleep 0.05; done'], f), { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn(wrapped(["sh", "-c", 'trap "echo got; exit 7" TERM INT; echo ready; while :; do sleep 0.0517; done'], f), { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
       const reader = child.stdout.getReader();
       let seen = "";
       while (!seen.includes("ready")) {
@@ -126,8 +126,8 @@ describe("the memory-capture wrapper", () => {
       expect({ signal, code }).toEqual({ signal, code: 7 });
       expect(seen).toContain("got");
       expect(await readFile(f.file, "utf8")).toBe(KILLED);
-      // No `sleep` of the command is left running.
-      const left = Bun.spawnSync(["pgrep", "-f", `^sleep 0.05$`]);
+      // No `sleep` of the command is left running (its interval is this test's own, so no other test's sleep matches).
+      const left = Bun.spawnSync(["pgrep", "-f", `^sleep 0.0517$`]);
       expect(left.stdout.toString().trim()).toBe("");
     }
   });
