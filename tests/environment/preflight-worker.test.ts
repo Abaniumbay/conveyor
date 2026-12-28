@@ -274,6 +274,28 @@ describe("more of what a worker checks", () => {
     expect(ids).toContain("service:redis");
   });
 
+  test("AC-23.2 a service that is slow to answer in real time is not timed out while the test's clock stands still", async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), "conveyor-slow-ready-"));
+    cleanups.push(() => rm(folder, { recursive: true, force: true }));
+    const release = path.join(folder, "release");
+    // The limit (300 ms) is the test's: the clock is installed, never moved, and the engine's answer is held until the test lets it go.
+    const world = await remoteWorld(cleanups, {
+      services: { postgres: service({ readiness: { command: ["sh", "-c", `while [ ! -e ${release} ]; do sleep 0.02; done`], interval: "50ms", timeout: "300ms" } }) },
+      extra: { requires: { services: ["postgres"] } },
+    });
+    await world.podman.serves("example.com/db:1", { ports: [5432], reply: "pong" });
+    jest.useFakeTimers();
+    const passing = checkerOf(world).pass();
+    await until(async () => (await world.podman.calls()).some((call) => call[0] === "exec"));
+    // Several real turns pass with the clock still: on the old step-per-turn driver this would have spent the limit.
+    for (let turn = 0; turn < 20; turn += 1) await until(() => true);
+    await writeFile(release, "");
+    await passing;
+    jest.useRealTimers();
+    expect(problems(world).filter((problem) => problem.prerequisite.startsWith("service:"))).toEqual([]);
+    expect(scriptCheck(world)?.prerequisites.find((one) => one.id === "service:postgres")?.status).toBe("passed");
+  });
+
   test("AC-20.2 a service that becomes ready on the third attempt passes", async () => {
     const seen = path.join(await mkdtemp(path.join(tmpdir(), "conveyor-attempts-")), "attempts");
     cleanups.push(() => rm(path.dirname(seen), { recursive: true, force: true }));
