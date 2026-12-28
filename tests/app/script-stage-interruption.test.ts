@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
-import { until } from "../support/wait";
+import { processGone, until } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
 let release: (() => Promise<void>) | null = null;
@@ -16,19 +16,17 @@ afterEach(async () => {
   world = null;
 });
 
-const alive = (pid: number): boolean => {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-};
-
 test("records an interrupted deploy before a SIGTERM-responsive descendant can hold stdout open", async () => {
   world = await deliveryWorld({
     interruptGrace: "30s",
     publicLifecycle: true,
     deployScript: [
-      'import { writeFile } from "node:fs/promises";',
+      'import { rename, writeFile } from "node:fs/promises";',
       // The descendant ends on a request (SIGTERM) or when the test writes the release file.
-      'const child = Bun.spawn(["sh", "-c", "while [ ! -e release ]; do sleep 0.05; done"]);',
-      'await writeFile("script-ready", String(child.pid));',
+      'const child = Bun.spawn(["sh", "-c", "while [ ! -e release ]; do sleep 0.05; done"], { stdout: "inherit", stderr: "inherit" });',
+      // The pid is published whole: written aside and renamed into place.
+      'await writeFile("script-ready.partial", String(child.pid));',
+      'await rename("script-ready.partial", "script-ready");',
       'setInterval(() => {}, 1 << 30);',
       'await new Promise<never>(() => {});',
     ].join("\n"),
@@ -49,7 +47,7 @@ test("records an interrupted deploy before a SIGTERM-responsive descendant can h
 
   // The stop signal reached the descendant (the whole process group) and ended it; the test never let it go, so
   // its own completion was still held back when the interruption was recorded and when it ended.
-  await until(() => !alive(descendant));
+  await until(() => processGone(descendant));
   expect(existsSync(path.join(folder, "release"))).toBe(false);
   expect(w.store.getStageState("issue")).toMatchObject({ stageId: "deploy", status: "interrupted" });
 });
