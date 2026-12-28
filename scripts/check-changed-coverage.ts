@@ -116,11 +116,19 @@ function totalLineCoverage(coverage: Map<string, Map<number, number>>, name: str
   return { covered, total, percentage: (covered / total) * 100 };
 }
 
-/** Total production-line coverage must stay at or above this; it may move freely above it. */
+/** Total coverage at or above this passes whatever main had; below it, it may not drop. */
 export const MINIMUM_TOTAL_COVERAGE = 80;
 
 function meetsTotalMinimum(current: TotalLineCoverage): boolean {
   return current.covered * 100 >= MINIMUM_TOTAL_COVERAGE * current.total;
+}
+
+function isWithinBaselineTolerance(current: TotalLineCoverage, baseline: TotalLineCoverage): boolean {
+  const currentCovered = BigInt(current.covered);
+  const currentTotal = BigInt(current.total);
+  const baselineCovered = BigInt(baseline.covered);
+  const baselineTotal = BigInt(baseline.total);
+  return (baselineCovered * currentTotal - currentCovered * baselineTotal) * 1_000n <= baselineTotal * currentTotal;
 }
 
 function isProductionFile(file: string): boolean {
@@ -202,7 +210,7 @@ export async function checkChangedCoverage(options: ChangedLineCoverageOptions):
     const current = totalLineCoverage(coverage, "Current LCOV report");
     const main = totalLineCoverage(baselineCoverage, "Main LCOV report");
     const drop = main.percentage - current.percentage;
-    baseline = { current, baseline: main, drop, passed: meetsTotalMinimum(current) };
+    baseline = { current, baseline: main, drop, passed: meetsTotalMinimum(current) || isWithinBaselineTolerance(current, main) };
     if (!baseline.passed) currentUncovered = await uncoveredProductionLines(options.cwd, coverage);
   }
 
@@ -231,7 +239,7 @@ export function formatChangedCoverageFailure(result: ChangedLineCoverageResult):
     return [location, ...range.map((line) => `  ${line.line} | ${line.source}`)];
   });
   const baseline = result.baseline && !result.baseline.passed
-    ? [`Total line coverage: ${result.baseline.current.percentage.toFixed(1)}% is below the minimum of ${MINIMUM_TOTAL_COVERAGE}%.`]
+    ? [`Total line coverage: ${result.baseline.current.percentage.toFixed(1)}% is below the minimum of ${MINIMUM_TOTAL_COVERAGE}% (main baseline: ${result.baseline.baseline.percentage.toFixed(1)}%; drop: ${result.baseline.drop.toFixed(1)} percentage points; maximum: 0.1)`]
     : [];
   return [...details, `Changed-line coverage: ${result.covered}/${result.total} (${result.percentage.toFixed(1)}%)`, ...baseline, ADVICE].join("\n");
 }

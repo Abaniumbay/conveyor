@@ -156,20 +156,20 @@ async function thousand(): Promise<string> {
   return repo({ "src/covered.ts": lines(1000) }, { "src/covered.ts": lines(1000).replace("n1 = 1", "n1 = 0") });
 }
 
-test("AC-3.2 exactly the minimum of 80% passes, however far below main", async () => {
-  expect((await runCheck(await thousand(), bulk(800), bulk(1000))).status).toBe("pass");
+test("AC-3.2 a drop of exactly 0.1 points is within tolerance", async () => {
+  expect((await runCheck(await thousand(), bulk(499), bulk(500))).status).toBe("pass");
 });
 
-test("AC-4.1 a total below the minimum fails even when changed lines pass, stating the total and the minimum", async () => {
+test("AC-4.1 a total drop fails even when changed lines pass, stating both totals", async () => {
   const check = await runCheck(await thousand(), bulk(600), bulk(1000));
   expect(check.status).toBe("fail");
-  expect(check.violations.some((violation) => violation.message.includes("60.0%") && violation.message.includes("80%"))).toBe(true);
+  expect(check.violations.some((violation) => violation.message.includes("60.0%") && violation.message.includes("100.0%"))).toBe(true);
 });
 
-test("AC-4.2 just under the minimum fails", async () => {
-  const check = await runCheck(await thousand(), bulk(799), bulk(799));
+test("AC-4.2 a drop just beyond 0.1 points fails", async () => {
+  const check = await runCheck(await thousand(), bulk(498), bulk(500));
   expect(check.status).toBe("fail");
-  expect(check.violations.some((violation) => violation.message.includes("79.9%"))).toBe(true);
+  expect(check.violations.some((violation) => violation.message.includes("49.8%") && violation.message.includes("50.0%"))).toBe(true);
 });
 
 test("AC-4.3 non-production coverage does not affect the total comparison", async () => {

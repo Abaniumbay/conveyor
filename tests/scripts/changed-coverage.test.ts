@@ -127,7 +127,7 @@ test("fails below 80 percent and passes at the 80 percent threshold", async () =
   });
 });
 
-test("fails when total line coverage is below the minimum of 80%", async () => {
+test("fails when total line coverage drops more than 0.1 percentage points from main", async () => {
   const root = await fixture({ "src/covered.ts": "export const covered = 0;\n" }, "SF:src/covered.ts\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,0\nDA:5,0\nend_of_record\n");
   await writeFile(path.join(root, "main.lcov"), "SF:src/covered.ts\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\nend_of_record\n");
 
@@ -149,13 +149,13 @@ test("passes the baseline gate when the total line-coverage drop is at most 0.1 
   expect(result.baseline?.drop).toBeCloseTo(0.1, 10);
 });
 
-test("passes at exactly the minimum, however far below main", async () => {
-  const root = await fixture({ "src/covered.ts": "export const covered = 0;\n" }, lcov([...Array(800).fill(1), ...Array(200).fill(0)]));
-  await writeFile(path.join(root, "main.lcov"), lcov(Array(1000).fill(1)));
+test("passes an exact 50.0-to-49.9 percentage-point baseline boundary", async () => {
+  const root = await fixture({ "src/covered.ts": "export const covered = 0;\n" }, lcov([...Array(499).fill(1), ...Array(501).fill(0)]));
+  await writeFile(path.join(root, "main.lcov"), lcov([...Array(500).fill(1), ...Array(500).fill(0)]));
 
   await expect(checkChangedCoverage({ cwd: root, base: "main", lcov: "lcov.info", baselineLcov: "main.lcov" })).resolves.toMatchObject({
     passed: true,
-    baseline: { current: { percentage: 80 }, baseline: { percentage: 100 }, passed: true },
+    baseline: { current: { percentage: 49.9 }, baseline: { percentage: 50 }, passed: true },
   });
 });
 
@@ -311,4 +311,14 @@ test("the Check workflow stores main LCOV and conditionally compares pull reques
     `baseline=()\nif [[ -e ${dir}/lcov.info ]]; then\n  baseline=(--baseline-lcov ${dir}/lcov.info)\nfi\nbun run scripts/check-changed-coverage.ts --base origin/main --lcov coverage/lcov.info "\${baseline[@]}"\n`,
   );
   expect(coverage["continue-on-error"]).toBeUndefined();
+});
+
+test("passes at the minimum of 80%, however far below main", async () => {
+  const root = await fixture({ "src/covered.ts": "export const covered = 0;\n" }, lcov([...Array(800).fill(1), ...Array(200).fill(0)]));
+  await writeFile(path.join(root, "main.lcov"), lcov(Array(1000).fill(1)));
+
+  await expect(checkChangedCoverage({ cwd: root, base: "main", lcov: "lcov.info", baselineLcov: "main.lcov" })).resolves.toMatchObject({
+    passed: true,
+    baseline: { current: { percentage: 80 }, baseline: { percentage: 100 }, passed: true },
+  });
 });
