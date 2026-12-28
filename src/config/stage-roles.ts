@@ -17,21 +17,28 @@ const ROLE_TASK: Record<Exclude<StageRole, "deployment">, string> = {
   refinement: "item.criteriaDefined",
 };
 
-/** The step of the packaged deploy stage that repositories override by its stable id: the script run that deploys. */
-const DEPLOY_STEP = "deployScript";
-
 const tasksOf = (stage: RoleStage): readonly { id?: string | undefined; task: string }[] => [...(stage.actions ?? []), ...(stage.exitGate ?? [])];
+const hasAction = (stage: RoleStage, task: string): boolean => (stage.actions ?? []).some((action) => action.task === task);
 
-/** Whether the stage is configured for the role: a gate that decides a review, a planned-tests gate, a criteria gate, or the deploy script step. */
-export function hasRole(stage: RoleStage, role: StageRole): boolean {
-  if (role === "deployment") return (stage.actions ?? []).some((action) => action.task === "script.run" && action.id === DEPLOY_STEP);
-  const wanted = ROLE_TASK[role];
-  return tasksOf(stage).some((entry) => entry.task === wanted);
+/** The deployment stage of a pipeline: the first stage that runs a script after the stage that merges the change. Verify scripts run after it. */
+function deploymentStage<T extends RoleStage>(stages: readonly T[]): T | undefined {
+  const merge = stages.findIndex((stage) => hasAction(stage, "change.merge"));
+  return merge < 0 ? undefined : stages.slice(merge + 1).find((stage) => hasAction(stage, "script.run"));
+}
+
+/**
+ * Whether the stage is configured for the role: a gate that decides a review (an exit gate, where the executor records the decision),
+ * a planned-tests gate, a criteria gate, or, for deployment, the stage that runs the first script after the merge. Deployment needs the pipeline's stages.
+ */
+export function hasRole(stage: RoleStage, role: StageRole, stages?: readonly RoleStage[]): boolean {
+  if (role === "deployment") return stages !== undefined && deploymentStage(stages) === stage;
+  if (role === "review") return (stage.exitGate ?? []).some((entry) => entry.task === ROLE_TASK.review);
+  return tasksOf(stage).some((entry) => entry.task === ROLE_TASK[role]);
 }
 
 /** The first stage of the list with the role, or undefined when the pipeline has none. */
 export function stageWithRole<T extends RoleStage>(stages: readonly T[], role: StageRole): T | undefined {
-  return stages.find((stage) => hasRole(stage, role));
+  return stages.find((stage) => hasRole(stage, role, stages));
 }
 
 /** The stages of the pipeline a repository runs, in order; none when the repository or pipeline is not configured. */
@@ -44,6 +51,7 @@ export function pipelineStages(
 
 /** Whether the stage of that id, in the repository's pipeline, has the role. An id the pipeline does not have has none. */
 export function stageIdHasRole(config: Parameters<typeof pipelineStages>[0], repositoryId: string, stageId: string | undefined, role: StageRole): boolean {
-  const stage = pipelineStages(config, repositoryId).find((candidate) => candidate.id === stageId);
-  return stage !== undefined && hasRole(stage, role);
+  const stages = pipelineStages(config, repositoryId);
+  const stage = stages.find((candidate) => candidate.id === stageId);
+  return stage !== undefined && hasRole(stage, role, stages);
 }

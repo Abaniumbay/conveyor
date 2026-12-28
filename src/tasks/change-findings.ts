@@ -304,9 +304,13 @@ const comment: TaskDefinition<unknown, CommentInput, Deps> = {
   // A re-review holds a new finding on a line to the lines the item changed in its range; only security is exempt.
   // Asked before the call is journaled: a refusal records nothing.
   async refuse({ deps, input, stage }) {
-    if (!stageIdHasRole(deps.config, deps.repository.id, stage, "review") || !input || input.path === undefined || (input.type ?? DEFAULT_FINDING_TYPE) === "security") return null;
-    const scope = await reviewScopeOf(deps, input.headSha);
-    return scope.kind === "range" && !inScope(scope, input.path, input.line) ? outOfScopeMessage(scope, input.path, input.line) : null;
+    if (!stageIdHasRole(deps.config, deps.repository.id, stage, "review") || !input) return null;
+    // A finding the range holds out is refused for that first; a review finding must then carry a valid priority, before anything is journaled.
+    if (input.path !== undefined && (input.type ?? DEFAULT_FINDING_TYPE) !== "security") {
+      const scope = await reviewScopeOf(deps, input.headSha);
+      if (scope.kind === "range" && !inScope(scope, input.path, input.line)) return outOfScopeMessage(scope, input.path, input.line);
+    }
+    return priorityRefusal(input.type ?? DEFAULT_FINDING_TYPE, input.priority ?? null, input.escalation?.trim() || null, true);
   },
   async run(args: TaskArgs<unknown, CommentInput, Deps>) {
     const { deps, input } = args;

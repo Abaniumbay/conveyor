@@ -60,15 +60,23 @@ function packagedStages(): RoleStage[] {
   return stages.map((stage) => ({ id: stage.id, actions: stage.actions, exitGate: stage["exit-gate"] }));
 }
 
-/** The ids of the stages with the review role in each repository's pipeline; the packaged stage list stands in for every repository when no configuration is given. */
-function reviewStageIds(config: ReviewConfig | undefined): { all: string[]; of: (repositoryId: string) => ReadonlySet<string> } {
+/**
+ * The stages whose runs are review rounds, per repository. A stage the repository's pipeline has is a review stage when it has the review role.
+ * A recorded stage the pipeline no longer has is history from before the stage was renamed or removed: it counts when the packaged stage list had it as a review stage.
+ * Without a configuration the packaged stage list decides for every repository.
+ */
+function reviewStageIds(config: ReviewConfig | undefined): { all: string[]; counts: (repositoryId: string, stageId: string) => boolean } {
+  const packaged = packagedStages();
   const reviewIds = (stages: readonly RoleStage[]) => new Set(stages.filter((stage) => hasRole(stage, "review")).map((stage) => stage.id));
-  if (!config) {
-    const packaged = reviewIds(packagedStages());
-    return { all: [...packaged], of: () => packaged };
-  }
-  const byRepository = new Map(Object.keys(config.repositories ?? {}).map((id) => [id, reviewIds(pipelineStages(config, id))]));
-  return { all: [...new Set([...byRepository.values()].flatMap((ids) => [...ids]))], of: (repositoryId) => byRepository.get(repositoryId) ?? new Set() };
+  const historical = reviewIds(packaged);
+  if (!config) return { all: [...historical], counts: (_repository, stageId) => historical.has(stageId) };
+  const current = new Map(Object.keys(config.repositories ?? {}).map((id) => [id, pipelineStages(config, id)]));
+  const review = new Map([...current].map(([id, stages]) => [id, reviewIds(stages)]));
+  return {
+    all: [...new Set([...historical, ...[...review.values()].flatMap((ids) => [...ids])])],
+    counts: (repositoryId, stageId) =>
+      review.get(repositoryId)?.has(stageId) === true || (historical.has(stageId) && !(current.get(repositoryId) ?? []).some((stage) => stage.id === stageId)),
+  };
 }
 
 export function buildFindingReport(store: ReportStore, options: FindingReportOptions = {}): FindingReport {
@@ -77,7 +85,7 @@ export function buildFindingReport(store: ReportStore, options: FindingReportOpt
   const reviewStages = reviewStageIds(config);
   // A stage id means what its own repository's pipeline says it means, so each run is checked against its repository.
   const rounds = store.reports().stageRuns(reviewStages.all, repositoryId ?? null, since ?? null)
-    .filter((round) => reviewStages.of(round.repository_id).has(round.stage_id));
+    .filter((round) => reviewStages.counts(round.repository_id, round.stage_id));
 
   const report: FindingReport = {
     total: findings.length,

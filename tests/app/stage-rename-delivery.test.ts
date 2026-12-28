@@ -22,6 +22,7 @@ export const ALL_RENAMED: Record<string, string> = {
   quality: "gate", review: "inspect", merge: "land", deploy: "ship", verify: "smoke", cleanup: "tidy",
 };
 const PACKAGED = Object.keys(ALL_RENAMED);
+type StageEntry = { id: string; "exit-gate"?: Array<{ task: string; with?: Record<string, unknown>; onFail?: Record<string, unknown> }> };
 
 const worlds: DeliveryWorld[] = [];
 const open = async (options: Parameters<typeof deliveryWorld>[0] = {}) => { const w = await deliveryWorld(options); worlds.push(w); return w; };
@@ -53,7 +54,7 @@ const kaveh = { id: "kaveh", name: "Kaveh", title: "Senior Developer" };
 const reviewer = { id: "shaghayegh", name: "Shaghayegh", title: "Reviewer" };
 
 /** A tool call as the agent of `stage` makes it through the real dispatcher: its output, or the reason it was refused. */
-async function call(w: DeliveryWorld, name: string, input: unknown, stage: string, actor = reviewer): Promise<{ output?: any; error?: string }> {
+async function call(w: DeliveryWorld, name: string, input: unknown, stage: string, actor = reviewer): Promise<{ output?: Output; error?: string }> {
   const run = w.store.listRunsForStage("issue", stage, "producer").find((entry) => entry.status === "running") ?? w.store.listRunsForStage("issue", stage, "producer")[0];
   if (!run) throw new Error(`no ${stage} run`);
   try {
@@ -71,12 +72,20 @@ async function call(w: DeliveryWorld, name: string, input: unknown, stage: strin
         store: w.store,
       },
     );
-    return { output };
+    return { output: output as Output };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
 }
 const finding = (w: DeliveryWorld, extra: Record<string, unknown>) => ({ body: "A problem.", headSha: w.host.headSha, type: "bug", ...extra });
+
+const eventCount = (w: DeliveryWorld) => (w.store.sqlite().query("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n;
+/** What a refused change.comment must leave as it was: the findings and the event log, where a started source mutation would show. */
+const recorded = (w: DeliveryWorld) => ({ findings: JSON.stringify(w.store.findings().list("issue")), events: eventCount(w) });
+
+/** The tool output a test reads: a plain record, or nothing. */
+type Output = Record<string, unknown>;
+type Scope = { kind: string; crossesRebase?: boolean; changedLines: Array<{ path: string }> };
 
 /** Runs a world to the end and reads the item's final position. */
 const finish = async (w: DeliveryWorld) => {
@@ -108,8 +117,9 @@ describe("AC-1: renaming a stage with its references keeps the behaviour its tas
 
 describe("AC-2: an all-renamed delivery behaves as the packaged one", () => {
   test("AC-2.1: same terminal state, steps, scripts, merge and agent runs, and the review baseline moves", async () => {
-    const { w: packaged } = await twoReviews("review");
-    const { w: renamed, starts } = await twoReviews("inspect", { renameStages: ALL_RENAMED });
+    // Both worlds' first review requests changes with an open finding; the implementation pushes a new head and the second review approves.
+    const { w: packaged } = await twoReviews("review", { review: ({ count }) => count === 1 ? CHANGES : undefined });
+    const { w: renamed, starts } = await twoReviews("inspect", { renameStages: ALL_RENAMED, review: ({ count }) => count === 1 ? CHANGES : undefined });
     expect(await finish(packaged)).toEqual({ stage: "cleanup", state: "done" });
     expect(await finish(renamed)).toEqual({ stage: "tidy", state: "done" });
     expect(renamed.executed).toEqual(packaged.executed.map((id) => ALL_RENAMED[id]!));
@@ -119,32 +129,55 @@ describe("AC-2: an all-renamed delivery behaves as the packaged one", () => {
     expect(packaged.host.merges).toHaveLength(1);
     expect(renamed.agentRuns).toEqual(packaged.agentRuns.map((id) => ALL_RENAMED[id]!));
     expect(baseline(renamed)).toBe(starts[1]!);
+    for (const w of [packaged, renamed]) {
+      expect(w.store.findings().list("issue")).toEqual([expect.objectContaining({ priority: "P1", path: "feature.txt", state: "resolved" })]);
+    }
   });
 
-  test("AC-2.2: a reference left on an old id is rejected by the loader", async () => {
+  /** The loader's verdict on the all-renamed stage list after `break` has put one reference back on an old id. */
+  async function loadBroken(breakReference: (stages: StageEntry[]) => void): Promise<unknown> {
     const root = await mkdtemp(path.join(tmpdir(), "stage-rename-config-"));
     try {
       const folder = path.join(root, "repo");
       await mkdir(folder, { recursive: true });
-      const packaged = parse(await Bun.file(path.join(import.meta.dir, "../../examples/config/stages.yaml")).text()) as Array<{ id: string }>;
-      const stages = renamedStages(packaged, ALL_RENAMED) as any[];
-      // Put the dependencies gate's `after` back on the old id: `merge` is now `land`.
-      const refinement = stages.find((stage) => stage.id === "intake");
-      refinement["exit-gate"] = refinement["exit-gate"].map((task: any) => task.task === "item.dependenciesMet" ? { ...task, with: { after: "merge" } } : task);
-      const example = parse(await Bun.file(path.join(import.meta.dir, "../../examples/local/repositories.example.yaml")).text()) as { repositories: Record<string, any> };
+      const packaged = parse(await Bun.file(path.join(import.meta.dir, "../../examples/config/stages.yaml")).text()) as StageEntry[];
+      const stages = renamedStages(packaged, ALL_RENAMED);
+      breakReference(stages);
+      const example = parse(await Bun.file(path.join(import.meta.dir, "../../examples/local/repositories.example.yaml")).text()) as { repositories: Record<string, { overrides?: { stages?: Record<string, unknown> } }> };
+      // The repository's overrides follow the renamed ids, so the one dangling reference is the only error.
+      const service = example.repositories.service!;
+      service.overrides = { ...service.overrides, stages: Object.fromEntries(Object.entries(service.overrides?.stages ?? {}).map(([id, value]) => [ALL_RENAMED[id] ?? id, value])) };
       const entrypoint = path.join(root, "conveyor.yaml");
       await writeFile(entrypoint, [
         stringify({
           settings: { database: path.join(root, "db.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "wt"), artifacts: path.join(root, "art"), image: { reference: "example.com/app:1" } },
-          repositories: { conveyor: { ...example.repositories.service, address: "owner/conveyor", folder } },
+          repositories: { conveyor: { ...service, address: "owner/conveyor", folder } },
           stages,
         }),
         ...["providers", "harnesses", "agents"].map((section) => `${section}: !include builtin:${section}.yaml`), "",
       ].join("\n"));
-      await expect(loadConfig(entrypoint, undefined, { home: root })).rejects.toThrow(/merge/);
+      return await loadConfig(entrypoint, undefined, { home: root }).then(() => "loaded", (error: Error) => error.message);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  }
+
+  test("AC-2.2: a dependencies gate left on an old id is rejected by the loader, naming it", async () => {
+    // `merge` is now `land`.
+    const message = await loadBroken((stages) => {
+      const gate = stages.find((stage) => stage.id === "intake")!["exit-gate"]!.find((task) => task.task === "item.dependenciesMet")!;
+      gate.with = { ...gate.with, after: "merge" };
+    });
+    expect(message).toContain("after names unknown stage");
+    expect(message).toContain("merge");
+  });
+
+  test("AC-1.1: a failure route left on an old id is rejected by the loader, naming it", async () => {
+    const message = await loadBroken((stages) => {
+      const gate = stages.find((stage) => stage.id === "inspect")!["exit-gate"]!.find((task) => task.onFail !== undefined && "return" in task.onFail)!;
+      gate.onFail = { return: "implementation" };
+    });
+    expect(message).toContain('onFail.return names unknown stage "implementation"');
   });
 });
 
@@ -248,8 +281,9 @@ describe("AC-8 to AC-13: change.get and change.comment in a review stage with an
   }
 
   test("AC-8.1: change.get after a rebase scopes to the item's own changed lines", async () => {
-    let scope: any;
-    await inSecondReview(async (w) => { const r = await call(w, "change.get", {}, "inspect"); scope = r.output?.reviewScope; }, {
+    let scope: Scope | undefined;
+    let statement = "";
+    const w = await inSecondReview(async (w) => { const r = await call(w, "change.get", {}, "inspect"); scope = r.output?.reviewScope as Scope; }, {
       onExecute: async (event: HookEvent) => {
         if (event.stage !== "inspect" || event.count !== 2) return;
         const world = worlds[0]!;
@@ -266,33 +300,39 @@ describe("AC-8 to AC-13: change.get and change.comment in a review stage with an
         event.host.headSha = await git(workspace.path, "rev-parse", "HEAD");
       },
     });
+    statement = statements(w, "inspect")[1]!;
     expect(scope).toMatchObject({ kind: "range", crossesRebase: true });
-    expect(scope.changedLines.map((entry: { path: string }) => entry.path)).toContain("fix-2.txt");
-    expect(scope.changedLines.map((entry: { path: string }) => entry.path)).not.toContain("base-only.txt");
+    expect(scope!.changedLines.map((entry) => entry.path)).toContain("fix-2.txt");
+    expect(scope!.changedLines.map((entry) => entry.path)).not.toContain("base-only.txt");
+    expect(statement).toContain("crosses a rebase");
   });
 
   test("AC-9.1 and AC-9.2: a finding in the review stage needs a priority", async () => {
-    const results: Array<{ output?: any; error?: string }> = [];
+    const results: Array<{ output?: Output; error?: string }> = [];
     const w = await open({ renameStages: ALL_RENAMED, onAgent: async (event) => {
       if (event.stage !== "inspect") return;
+      const before = recorded(worlds[0]!);
       results.push(await call(worlds[0]!, "change.comment", finding(worlds[0]!, { path: "feature.txt", line: 1 }), "inspect"));
-      expect(worlds[0]!.store.findings().list("issue")).toHaveLength(0);
+      // A refusal records nothing: no finding, and no event, which a started source mutation would have emitted.
+      expect(recorded(worlds[0]!)).toEqual(before);
       results.push(await call(worlds[0]!, "change.comment", finding(worlds[0]!, { path: "feature.txt", line: 1, priority: "P2" }), "inspect"));
     } });
     await w.drive(40, () => results.length === 2);
-    expect(results[0]!.error ?? JSON.stringify(results[0]!.output)).toContain("A review finding needs a priority");
+    expect(results[0]!.error).toContain("A review finding needs a priority");
     expect(results[0]!.error).toContain("P1, P2 or P3");
     expect(results[1]!.error).toBeUndefined();
     expect(w.store.findings().list("issue").map((entry) => entry.priority)).toEqual(["P2"]);
   });
 
   test("AC-10: a new line finding outside a re-review's range is refused, one inside is recorded", async () => {
-    const results: Array<{ output?: any; error?: string }> = [];
+    const results: Array<{ output?: Output; error?: string }> = [];
     let before = 0;
     await inSecondReview(async (w) => {
       before = w.store.findings().list("issue").length;
+      const unchanged = recorded(w);
       results.push(await call(w, "change.comment", finding(w, { path: "feature.txt", line: 1, priority: "P2" }), "inspect"));
       expect(w.store.findings().list("issue")).toHaveLength(before);
+      expect(recorded(w)).toEqual(unchanged);
       results.push(await call(w, "change.comment", finding(w, { path: "fix-2.txt", line: 1, priority: "P2" }), "inspect"));
     });
     expect(results[0]!.error).toContain("is outside the re-review scope");
@@ -338,9 +378,10 @@ describe("AC-14: the findings report follows the review stage's tasks", () => {
     await w.drive();
     const report = buildFindingReport(w.store, { config: w.config });
     expect(report.reviewRounds).toBe(2);
-    expect(report.byType.general + report.byType.bug + report.byType.security + report.byType.performance).toBeGreaterThanOrEqual(0);
-    expect(report.typeShares.every((share) => share.share === null || share.rounds <= 2)).toBe(true);
     expect(report.total).toBe(1);
+    expect(report.byType.general).toBe(1);
+    // One of the two rounds, the first, holds the finding.
+    expect(report.typeShares.find((share) => share.type === "general")).toMatchObject({ findings: 1, rounds: 1, share: 0.5 });
   });
 });
 

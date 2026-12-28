@@ -276,20 +276,24 @@ interface CodeGuardOption { return: string }
  * The stage list with the ids in `renames` changed and every configured reference to them rewritten: the `return` of an `onFail`
  * and the `after` of a `with`. A stage list that refers to an id it does not have is the loader's error to report.
  */
-export function renamedStages<T extends { id: string }>(stages: readonly T[], renames: Record<string, string>): T[] {
+export function renamedStages<T extends RenamableStage>(stages: readonly T[], renames: Record<string, string>): T[] {
   const name = (id: unknown) => (typeof id === "string" ? renames[id] ?? id : id);
-  const rewrite = (task: any) => ({
+  const rewrite = (task: RenamableTask): RenamableTask => ({
     ...task,
     ...(task.with?.after !== undefined ? { with: { ...task.with, after: name(task.with.after) } } : {}),
     ...(task.onFail?.return !== undefined ? { onFail: { ...task.onFail, return: name(task.onFail.return) } } : {}),
   });
-  return stages.map((stage: any) => ({
+  return stages.map((stage) => ({
     ...stage,
-    id: name(stage.id),
+    id: name(stage.id) as string,
     ...(stage.actions ? { actions: stage.actions.map(rewrite) } : {}),
     ...(stage["exit-gate"] ? { "exit-gate": stage["exit-gate"].map(rewrite) } : {}),
   }));
 }
+
+/** The parts of a stage entry a rename reads: the references a task carries are `with.after` and `onFail.return`. */
+interface RenamableTask { with?: { after?: unknown; [key: string]: unknown }; onFail?: { return?: unknown; [key: string]: unknown }; [key: string]: unknown }
+interface RenamableStage { id: string; actions?: RenamableTask[]; "exit-gate"?: RenamableTask[] }
 
 /** The packaged stage list with the check-only stages a test asks for; the packaged `quality` stage is their model. */
 async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean }): Promise<unknown[]> {
@@ -456,6 +460,37 @@ export interface DeliveryWorldOptions {
   onExecute?: (event: HookEvent) => void | Promise<void>;
 }
 
+/** Operator scripts are real `bun run` scripts; they record each run in `scriptLog`. */
+async function writeOperatorScripts(root: string, scriptLog: string, options: DeliveryWorldOptions): Promise<void> {
+  const script = (name: string) => `import { appendFileSync } from "node:fs";\nawait Bun.stdin.text();\nappendFileSync(${JSON.stringify(scriptLog)}, "${name}\\n");\nconsole.log(JSON.stringify({ outcome: "success", summary: "${name} done" }));\n`;
+  await writeFile(path.join(root, "deploy.ts"), options.deployScript ?? script("deploy"));
+  await writeFile(path.join(root, "verify.ts"), options.verifyScript ?? script("verify"));
+}
+
+/** The id a packaged stage has in this world, and the packaged stage an id belongs to (the stage's role in the logic below). */
+function stageNames(options: DeliveryWorldOptions): { named: (packaged: string) => string; packagedOf: (id: string) => string } {
+  const renames = options.renameStages ?? {};
+  return {
+    named: (packaged) => renames[packaged] ?? packaged,
+    packagedOf: (id) => Object.entries(renames).find(([, renamed]) => renamed === id)?.[0] ?? id,
+  };
+}
+
+/**
+ * The repository's overrides: the operator's deploy and verify scripts, and the CI gate's failure route when asked. The delivery flows test
+ * delivery, not confinement: their scripts run on the host (and log outside the workspace), unless a test asks for the default sandbox.
+ */
+function stageOverrides(root: string, options: DeliveryWorldOptions, named: (packaged: string) => string): { stages: Record<string, unknown> } {
+  const scriptMode = options.sandboxedScripts ? {} : { sandbox: false };
+  return {
+    stages: {
+      ...(options.ciGateOnFail ? { [named("implementation")]: { "exit-gate": { ciGate: { onFail: options.ciGateOnFail } } } } : {}),
+      [named("deploy")]: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe", ...scriptMode } } } },
+      [named("verify")]: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
+    },
+  };
+}
+
 export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise<DeliveryWorld> {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-delivery-world-"));
   const directory = path.join(root, "config");
@@ -473,30 +508,15 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
   await git(folder, "commit", "-m", "initial");
   await git(folder, "push", "--set-upstream", "origin", "main");
 
-  // Operator scripts are real `bun run` scripts; they record each run.
   const scriptLog = path.join(root, "scripts.log");
-  const script = (name: string) => `import { appendFileSync } from "node:fs";\nawait Bun.stdin.text();\nappendFileSync(${JSON.stringify(scriptLog)}, "${name}\\n");\nconsole.log(JSON.stringify({ outcome: "success", summary: "${name} done" }));\n`;
-  await writeFile(path.join(root, "deploy.ts"), options.deployScript ?? script("deploy"));
-  await writeFile(path.join(root, "verify.ts"), options.verifyScript ?? script("verify"));
-  // The id a packaged stage has in this world, and the packaged stage an id belongs to (the stage's role in the logic below).
-  const renames = options.renameStages ?? {};
-  const named = (packaged: string) => renames[packaged] ?? packaged;
-  const packagedOf = (id: string) => Object.entries(renames).find(([, renamed]) => renamed === id)?.[0] ?? id;
+  await writeOperatorScripts(root, scriptLog, options);
+  const { named, packagedOf } = stageNames(options);
 
-  // The delivery flows test delivery, not confinement: their scripts run on the host (and log outside the workspace),
-  // unless a test asks for the default sandbox.
-  const scriptMode = options.sandboxedScripts ? {} : { sandbox: false };
   const example = parse(await readFile(path.join(EXAMPLES, "local/repositories.example.yaml"), "utf8")) as { repositories: Record<string, any> };
   const repository = { ...example.repositories.service, address: "owner/conveyor", folder, ...(options.baseTests ? { settings: await baseTestsSetting(root, example.repositories.service.settings) } : {}) };
   repository.ci = { ...repository.ci, flaky: { maxReruns: options.ciReruns ?? 0, fileIssues: true } };
   if (options.ci) repository.ci = { ...repository.ci, ...(options.ci.mode ? { mode: options.ci.mode } : {}), ...(options.ci.quality ? { quality: options.ci.quality } : {}) };
-  repository.overrides = {
-    stages: {
-      ...(options.ciGateOnFail ? { [named("implementation")]: { "exit-gate": { ciGate: { onFail: options.ciGateOnFail } } } } : {}),
-      [named("deploy")]: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: "replay-safe", ...scriptMode } } } },
-      [named("verify")]: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
-    },
-  };
+  repository.overrides = stageOverrides(root, options, named);
   const entrypoint = await writeConfiguration(root, directory, repository, options);
   const config = await loadConfig(entrypoint, undefined, { home: root });
   const openStore = () => ConveyorStore.open(config.settings.database, { contextSummaryBytes: config.settings.history.contextSummaryBytes });

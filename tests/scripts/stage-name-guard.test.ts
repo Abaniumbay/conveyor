@@ -32,6 +32,18 @@ describe("the stage name guard", () => {
     });
   });
 
+  test.each([
+    [`if (stageId === "ship") run();`, "ship"],
+    [`if ("smoke" !== stage.id) run();`, "smoke"],
+    [`if (row.stage_id === 'tidy') run();`, "tidy"],
+  ])("AC-33.1: a comparison of a stage id with a name the packaged list does not have is a violation: %s", (source, name) => {
+    expect(violations("src/tasks/example.ts", source)).toEqual([expect.objectContaining({ name })]);
+  });
+
+  test("AC-33.3: a stage id compared with a type or a value read from configuration is not a violation", () => {
+    expect(violations("src/tasks/example.ts", `if (typeof stage.id === "string") run();\nif (stageId === input.returnStage) run();\nif (other === "ship") run();`)).toEqual([]);
+  });
+
   test("AC-33.2: the code in src names no stage", async () => {
     const found = await findStageNameViolations(ROOT);
     expect(found.map(describeViolation)).toEqual([]);

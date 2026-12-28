@@ -137,8 +137,9 @@ describe("return-to-refinement documentation", () => {
     const docs = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
     const row = docs.split("\n").find((line) => line.includes("`agent.run`"))!;
     expect(row).toContain("`return-to-refinement`");
-    expect(row).toContain("`refinement` stage");
-    expect(row).toContain("refused when there is no reason or the stages have no `refinement` stage");
+    expect(row).toContain("`item.criteriaDefined`");
+    expect(row).toContain("under any id");
+    expect(row).toContain("refused when there is no reason or the stages have no such stage");
     expect(row).toContain("`return-to-planning`");
   });
 

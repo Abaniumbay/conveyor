@@ -46,6 +46,8 @@ export interface ConveyorConfig extends ConveyorConfigData {
   root: string;
   /** Compiled plans of the native-only repositories (empty when compilation is skipped). */
   plans: CompiledPipeline[];
+  /** The script steps (`<stage id>/<step id>`) declared by the packaged defaults rather than written by the operator. */
+  packagedScriptSteps?: string[];
   /** The pinned reference-configuration import, when the local files declare one. */
   import?: Pick<ResolvedImport, "repository" | "ref" | "path" | "sha">;
   mode?: ConfigMode;
@@ -883,6 +885,34 @@ export function homeLayout(home: string): Record<"database" | "logs" | "workspac
 }
 
 /** The merged configuration document before validation: every file read, paths resolved, defaults applied. */
+/** The script steps (`<stage id>/<step id>`) a document declares in a file under `packaged.root`, the packaged defaults the home materialises. */
+function recordPackagedSteps(document: ConfigurationDocument, baseOf: BaseDirectory, packaged: { root: string; steps: Set<string> }): void {
+  const lists = [{ stages: document.stages, path: ["stages"] }, ...Object.entries(isObject(document.pipelines) ? document.pipelines : {}).map(([name, pipeline]) => ({ stages: isObject(pipeline) ? pipeline.stages : undefined, path: ["pipelines", name, "stages"] }))];
+  for (const list of lists.filter((entry) => Array.isArray(entry.stages))) {
+    for (const [index, stage] of (list.stages as unknown[]).entries()) {
+      for (const group of isObject(stage) ? (["actions", "exit-gate"] as const) : []) {
+        const entries = (stage as Record<string, unknown>)[group];
+        for (const [position, entry] of (Array.isArray(entries) ? entries : []).entries()) {
+          const base = baseOf([...list.path, String(index), group, String(position), "with", "script"]);
+          if (isObject(entry) && entry.task === "script.run" && typeof entry.id === "string" && (base + path.sep).startsWith(packaged.root + path.sep)) {
+            packaged.steps.add(`${(stage as Record<string, unknown>).id}/${entry.id}`);
+          }
+        }
+      }
+    }
+  }
+}
+
+/** Every document with its paths resolved against its own directory, and the packaged script steps among them recorded. */
+function normalizeAll(sources: Array<{ filename: string; document: ConfigurationDocument; baseOf: BaseDirectory }>, home: string | undefined) {
+  const packaged = { root: path.join(home ?? "\0", "state/builtin"), steps: new Set<string>() };
+  const documents = normalizeRoleDocuments(sources).map(({ filename, document }, index) => {
+    recordPackagedSteps(document, sources[index]!.baseOf, packaged);
+    return { filename, document: normalizeDocumentPaths(document, sources[index]!.baseOf) };
+  });
+  return { documents, packagedScriptSteps: [...packaged.steps] };
+}
+
 export interface ConfigurationSource {
   merged: ConfigurationDocument;
   mode: ConfigMode;
@@ -892,6 +922,8 @@ export interface ConfigurationSource {
   /** Each `!secret` key the entrypoint used, with its value. */
   secretKeys: Record<string, string | number>;
   locate: Locate | null;
+  /** The script steps (`<stage id>/<step id>`) the packaged defaults declare. */
+  packagedScriptSteps: string[];
   resolvedImport?: ResolvedImport;
 }
 
@@ -985,10 +1017,7 @@ export async function readConfiguration(target: string, options: LoadConfigOptio
   }
 
   const sources = [...importedRaw, ...localDocuments];
-  const documents = normalizeRoleDocuments(sources).map(({ filename, document }, index) => ({
-    filename,
-    document: normalizeDocumentPaths(document, sources[index]!.baseOf),
-  }));
+  const { documents, packagedScriptSteps } = normalizeAll(sources, options.home);
 
   const merged: ConfigurationDocument = {};
   const origins = new Map<string, string>();
@@ -1068,7 +1097,7 @@ export async function readConfiguration(target: string, options: LoadConfigOptio
           artifacts: path.join(root, "data/artifacts"),
         },
   );
-  return { merged, mode, root, warnings, secrets, secretKeys, locate, ...(resolvedImport ? { resolvedImport } : {}) };
+  return { merged, mode, root, warnings, secrets, secretKeys, locate, packagedScriptSteps, ...(resolvedImport ? { resolvedImport } : {}) };
 }
 
 function rejectRemovedKeys(merged: unknown, locate: Locate | null): void {
@@ -1082,7 +1111,7 @@ export async function loadConfig(
   registry: TaskRegistry | null = createTaskRegistry(),
   options: LoadConfigOptions = {},
 ): Promise<ConveyorConfig> {
-  const { merged, mode, root, warnings, secrets, locate, resolvedImport } = await readConfiguration(target, options);
+  const { merged, mode, root, warnings, secrets, locate, packagedScriptSteps, resolvedImport } = await readConfiguration(target, options);
   dropWhenMigrating(merged, options);
   rejectRemovedKeys(merged, locate);
   const parsed = configSchema.safeParse(merged);
@@ -1133,7 +1162,7 @@ export async function loadConfig(
     ...data,
     hash: configurationHash(data, resolvedImport?.sha),
     root,
-    plans,
+    plans, packagedScriptSteps,
     mode,
     secrets,
     warnings,

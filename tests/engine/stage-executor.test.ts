@@ -173,6 +173,7 @@ function buildRegistry(world: World): TaskRegistry {
     ...changeGroup,
     definitions: [
       ...changeGroup.definitions.filter((definition) => definition.name === "change.merged"),
+      d({ name: "change.merge", kind: "act", run: ({ instance }) => { world.calls.push(instance.id); return world.actResult(instance.id); } }),
       d({ name: "change.criteriaChecked", kind: "check", run: ({ instance }) => (world.checkResult[instance.id] ?? (() => pass()))() }),
     ],
   });
@@ -857,23 +858,27 @@ describe("routing", () => {
   });
 
   test("AC-39.1 AC-40.1 AC-41.1 AC-42.1 AC-43.1 a stop is recorded with the cause its failure establishes, and Other when it establishes none", async () => {
-    const stopOf = async (plan: (h: Awaited<ReturnType<typeof harness>>) => ReturnType<typeof pipeline>, options: { maxReturns?: number } = {}) => {
+    const stopOf = async (plan: (h: Awaited<ReturnType<typeof harness>>) => ReturnType<typeof pipeline>, options: { maxReturns?: number; from?: string } = {}) => {
       const h = await harness(options);
       h.activate();
-      const outcome = await h.run(plan(h), plan(h).stages[0]!.id);
+      const outcome = await h.run(plan(h), options.from ?? plan(h).stages[0]!.id);
       expect(outcome.kind).toBe("stopped");
       return (outcome as { cause?: string }).cause;
     };
     const stopping = { onFail: { stop: "blocked" } } as const;
     const failing = (h: Awaited<ReturnType<typeof harness>>, task = "test.check") => { h.world.checkResult.gate = () => fail("not good"); return ct(h.registry, "gate", task, stopping); };
-    // A stage configured for deployment stops as Deploy under any id; the same failure in implementation is Other, and so is
-    // one in a stage merely named deploy that does other work.
-    const deployStep = (h: Awaited<ReturnType<typeof harness>>) => ct(h.registry, "deployScript", "script.run");
-    expect(await stopOf((h) => pipeline(stage("ship", [deployStep(h)], [failing(h)])))).toBe("Deploy");
-    expect(await stopOf((h) => pipeline(stage("deploy", [ct(h.registry, "verifyScript", "script.run")], [failing(h)])))).toBe("Other");
-    expect(await stopOf((h) => pipeline(stage("deploy", [ct(h.registry, "act", "test.act")], [failing(h)])))).toBe("Other");
+    // The deployment stage is the first one that runs a script after the merge: it stops as Deploy under any id and with any step ids.
+    // The same failure in implementation is Other, and so is one in a stage named deploy that is not the deployment stage.
+    const merging = (h: Awaited<ReturnType<typeof harness>>) => stage("land", [ct(h.registry, "mergeChange", "change.merge")], []);
+    const scripted = (h: Awaited<ReturnType<typeof harness>>, id: string, step: string, gate = failing(h)) => stage(id, [ct(h.registry, step, "script.run")], [gate]);
+    const after = { from: "ship" };
+    expect(await stopOf((h) => pipeline(merging(h), scripted(h, "ship", "deployScript"), scripted(h, "smoke", "verifyScript")), after)).toBe("Deploy");
+    expect(await stopOf((h) => pipeline(merging(h), scripted(h, "ship", "publishRelease"), scripted(h, "smoke", "verifyScript")), after)).toBe("Deploy");
+    expect(await stopOf((h) => pipeline(merging(h), scripted(h, "ship", "deployScript", ct(h.registry, "gate", "test.check")), scripted(h, "deploy", "verifyScript")), { from: "deploy" })).toBe("Other");
+    expect(await stopOf((h) => pipeline(merging(h), stage("deploy", [ct(h.registry, "act", "test.act")], [failing(h)])), { from: "deploy" })).toBe("Other");
     // Dependency and missing evidence keep their own causes in a deployment stage too.
-    expect(await stopOf((h) => pipeline(stage("ship", [deployStep(h)], [failing(h, "item.dependenciesMet")])))).toBe("Dependency");
+    expect(await stopOf((h) => pipeline(merging(h), scripted(h, "ship", "deployScript", failing(h, "item.dependenciesMet"))), after)).toBe("Dependency");
+    expect(await stopOf((h) => pipeline(merging(h), scripted(h, "ship", "deployScript", failing(h, "change.criteriaChecked"))), after)).toBe("Missing evidence");
     expect(await stopOf((h) => pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [failing(h)])))).toBe("Other");
     // Missing criterion evidence and an unmet dependency have their own causes. The dependency case uses a stand-in task that fails; the real
     // item.dependenciesMet only parks the item, so this proves the executor's mapping from that task, not an end-to-end dependency stop.
