@@ -53,6 +53,8 @@ case "$1" in
       mkdir -p "${dir}/containers"; : > "${dir}/containers/$holder"
       [ -f "${dir}/slow-network" ] && sleep 5
       echo conveyor-bridge-ready
+      # A client that passes the stop signal on to its container and stays.
+      [ -f "${dir}/holder-lingers" ] && { echo $$ > "${dir}/holder-pid"; trap '' TERM INT; exec sleep 300; }
       cat > /dev/null
       rm -f "${dir}/containers/$holder"; exit 0
     fi
