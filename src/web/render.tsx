@@ -4,6 +4,7 @@ import { Accounts, Profile } from "./account-pages";
 import { Notifications } from "./notification-page";
 import { Reports } from "./report-page";
 
+import { SummarySection, plural } from "./disclosure";
 import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
@@ -96,7 +97,7 @@ function RelationLink({ relation, showCompletion = false }: { relation: IssueRel
 function Relationships({ issue }: { issue: IssueCardViewModel }) {
   if (!issue.parent && issue.children.length === 0 && issue.dependencies.length === 0) return null;
   return (
-    <section class="relationships" aria-label={`Issue relationships for #${issue.number}`}>
+    <SummarySection name="relationships" class="relationships" title="Relationships" meta={plural((issue.parent ? 1 : 0) + issue.dependencies.length + issue.children.length, "related item")}>
       {issue.parent && <p><strong>Parent:</strong> <RelationLink relation={issue.parent} /></p>}
       {issue.dependencies.length > 0 && (
         <div>
@@ -110,7 +111,7 @@ function Relationships({ issue }: { issue: IssueCardViewModel }) {
           <ul>{issue.children.map((child) => <li key={child.number}><RelationLink relation={child} />{child.station && <span class="child-stage"> {child.station.name}</span>}{child.satisfied && <span class="child-done" aria-label="Done" role="img">✓</span>}</li>)}</ul>
         </div>
       )}
-    </section>
+    </SummarySection>
   );
 }
 
@@ -225,6 +226,26 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
   const hiddenUnless = (tab: DetailTab) => shown !== tab;
   const url = safeUrl(issue.url);
   const stageBadge = issue.stageBadge;
+  const facts = [
+    issue.activity ? { label: "Current step", value: issue.activity } : null,
+    !(issue.blocked || issue.stopExplanation) && issue.reason ? { label: "Source note", value: issue.reason } : null,
+    issue.cost ? { label: "Usage", value: issue.cost } : null,
+    issue.duration ? { label: "Duration", value: issue.duration } : null,
+  ].filter((fact): fact is { label: string; value: string } => fact !== null);
+  const waitingGates = issue.manualGates?.filter((gate) => gate.waiting).length ?? 0;
+  const approvedCriteria = issue.acceptanceCriteria.filter((criterion) => criterion.approved).length;
+  const constraintGroups = [
+    { label: "Must not touch", items: issue.testPlan?.constraints.mustNotTouch ?? [] },
+    { label: "Reuse", items: issue.testPlan?.constraints.reuse ?? [] },
+    { label: "Red lines", items: issue.testPlan?.constraints.redLines ?? [] },
+  ].filter((group) => group.items.length > 0);
+  const constraintCount = constraintGroups.reduce((sum, group) => sum + group.items.length, 0);
+  const rollup = issue.children.length > 0;
+  const shownCriteria = rollup ? [] : issue.acceptanceCriteria;
+  const shownIds = new Set(shownCriteria.map((criterion) => criterion.id));
+  const casesFor = (criterionId: string) => issue.testPlan?.cases.filter((testCase) => testCase.criterionId === criterionId) ?? [];
+  const strayCases = issue.testPlan?.cases.filter((testCase) => !shownIds.has(testCase.criterionId)) ?? [];
+  const strayGroups = [...new Set(strayCases.map((testCase) => testCase.criterionId))].map((criterionId) => ({ id: criterionId, cases: strayCases.filter((testCase) => testCase.criterionId === criterionId) }));
   const summaryId = `${id}-summary`;
   const conversationId = `${id}-conversation`;
   const journeyId = `${id}-journey`;
@@ -292,8 +313,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
         </form>}
         {issue.waiting && <WaitingLine issue={issue} className="waiting-detail" />}
         {(issue.blocked || issue.stopExplanation) && (
-          <section class="blocked-summary" aria-label="Blocking reason">
-            <h3>Blocking reason</h3>
+          <SummarySection name="blocking-reason" class="blocked-summary" title="Blocking reason" meta={blockingHeadline(issue)} open>
             {issue.stopExplanation && <StopExplanation issue={issue} explanation={issue.stopExplanation} canManage={canManage} />}
             {issue.reason
               ? <Fragment>
@@ -302,19 +322,17 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
               </Fragment>
               : <p class="blocked-summary-text">Conveyor received a stopped state, but no reason was recorded. Add the concrete blocker and required action in Conversation before resuming this item.</p>}
             {issue.stoppedRollup && <p>Children can keep running while this parent waits.</p>}
-          </section>
+          </SummarySection>
         )}
-        <dl class="details-facts">
-          {issue.activity && <Fragment><dt>Current step</dt><dd>{issue.activity}</dd></Fragment>}
-          {!(issue.blocked || issue.stopExplanation) && issue.reason && <Fragment><dt>Source note</dt><dd>{issue.reason}</dd></Fragment>}
-          {issue.cost && <Fragment><dt>Usage</dt><dd>{issue.cost}</dd></Fragment>}
-          {issue.duration && <Fragment><dt>Duration</dt><dd>{issue.duration}</dd></Fragment>}
-        </dl>
+        {facts.length > 0 && <SummarySection name="item-facts" class="details-facts-section" title="Item facts" meta={facts.map((fact) => fact.label).join(", ")} open>
+          <dl class="details-facts">
+            {facts.map((fact) => <Fragment key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></Fragment>)}
+          </dl>
+        </SummarySection>}
         <Relationships issue={issue} />
         <IndicatorDetails issue={issue} />
         {issue.manualGates && issue.manualGates.length > 0 && (
-          <section class="criteria" aria-label="Manual gate approvals" data-manual-gates>
-            <h3>Manual gate approvals</h3>
+          <SummarySection name="manual-gates" class="criteria" title="Manual gate approvals" meta={`${waitingGates} waiting`} open={waitingGates > 0}>
             <ul class="criteria-list">{issue.manualGates.map((gate) => (
               <li key={`${gate.stageId}:${gate.kind}:${gate.gateId ?? "board"}`}>
                 <strong>{gate.kind === "board" ? gate.stageId : gate.kind === "entry" ? `${gate.stageId} · Entry approval` : gate.kind === "follow-up" ? `${gate.stageId} · Follow-ups` : `${gate.stageId} · ${gate.gateId}`}</strong>{" "}
@@ -342,11 +360,10 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
                 </div>}
               </li>
             ))}</ul>
-          </section>
+          </SummarySection>
         )}
         <TodoChecklist issue={issue} />
-        {issue.children.length === 0 && <section class="criteria" aria-label="Acceptance criteria" data-criterion-evidence>
-          <h3>Acceptance criteria</h3>
+        {!rollup && <SummarySection name="acceptance-criteria" class="criteria" title="Acceptance criteria" meta={`${approvedCriteria} of ${issue.acceptanceCriteria.length} approved`}>
           <p class="criterion-guidance">Marker key: the first check is an implementer-linked test; the second is reviewer approval.</p>
           {issue.acceptanceCriteria.length > 0
             ? <ul class="criteria-list criterion-list">{issue.acceptanceCriteria.map((criterion) => {
@@ -354,7 +371,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
               const approvedWithoutTests = !criterion.manual && criterion.approved && criterion.tests.length === 0;
               return (
               <li key={criterion.id}>
-                <details class="criterion-evidence">
+                <details class="criterion-evidence" data-criterion-id={criterion.id}>
                   <summary class="criterion-summary">
                     <span class={`criterion-state ${state.className}`} aria-label={state.label}>
                       <span aria-hidden="true">{state.mark}</span> {state.label}
@@ -379,27 +396,38 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
                         {test.description && <span class="criterion-test-description">{test.description}</span>}
                       </li>;
                     })}</ul>}
+                  <TestCases cases={casesFor(criterion.id)} />
                 </details>
               </li>
               );
             })}</ul>
             : <p class="details-empty">No acceptance criteria recorded.</p>}
-        </section>}
-        {issue.testPlan && <TestPlanSection issue={issue} />}
+        </SummarySection>}
+        {constraintCount > 0 && <SummarySection name="constraints" class="criteria test-plan-constraints" title="Constraints" meta={plural(constraintCount, "constraint")}>
+          {constraintGroups.map((group) => (
+            <div key={group.label}><strong>{group.label}</strong><ul class="criteria-list">{group.items.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
+          ))}
+        </SummarySection>}
+        {strayCases.length > 0 && <SummarySection name="test-plan" class="criteria test-plan" title="Test plan" meta={plural(strayCases.length, "case")}>
+          {strayGroups.map((group) => (
+            <div class="test-plan-criterion" key={group.id} data-test-plan-criterion={group.id}>
+              <h4>{group.id}</h4>
+              <TestCases cases={group.cases} />
+            </div>
+          ))}
+        </SummarySection>}
         {(issue.issueType || issue.issueFields.length > 0) && (
-          <section class="source-labels issue-metadata" aria-label="Issue type and fields">
-            <h3>Issue type and fields</h3>
+          <SummarySection name="issue-fields" class="source-labels issue-metadata" title="Issue type and fields" meta={plural((issue.issueType ? 1 : 0) + issue.issueFields.length, "field")}>
             <div>
               {issue.issueType && <span class="source-label" data-issue-type>Type: {issue.issueType}</span>}
               {issue.issueFields.map((field) => <span class="source-label" key={field.name}>{field.name}: {field.value}</span>)}
             </div>
-          </section>
+          </SummarySection>
         )}
         {issue.labels.length > 0 && (
-          <section class="source-labels" aria-label="Source labels">
-            <h3>Source labels</h3>
+          <SummarySection name="source-labels" class="source-labels" title="Source labels" meta={plural(issue.labels.length, "label")}>
             <div>{issue.labels.map((label) => <span class="source-label" key={label}>{label}</span>)}</div>
-          </section>
+          </SummarySection>
         )}
       </section>
       <section
@@ -484,40 +512,19 @@ function TodoProgress({ issue }: { issue: IssueCardViewModel }) {
   );
 }
 
-function TestPlanSection({ issue }: { issue: IssueCardViewModel }) {
-  const plan = issue.testPlan;
-  if (!plan) return null;
-  const groups = [
-    { label: "Must not touch", items: plan.constraints.mustNotTouch },
-    { label: "Reuse", items: plan.constraints.reuse },
-    { label: "Red lines", items: plan.constraints.redLines },
-  ].filter((group) => group.items.length > 0);
-  const known = new Set(issue.acceptanceCriteria.map((criterion) => criterion.id));
-  const sections = [
-    ...issue.acceptanceCriteria.map((criterion) => ({ id: criterion.id, text: criterion.text })),
-    ...[...new Set(plan.cases.map((testCase) => testCase.criterionId))].filter((id) => !known.has(id)).map((id) => ({ id, text: "" })),
-  ].map((criterion) => ({ ...criterion, cases: plan.cases.filter((testCase) => testCase.criterionId === criterion.id) })).filter((criterion) => criterion.cases.length > 0);
+function TestCases({ cases }: { cases: readonly { id: string; kind: string; proves: string }[] }) {
+  if (cases.length === 0) return null;
   return (
-    <section class="criteria test-plan" aria-label="Test plan" data-test-plan>
-      <h3>Test plan</h3>
-      {sections.map((criterion) => (
-        <div class="test-plan-criterion" key={criterion.id} data-test-plan-criterion={criterion.id}>
-          <h4>{criterion.id}{criterion.text && <span class="criterion-text"> {criterion.text}</span>}</h4>
-          <ul class="criteria-list">{criterion.cases.map((testCase) => (
-            <li key={testCase.id} data-test-case={testCase.id}>
-              <strong>{testCase.id}</strong> <span class="source-label">{testCase.kind}</span> <span>{testCase.proves}</span>
-            </li>
-          ))}</ul>
-        </div>
-      ))}
-      {groups.length > 0 && <div class="test-plan-constraints" data-test-plan-constraints>
-        <h4>Constraints</h4>
-        {groups.map((group) => (
-          <div key={group.label}><strong>{group.label}</strong><ul class="criteria-list">{group.items.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
-        ))}
-      </div>}
-    </section>
+    <ul class="criteria-list test-cases">{cases.map((testCase) => (
+      <li key={testCase.id} data-test-case={testCase.id}>
+        <strong>{testCase.id}</strong> <span class="source-label">{testCase.kind}</span> <span>{testCase.proves}</span>
+      </li>
+    ))}</ul>
   );
+}
+
+function blockingHeadline(issue: IssueCardViewModel): string {
+  return issue.stopExplanation?.whatHappened ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : "No reason recorded");
 }
 
 function TodoChecklist({ issue }: { issue: IssueCardViewModel }) {
@@ -525,8 +532,7 @@ function TodoChecklist({ issue }: { issue: IssueCardViewModel }) {
   if (!todos) return null;
   const marks = { done: "Done", in_progress: "In progress", pending: "Pending", skipped: "Skipped" } as const;
   return (
-    <section class="todos" aria-label="Todos">
-      <h3>Todos <span class="todos-count">{todos.finished}/{todos.total}{todos.skipped > 0 && <>, {todos.skipped} skipped</>}</span></h3>
+    <SummarySection name="todos" class="todos" title="Todos" meta={`${todos.items.filter((item) => item.status === "done").length} of ${todos.total} done${todos.skipped > 0 ? `, ${todos.skipped} skipped` : ""}`}>
       <ol class="todo-list">
         {todos.items.map((item) => (
           <li class={`todo todo--${item.status}`} key={item.id}>
@@ -536,7 +542,7 @@ function TodoChecklist({ issue }: { issue: IssueCardViewModel }) {
           </li>
         ))}
       </ol>
-    </section>
+    </SummarySection>
   );
 }
 

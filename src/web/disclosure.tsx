@@ -1,0 +1,33 @@
+// One collapsible section of an item's Summary. A native <details> gives keyboard (Enter, Space) and touch
+// for free, and keeps the person's choice across redraws: the default is handed over once, when the
+// section first appears, and never again, so a live patch cannot re-apply it.
+
+import type { ComponentChildren } from "preact";
+import { useRef } from "preact/hooks";
+
+export function SummarySection({ name, title, meta, open = false, class: className, label, children }: {
+  name: string;
+  title: ComponentChildren;
+  /** What is inside, shown in the heading so a collapsed section still says something. */
+  meta?: ComponentChildren;
+  /** The default, applied only when the section first appears. */
+  open?: boolean;
+  class?: string;
+  label?: string;
+  children: ComponentChildren;
+}) {
+  const initial = useRef(open);
+  return (
+    <details class={`summary-section${className ? ` ${className}` : ""}`} data-summary-section={name} aria-label={label} open={initial.current}>
+      <summary class="summary-heading">
+        <span class="summary-title">{title}</span>
+        {meta !== undefined && meta !== null && meta !== "" && <span class="summary-meta">{meta}</span>}
+      </summary>
+      <div class="summary-body">{children}</div>
+    </details>
+  );
+}
+
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
