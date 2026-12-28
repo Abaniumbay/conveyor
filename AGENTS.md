@@ -304,6 +304,15 @@ a service mutation directly.
   are only for behaviour that needs a real browser: layout, scrolling, live refresh. Everything else is a plain unit test of
   `render.tsx` output or `server.ts` responses.
 - Never weaken, skip or delete a failing test to get a green run.
+- Tests are deterministic. No stress, repeat, load, race or timing tests: when behaviour can only be
+  shown by running something many times or by waiting on the clock, change the design so that one
+  run shows it.
+- A failed test or CI run is a failure. Do not rerun it to get a pass. Fix a flaky test; when it is
+  outside your issue, name it in your report as suspected flaky.
+- Tests exercise Conveyor, not one project's tool chain. Use small Bash, Node or Python examples. A
+  tool missing from an image is for the repository's owner to add; Conveyor's part is to show the
+  exact error.
+- Add enough tests to fail without the change, and no more.
 
 ## 7. Code style
 
@@ -317,6 +326,8 @@ a service mutation directly.
 - Log with `log.info` / `log.warn` / `log.error` from `src/log/logger.ts`: a short message in
   sentence case and structured fields (`{ repository, item, stage }`). `warn` and `error` take the caught error as
   the third argument. Never log secrets or tokens.
+- A stop shows the error exactly as it was recorded. An explanation says who gives it, sits beside
+  the error and never replaces it, and states no cause that was not observed.
 - Comments explain *why*, in full sentences, and only where the code does not say it. Exported
   functions and classes that are not obvious get a one-line `/** … */`.
 - Match the surrounding code: naming, file layout and existing helpers. Reuse an existing helper
