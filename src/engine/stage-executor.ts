@@ -13,7 +13,7 @@ import type { StageExecutionResult } from "../core/pipeline";
 import type { StopCause } from "../core/stop-cause";
 import type { StopFacts } from "../core/stop-facts";
 import type { CompiledPipeline, CompiledStage, CompiledTask } from "../tasks/plan";
-import type { Feedback, TaskContext } from "../tasks/context";
+import type { EngineState, Feedback, TaskContext } from "../tasks/context";
 import { pass, pending, runTask, type Route, type TaskDefinition, type TaskRegistry, type TaskResult } from "../tasks/contract";
 import { StaleEpochError, type ExecutionStore, type StageCursor } from "../db/journal";
 import { RepositoryPausedError } from "../core/repository-pause";
@@ -95,6 +95,8 @@ export interface ExecuteInput {
   stageId: string;
   baseContext: TaskContext;
   deps: unknown;
+  /** Identifies the item's recorded test plan; a stage that starts under a different one starts with no used returns. */
+  testPlanId?: string;
   signal?: AbortSignal;
   /**
    * The scheduler admitted this execution without a repository permit because only checks were
@@ -139,6 +141,20 @@ interface Run {
   cursor: StageCursor;
 }
 
+function resetReturns(engine: EngineState): void {
+  engine.returns = 0;
+  delete engine.returnsByStage;
+}
+
+/** The used returns of the current plan by the stage that sent them; returns saved without a stage are counted as unattributed. */
+function returnsSummary(engine: EngineState, total: number): string {
+  const byStage = Object.entries(engine.returnsByStage ?? {});
+  const unattributed = total - byStage.reduce((sum, [, count]) => sum + count, 0);
+  const parts = byStage.map(([stage, count]) => `${stage} ${count}`);
+  if (unattributed > 0) parts.push(`earlier stage not recorded ${unattributed}`);
+  return `${total} returns used (${parts.join(", ")})`;
+}
+
 export class StageExecutor {
   readonly #o: StageExecutorOptions;
 
@@ -175,6 +191,14 @@ export class StageExecutor {
         }
       : structuredClone(input.baseContext);
     const existing = journal.getCursor(input.issueId);
+    if (input.testPlanId !== undefined) {
+      const engine = engineState(context);
+      if (engine.plan !== undefined && engine.plan !== input.testPlanId) {
+        engine.returns = 0;
+        delete engine.returnsByStage;
+      }
+      engine.plan = input.testPlanId;
+    }
     const resuming = existing !== null && existing.stage === stage.id && existing.stageEpoch === epoch;
     const cursor: StageCursor = resuming
       ? existing
@@ -263,7 +287,7 @@ export class StageExecutor {
       if (definition.checkpoint?.scope === "gate") recordCheckpoint(run.context, definition, task.id, at);
     }
     const next = run.input.pipeline.stages[run.input.pipeline.stages.findIndex((s) => s.id === run.stage.id) + 1];
-    if (!next) engineState(run.context).returns = 0;
+    if (!next) resetReturns(engineState(run.context));
     this.#persist(run, tasks.at(-1)?.id ?? run.stage.id);
     // Keep the cursor until the final awaited status update has completed. A board
     // request that makes this gate manual uses the live cursor to fence this epoch;
@@ -433,7 +457,7 @@ export class StageExecutor {
     };
     const stop = (state: string, reason: string, note: string, cause?: StopCause, facts?: StopFacts) => {
       // A human unblock after a stop starts with a fresh loop budget.
-      engineState(run.context).returns = 0;
+      resetReturns(engineState(run.context));
       this.#persist(run, task.id);
       return finish(
         {
@@ -463,10 +487,12 @@ export class StageExecutor {
     if ("stop" in route) return stop(route.stop, failure.message, `${where}, stopping as ${route.stop}: ${failure.message}`);
 
     if (cursor.returns >= settings.maxReturns) {
-      const reason = `Return loop guard tripped: ${stage.id} already returned ${cursor.returns} times (maxReturns ${settings.maxReturns}); last failure: ${failure.message}`;
+      const reason = `Return loop guard tripped: ${returnsSummary(engineState(run.context), cursor.returns)} (maxReturns ${settings.maxReturns}); last failure: ${failure.message}`;
       return stop("blocked", reason, `${where}; ${reason}`, "Return limit", { kind: "return-limit", maxReturns: settings.maxReturns, lastFailure: failure.message });
     }
-    engineState(run.context).returns = cursor.returns + 1;
+    const engine = engineState(run.context);
+    engine.returns = cursor.returns + 1;
+    engine.returnsByStage = { ...engine.returnsByStage, [stage.id]: (engine.returnsByStage?.[stage.id] ?? 0) + 1 };
     this.#persist(run, task.id);
     return finish(
       {

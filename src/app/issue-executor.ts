@@ -4,6 +4,7 @@ import type { ConveyorConfig } from "../config/load";
 import { isNativeStage } from "../config/schema";
 import type { PipelineDependencies } from "../core/pipeline";
 import { RepositoryPausedError } from "../core/repository-pause";
+import { testPlanIdentity } from "../source/managed-sections";
 import { applyStageTransition, type TransitionSource } from "../core/transition";
 import type { ConversationStore, DatabaseStore, EvidenceStore, ItemStore, JournalStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
@@ -211,6 +212,7 @@ export class IssueExecutor {
           ...(repository.refinement ? { refinement: repository.refinement } : {}),
         }),
         deps,
+        testPlanId: testPlanIdentity(store.getIssue(issue.id)?.body ?? issue.body),
         ...(this.dependencies.gateOnly ? { gateOnly: true } : {}),
         ...(signal ? { signal } : {}),
       });

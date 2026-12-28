@@ -13,7 +13,7 @@ import type { TaskDeps } from "../../src/tasks/deps";
 import { ToolRequestError } from "../../src/tasks/errors";
 import { parseBreakdownPlan, renderBreakdownPlan, type BreakdownPlan } from "../../src/tasks/breakdown";
 import { criteriaFromBody } from "../../src/tasks/item";
-import { parseManagedSections, renderAcceptanceCriteriaSection, upsertManagedSection, type ManagedSectionName } from "../../src/source/managed-sections";
+import { parseManagedSections, renderAcceptanceCriteriaSection, testPlanIdentity, upsertManagedSection, type ManagedSectionName } from "../../src/source/managed-sections";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -807,6 +807,33 @@ describe("item tools", () => {
       const w = await world(); w.add("i1", 5, { body });
       await expect(tool("item.setTestPlan", w.deps(), { cases: [kase("AC-9.1", "AC-9")], constraints })).rejects.toThrow("AC-9");
       expect(w.store.getIssue("i1")!.body).toBe(body);
+    });
+
+    test("AC-1.1 an accepted replacement plan has another identity, which is what restarts the return count", async () => {
+      const w = await world(); w.add("i1", 5, { body });
+      await tool("item.setTestPlan", w.deps(), { cases: [kase("AC-1.1", "AC-1")], constraints });
+      const first = testPlanIdentity(w.store.getIssue("i1")!.body);
+      await tool("item.setTestPlan", w.deps(), { cases: [kase("AC-1.1", "AC-1"), kase("AC-2.1", "AC-2")], constraints });
+      expect(testPlanIdentity(w.store.getIssue("i1")!.body)).not.toBe(first);
+    });
+
+    test("AC-1.3 a refused plan leaves the plan identity, and so the return count, unchanged", async () => {
+      const w = await world(); w.add("i1", 5, { body });
+      await tool("item.setTestPlan", w.deps(), { cases: [kase("AC-1.1", "AC-1")], constraints });
+      const before = testPlanIdentity(w.store.getIssue("i1")!.body);
+      await expect(tool("item.setTestPlan", w.deps(), { cases: [kase("AC-9.1", "AC-9")], constraints })).rejects.toThrow("AC-9");
+      await expect(tool("item.setTestPlan", w.deps(), { cases: [kase("AC-1.1", "AC-1"), kase("AC-1.1", "AC-2")], constraints })).rejects.toThrow("AC-1.1");
+      expect(testPlanIdentity(w.store.getIssue("i1")!.body)).toBe(before);
+    });
+
+    test("AC-1.4 accepting a plan for one item leaves another item's plan identity alone", async () => {
+      const w = await world(); w.add("i1", 5, { body }); w.add("i2", 6, { body });
+      expect(testPlanIdentity(w.store.getIssue("i1")!.body)).toBe("");
+      const other = testPlanIdentity(w.store.getIssue("i2")!.body);
+      const result = await tool("item.setTestPlan", w.deps(), { cases: [kase("AC-1.1", "AC-1")], constraints });
+      expect(result.output).toHaveProperty("revision");
+      expect(testPlanIdentity(w.store.getIssue("i1")!.body)).not.toBe("");
+      expect(testPlanIdentity(w.store.getIssue("i2")!.body)).toBe(other);
     });
 
     test("setTestPlan refuses a repeated case id and names it", async () => {

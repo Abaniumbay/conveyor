@@ -356,6 +356,12 @@ export function renderTestPlanSection(plan: TestPlan): string {
  * The recorded test plan of an issue body, or null when none was recorded or the section cannot be
  * read. This is the one reader of the section; implementers, reviewers and the handover use it.
  */
+/** Identifies the recorded test plan section: a replacement plan has another identity; no plan is the empty string. */
+export function testPlanIdentity(body: string): string {
+  const section = parseManagedSections(body).sections["test-plan"];
+  return section === undefined ? "" : createHash("sha256").update(section).digest("hex");
+}
+
 export function testPlanOf(body: string): TestPlan | null {
   try {
     const markdown = parseManagedSections(body).sections["test-plan"];
