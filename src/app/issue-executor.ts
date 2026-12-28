@@ -64,6 +64,11 @@ export interface IssueExecutorDependencies {
 /** The history entry of a stage the repository's plan skips. */
 export const SKIPPED_REASON = "skipped for this repository";
 
+/** The identity of the issue's recorded test plan, read from the stored body when there is one. */
+function planIdentity(store: Pick<ItemStore, "getIssue">, issue: { id: string; body: string }): string {
+  return testPlanIdentity(store.getIssue(issue.id)?.body ?? issue.body);
+}
+
 export class IssueExecutor {
   constructor(private readonly dependencies: IssueExecutorDependencies) {}
 
@@ -211,8 +216,7 @@ export class IssueExecutor {
           systemLabels: repository.systemLabels,
           ...(repository.refinement ? { refinement: repository.refinement } : {}),
         }),
-        deps,
-        testPlanId: testPlanIdentity(store.getIssue(issue.id)?.body ?? issue.body),
+        deps, testPlanId: planIdentity(store, issue),
         ...(this.dependencies.gateOnly ? { gateOnly: true } : {}),
         ...(signal ? { signal } : {}),
       });

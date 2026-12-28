@@ -146,6 +146,19 @@ function resetReturns(engine: EngineState): void {
   delete engine.returnsByStage;
 }
 
+/** A stage that starts under a different test plan than the one the count belongs to starts with no used returns. */
+function adoptPlan(engine: EngineState, planId: string | undefined): void {
+  if (planId === undefined) return;
+  if (engine.plan !== undefined && engine.plan !== planId) resetReturns(engine);
+  engine.plan = planId;
+}
+
+/** Counts one more return sent by `stageId`. */
+function recordReturn(engine: EngineState, stageId: string, used: number): void {
+  engine.returns = used + 1;
+  engine.returnsByStage = { ...engine.returnsByStage, [stageId]: (engine.returnsByStage?.[stageId] ?? 0) + 1 };
+}
+
 /** The used returns of the current plan by the stage that sent them; returns saved without a stage are counted as unattributed. */
 function returnsSummary(engine: EngineState, total: number): string {
   const byStage = Object.entries(engine.returnsByStage ?? {});
@@ -191,14 +204,7 @@ export class StageExecutor {
         }
       : structuredClone(input.baseContext);
     const existing = journal.getCursor(input.issueId);
-    if (input.testPlanId !== undefined) {
-      const engine = engineState(context);
-      if (engine.plan !== undefined && engine.plan !== input.testPlanId) {
-        engine.returns = 0;
-        delete engine.returnsByStage;
-      }
-      engine.plan = input.testPlanId;
-    }
+    adoptPlan(engineState(context), input.testPlanId);
     const resuming = existing !== null && existing.stage === stage.id && existing.stageEpoch === epoch;
     const cursor: StageCursor = resuming
       ? existing
@@ -490,9 +496,7 @@ export class StageExecutor {
       const reason = `Return loop guard tripped: ${returnsSummary(engineState(run.context), cursor.returns)} (maxReturns ${settings.maxReturns}); last failure: ${failure.message}`;
       return stop("blocked", reason, `${where}; ${reason}`, "Return limit", { kind: "return-limit", maxReturns: settings.maxReturns, lastFailure: failure.message });
     }
-    const engine = engineState(run.context);
-    engine.returns = cursor.returns + 1;
-    engine.returnsByStage = { ...engine.returnsByStage, [stage.id]: (engine.returnsByStage?.[stage.id] ?? 0) + 1 };
+    recordReturn(engineState(run.context), stage.id, cursor.returns);
     this.#persist(run, task.id);
     return finish(
       {
