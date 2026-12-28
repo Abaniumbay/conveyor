@@ -135,6 +135,22 @@ describe("stop causes", () => {
     expect(row).toEqual({ gate: "ci.passed", cause: null });
   });
 
+  test("AC-12.1 a Deploy stop stored before the last migration still has the cause Deploy after all migrations, and a stop can still be corrected to Deploy", async () => {
+    const { store, root, stop } = await world();
+    const stored = stop("Deploy");
+    const other = stop("Other");
+    // The database as schema 78 left it: the last migration's table is not there yet.
+    store.sqlite().exec("DROP TABLE stage_entry_heads; DELETE FROM schema_migrations WHERE version >= 79;");
+    store.close();
+    const migrated = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    expect(migrated.schemaVersion()).toBe(79);
+    expect(STOP_CAUSES).toContain("Deploy");
+    expect(migrated.stopCause(stored)).toBe("Deploy");
+    expect(migrated.correctStopCause({ issueId: ISSUE, stopId: other, cause: "Deploy" })).toBe(true);
+    expect(migrated.stopCause(other)).toBe("Deploy");
+    migrated.close();
+  });
+
   test("AC-15.1 AC-49.1 a database migrated from schema 71 keeps its stops, which reports label Not recorded and count against the item", async () => {
     const { store, root } = await world();
     store.sqlite().query("INSERT INTO enrollments(id, issue_id, generation, status, started_at) VALUES ('e1', ?, 1, 'active', '2026-12-01T00:00:00.000Z')").run(ISSUE);

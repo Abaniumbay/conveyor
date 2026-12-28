@@ -77,7 +77,7 @@ owner's note as a message in the item's conversation, attributed to the person w
 
 ### Correcting a stop's cause
 
-Every stop is recorded with one cause from a fixed list: Environment, Usage limit or login, CI failure, Flaky test, Deploy, Return limit, Missing evidence, Dependency, Needs a decision or Other. The same stop-explanation run may correct the cause of its own stop with `operator.correctStopCause` (`itemId`, `stopId`, `cause`). Like `operator.recordStopExplanation`, it is granted only to a run started for exactly that item and stop; another item, another stop or a cause outside the list is refused. It changes the recorded cause only (never the item's stage, state, labels or stop reason) and appends `stop.causeCorrected` (the stop id and the cause) when the cause changes; repeating the current cause records nothing.
+Every stop is recorded with one cause from a fixed list: Environment, Usage limit or login, CI failure, Flaky test, Deploy, Return limit, Missing evidence, Dependency, Needs a decision or Other. Conveyor never gives a stop the cause Deploy itself; only a person (dashboard correction) or the Operator sets it. The same stop-explanation run may correct the cause of its own stop with `operator.correctStopCause` (`itemId`, `stopId`, `cause`). Like `operator.recordStopExplanation`, it is granted only to a run started for exactly that item and stop; another item, another stop or a cause outside the list is refused. It changes the recorded cause only (never the item's stage, state, labels or stop reason) and appends `stop.causeCorrected` (the stop id and the cause) when the cause changes; repeating the current cause records nothing.
 
 ### Every stop starts an explanation run
 

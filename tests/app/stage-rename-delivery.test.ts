@@ -417,10 +417,10 @@ describe("AC-25, AC-26 and AC-31: the cause of a stop follows the deploy step", 
   const causes = (w: DeliveryWorld) => w.store.sqlite().query("SELECT from_stage AS stage_id, cause FROM stage_transitions WHERE kind = 'stopped' AND status = 'completed'").all();
   const stopped = (w: DeliveryWorld) => w.drive(40, () => w.store.getStageState("issue")?.status === "needs-intervention");
 
-  test("AC-25.1: an unclassified stop in a renamed deployment stage is a Deploy stop", async () => {
+  test("AC-25.1: an unclassified stop in a renamed deployment stage is Other", async () => {
     const w = await open({ renameStages: { deploy: "ship" }, deployScript: FAIL });
     await stopped(w);
-    expect(causes(w)).toEqual([{ stage_id: "ship", cause: "Deploy" }]);
+    expect(causes(w)).toEqual([{ stage_id: "ship", cause: "Other" }]);
   });
 
   test("AC-26.1: the same failure in a stage named deploy that runs the verify tasks is Other", async () => {
@@ -429,19 +429,19 @@ describe("AC-25, AC-26 and AC-31: the cause of a stop follows the deploy step", 
     expect(causes(w)).toEqual([{ stage_id: "deploy", cause: "Other" }]);
   });
 
-  test("AC-31.1: an unchanged deployment that has a script stage before it after the merge still records Deploy, and the preflight Other", async () => {
+  test("AC-31.1: an unchanged deployment that has a script stage before it after the merge records Other, and so does the preflight", async () => {
     const failed = await open({ preflightBeforeDeploy: true, deployScript: FAIL });
     await stopped(failed);
-    expect(causes(failed)).toEqual([{ stage_id: "deploy", cause: "Deploy" }]);
+    expect(causes(failed)).toEqual([{ stage_id: "deploy", cause: "Other" }]);
     const early = await open({ preflightBeforeDeploy: true, verifyScript: FAIL });
     await stopped(early);
     expect(causes(early)).toEqual([{ stage_id: "preflight", cause: "Other" }]);
   });
 
-  test("AC-31.1: the packaged deploy stage with a repository override of its script still records Deploy", async () => {
+  test("AC-31.1: the packaged deploy stage with a repository override of its script records Other", async () => {
     const w = await open({ deployScript: FAIL });
     await stopped(w);
-    expect(causes(w)).toEqual([{ stage_id: "deploy", cause: "Deploy" }]);
+    expect(causes(w)).toEqual([{ stage_id: "deploy", cause: "Other" }]);
   });
 });
 
@@ -469,9 +469,9 @@ describe("AC-30.2: the packaged legacy pipelines, loaded unchanged, keep the rol
     expect(w.store.getStageState("issue")).toMatchObject({ stageId: "implementation", status: "error" });
   });
 
-  test("a failing deployment stops with the cause Deploy", async () => {
+  test("a failing deployment stops with the cause Other", async () => {
     const w = await open({ legacyPipelines: true, deployScript: FAIL });
     await w.drive(40, () => w.store.getStageState("issue")?.status === "needs-intervention");
-    expect(w.store.sqlite().query("SELECT from_stage AS stage_id, cause FROM stage_transitions WHERE kind = 'stopped' AND status = 'completed'").all()).toEqual([{ stage_id: "deploy", cause: "Deploy" }]);
+    expect(w.store.sqlite().query("SELECT from_stage AS stage_id, cause FROM stage_transitions WHERE kind = 'stopped' AND status = 'completed'").all()).toEqual([{ stage_id: "deploy", cause: "Other" }]);
   });
 });

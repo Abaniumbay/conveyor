@@ -152,6 +152,16 @@ describe("correcting a stop's cause from the dashboard", () => {
     expect(await causes()).toEqual([["Environment", 1], ["Flaky test", 1], ["Needs a decision", 1]]);
   });
 
+  test("AC-10.1 a superuser's correction to Deploy records Deploy as the stop's cause", async () => {
+    const w = await world();
+    w.item("a1", "alpha", "2026-12-20T00:00:00.000Z");
+    const stop = w.stop("a1", "Other", "2026-12-15T00:00:00.000Z");
+    const after = w.store.events().latestSeq();
+    expect((await w.post(`/api/issues/a1/stops/${encodeURIComponent(stop)}/cause`, { cause: "Deploy" }, w.admin)).status).toBe(202);
+    expect(w.store.stopCause(stop)).toBe("Deploy");
+    expect(w.store.events().read({ afterSeq: after }).filter((event) => event.type === "stop.causeCorrected").map((event) => event.payload)).toEqual([{ stopId: stop, cause: "Deploy" }]);
+  });
+
   test("AC-46.1 a signed-in account that is not a superuser, and a request with no session or no CSRF token, cannot correct a cause", async () => {
     const w = await world();
     w.item("a1", "alpha", "2026-12-20T00:00:00.000Z");
