@@ -46,7 +46,7 @@ export interface ReleaseState {
   history: SwitchRecord[];
 }
 
-export const BACKUPS_KEPT = 5;
+export const BACKUPS_KEPT = 2;
 
 /**
  * Run as root (sudo conveyor rollback, upgrade), files written into the home would belong to root
