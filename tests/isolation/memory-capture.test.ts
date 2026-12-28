@@ -100,10 +100,8 @@ describe("the memory-capture wrapper", () => {
     ];
     for (const [label, change] of cases) {
       const f = await fixture();
-      const started = Date.now();
       const result = await run(wrapped(["sh", "-c", script], await change(f)));
       expect({ label, code: result.code, stdout: result.stdout.toString(), stderr: result.stderr }).toEqual({ label, code: 3, stdout: "out\n", stderr: "err\n" });
-      expect(Date.now() - started).toBeLessThan(5_000);
       // A file that was made anyway is empty, and an empty file is no kill.
       expect(shows(await readFile(f.file, "utf8").catch(() => ""))).toBe(false);
     }

@@ -78,7 +78,7 @@ async function service(options: { webhooks?: boolean; deliveries?: () => Deliver
   const deliver = async () => {
     const body = new TextEncoder().encode(JSON.stringify({ zen: "x", repository: { full_name: "owner/app" } }));
     const signature = `sha256=${createHmac("sha256", "secret").update(body).digest("hex")}`;
-    await conveyor.handleWebhook(body, new Headers({ "x-hub-signature-256": signature, "x-github-delivery": `d-${Math.random()}`, "x-github-event": "ping" }));
+    await conveyor.handleWebhook(body, new Headers({ "x-hub-signature-256": signature, "x-github-delivery": `d-${crypto.randomUUID()}`, "x-github-event": "ping" }));
     await conveyor.webhooksSettled();
   };
   const health = () => store.events().read({ type: "webhook.healthChanged" }).map((event) => event.payload);

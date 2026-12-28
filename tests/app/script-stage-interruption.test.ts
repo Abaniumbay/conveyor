@@ -18,7 +18,7 @@ afterEach(async () => {
 
 test("records an interrupted deploy before a SIGTERM-responsive descendant can hold stdout open", async () => {
   world = await deliveryWorld({
-    interruptGrace: "50ms",
+    interruptGrace: "30s",
     publicLifecycle: true,
     deployScript: [
       'import { writeFile } from "node:fs/promises";',

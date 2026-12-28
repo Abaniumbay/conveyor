@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -11,11 +11,12 @@ import { commandOf } from "../../support/container-command";
 import { ENGINES, fakeEngines, forwardsOf, HOST, IMAGE, mountsOf, valueOf, values, type Engine } from "../../support/fake-container-engine";
 import { git } from "../../support/delivery-world";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
-import { until as waitUntil } from "../../support/wait";
+import { until as waitUntil, settle } from "../../support/wait";
 
 setDefaultTimeout(30_000);
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
+  jest.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -33,7 +34,7 @@ async function world(options: { engine?: Engine; sandbox?: "read-only" | "worksp
   await writeFile(path.join(dirs["claude-config"]!, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: SECRET } }));
   const marker = path.join(base, "ran-on-host");
   const stateLocations = [dirs.root!, path.join(base, "state"), path.join(base, "state/artifacts"), path.join(base, "state/logs"), path.join(base, "state/workspaces")].map(resolveFilesystemPath);
-  const container: AgentContainer = { engine: options.engine ?? "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 200, readyTimeoutMs: 1_000, stateLocations, ...options.container };
+  const container: AgentContainer = { engine: options.engine ?? "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations, ...options.container };
   // The service's MCP socket is live: the holder is only asked to reach a socket that exists.
   const mcpSocket = path.join(dirs["state/artifacts/run"]!, "..", "mcp.sock");
   const listener = Bun.listen({ unix: mcpSocket, socket: { data() {}, open() {}, close() {} } });
@@ -362,8 +363,10 @@ describe("a Claude Code run with an image starts in a container", () => {
     const abort = new AbortController();
     const running = rejection(hung.run({ signal: abort.signal, interruptGraceMs: 100 }));
     await waitUntil(() => existsSync(path.join(hung.fake.dir, "ready")));
+    jest.useFakeTimers();
     abort.abort();
-    expect(await running).toBeInstanceOf(ContainerSetupError);
+    expect(await settle(running)).toBeInstanceOf(ContainerSetupError);
+    jest.useRealTimers();
 
     // A client that exits by itself leaves a container the engine already removed: "No such container" is not an error.
     const finished = await world();

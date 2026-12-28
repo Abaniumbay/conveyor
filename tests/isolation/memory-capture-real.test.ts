@@ -24,7 +24,7 @@ afterEach(async () => {
 
 /** A container of the test image started from the rendered launch, with the capture folder of its own; nothing watches it. */
 async function start(command: string[], options: { memory?: boolean; mounts?: { source: string; target: string }[]; image?: string } = {}) {
-  const name = `conveyor-capture-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  const name = `conveyor-capture-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
   const base = await shortTemporaryDirectory("cv-capture-", { visibleInSandbox: true });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const capture = path.join(base, "capture");

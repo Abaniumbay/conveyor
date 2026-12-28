@@ -753,7 +753,7 @@ describe("services of a pi agent on a worker", () => {
   test("AC-5.5 the file its commands source exports the connection values and still unsets the harness's variables", async () => {
     const w = await world({
       auth: { openai: { type: "api_key", key: "sk-real-openai" } },
-      services: { postgres: { image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "100ms", timeout: "5s" }, values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" } } },
+      services: { postgres: { image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" } } },
       stage: { services: ["postgres"] },
     });
     expect(await w.run({ provider: "openai", requests: [] })).toMatchObject(result);

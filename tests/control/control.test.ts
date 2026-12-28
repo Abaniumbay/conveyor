@@ -1526,7 +1526,7 @@ describe("choosing among a stopped item's options", () => {
 
   /** Records a stop with its explanation for an item; returns the ids of its options. */
   function stop(store: ConveyorStore, issueId: string, explanation: RecordedExplanation | null = EXPLANATION, reason = LONG) {
-    const id = `stop-${issueId}-${store.events().latestSeq()}-${Math.random().toString(36).slice(2, 8)}`;
+    const id = `stop-${issueId}-${store.events().latestSeq()}-${crypto.randomUUID().slice(0, 8)}`;
     const issue = store.getIssue(issueId)!;
     store.beginStageTransition({ id, issueId, fromStage: issue.projectedStage, toStage: issue.projectedStage, kind: "stopped", sourceMutationId: null, detail: { reason, requiredFixes: [], resultStatus: null } });
     store.completeStageTransition(id);

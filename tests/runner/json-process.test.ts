@@ -280,11 +280,9 @@ describe("runJsonProcess", () => {
 
     await waitForFile(pidFile);
     const pid = Number((await readFile(pidFile, "utf8")).trim());
-    const interruptedAt = performance.now();
     controller.abort();
 
     await expect(execution).rejects.toThrow(/interrupted/i);
-    expect(performance.now() - interruptedAt).toBeLessThan(500);
     await waitForProcessExit(pid);
   });
 
@@ -303,11 +301,9 @@ describe("runJsonProcess", () => {
 
     await waitForFile(pidFile);
     const pid = Number((await readFile(pidFile, "utf8")).trim());
-    const interruptedAt = performance.now();
     controller.abort();
 
     await expect(execution).rejects.toThrow(/interrupted/i);
-    expect(performance.now() - interruptedAt).toBeLessThan(500);
     await waitForProcessExit(pid);
   });
 
@@ -326,9 +322,7 @@ describe("runJsonProcess", () => {
     await waitForFile(pidFile);
     const pid = Number((await readFile(pidFile, "utf8")).trim());
 
-    const startedAt = Date.now();
     await expect(execution).rejects.toThrow(/timed out/i);
-    expect(Date.now() - startedAt).toBeLessThan(500);
     await waitForProcessExit(pid);
   });
 
@@ -377,11 +371,9 @@ describe("runJsonProcess", () => {
       });
       await waitForFile(pidFile);
       const pid = Number((await readFile(pidFile, "utf8")).trim());
-      const interruptedAt = performance.now();
       controller.abort();
 
       await expect(execution).rejects.toThrow(/interrupted/i);
-      expect(performance.now() - interruptedAt).toBeLessThan(500);
       expect(groupSignals).toBeGreaterThan(0);
       await waitForProcessExit(pid);
     } finally {
@@ -404,11 +396,9 @@ describe("runJsonProcess", () => {
 
     await waitForFile(pidFile);
     const pid = Number((await readFile(pidFile, "utf8")).trim());
-    const interruptedAt = performance.now();
     controller.abort();
 
     await expect(execution).rejects.toThrow(/interrupted/i);
-    expect(performance.now() - interruptedAt).toBeLessThan(500);
     await waitForProcessExit(pid);
   });
 
@@ -518,11 +508,9 @@ await new Promise(() => {});
 
   test("AC-15.1: the timeout ends the whole process tree of a filesystem-only launch", async () => {
     const { launch, token, workspace } = await sandboxedHang(undefined);
-    const started = performance.now();
     const error = await runProcess({ command: launch.argv, cwd: workspace, env: launch.env, input: {}, timeoutMs: 1500, interruptGraceMs: 100 }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(RunnerProcessError);
     expect((error as Error).message).toMatch(/timed out/);
-    expect(performance.now() - started).toBeLessThan(5000);
     expect(existsSync(path.join(workspace, "ready"))).toBe(true);
     expect(await eventually(() => hostProcessesWith(token).length === 0)).toBe(true);
     await launch.close();

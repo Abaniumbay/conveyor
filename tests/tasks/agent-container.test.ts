@@ -70,7 +70,7 @@ async function world(levels: Levels = {}) {
   const config = await load({
     root: {
       database: dir("db/db.sqlite"), logs: dir("state/logs"), workspaces: dir("state/workspaces"), artifacts: dir("artifacts"),
-      interruptGrace: "200ms",
+      interruptGrace: "30s",
       ...(levels.runtime === false ? {} : { containerRuntime: { engine: "podman" } }),
       ...levels.root,
       ...(levels.mcpServers ? { mcpServers: levels.mcpServers } : {}),

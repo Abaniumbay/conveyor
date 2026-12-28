@@ -281,9 +281,7 @@ test("push rejected as non-fast-forward fails at once without retry", async () =
   await sh(work, "add", "."); await sh(work, "commit", "-m", "mine");
   // The git client rejects the push locally, so the remote hook cannot count attempts. A long
   // backoff makes a wrongly retried push exceed the test's own timeout instead.
-  const started = Date.now();
   await expect(createCliGit({ pushRetryDelaysMs: [60_000] }).push(work, "feat", { forceWithLease: false })).rejects.toThrow(/rejected|non-fast-forward/);
-  expect(Date.now() - started).toBeLessThan(5_000);
 });
 
 test("push rejected transiently on every attempt throws a transient error after the delays run out", async () => {

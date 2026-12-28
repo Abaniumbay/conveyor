@@ -26,7 +26,7 @@ async function until(condition: () => boolean, _what?: string): Promise<void> {
 
 /** Item `issue` runs its deploy step through the public service; item `queued` waits for the one slot. */
 async function running() {
-  world = await deliveryWorld({ interruptGrace: "50ms", publicLifecycle: true, deployScript: WAITING_DEPLOY });
+  world = await deliveryWorld({ interruptGrace: "30s", publicLifecycle: true, deployScript: WAITING_DEPLOY });
   const w = world;
   w.store.setIssueProjection("issue", { stage: "deploy", state: "active", warning: null });
   w.editLabelsOnGitHub(() => ["conveyor", "conveyor:deploy"]);

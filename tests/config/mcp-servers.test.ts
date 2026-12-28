@@ -432,12 +432,12 @@ describe("a server's toolchainPaths", () => {
     await mkdir(path.join(homedir(), ".cache"), { recursive: true });
     const directory = await mkdtemp(path.join(homedir(), ".cache", "conveyor-toolchain-link-"));
     temporary.push(directory);
-    await mkdir("/tmp/workspaces", { recursive: true });
-    await symlink("/tmp/workspaces", path.join(directory, "sdk-link"));
+    // A link to the protected /tmp itself, which always exists.
+    await symlink("/tmp", path.join(directory, "sdk-link"));
     const plain = path.join(directory, "plain");
     await mkdir(plain);
     const message = await rejection({ root: { engine: { command: "x", toolchainPaths: [path.join(directory, "sdk-link")] } } });
-    for (const part of ["engine", path.join(directory, "sdk-link"), "resolves to", resolveFilesystemPath("/tmp/workspaces")]) expect(message).toContain(part);
+    for (const part of ["engine", path.join(directory, "sdk-link"), "resolves to", resolveFilesystemPath("/tmp")]) expect(message).toContain(part);
     const config = await load({ root: { engine: { command: "x", toolchainPaths: [plain] } } });
     expect(resolveMcpServers(config, at).engine!.toolchainPaths).toEqual([plain]);
   });

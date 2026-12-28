@@ -181,7 +181,11 @@ describe("runCodexSteering", () => {
       printf spawned > "$SPAWN_MARKER"
     `);
     await chmod(executable, 0o755);
-    const scratchBefore = new Set((await readdir(tmpdir())).filter((entry) => entry.startsWith("conveyor-run-")));
+    // The run creates its scratch under this test's own temporary root, so nothing another file made can appear in it.
+    const ownTmp = path.join(directory, "tmp");
+    await mkdir(ownTmp);
+    const savedTmp = process.env.TMPDIR;
+    process.env.TMPDIR = ownTmp;
 
     await expect(runCodexSteering({
       command: executable,
@@ -192,10 +196,11 @@ describe("runCodexSteering", () => {
       automaticApprovals: false,
       filesystem: "scratch",
       env: { PATH: "", CODEX_HOME: codexHome, SPAWN_MARKER: marker },
-    })).rejects.toThrow("requires bubblewrap");
+    })).rejects.toThrow("requires bubblewrap").finally(() => {
+      if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
+    });
 
     expect(existsSync(marker)).toBe(false);
-    const scratchAfter = await readdir(tmpdir());
-    expect(scratchAfter.filter((entry) => entry.startsWith("conveyor-run-") && !scratchBefore.has(entry))).toEqual([]);
+    expect(await readdir(ownTmp)).toEqual([]);
   });
 });

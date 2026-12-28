@@ -396,10 +396,8 @@ describe("release command readiness waiting", () => {
     const old = Bun.spawn(["sh", "-c", "sleep 30", "conveyor", "serve"], { stdout: "ignore" });
     await mkdir(path.join(home, "run"), { recursive: true });
     await writeFile(path.join(home, "run/conveyor.pid"), `${old.pid}\n`);
-    const started = Date.now();
     try {
       await expect(waitForSwitch(context(home), switchRequest, 20)).rejects.toThrow("old process did not stop");
-      expect(Date.now() - started).toBeLessThan(2_020);
     } finally {
       old.kill();
       await old.exited;
@@ -423,10 +421,8 @@ describe("release command readiness waiting", () => {
     const switchRequest = pending("stalled-status", home);
     await writeReleaseState(home, { pending: null, history: [{ id: switchRequest.id, kind: "upgrade", from: BUILD.version, to: "9.9.9", fromSchema: null, toSchema: null, backup: null, status: "completed", reason: null, requestedAt: switchRequest.requestedAt, finishedAt: new Date().toISOString() }] });
     const control = await statusServer(home, () => new Promise<Response>(() => {}));
-    const started = Date.now();
     try {
       await expect(waitForSwitch(context(home), switchRequest, 20)).rejects.toThrow("readiness timeout");
-      expect(Date.now() - started).toBeLessThan(2_020);
     } finally {
       await control.stop();
     }

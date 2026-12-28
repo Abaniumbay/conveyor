@@ -61,7 +61,7 @@ async function world(declared: Levels | ((base: string) => Levels) = {}, options
     ...levels,
     root: {
       artifacts: `${base}/state/artifacts`, database: `${base}/state/db.sqlite`, logs: `${base}/state/logs`, workspaces: `${base}/state/workspaces`,
-      interruptGrace: "100ms", ...(options.image === false ? {} : { image: { reference: "example.com/app:1" } }), ...levels.root,
+      interruptGrace: "30s", ...(options.image === false ? {} : { image: { reference: "example.com/app:1" } }), ...levels.root,
     },
   });
   const deps = {

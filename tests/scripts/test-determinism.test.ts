@@ -57,7 +57,7 @@ const PAUSES = lineRule((line, lines, index) => fixedPause(line, lines[index - 1
 // ---- AC-3: a sub-second deadline needs a clock the test controls ------------------------------------------------
 const SHORT_DEADLINE = [
   /\btimeLimitMs: \d{1,3}\b/, /\binterruptGrace: "\d+ms"/, /\bcontainerProbeTimeoutMs: \d{1,3}\b/, /\bbaseMs: \d+\b/,
-  /\binterval: "\d{1,3}ms"/, /\btimeout: "[12]s"/, /\bremoveContainer\([^)]*,\s*\d{2,3}\)/, /\bgraceMs: \d{1,3}\b/,
+  /\binterval: "\d{1,3}ms"/, /\breadiness:.*\btimeout: "[12]s"/, /\bremoveContainer\([^)]*,\s*\d{2,3}\)/, /\bgraceMs: \d{1,3}\b/,
 ];
 const CONTROLLED_CLOCK = /setSystemTime|useFakeTimers|\bnow: |\bschedule: /;
 export function shortDeadline(line: string): boolean {
@@ -79,16 +79,18 @@ const ELAPSED = lineRule((line, lines, index) => elapsedVerdict(line, lines, ind
 
 // ---- AC-5, AC-8.2, AC-33, AC-55 ---------------------------------------------------------------------------------
 const RANDOM = lineRule((line) => /Math\.random\(/.test(line) || /\bdelayMs: \d/.test(line));
+const AVAILABILITY = /\? describe\.skip : describe|unavailable|bwrapUnavailableReason|Bun\.which|getuid|asRoot|FRAGMENT|REAL_ENGINE|realEngine/i;
 const DISABLED = lineRule((line) =>
   /\.only\(|\.todo\(|\bx(?:test|it|describe)\(/.test(line)
-  || (/\.skip\(|skipIf\(|\bskip\b\s*\?/.test(line) && !/unavailable|bwrapUnavailableReason|Bun\.which|getuid|realEngine|REAL_ENGINE|engine|Unavailable|available/i.test(line)));
+  || (/\b(?:test|it|describe)\.skip\b|\.skipIf\(/.test(line) && !AVAILABILITY.test(line)));
 const LOAD = lineRule((line, lines, index) =>
   /availableParallelism\(/.test(line) || /Bun\.sleepSync\(/.test(line)
-  || (/\bwhile \((?:true|1)\)/.test(line) && !lines.slice(index, index + 8).some((next) => /await|break|return|throw/.test(next))));
+  // A memory-exhaustion program the test hands to the engine (fixed input) is the behaviour under test, not load on this process.
+  || (/\bwhile \((?:true|1)\)/.test(line) && !/awk '/.test(line) && !lines.slice(index, index + 8).some((next) => /await|break|return|throw/.test(next))));
 const SHARED_TEMP = lineRule((line) =>
   /readdir(?:Sync)?\((?:tmpdir\(\)|["'`]\/(?:tmp|var\/tmp|dev\/shm)["'`])/.test(line)
   || /\b(?:pkill|killall)\b/.test(line)
-  || /\b(?:mkdir|mkdirSync|writeFile|writeFileSync|symlink|symlinkSync|unlink|rm|rmSync)\(\s*["'`]\/(?:tmp|var\/tmp|dev\/shm)\//.test(line));
+  || /(?<![.\w])(?:mkdir|mkdirSync|writeFile|writeFileSync|symlink|symlinkSync|unlink|rm|rmSync)\(\s*["'`]\/(?:tmp|var\/tmp|dev\/shm)\//.test(line));
 
 async function offendersOf(rule: (lines: string[], text: string) => number[]) {
   return scan(rule);

@@ -85,14 +85,14 @@ async function spec(base: string, command: string[], extra: Partial<ContainerLau
   const environmentFile = path.join(base, "environment");
   await writeFile(environmentFile, "", { mode: 0o600 });
   return {
-    engine: "podman", name: `conveyor-agent-${Math.random().toString(16).slice(2, 10)}`, image: TEST_IMAGE, platform: hostPlatform(), workdir: CONTAINER_WORKSPACE,
+    engine: "podman", name: `conveyor-agent-${crypto.randomUUID().slice(0, 8)}`, image: TEST_IMAGE, platform: hostPlatform(), workdir: CONTAINER_WORKSPACE,
     mounts: [{ source: workspace, target: CONTAINER_WORKSPACE, readOnly: false }], network: { mode: "none" }, environment: {}, environmentFile, user: USER, command, ...extra,
   };
 }
 
 /** The run's pod and, in it, the run network's holder, as an agent run starts them: the pod exists first. */
 async function runPod(base: string) {
-  const pod = podName("userns-test", Math.random().toString(16).slice(2, 10));
+  const pod = podName("userns-test", crypto.randomUUID().slice(0, 8));
   await mkdir(path.join(base, "net"), { recursive: true });
   await createPod("podman", pod, undefined, env, 30_000);
   let holder: Awaited<ReturnType<typeof startHolder>>;
@@ -158,7 +158,7 @@ async function runPod(base: string) {
 
 /** An image that serves "pong" on the port, built from the test image without pulling and removed afterwards; its tag is its own. */
 async function serviceImage(): Promise<PodService> {
-  const tag = `conveyor-test-service-${Math.random().toString(16).slice(2, 12)}:local`;
+  const tag = `conveyor-test-service-${crypto.randomUUID().slice(0, 10)}:local`;
   const base = await directory("cv-svc-");
   await mkdir(path.join(base, "www"));
   await writeFile(path.join(base, "www", "index.html"), "pong\n");

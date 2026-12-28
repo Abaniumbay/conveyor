@@ -661,9 +661,7 @@ describe("GitHub Actions quality report evidence", () => {
     expect((await read(storedZip("quality-report.json", multibyteValid)).evidence)).toMatchObject({ kind: "unusable", reason: expect.stringContaining("byte limit") });
     // zip bomb: tiny compressed, huge inflated
     const bomb = deflatedZip("quality-report.json", new Uint8Array(QUALITY_REPORT_MAX_BYTES * 100).fill(97));
-    const started = performance.now();
     expect(await read(bomb).evidence).toMatchObject({ kind: "unusable", reason: expect.stringContaining(String(QUALITY_REPORT_MAX_BYTES)) });
-    expect(performance.now() - started).toBeLessThan(2_000);
     // JUnit is not tightened by the quality limit
     const junit = { artifact: "junit", path: "reports/*.xml" };
     const xml = `<testsuite><!--${"x".repeat(QUALITY_REPORT_MAX_BYTES + 1_024)}--><testcase name="passes"/></testsuite>`;

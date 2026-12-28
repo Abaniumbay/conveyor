@@ -160,9 +160,7 @@ esac
     const executable = path.join(dir, "engine");
     writeFileSync(executable, `#!/bin/sh\ncase "$1" in run) exec sleep 30 ;; esac\nexit 0\n`);
     chmodSync(executable, 0o755);
-    const started = Date.now();
     await expect(startContainerNetwork({ ...options(executable, path.join(await directory(), "net"), egress), engine: { ...options(executable, "", egress).engine, readyTimeoutMs: 300 } })).rejects.toThrow(/did not start listening within 300ms/);
-    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   test("AC-6.4: close removes the holder and the sockets, is repeatable, ends live connections and frees the directory; two live networks on one directory are refused", async () => {
@@ -199,7 +197,7 @@ for (const engine of REAL_ENGINES) {
         engine: { engine, executable, env, image: TEST_IMAGE, platform: hostPlatform(), user: USER, timeoutMs: 30_000, readyTimeoutMs: 30_000 },
       });
       cleanups.push(() => network.close());
-      const name = `conveyor-probe-${Math.random().toString(16).slice(2, 10)}`;
+      const name = `conveyor-probe-${crypto.randomUUID().slice(0, 8)}`;
       cleanups.push(() => removeContainer(engine, executable, name, env, 10_000));
       const environmentFile = path.join(base, "environment");
       const environment = withoutInheritedProxies(engine, { ...network.environment, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" });

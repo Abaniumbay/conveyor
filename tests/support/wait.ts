@@ -54,3 +54,11 @@ export function processGone(pid: number): boolean {
     return true;
   }
 }
+
+/** Moves a test's fake clock `step` ms at a time until `promise` has settled, then returns it: what waits on a deadline gets it from the clock. */
+export async function settle<T>(promise: Promise<T>, step = 100): Promise<T> {
+  let done = false;
+  void promise.then(() => { done = true; }, () => { done = true; });
+  await advanceUntil(() => done, step);
+  return promise;
+}
