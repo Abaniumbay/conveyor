@@ -57,7 +57,7 @@ describe("a Claude Code run with an image starts in a container", () => {
       const envelope = await w.run();
       expect(envelope.stageResult.summary).toBe("in a container");
       const calls = await w.fake.calls();
-      const runs = calls.filter((call) => / run /.test(call));
+      const runs = calls.filter((call) => /^\w+ run /.test(call));
       expect(runs).toHaveLength(2); // the run network's holder and the harness
       // The image was really prepared (inspected) before the first run call.
       const inspected = calls.findIndex((call) => / image inspect /.test(call));
