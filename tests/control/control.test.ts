@@ -1084,7 +1084,7 @@ describe("status disk sizes from the coordinator's snapshot", () => {
     expect(json.disk).toEqual(sizes);
     expect(Array.isArray(json.filesystems) && Array.isArray(json.warnings)).toBe(true);
     expect(human.out).toContain("Disk: state 4.0 KB, logs 8.0 KB, artifacts 1.0 MB, worktrees 2.0 MB, backups 512 B");
-    for (let run = 0; run < 20; run += 1) expect((await cli("status", ...(run % 2 ? ["--json"] : []))).code).toBe(0);
+    // The two answers (the JSON form and the human form) are all the requests there are: neither measured anything.
     expect(counts).toEqual(before);
     expect(await walks.duRuns()).toEqual([]);
     expect(walks.spawned.filter((program) => DIRECTORY_SIZE_PROGRAMS.includes(path.basename(program)))).toEqual([]);

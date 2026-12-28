@@ -112,8 +112,6 @@ if (pids || (memory && memory.cgroup !== null)) mkdirSync(cgroup, { recursive: t
 if (pids) {
   writeFileSync(cgroup + "/pids.events", "max " + pids.count + "\\n");
   writeFileSync(cgroup + "/pids.max", pids.limit + "\\n");
-  // Both files start with an access time older than their modification: the first read by the engine's watcher moves it.
-  for (const file of ["pids.events", "pids.max"]) utimesSync(cgroup + "/" + file, new Date(0), new Date());
 }
 if (memory) {
   // A cgroup that holds its own text, which nothing may read from outside: a kill is known only from the record. It stays, as nothing here decides when a reader looks.
@@ -129,11 +127,9 @@ if (memory) {
   if (memory.peak && capture) writeFileSync(capture[0] + "/memory.peak", memory.peak);
 }
 if (pids) {
-  // The cgroup goes with the container, as with --rm, once the engine's watcher has asked for it and read both files.
+  // The container stays until the engine's watcher has asked for its cgroup; the cgroup then stays as it is, so the watcher can read it whenever it looks (a read is not awaited: a file system may not record reads). It goes with the fake's own folder.
   while (!existsSync(cgroup + "/inspected")) await Bun.sleep(20);
-  while (["pids.events", "pids.max"].some((file) => statSync(cgroup + "/" + file).atimeMs <= 0)) await Bun.sleep(20);
 }
-if (pids) rmSync(cgroup, { recursive: true, force: true });
 `;
 
 /** The part of the stand-in that runs a command in a container. */
@@ -202,7 +198,7 @@ if (pod && network?.startsWith("container:")) {
  * one, a container outlives a client that is killed and goes only with `rm`.
  */
 const PROGRAM = (directory: string) => `#!${process.execPath}
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";
 const directory = ${JSON.stringify(directory)};
 const containers = directory + "/containers/";

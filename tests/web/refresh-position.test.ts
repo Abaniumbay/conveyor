@@ -1524,16 +1524,28 @@ describe("dashboard live refresh position", () => {
       await animated.waitForFunction(() => document.body.classList.contains("board-motion"));
       const cellsHeight = () => animated.evaluate(() => document.getElementById("family-family-cells")!.getBoundingClientRect().height);
       const open = await cellsHeight();
+      // The row's own transition is held halfway (its clock is the page's animation, not wall time), then run to its end.
+      const heldHalfway = () => animated.evaluate(() => {
+        const cells = document.getElementById("family-family-cells")!;
+        const transition = cells.parentElement!.getAnimations().find((found) => (found as CSSTransition).transitionProperty === "grid-template-rows")!;
+        transition.pause();
+        transition.currentTime = Number(transition.effect!.getComputedTiming().duration) / 2;
+        return cells.getBoundingClientRect().height;
+      });
+      const settled = () => animated.evaluate(async () => {
+        const running = document.getAnimations();
+        for (const animation of running) { try { animation.finish(); } catch { /* an animation without an end */ } }
+        await Promise.all(running.map((animation) => animation.finished.then(() => undefined, () => undefined)));
+      });
       await animated.locator('[data-row-fold="family-family"]').click();
-      await animated.waitForTimeout(80);
-      const midway = await cellsHeight();
-      await animated.waitForTimeout(400);
+      const midway = await heldHalfway();
       expect(open).toBeGreaterThan(50);
       expect(midway).toBeGreaterThan(0);
       expect(midway).toBeLessThan(open);
+      await settled();
       expect(await cellsHeight()).toBe(0);
       await animated.locator('[data-row-fold="family-family"]').click();
-      await animated.waitForTimeout(400);
+      await settled();
       expect(await cellsHeight()).toBe(open);
 
       // On a phone a family's cards are indented under the parent band, the bottom row's are not, and
