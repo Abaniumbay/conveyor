@@ -28,7 +28,7 @@ describe("the test steps of the Check workflow", () => {
     expect(words).toEqual(expect.arrayContaining(["--coverage", "--coverage-reporter=lcov", "--reporter=junit", "--reporter-outfile=test-results/junit.xml", "--parallel"]));
     expect(commands[0]).toContain("--timeout 60000");
     // No path filter, no name filter, no early stop.
-    expect(words.filter((word) => /(^|\/)tests?(\/|$)|\.test\.ts$/.test(word))).toEqual([]);
+    expect(words.slice(2).filter((word) => /(^|\/)tests?(\/|$)|\.test\.ts$/.test(word))).toEqual([]);
     for (const flag of ["--bail", "-t", "--test-name-pattern", "--rerun-each", "--only", "--todo"]) expect(words).not.toContain(flag);
     const order = (job.steps ?? []).map((one) => one.uses ?? "");
     expect(order.indexOf("./.github/actions/setup-bubblewrap")).toBeGreaterThanOrEqual(0);
