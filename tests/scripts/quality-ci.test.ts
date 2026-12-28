@@ -32,11 +32,17 @@ test("AC-7.1 the Check job runs the quality command after the tests with the LCO
   expect(steps[quality]!["continue-on-error"]).toBeUndefined();
   expect(names).toContain("Check changed production-line coverage");
   expect(names).toContain("Store main LCOV");
-  expect(Object.keys(flow.jobs)).toEqual(["check", "podman", "package"]);
+  expect(Object.keys(flow.jobs)).toEqual(["check", "podman", "package", "quick", "gate"]);
   const workflows = await readdir(path.join(REPO, ".github/workflows"));
   expect(workflows.filter((file) => /\.ya?ml$/.test(file)).sort()).toEqual([
     "check.yml", "release-start.yml", "release-tag.yml", "release.yml", "screenshots.yml",
   ]);
+});
+
+test("the CI gate covers every job of the full CI", async () => {
+  const flow = await workflow();
+  const full = Object.keys(flow.jobs).filter((name) => name !== "quick" && name !== "gate");
+  expect((flow.jobs.gate as unknown as { needs: string[] }).needs).toEqual(full);
 });
 
 test("AC-7.2 a failing quality check fails the job", async () => {

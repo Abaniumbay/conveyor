@@ -1,9 +1,11 @@
 name: Check
 
 # The CI gate Conveyor waits for on its own pull requests: every test and the
-# TypeScript typecheck. Runs on every push to a pull request and on main.
+# TypeScript typecheck. Runs on main and on every push to a pull request, except on
+# Conveyor's own branches: those get the quick checks until the run-ci label is added.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
 
@@ -12,11 +14,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: check-${{ github.event.pull_request.number || github.sha }}
+  group: check-${{ github.event.pull_request.number || github.sha }}-${{ github.event.label.name || 'push' }}
   cancel-in-progress: true
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || (github.event.action != 'labeled' && !startsWith(github.head_ref, 'conveyor/'))
     name: Tests and typecheck
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -122,6 +125,7 @@ jobs:
           bun test --timeout 60000 tests/release
           test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain)"
   podman:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || (github.event.action != 'labeled' && !startsWith(github.head_ref, 'conveyor/'))
     name: Real Podman 4.9
     # Ubuntu 24.04 ships Podman 4.9, the oldest Podman 4 that workers run on, which refuses a user namespace on a container
     # that joins a pod. The tests of the real engine must run here: a skipped one fails the job.
@@ -171,6 +175,7 @@ jobs:
       - name: Run the real-Podman tests
         run: bun test --timeout 60000 tests/isolation/pod-userns-real.test.ts tests/isolation/container-network.test.ts tests/tasks/script-container-real.test.ts tests/isolation/memory-capture-real.test.ts tests/worker/out-of-memory-real.test.ts tests/worker/preflight-real.test.ts tests/worker/preflight-network-real.test.ts tests/support/container-engine.test.ts
   package:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || (github.event.action != 'labeled' && !startsWith(github.head_ref, 'conveyor/'))
     name: Package and smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -206,3 +211,33 @@ jobs:
           fi
       - run: bun run scripts/build.ts --out dist-next --version 99.0.0-next
       - run: bun run scripts/smoke-test.ts --dist dist --next dist-next
+
+  quick:
+    name: Quick checks
+    # Conveyor's pushes get these only; its CI gate adds the run-ci label to start the full CI.
+    if: github.event_name == 'pull_request' && github.event.action != 'labeled' && startsWith(github.head_ref, 'conveyor/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+
+  gate:
+    # The one required check. It has this name only when the full CI was asked for, so a run without it cannot pass it.
+    name: ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || (github.event.action != 'labeled' && !startsWith(github.head_ref, 'conveyor/'))) && 'CI gate' || 'CI gate (not requested)' }}
+    needs: [check, podman, package]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job of the full CI
+        if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || (github.event.action != 'labeled' && !startsWith(github.head_ref, 'conveyor/'))
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
