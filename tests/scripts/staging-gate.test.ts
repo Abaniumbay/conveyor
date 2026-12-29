@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  CLEARS_ERROR_LINE, CONTAINER_START_ERROR, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, PASSWORD_VARIABLE, SCENARIOS,
-  dashboardChecks, dashboardProblems, isFinal, options, type Outcome,
+  CLEARS_ERROR_LINE, ENVIRONMENT_WAIT, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, PASSWORD_VARIABLE, SCENARIOS,
+  dashboardChecks, dashboardProblems, isFinal, options, whyTogether, type Outcome,
 } from "../../scripts/staging-gate";
 
 const scenario = (id: string) => SCENARIOS.find((entry) => entry.id === id)!;
@@ -40,22 +40,24 @@ const stoppedAt = (stage: string) => ({ kind: "stopped", fromStage: stage, toSta
 const sendBack = (reason: string) => ({ kind: "correction", fromStage: "review", toStage: "implementation", reason });
 
 describe("container-cannot-start", () => {
-  const check = scenario("container-cannot-start").check;
-  const good = outcome({ state: "stopped", why: `Likely cause: the engine ${CONTAINER_START_ERROR} ${MISSING_IMAGE.replace(/:.*/, "")}/does-not-exist for platform linux/amd64` });
-  test("AC-1.1 passes for one stop that shows the engine's start error", () => expect(check(good)).toEqual([]));
-  test("AC-1.2 a stop that happened twice is reported", () => expect(check({ ...good, transitions: [stopped, stopped] })).toEqual(["it stopped 2 times"]));
-  test("AC-2.1 an item that did not stop is reported", () => {
-    expect(check(done())).toEqual(expect.arrayContaining(["the item is done, not stopped", "it stopped 0 times"]));
+  const container = scenario("container-cannot-start");
+  const check = container.check;
+  const good = outcome({ stage: "refinement", state: "waiting", transitions: [], blocker: `${ENVIRONMENT_WAIT}: the image ${MISSING_IMAGE} is unavailable` });
+  test("passes for an item that waits for the environment, naming the missing image, and never stopped", () => expect(check(good)).toEqual([]));
+  test("an item that stopped instead is reported", () => {
+    expect(check({ ...good, state: "stopped", transitions: [stopped] })).toEqual(["the item is stopped, not waiting", "it stopped 1 times"]);
   });
-  test("AC-2.2 an item still running is reported", () => {
-    expect(check(outcome({ state: "active", transitions: [] }))).toContain("the item is active, not stopped");
+  test("an item that went on is reported", () => {
+    expect(check(done())).toEqual(expect.arrayContaining(["the item is done, not waiting", `the blocker does not show "${ENVIRONMENT_WAIT}"`]));
   });
-  test("AC-3.1 another cause names every missing word of the start error", () => {
-    const problems = check(outcome({ state: "stopped", why: "exited with code 4: config.json line 3" }));
-    expect(problems).toEqual([`why does not show "${CONTAINER_START_ERROR}"`, 'why does not show "does-not-exist"']);
+  test("a wait for something else names every missing word", () => {
+    expect(check({ ...good, blocker: "Waiting for a runner" })).toEqual([`the blocker does not show "${ENVIRONMENT_WAIT}"`, 'the blocker does not show "does-not-exist"']);
   });
-  test("AC-3.2 a bare engine exit code is not enough", () => {
-    expect(check(outcome({ state: "stopped", why: "exited with code 125" })).length).toBeGreaterThan(0);
+  test("is final once the item waits for the environment, or stops, and not while it waits for anything else", () => {
+    expect(isFinal(container, good)).toBe(true);
+    expect(isFinal(container, outcome({ state: "stopped" }))).toBe(true);
+    expect(isFinal(container, { ...good, blocker: "Waiting for a runner" })).toBe(false);
+    expect(isFinal(container, outcome({ state: "active", transitions: [] }))).toBe(false);
   });
 });
 
@@ -145,7 +147,7 @@ describe("the dashboard's Why", () => {
   });
   test("AC-21.3 every stopped scenario is compared, and only the one that differs has a problem", async () => {
     const items = ["missing-command", "failing-script", "ci-fails"].map((id) => ({ id, outcome: base }));
-    const problems = await dashboardChecks(items, async (id) => (id === "failing-script" ? "something else" : why));
+    const problems = await dashboardChecks(items, async (id) => ({ recorded: why, shown: id === "failing-script" ? "something else" : why }));
     expect(problems).toEqual(["failing-script: the dashboard's Why is not the recorded why"]);
   });
   test("AC-22.1 the same text with other whitespace passes", () => {
@@ -153,8 +155,31 @@ describe("the dashboard's Why", () => {
   });
   test("AC-22.2 an item that did not end stopped is not read", async () => {
     let reads = 0;
-    expect(await dashboardChecks([{ id: "ordinary-item", outcome: done() }], async () => { reads += 1; return null; })).toEqual([]);
+    expect(await dashboardChecks([{ id: "ordinary-item", outcome: done() }], async () => { reads += 1; return { recorded: why, shown: null }; })).toEqual([]);
     expect(reads).toBe(0);
+  });
+  test("the Why is compared with the why recorded when the page was read, not when the item stopped", async () => {
+    const summarized = "The Operator says: the probe failed.\nThe error, as it was recorded:\nExit code 4.";
+    expect(await dashboardChecks([{ id: "failing-script", outcome: base }], async () => ({ recorded: summarized, shown: summarized }))).toEqual([]);
+  });
+});
+
+describe("reading both whys together", () => {
+  const reader = (values: string[]) => { let at = 0; return async () => values[Math.min(at++, values.length - 1)]!; };
+  test("a recorded why that did not change is read with the page once", async () => {
+    let pages = 0;
+    expect(await whyTogether(reader(["a", "a"]), async () => { pages += 1; return "a"; })).toEqual({ recorded: "a", shown: "a" });
+    expect(pages).toBe(1);
+  });
+  test("a recorded why that changed while the page was read is read again with the page", async () => {
+    const shown = ["old", "new"];
+    let pages = 0;
+    expect(await whyTogether(reader(["old", "new", "new"]), async () => shown[pages++]!)).toEqual({ recorded: "new", shown: "new" });
+    expect(pages).toBe(2);
+  });
+  test("a why that keeps changing stops after the last attempt with the latest pair", async () => {
+    let pages = 0;
+    expect(await whyTogether(reader(["1", "2", "3", "4"]), async () => `page ${++pages}`, 3)).toEqual({ recorded: "4", shown: "page 3" });
   });
 });
 
