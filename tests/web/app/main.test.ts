@@ -193,11 +193,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
       state.workerJobRuns = false;
       feed.invalidate();
     },
-    /** The open item changes under the reader: its overrides are replaced and the feed told. */
-    setIssue(overrides: Partial<IssueCardViewModel>) {
-      state.issue = overrides;
-      feed.invalidate();
-    },
+    setIssue(overrides: Partial<IssueCardViewModel>) { state.issue = overrides; feed.invalidate(); },
     rename(title: string) {
       state.title = title;
       feed.invalidate();

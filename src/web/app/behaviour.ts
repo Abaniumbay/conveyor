@@ -333,7 +333,18 @@ function syncStickyHeight(root: ParentNode): void {
   }
 }
 
-/** The connection and server status in the header, from the live state. */
+/** Applies a theme button's choice, remembers it and closes the theme control. */
+function chooseTheme(root: ParentNode, theme: HTMLElement): void {
+  const choice = theme.getAttribute("data-theme-choice");
+  if (choice !== "system" && choice !== "light" && choice !== "dark") return;
+  if (choice === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = choice;
+  try { localStorage.setItem("conveyor-theme", choice); } catch { /* Kept for the page. */ }
+  syncThemeControls(root);
+  const control = theme.closest("[data-theme-control]");
+  if (control instanceof HTMLDetailsElement) control.open = false;
+}
+
 /** Opens the linked Summary section, scrolls its heading clear of the sticky link row and focuses it. */
 function jumpToSection(dialog: HTMLDialogElement, link: HTMLAnchorElement): void {
   const section = dialog.querySelector(`[id="${CSS.escape(decodeURIComponent(link.hash.slice(1)))}"]`);
@@ -347,6 +358,7 @@ function jumpToSection(dialog: HTMLDialogElement, link: HTMLAnchorElement): void
   panel.scrollTop += heading.getBoundingClientRect().top - row.getBoundingClientRect().bottom - 4;
 }
 
+/** The connection and server status in the header, from the live state. */
 export function showConnection(root: ParentNode, state: LiveState): void {
   const status = root.querySelector("[data-server-status]");
   if (!(status instanceof HTMLElement)) return;
@@ -989,14 +1001,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
     const theme = element(target, "[data-theme-choice]", HTMLButtonElement);
     if (theme) {
-      const choice = theme.getAttribute("data-theme-choice");
-      if (choice !== "system" && choice !== "light" && choice !== "dark") return;
-      if (choice === "system") delete document.documentElement.dataset.theme;
-      else document.documentElement.dataset.theme = choice;
-      try { localStorage.setItem("conveyor-theme", choice); } catch { /* Kept for the page. */ }
-      syncThemeControls(root);
-      const control = theme.closest("[data-theme-control]");
-      if (control instanceof HTMLDetailsElement) control.open = false;
+      chooseTheme(root, theme);
       return;
     }
     const fullResult = target.closest("[data-full-result-open]")?.getAttribute("data-full-result-open");
