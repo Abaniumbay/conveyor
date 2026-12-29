@@ -47,7 +47,7 @@ describe("quality-gate action in the Check workflow", () => {
   test("the effective permissions read Actions artifacts and keep contents read", async () => {
     const { workflow, job } = await gateJob();
     const effective = job.permissions ?? workflow.permissions ?? {};
-    expect(["read", "write"]).toContain(effective.actions);
+    expect(["read", "write"]).toContain(effective.actions ?? "");
     expect(effective.contents).toBe("read");
   });
 
