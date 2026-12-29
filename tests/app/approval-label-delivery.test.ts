@@ -327,7 +327,6 @@ describe("AC-18: an approval label naming no stage", () => {
       enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" },
       metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" },
       approvals: { gate: "conveyor:gate-signoff", "gate:approval-required": "conveyor:gate-signoff-2" },
-      stageLabels: ["conveyor:gate", "conveyor:gate:approval-required"],
     };
     const state = evaluateIssueState({ sourceState: "open", sourceLabels: ["conveyor", "conveyor:gate:approval-required"], labels, stages: ["gate", "gate:approval-required"], expectedPostMergeClosure: false });
     expect(state).toMatchObject({ mode: "active", eligible: true, stage: "gate:approval-required", warnings: [] });
@@ -339,7 +338,6 @@ describe("an approval-form label that is another pipeline's workflow label", () 
     enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" },
     metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" },
     approvals: { work: "conveyor:work:approval-required", "gate:approval-required": "conveyor:signoff-gate" },
-    stageLabels: ["conveyor:work", "conveyor:gate:approval-required"],
   };
   const foreign = "conveyor:gate:approval-required";
 
@@ -347,11 +345,26 @@ describe("an approval-form label that is another pipeline's workflow label", () 
     const state = evaluateIssueState({ sourceState: "open", sourceLabels: ["conveyor", "conveyor:work", foreign], labels, stages: ["work"], expectedPostMergeClosure: false });
     expect(state).toMatchObject({ mode: "active", eligible: true, stage: "work" });
     expect(state.warnings).toEqual([expect.stringContaining(foreign)]);
-    expect(preservedLabels(labels, ["conveyor", "conveyor:work", foreign])).toContain(foreign);
+    expect(preservedLabels(labels, ["conveyor", "conveyor:work", foreign], "work")).toContain(foreign);
+  });
+
+  test("an item at its implicit first stage keeps the label, and an item at its own approval-form stage keeps only the foreign one", () => {
+    expect(preservedLabels(labels, ["conveyor", foreign], null)).toContain(foreign);
+    const two = ["conveyor", "conveyor:local:approval-required", foreign];
+    const kept = preservedLabels(labels, two, "local:approval-required");
+    expect(kept).toContain(foreign);
+    expect(kept).not.toContain("conveyor:local:approval-required");
+  });
+
+  test("a label of another pipeline's approval gives a warning on an item of this pipeline", () => {
+    const other = "conveyor:work:approval-required";
+    const state = evaluateIssueState({ sourceState: "open", sourceLabels: ["conveyor", "conveyor:ship", other], labels, stages: ["ship"], expectedPostMergeClosure: false });
+    expect(state).toMatchObject({ mode: "active", eligible: true, stage: "ship" });
+    expect(state.warnings).toEqual([expect.stringContaining(other)]);
   });
 
   test("the item's own workflow label of the approval form is still dropped by a write", () => {
-    expect(preservedLabels(labels, ["conveyor", foreign])).not.toContain(foreign);
+    expect(preservedLabels(labels, ["conveyor", foreign], "gate:approval-required")).not.toContain(foreign);
   });
 });
 

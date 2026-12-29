@@ -343,7 +343,7 @@ export class ItemRetries {
           repository.address,
           issue.sourceNumber,
           conveyorLabels,
-          preservedLabels(config.labels, live.labels),
+          preservedLabels(config.labels, live.labels, evaluated.stage),
         );
       } catch (error) {
         if (error instanceof RepositoryPausedError) throw error;

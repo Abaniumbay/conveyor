@@ -13,8 +13,6 @@ export interface LabelConfiguration {
   };
   /** Each stage's approval label; a stage missing here has the default label of its id. */
   approvals?: Readonly<Record<string, string>>;
-  /** The workflow label of every configured stage: such a label is never an approval label, even of the approval form. */
-  stageLabels?: readonly string[];
 }
 
 /** What an item shows for an approval label that names no configured stage. */
@@ -38,7 +36,7 @@ export function approvalRequiredStages(
   return stages.filter((stage) => sourceLabels.includes(approvalLabelOf(labels, stage)));
 }
 
-/** Labels of the approval form `<enrollment>:<x>:approval-required` whose `<x>` is no stage of the pipeline and that are no stage's alias. */
+/** Labels of the approval form `<enrollment>:<x>:approval-required`, or any stage's alias, that are no approval label of this pipeline's stages and no workflow label of them. */
 export function unknownApprovalLabels(
   labels: Pick<LabelConfiguration, "enrollment" | "approvals" | "stageTemplate">,
   stages: readonly string[],
@@ -46,28 +44,28 @@ export function unknownApprovalLabels(
 ): string[] {
   const prefix = `${labels.enrollment}:`;
   // Only a workflow label of this pipeline's stages is no approval label: another pipeline's stage cannot select a stage here.
-  const known = new Set([...stages.map((stage) => labels.stageTemplate.replace("{stage}", stage)), ...stages.map((stage) => approvalLabelOf(labels, stage)), ...Object.values(labels.approvals ?? {})]);
+  const known = new Set([...stages.map((stage) => labels.stageTemplate.replace("{stage}", stage)), ...stages.map((stage) => approvalLabelOf(labels, stage))]);
+  const aliases = new Set(Object.values(labels.approvals ?? {}));
   return sourceLabels.filter((label) =>
-    label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX) && label.length > prefix.length + APPROVAL_SUFFIX.length && !known.has(label));
+    !known.has(label) && (aliases.has(label) ||
+      (label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX) && label.length > prefix.length + APPROVAL_SUFFIX.length)));
 }
 
-/** The approval labels among an item's labels: each stage's own, and any of the approval form. */
-export function approvalLabelsAmong(labels: Pick<LabelConfiguration, "enrollment" | "approvals" | "stageLabels">, itemLabels: readonly string[]): string[] {
+/** The approval labels among an item's labels: each stage's own, and any of the approval form except the workflow label of the stage the item is at. */
+export function approvalLabelsAmong(labels: Pick<LabelConfiguration, "enrollment" | "approvals" | "stageTemplate">, itemLabels: readonly string[], ownStage: string | null = null): string[] {
   const prefix = `${labels.enrollment}:`;
   const own = new Set(Object.values(labels.approvals ?? {}));
-  const workflow = new Set(labels.stageLabels ?? []);
-  // The item's own workflow label is the one stage label it carries; with several, the others are approval labels of another pipeline's stage.
-  const stageLabelsOnItem = itemLabels.filter((label) => workflow.has(label));
-  const ownWorkflow = stageLabelsOnItem.length === 1 ? stageLabelsOnItem[0] : undefined;
+  // Only the item's own workflow label is dropped by a write, whatever its form; the same text in another pipeline is just a label.
+  const ownWorkflow = ownStage === null ? undefined : labels.stageTemplate.replace("{stage}", ownStage);
   return itemLabels.filter((label) => own.has(label) || (label !== ownWorkflow && label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX)));
 }
 
 /** Labels a Conveyor label write leaves as they are on the source, whatever the write requests: the ones a person owns besides the workflow. */
-export function preservedLabels(labels: Pick<LabelConfiguration, "enrollment" | "metadata" | "approvals" | "stageLabels">, itemLabels: readonly string[] = []): string[] {
+export function preservedLabels(labels: Pick<LabelConfiguration, "enrollment" | "metadata" | "approvals" | "stageTemplate">, itemLabels: readonly string[] = [], ownStage: string | null = null): string[] {
   return [...new Set([
     labels.metadata.noSplit, labels.metadata.paused,
     ...Object.values(labels.approvals ?? {}),
-    ...approvalLabelsAmong(labels, itemLabels),
+    ...approvalLabelsAmong(labels, itemLabels, ownStage),
   ])];
 }
 export type IssueMode =

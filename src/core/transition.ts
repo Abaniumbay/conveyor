@@ -68,6 +68,7 @@ function matchesTemplate(label: string, template: string, token: string): boolea
 function metadataLabels(
   sourceLabels: readonly string[],
   labels: LabelConfiguration,
+  ownStage: string | null,
 ): string[] {
   return sourceLabels.filter(
     (label) =>
@@ -75,7 +76,7 @@ function metadataLabels(
       label === labels.metadata.noSplit ||
       label === labels.metadata.paused ||
       matchesTemplate(label, labels.metadata.orderTemplate, "number"),
-  ).concat(approvalLabelsAmong(labels, sourceLabels));
+  ).concat(approvalLabelsAmong(labels, sourceLabels, ownStage));
 }
 
 function targetFor(input: ApplyStageTransitionInput): {
@@ -83,7 +84,7 @@ function targetFor(input: ApplyStageTransitionInput): {
   state: string;
   labels: string[];
 } {
-  const retained = metadataLabels(input.issue.labels, input.labels);
+  const retained = metadataLabels(input.issue.labels, input.labels, input.issue.projectedStage);
   const base = [input.labels.enrollment, ...retained];
   const result = input.result;
   if (result.kind === "advance") {
@@ -217,7 +218,7 @@ export async function applyStageTransition(
         input.address,
         input.issue.sourceNumber,
         labels,
-        preservedLabels(input.labels, input.issue.labels),
+        preservedLabels(input.labels, input.issue.labels, input.issue.projectedStage),
       );
       input.store.completeSourceMutation(mutation.id, { labels });
     } catch (error) {
@@ -307,7 +308,7 @@ export async function applyRollupTransition(
   if (input.issue.labels.some((label) => stopLabels.includes(label))) return false;
   // Closeness is earned only after every descendant is complete, so a repair
   // from a stale done parent must remove it with the stage transition.
-  const retained = metadataLabels(input.issue.labels, input.labels)
+  const retained = metadataLabels(input.issue.labels, input.labels, input.issue.projectedStage)
     .filter((label) => label !== input.labels.metadata.closable);
   const labels = [...new Set([
     input.labels.enrollment,
@@ -344,7 +345,7 @@ export async function applyRollupTransition(
         input.address,
         input.issue.sourceNumber,
         labels,
-        preservedLabels(input.labels, input.issue.labels),
+        preservedLabels(input.labels, input.issue.labels, input.issue.projectedStage),
       );
       input.store.completeSourceMutation(mutation.id, { labels });
     } catch (error) {

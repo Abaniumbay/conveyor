@@ -2680,7 +2680,7 @@ export class ConveyorService {
         address,
         issue.sourceNumber,
         labels,
-        preservedLabels(this.config.labels, issue.labels),
+        preservedLabels(this.config.labels, issue.labels, issue.projectedStage),
       );
       this.store.completeSourceMutation(mutationId, { labels });
     } catch (error) {
@@ -2741,7 +2741,7 @@ export class ConveyorService {
     if (question) {
       await this.answerQuestion(question.id, answer!, username);
     } else {
-      const metadata = metadataLabels(issue.labels, this.config);
+      const metadata = metadataLabels(issue.labels, this.config, issue.projectedStage);
       const labels = [
         this.config.labels.enrollment,
         this.config.labels.stageTemplate.replace("{stage}", stageId),

@@ -18,7 +18,7 @@ type Repository = ConveyorConfig["repositories"][string];
 
 export interface AdmissionDeps {
   config: {
-    labels: Pick<ConveyorConfig["labels"], "enrollment" | "metadata" | "approvals" | "stageLabels">;
+    labels: Pick<ConveyorConfig["labels"], "enrollment" | "metadata" | "approvals" | "stageTemplate">;
     labelPrefix: string;
     repositories: Readonly<Record<string, Repository>>;
   };
@@ -257,7 +257,7 @@ export class Admission {
         repository.address,
         issue.sourceNumber,
         labels,
-        preservedLabels(this.#deps.config.labels, issue.labels).filter((label) => label !== this.#deps.config.labels.metadata.paused && label !== changing),
+        preservedLabels(this.#deps.config.labels, issue.labels, issue.projectedStage).filter((label) => label !== this.#deps.config.labels.metadata.paused && label !== changing),
       );
       store.completeSourceMutation(mutation.id, { labels });
     } catch (error) {
