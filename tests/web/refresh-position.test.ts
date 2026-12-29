@@ -1192,7 +1192,7 @@ describe("dashboard live refresh position", () => {
     await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]"));
   }
   const todo = (id: string, text: string, status: "done" | "pending" = "pending") => ({ id, text, status });
-  const todosOf = (...items: ReturnType<typeof todo>[]) => ({ finished: items.filter((item) => item.status === "done").length, skipped: 0, total: items.length, current: null, items });
+  const todosOf = (...items: ReturnType<typeof todo>[]) => ({ finished: items.filter((item) => item.status === "done").length, skipped: 0, total: items.length, percent: Math.floor((100 * items.filter((item) => item.status === "done").length) / items.length), current: null, items });
   const rel = (number: number, title: string) => ({ id: `rel-${number}`, repository: "sample", number, title, url: null, satisfied: false });
 
   test("AC-27.1, AC-27.2: sections the person expanded stay expanded across live patches", async () => {

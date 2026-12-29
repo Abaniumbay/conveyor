@@ -543,7 +543,7 @@ describe("dashboard application", () => {
   }, 30_000);
 
   test("AC-1.1, AC-2.2: a click opens a collapsed Todos section and a second click closes it", async () => {
-    const todos = { finished: 1, skipped: 0, total: 2, current: null, items: [{ id: "a", text: "Write test", status: "done" as const }, { id: "b", text: "Make it pass", status: "pending" as const }] };
+    const todos = { finished: 1, skipped: 0, total: 2, percent: 50, current: null, items: [{ id: "a", text: "Write test", status: "done" as const }, { id: "b", text: "Make it pass", status: "pending" as const }] };
     const app = startApp({ issue: { todos } });
     try {
       browser = await chromium.launch();
@@ -654,7 +654,7 @@ describe("dashboard application", () => {
   const richIssue = (): Partial<IssueCardViewModel> => ({
     blocked: true, reason: "Checks failed", stopHeadline: "Checks failed", activity: "Running verification", cost: "$1", duration: "1m",
     manualGates: [{ stageId: "implementation", gateId: null, kind: "board", required: true, waiting: true, approvedBy: null, approvedAt: null }],
-    todos: { finished: 0, skipped: 0, total: 1, current: null, items: [{ id: "a", text: "Todo", status: "pending" }] },
+    todos: { finished: 0, skipped: 0, total: 1, percent: 0, current: null, items: [{ id: "a", text: "Todo", status: "pending" }] },
     acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")],
     testPlan: { cases: planned.cases, constraints: planned.constraints },
     parent: { id: "p", repository: "sample", number: 5, title: "Parent", url: null, satisfied: false },
@@ -697,7 +697,7 @@ describe("dashboard application", () => {
   }, 60_000);
 
   test("AC-42.1, AC-43.1: Enter and Space each open then close the focused Todos heading without scrolling", async () => {
-    const todos = { finished: 0, skipped: 0, total: 1, current: null, items: [{ id: "a", text: "Make it pass", status: "pending" as const }] };
+    const todos = { finished: 0, skipped: 0, total: 1, percent: 0, current: null, items: [{ id: "a", text: "Make it pass", status: "pending" as const }] };
     const app = startApp({ issue: { todos } });
     try {
       browser = await chromium.launch();
@@ -1508,7 +1508,7 @@ describe("Summary jump links", () => {
   const criterion = (id: string, text: string) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [] });
   const todoItems = Array.from({ length: 30 }, (_, index) => ({ id: `t${index}`, text: `Todo number ${index}`, status: "pending" as const }));
   const long = (extra: Partial<IssueCardViewModel> = {}): Partial<IssueCardViewModel> => ({
-    labels: ["web"], activity: "Running verification", todos: { items: todoItems, total: 30, finished: 0, skipped: 0, current: null },
+    labels: ["web"], activity: "Running verification", todos: { items: todoItems, total: 30, finished: 0, percent: 0, skipped: 0, current: null },
     acceptanceCriteria: Array.from({ length: 20 }, (_, index) => criterion(`AC-${index + 1}`, `Criterion number ${index + 1}`)), ...extra,
   });
   /** Every top-level section at once, one of them with a long unbroken name. */
