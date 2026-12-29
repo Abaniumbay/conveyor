@@ -192,7 +192,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
       state.workerJobRuns = false;
       feed.invalidate();
     },
-    setCriteria(criteria: IssueCardViewModel["acceptanceCriteria"]) { options.issue = { ...options.issue, acceptanceCriteria: criteria }; feed.invalidate(); },
+    setCriteria(criteria: IssueCardViewModel["acceptanceCriteria"]) { state.issue = { ...state.issue, acceptanceCriteria: criteria }; feed.invalidate(); },
     setIssue(overrides: Partial<IssueCardViewModel>) { state.issue = overrides; feed.invalidate(); },
     rename(title: string) {
       state.title = title;
