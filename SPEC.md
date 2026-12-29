@@ -1060,7 +1060,7 @@ Every card links directly to its source issue. Its detail header shows a stage b
 
 - Current source state and labels, projected stage, and inconsistencies.
 - Parent, children, dependencies, and global/sibling order.
-- Acceptance criteria.
+- Acceptance criteria, with a Needs attention filter: a criterion needs attention when it lacks current reviewer approval or, unless it is manual, has no linked test (a planned test case is not a linked test). The control shows the number of distinct criteria needing attention and, when switched on, lists only those. It is off in every newly opened panel, keeps the person's setting through live updates without being stored anywhere, and for an item with recorded criteria the section says "No criteria need attention" when none do (an item with no criteria keeps "No acceptance criteria recorded.").
 - Why the current action is running and what the agent is doing.
 - Lead agent, runner, model, effort, duration, attempt, and feedback cycle.
 - Sanitized command/tool activity and concise rationale summaries, never private chain-of-thought.

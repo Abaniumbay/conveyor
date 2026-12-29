@@ -76,8 +76,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
   const role = options.role ?? "superuser";
   const state = { title: "Before", workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
   const drains: string[] = [];
-  const reclassified: unknown[][] = [];
-  const dismissed: unknown[][] = [];
+  const reclassified: unknown[][] = [], dismissed: unknown[][] = [];
   const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; priority?: string; advisory?: true; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn", "advisory"].map((findingState) => ({
     id: `finding-${findingState}`, type: "general", state: findingState === "advisory" ? "open" : findingState, author: "reviewer", location: null, url: "https://example.com/reviews/1", summary: `A ${findingState} finding`,
     ...(findingState === "open" ? { priority: "P1" } : {}),
@@ -193,6 +192,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
       state.workerJobRuns = false;
       feed.invalidate();
     },
+    setCriteria(criteria: IssueCardViewModel["acceptanceCriteria"]) { options.issue = { ...options.issue, acceptanceCriteria: criteria }; feed.invalidate(); },
     rename(title: string) {
       state.title = title;
       feed.invalidate();
@@ -268,6 +268,247 @@ describe("dashboard application", () => {
     { id: "T1", criterionId: "AC-1", kind: "behaviour", proves: "the first thing works" },
     { id: "T2", criterionId: "AC-2", kind: "negative", proves: "the second thing is refused" },
   ], constraints: { mustNotTouch: ["src/engine"], reuse: ["testPlanOf"], redLines: ["no mocks"] } };
+
+  describe("the Needs attention filter", () => {
+    const aTest = { name: "a linked test", file: "tests/sample.test.ts", line: 3, description: "proves it", sourceUrl: null };
+    const mixed = () => [
+      criterionRow("AC-1", "Crit A", { approved: true }),
+      criterionRow("AC-2", "Crit B", { tests: [aTest] }),
+      criterionRow("AC-3", "Crit C"),
+      criterionRow("AC-4", "Crit D", { approved: true, tests: [aTest, aTest] }),
+      criterionRow("AC-5", "Crit E", { manual: true }),
+      criterionRow("AC-6", "Crit F", { manual: true, approved: true }),
+      criterionRow("AC-7", "Crit G", { approved: true }),
+    ];
+    const plan = { cases: [{ id: "AC-7.1", criterionId: "AC-7", kind: "behaviour", proves: "G is proven" }], constraints: { mustNotTouch: [], reuse: [], redLines: [] } };
+    const crit = (page: Page) => page.locator('dialog[open] [data-summary-section="acceptance-criteria"] [data-criterion-id]');
+    const control = (page: Page) => page.locator('dialog[open] [data-summary-section="acceptance-criteria"] button[aria-pressed]');
+    const texts = async (page: Page) => (await crit(page).locator(".criterion-text").allInnerTexts());
+    async function open(page: Page, app: { url: string }) {
+      await openDetails(page, app);
+      await section(page, "acceptance-criteria").locator("summary").first().click();
+    }
+    const all = ["Crit A", "Crit B", "Crit C", "Crit D", "Crit E", "Crit F", "Crit G"];
+    const needing = ["Crit A", "Crit B", "Crit C", "Crit E", "Crit G"];
+
+    test("AC-1.2, AC-2.1, AC-3.1 to AC-12.3: a new panel is unfiltered; the filter keeps what needs attention, counts it and restores the list", async () => {
+      const app = startApp({ issue: { acceptanceCriteria: mixed(), testPlan: plan } });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        await open(page, app);
+        expect(await texts(page)).toEqual(all);
+        expect(await control(page).getAttribute("aria-pressed")).toBe("false");
+        expect(await control(page).innerText()).toContain("5");
+        expect(await section(page, "acceptance-criteria").innerText()).not.toContain("No criteria need attention");
+        await control(page).click();
+        expect(await control(page).getAttribute("aria-pressed")).toBe("true");
+        expect(await texts(page)).toEqual(needing);
+        expect(await control(page).innerText()).toContain("5");
+        expect(await section(page, "acceptance-criteria").innerText()).not.toContain("No criteria need attention");
+        await control(page).click();
+        expect(await texts(page)).toEqual(all);
+        expect(await control(page).getAttribute("aria-pressed")).toBe("false");
+        await control(page).click();
+        await page.keyboard.press("Escape");
+        await page.waitForURL((url) => url.pathname === "/");
+        await page.locator(".issue-title", { hasText: "Before" }).click();
+        await page.locator("dialog[open] .details-header h2").waitFor();
+        await section(page, "acceptance-criteria").locator("summary").first().click();
+        expect(await texts(page)).toEqual(all);
+        expect(await control(page).getAttribute("aria-pressed")).toBe("false");
+      } finally {
+        app.stop();
+      }
+    }, 30_000);
+
+    test("AC-12.1 and AC-12.2: when nothing needs attention the section says so, with the filter off and on", async () => {
+      const app = startApp({ issue: { acceptanceCriteria: [criterionRow("AC-1", "Crit D", { approved: true, tests: [aTest] }), criterionRow("AC-2", "Crit F", { manual: true, approved: true })] } });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        await open(page, app);
+        expect(await section(page, "acceptance-criteria").innerText()).toContain("No criteria need attention");
+        expect(await control(page).innerText()).toContain("0");
+        expect(await texts(page)).toEqual(["Crit D", "Crit F"]);
+        await control(page).click();
+        expect(await crit(page).count()).toBe(0);
+        expect(await section(page, "acceptance-criteria").innerText()).toContain("No criteria need attention");
+      } finally {
+        app.stop();
+      }
+    }, 30_000);
+
+    test("AC-13.1, AC-14.1: a live patch keeps the filter as the person set it", async () => {
+      const app = startApp({ issue: { acceptanceCriteria: mixed() } });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        await open(page, app);
+        await control(page).click();
+        app.rename("After");
+        await page.locator("dialog[open] .details-header h2", { hasText: "After" }).waitFor();
+        expect(await control(page).getAttribute("aria-pressed")).toBe("true");
+        expect(await texts(page)).toEqual(needing);
+        await control(page).click();
+        app.rename("Later");
+        await page.locator("dialog[open] .details-header h2", { hasText: "Later" }).waitFor();
+        expect(await control(page).getAttribute("aria-pressed")).toBe("false");
+        expect(await texts(page)).toEqual(all);
+      } finally {
+        app.stop();
+      }
+    }, 30_000);
+
+    test("AC-17.1: the count rises while the filter is off, then falls while it is on, with the exact label each time", async () => {
+      const app = startApp({ issue: { acceptanceCriteria: mixed() } });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        await open(page, app);
+        const label = async () => (await control(page).innerText()).trim();
+        expect(await label()).toBe("Needs attention (5)");
+        const [a, b, c, d, e, f, g] = mixed();
+        app.setCriteria([a!, b!, c!, { ...d!, approved: false }, e!, f!, g!]);
+        await page.waitForFunction(() => document.querySelector("dialog[open] [data-summary-section='acceptance-criteria'] button[aria-pressed]")?.textContent?.includes("(6)"));
+        expect(await label()).toBe("Needs attention (6)");
+        expect(await control(page).getAttribute("aria-pressed")).toBe("false");
+        await control(page).click();
+        expect(await label()).toBe("Needs attention (6)");
+        app.setCriteria([{ ...a!, tests: [aTest] }, { ...b!, approved: true }, c!, { ...d!, approved: false }, e!, f!, g!]);
+        await page.waitForFunction(() => document.querySelector("dialog[open] [data-summary-section='acceptance-criteria'] button[aria-pressed]")?.textContent?.includes("(4)"));
+        expect(await label()).toBe("Needs attention (4)");
+        expect(await control(page).getAttribute("aria-pressed")).toBe("true");
+      } finally {
+        app.stop();
+      }
+    }, 30_000);
+
+    test("AC-15.1, AC-16.1: live patches move criteria in and out of the filtered list and update the count", async () => {
+      const app = startApp({ issue: { acceptanceCriteria: mixed() } });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        await open(page, app);
+        expect(await control(page).innerText()).toContain("5");
+        await control(page).click();
+        const [a, b, c, d, e, f, g] = mixed();
+        app.setCriteria([{ ...a!, tests: [aTest] }, b!, c!, d!, e!, f!, g!]);
+        await page.waitForFunction(() => [...document.querySelectorAll("dialog[open] [data-criterion-id]")].length === 4);
+        expect(await texts(page)).toEqual(["Crit B", "Crit C", "Crit E", "Crit G"]);
+        expect(await control(page).innerText()).toContain("4");
+        expect(await control(page).getAttribute("aria-pressed")).toBe("true");
+        app.setCriteria([{ ...a!, tests: [aTest] }, b!, c!, { ...d!, approved: false }, e!, f!, g!]);
+        await page.waitForFunction(() => [...document.querySelectorAll("dialog[open] [data-criterion-id]")].length === 5);
+        expect(await texts(page)).toEqual(["Crit B", "Crit C", "Crit D", "Crit E", "Crit G"]);
+        expect(await control(page).innerText()).toContain("5");
+        await control(page).click();
+        app.setCriteria([{ ...a!, tests: [aTest] }, { ...b!, approved: true }, { ...c!, approved: true, tests: [aTest] }, d!, e!, f!, g!]);
+        await page.waitForFunction(() => document.querySelector("dialog[open] [data-summary-section='acceptance-criteria'] button[aria-pressed]")?.textContent?.includes("2"));
+        expect(await control(page).innerText()).toContain("2");
+      } finally {
+        app.stop();
+      }
+    }, 30_000);
+
+    test("AC-17.2: a live patch that clears the last one says none need attention", async () => {
+      const app = startApp({ issue: { acceptanceCriteria: [criterionRow("AC-1", "Crit A", { approved: true })] } });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        await open(page, app);
+        await control(page).click();
+        app.setCriteria([criterionRow("AC-1", "Crit A", { approved: true, tests: [aTest] })]);
+        await section(page, "acceptance-criteria").getByText("No criteria need attention").waitFor();
+        expect(await crit(page).count()).toBe(0);
+        expect(await control(page).innerText()).toContain("0");
+      } finally {
+        app.stop();
+      }
+    }, 30_000);
+
+    test("AC-18.1, AC-19.1, AC-19.2: Tab reaches the control with a focus indicator; Enter and Space toggle it", async () => {
+      const app = startApp({ issue: { acceptanceCriteria: mixed() } });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        await open(page, app);
+        await page.locator("dialog[open]").evaluate((element) => (element as HTMLElement).focus());
+        let reached = false;
+        for (let presses = 0; presses < 60 && !reached; presses++) {
+          await page.keyboard.press("Tab");
+          reached = await page.evaluate(() => document.activeElement?.matches("[data-summary-section='acceptance-criteria'] button[aria-pressed]") ?? false);
+        }
+        expect(reached).toBe(true);
+        const indicator = await control(page).evaluate((element) => { const style = getComputedStyle(element); return { outline: parseFloat(style.outlineWidth), shadow: style.boxShadow }; });
+        expect(indicator.outline > 0 || indicator.shadow !== "none").toBe(true);
+        await page.keyboard.press("Enter");
+        expect(await control(page).getAttribute("aria-pressed")).toBe("true");
+        expect(await crit(page).count()).toBe(5);
+        await page.keyboard.press("Enter");
+        expect(await control(page).getAttribute("aria-pressed")).toBe("false");
+        expect(await crit(page).count()).toBe(7);
+        const scrollTop = () => page.locator("dialog[open]").evaluate((element) => element.scrollTop);
+        const inView = () => control(page).evaluate((element) => { const box = element.getBoundingClientRect(); return box.top >= 0 && box.bottom <= window.innerHeight; });
+        const before = await scrollTop();
+        await page.keyboard.press("Space");
+        expect(await control(page).getAttribute("aria-pressed")).toBe("true");
+        expect(await crit(page).count()).toBe(5);
+        expect(await scrollTop()).toBe(before);
+        expect(await inView()).toBe(true);
+        await page.keyboard.press("Space");
+        expect(await control(page).getAttribute("aria-pressed")).toBe("false");
+        expect(await crit(page).count()).toBe(7);
+        expect(await scrollTop()).toBe(before);
+        expect(await inView()).toBe(true);
+        expect(await page.evaluate(() => document.activeElement?.hasAttribute("aria-pressed"))).toBe(true);
+      } finally {
+        app.stop();
+      }
+    }, 30_000);
+
+    test("AC-20.1, AC-21.1, AC-21.2: at 360 px a tap toggles the filter and nothing scrolls sideways", async () => {
+      const long = "word ".repeat(30) + "x".repeat(80);
+      const longTest = { ...aTest, name: "a_very_long_test_name_".repeat(5), file: "tests/web/" + "deeply/".repeat(10) + "sample.test.ts" };
+      const rows = Array.from({ length: 12 }, (_, index) => index < 10
+        ? criterionRow(`AC-${index + 1}`, index === 0 ? long : `Crit ${index + 1}`, index === 1 ? { tests: [longTest] } : {})
+        : criterionRow(`AC-${index + 1}`, `Crit ${index + 1}`, { approved: true, tests: [aTest] }));
+      const app = startApp({ issue: { acceptanceCriteria: rows } });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+        await open(page, app);
+        const measure = () => page.evaluate(() => {
+          const sectionElement = document.querySelector("dialog[open] [data-summary-section='acceptance-criteria']")!;
+          sectionElement.querySelectorAll("details.criterion-evidence").forEach((details) => { (details as HTMLDetailsElement).open = true; });
+          const dialog = document.querySelector("dialog[open]")!;
+          const dialogStyle = getComputedStyle(dialog);
+          const dialogEdge = dialog.getBoundingClientRect().right - parseFloat(dialogStyle.paddingRight) - parseFloat(dialogStyle.borderRightWidth);
+          const button = sectionElement.querySelector("button[aria-pressed]")!.getBoundingClientRect();
+          return { section: sectionElement.scrollWidth - sectionElement.clientWidth, right: sectionElement.getBoundingClientRect().right, dialogEdge, dialog: dialog.scrollWidth - dialog.clientWidth, page: document.documentElement.scrollWidth - document.documentElement.clientWidth, buttonRight: button.right, buttonLeft: button.left, buttonHeight: button.height, minTarget: 2.75 * parseFloat(getComputedStyle(document.documentElement).fontSize) };
+        });
+        const fits = (m: Awaited<ReturnType<typeof measure>>) => { expect(m.section).toBeLessThanOrEqual(0); expect(m.right).toBeLessThanOrEqual(m.dialogEdge + 0.5); expect(m.right).toBeLessThanOrEqual(360); expect(m.dialog).toBeLessThanOrEqual(0); expect(m.page).toBeLessThanOrEqual(0); expect(m.buttonRight).toBeLessThanOrEqual(360); expect(m.buttonLeft).toBeGreaterThanOrEqual(0); };
+        fits(await measure());
+        expect((await control(page).innerText()).trim()).toBe("Needs attention (10)");
+        await control(page).tap();
+        expect(await control(page).getAttribute("aria-pressed")).toBe("true");
+        expect(await crit(page).count()).toBe(10);
+        const filtered = await measure();
+        fits(filtered);
+        expect(filtered.buttonHeight).toBeGreaterThanOrEqual(filtered.minTarget - 0.5);
+        await control(page).tap();
+        expect(await control(page).getAttribute("aria-pressed")).toBe("false");
+        expect(await crit(page).count()).toBe(12);
+        app.setCriteria(rows.map((row) => ({ ...row, approved: true, tests: [aTest] })));
+        await section(page, "acceptance-criteria").getByText("No criteria need attention").waitFor();
+        fits(await measure());
+        await control(page).tap();
+        fits(await measure());
+      } finally {
+        app.stop();
+      }
+    }, 30_000);
+  });
 
   test("AC-30.2, AC-31.2, AC-36.1: criterion rows open to their own cases, the text shows once, Constraints is its own section", async () => {
     const app = startApp({ issue: { acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")], testPlan: planned } });

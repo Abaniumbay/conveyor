@@ -993,17 +993,24 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 960 });
 }
 
+/** Opens the criteria disclosure so the capture shows the Needs attention filter. */
+async function openCriteria(page: Page): Promise<void> {
+  const criteria = page.locator('[data-summary-section="acceptance-criteria"]');
+  if (!(await criteria.evaluate((element) => (element as HTMLDetailsElement).open))) await criteria.locator("summary").first().click();
+}
+
 async function capture(
   page: Page,
   baseUrl: string,
   name: string,
   route: string,
   expected: string[],
-  expectedHealth: Array<"Healthy" | "Degraded"> = [],
+  { health: expectedHealth = [], prepare }: { health?: Array<"Healthy" | "Degraded">; prepare?: (page: Page) => Promise<void> } = {},
 ): Promise<void> {
   await page.goto(`${baseUrl}${route}`, { waitUntil: "networkidle" });
   await page.locator("main").waitFor({ state: "visible", timeout: 10_000 });
   await stabilize(page);
+  await prepare?.(page);
   for (const text of expected) await expectText(page, text);
   for (const health of expectedHealth)
     await page.getByRole("img", { name: health }).first().waitFor({ state: "visible", timeout: 10_000 });
@@ -1148,13 +1155,13 @@ async function main(): Promise<void> {
       PHONE_OVERFLOW_REPOSITORY,
       PHONE_OVERFLOW_ADDRESS,
       DEGRADED_STATUS,
-    ], ["Healthy", "Degraded"]);
+    ], { health: ["Healthy", "Degraded"] });
     await capture(page, baseUrl, "repository", `/repositories/${encodeURIComponent(PHONE_OVERFLOW_REPOSITORY)}`, [
       PHONE_OVERFLOW_REPOSITORY,
       PHONE_OVERFLOW_ADDRESS,
       DEGRADED_STATUS,
       "Setup",
-    ], ["Degraded"]);
+    ], { health: ["Degraded"] });
     await capture(page, baseUrl, "team", "/team", ["Team", "Jamshid", "Omid"]);
     await capture(page, baseUrl, "operator", "/operator", [
       "Operator",
@@ -1168,9 +1175,8 @@ async function main(): Promise<void> {
     ]);
     await capture(page, baseUrl, "item", "/issues/demo/1", [
       "Ship a reliable dashboard overview",
-      "Acceptance criteria",
-      "Waiting",
-    ]);
+      "Acceptance criteria", "Needs attention", "Waiting",
+    ], { prepare: openCriteria });
     await verifyPhoneLayouts(page, baseUrl);
 
     const phoneContext = await browser.newContext({

@@ -2729,3 +2729,41 @@ describe("Summary sections", () => {
     expect(sectionOf(html, "acceptance-criteria")).not.toContain("a</li>");
   });
 });
+
+describe("the Needs attention filter markup", () => {
+  const crit = (id: string, over: Partial<{ approved: boolean; manual: boolean; tests: number }>) => ({
+    id, text: `Text ${id}`, approved: over.approved ?? false, manual: over.manual ?? false, baseSatisfiedReason: null,
+    tests: Array.from({ length: over.tests ?? 0 }, (_, i) => ({ name: `t${i}`, file: "tests/a.test.ts", line: 1, description: null, sourceUrl: null })),
+  });
+  const mixed = [
+    crit("AC-A", { approved: true }), crit("AC-B", { tests: 1 }), crit("AC-C", {}), crit("AC-D", { approved: true, tests: 2 }),
+    crit("AC-E", { manual: true }), crit("AC-F", { manual: true, approved: true }), crit("AC-G", { approved: true }),
+  ];
+
+  test("AC-1.1 and AC-10.1: starts with the filter off, every criterion listed, and counts the 5 needing attention", () => {
+    const html = renderIssueDetails({ ...parent, acceptanceCriteria: mixed });
+    for (const id of ["A", "B", "C", "D", "E", "F", "G"]) expect(html).toContain(`Text AC-${id}`);
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).toMatch(/Needs attention \((<!-- -->)?5(<!-- -->)?\)/);
+    expect(html).not.toContain("No criteria need attention");
+  });
+
+  test("AC-10.2: counts distinct criteria", () => {
+    const html = renderIssueDetails({ ...parent, acceptanceCriteria: [crit("AC-C", {}), crit("AC-D", { approved: true, tests: 2 })] });
+    expect(html).toMatch(/Needs attention \((<!-- -->)?1(<!-- -->)?\)/);
+  });
+
+  test("AC-12.1: says none need attention while still listing the criteria", () => {
+    const html = renderIssueDetails({ ...parent, acceptanceCriteria: [crit("AC-D", { approved: true, tests: 1 }), crit("AC-F", { manual: true, approved: true })] });
+    expect(html).toContain("No criteria need attention");
+    expect(html).toMatch(/Needs attention \((<!-- -->)?0(<!-- -->)?\)/);
+    expect(html).toContain("Text AC-D");
+    expect(html).toContain("Text AC-F");
+  });
+
+  test("AC-12.4: no criteria keeps the existing empty message", () => {
+    const html = renderIssueDetails({ ...parent, acceptanceCriteria: [] });
+    expect(html).toContain("No acceptance criteria recorded.");
+    expect(html).not.toContain("No criteria need attention");
+  });
+});
