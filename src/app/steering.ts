@@ -535,8 +535,7 @@ export class Steering {
       lease = await this.#deps.lease(runId, workspace, agent.tasks, { toolNameGuidance });
       const instructions = await readFile(agent.instructions, "utf8");
       const result = await steer({
-        command: runner.command,
-        runner,
+        command: runner.command, runner,
         ...this.#runVariables({ runId, agentId }, runner),
         workspace,
         artifactsDirectory: path.join(config.settings.artifacts, runId),

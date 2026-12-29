@@ -170,7 +170,7 @@ async function run(scenario: Scenario) {
       dial: () => net.connect((model.address() as net.AddressInfo).port, "127.0.0.1"),
       // The test seam: the real upstream is a local TLS server; the credential below is never used.
       relay: {
-        ...(scenario.apiPath === undefined ? { upstream: `https://localhost:${upstream.port}` } : {}),
+        upstream: `https://localhost:${upstream.port}`,
         ca: certificate.cert,
         credential: () => "unused",
       },

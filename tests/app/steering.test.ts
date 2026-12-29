@@ -146,7 +146,7 @@ describe("ConveyorService steering", () => {
     expect(steered).toHaveLength(1);
     expect(steered[0]).toMatchObject({ command: "codex", sandbox: "read-only", automaticApprovals: true });
     // The harness reads its own runner settings (such as Claude Code's apiUrl) from the runner it is given.
-    expect(steered[0]!.runner).toEqual(config.runners.codex);
+    expect<unknown>(steered[0]!.runner).toEqual(config.runners.codex);
     expect(capable.events.at(-1)).toEqual(["report", "The board is healthy."]);
     expect(steered[0]!.prompt).toContain("agent.reportProgress → tools.mcp__conveyor__agent_reportProgress");
 
