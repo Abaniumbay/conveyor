@@ -67,20 +67,17 @@ export const ENVIRONMENT_WAIT = "Waiting for the environment";
 export const MISSING_IMAGE = "example.com/conveyor-staging/does-not-exist:never";
 /** The line the staging deploy script writes before it fails. */
 export const DEPLOY_ERROR_LINE = "ERROR: staging deploy: the target refused the release";
-/** What an item's why says when the return limit stopped it. */
-export const RETURN_LIMIT_SENTENCE = "sent back the maximum number of times";
+/** How Conveyor's recorded stop reason begins when the return limit stopped the item. */
+export const RETURN_LIMIT_REASON = "Return loop guard tripped";
 /** What the code host reports when a branch has nothing to open a pull request for. */
 export const NOTHING_TO_CHANGE = "nothing to open a pull request for";
 /** The line the sample's CI step writes the one time it fails for an item the Operator clears. */
 export const CLEARS_ERROR_LINE = "ERROR: staging scenario: this check fails once";
 
 const lastStop = (outcome: Outcome) => outcome.transitions.filter((transition) => transition.kind === "stopped").at(-1);
-/** The line of the failure that sent the item back last: its `ERROR:` line, else its whole reason. */
-function lastSendBackLine(outcome: Outcome): string | null {
-  const reason = outcome.transitions.filter((transition) => transition.kind === "correction").at(-1)?.reason?.trim();
-  if (!reason) return null;
-  return reason.split("\n").map((line) => line.trim()).find((line) => line.includes("ERROR:")) ?? reason;
-}
+/** A recorded reason's `ERROR:` line, or null when it has none. */
+const errorLine = (reason: string | null | undefined): string | null =>
+  (reason ?? "").split("\n").map((line) => line.trim()).find((line) => line.includes("ERROR:")) ?? null;
 const notStopped = (outcome: Outcome): Array<[boolean, string]> => [
   [outcome.state === "stopped", `the item is ${outcome.state}, not stopped`],
   [stops(outcome) === 1, `it stopped ${stops(outcome)} times`],
@@ -134,13 +131,17 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "review-limit", labels: ["review-limit"], title: (tag) => `Add \`greet ${command(tag, "rl")}\` command`, body: (tag) => `${feature(command(tag, "rl"))} ${REVIEW_LIMIT_INSTRUCTION}`,
+    // Read from the stop Conveyor recorded, not from the why: the Operator's stop summary replaces the why in its own words.
     check: (outcome) => {
-      const line = lastSendBackLine(outcome);
+      const reason = lastStop(outcome)?.reason ?? "";
+      const line = errorLine(reason);
+      const earlier = outcome.transitions.filter((transition) => transition.kind === "correction").map((transition) => errorLine(transition.reason));
       return expectThat([
         ...notStopped(outcome),
-        [(outcome.whatHappened ?? "").includes(RETURN_LIMIT_SENTENCE), `the stop is not a return-limit stop: what happened is "${outcome.whatHappened ?? ""}"`],
-        [line !== null, "the item was never sent back"],
-        [line === null || outcome.why.includes(line), `why does not show the failure that sent it back last ("${line}")`],
+        [reason.startsWith(RETURN_LIMIT_REASON), `the stop is not a return-limit stop: its reason is "${reason.split("\n")[0] ?? ""}"`],
+        [earlier.length > 0, "the item was never sent back"],
+        [line !== null, "the stop does not show the failure line of the last CI run"],
+        [line === null || !earlier.includes(line), `the stop shows the failure of an earlier round ("${line}"), not of the last one`],
       ]);
     },
   },

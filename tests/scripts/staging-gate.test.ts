@@ -78,25 +78,29 @@ describe("deploy-fails", () => {
 
 describe("review-limit", () => {
   const check = scenario("review-limit").check;
-  const limit = "The item was sent back the maximum number of times (2) and still did not pass, so it stopped.";
+  const limitStop = (line: string) => ({ ...stopped, fromStage: "ci-gate", reason: `Return loop guard tripped: 2 returns used (maxReturns 2); last failure: CI failed\n${line}` });
   const good = outcome({
-    state: "stopped", whatHappened: limit, why: "Cause (certain): it was sent back with ERROR: staging scenario: round 2",
-    transitions: [sendBack("ERROR: staging scenario: round 1"), sendBack("CI failed\nERROR: staging scenario: round 2"), stopped],
+    state: "stopped", why: "The cause is not known.",
+    transitions: [sendBack("ERROR: staging scenario: round 1"), sendBack("CI failed\nERROR: staging scenario: round 2"), limitStop("ERROR: staging scenario: round 3")],
   });
-  test("AC-8.1 passes for one return-limit stop that shows the last failure line", () => expect(check(good)).toEqual([]));
+  test("AC-8.1 passes for one return-limit stop that shows the last failure line, whatever the Operator's why says", () => expect(check(good)).toEqual([]));
   test("AC-9.1 a stop of another kind is not a return-limit stop", () => {
-    const problems = check({ ...good, whatHappened: "The item stopped because a script step failed." });
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toContain("not a return-limit stop");
+    const problems = check({ ...good, transitions: [sendBack("ERROR: staging scenario: round 1"), { ...stopped, reason: "A script step failed.\nERROR: staging scenario: round 3" }] });
+    expect(problems).toEqual(['the stop is not a return-limit stop: its reason is "A script step failed."']);
   });
   test("AC-9.2 an item that never stopped is reported", () => {
-    expect(check(done({ whatHappened: "" }))).toEqual(expect.arrayContaining(["the item is done, not stopped", "it stopped 0 times"]));
+    expect(check(done())).toEqual(expect.arrayContaining(["the item is done, not stopped", "it stopped 0 times"]));
   });
-  test("AC-10.1 the failure of an earlier send-back is not enough", () => {
-    expect(check({ ...good, why: "ERROR: staging scenario: round 1" })).toEqual(['why does not show the failure that sent it back last ("ERROR: staging scenario: round 2")']);
+  test("AC-10.1 the failure of an earlier round is not enough", () => {
+    const earlier = { ...good, transitions: [sendBack("ERROR: staging scenario: round 1"), sendBack("ERROR: staging scenario: round 2"), limitStop("ERROR: staging scenario: round 2")] };
+    expect(check(earlier)).toEqual(['the stop shows the failure of an earlier round ("ERROR: staging scenario: round 2"), not of the last one']);
   });
-  test("AC-10.2 an unrelated why is the only problem", () => {
-    expect(check({ ...good, why: "The cause is not known." })).toHaveLength(1);
+  test("AC-10.2 a stop without the failure line is the only problem", () => {
+    const bare = { ...good, transitions: [sendBack("ERROR: staging scenario: round 1"), { ...stopped, reason: "Return loop guard tripped: 2 returns used; last failure: CI failed" }] };
+    expect(check(bare)).toEqual(["the stop does not show the failure line of the last CI run"]);
+  });
+  test("an item stopped at the limit without being sent back is reported", () => {
+    expect(check({ ...good, transitions: [limitStop("ERROR: staging scenario: round 3")] })).toEqual(["the item was never sent back"]);
   });
 });
 
