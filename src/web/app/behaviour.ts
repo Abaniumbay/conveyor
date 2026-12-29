@@ -334,6 +334,19 @@ function syncStickyHeight(root: ParentNode): void {
 }
 
 /** The connection and server status in the header, from the live state. */
+/** Opens the linked Summary section, scrolls its heading clear of the sticky link row and focuses it. */
+function jumpToSection(dialog: HTMLDialogElement, link: HTMLAnchorElement): void {
+  const section = dialog.querySelector(`[id="${CSS.escape(decodeURIComponent(link.hash.slice(1)))}"]`);
+  if (!(section instanceof HTMLDetailsElement)) return;
+  section.open = true;
+  const heading = section.querySelector("summary");
+  const panel = section.closest("[data-detail-panel]");
+  const row = link.closest("[data-summary-links]");
+  if (!(heading instanceof HTMLElement) || !(panel instanceof HTMLElement) || !row) return;
+  heading.focus({ preventScroll: true });
+  panel.scrollTop += heading.getBoundingClientRect().top - row.getBoundingClientRect().bottom - 4;
+}
+
 export function showConnection(root: ParentNode, state: LiveState): void {
   const status = root.querySelector("[data-server-status]");
   if (!(status instanceof HTMLElement)) return;
@@ -994,6 +1007,12 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
     const dialog = target.closest("dialog");
     if (dialog instanceof HTMLDialogElement) {
+      const jump = target.closest("[data-summary-link]");
+      if (jump instanceof HTMLAnchorElement) {
+        event.preventDefault();
+        jumpToSection(dialog, jump);
+        return;
+      }
       const tab = target.closest("[data-detail-tab]");
       if (tab) {
         view.tab = detailTab(tab.getAttribute("data-detail-tab"));

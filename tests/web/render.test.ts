@@ -2730,40 +2730,78 @@ describe("Summary sections", () => {
   });
 });
 
-describe("the Needs attention filter markup", () => {
-  const crit = (id: string, over: Partial<{ approved: boolean; manual: boolean; tests: number }>) => ({
-    id, text: `Text ${id}`, approved: over.approved ?? false, manual: over.manual ?? false, baseSatisfiedReason: null,
-    tests: Array.from({ length: over.tests ?? 0 }, (_, i) => ({ name: `t${i}`, file: "tests/a.test.ts", line: 1, description: null, sourceUrl: null })),
+describe("jump links in the item panel's Summary", () => {
+  const linkRowOf = (html: string) => html.match(/<nav class="summary-links"[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? "";
+  const textOf = (markup: string) => markup.replaceAll(/<[^>]*>/g, "").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim();
+  const anchorsOf = (html: string) => [...linkRowOf(html).matchAll(/<a href="#([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({ href: match[1]!, label: textOf(match[2]!) }));
+  const idCount = (html: string, id: string) => html.split(`id="${id}"`).length - 1;
+  const one = { id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false };
+  const minimal = (extra: Partial<IssueCardViewModel> = {}): IssueCardViewModel => ({
+    ...parent, labels: [], issueType: null, issueFields: [], todos: null, indicators: [], blocked: false, reason: null, activity: null, cost: null, duration: null,
+    parent: null, children: [], dependencies: [], manualGates: [], ...extra,
   });
-  const mixed = [
-    crit("AC-A", { approved: true }), crit("AC-B", { tests: 1 }), crit("AC-C", {}), crit("AC-D", { approved: true, tests: 2 }),
-    crit("AC-E", { manual: true }), crit("AC-F", { manual: true, approved: true }), crit("AC-G", { approved: true }),
-  ];
+  const indicator = (title: string): IssueCardViewModel["indicators"][number] => ({ ...ciView("passing", "2/2", "✓", "passing"), id: "ci", label: title });
+  const everything = minimal({
+    blocked: true, reason: "Stopped here", activity: "Running", labels: ["web"], issueType: "Feature", issueFields: [{ name: "Effort", value: "Medium" }],
+    dependencies: parent.dependencies,
+    todos: { items: [{ id: "a", text: "First", status: "done" }, { id: "b", text: "Second", status: "pending" }], total: 3, finished: 2, skipped: 0, current: null },
+    indicators: [indicator("CI")],
+    manualGates: [{ stageId: "review", kind: "board", gateId: null, required: true, waiting: true, approvedBy: null, approvedAt: null }],
+    testPlan: { cases: [{ id: "T1", criterionId: "AC-404", kind: "behaviour", proves: "strays" }], constraints: { mustNotTouch: ["x"], reuse: [], redLines: [] } },
+  });
+  const allLabels = ["Blocking reason", "Item facts", "Relationships", "CI", "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
 
-  test("AC-1.1 and AC-10.1: starts with the filter off, every criterion listed, and counts the 5 needing attention", () => {
-    const html = renderIssueDetails({ ...parent, acceptanceCriteria: mixed });
-    for (const id of ["A", "B", "C", "D", "E", "F", "G"]) expect(html).toContain(`Text AC-${id}`);
-    expect(html).toContain('aria-pressed="false"');
-    expect(html).toMatch(/Needs attention \((<!-- -->)?5(<!-- -->)?\)/);
-    expect(html).not.toContain("No criteria need attention");
+  test("AC-1.1: one labelled row opens the Summary panel, before the status line", () => {
+    const html = renderIssueDetails(everything);
+    expect(html.split("data-summary-links").length - 1).toBe(1);
+    const summary = html.slice(html.indexOf('data-detail-panel="summary"'), html.indexOf('data-detail-panel="conversation"'));
+    expect(summary).toContain('<nav class="summary-links" aria-label="Jump to a section"');
+    expect(summary.indexOf("data-summary-links")).toBeLessThan(summary.indexOf("details-status"));
+    expect(html.slice(html.indexOf('data-detail-panel="conversation"'))).not.toContain("data-summary-links");
   });
 
-  test("AC-10.2: counts distinct criteria", () => {
-    const html = renderIssueDetails({ ...parent, acceptanceCriteria: [crit("AC-C", {}), crit("AC-D", { approved: true, tests: 2 })] });
-    expect(html).toMatch(/Needs attention \((<!-- -->)?1(<!-- -->)?\)/);
+  test("AC-2.1, AC-4.1, AC-10.2: every section has one link to its single id, labelled with its heading", () => {
+    const html = renderIssueDetails(everything);
+    const anchors = anchorsOf(html);
+    expect(anchors.map((anchor) => anchor.label)).toEqual(allLabels);
+    expect(new Set(anchors.map((anchor) => anchor.href)).size).toBe(anchors.length);
+    for (const anchor of anchors) expect(idCount(html, anchor.href)).toBe(1);
+    expect(html.split('class="summary-section').length - 1).toBe(allLabels.length);
+    expect(linkRowOf(html)).toMatch(/^<nav class="summary-links" aria-label="[^"]+"/);
+    expect(headingOf(html, "todos")).toContain("Todos");
   });
 
-  test("AC-12.1: says none need attention while still listing the criteria", () => {
-    const html = renderIssueDetails({ ...parent, acceptanceCriteria: [crit("AC-D", { approved: true, tests: 1 }), crit("AC-F", { manual: true, approved: true })] });
-    expect(html).toContain("No criteria need attention");
-    expect(html).toMatch(/Needs attention \((<!-- -->)?0(<!-- -->)?\)/);
-    expect(html).toContain("Text AC-D");
-    expect(html).toContain("Text AC-F");
+  test("AC-2.2: two panels in one page never share an id", () => {
+    const html = `${renderIssueDetails(everything)}${renderIssueDetails({ ...everything, id: "other", number: 42 })}`;
+    const dialogs = html.split('<dialog class="issue-details').slice(1);
+    expect(dialogs.length).toBe(2);
+    const ids = [...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]!);
+    for (const dialog of dialogs) for (const anchor of anchorsOf(dialog)) {
+      expect(dialog).toContain(`id="${anchor.href}"`);
+      expect(ids.filter((id) => id === anchor.href).length).toBe(1);
+    }
   });
 
-  test("AC-12.4: no criteria keeps the existing empty message", () => {
-    const html = renderIssueDetails({ ...parent, acceptanceCriteria: [] });
-    expect(html).toContain("No acceptance criteria recorded.");
-    expect(html).not.toContain("No criteria need attention");
+  test("AC-3.1: an item with few sections lists only those", () => {
+    expect(anchorsOf(renderIssueDetails(minimal())).map((anchor) => anchor.label)).toEqual(["Acceptance criteria"]);
+  });
+
+  test("AC-3.2: a roll-up has no Acceptance criteria link", () => {
+    const html = renderIssueDetails(minimal({ labels: ["web"], children: [one] }));
+    expect(anchorsOf(html).map((anchor) => anchor.label)).toEqual(["Relationships", "Source labels"]);
+    expect(html).not.toContain('data-summary-section="acceptance-criteria"');
+  });
+
+  test("AC-3.3: the sparsest panel (a roll-up with no labels) links only its relationships, never an empty row", () => {
+    const html = renderIssueDetails(minimal({ children: [one] }));
+    expect(anchorsOf(html).map((anchor) => anchor.label)).toEqual(["Relationships"]);
+  });
+
+  test("AC-4.2: a user-provided section name is escaped in its link", () => {
+    const title = "<b>x</b> & Averyveryverylongwordaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const html = renderIssueDetails(minimal({ indicators: [indicator(title)] }));
+    expect(linkRowOf(html)).not.toContain("<b>");
+    expect(linkRowOf(html)).toContain("&lt;b>x&lt;/b> &amp; Averyvery");
+    expect(anchorsOf(html).map((anchor) => anchor.label)).toContain(title);
   });
 });
