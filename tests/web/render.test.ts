@@ -7,6 +7,26 @@ import { BUILD } from "../../src/version";
 import { dashboardCss, graphCss, quotaHeaderCss, themeInitScript } from "../../src/web/styles";
 import type { DashboardView, DashboardViewModel, IssueCardViewModel, ReportViewModel } from "../../src/web/types";
 
+/** The markup of one Summary section, from its opening <details> to the matching close (rows nest their own). */
+function sectionOf(html: string, key: string): string {
+  const at = html.indexOf(`data-summary-section="${key}"`);
+  if (at < 0) return "";
+  const start = html.lastIndexOf("<details", at);
+  let depth = 0;
+  for (const match of html.slice(start).matchAll(/<details[ >]|<\/details>/g)) {
+    depth += match[0] === "</details>" ? -1 : 1;
+    if (depth === 0) return html.slice(start, start + match.index + match[0].length);
+  }
+  return html.slice(start);
+}
+/** The text of a section's heading. */
+function headingOf(html: string, key: string): string {
+  const section = sectionOf(html, key);
+  return section.slice(section.indexOf("<summary"), section.indexOf("</summary>")).replaceAll(/<[^>]*>/g, " ").replaceAll(/\s+/g, " ").trim();
+}
+const blockedBoxOf = (html: string) => sectionOf(html, "blocking-reason");
+const isOpen = (html: string, key: string) => / open(?=[ =]|$)/.test(sectionOf(html, key).split(">")[0] ?? "");
+
 const parent: IssueCardViewModel = {
   id: "parent",
   repository: "sample",
@@ -852,7 +872,7 @@ describe("renderDashboard", () => {
   });
 
   const FULL_REASON = "The same required CI failure repeated. Another automatic retry will not fix it.\n\nFirst failure: https://example.com/pull/1 at abc1234.\n\n(fail) dashboard live refresh position > keeps Recent usable";
-  const blockedBox = (html: string) => html.slice(html.indexOf('<section class="blocked-summary"'), html.indexOf("</section>", html.indexOf('<section class="blocked-summary"')));
+  const blockedBox = (html: string) => sectionOf(html, "blocking-reason");
   const needsYouList = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
 
   test("with an explanation the Blocking reason box shows the sentence and the options, and View full result stays", () => {
@@ -1102,14 +1122,14 @@ describe("renderDashboard", () => {
     expect(html).toContain('<span class="todo-progress-count">2/4</span>');
     expect(html).toContain('class="todo todo--skipped"');
     expect(html).toContain("Skipped · ");
-    expect(html).toContain("2/4, 1 skipped");
+    expect(html).toContain("1 of 4 done, 1 skipped");
     expect(html).toContain("Tenant &lt;b>settings&lt;/b> endpoint");
     expect(html).not.toContain("<b>settings</b>");
     expect(html).toContain('class="todo todo--done"');
     expect(html).toContain('class="todo todo--in_progress"');
     expect(html).toContain('<span class="todo-note">admin auth first</span>');
     expect(html.match(/class="todo-progress"/g)).toHaveLength(1);
-    expect(html.match(/aria-label="Todos"/g)).toHaveLength(1);
+    expect(html.match(/data-summary-section="todos"/g)).toHaveLength(1);
   });
 
   test("shows no card todo progress once nothing is left open, keeping the details checklist", () => {
@@ -1120,7 +1140,7 @@ describe("renderDashboard", () => {
       };
       const html = renderDashboard({ ...dashboard, selectedIssue: issue, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [backlogIssue] });
       expect(html).not.toContain('class="todo-progress"');
-      expect(html.match(/aria-label="Todos"/g)).toHaveLength(1);
+      expect(html.match(/data-summary-section="todos"/g)).toHaveLength(1);
     }
   });
 
@@ -1762,12 +1782,17 @@ describe("renderDashboard", () => {
     expect(html).toContain("Required foundation");
     expect(html).toContain('<span class="relation-group relation-group--blocked">Waiting on</span><a class="dep-chip" href="/issues/foundation/39" title="Open foundation">#39</a>');
     expect(html).toContain('class="relation-link--satisfied"');
-    expect(html).toContain("Issue relationships for #41");
+    expect(html).toContain('data-summary-section="relationships"');
     expect(html).toContain(">Working</strong>");
     expect(html).toContain("Keyboard usable");
     expect(html).toContain("Running verification");
     expect(html).toContain("Waiting for checks");
-    expect(html).toContain('<section class="blocked-summary" aria-label="Blocking reason"><h3>Blocking reason</h3><p class="blocked-summary-text">Waiting for checks</p>');
+    expect(html).toMatch(/data-summary-section="blocking-reason"[\s\S]*<p class="blocked-summary-text">Waiting for checks<\/p>/);
+  });
+
+  test("styles the board columns and shows what needs the person", () => {
+    const html = renderDashboard({ ...dashboard, selectedIssue: parent });
+
     expect(html).toContain('border-left:16px solid var(--repo-color,var(--line))');
     expect(html).toContain('.blocked-summary{margin:.75rem 0 0;');
     expect(html).toContain('color:var(--stop)');
@@ -1894,7 +1919,7 @@ describe("renderDashboard", () => {
     });
 
     expect(html).toContain(`class="issue-status-context" title="${reason}"`);
-    expect(html).toContain(`<section class="blocked-summary" aria-label="Blocking reason"><h3>Blocking reason</h3><p class="blocked-summary-text">${reason}</p>`);
+    expect(blockedBoxOf(html)).toContain(`<div class="summary-body"><p class="blocked-summary-text">${reason}</p>`);
     expect(html).toContain(".stage{width:min(20rem,86vw);min-width:min(20rem,86vw);max-width:min(20rem,86vw);flex:0 0 min(20rem,86vw)}");
     expect(html).toContain(".issue-status-context{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
   });
@@ -2115,7 +2140,7 @@ test("renders one accessible marker for each criterion evidence state", () => {
     ],
   });
 
-  expect(html).toContain('<details class="criterion-evidence">');
+  expect(html).toContain('<details class="criterion-evidence" data-criterion-id="AC-1">');
   expect(html).toContain('class="criterion-state criterion-state--approved" aria-label="Approved"');
   expect(html).toContain('aria-hidden="true">☑☑</span> Approved');
   expect(html).toContain('class="criterion-state criterion-state--waiting" aria-label="Waiting"');
@@ -2209,39 +2234,145 @@ test("styles criterion states with theme variables and removes the generic list 
 });
 
 describe("test plan in item details", () => {
-  const plan = {
-    cases: [
-      { id: "T1", criterionId: "AC-1", kind: "behaviour", proves: "shows <cases>" },
-      { id: "T2", criterionId: "AC-2", kind: "negative", proves: "hides empty" },
-    ],
-    constraints: { mustNotTouch: ["src/engine"], reuse: ["testPlanOf"], redLines: [] },
+  const criterion = (id: string, text: string, extra: Partial<IssueCardViewModel["acceptanceCriteria"][number]> = {}) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [], ...extra });
+  const testCase = (id: string, criterionId: string, kind = "behaviour", proves = `proves ${id}`) => ({ id, criterionId, kind, proves });
+  const noConstraints = { mustNotTouch: [], reuse: [], redLines: [] };
+  const withPlan = (cases: ReturnType<typeof testCase>[], constraints: { mustNotTouch: string[]; reuse: string[]; redLines: string[] } = noConstraints) => ({ cases, constraints });
+  const childless = (extra: Partial<IssueCardViewModel> = {}) => ({ ...parent, blocked: false, reason: null, children: [], ...extra });
+  const rollup = (extra: Partial<IssueCardViewModel> = {}) => ({ ...childless(), children: [{ id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false }], ...extra });
+  const rowOf = (html: string, id: string) => {
+    const start = html.indexOf(`data-criterion-id="${id}"`);
+    return html.slice(start, html.indexOf("</details>", start));
   };
-  const criteria = [
-    { id: "AC-1", text: "First", approved: false, manual: false, baseSatisfiedReason: null, tests: [] },
-    { id: "AC-2", text: "Second", approved: false, manual: false, baseSatisfiedReason: null, tests: [] },
-  ];
+  const occurrences = (html: string, text: string) => html.split(text).length - 1;
+  const criteria = [criterion("AC-1", "First"), criterion("AC-2", "Second"), criterion("AC-3", "Third")];
 
-  test("shows each case under its criterion with id, kind and what it proves", () => {
-    const html = renderIssueDetails({ ...parent, acceptanceCriteria: criteria, testPlan: plan });
-    const first = html.slice(html.indexOf('data-test-plan-criterion="AC-1"'), html.indexOf('data-test-plan-criterion="AC-2"'));
-    expect(first).toContain("T1");
-    expect(first).toContain("behaviour");
-    expect(first).toContain("shows &lt;cases>");
-    expect(first).not.toContain("T2");
-    expect(html.slice(html.indexOf('data-test-plan-criterion="AC-2"'))).toContain("negative");
+  test("AC-30.1: each criterion's row holds exactly the cases recorded for its ID", () => {
+    const plan = withPlan([testCase("T1", "AC-1", "behaviour", "shows <cases>"), testCase("T2", "AC-1", "edge"), testCase("T3", "AC-2", "negative"), testCase("T9", "AC-9")]);
+    const html = renderIssueDetails(childless({ acceptanceCriteria: criteria, testPlan: plan }));
+    const first = rowOf(html, "AC-1");
+    for (const text of ["T1", "T2", "behaviour", "edge", "shows &lt;cases>"]) expect(first).toContain(text);
+    expect(first).not.toContain("T3");
+    expect(first).not.toContain("T9");
+    const second = rowOf(html, "AC-2");
+    expect(second).toContain("T3");
+    expect(second).not.toContain("T1");
+    expect(rowOf(html, "AC-3")).not.toContain("data-test-case");
   });
 
-  test("shows the plan's constraints and omits empty groups", () => {
-    const html = renderIssueDetails({ ...parent, acceptanceCriteria: criteria, testPlan: plan });
-    expect(html).toContain("data-test-plan-constraints");
-    expect(html).toContain("src/engine");
-    expect(html).toContain("testPlanOf");
-    expect(html).not.toContain("Red lines");
+  test("AC-31.1: a criterion with cases has its text exactly once", () => {
+    const plan = withPlan([testCase("T1", "AC-1"), testCase("T2", "AC-1")], { mustNotTouch: ["x"], reuse: [], redLines: [] });
+    const html = renderIssueDetails(childless({ acceptanceCriteria: [criterion("AC-1", "Only once please")], testPlan: plan }));
+    expect(occurrences(html, "Only once please")).toBe(1);
+    expect(html).not.toContain("data-test-plan-criterion");
   });
 
-  test("shows no test plan section without a plan", () => {
-    expect(renderIssueDetails({ ...parent, acceptanceCriteria: criteria, testPlan: null })).not.toContain("Test plan");
-    expect(renderIssueDetails({ ...parent, acceptanceCriteria: criteria })).not.toContain("Test plan");
+  test("AC-32.1: a roll-up item with hidden criteria lists every case in the Test plan fallback, grouped by criterion ID", () => {
+    const plan = withPlan([testCase("T1", "AC-1"), testCase("T2", "AC-1", "edge"), testCase("T3", "AC-2", "negative")]);
+    const html = renderIssueDetails(rollup({ acceptanceCriteria: criteria, testPlan: plan }));
+    expect(html).not.toContain('data-summary-section="acceptance-criteria"');
+    const section = sectionOf(html, "test-plan");
+    const one = section.slice(section.indexOf('data-test-plan-criterion="AC-1"'), section.indexOf('data-test-plan-criterion="AC-2"'));
+    expect(one).toContain("T1");
+    expect(one).toContain("T2");
+    expect(one).toContain("edge");
+    expect(one).not.toContain("T3");
+    expect(section.slice(section.indexOf('data-test-plan-criterion="AC-2"'))).toContain("T3");
+    for (const id of ["T1", "T2", "T3"]) expect(occurrences(html, `data-test-case="${id}"`)).toBe(1);
+  });
+
+  test("AC-33.1: cases of a criterion ID that is not displayed are listed under that ID in the fallback", () => {
+    const plan = withPlan([testCase("T1", "AC-1"), testCase("T7", "AC-7", "behaviour", "orphan case")]);
+    const section = sectionOf(renderIssueDetails(childless({ acceptanceCriteria: [criterion("AC-1", "First")], testPlan: plan })), "test-plan");
+    expect(section).toContain('data-test-plan-criterion="AC-7"');
+    expect(section).toContain("T7");
+    expect(section).toContain("orphan case");
+    expect(section).not.toContain("T1");
+  });
+
+  test("AC-33.2: every planned case appears exactly once, with or without roll-up", () => {
+    const plan = withPlan([testCase("T1", "AC-1"), testCase("T2", "AC-2"), testCase("T3", "AC-5"), testCase("T4", "AC-5"), testCase("T5", "AC-6")]);
+    for (const issue of [childless({ acceptanceCriteria: criteria.slice(0, 2), testPlan: plan }), rollup({ acceptanceCriteria: criteria.slice(0, 2), testPlan: plan })]) {
+      const html = renderIssueDetails(issue);
+      for (const id of ["T1", "T2", "T3", "T4", "T5"]) expect(occurrences(html, `data-test-case="${id}"`)).toBe(1);
+    }
+  });
+
+  test("AC-34.1: no fallback when every case belongs to a displayed criterion", () => {
+    const html = renderIssueDetails(childless({ acceptanceCriteria: criteria, testPlan: withPlan([testCase("T1", "AC-1"), testCase("T2", "AC-2")]) }));
+    expect(html).not.toContain('data-summary-section="test-plan"');
+    expect(html).not.toContain("Test plan");
+  });
+
+  test("AC-34.2: no fallback without a plan, or for a roll-up whose plan has no cases", () => {
+    for (const issue of [childless({ acceptanceCriteria: criteria, testPlan: null }), childless({ acceptanceCriteria: criteria }), rollup({ testPlan: withPlan([], { mustNotTouch: [], reuse: ["x"], redLines: [] }) })]) {
+      const html = renderIssueDetails(issue);
+      expect(html).not.toContain('data-summary-section="test-plan"');
+      expect(html).not.toContain("Test plan");
+    }
+    expect(renderIssueDetails(rollup({ testPlan: withPlan([], { mustNotTouch: [], reuse: ["x"], redLines: [] }) }))).toContain('data-summary-section="constraints"');
+  });
+
+  test("AC-35.1: a criterion with linked tests and cases keeps its source links", () => {
+    const tests = [
+      { name: "renders <safely>", file: "tests/web/render.test.ts", line: 47, description: null, sourceUrl: "https://example.com/owner/repo/blob/verified-head/tests/web/render.test.ts#L47" },
+      { name: "no line", file: "tests/web/no-line.test.ts", line: null, description: null, sourceUrl: "https://example.com/owner/repo/blob/recorded-head/tests/web/no-line.test.ts" },
+      { name: "no link", file: "tests/web/none.test.ts", line: 3, description: null, sourceUrl: null },
+    ];
+    const html = renderIssueDetails(childless({ acceptanceCriteria: [criterion("AC-1", "First", { tests })], testPlan: withPlan([testCase("T1", "AC-1")]) }));
+    const row = rowOf(html, "AC-1");
+    expect(row).toContain('href="https://example.com/owner/repo/blob/verified-head/tests/web/render.test.ts#L47"');
+    expect(row).toContain('href="https://example.com/owner/repo/blob/recorded-head/tests/web/no-line.test.ts"');
+    expect(row).toContain("tests/web/render.test.ts:47");
+    expect(row).toContain('<span class="criterion-test-location">tests/web/none.test.ts:3</span>');
+    expect(row).toContain("T1");
+  });
+
+  test("AC-36.2: Constraints stands beside the fallback, not inside it, also on a roll-up item", () => {
+    const html = renderIssueDetails(rollup({ testPlan: withPlan([testCase("T1", "AC-1")], { mustNotTouch: ["keep out"], reuse: [], redLines: [] }) }));
+    expect(sectionOf(html, "test-plan")).not.toContain("keep out");
+    expect(sectionOf(html, "constraints")).toContain("keep out");
+    expect(sectionOf(html, "constraints")).not.toContain("data-test-case");
+  });
+
+  test("AC-8: the Constraints heading counts every recorded constraint, in the singular for one", () => {
+    const many = renderIssueDetails(childless({ testPlan: withPlan([], { mustNotTouch: ["a", "b"], reuse: ["c"], redLines: ["d", "e", "f"] }) }));
+    expect(headingOf(many, "constraints")).toContain("6 constraints");
+    const one = headingOf(renderIssueDetails(childless({ testPlan: withPlan([], { mustNotTouch: [], reuse: [], redLines: ["no mocks"] }) })), "constraints");
+    expect(one).toContain("1 constraint");
+    expect(one).not.toContain("1 constraints");
+  });
+
+  test("AC-37 to AC-39: each group shows under its own label, red lines last", () => {
+    const only = (constraints: { mustNotTouch: string[]; reuse: string[]; redLines: string[] }) => sectionOf(renderIssueDetails(childless({ testPlan: withPlan([], constraints) })), "constraints");
+    const touch = only({ mustNotTouch: ["src/engine", "src/db/migrations.ts"], reuse: [], redLines: [] });
+    expect(touch).toMatch(/Must not touch<\/strong><ul[^>]*><li>src\/engine<\/li><li>src\/db\/migrations.ts<\/li>/);
+    expect(touch).not.toContain("Reuse");
+    expect(touch).not.toContain("Red lines");
+    const reuse = only({ mustNotTouch: [], reuse: ["testPlanOf", "renderIssueDetails"], redLines: [] });
+    expect(reuse).toMatch(/Reuse<\/strong><ul[^>]*><li>testPlanOf<\/li><li>renderIssueDetails<\/li>/);
+    expect(reuse).not.toContain("Must not touch");
+    const all = only({ mustNotTouch: ["a"], reuse: ["b"], redLines: ["no mocks", "no new dependency"] });
+    expect(all).toMatch(/Red lines<\/strong><ul[^>]*><li>no mocks<\/li><li>no new dependency<\/li>/);
+    expect(all.indexOf("Red lines")).toBeGreaterThan(all.indexOf("Reuse"));
+    expect(all.indexOf("Reuse")).toBeGreaterThan(all.indexOf("Must not touch"));
+    expect(occurrences(all, "no mocks")).toBe(1);
+  });
+
+  test("AC-40: no Constraints section without constraint entries or without a plan", () => {
+    for (const testPlan of [withPlan([testCase("T1", "AC-1")]), null, undefined]) {
+      const html = renderIssueDetails(childless({ acceptanceCriteria: [criterion("AC-1", "First")], ...(testPlan === undefined ? {} : { testPlan }) }));
+      expect(html).not.toContain('data-summary-section="constraints"');
+      expect(html).not.toContain("Constraints");
+    }
+  });
+
+  test("AC-9: the fallback heading counts the cases the fallback holds", () => {
+    const three = renderIssueDetails(rollup({ testPlan: withPlan([testCase("T1", "AC-1"), testCase("T2", "AC-1"), testCase("T3", "AC-2")]) }));
+    expect(headingOf(three, "test-plan")).toContain("3 cases");
+    const two = renderIssueDetails(childless({ acceptanceCriteria: [criterion("AC-1", "First")], testPlan: withPlan([testCase("T1", "AC-1"), testCase("T2", "AC-9"), testCase("T3", "AC-9")]) }));
+    expect(headingOf(two, "test-plan")).toContain("2 cases");
+    expect(headingOf(two, "test-plan")).not.toContain("3 cases");
   });
 });
 
@@ -2254,7 +2385,7 @@ describe("parent details", () => {
 
   test("hide the Acceptance criteria section, even with stored criteria or none", () => {
     const html = renderIssueDetails({ ...parent, children: [rel(1, "Part", false)] });
-    for (const text of ['aria-label="Acceptance criteria"', "data-criterion-evidence", "Acceptance criteria", "Keyboard usable"]) expect(html).not.toContain(text);
+    for (const text of ['data-summary-section="acceptance-criteria"', "data-criterion-evidence", "Acceptance criteria", "Keyboard usable"]) expect(html).not.toContain(text);
     const empty = renderIssueDetails({ ...parent, acceptanceCriteria: [], children: [rel(1, "Part", false)] });
     expect(empty).not.toContain("No acceptance criteria recorded.");
     expect(empty).not.toContain("Acceptance criteria");
@@ -2262,15 +2393,14 @@ describe("parent details", () => {
 
   test("a childless item keeps its criteria section and empty state", () => {
     const html = renderIssueDetails(parent);
-    expect(html).toContain('aria-label="Acceptance criteria"');
-    expect(html).toContain("<h3>Acceptance criteria</h3>");
+    expect(html).toContain('data-summary-section="acceptance-criteria"');
     expect(html).toContain("Keyboard usable");
     expect(renderIssueDetails({ ...parent, acceptanceCriteria: [] })).toContain("No acceptance criteria recorded.");
   });
 
   test("the board dialog follows the same rule", () => {
     const html = renderDashboard({ ...dashboard, stages: dashboard.stages, selectedIssue: { ...parent, children: [rel(1, "Part", false, "Review")] } });
-    expect(html).not.toContain('aria-label="Acceptance criteria"');
+    expect(html).not.toContain('data-summary-section="acceptance-criteria"');
     expect(html).toContain("Children:");
   });
 
@@ -2458,5 +2588,144 @@ describe("the stop cause correction in the Reports drill-down", () => {
     const reader = renderDashboard({ ...dashboard, view: "reports", report, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" } });
     expect(reader).toContain("Other; Open");
     expect(reader).not.toContain("data-stop-cause-form");
+  });
+});
+
+describe("Summary sections", () => {
+  const quiet = (extra: Partial<IssueCardViewModel> = {}): IssueCardViewModel => ({ ...parent, blocked: false, reason: null, activity: null, cost: null, duration: null, ...extra });
+  const todoItems = (...statuses: ("done" | "skipped" | "in_progress" | "pending")[]) => statuses.map((status, index) => ({ id: `t${index}`, text: `Todo ${index}`, status }));
+  const todos = (...statuses: ("done" | "skipped" | "in_progress" | "pending")[]) => ({
+    finished: statuses.filter((status) => status === "done" || status === "skipped").length,
+    skipped: statuses.filter((status) => status === "skipped").length,
+    total: statuses.length, current: null, items: todoItems(...statuses),
+  });
+  const gate = (stageId: string, waiting: boolean, required = true) => ({ stageId, gateId: null, kind: "board" as const, required, waiting, approvedBy: null, approvedAt: null });
+  const indicator = (id: string, label: string, stateWord: string, state: "passing" | "running" | "failed" | "unknown" = "passing") => ({
+    id, label, state, symbol: "✓", stateWord, progress: "1/1", detail: "ok", url: null, observedAt: "2026-10-01T00:00:00Z", reference: null, entries: [],
+  });
+  const ruleCases = [{ id: "T1", criterionId: "AC-1", kind: "behaviour", proves: "p" }, { id: "T2", criterionId: "AC-2", kind: "behaviour", proves: "p" }];
+  const rolled = (extra: Partial<IssueCardViewModel> = {}) => quiet({ children: [{ id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false }], ...extra });
+
+  test("AC-3.2: without a headline the Blocking reason heading carries the short reason", () => {
+    expect(headingOf(renderIssueDetails({ ...parent, stopExplanation: null, reason: "Waiting for checks" }), "blocking-reason")).toContain("Waiting for checks");
+  });
+
+  test("AC-3.1 render: the Blocking reason heading carries the stop headline", () => {
+    expect(headingOf(renderIssueDetails({ ...parent, reason: "long raw text", stopHeadline: "Review found two blocking findings" }), "blocking-reason")).toContain("Review found two blocking findings");
+  });
+
+  test("AC-4.2: Manual gate approvals counts zero waiting approvals", () => {
+    expect(headingOf(renderIssueDetails(quiet({ manualGates: [gate("review", false, false)] })), "manual-gates")).toContain("0 waiting");
+    expect(headingOf(renderIssueDetails(quiet({ manualGates: [gate("a", true), gate("b", true), gate("c", false)] })), "manual-gates")).toContain("2 waiting");
+  });
+
+  test("AC-5 and AC-6: the Todos heading counts done todos, with skipped shown separately", () => {
+    const five = headingOf(renderIssueDetails(quiet({ todos: todos("done", "done", "skipped", "in_progress", "pending") })), "todos");
+    expect(five).toContain("2 of 5 done");
+    expect(five).not.toContain("3 of 5");
+    expect(five).toContain("1 skipped");
+    expect(headingOf(renderIssueDetails(quiet({ todos: todos("done", "done") })), "todos")).toContain("2 of 2 done");
+    const none = headingOf(renderIssueDetails(quiet({ todos: todos("done", "in_progress", "pending") })), "todos");
+    expect(none).toContain("1 of 3 done");
+    expect(none).not.toContain("skipped");
+  });
+
+  test("AC-7: the criteria heading counts only recorded reviewer approval", () => {
+    const row = (id: string, approved: boolean, extra = {}) => ({ id, text: id, approved, manual: false, baseSatisfiedReason: null, tests: [], ...extra });
+    expect(headingOf(renderIssueDetails(quiet({ acceptanceCriteria: [row("AC-1", true), row("AC-2", false), row("AC-3", true)] })), "acceptance-criteria")).toContain("2 of 3 approved");
+    const linked = { name: "t", file: "f.test.ts", line: 1, description: null, sourceUrl: null };
+    expect(headingOf(renderIssueDetails(quiet({ acceptanceCriteria: [row("AC-1", false, { tests: [linked] }), row("AC-2", false, { manual: true }), row("AC-3", true)] })), "acceptance-criteria")).toContain("1 of 3 approved");
+  });
+
+  test("AC-10: the Relationships heading counts parent, blockers and children", () => {
+    const rel = (number: number) => ({ id: `r${number}`, repository: "sample", number, title: `R${number}`, url: null, satisfied: false });
+    expect(headingOf(renderIssueDetails(quiet({ parent: rel(1), dependencies: [rel(2), rel(3)], children: [rel(4), rel(5), rel(6)] })), "relationships")).toContain("6 related items");
+    const one = headingOf(renderIssueDetails(quiet({ parent: rel(1), dependencies: [], children: [] })), "relationships");
+    expect(one).toContain("1 related item");
+    expect(one).not.toContain("1 related items");
+  });
+
+  test("AC-11: each indicator is its own section whose heading names its status", () => {
+    const html = renderIssueDetails(quiet({ indicators: [indicator("ci", "CI", "Failing", "failed"), indicator("quality", "Quality", "Waiting", "running")] }));
+    expect(html.match(/data-summary-section="indicator-/g)).toHaveLength(2);
+    expect(headingOf(html, "indicator-ci")).toContain("CI");
+    expect(headingOf(html, "indicator-ci")).toContain("Failing");
+    expect(headingOf(html, "indicator-quality")).toContain("Waiting");
+  });
+
+  test("AC-12: the issue fields heading counts the displayed chips", () => {
+    expect(headingOf(renderIssueDetails(quiet({ issueType: "Feature", issueFields: [{ name: "Effort", value: "Medium" }, { name: "Area", value: "Web" }] })), "issue-fields")).toContain("3 fields");
+    expect(headingOf(renderIssueDetails(quiet({ issueType: null, issueFields: [{ name: "Effort", value: "Medium" }] })), "issue-fields")).toContain("1 field");
+    const typeOnly = headingOf(renderIssueDetails(quiet({ issueType: "Bug", issueFields: [] })), "issue-fields");
+    expect(typeOnly).toContain("1 field");
+    expect(typeOnly).not.toContain("1 fields");
+  });
+
+  test("AC-13: the Source labels heading counts the labels", () => {
+    expect(headingOf(renderIssueDetails(quiet({ labels: ["feature", "priority: high", "web"] })), "source-labels")).toContain("3 labels");
+    const one = headingOf(renderIssueDetails(quiet({ labels: ["feature"] })), "source-labels");
+    expect(one).toContain("1 label");
+    expect(one).not.toContain("1 labels");
+  });
+
+  test("AC-14.2: the Item facts heading names only the facts that are available", () => {
+    const note = headingOf(renderIssueDetails(quiet({ reason: "Note from source" })), "item-facts");
+    expect(note).toContain("Source note");
+    for (const absent of ["Usage", "Duration", "Current step"]) expect(note).not.toContain(absent);
+    const blocked = headingOf(renderIssueDetails({ ...parent, blocked: true, reason: "stopped", activity: null, duration: null, cost: "$1" }), "item-facts");
+    expect(blocked).toContain("Usage");
+    expect(blocked).not.toContain("Source note");
+    expect(headingOf(renderIssueDetails(quiet({ activity: "A", cost: "$1", duration: "1s" })), "item-facts")).toMatch(/Current step.*Usage.*Duration/);
+  });
+
+  test("AC-15: Blocking reason starts open when blocked or explained, and is absent otherwise", () => {
+    expect(isOpen(renderIssueDetails({ ...parent, blocked: true, reason: "Waiting for checks" }), "blocking-reason")).toBe(true);
+    const explained = renderIssueDetails({ ...parent, blocked: false, reason: null, stopExplanation: explanation("Fix it.") });
+    expect(sectionOf(explained, "blocking-reason")).not.toBe("");
+    expect(isOpen(explained, "blocking-reason")).toBe(true);
+    const none = renderIssueDetails(quiet());
+    expect(none).not.toContain('data-summary-section="blocking-reason"');
+    expect(none).not.toContain("Blocking reason");
+  });
+
+  test("AC-16 and AC-17: Manual gate approvals starts open only with a waiting approval", () => {
+    const waiting = renderIssueDetails(quiet({ csrfToken: "t", manualGates: [gate("review", true)] }), true);
+    expect(isOpen(waiting, "manual-gates")).toBe(true);
+    expect(sectionOf(waiting, "manual-gates")).toContain('action="/manual-gates/approve"');
+    const settled = renderIssueDetails(quiet({ manualGates: [{ ...gate("a", false), approvedBy: "admin", approvedAt: "2026-10-14T12:00:00Z" }, gate("b", false, false)] }));
+    expect(sectionOf(settled, "manual-gates")).not.toBe("");
+    expect(isOpen(settled, "manual-gates")).toBe(false);
+  });
+
+  test("AC-18 to AC-25: list and metadata sections start collapsed", () => {
+    const html = renderIssueDetails(quiet({
+      todos: todos("done", "pending"), testPlan: { cases: ruleCases, constraints: { mustNotTouch: [], reuse: ["x"], redLines: [] } },
+      indicators: [indicator("ci", "CI", "Passing"), indicator("quality", "Quality", "Passing")], labels: ["feature"],
+    }));
+    for (const key of ["acceptance-criteria", "todos", "constraints", "relationships", "indicator-ci", "indicator-quality", "issue-fields", "source-labels"]) {
+      expect(sectionOf(html, key)).not.toBe("");
+      expect(isOpen(html, key)).toBe(false);
+    }
+    const fallback = renderIssueDetails(rolled({ testPlan: { cases: ruleCases.slice(0, 2), constraints: { mustNotTouch: [], reuse: [], redLines: [] } } }));
+    expect(sectionOf(fallback, "test-plan")).not.toBe("");
+    expect(isOpen(fallback, "test-plan")).toBe(false);
+  });
+
+  test("AC-26: Item facts starts open and shows its facts", () => {
+    const html = renderIssueDetails(quiet({ activity: "Running verification", duration: "3m 12s" }));
+    expect(isOpen(html, "item-facts")).toBe(true);
+    expect(sectionOf(html, "item-facts")).toContain("Current step");
+    expect(sectionOf(html, "item-facts")).toContain("Running verification");
+  });
+
+  test("AC-36.1: Constraints is a section of its own, outside any Test plan", () => {
+    const html = renderIssueDetails(quiet({
+      acceptanceCriteria: [{ id: "AC-1", text: "First", approved: false, manual: false, baseSatisfiedReason: null, tests: [] }],
+      testPlan: { cases: [ruleCases[0]!], constraints: { mustNotTouch: ["a"], reuse: ["b"], redLines: ["c"] } },
+    }));
+    expect(sectionOf(html, "constraints")).not.toBe("");
+    expect(html).not.toContain("data-test-plan");
+    expect(html).not.toContain('data-summary-section="test-plan"');
+    expect(sectionOf(html, "acceptance-criteria")).not.toContain("a</li>");
   });
 });

@@ -1146,7 +1146,7 @@ describe("dashboard live refresh position", () => {
 
       await page.locator('article.issue[data-issue-id="target"] .card-open').click();
       await page.waitForFunction(() => document.querySelector('dialog.issue-details[open]'));
-      const evidence = page.locator("[data-criterion-evidence]");
+      const evidence = page.locator('[data-summary-section="acceptance-criteria"]');
       expect(await evidence.textContent()).toContain("no tests linked");
       expect(await evidence.textContent()).toContain("manual");
       expect(await evidence.getByLabel("Waiting").count()).toBe(1);
@@ -1167,17 +1167,200 @@ describe("dashboard live refresh position", () => {
       ];
       revision = "criterion-evidence-2";
       currentDashboard = dashboard(revision, [refreshed]);
-      await page.waitForFunction(() => document.querySelector("[data-criterion-evidence]")?.textContent?.includes("refreshes evidence"));
+      await page.waitForFunction(() => document.querySelector('[data-summary-section="acceptance-criteria"]')?.textContent?.includes("refreshes evidence"));
 
       expect(await evidence.textContent()).toContain("☑☑ Approved");
       expect(await evidence.getByLabel("Approved").count()).toBe(1);
       expect(await evidence.getByLabel("Manual").count()).toBe(1);
       expect(await evidence.locator("a.criterion-test-location").getAttribute("href")).toContain("/blob/verified-head/tests/web/refresh-position.test.ts#L579");
+      // AC-35.2: the link is reachable once the person opens the section and the row.
+      await evidence.locator(":scope > summary").tap();
+      await evidence.locator('[data-criterion-id="AC-1"] summary').tap();
+      expect(await evidence.locator("a.criterion-test-location").isVisible()).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     } finally {
       server.stop(true);
     }
   }, 30_000);
+
+  const criterion = (id: string, text: string, extra: Partial<IssueCardViewModel["acceptanceCriteria"][number]> = {}) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [], ...extra });
+  const sectionIn = (page: Awaited<ReturnType<Browser["newPage"]>>, key: string) => page.locator(`dialog.issue-details[open] [data-summary-section="${key}"]`);
+  const openNow = (page: Awaited<ReturnType<Browser["newPage"]>>, key: string) => sectionIn(page, key).evaluate((element) => (element as HTMLDetailsElement).open);
+  async function openTarget(page: Awaited<ReturnType<Browser["newPage"]>>, port: number | undefined) {
+    await signIn(page, port);
+    await page.locator('article.issue[data-issue-id="target"] .card-open').click();
+    await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]"));
+  }
+  const todo = (id: string, text: string, status: "done" | "pending" = "pending") => ({ id, text, status });
+  const todosOf = (...items: ReturnType<typeof todo>[]) => ({ finished: items.filter((item) => item.status === "done").length, skipped: 0, total: items.length, current: null, items });
+  const rel = (number: number, title: string) => ({ id: `rel-${number}`, repository: "sample", number, title, url: null, satisfied: false });
+
+  test("AC-27.1, AC-27.2: sections the person expanded stay expanded across live patches", async () => {
+    let revision = "r1";
+    const base = () => {
+      const target = issue("target", 20, "Target item");
+      target.todos = todosOf(todo("a", "First todo"));
+      target.acceptanceCriteria = [criterion("AC-1", "Criterion one")];
+      target.parent = rel(5, "Parent item");
+      return target;
+    };
+    let currentDashboard = dashboard(revision, [base()]);
+    const server = startDashboard({ dashboard: () => currentDashboard, revision: () => revision });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+      await openTarget(page, server.port);
+      for (const key of ["todos", "acceptance-criteria", "relationships"]) await sectionIn(page, key).locator(":scope > summary").click();
+
+      const patched = base();
+      patched.todos = todosOf(todo("a", "First todo"), todo("b", "Added later"));
+      patched.acceptanceCriteria = [criterion("AC-1", "Criterion one", { approved: true })];
+      revision = "r2";
+      currentDashboard = dashboard(revision, [patched]);
+      await page.locator("dialog.issue-details[open]").getByText("Added later").waitFor();
+      for (const key of ["todos", "acceptance-criteria", "relationships"]) expect(await openNow(page, key)).toBe(true);
+      expect(await page.getByText("Criterion one").isVisible()).toBe(true);
+
+      const retitled = base();
+      retitled.title = "Target item renamed";
+      revision = "r3";
+      currentDashboard = dashboard(revision, [retitled]);
+      await page.locator("dialog.issue-details[open] .details-header h2", { hasText: "renamed" }).waitFor();
+      const labelled = base();
+      labelled.title = "Target item renamed";
+      labelled.labels = ["new-label"];
+      revision = "r4";
+      currentDashboard = dashboard(revision, [labelled]);
+      await sectionIn(page, "source-labels").waitFor();
+      for (const key of ["todos", "acceptance-criteria", "relationships"]) expect(await openNow(page, key)).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("AC-28.1: sections the person collapsed stay collapsed across a live patch", async () => {
+    let revision = "r1";
+    const base = (activity: string, reason: string) => {
+      const target = issue("target", 20, "Target item");
+      target.blocked = true;
+      target.reason = reason;
+      target.activity = activity;
+      return target;
+    };
+    let currentDashboard = dashboard(revision, [base("Step one", "First reason")]);
+    const server = startDashboard({ dashboard: () => currentDashboard, revision: () => revision });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+      await openTarget(page, server.port);
+      expect(await openNow(page, "blocking-reason")).toBe(true);
+      expect(await openNow(page, "item-facts")).toBe(true);
+      await sectionIn(page, "blocking-reason").locator(":scope > summary").click();
+      await sectionIn(page, "item-facts").locator(":scope > summary").click();
+
+      revision = "r2";
+      currentDashboard = dashboard(revision, [base("Step two", "Second reason")]);
+      await page.waitForFunction(() => document.querySelector('dialog.issue-details[open] [data-summary-section="item-facts"] .summary-meta')?.textContent?.includes("Current step") && document.querySelector('dialog.issue-details[open] [data-summary-section="item-facts"] dd')?.textContent === "Step two");
+      expect(await openNow(page, "blocking-reason")).toBe(false);
+      expect(await openNow(page, "item-facts")).toBe(false);
+      expect(await page.locator("dialog.issue-details[open]").getByRole("button", { name: "View full result" }).isVisible()).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("AC-29.1: the collapsed criteria heading follows approval progress and stays collapsed", async () => {
+    let revision = "r1";
+    const withApproved = (approved: number) => {
+      const target = issue("target", 20, "Target item");
+      target.acceptanceCriteria = [criterion("AC-1", "One", { approved: approved >= 1 }), criterion("AC-2", "Two", { approved: approved >= 2 })];
+      return target;
+    };
+    let currentDashboard = dashboard(revision, [withApproved(0)]);
+    const server = startDashboard({ dashboard: () => currentDashboard, revision: () => revision });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+      await openTarget(page, server.port);
+      const heading = sectionIn(page, "acceptance-criteria").locator(":scope > summary");
+      expect(await heading.innerText()).toContain("0 of 2 approved");
+      for (const [count, text] of [[1, "1 of 2 approved"], [2, "2 of 2 approved"]] as const) {
+        revision = `r${count + 1}`;
+        currentDashboard = dashboard(revision, [withApproved(count)]);
+        await page.waitForFunction((expected) => document.querySelector('dialog.issue-details[open] [data-summary-section="acceptance-criteria"] summary')?.textContent?.includes(expected), text);
+        expect(await openNow(page, "acceptance-criteria")).toBe(false);
+      }
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("AC-44.1: a tap opens collapsed headings on a 360 px touch phone, each a usable target", async () => {
+    const target = issue("target", 20, "Target item");
+    target.todos = todosOf(todo("a", "Tap todo"));
+    target.acceptanceCriteria = [criterion("AC-1", "Tap criterion")];
+    const server = startDashboard({ dashboard: () => dashboard("r1", [target]), revision: () => "r1" });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+      await signIn(page, server.port);
+      await page.locator('article.issue[data-issue-id="target"] .card-open').tap();
+      await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]"));
+      for (const [key, text] of [["todos", "Tap todo"], ["acceptance-criteria", "Tap criterion"]] as const) {
+        const heading = sectionIn(page, key).locator(":scope > summary");
+        expect((await heading.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(24);
+        expect(await page.getByText(text).isVisible()).toBe(false);
+        await heading.tap();
+        expect(await openNow(page, key)).toBe(true);
+        expect(await page.getByText(text).isVisible()).toBe(true);
+      }
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("AC-45.1: with every section open and long unbroken content nothing overflows 360 px, also for a roll-up", async () => {
+    const long = (word: string) => `${word}${"x".repeat(130)}`;
+    const target = issue("target", 20, "Target item");
+    Object.assign(target, {
+      blocked: true, reason: long("reason"), stopHeadline: long("headline"), activity: long("activity"), labels: [long("label")],
+      issueType: long("type"), issueFields: [{ name: "Field", value: long("value") }], todos: todosOf(todo("a", long("todo"))),
+      parent: rel(5, long("parent")), dependencies: [rel(6, long("blocker"))],
+      acceptanceCriteria: [criterion("AC-1", long("criterion"), { tests: [{ name: long("name"), file: `tests/${long("file")}.test.ts`, line: 3, description: long("description"), sourceUrl: null }] })],
+      testPlan: { cases: [{ id: "T1", criterionId: "AC-1", kind: "behaviour", proves: long("proves") }, { id: "T2", criterionId: "AC-9", kind: "edge", proves: long("orphan") }], constraints: { mustNotTouch: [long("keep")], reuse: [long("reuse")], redLines: [long("line")] } },
+      manualGates: [{ stageId: long("stage"), gateId: null, kind: "board", required: true, waiting: true, approvedBy: null, approvedAt: null }],
+    });
+    const rolled = issue("target", 20, "Target item");
+    Object.assign(rolled, { children: [rel(7, long("child"))], testPlan: { cases: [{ id: "T1", criterionId: "AC-1", kind: "behaviour", proves: long("proves") }], constraints: { mustNotTouch: [long("keep")], reuse: [], redLines: [] } } });
+    for (const subject of [target, rolled]) {
+      const server = startDashboard({ dashboard: () => dashboard("r1", [subject]), revision: () => "r1" });
+      try {
+        browser = await chromium.launch({ headless: true });
+        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+        await signIn(page, server.port);
+        await page.locator('article.issue[data-issue-id="target"] .card-open, [data-family-row="target"] .family-details').first().tap();
+        await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]"));
+        // Opening one section never closes another, so tapping the first closed heading until none is left opens them all.
+        for (const closed of ["[data-summary-section]:not([open]) > summary", "details.criterion-evidence:not([open]) > summary"]) {
+          const headings = page.locator(`dialog.issue-details[open] ${closed}`);
+          for (let remaining = await headings.count(); remaining > 0; remaining -= 1) await headings.first().tap();
+          expect(await headings.count()).toBe(0);
+        }
+        const widths = await page.evaluate(() => {
+          const dialog = document.querySelector("dialog.issue-details[open]") as HTMLElement;
+          const edges = [...dialog.querySelectorAll("[data-summary-section], [data-summary-section] > summary")].map((element) => element.getBoundingClientRect().right);
+          return { document: document.documentElement.scrollWidth, dialog: dialog.scrollWidth, innerWidth: window.innerWidth, widest: Math.max(...edges) };
+        });
+        expect(widths.document).toBeLessThanOrEqual(widths.innerWidth);
+        expect(widths.dialog).toBeLessThanOrEqual(widths.innerWidth);
+        expect(widths.widest).toBeLessThanOrEqual(widths.innerWidth);
+      } finally {
+        server.stop(true);
+        await browser?.close();
+        browser = null;
+      }
+    }
+  }, 60_000);
 
   test("a live update leaves the scroll position alone when nothing moved, so a scroll in progress finishes", async () => {
     const cards = Array.from({ length: 40 }, (_, index) => issue(`card-${index}`, index + 2, `Card ${index}`));
@@ -1886,6 +2069,7 @@ describe("dashboard live refresh position", () => {
       commandDelay = 1_000;
       await page.locator('article.issue[data-issue-id="switch"] .card-open').click();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open] .manual-gate-switch"));
+      await page.locator('dialog.issue-details[open] [data-summary-section="manual-gates"] > summary').click();
       await page.locator("dialog.issue-details[open] .manual-gate-switch").click();
       await Promise.all([page.waitForURL("**/board"), page.keyboard.press("Escape")]);
       await page.locator('article.issue[data-issue-id="next"] .card-open').click();

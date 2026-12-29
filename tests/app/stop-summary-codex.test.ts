@@ -201,8 +201,8 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     expect(fallback.whatHappened).toBe("The item is blocked and cannot go on until something it needs is put right.");
     expect(fallback.options.map((option) => option.kind)).toEqual(["retry-now", "pause"]);
     const html = renderDashboard(model);
-    const start = html.indexOf('<section class="blocked-summary"');
-    const box = html.slice(start, html.indexOf("</section>", start));
+    const start = html.lastIndexOf("<details", html.indexOf('data-summary-section="blocking-reason"'));
+    const box = html.slice(start, html.indexOf("</details>", start));
     expect(box).toContain(fallback.whatHappened);
     expect(box).not.toContain("unavailable for this account");
     expect(box).not.toContain("second line of the log");

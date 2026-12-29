@@ -210,7 +210,7 @@ async function signIn(page: Page, url: string) {
   await page.locator('input[name="username"]').fill("operator");
   await page.locator('input[name="password"]').fill(password);
   await Promise.all([page.waitForURL((url) => url.pathname === "/"), page.locator('button[type="submit"]').click()]);
-  await page.locator(".issue-title", { hasText: "Before" }).waitFor();
+  await page.locator(".issue-title, .family-title").filter({ hasText: "Before" }).first().waitFor();
 }
 
 describe("dashboard application", () => {
@@ -254,37 +254,226 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
-  test("shows the test plan beside the criteria in a browser", async () => {
-    const criterion = (id: string, text: string) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [] });
-    const app = startApp({ issue: {
-      acceptanceCriteria: [criterion("AC-1", "First criterion"), criterion("AC-2", "Second criterion")],
-      testPlan: {
-        cases: [
-          { id: "T1", criterionId: "AC-1", kind: "behaviour", proves: "the first thing works" },
-          { id: "T2", criterionId: "AC-2", kind: "negative", proves: "the second thing is refused" },
-        ],
-        constraints: { mustNotTouch: ["src/engine"], reuse: ["testPlanOf"], redLines: ["no mocks"] },
-      },
-    } });
+  const criterionRow = (id: string, text: string, extra: Partial<IssueCardViewModel["acceptanceCriteria"][number]> = {}) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [], ...extra });
+  async function openDetails(page: Page, app: { url: string }) {
+    await signIn(page, app.url);
+    const family = page.locator(".family-details").first();
+    if (await family.count() > 0) await family.click();
+    else await page.locator(".issue-title", { hasText: "Before" }).click();
+    await page.locator("dialog[open] .details-header h2").waitFor();
+  }
+  const section = (page: Page, key: string) => page.locator(`dialog[open] [data-summary-section="${key}"]`);
+  const isOpenNow = (page: Page, key: string) => section(page, key).evaluate((element) => (element as HTMLDetailsElement).open);
+  const planned = { cases: [
+    { id: "T1", criterionId: "AC-1", kind: "behaviour", proves: "the first thing works" },
+    { id: "T2", criterionId: "AC-2", kind: "negative", proves: "the second thing is refused" },
+  ], constraints: { mustNotTouch: ["src/engine"], reuse: ["testPlanOf"], redLines: ["no mocks"] } };
+
+  test("AC-30.2, AC-31.2, AC-36.1: criterion rows open to their own cases, the text shows once, Constraints is its own section", async () => {
+    const app = startApp({ issue: { acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")], testPlan: planned } });
     try {
       browser = await chromium.launch();
       const page = await browser.newPage();
-      await signIn(page, app.url);
-      await page.locator(".issue-title", { hasText: "Before" }).click();
-      await page.locator("dialog[open] .details-header h2").waitFor();
-      const first = page.locator('dialog[open] [data-test-plan-criterion="AC-1"]');
-      await first.waitFor();
+      await openDetails(page, app);
+      await section(page, "acceptance-criteria").locator("summary").first().click();
+      const first = page.locator('dialog[open] [data-criterion-id="AC-1"]');
+      await first.locator("summary").click();
       const firstText = await first.innerText();
       expect(firstText).toContain("T1");
-      expect(firstText).toContain("behaviour");
       expect(firstText).toContain("the first thing works");
       expect(firstText).not.toContain("T2");
-      const secondText = await page.locator('dialog[open] [data-test-plan-criterion="AC-2"]').innerText();
+      const second = page.locator('dialog[open] [data-criterion-id="AC-2"]');
+      await second.locator("summary").click();
+      const secondText = await second.innerText();
       expect(secondText).toContain("T2");
-      expect(secondText).toContain("negative");
       expect(secondText).toContain("the second thing is refused");
-      const constraints = await page.locator("dialog[open] [data-test-plan-constraints]").innerText();
-      for (const text of ["src/engine", "testPlanOf", "no mocks"]) expect(constraints).toContain(text);
+      expect(secondText).not.toContain("T1");
+      // Every section open: the criterion text is shown once.
+      for (const element of await page.locator("dialog[open] [data-summary-section]:not([open])").all()) await element.locator("summary").first().click();
+      expect(await page.locator("dialog[open]").getByText("First criterion").locator("visible=true").count()).toBe(1);
+      const constraints = section(page, "constraints");
+      expect(await constraints.evaluate((element) => element.parentElement?.getAttribute("data-detail-panel"))).toBe("summary");
+      expect(await constraints.evaluate((element) => element.closest("[data-test-plan]") === null)).toBe(true);
+      expect(await page.locator('dialog[open] [data-summary-section="test-plan"]').count()).toBe(0);
+      const text = await constraints.innerText();
+      for (const expected of ["Must not touch", "Reuse", "Red lines", "src/engine", "testPlanOf", "no mocks"]) expect(text).toContain(expected);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-1.1, AC-2.2: a click opens a collapsed Todos section and a second click closes it", async () => {
+    const todos = { finished: 1, skipped: 0, total: 2, current: null, items: [{ id: "a", text: "Write test", status: "done" as const }, { id: "b", text: "Make it pass", status: "pending" as const }] };
+    const app = startApp({ issue: { todos } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      expect(await isOpenNow(page, "todos")).toBe(false);
+      expect(await page.getByText("Make it pass").isVisible()).toBe(false);
+      await section(page, "todos").locator("summary").click();
+      expect(await isOpenNow(page, "todos")).toBe(true);
+      expect(await page.getByText("Make it pass").isVisible()).toBe(true);
+      await section(page, "todos").locator("summary").click();
+      expect(await isOpenNow(page, "todos")).toBe(false);
+      expect(await page.getByText("Make it pass").isVisible()).toBe(false);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-1.2: Acceptance criteria opens to its rows", async () => {
+    const app = startApp({ issue: { acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")] } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      expect(await page.getByText("First criterion").isVisible()).toBe(false);
+      await section(page, "acceptance-criteria").locator("summary").first().click();
+      expect(await isOpenNow(page, "acceptance-criteria")).toBe(true);
+      expect(await page.getByText("First criterion").isVisible()).toBe(true);
+      expect(await page.getByText("Second criterion").isVisible()).toBe(true);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-2.1, AC-3.1: a blocked item's Blocking reason closes on click and its heading keeps the stop headline", async () => {
+    const app = startApp({ issue: { blocked: true, reason: "long raw text ".repeat(30), stopHeadline: "Review found two blocking findings" } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      const full = page.locator("dialog[open]").getByRole("button", { name: "View full result" });
+      expect(await full.isVisible()).toBe(true);
+      await section(page, "blocking-reason").locator("summary").click();
+      expect(await isOpenNow(page, "blocking-reason")).toBe(false);
+      expect(await full.isVisible()).toBe(false);
+      expect(await section(page, "blocking-reason").locator("summary").innerText()).toContain("Review found two blocking findings");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-4.1: the collapsed Manual gate approvals heading counts only waiting approvals", async () => {
+    const gate = (stageId: string, waiting: boolean) => ({ stageId, gateId: null, kind: "board" as const, required: true, waiting, approvedBy: null, approvedAt: null });
+    const app = startApp({ issue: { manualGates: [gate("a", true), gate("b", true), gate("c", false)] } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      expect(await isOpenNow(page, "manual-gates")).toBe(true);
+      await section(page, "manual-gates").locator("summary").click();
+      const heading = await section(page, "manual-gates").locator("summary").innerText();
+      expect(heading).toContain("2 waiting");
+      expect(heading).not.toContain("3 waiting");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-14.1: the collapsed Item facts heading lists its facts in order", async () => {
+    const app = startApp({ issue: { activity: "Running verification", cost: "$0.42", duration: "3m 12s" } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      await section(page, "item-facts").locator("summary").click();
+      const heading = await section(page, "item-facts").locator("summary").innerText();
+      expect(heading.indexOf("Current step")).toBeGreaterThanOrEqual(0);
+      expect(heading.indexOf("Usage")).toBeGreaterThan(heading.indexOf("Current step"));
+      expect(heading.indexOf("Duration")).toBeGreaterThan(heading.indexOf("Usage"));
+      expect(await page.getByText("Running verification").isVisible()).toBe(false);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-32.2: a roll-up item's Test plan fallback opens to its cases grouped by criterion", async () => {
+    const child = { id: "c1", repository: "sample", number: 99, title: "Child", url: null, satisfied: false };
+    const cases = [
+      { id: "T1", criterionId: "AC-1", kind: "behaviour", proves: "one" }, { id: "T2", criterionId: "AC-1", kind: "edge", proves: "two" },
+      { id: "T3", criterionId: "AC-2", kind: "negative", proves: "three" },
+    ];
+    const app = startApp({ issue: { children: [child], acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")], testPlan: { cases, constraints: { mustNotTouch: [], reuse: [], redLines: [] } } } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      await section(page, "test-plan").locator("summary").click();
+      expect(await isOpenNow(page, "test-plan")).toBe(true);
+      const text = await section(page, "test-plan").innerText();
+      const order = ["AC-1", "T1", "T2", "AC-2", "T3"].map((needle) => text.indexOf(needle));
+      expect(order.every((index) => index >= 0)).toBe(true);
+      expect([...order].sort((left, right) => left - right)).toEqual(order);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  const richIssue = (): Partial<IssueCardViewModel> => ({
+    blocked: true, reason: "Checks failed", stopHeadline: "Checks failed", activity: "Running verification", cost: "$1", duration: "1m",
+    manualGates: [{ stageId: "implementation", gateId: null, kind: "board", required: true, waiting: true, approvedBy: null, approvedAt: null }],
+    todos: { finished: 0, skipped: 0, total: 1, current: null, items: [{ id: "a", text: "Todo", status: "pending" }] },
+    acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")],
+    testPlan: { cases: planned.cases, constraints: planned.constraints },
+    parent: { id: "p", repository: "sample", number: 5, title: "Parent", url: null, satisfied: false },
+    indicators: [{ id: "ci", label: "CI", state: "passing", symbol: "✓", stateWord: "Passing", progress: "1/1", detail: "ok", url: null, observedAt: "2026-10-01T00:00:00Z", reference: null, entries: [] }],
+    issueType: "Feature", labels: ["web"],
+  });
+
+  test("AC-41.1, AC-41.2: Tab reaches every section heading, which shows a focus ring in both themes", async () => {
+    const app = startApp({ issue: richIssue() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      const keys = await page.locator("dialog[open] [data-summary-section]").evaluateAll((elements) => elements.map((element) => element.getAttribute("data-summary-section") ?? ""));
+      expect(keys.length).toBeGreaterThanOrEqual(9);
+      for (const theme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator("dialog[open] [data-detail-tab=\"summary\"]").focus();
+        const reached: string[] = [];
+        for (let step = 0; step < 80 && reached.length < keys.length; step += 1) {
+          await page.keyboard.press("Tab");
+          const focused = await page.evaluate(() => {
+            const active = document.activeElement;
+            const owner = active?.tagName === "SUMMARY" && active.parentElement?.hasAttribute("data-summary-section") ? active.parentElement.getAttribute("data-summary-section") : null;
+            if (!owner || !active) return null;
+            const style = getComputedStyle(active);
+            return { owner, ring: (style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0) || style.boxShadow !== "none" };
+          });
+          if (focused) {
+            expect(focused.ring).toBe(true);
+            reached.push(focused.owner);
+          }
+        }
+        expect(reached).toEqual(keys);
+        expect(new Set(reached)).toEqual(new Set(keys));
+      }
+    } finally {
+      app.stop();
+    }
+  }, 60_000);
+
+  test("AC-42.1, AC-43.1: Enter and Space each open then close the focused Todos heading without scrolling", async () => {
+    const todos = { finished: 0, skipped: 0, total: 1, current: null, items: [{ id: "a", text: "Make it pass", status: "pending" as const }] };
+    const app = startApp({ issue: { todos } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      for (const key of ["Enter", "Space"]) {
+        await section(page, "todos").locator("summary").focus();
+        const before = await page.locator("dialog[open]").evaluate((element) => element.scrollTop);
+        await page.keyboard.press(key);
+        expect(await isOpenNow(page, "todos")).toBe(true);
+        expect(await page.getByText("Make it pass").isVisible()).toBe(true);
+        await page.keyboard.press(key);
+        expect(await isOpenNow(page, "todos")).toBe(false);
+        expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("SUMMARY");
+        expect(await page.locator("dialog[open]").evaluate((element) => element.scrollTop)).toBe(before);
+      }
     } finally {
       app.stop();
     }

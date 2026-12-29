@@ -3,6 +3,7 @@
 
 import { Fragment } from "preact";
 
+import { SummarySection } from "./disclosure";
 import { formatDuration } from "./format";
 import type { IndicatorViewModel, IssueCardViewModel } from "./types";
 
@@ -45,11 +46,9 @@ function IndicatorSection({ indicator }: { indicator: IndicatorViewModel }) {
   const reference = indicator.reference;
   const referenceUrl = safeHref(reference?.url ?? null);
   return (
-    <section class={`indicator indicator--${indicator.state}`} data-indicator={indicator.id} aria-label={`${indicator.label} status`}>
-      <h3>
-        {url ? <a href={url} target="_blank" rel="noopener noreferrer">{indicator.label}</a> : indicator.label}{" "}
-        <span class={`indicator-state indicator-state--${indicator.state}`}>{indicator.symbol} {indicator.stateWord}</span>
-      </h3>
+    <SummarySection name={`indicator-${indicator.id}`} class={`indicator indicator--${indicator.state}`} title={indicator.label}
+      meta={<span class={`indicator-state indicator-state--${indicator.state}`}>{indicator.symbol} {indicator.stateWord}</span>}>
+      {url && <p class="indicator-link"><a href={url} target="_blank" rel="noopener noreferrer">Open {indicator.label} ↗</a></p>}
       <p class="indicator-detail">
         {indicator.detail}
         {reference && <> · {referenceUrl ? <a href={referenceUrl} target="_blank" rel="noopener noreferrer"><code>{reference.label}</code></a> : <code>{reference.label}</code>}</>}
@@ -69,7 +68,7 @@ function IndicatorSection({ indicator }: { indicator: IndicatorViewModel }) {
           })}
         </ul>
       )}
-    </section>
+    </SummarySection>
   );
 }
 
