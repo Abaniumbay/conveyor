@@ -12,6 +12,7 @@ import { STOPPED_ISSUE_STATES } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { ConversationStore, ItemStore, JournalStore, RecoveryStore, RunLogStore, AccountStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
+import { withEventContext } from "../events/context";
 import { log } from "../log/logger";
 import { scheduledQuestionAnswerEvidence } from "../questions";
 import type { ItemReader } from "../source/types";
@@ -390,7 +391,8 @@ export class Recovery {
     if (store.currentStopId(issue.id) !== stopId || store.recoveryStop(stopId)?.status !== "owned") return false;
     const note = `Operator recovery: every required check is green on the current head ${green.headSha.slice(0, 7)} (${green.names.join(", ")}); resuming the item.`;
     try {
-      await this.#deps.retry(issue.id, note, undefined, stopId);
+      // The Operator's recovery owns the stop and ends it here, whichever delivery reported the green result.
+      await withEventContext({ actor: { kind: "agent", id: null } }, () => this.#deps.retry(issue.id, note, undefined, stopId));
     } catch (error) {
       log.warn("Recovery could not resume a green item", {}, error);
       return false;

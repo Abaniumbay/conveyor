@@ -1526,6 +1526,8 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
     await w.settle();
     expect(w.store.recoveryStop("stop-1")?.status).toBe("cleared");
     expect(w.labelWrites).toHaveLength(1);
+    // The Operator's recovery ended the stop, whichever delivery reported the green result.
+    expect(w.store.reports().clearances()).toEqual([{ stop_id: "stop-1", actor: "Operator" }]);
     await owner.deliver();
     expect(owner.sent).toEqual([]);
     expect(w.ci.reruns).toEqual(["id-build"]);
