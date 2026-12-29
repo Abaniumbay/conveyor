@@ -54,12 +54,6 @@ test("no stale Bun 1.4.2 pin remains under .github", async () => {
   }
 });
 
-test("every setup-python step pins the string 3.15", async () => {
-  const steps = await withUses("actions/setup-python");
-  expect(steps.length).toBeGreaterThanOrEqual(2);
-  for (const step of steps) expect(step.with?.["python-version"]).toBe("3.15");
-});
-
 test("package.json pins playwright exactly", async () => {
   const pkg = JSON.parse(await read("package.json"));
   expect(pkg.devDependencies.playwright).toBe("1.66.1");
@@ -72,24 +66,6 @@ test("bun.lock resolves playwright and playwright-core to 1.66.1", async () => {
   expect(lock).toContain('"playwright-core": ["playwright-core@1.66.1"');
   expect(lock).toContain('"playwright-core": "1.66.1"');
   expect([...lock.matchAll(/playwright(?:-core)?@(\d[^"]*)"/g)].every((m) => m[1] === "1.66.1")).toBe(true);
-});
-
-test("quality/requirements.txt pins lizard 1.26.2", async () => {
-  const lines = (await read("quality/requirements.txt"))
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith("#"));
-  expect(lines.filter((l) => l.startsWith("lizard"))).toEqual(["lizard==1.26.2"]);
-});
-
-test("quality limits are unchanged", async () => {
-  expect(JSON.parse(await read("quality/limits.json"))).toEqual({
-    version: 1,
-    cyclomaticComplexity: 15,
-    functionLines: 80,
-    parameters: 6,
-    changedLineCoverage: 80,
-  });
 });
 
 test("bun.lock agrees with package.json and resolves at or above each floor", async () => {
@@ -114,6 +90,8 @@ test("action references are major-only and consistent", async () => {
   const refs = new Map<string, Set<string>>();
   for (const step of await allSteps()) {
     if (!step.uses || step.uses.startsWith("./")) continue;
+    // The shared quality gate is pinned to its exact release, which quality-gate-workflow.test.ts checks.
+    if (step.uses === "Abaniumbay/quality-gate@v1.1.0") continue;
     const m = step.uses.match(/^([^@]+)@(v\d+)$/);
     expect(m, step.uses).not.toBeNull();
     const [, action, tag] = m as string[] as [string, string, string];

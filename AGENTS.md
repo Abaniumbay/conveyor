@@ -32,7 +32,7 @@ Run these from the repository root.
 | --- | --- |
 | Install dependencies | `bun install --frozen-lockfile` |
 | Everything CI runs (tests + typecheck) | `bun run check` |
-| Quality report (run before pushing, after a coverage test run) | `bun run quality` |
+| Quality report (complexity, changed-line coverage, architecture, suppressions) | CI runs the shared `Abaniumbay/quality-gate` action; limits and rules are in `quality/config.toml` |
 | Tests only | `bun run test` (a 60-second limit per test; plain `bun test` gives it to the first file only) |
 | One test file | `bun test tests/app/retention.test.ts` |
 | Tests whose name matches | `bun test -t "returns to implementation"` |
@@ -44,7 +44,7 @@ Run these from the repository root.
 | Check for unmarked breaking changes | `bun run scripts/check-breaking-changes.ts --base origin/main` |
 | Regenerate dashboard screenshots | `bun run docs:screenshots` (needs `bunx playwright install chromium` once) |
 | Run the CLI from source | `bun run src/cli.ts --help` |
-| List architecture boundary violations | `bun run scripts/architecture-boundaries.ts` |
+| List architecture boundary violations | `bun run scripts/architecture-boundaries.ts --check` prints each violation not in `scripts/architecture-allowlist.json` as `path:line: message` and exits non-zero when there is one; without `--check` it prints every violation as JSON |
 
 `bun run check` must pass before you push. Never push code you have not seen pass.
 

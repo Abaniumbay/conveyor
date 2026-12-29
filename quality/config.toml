@@ -1,0 +1,27 @@
+version = 1
+base = "origin/main"
+
+[limits]
+cyclomatic-complexity = 15
+function-lines = 80
+parameters = 6
+changed-line-coverage = 80
+
+# One suite: Bun's LCOV from `bun test --coverage --coverage-reporter=lcov`.
+[[coverage]]
+name = "app"
+report = "coverage/lcov.info"
+format = "lcov"
+include = ["src/**"]
+exclude = [
+  # The migrations are SQL schema steps, not logic the unit tests measure.
+  "src/db/migrations.ts",
+  # The dashboard application runs only in a browser, where the Playwright suites exercise it, so it never reaches `bun test --coverage`.
+  "src/web/app/**",
+]
+
+# Boundary violations (scripts/architecture-boundaries.ts) that are not in scripts/architecture-allowlist.json.
+[[architecture]]
+name = "boundaries"
+command = ["bun", "run", "scripts/architecture-boundaries.ts", "--check"]
+format = "lines"
