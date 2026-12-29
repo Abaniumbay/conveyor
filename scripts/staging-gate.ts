@@ -25,6 +25,8 @@ export interface Outcome {
   merged?: boolean;
   /** Who cleared the item's stop, as the dashboard's report records it; null when none did; absent when the scenario does not read it. */
   clearedBy?: string | null;
+  /** What the item waits for, as `conveyor item show` names it; absent when it waits for nothing. */
+  blocker?: string;
 }
 
 export interface Scenario {
@@ -38,6 +40,8 @@ export interface Scenario {
   facts?: Array<"merged" | "clearedBy">;
   /** What is wrong with the outcome; empty when the scenario passed. */
   check: (outcome: Outcome) => string[];
+  /** When the outcome is settled, if not when the item stops or is done. */
+  final?: (outcome: Outcome) => boolean;
 }
 
 /** Asked of the builder of the review-limit item: a returned item that makes no new commit stops as a CI stop, not at the return limit. */
@@ -48,6 +52,7 @@ const feature = (name: string) =>
   `Add a \`${name}\` subcommand to bin/greet.mjs that prints \`Good ${name}, <name>!\`, with the same default for a missing name as the other subcommands. Add a test in test/ and mention it in README.md.`;
 
 const isDone = (outcome: Outcome) => outcome.state === "done";
+const STOPPED_OR_DONE = ["done", "stopped", "error", "blocked", "rejected", "needs-intervention", "needs-input"];
 const stops = (outcome: Outcome) => outcome.transitions.filter((transition) => transition.kind === "stopped").length;
 const expectThat = (problems: Array<[boolean, string]>) => problems.filter(([holds]) => !holds).map(([, problem]) => problem);
 const probeFailure = (words: string[]) => (outcome: Outcome) => expectThat([
@@ -56,8 +61,8 @@ const probeFailure = (words: string[]) => (outcome: Outcome) => expectThat([
   ...words.map((word): [boolean, string] => [outcome.why.includes(word), `why does not show "${word}"`]),
 ]);
 
-/** What the container engine reports when it cannot prepare the image (`<engine> could not pull image <reference> ...`). */
-export const CONTAINER_START_ERROR = "could not pull image";
+/** How an item names the environment check it waits for: an image that cannot be prepared holds items, it never stops them. */
+export const ENVIRONMENT_WAIT = "Waiting for the environment";
 /** The image reference of the staging sample repository whose container cannot start; no registry holds it. */
 export const MISSING_IMAGE = "example.com/conveyor-staging/does-not-exist:never";
 /** The line the staging deploy script writes before it fails. */
@@ -109,7 +114,12 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "container-cannot-start", labels: [], sample: "container", title: (tag) => `Add \`greet ${command(tag, "ct")}\` command`, body: (tag) => feature(command(tag, "ct")),
-    check: probeFailure([CONTAINER_START_ERROR, "does-not-exist"]),
+    check: (outcome) => expectThat([
+      [outcome.state === "waiting", `the item is ${outcome.state}, not waiting`],
+      [stops(outcome) === 0, `it stopped ${stops(outcome)} times`],
+      ...[ENVIRONMENT_WAIT, "does-not-exist"].map((word): [boolean, string] => [(outcome.blocker ?? "").includes(word), `the blocker does not show "${word}"`]),
+    ]),
+    final: (outcome) => (outcome.state === "waiting" && (outcome.blocker ?? "").includes(ENVIRONMENT_WAIT)) || STOPPED_OR_DONE.includes(outcome.state ?? ""),
   },
   {
     id: "deploy-fails", labels: ["deploy-fail"], title: (tag) => `Add \`greet ${command(tag, "dp")}\` command`, body: (tag) => feature(command(tag, "dp")),
@@ -314,11 +324,11 @@ async function outcomeOf(at: Options, issue: number): Promise<Outcome> {
   const item = `${at.repository}:${issue}`;
   const shown = await run([at.conveyor, "item", "show", item, "--home", at.home, "--json"]);
   if (shown.code !== 0) return { stage: null, state: null, why: "", transitions: [], ciAttempts: null };
-  const view = JSON.parse(shown.out) as { stage: string | null; state: string | null; explanation: { why?: string; whatHappened?: string } | null };
+  const view = JSON.parse(shown.out) as { stage: string | null; state: string | null; blocker?: string | null; explanation: { why?: string; whatHappened?: string } | null };
   const history = JSON.parse(await must([at.conveyor, "item", "history", item, "--home", at.home, "--json"])) as { transitions: Transition[] };
   return {
     stage: view.stage, state: view.state, why: view.explanation?.why ?? "", whatHappened: view.explanation?.whatHappened ?? "",
-    transitions: history.transitions, ciAttempts: await ciAttempts(at, issue),
+    transitions: history.transitions, ciAttempts: await ciAttempts(at, issue), ...(view.blocker ? { blocker: view.blocker } : {}),
   };
 }
 
@@ -336,8 +346,9 @@ async function ciAttempts(at: Options, issue: number): Promise<number | null> {
 
 /** Whether the outcome is final for the scenario. A scenario that waits for the Operator to clear a stop is not final while the item is stopped. */
 export function isFinal(scenario: Scenario, outcome: Outcome): boolean {
+  if (scenario.final) return scenario.final(outcome);
   if (scenario.facts?.includes("clearedBy")) return outcome.state === "done" || ["error", "rejected"].includes(outcome.state ?? "");
-  return ["done", "stopped", "error", "blocked", "rejected", "needs-intervention", "needs-input"].includes(outcome.state ?? "");
+  return STOPPED_OR_DONE.includes(outcome.state ?? "");
 }
 
 async function createItem(at: Options, scenario: Scenario, tag: string): Promise<number> {

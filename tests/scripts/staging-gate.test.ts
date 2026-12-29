@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  CLEARS_ERROR_LINE, CONTAINER_START_ERROR, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, PASSWORD_VARIABLE, SCENARIOS,
+  CLEARS_ERROR_LINE, ENVIRONMENT_WAIT, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, PASSWORD_VARIABLE, SCENARIOS,
   dashboardChecks, dashboardProblems, isFinal, options, whyTogether, type Outcome,
 } from "../../scripts/staging-gate";
 
@@ -40,22 +40,24 @@ const stoppedAt = (stage: string) => ({ kind: "stopped", fromStage: stage, toSta
 const sendBack = (reason: string) => ({ kind: "correction", fromStage: "review", toStage: "implementation", reason });
 
 describe("container-cannot-start", () => {
-  const check = scenario("container-cannot-start").check;
-  const good = outcome({ state: "stopped", why: `Likely cause: the engine ${CONTAINER_START_ERROR} ${MISSING_IMAGE.replace(/:.*/, "")}/does-not-exist for platform linux/amd64` });
-  test("AC-1.1 passes for one stop that shows the engine's start error", () => expect(check(good)).toEqual([]));
-  test("AC-1.2 a stop that happened twice is reported", () => expect(check({ ...good, transitions: [stopped, stopped] })).toEqual(["it stopped 2 times"]));
-  test("AC-2.1 an item that did not stop is reported", () => {
-    expect(check(done())).toEqual(expect.arrayContaining(["the item is done, not stopped", "it stopped 0 times"]));
+  const container = scenario("container-cannot-start");
+  const check = container.check;
+  const good = outcome({ stage: "refinement", state: "waiting", transitions: [], blocker: `${ENVIRONMENT_WAIT}: the image ${MISSING_IMAGE} is unavailable` });
+  test("passes for an item that waits for the environment, naming the missing image, and never stopped", () => expect(check(good)).toEqual([]));
+  test("an item that stopped instead is reported", () => {
+    expect(check({ ...good, state: "stopped", transitions: [stopped] })).toEqual(["the item is stopped, not waiting", "it stopped 1 times"]);
   });
-  test("AC-2.2 an item still running is reported", () => {
-    expect(check(outcome({ state: "active", transitions: [] }))).toContain("the item is active, not stopped");
+  test("an item that went on is reported", () => {
+    expect(check(done())).toEqual(expect.arrayContaining(["the item is done, not waiting", `the blocker does not show "${ENVIRONMENT_WAIT}"`]));
   });
-  test("AC-3.1 another cause names every missing word of the start error", () => {
-    const problems = check(outcome({ state: "stopped", why: "exited with code 4: config.json line 3" }));
-    expect(problems).toEqual([`why does not show "${CONTAINER_START_ERROR}"`, 'why does not show "does-not-exist"']);
+  test("a wait for something else names every missing word", () => {
+    expect(check({ ...good, blocker: "Waiting for a runner" })).toEqual([`the blocker does not show "${ENVIRONMENT_WAIT}"`, 'the blocker does not show "does-not-exist"']);
   });
-  test("AC-3.2 a bare engine exit code is not enough", () => {
-    expect(check(outcome({ state: "stopped", why: "exited with code 125" })).length).toBeGreaterThan(0);
+  test("is final once the item waits for the environment, or stops, and not while it waits for anything else", () => {
+    expect(isFinal(container, good)).toBe(true);
+    expect(isFinal(container, outcome({ state: "stopped" }))).toBe(true);
+    expect(isFinal(container, { ...good, blocker: "Waiting for a runner" })).toBe(false);
+    expect(isFinal(container, outcome({ state: "active", transitions: [] }))).toBe(false);
   });
 });
 

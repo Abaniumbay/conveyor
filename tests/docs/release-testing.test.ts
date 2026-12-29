@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { CLEARS_ERROR_LINE, CONTAINER_START_ERROR, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, REVIEW_LIMIT_INSTRUCTION, SCENARIOS } from "../../scripts/staging-gate";
+import { CLEARS_ERROR_LINE, ENVIRONMENT_WAIT, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, REVIEW_LIMIT_INSTRUCTION, SCENARIOS } from "../../scripts/staging-gate";
 
 const ROOT = path.join(import.meta.dir, "../..");
 const guide = () => readFile(path.join(ROOT, "docs/release-testing.md"), "utf8");
@@ -30,7 +30,7 @@ describe("docs/release-testing.md", () => {
       expect(row.start).not.toBe("");
       expect(row.passes).not.toBe("");
     }
-    expect((await rowOf("container-cannot-start")).passes).toContain(CONTAINER_START_ERROR);
+    expect((await rowOf("container-cannot-start")).passes).toContain(ENVIRONMENT_WAIT);
     expect((await rowOf("deploy-fails")).passes).toContain(DEPLOY_ERROR_LINE);
     const review = (await rowOf("review-limit")).passes;
     expect(review).toContain("once");

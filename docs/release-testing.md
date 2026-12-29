@@ -126,8 +126,9 @@ echo '{"version":1,"outcome":"success","summary":"Bash, Node and Python ran","re
     retries: 0
   ```
 
-  The step is a script step or an agent run of a worker that runs the item; the engine reports that it could not pull
-  the image. Do not imitate it with a script that exits with 125, 126 or 127: that is a script failing, not the engine.
+  The repository's environment check (see "Environment checks" in [operations](operations.md)) finds that the engine
+  cannot prepare the image, and the item waits for the environment instead of stopping. Do not imitate it with a script
+  that exits with 125, 126 or 127: that is a script failing, not the engine.
 - **Deploy that fails (scenario 7).** The sample's pipeline ends with a deploy stage whose script fails for an item that
   carries the `deploy-fail` label. The script reads the label from the request it gets on standard input, never from a
   title (a title is rewritten by the agents, and this step runs after them):
@@ -175,7 +176,7 @@ and in `conveyor item show`. "Shows" means the words are in **Why**, not only un
 | 3 | A script fails | title `[probe:fail] ...` | it stops after one attempt and shows exit code 4 and both lines the script wrote |
 | 4 | An ordinary item | a small feature the sample does **not** have yet | it is merged and done with no stop |
 | 5 | CI fails | a small new feature, with the `ci-fail` label as well as `conveyor` | it goes back to the builder once; with no new commit it stops at once, shows the `ERROR:` line, and the CI run has one attempt |
-| 6 | The container cannot start (`container-cannot-start`) | an item in the second sample repository, whose image does not exist (setup above) | it stops after one attempt and shows `could not pull image` and the missing image's name in **Why** |
+| 6 | The container cannot start (`container-cannot-start`) | an item in the second sample repository, whose image does not exist (setup above) | it waits, never stops, and its blocker says `Waiting for the environment` and names the missing image |
 | 7 | A deploy fails (`deploy-fails`) | a small new feature with the `deploy-fail` label as well as `conveyor` | it stops once at the deploy stage and shows the deploy script's line `ERROR: staging deploy: the target refused the release` |
 | 8 | The review limit is reached (`review-limit`) | a small new feature with the `review-limit` label as well as `conveyor` | it stops once, says it was sent back the maximum number of times, and shows the failure line that sent it back last |
 | 9 | There is nothing to change (`nothing-to-change`) | an item that asks for `greet hello`, which the sample already has | it stops once, no change is merged, and it shows `nothing to open a pull request for` |
