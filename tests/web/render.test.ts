@@ -1788,6 +1788,11 @@ describe("renderDashboard", () => {
     expect(html).toContain("Running verification");
     expect(html).toContain("Waiting for checks");
     expect(html).toMatch(/data-summary-section="blocking-reason"[\s\S]*<p class="blocked-summary-text">Waiting for checks<\/p>/);
+  });
+
+  test("styles the board columns and shows what needs the person", () => {
+    const html = renderDashboard({ ...dashboard, selectedIssue: parent });
+
     expect(html).toContain('border-left:16px solid var(--repo-color,var(--line))');
     expect(html).toContain('.blocked-summary{margin:.75rem 0 0;');
     expect(html).toContain('color:var(--stop)');
