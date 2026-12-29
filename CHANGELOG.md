@@ -10,6 +10,73 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.39.0] - 2026-12-29
+
+Merged since v0.38.0:
+
+- Staging gate: review-limit reads the recorded stop; the sample's CI cases run from a script (#1162)
+- CI repeats ignore passing Node subtests; a green recovery resume is the Operator's clearance (#1159)
+- CI failure fingerprint ignores the script lines GitHub echoes for a step (#1161)
+- Claude Code harness entries take apiUrl for model requests (#1153)
+- Add the mock-ups for the one-track dashboard redesign (#1157)
+- Staging gate reads the why together with the page; container scenario expects the environment wait (#1154)
+- CI runs the shared quality-gate action and the local quality tooling is removed (#1149)
+- Reviewers batch acceptance criterion approvals and withdrawals (#1146)
+- Waiting approvals show as "Approval needed" with an Approve button (#1141)
+- Require a person's approval for one item from a label, the CLI and MCP (#1136)
+- Item panel: jump links for Summary sections (#1139)
+- Item panel: filter the acceptance criteria to those needing attention (#1138)
+- Item panel: collapsible sections, with each test case under its criterion (#1129)
+- Stops are never recorded as Deploy by guessing the deployment stage (#1137)
+- No behaviour depends on the name of a stage (#1128)
+- Deterministic dashboard load, preflight limit and Podman no-shell tests (#1135)
+- Require 80% total coverage instead of no drop from main (#1131)
+- Conveyor tests give deterministic results (#1120)
+- Run the full CI only when asked, behind one 'CI gate' check (#1130)
+- Stage gates can return items when their code changes (#1127)
+- Treat a required-check merge refusal of a behind branch as outdated (#1118)
+- Staging gate covers five more kinds of stop and reads the dashboard's Why (#1117)
+
+### Added
+
+- A stage gate can now check that the item's code did not change while it was in the stage: add `change.codeUnchanged` to the stage's exit gate with `onFail: { return: <earlier stage> }`, and a change made by an agent, a script or a person sends the item back for another look. It is opt-in, so existing configurations behave as before; `docs/configuration.md` describes it.
+
+- The item panel's Acceptance criteria section has a Needs attention filter. It shows how many criteria still need attention (not approved by the reviewer, or, unless manual, without a linked test) and lists only those when switched on. It is off in every newly opened panel, stays as set when the panel updates live, says "No criteria need attention" when none do, and works with the keyboard and on a phone.
+
+- The item panel's Summary now starts with a row of links, one for each section the item has. Choosing one opens that section if it is collapsed, brings its heading into view clear of the row and moves keyboard focus to it. The row stays at the top while the Summary scrolls, wraps instead of scrolling sideways on a phone, and follows live updates as sections appear or disappear.
+
+- **Breaking:** A label now requires a person's approval for one item at one stage: `conveyor:<stage>:approval-required`, or the name set for that stage in the new `labels.approvalAliases`. The dashboard switch, the new `conveyor item require-approval <item> --stage <id> [--off]` command and the new `item_require_approval` operator MCP tool add and remove it, and `conveyor item show` lists the stages that need approval. The label is now the only record of the requirement, so the board switch no longer keeps a copy: on upgrade, requirements set on the board for items still in play become labels, and Conveyor creates the approval labels with the other system labels. A label of that form that matches no stage only warns.
+
+- An item that only waits for a person's approval now says so. **Needs you** lists it first, under "Approval needed", with an approval marker instead of the red stop marker, the reason in plain words (for protected paths: that the change modifies protected files, and which changed paths matched), a link to the change request and a primary **Approve** button for a superuser. Other users see the reason and that a superuser must approve. The item page shows the same as a banner above the item's facts, and the board card shows an "Approval needed" badge. This covers protected paths, configured manual gates, entry approvals and board approvals required by an approval label. An item that is stopped is still listed as stopped. Approving a protected-paths change that has new commits since the page was shown is refused with a plain message that it must be reviewed again.
+
+- A `claude-code` harness entry takes an optional `apiUrl`: the HTTPS base URL its runs' model requests go to, such as a gateway in front of Anthropic's API, instead of `https://api.anthropic.com`. The credential still stays on the host with the run's relay, and the setting applies to the Operator's runs too.
+
+### Changed
+
+- The staging gate now also runs five more kinds of stop (a container that cannot start, a failing deploy, the review limit, nothing to change, and a stop the Operator clears) and checks that the dashboard shows the same Why as the one Conveyor recorded. It signs in to staging's dashboard with an account whose password it reads from `STAGING_GATE_DASHBOARD_PASSWORD`; `docs/release-testing.md` describes the new staging setup and the new gate options.
+
+- The item panel's Summary is now a stack of collapsible sections (blocking reason, manual gate approvals, todos, acceptance criteria, constraints, relationships, indicators, issue fields, source labels and item facts). A heading says what is inside, such as how many criteria are approved or todos done; long sections start collapsed, while a blocking reason and a waiting approval start open, and a section stays as the person left it when the panel updates live. Each criterion's planned test cases now show inside its own row instead of repeating its text in a separate Test plan, constraints are a section of their own, and a Test plan section appears only for cases whose criterion is not shown (such as on a roll-up item).
+
+- **Breaking:** Conveyor no longer works out which stage is the deployment and no longer records the stop cause `Deploy` itself. A stop in the stages after the merge now gets the cause it would get without the guess: `Missing evidence`, `Dependency`, the cause its gate names, or `Other`. Stops already recorded as `Deploy` keep that cause and still show in the delivery report, and a person or the Operator can still set `Deploy` by hand. Report consumers that relied on automatic `Deploy` stops should use the stage where the item stopped instead.
+
+- `change.checkCriterion` and `change.uncheckCriterion` take a list, `criterionIds`, for one `headSha`; the single `criterionId` form still works with the same response. A call is all or nothing: an unknown id, a stale head, criteria that cannot be rendered or malformed checklist markers in the pull request refuse every id and record nothing (a malformed checklist used to be recorded anyway), and the error names each refused id. One call reads the change head once, stores the whole batch in one transaction, records one `criterion.approvalChanged` event per criterion whose approval changed (none for an id already approved at that head, or with no approval to withdraw) and updates the pull request checklist at most once. The packaged reviewer instructions now ask the reviewer to approve every verified criterion for the head in one call.
+
+- CI now runs the shared quality-gate action with the limits in `quality/config.toml`, and the repository's own copy of the quality tooling is removed. The architecture scanner gained a `--check` mode that prints each violation outside its allowlist as `path:line: message` and exits non-zero.
+
+### Fixed
+
+- A stage can now have any name. Which stage reviews, plans or refines is decided by the tasks the stage is configured with, not by its name, so renaming a stage no longer loses the review baseline, the review priority and scope rules, the return to planning or refinement, the setup check's packaged-placeholder exemption or the findings report's review rounds. Existing configurations behave as before without being edited.
+
+- A wake-up, an advisory CI poll or a retry chosen for later that is due more than about 24.8 days ahead no longer fires at once: the timer is made of shorter waits that end at the due time. Before, such a due time (a far-future wake-up of a parked item, for example) ran a pass a millisecond later and logged a `TimeoutOverflowWarning`.
+
+- The staging gate no longer reports that the dashboard's Why differs from the recorded why when the Operator's stop summary replaced the why after the item stopped: it reads the recorded why together with the page.
+
+- The staging gate's container scenario expects what Conveyor does with an image it cannot prepare: the item waits for the environment, naming the image, and does not stop. It no longer waits for a stop until its timeout.
+
+- A CI failure that repeats in a project tested with Node's test runner is recognized as a repeat even when tests were added meanwhile: its passing tests no longer count as part of the failure, so the item stops after one return instead of going back until the return limit. When the Operator's recovery resumes an item because its checks turned green (for example after the Operator asked for a rerun), the reports count the stop as cleared by the Operator instead of **Not recorded**.
+
+- The staging release gate's review-limit scenario reads the stop Conveyor recorded instead of the Operator's summary, and expects the failure line of the last CI run; the documented sample CI cases run from a script, print the run number and fail until one rerun.
+
 ## [0.38.0] - 2026-12-28
 
 Merged since v0.37.0:
