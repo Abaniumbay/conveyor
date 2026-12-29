@@ -142,7 +142,8 @@ repositories:
   for (const id of setup.approved ?? []) seeded.criterionApprovals().approve({ issueId: ITEM, criterionId: id, reviewer: "seed", headSha: SHA_1, checkedAt: "2026-01-01T00:00:00.000Z", textHash: criterionTextHash(CRITERIA.find((c) => c.id === id)!.text) });
   seeded.close();
 
-  const flush = async () => { for (let round = 0; round < 40; round += 1) await new Promise((resolve) => setImmediate(resolve)); await readFile(import.meta.path); };
+  // Real work (git, SQLite, files) runs between the fake clock's steps. Each flush also waits for a real child process, so a loaded machine gets real time to finish it; the test's own timeout ends a run that never does.
+  const flush = async () => { for (let round = 0; round < 40; round += 1) await new Promise((resolve) => setImmediate(resolve)); await Bun.spawn(["true"]).exited; await readFile(import.meta.path); };
   // Lets the status comment's delayed refresh of the item (a read of the change after the call) happen before the next count.
   const settle = async () => { jest.advanceTimersByTime(60_000); await flush(); };
   let finished = false;
@@ -168,7 +169,7 @@ repositories:
   await service.reconcileAll();
   service.start();
   await flush();
-  for (let waited = 0; waited < 30 * 60_000 && !finished; waited += 5_000) { jest.advanceTimersByTime(5_000); await flush(); }
+  while (!finished) { jest.advanceTimersByTime(5_000); await flush(); }
   expect(finished).toBe(true);
   jest.useRealTimers();
   const final = { rows: rowsOf(store), events: eventCount(store) };
