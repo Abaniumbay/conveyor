@@ -4,7 +4,7 @@ import { Accounts, Profile } from "./account-pages";
 import { Notifications } from "./notification-page";
 import { Reports } from "./report-page";
 
-import { SummarySection, plural } from "./disclosure";
+import { SectionScope, SummarySection, plural, sectionDomId } from "./disclosure";
 import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
@@ -95,8 +95,12 @@ function RelationLink({ relation, showCompletion = false }: { relation: IssueRel
   return <a class={completed ? "relation-link--satisfied" : undefined} href={issueHref(relation.repository, relation.number)}>{relation.repository}:#{relation.number} {relation.title}</a>;
 }
 
+function hasRelationships(issue: IssueCardViewModel): boolean {
+  return Boolean(issue.parent) || issue.children.length > 0 || issue.dependencies.length > 0;
+}
+
 function Relationships({ issue }: { issue: IssueCardViewModel }) {
-  if (!issue.parent && issue.children.length === 0 && issue.dependencies.length === 0) return null;
+  if (!hasRelationships(issue)) return null;
   return (
     <SummarySection name="relationships" class="relationships" title="Relationships" meta={plural((issue.parent ? 1 : 0) + issue.dependencies.length + issue.children.length, "related item")}>
       {issue.parent && <p><strong>Parent:</strong> <RelationLink relation={issue.parent} /></p>}
@@ -254,6 +258,23 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
   const casesFor = (criterionId: string) => issue.testPlan?.cases.filter((testCase) => testCase.criterionId === criterionId) ?? [];
   const strayCases = issue.testPlan?.cases.filter((testCase) => !shownIds.has(testCase.criterionId)) ?? [];
   const summaryId = `${id}-summary`;
+  const stopped = Boolean(issue.blocked || issue.stopExplanation);
+  const hasFields = Boolean(issue.issueType) || issue.issueFields.length > 0;
+  const hasGates = Boolean(issue.manualGates && issue.manualGates.length > 0);
+  // One entry per section the panel renders below, in the same order and under the same conditions.
+  const jumpLinks: { name: string; label: string }[] = [
+    ...(stopped ? [{ name: "blocking-reason", label: "Blocking reason" }] : []),
+    ...(facts.length > 0 ? [{ name: "item-facts", label: "Item facts" }] : []),
+    ...(hasRelationships(issue) ? [{ name: "relationships", label: "Relationships" }] : []),
+    ...issue.indicators.map((indicator) => ({ name: `indicator-${indicator.id}`, label: indicator.label })),
+    ...(hasGates ? [{ name: "manual-gates", label: "Manual gate approvals" }] : []),
+    ...(issue.todos ? [{ name: "todos", label: "Todos" }] : []),
+    ...(rollup ? [] : [{ name: "acceptance-criteria", label: "Acceptance criteria" }]),
+    ...(constraintCount > 0 ? [{ name: "constraints", label: "Constraints" }] : []),
+    ...(strayCases.length > 0 ? [{ name: "test-plan", label: "Test plan" }] : []),
+    ...(hasFields ? [{ name: "issue-fields", label: "Issue type and fields" }] : []),
+    ...(issue.labels.length > 0 ? [{ name: "source-labels", label: "Source labels" }] : []),
+  ];
   const conversationId = `${id}-conversation`;
   const journeyId = `${id}-journey`;
   const activityId = `${id}-activity`;
@@ -283,6 +304,10 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
         <button type="button" role="tab" id={`${activityId}-tab`} aria-controls={activityId} {...tabProps("activity")} data-detail-tab="activity">Technical logs</button>
       </nav>
       <section id={summaryId} role="tabpanel" aria-labelledby={`${summaryId}-tab`} data-detail-panel="summary" hidden={hiddenUnless("summary")}>
+        <SectionScope.Provider value={id}>
+        {jumpLinks.length > 0 && <nav class="summary-links" aria-label="Jump to a section" data-summary-links>
+          <ul>{jumpLinks.map((link) => <li key={link.name}><a href={`#${sectionDomId(id, link.name)}`} data-summary-link={link.name}>{link.label}</a></li>)}</ul>
+        </nav>}
         <div class="details-status">
           <span class={`andon andon--${issueSignal(issue)}`} aria-hidden="true" />
           <strong>{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</strong>
@@ -320,16 +345,16 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
           <span role="status" aria-live="polite" data-resume-rollup-status />
         </form>}
         {issue.waiting && <WaitingLine issue={issue} className="waiting-detail" />}
-        {(issue.blocked || issue.stopExplanation) && <BlockingReasonSection issue={issue} id={id} canManage={canManage} />}
+        {stopped && <BlockingReasonSection issue={issue} id={id} canManage={canManage} />}
         {facts.length > 0 && <ItemFactsSection facts={facts} />}
         <Relationships issue={issue} />
         <IndicatorDetails issue={issue} />
-        {issue.manualGates && issue.manualGates.length > 0 && <ManualGatesSection issue={issue} gates={issue.manualGates} canManage={canManage} />}
+        {hasGates && issue.manualGates && <ManualGatesSection issue={issue} gates={issue.manualGates} canManage={canManage} />}
         <TodoChecklist issue={issue} />
         {!rollup && <CriteriaSection issue={issue} casesFor={casesFor} approvedCriteria={approvedCriteria} />}
         {constraintCount > 0 && <ConstraintsSection groups={constraintGroups} count={constraintCount} />}
         {strayCases.length > 0 && <TestPlanFallback cases={strayCases} />}
-        {(issue.issueType || issue.issueFields.length > 0) && (
+        {hasFields && (
           <SummarySection name="issue-fields" class="source-labels issue-metadata" title="Issue type and fields" meta={plural((issue.issueType ? 1 : 0) + issue.issueFields.length, "field")}>
             <div>
               {issue.issueType && <span class="source-label" data-issue-type>Type: {issue.issueType}</span>}
@@ -342,6 +367,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
             <div>{issue.labels.map((label) => <span class="source-label" key={label}>{label}</span>)}</div>
           </SummarySection>
         )}
+        </SectionScope.Provider>
       </section>
       <section
         id={conversationId}
