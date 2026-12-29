@@ -434,10 +434,7 @@ export class DashboardViews {
         issueFields: this.#issueFieldValues(issue),
         acceptanceCriteria: this.#sources.criterionApprovalStates(issue),
         testPlan: testPlanView(issue.body),
-        manualGates,
-        approval: manualWaiting && !stopped
-          ? approvalNeeded(manualWaiting, stageNames.get(manualWaiting.stageId) ?? displayName(manualWaiting.stageId), this.#store.getCurrentPullRequest(issue.id)?.url ?? null)
-          : null,
+        manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNames),
         csrfToken,
         todos: todosView(todos.get(issue.id)?.items ?? []),
         stage: issue.projectedStage,
@@ -917,6 +914,12 @@ export class DashboardViews {
     };
   }
 
+  /** The approval a person must give for this item, or null when it is stopped or waits on none. */
+  #approvalOf(issueId: string, gate: ManualGateViewModel | null, stopped: boolean, stageNames: ReadonlyMap<string, string>): ApprovalNeededViewModel | null {
+    if (gate === null || stopped) return null;
+    return approvalNeeded(gate, stageNames.get(gate.stageId) ?? displayName(gate.stageId), this.#store.getCurrentPullRequest(issueId)?.url ?? null);
+  }
+
   #recentActivity(
     pagination: DashboardPageSelection,
     repositoryColors: ReadonlyMap<string, number>,
@@ -1230,10 +1233,7 @@ export class DashboardViews {
       issueFields: this.#issueFieldValues(issue),
       acceptanceCriteria: this.#sources.criterionApprovalStates(issue),
       testPlan: testPlanView(issue.body),
-      manualGates,
-      approval: manualWaiting && !stopped
-        ? approvalNeeded(manualWaiting, stageNamesById.get(manualWaiting.stageId) ?? displayName(manualWaiting.stageId), this.#store.getCurrentPullRequest(issue.id)?.url ?? null)
-        : null,
+      manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNamesById),
       csrfToken,
       todos: todosView(todos.get(issue.id)?.items ?? []),
       stage: issue.projectedStage,

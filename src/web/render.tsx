@@ -304,11 +304,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
         <button type="button" role="tab" id={`${activityId}-tab`} aria-controls={activityId} {...tabProps("activity")} data-detail-tab="activity">Technical logs</button>
       </nav>
       <section id={summaryId} role="tabpanel" aria-labelledby={`${summaryId}-tab`} data-detail-panel="summary" hidden={hiddenUnless("summary")}>
-        <SectionScope.Provider value={id}>
-        {issue.approval && <section class="approval-banner" aria-labelledby={`${id}-approval-title`} data-approval-banner>
-          <h3 id={`${id}-approval-title`}>Approval needed</h3>
-          <ApprovalBody issue={issue} approval={issue.approval} canManage={canManage} csrfToken={issue.csrfToken ?? ""} />
-        </section>}
+        <SectionScope.Provider value={id}><ApprovalBanner issue={issue} id={id} canManage={canManage} />
         {jumpLinks.length > 0 && <nav class="summary-links" aria-label="Jump to a section" data-summary-links>
           <ul>{jumpLinks.map((link) => <li key={link.name}><a href={`#${sectionDomId(id, link.name)}`} data-summary-link={link.name}>{link.label}</a></li>)}</ul>
         </nav>}
@@ -487,6 +483,20 @@ function ManualGatesSection({ issue, gates, canManage }: { issue: IssueCardViewM
         </li>
       ))}</ul>
     </SummarySection>
+  );
+}
+
+function ApprovalBadge({ issue }: { issue: IssueCardViewModel }) {
+  return issue.approval ? <> · <span class="approval-badge">Approval needed</span></> : null;
+}
+
+function ApprovalBanner({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
+  if (!issue.approval) return null;
+  return (
+    <section class="approval-banner" aria-labelledby={`${id}-approval-title`} data-approval-banner>
+      <h3 id={`${id}-approval-title`}>Approval needed</h3>
+      <ApprovalBody issue={issue} approval={issue.approval} canManage={canManage} csrfToken={issue.csrfToken ?? ""} />
+    </section>
   );
 }
 
@@ -724,8 +734,7 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
       <h3 class="issue-title"><button type="button" class="card-open" aria-haspopup="dialog">{issue.title}</button></h3>
       <p class="issue-status">
         <span class={`andon andon--${issueSignal(issue)}`} aria-hidden="true" />
-        <strong>{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</strong>
-        {issue.approval && <> · <span class="approval-badge">Approval needed</span></>}
+        <strong>{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</strong><ApprovalBadge issue={issue} />
         {statusContext && <> · <span class="issue-status-context" title={statusContext}>{statusContext}</span></>}
         {!issue.waiting && issue.stateChangedAt && <> · <RelativeTime value={issue.stateChangedAt} /></>}
         {issue.noSplit && <> · <span>No split</span></>}
@@ -1328,6 +1337,23 @@ function Graph({ model }: { model: DashboardViewModel }) {
   </section>;
 }
 
+function ApprovalRows({ approvals, canManage, csrfToken }: { approvals: ReturnType<typeof needsYouItems>["approvals"]; canManage: boolean; csrfToken: string }) {
+  return (
+    <Fragment>
+      {approvals.map(({ issue, approval }) => (
+        <li class={`needs-you-item needs-you-item--approval repo-color-${issue.repositoryColor}`} key={issue.id}>
+          <span class="needs-you-approval" aria-hidden="true">✋</span>
+          <div class="approval-body">
+            <h3><span class="approval-heading">Approval needed</span><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
+            <ApprovalBody issue={issue} approval={approval} canManage={canManage} csrfToken={csrfToken} />
+          </div>
+          <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>
+        </li>
+      ))}
+    </Fragment>
+  );
+}
+
 function NeedsYou({ model }: { model: DashboardViewModel }) {
   const canManage = canManageDashboard(model);
   const { approvals, stopped, followUps, total } = needsYouItems(model);
@@ -1341,16 +1367,7 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
       </h2></header>
       <div class="fold-body" id="needs-you-body"><div class="fold-inner">
       {total === 0 ? <p class="needs-you-empty">No items need your attention right now.</p> : <ol class="needs-you-list">
-        {approvals.map(({ issue, approval }) => (
-          <li class={`needs-you-item needs-you-item--approval repo-color-${issue.repositoryColor}`} key={issue.id}>
-            <span class="needs-you-approval" aria-hidden="true">✋</span>
-            <div class="approval-body">
-              <h3><span class="approval-heading">Approval needed</span><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
-              <ApprovalBody issue={issue} approval={approval} canManage={canManage} csrfToken={model.csrfToken} />
-            </div>
-            <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>
-          </li>
-        ))}
+        <ApprovalRows approvals={approvals} canManage={canManage} csrfToken={model.csrfToken} />
         {stopped.map((issue) => (
           <li class={`needs-you-item repo-color-${issue.repositoryColor}`} key={issue.id}>
             <span class="andon andon--stop" aria-hidden="true" />
@@ -1470,6 +1487,11 @@ function needsYouReason(issue: IssueCardViewModel): string | null {
   const reason = issue.stopExplanation?.whatHappened ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : null);
   if (reason !== null || issue.awaitingSource) return reason;
   return issue.activity ?? `${issue.state.replaceAll("-", " ")} needs intervention`;
+}
+
+/** An item that only waits for a person's approval is waiting, not stopped. */
+function issueSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
+  return issue.approval ? "wait" : stateSignal(issue);
 }
 
 function needsYouItems(model: DashboardViewModel) {
@@ -1811,8 +1833,7 @@ function Attention({ model }: { model: DashboardViewModel }) {
   );
 }
 
-function issueSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
-  if (issue.approval) return "wait";
+function stateSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
   if (issue.needsAttention) return "stop";
   if (issue.working) return "run";
   if (issue.waiting) return "wait";
