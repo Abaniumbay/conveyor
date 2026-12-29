@@ -1224,6 +1224,7 @@ task-input todo.set items[].id
 task-input todo.set items[].note
 task-input todo.set items[].status
 task-input todo.set items[].text
+task-input todo.set items[].weight
 task-input todo.update id
 task-input todo.update note
 task-input todo.update status
